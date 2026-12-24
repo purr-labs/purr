@@ -14,7 +14,10 @@ export interface TextMatchJob {
   readonly texts: readonly string[];
 }
 
-/** One per text, in order, so what was found outlives a later text that never finishes. */
+/**
+ * One per text that matches, in order, so what was found outlives a later text that never
+ * finishes. A text without a match sends nothing: there can be thousands.
+ */
 export type TextMatchReply =
   | { readonly index: number; readonly spans: readonly MatchSpan[] }
   | { readonly done: true };
@@ -26,6 +29,9 @@ const reply = (message: TextMatchReply): void => {
 
 self.addEventListener("message", ({ data }: MessageEvent<TextMatchJob>) => {
   const query = parseSearchQuery(data.query);
-  data.texts.forEach((text, index) => reply({ index, spans: matchSpans(query, text) }));
+  data.texts.forEach((text, index) => {
+    const spans = matchSpans(query, text);
+    if (spans.length > 0) reply({ index, spans });
+  });
   reply({ done: true });
 });

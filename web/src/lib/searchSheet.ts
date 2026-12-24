@@ -6,15 +6,18 @@ import {
 } from "@purr/search-query";
 import { ApiError } from "../api.ts";
 import { sessionHasCommit, sinceScopeOf } from "./scope.ts";
+import type { PanelMode } from "./uiState.ts";
 
-export const LINE_LABELS: Record<SearchMode, string> = {
+export const LINE_LABELS: Record<PanelMode, string> = {
   diff: "Changed lines",
   context: "+ Context",
   repo: "Whole tree",
+  discussion: "Discussion",
 };
 
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion
-export const MODES = Object.keys(LINE_LABELS) as SearchMode[];
+/** The modes that search code: all a commit tab has. */
+export const MODES: readonly SearchMode[] = ["diff", "context", "repo"];
+export const PR_MODES: readonly PanelMode[] = [...MODES, "discussion"];
 
 /** The search path the view implies: its folder, or its file; none at the root. */
 export const viewSearchPath = (path: string | null, dir: string | null): string | null =>

@@ -1,0 +1,274 @@
+// The search panel's Discussion mode: its status line, results and preview, and the selection
+// among them. The panel owns the input, whose keys reach this through `ResultKeys`.
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+  type Ref,
+} from "react";
+import { css } from "styled-system/css";
+import { querySpecKey, type SearchQuerySpec } from "@purr/search-query";
+import { Button } from "@/ui";
+
+import type { DiscussionRow } from "../lib/discussionSearch.ts";
+import { showInList } from "../lib/showInList.ts";
+import { useDebouncedValue } from "../lib/useDebounced.ts";
+import { useDiscussionSearch, type DiscussionSearch } from "../lib/useDiscussionSearch.ts";
+import { updateSearch } from "../store.ts";
+import { DiscussionPreview } from "./DiscussionPreview.tsx";
+import { DiscussionResults } from "./DiscussionResults.tsx";
+import { LoadingLine } from "./Spinner.tsx";
+
+/** How long a selection must rest before it is previewed: holding an arrow key renders only the last. */
+const PREVIEW_SETTLE_MS = 100;
+
+const statusClass = css({
+  flexShrink: "0",
+  paddingInline: "4",
+  paddingBlockEnd: "3",
+  fontSize: "caption",
+  color: "text.muted",
+  fontVariantNumeric: "tabular-nums",
+});
+
+const statusLineClass = css({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "3" });
+
+const emptyClass = css({
+  display: "grid",
+  placeItems: "center",
+  flex: "[1]",
+  paddingInline: "4",
+  color: "text.muted",
+});
+
+const columnsClass = css({ display: "flex", flex: "[1]", minHeight: "[0]" });
+
+const listClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "4",
+  flex: "[1 1 0]",
+  minWidth: "[0]",
+  overflowY: "auto",
+  paddingInline: "4",
+  paddingBlockEnd: "4",
+});
+
+/** What the panel's keys do in the results. */
+export interface ResultKeys {
+  move: (by: 1 | -1) => void;
+  open: (options: { split: boolean }) => void;
+}
+
+/** The list the input controls, and the selected row in it; for its `aria-` attributes. */
+export interface ActiveOption {
+  readonly expanded: boolean;
+  readonly id: string | undefined;
+}
+
+/** What found nothing, what isn't covered, and the buttons that may help. */
+const DiscussionStatus = ({
+  search,
+  focusInput,
+}: {
+  search: DiscussionSearch;
+  focusInput: () => void;
+}): ReactNode => {
+  const { rows, total, coverage, searchAgain } = search;
+  const { loading, problems, artifactsToLoad } = coverage;
+  // Each of these buttons goes away once pressed, so the input takes the focus back.
+  const button = (label: string, onPress: () => void, busy = false): ReactNode => (
+    <Button
+      variant="ghost"
+      size="sm"
+      tabIndex={0}
+      aria-busy={busy || undefined}
+      disabled={busy}
+      onClick={() => {
+        onPress();
+        focusInput();
+      }}
+    >
+      {label}
+    </Button>
+  );
+  return (
+    <div role="status" aria-live="polite" className={statusClass}>
+      {rows.length > 0 && (
+        <div>
+          {total} result{total === 1 ? "" : "s"}
+        </div>
+      )}
+      {loading.length > 0 && <div>Still loading: {loading.join(", ")}</div>}
+      {problems.length > 0 && (
+        <div className={statusLineClass}>
+          <span>{problems.join(" · ")}</span>
+          {searchAgain && button("Try again", searchAgain)}
+        </div>
+      )}
+      {artifactsToLoad > 0 && (
+        <div className={statusLineClass}>
+          <span>
+            {artifactsToLoad} artifact{artifactsToLoad === 1 ? "" : "s"} not searched
+          </span>
+          {button("Load", search.loadArtifacts, search.loadingArtifacts)}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** The index in `now` of what stands in the place `lost` had in `before`. */
+const standIn = (before: readonly string[], now: readonly string[], lost: string): number => {
+  const places = new Map(now.map((id, index) => [id, index]));
+  for (let i = before.indexOf(lost) - 1; i >= 0; i--) {
+    const place = places.get(before[i]!);
+    if (place !== undefined) return Math.min(place + 1, now.length - 1);
+  }
+  return 0;
+};
+
+/**
+ * Keeps one row selected. Another text starts from its first; otherwise the selection stays while
+ * its row exists or may still arrive. When the same search loses it, what is now in its place
+ * takes over: the row after a deleted one, or a queued comment under the id GitHub gave it.
+ */
+const useKeptSelection = (
+  search: DiscussionSearch,
+  usable: boolean,
+  query: SearchQuerySpec,
+  selected: string | null,
+): void => {
+  const { rows, awaits } = search;
+  const last = useRef<{ text: string; key: string; ids: readonly string[] } | null>(null);
+  useLayoutEffect(() => {
+    if (!usable) return;
+    const { text } = query;
+    const key = querySpecKey(query);
+    const ids = rows.map(({ id }) => id);
+    const before = last.current;
+    if (selected !== null && (before === null || before.text === text)) {
+      if (ids.includes(selected)) {
+        last.current = { text, key, ids };
+        return;
+      }
+      if (awaits(selected)) return;
+    }
+    const lost = selected !== null && before?.key === key && before.ids.includes(selected);
+    const next = ids[lost ? standIn(before.ids, ids, selected) : 0] ?? null;
+    last.current = { text, key, ids };
+    if (next !== selected) updateSearch({ selected: next });
+  }, [usable, query, rows, selected, awaits]);
+};
+
+export const DiscussionMode = ({
+  query,
+  searchable,
+  settled,
+  selected,
+  listId,
+  keys,
+  onActiveOption,
+  focusInput,
+  onActivate,
+}: {
+  query: SearchQuerySpec;
+  /** Whether `query` can be searched; the panel says why not. */
+  searchable: boolean;
+  /** Whether `query` is what the reader has typed by now. */
+  settled: boolean;
+  selected: string | null;
+  listId: string;
+  keys: Ref<ResultKeys>;
+  onActiveOption: (option: ActiveOption) => void;
+  focusInput: () => void;
+  onActivate: (row: DiscussionRow, options: { split: boolean }) => void;
+}): ReactNode => {
+  const asking = searchable && query.text !== "";
+  const search = useDiscussionSearch(query, asking);
+  const { rows } = search;
+  // Rows of an earlier search, or of texts changed since, can't be used.
+  const usable = asking && settled && search.current;
+  useKeptSelection(search, usable, query, selected);
+
+  const index = useMemo(() => rows.findIndex(({ id }) => id === selected), [rows, selected]);
+  const optionId = useCallback((at: number) => `${listId}-${at}`, [listId]);
+  const expanded = rows.length > 0;
+  const activeId = index >= 0 ? optionId(index) : undefined;
+  useLayoutEffect(
+    () => onActiveOption({ expanded, id: activeId }),
+    [onActiveOption, expanded, activeId],
+  );
+  useEffect(() => () => onActiveOption({ expanded: false, id: undefined }), [onActiveOption]);
+
+  useImperativeHandle(
+    keys,
+    () => ({
+      move: (by) => {
+        const row = rows[Math.max(0, Math.min(index + by, rows.length - 1))];
+        if (usable && row) updateSearch({ selected: row.id });
+      },
+      open: (options) => {
+        const row = rows[index];
+        if (usable && row) onActivate(row, options);
+      },
+    }),
+    [rows, index, usable, onActivate],
+  );
+  const select = useCallback(
+    (id: string): void => {
+      if (usable) updateSearch({ selected: id });
+      focusInput();
+    },
+    [usable, focusInput],
+  );
+
+  const listRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const row = activeId === undefined ? null : document.getElementById(activeId);
+    if (usable && listRef.current && row) showInList(listRef.current, row, index === 0);
+    // Only a new selection or search scrolls: rows that arrive leave the list where the reader put it.
+    // oxlint-disable-next-line react/exhaustive-deps
+  }, [usable, query, selected]);
+
+  // The row is always one of those shown now; only which one waits for the selection to rest.
+  const rested = useDebouncedValue(selected, PREVIEW_SETTLE_MS);
+  const previewed = rows.find(({ id }) => id === rested) ?? rows[Math.max(index, 0)];
+
+  if (!searchable) return null;
+  if (query.text === "") return <div className={emptyClass}>Type to search.</div>;
+  return (
+    <>
+      <DiscussionStatus search={search} focusInput={focusInput} />
+      {previewed ? (
+        <div className={columnsClass}>
+          <div
+            ref={listRef}
+            id={listId}
+            role="listbox"
+            aria-label="Search results"
+            className={listClass}
+          >
+            <DiscussionResults
+              rows={rows}
+              selected={selected}
+              onSelect={select}
+              onActivate={onActivate}
+              optionId={optionId}
+              actionable={usable}
+            />
+          </div>
+          <DiscussionPreview row={previewed} query={query} />
+        </div>
+      ) : search.current && search.coverage.loading.length === 0 ? (
+        <div className={emptyClass}>No matches</div>
+      ) : (
+        <LoadingLine text="Searching…" className={emptyClass} />
+      )}
+    </>
+  );
+};

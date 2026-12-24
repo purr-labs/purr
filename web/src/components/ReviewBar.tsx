@@ -2,15 +2,7 @@
 // comments, its overall body, and submission as Approve / Comment / Request
 // changes — plus discarding the whole pending review.
 
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { Copy, PenLine, Trash2 } from "lucide-react";
 import type { SubmitEvent } from "@purr/api-types";
 
@@ -50,8 +42,7 @@ import { commentSnippet, pendingComments, type PendingComment } from "../lib/thr
 import { eventBlockedReason } from "../lib/selfReview.ts";
 import { useReview, useSession } from "../queries.ts";
 import { useCapability, useProviderName } from "../queries/session.ts";
-import { ActivePrActingContext } from "../queries/acting.ts";
-import { prKey } from "../queries/keys.ts";
+import { useActingIdentityKey } from "../queries/acting.ts";
 import { useActingLogin } from "../queries/auth.ts";
 import {
   clearDrafts,
@@ -628,11 +619,7 @@ const ReviewSheet = (): ReactNode => {
 
   // The review shown is read under the acting answer's revision, so it is the
   // acting identity's view: drafts are judged against it as that identity only.
-  const activeActing = useContext(ActivePrActingContext);
-  const actingIdentityKey =
-    pr !== null && activeActing?.pr === prKey(pr)
-      ? (activeActing.acting?.identityKey ?? null)
-      : null;
+  const actingIdentityKey = useActingIdentityKey(pr);
   useEffect(() => {
     const { orphaned, unowned } = draftUpkeep(drafts, draftMeta, review, actingIdentityKey);
     if (actingIdentityKey !== null) recordDraftOwner(unowned, actingIdentityKey);

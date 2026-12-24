@@ -3,6 +3,8 @@
 // Pure, and private text stays here: matching runs in this browser (textMatch.ts).
 // Artifacts are searched by the server; their rows only share these types.
 import type {
+  ArtifactSearchMatch,
+  ArtifactSummary,
   ConversationCommentPayload,
   NotePayload,
   ReviewCommentPayload,
@@ -48,7 +50,7 @@ export type DiscussionTarget =
   | { kind: "review-body" }
   | { kind: "artifact"; key: string; fingerprint: string; line: number; context: ArtifactContext };
 
-type DiscussionBadge =
+export type DiscussionBadge =
   | "draft"
   | "pending"
   | "resolved"
@@ -90,7 +92,7 @@ export interface DiscussionRow {
 const BARE = { author: null, at: null, location: null, badges: [], ownerLogin: null } as const;
 
 /** How a comment not yet on GitHub stands. One that may have been posted waits for the user, as a failed one does. */
-const queueBadges = (
+export const queueBadges = (
   comment: ConversationCommentPayload | ReviewCommentPayload,
 ): readonly DiscussionBadge[] => {
   if (!comment.local) return [];
@@ -307,6 +309,8 @@ export const discussionRows = async (
     lines.map(({ text }) => text),
     signal ? { signal } : {},
   );
+  // Plain text is matched at once, so nothing noticed the signal.
+  signal?.throwIfAborted();
   const rows: DiscussionRow[] = [];
   for (let at = 0; at < lines.length;) {
     const { source } = lines[at]!;
@@ -321,4 +325,27 @@ export const discussionRows = async (
     if (first) rows.push({ id: source.id, source, ...first, more: matches - 1 });
   }
   return { rows, timedOut };
+};
+
+/** The server's artifact matches as rows, one per line. `artifacts` is the list that was searched. */
+export const artifactRows = (
+  matches: readonly ArtifactSearchMatch[],
+  artifacts: readonly ArtifactSummary[],
+): DiscussionRow[] => {
+  const newest = new Map(artifacts.map((artifact) => [artifact.key, artifact.newest]));
+  return matches.map(({ key, fingerprint, line, excerpt, context }) => {
+    const version = newest.get(key);
+    const actor = version?.updatedBy ?? version?.createdBy;
+    const source: DiscussionSource = {
+      ...BARE,
+      id: `artifact:${key}`,
+      group: "artifacts",
+      body: excerpt.text,
+      target: { kind: "artifact", key, fingerprint, line, context },
+      author: actor?.login ?? null,
+      at: version?.updatedAt ?? version?.createdAt ?? null,
+      location: `${version?.title ?? key}:${line}`,
+    };
+    return { id: `${source.id}:${fingerprint}:${line}`, source, excerpt, line, more: 0 };
+  });
 };

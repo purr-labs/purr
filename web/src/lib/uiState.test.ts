@@ -244,6 +244,15 @@ describe("validated reads", () => {
     expect(global.darkTheme).toBeUndefined();
   });
 
+  it("keeps the discussion as a search mode, and no unknown one", async () => {
+    served = { global: { searchMode: "discussion" }, prs: {} };
+    await loadUiState();
+    expect(readGlobal().searchMode).toBe("discussion");
+    served = { global: { searchMode: "issues" }, prs: {} };
+    await loadUiState();
+    expect(readGlobal().searchMode).toBeUndefined();
+  });
+
   it("accepts valid theme family picks", async () => {
     served = { global: { lightTheme: "frost", darkTheme: "nord" }, prs: {} };
     await loadUiState();
