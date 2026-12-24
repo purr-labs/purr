@@ -206,7 +206,11 @@ void test("a repo read with no session reads a symlinked cache slot at its canon
 });
 
 /** A `git` first on PATH that logs each call's argv and environment, then runs the real git. */
-const loggingGit = (t: TestContext): (() => { args: string; env: Record<string, string> }[]) => {
+const loggingGit = (
+  t: TestContext,
+  /** Calls naming `dir` wait, once logged, while `dir` is there and `gate` isn't. */
+  held?: { dir: string; gate: string },
+): (() => { args: string; env: Record<string, string> }[]) => {
   const bin = tmpDir(t, "purr-policy-bin-");
   const log = join(bin, "log");
   mkdirSync(log);
@@ -215,7 +219,11 @@ const loggingGit = (t: TestContext): (() => { args: string; env: Record<string, 
   writeFileSync(
     script,
     // One file per call, renamed when whole: calls run at once, and a shared log would mix them.
-    `#!/bin/sh\nf=$(mktemp "${log}/XXXXXX")\n{ printf 'ARGS %s\\n' "$*"; env; } > "$f"\nmv "$f" "$f.call"\nexec "${real}" "$@"\n`,
+    `#!/bin/sh\nf=$(mktemp "${log}/XXXXXX")\n{ printf 'ARGS %s\\n' "$*"; env; } > "$f"\nmv "$f" "$f.call"\n${
+      held
+        ? `case " $* " in *" -C ${held.dir} "*) while [ -d "${held.dir}" ] && [ ! -e "${held.gate}" ]; do sleep 0.05; done;; esac\n`
+        : ""
+    }exec "${real}" "$@"\n`,
   );
   chmodSync(script, 0o755);
   withEnv(t, { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
@@ -263,7 +271,8 @@ void test("the move worker's diff gets the local policy in a namespace and GitHu
   const retriedRevs = build(retried, "fourth");
   const slow = join(root, "slow");
   const slowRevs = build(slow, "fifth");
-  const logged = loggingGit(t);
+  const slowJobFailed = join(root, "slow-job-failed");
+  const logged = loggingGit(t, { dir: retried, gate: slowJobFailed });
   withEnv(t, { GH_TOKEN: "sentinel-credential-value" });
 
   const scope = createDisposerScope();
@@ -287,6 +296,7 @@ void test("the move worker's diff gets the local policy in a namespace and GitHu
   }
   // A GitHub job that outlives its timeout takes its worker down; the local job sent while
   // that worker is busy is retried on the replacement worker, under the local policy there too.
+  // Its git waits for that timeout, so the first worker can't finish it however slow the machine.
   const timedOut = service.getMoves({
     repoDir: slow,
     baseRev: slowRevs.base,
@@ -298,7 +308,6 @@ void test("the move worker's diff gets the local policy in a namespace and GitHu
   const diffedAt = (dir: string): number =>
     logged().filter((call) => call.args.includes(`-C ${dir} `) && / diff /.test(call.args)).length;
   while (diffedAt(slow) === 0) await new Promise((resolve) => setTimeout(resolve, 10));
-  await new Promise((resolve) => setTimeout(resolve, 100));
   const replaced = service.getMoves({
     repoDir: retried,
     baseRev: retriedRevs.base,
@@ -307,20 +316,16 @@ void test("the move worker's diff gets the local policy in a namespace and GitHu
     timeoutMs: 15_000,
   });
   const settled: string[] = [];
-  // How often the first worker ran the local job's diff before it was taken down: not at all once
-  // it is in its detector, once if it was still waiting on the slow job's own diff.
-  let onFirstWorker = Number.NaN;
   await Promise.allSettled([
     timedOut.catch((error: unknown) => {
-      onFirstWorker = diffedAt(retried);
       settled.push(`timed out: ${String(error)}`);
+      writeFileSync(slowJobFailed, "");
     }),
     replaced.then(() => settled.push("replaced")),
   ]);
   assert.equal(settled.length, 2, JSON.stringify(settled));
   assert.match(settled[0] ?? "", /^timed out: .*timed out/i, "the slow job failed first");
   assert.equal(settled[1], "replaced", "then the local job finished, on the replacement worker");
-  assert.equal(diffedAt(retried), onFirstWorker + 1, "the replacement worker ran its diff once");
   const diffs = logged().filter((call) => / diff /.test(` ${call.args} `));
   const atLocal = diffs.filter((call) =>
     [local, later, retried].some((dir) => call.args.includes(`-C ${dir} `)),

@@ -507,14 +507,20 @@ describe("reader place: recycled chunks", TIMEOUT, () => {
     await settle(50);
     const late = allChunks()[4]!;
     expect(late.classList.contains("row-chunk-placeholder")).toBe(true);
+    let switches = 0;
+    const seen = new MutationObserver((records) => {
+      switches += records.length;
+    });
+    seen.observe(late, { attributeFilter: ["class"] });
     // In and out before the transition that mounts it renders.
     act(() => {
       report(late, true);
       report(late, false);
     });
-    await settle(50);
     // The mount is a transition: on a slow machine it can land after any fixed wait.
-    await vi.waitFor(() => expect(late.classList.contains("row-chunk-placeholder")).toBe(true));
+    await vi.waitFor(() => expect(switches).toBeGreaterThanOrEqual(2), { timeout: 5000 });
+    seen.disconnect();
+    expect(late.classList.contains("row-chunk-placeholder")).toBe(true);
   });
 
   it("an unmount waits for the correction session to end", async () => {

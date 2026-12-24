@@ -18,6 +18,9 @@ const BUDGET_MS = 50;
 /** Switches timed; the fastest counts, since a busy machine slows some of them but not all. */
 const RUNS = 5;
 
+/** Whole-cache scans one switch may make, however many diffs are cached. Every switch counts. */
+const MAX_SCANS = 40;
+
 /** The real clock, taken before the harness fakes timers (which freezes `performance`). */
 const now = performance.now.bind(performance);
 
@@ -47,8 +50,8 @@ describe("an account change over a large diff", () => {
     vi.restoreAllMocks();
   });
 
-  /** How long one switch takes in a fresh window holding `FILES` cached diffs. */
-  const timeSwitch = async (): Promise<number> => {
+  /** What one switch costs in a fresh window holding `FILES` cached diffs. */
+  const measureSwitch = async (): Promise<{ ms: number; scans: number }> => {
     reset();
     resetUi({ pr, tabs: [pr] });
     harness = createProductionHarness();
@@ -65,14 +68,24 @@ describe("an account change over a large diff", () => {
     client.setQueryData(identityQueryKey("prs", pr.locator), { identities: {} });
 
     await setAccountRevision("rev-B");
+    // `find` and `findAll` go through `getAll` too.
+    const scans = vi.spyOn(client.getQueryCache(), "getAll");
     const started = now();
     await handleAccountRevisionChange();
-    return now() - started;
+    const ms = now() - started;
+    const count = scans.mock.calls.length;
+    scans.mockRestore();
+    return { ms, scans: count };
   };
 
   it(`decides ${String(FILES)} cached file diffs within ${String(BUDGET_MS)} ms`, async () => {
     const elapsedMs: number[] = [];
-    for (let run = 0; run < RUNS; run++) elapsedMs.push(await timeSwitch());
+    for (let run = 0; run < RUNS; run++) {
+      const { ms, scans } = await measureSwitch();
+      expect(scans).toBeGreaterThan(0);
+      expect(scans).toBeLessThanOrEqual(MAX_SCANS);
+      elapsedMs.push(ms);
+    }
     expect(Math.min(...elapsedMs)).toBeLessThan(BUDGET_MS);
   });
 });
