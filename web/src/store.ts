@@ -57,6 +57,7 @@ import {
   EMPTY_DRAFT_META,
   fileDraftKey,
   flushActiveDrafts,
+  composerDraftKey,
   lineDraftKey,
   replyDraftKey,
   type DraftMeta,
@@ -206,6 +207,12 @@ export interface NoteFormTarget {
   /** The file it was opened in: the one its note is saved on, whatever is open by then. */
   path: string | null;
   panelId?: string;
+  /**
+   * What its row reads (`UnfinishedPlace.content`), recorded when it first renders: a push that
+   * refetches the file while the form is open changes neither its text nor the row the text is
+   * kept for.
+   */
+  content?: string;
 }
 
 /**
@@ -2783,7 +2790,14 @@ export const adoptPanelLayout = (panels: PanelLayout): void => {
 };
 
 /** Opens the whole-file comment composer for `path` (closing the line composer, if any). */
-export { conversationDraftKey, editDraftKey, fileDraftKey, lineDraftKey, replyDraftKey };
+export {
+  composerDraftKey,
+  conversationDraftKey,
+  editDraftKey,
+  fileDraftKey,
+  lineDraftKey,
+  replyDraftKey,
+};
 
 /**
  * Records unsent composer text (blur, unmount) with exact whitespace; blank text drops the entry
@@ -4366,8 +4380,21 @@ const withoutTraceForms = (
   ...(state.noteForm?.panelId === "rabbit-hole" ? { noteForm: null } : {}),
 });
 
+/** Says that the comment open on the trace's rows, about to close, stays a draft. */
+export const sayTraceCommentKept = (): void => {
+  const { composer, drafts } = useUi.getState();
+  if (composer?.panelId !== "rabbit-hole" || drafts[composerDraftKey(composer)] === undefined) {
+    return;
+  }
+  toast(`Unfinished comment on ${composer.path ?? ""}:${composer.line} kept in your unsent drafts`);
+};
+
 /** Closes the forms open on the trace's rows, their text kept: its rows are about to change. */
-export const closeTraceForms = (): void => useUi.setState(withoutTraceForms);
+export const closeTraceForms = (): void => {
+  flushActiveDrafts();
+  sayTraceCommentKept();
+  useUi.setState(withoutTraceForms);
+};
 
 export const closeRabbitHole = (): void => {
   useUi.setState((state) => {

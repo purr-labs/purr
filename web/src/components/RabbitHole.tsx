@@ -2735,9 +2735,9 @@ const RabbitHoleExplorerBody = ({
   useLayoutEffect(() => {
     if (formsIdentityRef.current === seedIdentity) return;
     formsIdentityRef.current = seedIdentity;
+    closeTraceForms();
     const form = openFormRef.current;
     if (form?.hasText()) toast(`Unfinished ${form.kind} kept on ${form.place}`);
-    closeTraceForms();
   }, [seedIdentity]);
 
   useEffect(() => () => splitDragCleanupRef.current?.(), []);

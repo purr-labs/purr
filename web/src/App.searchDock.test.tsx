@@ -1,7 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { QueryClient } from "@tanstack/react-query";
 
+import * as changedSymbols from "./components/ChangedSymbolsMenu.tsx";
 import { disposeFindController, findController } from "./lib/findController.ts";
 import { selectSearch, selectSearchOpen } from "./lib/searchTabs.ts";
 import { searchKey } from "./queries/keys.ts";
@@ -85,10 +86,16 @@ describe("the keyboard with search docked", () => {
     ["a mode button", modeButton],
   ])("gives %s no review shortcut", async (_name, target) => {
     await bootWithResults();
-    for (const key of ["j", "c", "n", "b", "m", "i"]) {
+    const symbols = vi.spyOn(changedSymbols, "toggleChangedSymbolsMenu").mockReturnValue(true);
+    for (const key of ["j", "c", "n", "b", "m", "i", "x"]) {
       expect([key, press(target(), key)]).toEqual([key, true]);
     }
     press(target(), "Enter", { metaKey: true });
+    press(target(), "O", { metaKey: true, shiftKey: true });
+    expect(symbols).not.toHaveBeenCalled();
+    onDiff("O", { metaKey: true, shiftKey: true });
+    expect(symbols).toHaveBeenCalledTimes(1);
+    symbols.mockRestore();
     const ui = useUi.getState();
     expect(ui.path).toBe("a.ts");
     expect(ui.composer).toBeNull();

@@ -5206,6 +5206,7 @@ describe("adding comments on inactive left split panes in multiple split panes",
       side: "RIGHT",
       line: 7,
       path: "src/widget.ts",
+      content: expect.any(String),
     });
     expect(document.querySelector("[data-note-form]")).toBeTruthy();
   });

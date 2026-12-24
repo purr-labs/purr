@@ -2315,6 +2315,7 @@ describe("RabbitHole M7 clarity, leak-free shortcuts, scope sync & unified compo
       side: "RIGHT",
       line: 159,
       panelId: "rabbit-hole",
+      content: "verify-blob-111",
     });
   });
 });

@@ -6,6 +6,7 @@
 
 import type { DiffFile, DiffHunk, DiffLine, DiffResponse, Side } from "@purr/api-types";
 
+import type { DraftPlacements } from "./drafts.ts";
 import type { Coverage, effectiveCoverage, WriteBounds } from "./reviewProgress.ts";
 
 export interface RenderedFindModel {
@@ -68,6 +69,8 @@ export interface ReviewModel {
     startSide?: Side;
     rightStartLine?: number;
   };
+  /** Where the file's saved line drafts stand on these rows, as of the call. */
+  placedDrafts?: () => DraftPlacements;
   renderedFind?: RenderedFindModel;
   renderedNav?: RenderedNavModel;
   /** Confirmed displayed symbol expansion IDs (`splicedSymbols`) for this table (§3). */
