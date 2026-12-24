@@ -218,13 +218,16 @@ void test("helper: every color-scheme meta's content goes along, in tree order",
 });
 
 void test("helper: run again in its document, it still sends one link and one Escape per press", async () => {
-  const { win, doc, posted, settle, click } = runHelper('<a href="https://example.com/x">x</a>');
+  const { win, doc, posted, guard, settle, click } = runHelper(
+    '<a href="https://example.com/x">x</a>',
+  );
   await settle();
   // As a page that re-inserts its scripts does.
   const again = doc.createElement("script");
   again.textContent = helper.replace(/^<script>|<\/script>$/g, "");
   doc.head.append(again);
   await settle();
+  assert.equal(guard.length, 2, "both runs said hello");
   const press = async (): Promise<void> => {
     doc.body.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await settle();
