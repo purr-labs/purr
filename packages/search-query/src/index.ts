@@ -19,6 +19,7 @@ export {
   pathPatternProblem,
   pathPatternProblemText,
   pathPatternSegments,
+  pathPatternTokens,
   splitPathPatterns,
   unescapePathPattern,
   type PathPatternProblem,

@@ -13,24 +13,54 @@ export type PathPatternProblem = {
 export const MAX_PATH_FILTER_LENGTH = 1000;
 
 /**
- * One piece of a pattern: an escaped character, a whole `[…]` class (a `]`
- * first in it is a member), an unclosed `[` with all that follows it, or any
- * other character. So a lone backslash is the last character. Taking the rest
- * at an unclosed `[` keeps reading linear: no later `[` looks for a `]` again.
+ * One piece of a pattern: an escaped character, a whole `[…]` class, an
+ * unclosed `[` with all that follows it, or any other character. So a
+ * character that is a lone backslash is the last one.
  */
-const TOKEN_RE =
-  /\\[\s\S]|\[(?:[!^]|(?![!^]))(?:\\[\s\S]|[^\\])(?:\\[\s\S]|[^\\\]])*\]|(?<unclosed>\[[\s\S]*)|[\s\S]/g;
+export type PathPatternToken =
+  | { kind: "escape" | "character" | "unclosed"; text: string }
+  /** `members` is what stands between the brackets, without the `!` or `^` of a negated one. */
+  | { kind: "class"; text: string; negated: boolean; members: string };
 
-interface Token {
-  text: string;
-  unclosed: boolean;
-}
+/** The token at `start` of `pattern`, which is before its end. */
+const tokenAt = (pattern: string, start: number): PathPatternToken => {
+  const { length } = pattern;
+  /** Past the character at `at`, or past the two of an escape. */
+  const after = (at: number): number => at + (pattern[at] === "\\" ? 2 : 1);
+  if (pattern[start] !== "[") {
+    const end = after(start);
+    return end - start === 2 && end <= length
+      ? { kind: "escape", text: pattern.slice(start, end) }
+      : { kind: "character", text: pattern.slice(start, end) };
+  }
+  const negated = pattern[start + 1] === "!" || pattern[start + 1] === "^";
+  const from = start + (negated ? 2 : 1);
+  // The first is a member whatever it is, a `]` too.
+  let at = after(from);
+  while (at < length && pattern[at] !== "]") at = after(at);
+  if (at >= length) return { kind: "unclosed", text: pattern.slice(start) };
+  return {
+    kind: "class",
+    text: pattern.slice(start, at + 1),
+    negated,
+    members: pattern.slice(from, at),
+  };
+};
 
-const tokensOf = (pattern: string): Token[] =>
-  Array.from(pattern.matchAll(TOKEN_RE), ({ 0: text, groups }) => ({
-    text,
-    unclosed: groups?.["unclosed"] !== undefined,
-  }));
+/**
+ * The pieces of `pattern`, in order. The one reader of its syntax. It takes
+ * linear time: an unclosed `[` takes the rest, so no later one looks for a `]`.
+ */
+export const pathPatternTokens = (pattern: string): PathPatternToken[] => {
+  const tokens: PathPatternToken[] = [];
+  let at = 0;
+  while (at < pattern.length) {
+    const token = tokenAt(pattern, at);
+    tokens.push(token);
+    at += token.text.length;
+  }
+  return tokens;
+};
 
 /** An unescaped space: an escaped one is a longer token. */
 const isSpace = (text: string | undefined): boolean => text !== undefined && /^\s$/.test(text);
@@ -52,7 +82,7 @@ export const splitPathPatterns = (raw: string): string[] => {
     if (to > from) entries.push(entry.slice(from, to).join(""));
     entry = [];
   };
-  for (const { text: token } of tokensOf(raw)) {
+  for (const { text: token } of pathPatternTokens(raw)) {
     if (token === "," && depth === 0) {
       end();
       continue;
@@ -80,7 +110,7 @@ export const pathPatternAlternatives = (entry: string): string[] | null => {
   // The open braces, outermost first: the alternatives read so far, and what stood before.
   const open: { before: string[]; done: string[] }[] = [];
   let current = [""];
-  for (const { text } of tokensOf(entry)) {
+  for (const { text } of pathPatternTokens(entry)) {
     const brace = open.at(-1);
     if (text === "{") {
       open.push({ before: current, done: [] });
@@ -107,7 +137,7 @@ export const unescapePathPattern = (text: string): string => text.replace(/\\([\
 /** One alternative's names, split at each `/` outside a class, escaped or not. */
 export const pathPatternSegments = (alternative: string): string[] => {
   const segments = [""];
-  for (const { text } of tokensOf(alternative)) {
+  for (const { text } of pathPatternTokens(alternative)) {
     if (text === "/" || text === "\\/") segments.push("");
     else segments[segments.length - 1] += text;
   }
@@ -121,9 +151,9 @@ const leavesRepository = (alternative: string): boolean => {
 
 const problemOf = (entry: string): PathPatternProblem["reason"] | null => {
   let depth = 0;
-  for (const { text: token, unclosed } of tokensOf(entry)) {
+  for (const { kind, text: token } of pathPatternTokens(entry)) {
     if (token === "\\") return "trailing-backslash";
-    if (unclosed) return "unclosed-bracket";
+    if (kind === "unclosed") return "unclosed-bracket";
     if (token === "{") depth += 1;
     else if (token === "}" && depth > 0) depth -= 1;
   }
