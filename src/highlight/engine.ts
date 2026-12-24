@@ -30,6 +30,7 @@ import {
   findFunctionParameters,
   findValueType,
   findFunctionReturns,
+  findFieldType,
   findFileClasses,
   findVerifiedCallSites,
   sliceFlowInAst,
@@ -1414,6 +1415,12 @@ export const createEngine = ({
           return {
             mode: "valueType",
             valueType: findValueType(root, scopeTree, query.line, query.name, query.index),
+          };
+        }
+        if (query.mode === "fieldType") {
+          return {
+            mode: "fieldType",
+            valueType: findFieldType(root, scopeTree, query.className, query.name),
           };
         }
         return {

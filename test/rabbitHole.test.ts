@@ -6403,6 +6403,148 @@ void test("a type parameter is told from a type of the same name", async () => {
   assert.deepEqual(await rust("sdk::Client"), ["id heuristic"]);
 });
 
+void test("a call through a field reaches the method of the field's type", async () => {
+  const exact = ["id exact"];
+  const either = ["id heuristic", "zz heuristic"];
+  const from = async (files: Record<string, string>): Promise<string[]> =>
+    (await calledFrom(files)).toSorted();
+
+  const go = (types: string, call = "s.client", head = "(s *service) run"): Promise<string[]> =>
+    from({
+      "a.go": `package p\n${GO_TYPES}${types}\nfunc ${head}(§x int) {\n\t${call}.fetch(x)\n}\n`,
+    });
+  const service = "type service struct {\n\ta, client *client\n}";
+  assert.deepEqual(await go(service), exact);
+  assert.deepEqual(await go(service, "self.client", "(self *service) run"), exact);
+  assert.deepEqual(
+    await go(`${service}\ntype app struct{ svc service }`, "s.svc.client", "(s *app) run"),
+    exact,
+  );
+  assert.deepEqual(
+    await go("type service struct {\n\topts struct{ client *other }\n\tclient *client\n}"),
+    exact,
+  );
+  for (const type of [
+    "type base struct{ client *client }\ntype service struct{ base }",
+    "type service struct{ client []client }",
+    "type doer interface{ fetch(int) }\ntype service struct{ client doer }",
+  ]) {
+    assert.deepEqual(await go(type), either, type);
+  }
+  assert.deepEqual(await go(service, "s.client[0]"), either);
+
+  const ts = (body: string): Promise<string[]> => from({ "a.ts": `${TS_TYPES}${body}\n` });
+  const run = "run(§x: any) { this.client.fetch(x); }";
+  for (const field of [
+    "private client?: Client | null;",
+    "client = new Client();",
+    "constructor(private readonly client: Client) {}",
+    "client; constructor() { this.client = new Client(); }",
+  ]) {
+    assert.deepEqual(await ts(`class S { ${field} ${run} }`), exact, field);
+  }
+  for (const field of [
+    "client: any = new Client();",
+    "client: Client | Other;",
+    "client = new Client(); reset() { this.client = new Other(); }",
+    "constructor(client: Client) {}",
+    "opts: { client: Client };",
+  ]) {
+    assert.deepEqual(await ts(`class S { ${field} ${run} }`), either, field);
+  }
+  assert.deepEqual(await ts(`class S<Client> { client: Client; ${run} }`), either);
+  assert.deepEqual(
+    await ts("class S { client: Client; run(§x: any) { this[client].fetch(x); } }"),
+    either,
+  );
+  assert.deepEqual(await ts(`class S { client: Client; make() { return { ${run} }; } }`), either);
+  assert.deepEqual(
+    await ts("interface S { client: Client }\nfunction run(s: S, §x: any) { s.client.fetch(x); }"),
+    exact,
+  );
+
+  const python = (body: string): Promise<string[]> =>
+    from({
+      "a.py": `${PY_TYPES}class S:\n${body}    def run(self, §x):\n        self.api.fetch(x)\n`,
+    });
+  const init = "    def __init__(self, given: client, any=None):\n        self.api = ";
+  assert.deepEqual(await python("    api: client\n"), exact);
+  assert.deepEqual(await python(`${init}client()\n`), exact);
+  assert.deepEqual(await python(`${init}given\n`), exact);
+  assert.deepEqual(await python(`${init}any\n`), either);
+
+  const java = `class Other { void fetch(int zz) {} }\nclass Client { void fetch(int id) {} }\n`;
+  const inJava = "void run(int §x) { this.client.fetch(x); }";
+  assert.deepEqual(
+    await from({ "A.java": `${java}class S { Client a, client; ${inJava} }\n` }),
+    exact,
+  );
+  assert.deepEqual(
+    await from({ "A.java": `${java}record S(Client client) { ${inJava} }\n` }),
+    exact,
+  );
+
+  // The type and its field may each be in a file of their own.
+  assert.deepEqual(
+    await from({
+      "c.ts": "export class Client { fetch(id: any) {} }\n",
+      "s.ts": 'import { Client } from "./c";\nexport class S { client: Client }\n',
+      "a.ts":
+        'import { S } from "./s";\nclass Other { fetch(zz: any) {} }\nfunction run(s: S, §x: any) { s.client.fetch(x); }\n',
+    }),
+    exact,
+  );
+
+  // Another type's method doesn't get the caller, unless only assignments say what the field holds.
+  const other = "class Other { fetch(§zz: any) {} }\nclass Client { fetch(id: any) {} }\n";
+  const callers = (field: string): Promise<string[]> =>
+    passedTo({ "a.ts": `${other}class S { ${field} run(x: any) { this.client.fetch(x); } }\n` });
+  assert.deepEqual(await callers("client: Client;"), []);
+  assert.deepEqual(await callers("client = new Client();"), ["x heuristic"]);
+});
+
+void test("a Go import says which package's type is meant", async () => {
+  const pkg = (name: string, param: string): string =>
+    `package ${name}\ntype Client struct{}\nfunc (*Client) Fetch(${param} int) {}\nfunc New() (*Client, error) { return nil, nil }\n`;
+  const either = ["id heuristic", "no heuristic"];
+  const run = async (
+    path: string,
+    { files = {}, body = "" }: { files?: Record<string, string>; body?: string } = {},
+  ): Promise<string[]> =>
+    (
+      await calledFrom({
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "sdk/sdk.go": pkg("sdk", "id"),
+        "old/old.go": pkg("old", "no"),
+        "p/p.go": `package p\nimport "${path}"\nfunc run(${body ? "" : "c *sdk.Client, "}§x int) {\n${body}\tc.Fetch(x)\n}\n`,
+        ...files,
+      })
+    ).toSorted();
+  assert.deepEqual(await run("example.com/m/sdk"), ["id exact"]);
+  assert.deepEqual(await run("example.com/m/sdk", { body: "\tc, err := sdk.New()\n" }), [
+    "id exact",
+  ]);
+  assert.deepEqual(
+    await run("example.com/m/sdk", { body: "\tsdk := open()\n\tc := sdk.New()\n" }),
+    either,
+  );
+  // One from outside isn't the project's, even where a folder is called the same.
+  assert.deepEqual(await run("other.org/sdk"), either);
+  const another = pkg("old", "no").replaceAll("Client", "Other");
+  assert.deepEqual(await run("other.org/sdk", { files: { "old/old.go": another } }), either);
+  // A module inside another has its own path, and so has a copy of one.
+  assert.deepEqual(
+    await run("in.org/s/sdk", { files: { "sdk/go.mod": "module in.org/s/sdk\n" } }),
+    ["id exact"],
+  );
+  assert.deepEqual(
+    await run("ext.org/sdk", { files: { "vendor/ext.org/sdk/a.go": pkg("sdk", "own") } }),
+    ["own exact"],
+  );
+  // Without a `go.mod`, the path doesn't tell.
+  assert.deepEqual(await run("example.com/m/sdk", { files: { "go.mod": "" } }), either);
+});
+
 void test("a value goes before a type of the same name", async () => {
   assert.deepEqual(
     await calledFrom({
