@@ -3824,10 +3824,17 @@ export interface PathRead {
 }
 
 /**
+ * What git's message has on a line before a path it prints: "file <path> has
+ * only 1 line", "no such path <path> in …", "path '<path>' does not exist".
+ */
+const BEFORE_PATH = /(?:^|\n)(?:fatal|error): (?:[^\n]* )?(?:file|path) '?$/;
+
+/**
  * Whether `line`, at `index` of git's message, is text of `path`: git prints a
  * requested path unquoted, so one with a newline can put a line of its own
- * there. The path has to be printed around it, in full or up to where git cut
- * a long message short.
+ * there. The path has to be printed around it, after words that announce one,
+ * in full or up to where git cut a long message short. Without those words, two
+ * of git's own lines can happen to read like the path.
  */
 const isEchoed = (stderr: string, index: number, line: string, path: string): boolean => {
   // git prints a control character other than tab and newline as `?`.
@@ -3841,7 +3848,7 @@ const isEchoed = (stderr: string, index: number, line: string, path: string): bo
     at = printed.indexOf(`\n${line}`, at + 1)
   ) {
     const start = index - 1 - at;
-    if (start < 0) continue;
+    if (start < 0 || !BEFORE_PATH.test(message.slice(0, start))) continue;
     let length = 0;
     while (length < printed.length && message[start + length] === printed[length]) length++;
     if (length <= at + line.length) continue;

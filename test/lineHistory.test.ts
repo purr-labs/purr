@@ -402,13 +402,23 @@ void test("a missing older blob its file is named after pauses as unavailable", 
   const old = lines("one();", "two();");
   repo.commit({ "old.ts": old }, "a");
   const oid = repo.git("rev-parse", "HEAD:old.ts");
-  // The name holds what git says of the blob, but git doesn't print the name here.
-  const name = `x\nfatal: could not fetch ${oid}.ts`;
-  repo.commit({ [name]: old }, "b");
-  const c = repo.commit({ [name]: lines("one();", "two(2);") }, "c");
-  const clone = partialClone(t, repo, { hydrate: [`${c}:${name}`] });
-  const result = await step({ rev: c, path: name, line: 2 }, await contextFor(t, clone));
-  assert.equal(reasonOf(result), "unavailable");
+  // The names hold what git says of the blob, but git doesn't print them here. The second is in
+  // its message all the same, across a warning's end ("may not be available") and the next line.
+  const names = [`x\nfatal: could not fetch ${oid}.ts`, `available\nfatal: could not fetch ${oid}`];
+  const named = (text: string): Record<string, string> =>
+    Object.fromEntries(names.map((name) => [name, text]));
+  repo.commit(named(old), "b");
+  const c = repo.commit(named(lines("one();", "two(2);")), "c");
+  const clone = partialClone(t, repo, { hydrate: names.map((name) => `${c}:${name}`) });
+  const ctx = await contextFor(t, clone);
+  for (const name of names) {
+    const result = await step({ rev: c, path: name, line: 2 }, ctx);
+    assert.equal(reasonOf(result), "unavailable", name);
+  }
+  // Whichever git runs here: 2.43 prints that warning.
+  const message = `warning: lazy fetching disabled; some objects may not be available\nfatal: could not fetch ${oid} from promisor remote\n`;
+  const read = { rev: c, path: names[1]! };
+  assert.equal(await readFailure(message, [read], { dir: clone }), "missing");
 });
 
 void test("a missing blob from before a rename pauses as unavailable", async (t) => {
