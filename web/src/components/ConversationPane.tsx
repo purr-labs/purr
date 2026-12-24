@@ -37,9 +37,11 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { cx, sva } from "styled-system/css";
 import { button } from "styled-system/recipes";
 import type {
@@ -75,6 +77,7 @@ import { UserHoverTrigger } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { CommentDiscussionIcon } from "./icons.tsx";
+import { MatchOverlay } from "./MatchOverlay.tsx";
 import { MergeBox } from "./MergeBox.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
 import { ActingAs } from "./ActingAs.tsx";
@@ -92,8 +95,14 @@ import { conversationDraftKey, toast, toggleConversation, useUi } from "../store
 import { withShortcut } from "../lib/shortcuts.ts";
 import { sessionHasCommit } from "../lib/scope.ts";
 import { createBlockHeights } from "../lib/blockHeights.ts";
+import { conversationFind, FIND_EXPAND_EVENT } from "../lib/conversationFind.ts";
 import { useWidthHold } from "../lib/widthHold.ts";
-import { createPlaceKeeper, PlaceDiv, PlaceKeeperContext } from "../lib/placeKeeper.ts";
+import {
+  createPlaceKeeper,
+  PlaceDiv,
+  PlaceKeeperContext,
+  usePlaceBlock,
+} from "../lib/placeKeeper.ts";
 
 const conversationRecipe = sva({
   slots: [
@@ -298,6 +307,9 @@ const conversationRecipe = sva({
       display: "flex",
       flexDirection: "column",
       gap: "1",
+      "&[hidden]": {
+        display: "none",
+      },
     },
     timelineCommitRow: {
       display: "flex",
@@ -432,7 +444,7 @@ const ConversationComment = ({
     <div className={convoClasses.commentCardWrap}>
       <div data-comment-card="" className={convoClasses.commentCard}>
         <header className={convoClasses.commentHeader}>
-          <span className={convoClasses.authorMeta}>
+          <span data-find-parts="" className={convoClasses.authorMeta}>
             {comment.author ? (
               <UserHoverTrigger
                 login={comment.author}
@@ -639,7 +651,7 @@ const TimelineRow = ({
   children?: ReactNode;
 }): ReactNode => (
   <div data-timeline-event="" className={convoClasses.timelineEvent}>
-    <div data-timeline-summary="" className={convoClasses.timelineSummary}>
+    <div data-timeline-summary="" data-find-parts="" className={convoClasses.timelineSummary}>
       <span className={convoClasses.timelineGlyph} aria-hidden="true">
         {glyph}
       </span>
@@ -850,9 +862,9 @@ const TimelineCommitRow = ({
   // row saying why.
   const linkOut = !inPr && repoUrl !== null;
   const label = (
-    <>
+    <span data-find-text="">
       <code>{commit.short}</code> {commit.messageHeadline}
-    </>
+    </span>
   );
   const control = linkOut ? (
     <a
@@ -874,7 +886,7 @@ const TimelineCommitRow = ({
     </button>
   );
   return (
-    <li className={convoClasses.timelineCommitRow}>
+    <li data-find-parts="" className={convoClasses.timelineCommitRow}>
       {/* The app's own tooltip, never a native `title` (see README): hover-intent
           delayed, styled, and — for the disabled button — hoverable at all, which
           a disabled control's own events are not. */}
@@ -900,6 +912,21 @@ const TimelineCommitsPushed = ({
   event: TimelineEventPayload & { type: "commits_pushed" };
 }): ReactNode => {
   const [expanded, setExpanded] = useState(false);
+  // Find counts a collapsed run's commits, so while its bar is open they are in the page, hidden.
+  const findOpen = useSyncExternalStore(
+    conversationFind.subscribe,
+    () => conversationFind.getSnapshot().open,
+  );
+  const collapsed = findOpen && !expanded;
+  const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    const list = listRef.current;
+    if (!collapsed || !list) return undefined;
+    // At once: find scrolls to the match as soon as the event returns.
+    const expand = (): void => flushSync(() => setExpanded(true));
+    list.addEventListener(FIND_EXPAND_EVENT, expand);
+    return () => list.removeEventListener(FIND_EXPAND_EVENT, expand);
+  }, [collapsed]);
   const count = event.commits.length;
   return (
     <TimelineRow
@@ -918,8 +945,13 @@ const TimelineCommitsPushed = ({
         </>
       }
     >
-      {expanded && (
-        <ul className={convoClasses.timelineCommitList}>
+      {(expanded || collapsed) && (
+        <ul
+          ref={listRef}
+          className={convoClasses.timelineCommitList}
+          hidden={collapsed}
+          data-find-collapsed={collapsed ? "" : undefined}
+        >
           {event.commits.map((commit) => (
             <TimelineCommitRow key={commit.oid} commit={commit} />
           ))}
@@ -1415,6 +1447,12 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
   );
 };
 
+/** The outlines of the find bar's matches, beside the text they sit on. */
+const ConversationMatches = ({ root }: { root: RefObject<Element | null> }): ReactNode => {
+  const ranges = useSyncExternalStore(conversationFind.subscribe, conversationFind.ranges);
+  return <MatchOverlay root={root} ranges={ranges} />;
+};
+
 /**
  * The conversation document itself. Named `Overview` since the days it was a
  * scope rendered inside every diff panel; `ConversationPane` below is the
@@ -1424,46 +1462,59 @@ const Overview = ({ overviewClass }: { overviewClass: string }): ReactNode => {
   const session = useSession().data;
   const review = useReview().data;
   const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // The document is the keeper's root block, as the diff pane's DocumentRoot: a part
+  // arriving, leaving or replaced above the reader is a change under a block the keeper
+  // knows, not a new baseline or an unplaced departure.
+  const documentRef = useRef<HTMLDivElement>(null);
+  usePlaceBlock(documentRef, { kind: "block" });
   if (!session) return null;
   const quoteReply = (body: string): void => {
     insertMarkdownQuote(replyTextareaRef.current, conversationDraftKey(), body);
   };
   return (
-    // The document is the keeper's root block, as the diff pane's DocumentRoot: a part
-    // arriving, leaving or replaced above the reader is a change under a block the keeper
-    // knows, not a new baseline or an unplaced departure.
-    <PlaceDiv data-overview="" className={overviewClass}>
-      <PlaceDiv data-conversation-block="">
-        <PrDescription onQuoteReply={quoteReply} />
-      </PlaceDiv>
-      <PlaceDiv data-conversation-block="">
-        <ArtifactsSummaryCard />
-      </PlaceDiv>
-      <div className={convoClasses.hrWrap}>
-        <hr className={convoClasses.hr} />
-      </div>
-      {review?.timelineError && (
-        <PlaceDiv data-conversation-block="">
-          <div className={convoClasses.reviewError} role="alert">
-            Couldn't load the timeline — {review.timelineError}
-          </div>
+    <>
+      <div ref={documentRef} data-overview="" className={overviewClass}>
+        <PlaceDiv data-conversation-block="" data-conversation-item="description">
+          <PrDescription onQuoteReply={quoteReply} />
         </PlaceDiv>
-      )}
-      {overviewRows(review?.conversation ?? [], review?.timeline ?? []).map((row) =>
-        row.kind === "comment" ? (
-          <PlaceDiv key={row.comment.id} data-conversation-block="">
-            <ConversationComment comment={row.comment} onQuoteReply={quoteReply} />
+        <PlaceDiv data-conversation-block="">
+          <ArtifactsSummaryCard />
+        </PlaceDiv>
+        <div className={convoClasses.hrWrap}>
+          <hr className={convoClasses.hr} />
+        </div>
+        {review?.timelineError && (
+          <PlaceDiv data-conversation-block="">
+            <div className={convoClasses.reviewError} role="alert">
+              Couldn't load the timeline — {review.timelineError}
+            </div>
           </PlaceDiv>
-        ) : (
-          <PlaceDiv key={row.event.id} data-conversation-block="">
-            <TimelineEvent event={row.event} onQuoteReply={quoteReply} />
-          </PlaceDiv>
-        ),
-      )}
-      <PlaceDiv data-conversation-block="">
-        <ConversationReply textareaOutRef={replyTextareaRef} />
-      </PlaceDiv>
-    </PlaceDiv>
+        )}
+        {overviewRows(review?.conversation ?? [], review?.timeline ?? []).map((row) =>
+          row.kind === "comment" ? (
+            <PlaceDiv
+              key={row.comment.id}
+              data-conversation-block=""
+              data-conversation-item={`comment:${row.comment.id}`}
+            >
+              <ConversationComment comment={row.comment} onQuoteReply={quoteReply} />
+            </PlaceDiv>
+          ) : (
+            <PlaceDiv
+              key={row.event.id}
+              data-conversation-block=""
+              data-conversation-item={`event:${row.event.id}`}
+            >
+              <TimelineEvent event={row.event} onQuoteReply={quoteReply} />
+            </PlaceDiv>
+          ),
+        )}
+        <PlaceDiv data-conversation-block="">
+          <ConversationReply textareaOutRef={replyTextareaRef} />
+        </PlaceDiv>
+      </div>
+      <ConversationMatches root={documentRef} />
+    </>
   );
 };
 

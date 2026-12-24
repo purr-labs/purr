@@ -967,6 +967,18 @@ describe("find and occurrence marks stay readable on every surface", () => {
     );
   });
 
+  it("paints the conversation's matches with the same fills and underline", () => {
+    const diff = read("styles/diff-canvas.css");
+    for (const [name, fill] of [
+      ["purr-conversation-find", "--find-match-bg"],
+      ["purr-conversation-find-current", "--find-current-bg"],
+    ]) {
+      const rule = ruleBody(`::highlight(${name})`, diff);
+      expect(rule).toContain(`background-color: var(${fill})`);
+      expect(rule).toContain("text-decoration: underline solid var(--accent)");
+    }
+  });
+
   it("distinguishes search and occurrence marks even when their fills resemble a diff tint", () => {
     const diff = read("styles/diff-canvas.css");
     expect(ruleBody("mark.find-match", diff)).toContain(
