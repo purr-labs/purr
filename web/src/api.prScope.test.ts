@@ -426,6 +426,26 @@ describe("PR-scoped requests", () => {
       ]);
     });
 
+    it.each(["artifacts/search", "artifacts/load", "repo/octo/purr/highlight/bulk"])(
+      "a read sent as POST (%s) goes again, or is discarded, as a GET is",
+      async (tail) => {
+        let answer = acting();
+        const net = server((call) => {
+          if (call.path === `${PR}/acting`) return json(answer, 200, answer.revision);
+          return call.headers["X-Purr-Identity"] === answer.identityKey
+            ? json({ ok: true }, 200, answer.revision)
+            : refused(answer.revision);
+        });
+        await ensureActing(ref);
+        answer = acting({ identityKey: "u-other" });
+        await expect(post(`${PR}/${tail}`, {})).resolves.toEqual({ ok: true });
+        expect(net.to(tail)).toHaveLength(2);
+        answer = acting({ identityKey: "u-home", revision: "rev-home" });
+        await expect(post(`${PR}/${tail}`, {})).rejects.toBeInstanceOf(DiscardedResponseError);
+        expect(net.to(tail)).toHaveLength(3);
+      },
+    );
+
     it("a write is refused, never sent again as the new identity", async () => {
       let answer = acting();
       const net = server((call) => {

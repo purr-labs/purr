@@ -14,6 +14,7 @@ import {
 } from "@purr/api-types";
 import {
   ApiError,
+  DiscardedResponseError,
   IncarnationEndedError,
   api,
   apiBytes,
@@ -243,6 +244,21 @@ describe("binding incarnation adoption", () => {
       "i1",
     ]);
   });
+
+  it.each(["artifacts/search", "artifacts/load", "repo/octo/purr/highlight/bulk"])(
+    "a read sent as POST (%s) whose binding moved while it waited is never sent",
+    async (tail) => {
+      let live = "i1";
+      const net = server((path) => json(path === `${PR}/acting` ? acting() : {}, live));
+      await ensureActing(ref);
+      live = "i2";
+      staleActing(prKey(ref));
+      await expect(post(`${PR}/${tail}`, {})).rejects.toBeInstanceOf(DiscardedResponseError);
+      expect(net.to(tail)).toHaveLength(0);
+      // Issued again, under the binding as it is now, it goes out.
+      await expect(post(`${PR}/${tail}`, {})).resolves.toEqual({});
+    },
+  );
 
   it("a write names the incarnation of the binding its gesture captured, not the PR's at send", async () => {
     let live = "i1";
