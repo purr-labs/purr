@@ -8,6 +8,7 @@ import type { CommitDetailPayload, DiffResponse } from "@purr/api-types";
 import { fixtureRef, makeSession, renderWithData, resetUi, testRef } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
+import { selectSearchOpen } from "../lib/searchTabs.ts";
 import { findController } from "../lib/findController.ts";
 import { COMMIT_MAIN_PANEL_ID } from "../lib/findSources.ts";
 import { CommitViewer } from "./CommitViewer.tsx";
@@ -1108,7 +1109,7 @@ it.each(["split", "unified"] as const)(
     expect(container.querySelectorAll("mark.find-match")).toHaveLength(2);
     expect(container.querySelectorAll("mark.find-current")).toHaveLength(1);
     fireEvent.click(screen.getByText("Search whole file…"));
-    expect(useUi.getState().searchPanelOpen).toBe(true);
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
   },
 );
 

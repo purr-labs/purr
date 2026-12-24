@@ -30,6 +30,7 @@ import {
 } from "../test/fixtures.tsx";
 import { movePointerOnto, slideUnderPointer } from "../test/pointer.ts";
 import { useUi } from "../store.ts";
+import { selectSearch, selectSearchMode, selectSearchOpen } from "../lib/searchTabs.ts";
 import { setupSelectionOccurrences } from "../lib/selectionOccurrences.ts";
 import { clampPeekPosition, pointInsideTokenRect, useDefinitionPeek } from "./DefinitionPeek.tsx";
 import { DiffPane } from "./DiffPane.tsx";
@@ -1039,9 +1040,9 @@ describe("DefinitionPeek and ⌘-hover / ⌘-click / F12", () => {
     // Pressing 's' opens Find uses (whole-tree search pre-filled with /\breport\b/)
     fireEvent.keyDown(document, { key: "s" });
     expect(document.querySelector("[data-definition-peek]")).toBeNull();
-    expect(useUi.getState().searchPanelOpen).toBe(true);
-    expect(useUi.getState().searchMode).toBe("repo");
-    expect(useUi.getState().searchPrefill).toEqual({
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
+    expect(selectSearchMode(useUi.getState())).toBe("repo");
+    expect(selectSearch(useUi.getState())).toMatchObject({
       query: String.raw`/\breport\b/`,
       path: null,
     });
@@ -1463,9 +1464,9 @@ describe("DefinitionPeek and ⌘-hover / ⌘-click / F12", () => {
       const reportToolbar = screen.getByRole("toolbar", { name: "Actions for report" });
       fireEvent.click(within(reportToolbar).getByRole("button", { name: "Find uses" }));
 
-      expect(useUi.getState().searchPanelOpen).toBe(true);
-      expect(useUi.getState().searchMode).toBe("repo");
-      expect(useUi.getState().searchPrefill).toEqual({
+      expect(selectSearchOpen(useUi.getState())).toBe(true);
+      expect(selectSearchMode(useUi.getState())).toBe("repo");
+      expect(selectSearch(useUi.getState())).toMatchObject({
         query: String.raw`/\breport\b/`,
         path: null,
       });
@@ -1929,8 +1930,8 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
         });
         const second = await screen.findByRole("toolbar", { name: "Actions for attempt" });
         fireEvent.click(within(second).getByRole("button", { name: "Find uses" }));
-        expect(useUi.getState().searchPanelOpen).toBe(true);
-        expect(useUi.getState().searchPrefill).toEqual({
+        expect(selectSearchOpen(useUi.getState())).toBe(true);
+        expect(selectSearch(useUi.getState())).toMatchObject({
           query: String.raw`/\battempt\b/`,
           path: null,
         });
@@ -2130,9 +2131,9 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
         ),
       );
       fireEvent.keyDown(document, { key: "s" });
-      expect(useUi.getState().searchPanelOpen).toBe(true);
-      expect(useUi.getState().searchMode).toBe("repo");
-      expect(useUi.getState().searchPrefill).toEqual({
+      expect(selectSearchOpen(useUi.getState())).toBe(true);
+      expect(selectSearchMode(useUi.getState())).toBe("repo");
+      expect(selectSearch(useUi.getState())).toMatchObject({
         query: String.raw`/\bbackoffDelay\b/`,
         path: null,
       });

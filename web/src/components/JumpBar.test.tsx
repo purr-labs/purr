@@ -16,7 +16,8 @@ import {
 import { queryClient } from "../queryClient.ts";
 import { readGlobal } from "../lib/uiState.ts";
 import { beginNav, isCurrent } from "../navTransaction.ts";
-import { useUi } from "../store.ts";
+import { openSearch, useUi } from "../store.ts";
+import { selectSearchOpen } from "../lib/searchTabs.ts";
 import { JumpBar } from "./JumpBar.tsx";
 import { iconText } from "../test/iconText.ts";
 
@@ -117,19 +118,19 @@ describe("JumpBar's History button", () => {
     expect(useUi.getState().blamePanelOpen).toBe(false);
   });
 
-  it("opening History closes the other overlay panels", () => {
+  it("opening History closes the other overlay panels but leaves search open", () => {
     resetUi({
       scope: "head",
       path: "src/widget.ts",
       notesPanelOpen: true,
-      searchPanelOpen: true,
       inboxOpen: true,
     });
+    openSearch();
     renderWithData(<JumpBar />);
     fireEvent.click(screen.getByRole("button", { name: "History" }));
     expect(useUi.getState().blamePanelOpen).toBe(true);
     expect(useUi.getState().notesPanelOpen).toBe(false);
-    expect(useUi.getState().searchPanelOpen).toBe(false);
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
     expect(useUi.getState().inboxOpen).toBe(false);
   });
 });

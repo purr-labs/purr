@@ -32,15 +32,21 @@ import {
   searchStatus,
   noMatchesText,
   summaryText,
-  viewSearchPath,
   type SearchStatus,
 } from "../lib/searchSheet.ts";
 import { buildTree } from "../lib/tree.ts";
-import { COMMIT_MAIN_PANEL_ID, getFindSurface } from "../lib/findSources.ts";
+import { searchTabKey, selectSearch, selectSearchMode, type SearchTab } from "../lib/searchTabs.ts";
 import { useBlobHighlight, type HighlightRepoRef } from "../lib/useBlobHighlight.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useCommitDetail, useSearch, useSession } from "../queries.ts";
-import { SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
+import {
+  closeSearch,
+  SEARCH_MAX_CTX,
+  setSearchCtx,
+  setSearchMode,
+  updateSearch,
+  useUi,
+} from "../store.ts";
 import { css, sva } from "styled-system/css";
 import { Button, IconButton, Kbd, Segmented, Sheet, SheetKeys, Text } from "@/ui";
 import { formatChord, matchesShortcut, shortcutText } from "../lib/shortcuts.ts";
@@ -664,91 +670,67 @@ const SearchGroup = ({
 };
 
 /**
- * The diff-search sheet (s): searches the scope and path the view shows,
- * which can be widened or narrowed from the crumbs. Opening a result switches
- * the view to the searched scope. A failed refresh disables the earlier
- * results. Drops from the toolbar as a Base UI Dialog sheet.
+ * The active tab's search (s), while it is open. Another tab, or another commit in the same tab,
+ * mounts its own panel, so no result, placeholder or half-typed query of one shows in the other.
+ */
+export const SearchPanel = (): ReactNode => {
+  const key = useUi(searchTabKey);
+  const tab = useUi(selectSearch);
+  if (key === null || !tab?.open) return null;
+  return <OpenSearchPanel key={`${key} ${tab.target ?? ""}`} tab={tab} />;
+};
+
+const setSearchScope = (scope: string): void => updateSearch({ scope });
+const setSearchPath = (path: string | null): void => updateSearch({ path });
+
+/**
+ * The diff-search sheet: searches the scope and path the view showed when the
+ * tab's search first opened, which can be widened or narrowed from the crumbs.
+ * Opening a result switches the view to the searched scope and leaves the sheet
+ * open. A failed refresh disables the earlier results. Drops from the toolbar
+ * as a Base UI Dialog sheet.
  *
  * In a commit tab it searches that commit (its diff, and the tree at it):
  * the revision is the commit, the folders are the ones it changes, and a
  * result opens in the commit's diff or as the file at the commit.
  */
-export const SearchPanel = (): ReactNode => {
-  const open = useUi((state) => state.searchPanelOpen);
-  const mode = useUi((state) => state.searchMode);
+const OpenSearchPanel = ({ tab }: { tab: SearchTab }): ReactNode => {
+  const { query, scope: currentScope, path: currentPath } = tab;
+  const mode = useUi(selectSearchMode);
   const ctx = useUi((state) => state.searchCtx);
-  const prefill = useUi((state) => state.searchPrefill);
-  const [query, setQuery] = useState("");
+  const focusNonce = useUi((state) => state.searchFocusNonce);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
-  const debouncedQuery = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS);
   const session = useSession().data;
   const viewScope = useUi((state) => state.scope);
-  const viewPath = useUi((state) => state.path);
-  const viewDir = useUi((state) => state.dir);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
-  const pr = useUi((state) => state.pr);
   const activeCommit = useUi((state) => state.activeCommit);
-  // What the picks below belong to: the commit tab's view, else the PR.
-  const targetKey = activeCommit
-    ? `commit:${activeCommit.repoPath}@${activeCommit.oid}^${activeCommit.parent ?? ""}`
-    : pr
-      ? pr.locator
-      : null;
   const commitDetail = useCommitDetail(
     activeCommit?.repoPath ?? "",
     activeCommit?.oid ?? null,
-    open,
+    true,
     activeCommit?.parent ?? "first",
   ).data;
-  const [prevPrefill, setPrevPrefill] = useState<typeof prefill>(null);
-  // The revision and path being searched, and the PR or commit tab they were
-  // picked on. They outlive a close: reopening searches what was picked last,
-  // wherever the view has gone since. They are taken from the view on the
-  // first open in a PR or commit (null here, or another target's picks) and
-  // on a prefill, which comes from the view's own find bar. Settled during
-  // render, not in an effect: an effect would first fire one search with the
-  // stale picks (useSearch runs below, before the closed gate).
-  const [savedPicks, setPicks] = useState<{
-    target: string | null;
-    scope: string;
-    path: string | null;
-  } | null>(null);
-  const viewDefaultPath = activeCommit
-    ? (getFindSurface(COMMIT_MAIN_PANEL_ID)?.activePath() ?? activeCommit.path ?? null)
-    : viewSearchPath(viewPath, viewDir);
-  let picks = savedPicks?.target === targetKey ? savedPicks : null;
-  if (prefill === null && prevPrefill !== null) setPrevPrefill(null);
-  if (open && prefill !== null && prefill !== prevPrefill) {
-    setPrevPrefill(prefill);
-    setQuery(prefill.query);
-    picks = { target: targetKey, scope: viewScope, path: prefill.path };
-    setPicks(picks);
-  } else if (open && picks === null) {
-    picks = { target: targetKey, scope: viewScope, path: viewDefaultPath };
-    setPicks(picks);
-  }
-  const currentScope = picks?.scope ?? viewScope;
-  const currentPath = picks ? picks.path : viewDefaultPath;
-  const setSearchScope = (scope: string): void =>
-    setPicks({ target: targetKey, scope, path: currentPath });
-  const setSearchPath = (path: string | null): void =>
-    setPicks({ target: targetKey, scope: currentScope, path });
 
-  useEffect(() => {
-    if (open && prefill) useUi.setState({ searchPrefill: null });
-  }, [open, prefill]);
+  // What is searched. A new query waits for typing to pause, and what changed with it (a prefill's
+  // path and mode, or a prefill's mode ending) waits too: the old query never runs with them.
+  const wanted = useMemo(
+    () => ({ q: query.trim(), mode, scope: currentScope, path: currentPath }),
+    [query, mode, currentScope, currentPath],
+  );
+  const settled = useDebouncedValue(wanted, SEARCH_DEBOUNCE_MS);
+  const searched = settled.q === wanted.q ? wanted : settled;
+
+  useEffect(() => inputRef.current?.focus(), [focusNonce]);
 
   // A query that can't run is never sent; the status line says why.
-  const problem = debouncedQuery ? queryProblem(debouncedQuery) : null;
-  const search = useSearch(
-    { q: debouncedQuery, mode, ctx, scope: currentScope, path: currentPath, hideWhitespace },
-    open && problem === null,
-  );
+  const problem = searched.q ? queryProblem(searched.q) : null;
+  const search = useSearch({ ...searched, ctx, hideWhitespace }, problem === null);
   const results = problem ? [] : (search.data?.results ?? []);
   const revs = search.data?.revs ?? null;
   const isRepoGrouped = useMemo(
-    () => mode === "repo" && results.some((r) => r.inDiff !== undefined),
-    [mode, results],
+    () => searched.mode === "repo" && results.some((r) => r.inDiff !== undefined),
+    [searched.mode, results],
   );
   const changedGroups = useMemo(
     () => (isRepoGrouped ? groupByPath(results.filter((r) => r.inDiff === true)) : []),
@@ -817,9 +799,9 @@ export const SearchPanel = (): ReactNode => {
       activeCommit
         ? (commitFiles?.find((file) => file.path === path) ?? null)
         : session
-          ? fileInScope(session, currentScope, path)
+          ? fileInScope(session, searched.scope, path)
           : null,
-    [activeCommit, commitFiles, session, currentScope],
+    [activeCommit, commitFiles, session, searched.scope],
   );
   const commitRepoPath = activeCommit?.repoPath;
   const repoRef = useMemo(
@@ -827,26 +809,28 @@ export const SearchPanel = (): ReactNode => {
     [commitRepoPath],
   );
 
-  const revisionLabel = activeCommit
-    ? `@${activeCommit.oid.slice(0, 7)}`
-    : session
-      ? scopeCrumbLabel(session, currentScope)
-      : currentScope;
+  const labelOf = (scope: string): string =>
+    activeCommit
+      ? `@${activeCommit.oid.slice(0, 7)}`
+      : session
+        ? scopeCrumbLabel(session, scope)
+        : scope;
+  const revisionLabel = labelOf(currentScope);
   const revisionItems = activeCommit
     ? [{ key: activeCommit.oid, label: revisionLabel, checked: true }]
     : revisionMenuEntries(session, viewScope).map((scope) => ({
         key: scope,
-        label: session ? scopeCrumbLabel(session, scope) : scope,
+        label: labelOf(scope),
         checked: scope === currentScope,
       }));
-  const axes = axesLabel(mode, ctx, revisionLabel, currentPath);
+  const axes = axesLabel(searched.mode, ctx, labelOf(searched.scope), searched.path);
   const canWidenScope = activeCommit === null && currentScope !== "head";
   const canWidenPath = currentPath !== null;
   const timedOut = search.data?.timedOut === true;
   const summary = summaryText(results.length, search.data?.total ?? results.length, axes, timedOut);
 
   const status = searchStatus({
-    query: debouncedQuery,
+    query: searched.q,
     unsearchable: problem !== null,
     isError: search.isError,
     isPending: search.isPending,
@@ -862,7 +846,7 @@ export const SearchPanel = (): ReactNode => {
   const openResult = (result: SearchResult, options?: { split?: boolean }): void => {
     if (!actionable) return;
     jumpToSearchResult(result, {
-      scope: currentScope,
+      scope: searched.scope,
       revs: search.data!.revs,
       split: options?.split,
     });
@@ -897,13 +881,11 @@ export const SearchPanel = (): ReactNode => {
     }
   };
 
-  if (!open) return null;
-
   return (
     <Sheet
-      open={open}
+      open
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) useUi.setState({ searchPanelOpen: false });
+        if (!nextOpen) closeSearch();
       }}
       variant="drop"
       trap="manual"
@@ -916,23 +898,20 @@ export const SearchPanel = (): ReactNode => {
         <Text as="div" role="heading" aria-level={3} size="body" weight="semibold">
           Search
         </Text>
-        <Button
-          variant="ghost"
-          aria-label="Close search"
-          onClick={() => useUi.setState({ searchPanelOpen: false })}
-        >
+        <Button variant="ghost" aria-label="Close search" onClick={closeSearch}>
           <X size={16} aria-hidden="true" />
         </Button>
       </header>
       <div className={searchInputRowClass}>
         <input
           {...NO_AUTOCORRECT}
+          ref={inputRef}
           className={searchInputClass}
           type="search"
           placeholder="Search…"
           autoFocus
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => updateSearch({ query: event.target.value, modeOverride: null })}
           onKeyDown={onQueryKeyDown}
         />
         {/* NOT the input itself: `autoFocus` + focus-opens-instantly would

@@ -8,6 +8,7 @@ import type { DiffResponse } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
 import { diffKey } from "../queries.ts";
 import { useUi } from "../store.ts";
+import { selectSearch, selectSearchMode, selectSearchOpen } from "../lib/searchTabs.ts";
 import { setActiveLocation } from "../lib/panels.ts";
 import { resetUi, fixtureRef, seedSession, makeSession } from "../test/fixtures.tsx";
 import { FindBar } from "./FindBar.tsx";
@@ -418,9 +419,9 @@ describe("FindBar", () => {
     expect(searchBtn).toBeTruthy();
 
     fireEvent.click(searchBtn);
-    expect(useUi.getState().searchMode).toBe("context");
-    expect(useUi.getState().searchPanelOpen).toBe(true);
-    expect(useUi.getState().searchPrefill).toEqual({
+    expect(selectSearchMode(useUi.getState())).toBe("context");
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
+    expect(selectSearch(useUi.getState())).toMatchObject({
       query: "searchterm",
       path: "src/custom.ts",
     });

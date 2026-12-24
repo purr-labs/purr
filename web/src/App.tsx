@@ -120,6 +120,7 @@ import {
 import { useSelectionOccurrences } from "./lib/selectionOccurrences.ts";
 import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
+import { selectSearchOpen } from "./lib/searchTabs.ts";
 import { findController } from "./lib/findController.ts";
 import {
   canRunShortcutScope,
@@ -172,6 +173,8 @@ import {
   toggleSidebar,
   useUi,
   type UiState,
+  closeSearch,
+  openSearch,
 } from "./store.ts";
 import { hashPrText, resolvePr } from "./queries/resolve.ts";
 import { useTourFollow } from "./tourChange.ts";
@@ -750,7 +753,7 @@ const PR_OR_COMMIT_SHORTCUT_ACTIONS: ReadonlyArray<
   readonly [ShortcutId, () => void | Promise<void>]
 > = [
   ["pr.toggleView", toggleView],
-  ["pr.search", () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))],
+  ["pr.search", () => openSearch()],
   ["pr.focusFileFilter", () => document.getElementById("file-filter")?.focus()],
   ["pr.nextFile", () => moveFile(1)],
   ["pr.prevFile", () => moveFile(-1)],
@@ -895,8 +898,8 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
       // 5. CommitViewer Escape peel: SearchPanel first, then Rabbit Hole dock/peek,
       //    then pinned snapshot sidebar (never mutating hidden PR inspector/drawer flags).
       if (ui.activeCommit !== null) {
-        if (ui.searchPanelOpen) {
-          useUi.setState({ searchPanelOpen: false });
+        if (selectSearchOpen(ui)) {
+          closeSearch();
           return;
         }
         if (ui.rabbitHole !== null) {
@@ -923,9 +926,9 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
       useUi.setState({
         drawerOpen: false,
         notesPanelOpen: false,
-        searchPanelOpen: false,
         inboxOpen: false,
       });
+      closeSearch();
       return;
     }
 
