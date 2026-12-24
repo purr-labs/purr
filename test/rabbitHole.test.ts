@@ -5673,8 +5673,9 @@ void test("a call that may reach the method by another type stays a guess", asyn
   ]) {
     assert.deepEqual(await passedTo({ "a.ts": code + run }), guess, code);
   }
-  const overrides = `${client}class S extends Client { fetch(q: any) {} }\n${run}`;
-  assert.deepEqual(await passedTo({ "a.ts": overrides }), []);
+  // `S` may add an overload to the method, or a static one of its name.
+  const overrides = `${client}class S extends Client { static fetch(q: any) {} }\n${run}`;
+  assert.deepEqual(await passedTo({ "a.ts": overrides }), guess);
   const elsewhere = `import { Z } from "zlib";\n${s}${client.replace("Client", "Client extends Z")}${run}`;
   assert.deepEqual(await passedTo({ "a.ts": elsewhere }), []);
   // Which `S` is meant isn't said.
@@ -5708,9 +5709,6 @@ void test("a call that may reach the method by another type stays a guess", asyn
   ]) {
     assert.deepEqual(await passedTo({ "a.py": code + py }), guess, code);
   }
-  // Only `Z` is the base, not what it is taken from.
-  const member = `import lib\nsdk = lib.get()\n${pyS}${pyClient.replace("Client", "Client(sdk.Z)")}${py}`;
-  assert.deepEqual(await passedTo({ "a.py": member, "z.py": "class Z: pass\n" }), []);
   const meta = pyS + pyClient.replace("Client", "Client(metaclass=S)");
   assert.deepEqual(await passedTo({ "a.py": meta + py }), []);
   assert.deepEqual(
@@ -5729,6 +5727,89 @@ void test("a call that may reach the method by another type stays a guess", asyn
   const overloads =
     "class Client { void fetch(int §id) {} void fetch(String s) {} }\nclass R { void run(Client c) { c.fetch(1); } }\n";
   assert.deepEqual(await passedTo({ "A.java": overloads }), guess);
+});
+
+void test("a call is left out only if all that shows it was read", async () => {
+  const py = (name: string, param: string): string =>
+    `class ${name}:\n    def fetch(self, ${param}): pass\n`;
+  // Two types of one name, in either order.
+  const calls = ["cb = b.Client()\ncb.fetch(2)\n", "ca = a.Client()\nca.fetch(1)\n"];
+  for (const order of [calls, calls.toReversed()]) {
+    const files = {
+      "a.py": py("Client", "§id"),
+      "b.py": py("Client", "zz"),
+      "run.py": `import a\nimport b\n${order.join("")}`,
+    };
+    assert.deepEqual(await passedTo(files), ["1 exact"]);
+  }
+  // Java's `Child.fetch(String)` leaves `fetch(int)` as it is.
+  const inherited =
+    "class Base { void fetch(int §id) {} }\nclass Child extends Base { void fetch(String key) {} }\nclass R { void run(Child c) { c.fetch(1); } }\n";
+  assert.deepEqual(await passedTo({ "A.java": inherited }), ["1 heuristic"]);
+
+  // `this` and `self` are of the class only where its method declares them.
+  const client = "class Client { fetch(§id) {} }\n";
+  const inOther = (body: string): Promise<string[]> =>
+    passedTo({ "a.js": `${client}class Other { fetch(q) {} run() { ${body} } }\n` });
+  assert.deepEqual(await inOther("(() => this.fetch(1))();"), []);
+  assert.notDeepEqual(await inOther("function f() { this.fetch(1); }"), []);
+  assert.notDeepEqual(await inOther("return { go() { this.fetch(1); } };"), []);
+  assert.notDeepEqual(await inOther("const self = make(); self.fetch(1);"), []);
+  const inPy = (body: string): Promise<string[]> =>
+    passedTo({ "a.py": `${py("Client", "§id")}${py("Other", "q")}    def run(self):\n${body}` });
+  assert.deepEqual(await inPy("        self.fetch(1)\n"), []);
+  assert.deepEqual(await inPy("        def go(): self.fetch(1)\n"), []);
+  assert.notDeepEqual(await inPy("        def go(self): self.fetch(1)\n"), []);
+  assert.notDeepEqual(await inPy("        self = make()\n        self.fetch(1)\n"), []);
+
+  const guess = ["1 heuristic"];
+  const mine = { "a.py": py("Client", "§id") };
+  const run = "def run(o: Other):\n    o.fetch(1)\n";
+  const theirs = { "b.py": `${py("Other", "q")}${run}` };
+  const both = (head: string, bases: string): Promise<string[]> =>
+    passedTo({
+      ...mine,
+      ...theirs,
+      "c.py": `${head}from b import Other\nclass Both(${bases}): pass\n`,
+    });
+  assert.deepEqual(await passedTo({ ...mine, ...theirs }), []);
+  assert.deepEqual(await both("from a import Client as Mixin\n", "Mixin, Other"), guess);
+  assert.deepEqual(await both("from a import Client\nMixin = Client\n", "Mixin, Other"), guess);
+  assert.deepEqual(await both("from a import Client\n", "Client, make(Other)"), guess);
+  assert.deepEqual(await both("from a import Client\n", "Base[Client], Other"), []);
+  // A line that is too long to parse may hold the class.
+  const long = `from a import Client\nx = "${"x".repeat(3000)}"\n`;
+  assert.deepEqual(await both(long, "object"), guess);
+  assert.deepEqual(await both("from a import Client\nx = = (\n", "object"), guess);
+  assert.deepEqual(await passedTo({ ...mine, ...theirs, "CHANGES.md": "# Client\n" }), []);
+
+  // The method may be given another function to call.
+  for (const other of [
+    `${py("Other", "q")}    def __init__(self, f): self.fetch = f.fetch\n`,
+    "class Other:\n    @property\n    def fetch(self): return make()\n",
+    "from typing import Protocol as P\nclass Other(P):\n    def fetch(self, q): ...\n",
+  ]) {
+    assert.deepEqual(await passedTo({ ...mine, "b.py": other + run }), guess, other);
+  }
+  const getter = `${client}class Other { get fetch() { return make(); } }\nfunction run(o: Other) { o.fetch(1); }\n`;
+  assert.deepEqual(await passedTo({ "a.ts": getter }), guess);
+  // `Other.create()` is only taken to give an `Other`.
+  const made = `${py("Other", "q")}o = Other.create()\no.fetch(1)\n`;
+  assert.deepEqual(await passedTo({ ...mine, "b.py": made }), guess);
+  const news =
+    "struct Other;\nimpl Other { fn new() -> Self { Other } fn fetch(&self, zz: u8) {} }\nstruct Client;\nimpl Client { fn new() -> Self { Client } fn fetch(&self, §id: u8) {} }\nfn run() {\n    let o = Other::new();\n    let c = Client::new();\n    o.fetch(1);\n    c.fetch(2);\n}\n";
+  assert.deepEqual(await passedTo({ "a.rs": news }), ["2 exact"]);
+  // What a variable of another file holds may extend anything.
+  const mixed = {
+    "a.ts": `import { Mixed } from "./m";\n${client.replace("Client", "Client extends Mixed")}`,
+    "m.ts": "export const Mixed = make();\n",
+    "o.ts": "class Other { fetch(q: any) {} }\nfunction run(o: Other) { o.fetch(1); }\n",
+  };
+  assert.deepEqual(await passedTo(mixed), guess);
+  assert.deepEqual(await passedTo({ ...mixed, "m.ts": "export class Mixed {}\n" }), []);
+  // A type argument isn't a base.
+  const generic = `class Other { fetch(q: any) {} }\nclass Model<T> {}\n${client.replace("Client", "Client extends Model<Other>")}function run(o: Other) { o.fetch(1); }\n`;
+  assert.deepEqual(await passedTo({ "a.ts": generic }), []);
 });
 
 void test("a type needs no capital", async () => {

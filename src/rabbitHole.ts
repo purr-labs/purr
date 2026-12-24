@@ -46,13 +46,14 @@ import {
   partsMeet,
   partTransfer,
   takenByName,
-  type ClassBases,
+  type FileClasses,
   type FlowParamOrigin,
   type FlowReturnOrigin,
   type VerifiedCallSite,
   type VerifiedCallSiteCapture,
   type ValueType,
 } from "./symbols/flow.ts";
+import { grammarForLanguage } from "./highlight/policy.ts";
 import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
 
 const DEFAULT_MAX_CALL_CANDIDATES = 4;
@@ -67,8 +68,8 @@ const MAX_RETURN_STACK = 16;
 const FLOW_CACHE_MAX_ENTRIES = 1000;
 // `x = make()`, where `make` returns what another file's variable holds
 const MAX_VALUE_TYPE_STEPS = 3;
-/** How far up a class's base types are followed. */
-const MAX_BASE_TYPE_STEPS = 6;
+/** How many related classes are looked at before giving up. */
+const MAX_RELATED_CLASSES = 48;
 /** In how many files a class's subclasses are looked for before giving up. */
 const MAX_SUBCLASS_FILES = 48;
 
@@ -91,7 +92,7 @@ interface RabbitHoleCompanionCaches {
   readonly returns: Cache<string, FunctionReturnEntry[] | null>;
   readonly parameters: Cache<string, FunctionParameter[] | null>;
   readonly valueTypes: Cache<string, ValueType[] | null>;
-  readonly classes: Cache<string, ClassBases[] | null>;
+  readonly classes: Cache<string, FileClasses[] | null>;
   readonly defs: Cache<string, FindDefinitionsResult>;
 }
 
@@ -195,12 +196,12 @@ export const createRabbitHoleFlowCache = (
     { scope },
     (k) => k,
   );
-  const classes = createCache<string, ClassBases[] | null>(
+  const classes = createCache<string, FileClasses[] | null>(
     {
       name: "rabbit-hole-classes",
       invalidation: {
         on: "never",
-        why: "The classes of a file and what they extend are a pure function of immutable git blob oid and language",
+        why: "What a file says about its classes is a pure function of immutable git blob oid and language",
       },
       okTtlMs: Infinity,
       failureTtlMs: 0,
@@ -687,6 +688,38 @@ const fileImportsFromPath = (
 
 const asGuesses = <T extends DefinitionCandidate>(found: readonly T[]): T[] =>
   found.map((c) => ({ ...c, match: "name" }));
+
+interface ClassId {
+  readonly path: string;
+  readonly name: string;
+}
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: grammars that have no classes
+const GRAMMARS_WITHOUT_CLASSES: ReadonlySet<string> = new Set([
+  "bash",
+  "dockerfile",
+  "graphql",
+  "html",
+  "ini",
+  "json",
+  "markdown",
+  "markdown_inline",
+  "sql",
+  "toml",
+  "xml",
+  "yaml",
+]);
+
+/** Whether a file may declare a class, unlike a changelog that only mentions one. */
+const mayDeclareClasses = (path: string): boolean => {
+  const grammar = grammarForLanguage(languageFor(path) ?? null);
+  return grammar !== null && !GRAMMARS_WITHOUT_CLASSES.has(grammar);
+};
+
+const classKey = ({ path, name }: ClassId): string => `${path}\0${name}`;
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: the kinds of a type's definition
+const TYPE_KINDS: ReadonlySet<string> = new Set(["class", "interface", "type"]);
 
 /** A method, and the type that has it. */
 interface MethodCandidate extends DefinitionCandidate {
@@ -1220,73 +1253,13 @@ const traceRabbitHoleInternal = async (
     return { found, total: Math.max(total, found.length), isComplete };
   };
 
-  const getClasses = async (filePath: string): Promise<ClassBases[]> =>
-    (await askFile(companionCaches?.classes, filePath, "", { mode: "classes" }, (res) =>
-      res.mode === "classes" ? res.classes : null,
-    )) ?? [];
-
-  const getBaseTypes = async (filePath: string, className: string): Promise<ValueType[]> =>
-    (await getClasses(filePath)).filter((c) => c.name === className).flatMap((c) => c.bases);
-
-  /** Whether `className` extends `ancestor`, directly or not: true if that isn't known. */
-  const mayExtend = async (
-    filePath: string,
-    className: string,
-    ancestor: { readonly path: string; readonly name: string },
-    stepsLeft = MAX_BASE_TYPE_STEPS,
-  ): Promise<boolean> => {
-    const bases = await getBaseTypes(filePath, className);
-    if (bases.length > 0 && stepsLeft === 0) return true;
-    const reached = await Promise.all(
-      bases.map(async (base) => {
-        const defs = await findDefsMemo(filePath, base.line, base.column);
-        if (defs.transient) crossTransient = true;
-        // A type that isn't in the project extends none that is.
-        if (!defs.complete) return true;
-        const further = await Promise.all(
-          defs.candidates.map(async (c) => {
-            if (c.path === ancestor.path && c.name === ancestor.name) return true;
-            if (c.kind !== "class" && c.kind !== "interface" && c.kind !== "type") return true;
-            return mayExtend(c.path, c.name, ancestor, stepsLeft - 1);
-          }),
-        );
-        return further.includes(true);
-      }),
-    );
-    return reached.includes(true);
-  };
-
-  /** The classes that extend `className` by its name, directly or not; null if that isn't known. */
-  const classesBelow = async (
-    className: string,
-  ): Promise<{ path: string; name: string }[] | null> => {
-    const below = new Map<string, { path: string; name: string }>();
-    const seen = new Set([className]);
-    for (const name of seen) {
-      let naming: string[];
-      try {
-        naming = await deps.grepFiles(req.commit, name, req.signal);
-      } catch (err: unknown) {
-        if (req.signal?.aborted) throw err;
-        complete = false;
-        return null;
-      }
-      const paths = [...new Set([req.path, ...naming])];
-      if (paths.length > MAX_SUBCLASS_FILES || seen.size > MAX_SUBCLASS_FILES) return null;
-      const perFile = await Promise.all(
-        paths.map(async (path) =>
-          (await getClasses(path))
-            .filter((c) => c.bases.some((b) => b.name === name))
-            .map((c) => ({ path, name: c.name })),
-        ),
-      );
-      for (const c of perFile.flat()) {
-        below.set(`${c.path}\0${c.name}`, c);
-        seen.add(c.name);
-      }
-    }
-    return [...below.values()];
-  };
+  /** What a file says about its classes, or null if it couldn't be read as a whole. */
+  const getClasses = async (filePath: string): Promise<FileClasses | null> =>
+    (
+      await askFile(companionCaches?.classes, filePath, "", { mode: "classes" }, (res) =>
+        res.mode === "classes" && res.file ? [res.file] : null,
+      )
+    )?.[0] ?? null;
 
   // One trace asks the same of many calls, so each question is answered once.
   const once = <T>(): ((key: string, load: () => Promise<T>) => Promise<T>) => {
@@ -1298,27 +1271,90 @@ const traceRabbitHoleInternal = async (
       return answer;
     };
   };
-  const belowOnce = once<Awaited<ReturnType<typeof classesBelow>>>();
   const methodsOnce = once<Awaited<ReturnType<typeof findMethods>>>();
-  const holdsOnce = once<boolean>();
+  const ancestorsOnce = once<ReadonlySet<string> | null>();
+  const belowOnce = once<ClassId[] | null>();
+  const relatedOnce = once<boolean>();
 
-  /** Whether a value that is said to be an `owner` may have the methods of `className`. */
-  const mayHoldOwn = async (className: string, owner: MethodCandidate): Promise<boolean> => {
-    // An interface may be implemented without saying so, as a Python `Protocol` is.
-    if (owner.ownerKind !== "class") return true;
-    // A field may hold any function.
-    if (owner.kind !== "method" && owner.kind !== "function") return true;
-    if ((await getBaseTypes(owner.path, owner.ownerName)).some((b) => b.name === "Protocol")) {
-      return true;
-    }
-    const ancestor = { path: owner.path, name: owner.ownerName };
-    if (await mayExtend(req.path, className, ancestor)) return true;
-    // `class Both(Ours, Other)` calls our method where `Other` calls its own.
-    const below = await belowOnce(className, () => classesBelow(className));
-    if (!below) return true;
-    return (await Promise.all(below.map((c) => mayExtend(c.path, c.name, ancestor)))).includes(
-      true,
+  /** The keys of all that a class extends, directly or not; null if that isn't known. */
+  const ancestorsOf = async (start: ClassId): Promise<ReadonlySet<string> | null> =>
+    ancestorsOnce(classKey(start), async () => {
+      const found = new Map([[classKey(start), start]]);
+      for (const { path, name } of found.values()) {
+        const own = (await getClasses(path))?.classes.filter((c) => c.name === name);
+        if (!own || own.some((c) => c.isUnclear) || found.size > MAX_RELATED_CLASSES) return null;
+        for (const base of own.flatMap((c) => c.bases)) {
+          const defs = await findDefsMemo(path, base.line, base.column);
+          if (defs.transient) crossTransient = true;
+          if (!defs.complete) return null;
+          // A type that isn't in the project extends none that is.
+          const { candidates } = defs;
+          if (candidates.length > 0 && !candidates.some((c) => TYPE_KINDS.has(c.kind))) return null;
+          for (const c of candidates) found.set(classKey(c), { path: c.path, name: c.name });
+        }
+      }
+      found.delete(classKey(start));
+      return new Set(found.keys());
+    });
+
+  /** The classes that may extend `className`, directly or not; null if that isn't known. */
+  const classesBelow = async (className: string): Promise<ClassId[] | null> =>
+    belowOnce(className, async () => {
+      const below = new Map<string, ClassId>();
+      const names = new Set([className]);
+      const paths = new Set([req.path]);
+      for (const name of names) {
+        let naming: string[];
+        try {
+          naming = (await deps.grepFiles(req.commit, name, req.signal)).filter(mayDeclareClasses);
+        } catch (err: unknown) {
+          if (req.signal?.aborted) throw err;
+          complete = false;
+          return null;
+        }
+        for (const path of naming) paths.add(path);
+        if (paths.size > MAX_SUBCLASS_FILES || names.size > MAX_RELATED_CLASSES) return null;
+        const files = await Promise.all(
+          [...new Set([req.path, ...naming])].map(async (path) => ({
+            path,
+            file: await getClasses(path),
+          })),
+        );
+        for (const { path, file } of files) {
+          if (!file) return null;
+          for (const c of file.classes) {
+            if (!c.isUnclear && !c.bases.some((b) => b.name === name)) continue;
+            below.set(classKey({ path, name: c.name }), { path, name: c.name });
+            names.add(c.name);
+          }
+        }
+      }
+      return [...below.values()];
+    });
+
+  /**
+   * Whether a value that is said to be of `owner`'s type may call the traced method of `ours`
+   * instead: only for two classes that are known to have nothing in common is it false.
+   */
+  const mayReachOurs = async (ours: ClassId, method: MethodCandidate): Promise<boolean> => {
+    // An interface may be implemented without saying so, and a field may hold any function.
+    if (method.ownerKind !== "class") return true;
+    if (method.kind !== "method" && method.kind !== "function") return true;
+    const owner = { path: method.path, name: method.ownerName };
+    const file = await getClasses(owner.path);
+    if (!file || file.replaceable.includes(method.name)) return true;
+    const isProtocol = file.classes.some(
+      (c) => c.name === owner.name && c.bases.some((b) => b.name === "Protocol"),
     );
+    if (isProtocol) return true;
+    const mayExtend = async (c: ClassId, other: ClassId): Promise<boolean> =>
+      (await ancestorsOf(c))?.has(classKey(other)) ?? true;
+    // `owner` may add an overload to the method that it inherits from `ours`.
+    if ((await mayExtend(ours, owner)) || (await mayExtend(owner, ours))) return true;
+    // `class Both(Ours, Other)` calls our method where `Other` calls its own.
+    const below = await classesBelow(ours.name);
+    if (!below) return true;
+    return (await Promise.all(below.map((c) => mayExtend(c, owner)))).includes(true);
   };
 
   const isCallsiteExact = (
@@ -1360,20 +1396,25 @@ const traceRabbitHoleInternal = async (
     if (origin.isMethod && className && !isCtor && site.receiverType) {
       const type = site.receiverType;
       const { found, total, isComplete } = await methodsOnce(
-        [callerPath, fnName, type.name, type.elsewhere, type.from, type.index].join("\0"),
+        JSON.stringify([callerPath, fnName, type]),
         () => findMethods(callerPath, type, fnName),
       );
+      // `Client.create()` is only taken to give a `Client`; `Client.new()` does.
       const isKnown =
-        isComplete && total === found.length && found.every((m) => m.match !== "name");
-      if (found.some((m) => m.path === req.path && m.ownerName === className)) {
+        isComplete &&
+        total === found.length &&
+        type.from !== "factory" &&
+        found.every((m) => m.match !== "name");
+      const ours = { path: req.path, name: className };
+      if (found.some((m) => m.path === ours.path && m.ownerName === ours.name)) {
         return isKnown && found.length === 1 ? "exact" : "heuristic";
       }
       if (found.length > 0) {
         if (!isKnown) return "heuristic";
         const mayBeOurs = await Promise.all(
           found.map((m) =>
-            holdsOnce([className, fnName, m.path, m.ownerName].join("\0"), () =>
-              mayHoldOwn(className, m),
+            relatedOnce(JSON.stringify([ours, m.path, m.ownerName, m.name, m.kind]), () =>
+              mayReachOurs(ours, m),
             ),
           ),
         );
