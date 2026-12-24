@@ -6,8 +6,8 @@ export const slideUnderPointer = (row: HTMLElement): void => {
   fireEvent.mouseMove(row, { movementX: 0, movementY: 0 });
 };
 
-/** A real pointer movement onto `row`, delivered as one event. */
+/** A real pointer movement straight down onto `row`, delivered as one event. */
 export const movePointerOnto = (row: HTMLElement): void => {
   fireEvent.mouseEnter(row);
-  fireEvent.mouseMove(row, { movementX: 3, movementY: 4 });
+  fireEvent.mouseMove(row, { movementX: 0, movementY: 4 });
 };
