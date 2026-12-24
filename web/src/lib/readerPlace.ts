@@ -3,11 +3,14 @@
 // feeds it DOM events and carries out its commands.
 
 import { isTypingTarget, type KeyTarget } from "./keyTarget.ts";
+import type { CapturedContext } from "./panels.ts";
 
 /** What the hook must do after an event. */
 export type PlaceCommand =
   | "capture"
   | "align"
+  /** Scroll the pane back to `PlaceState.heldTop`. */
+  | "hold-position"
   | "centre-focus"
   | "none"
   /** A Back/Forward restore holds its anchor where it was asked (spec 2026-10-05 §3.7). */
@@ -52,7 +55,45 @@ export interface PlaceState {
    * session running out doesn't count: a paused drag goes on holding.
    */
   readonly cancellations: number;
+  /** Until when a change of the pane's height is answered with `heldTop`; 0 with no hold. */
+  readonly holdUntil: number;
+  /**
+   * The scroll position the dock's changes keep. It outlives its hold, so opening the dock again
+   * returns what the document's end took. Dropped when the reader or the content moves the text.
+   */
+  readonly heldTop: number | null;
 }
+
+/** The place as the pane shows it now. */
+export interface HeldPlace extends CapturedContext {
+  /** The dock covers the focused line, which was in view: it is not to be brought back into view. */
+  readonly focusCovered?: boolean;
+}
+
+/**
+ * What of `place` a pane `height` px tall shows, its text moved down by `shift`. What starts at or
+ * below the pane's end is dropped; a focused line there is covered.
+ */
+export const cutPlace = (place: HeldPlace, height: number, shift = 0): HeldPlace => {
+  const shown = <T extends { readonly offsetTop: number }>(items: readonly T[]): T[] =>
+    items
+      .map((item) => ({ ...item, offsetTop: item.offsetTop + shift }))
+      .filter((item) => item.offsetTop < height);
+  const { thread, ...rest } = place;
+  const focused = (place.focusedOffsetTop ?? 0) + shift;
+  const covered = place.focusedInView && focused >= height;
+  const section = (place.sectionOffsetTop ?? 0) + shift;
+  const [shownThread] = thread ? shown([thread]) : [];
+  return {
+    ...rest,
+    ...(shownThread ? { thread: shownThread } : {}),
+    ...(covered ? { focusCovered: true, focusedInView: false } : {}),
+    focusedOffsetTop: place.focusedOffsetTop === null ? null : focused,
+    visibleSectionPath: section < height ? (place.visibleSectionPath ?? null) : null,
+    sectionOffsetTop: section,
+    anchors: shown(place.anchors),
+  };
+};
 
 export const INITIAL_PLACE: PlaceState = {
   session: null,
@@ -61,6 +102,8 @@ export const INITIAL_PLACE: PlaceState = {
   awaitingData: false,
   restore: null,
   cancellations: 0,
+  holdUntil: 0,
+  heldTop: null,
 };
 
 export type PlaceEvent =
@@ -80,7 +123,9 @@ export type PlaceEvent =
    * dragged). Nothing re-wraps, but the browser clamps a pane that grows past
    * the document's end, and doesn't give that back when it shrinks again.
    */
-  | { kind: "viewport-resized" }
+  | { kind: "viewport-resized"; withContent: boolean }
+  /** The dock is about to change the pane's height, which is scrolled to `scrollTop`. */
+  | { kind: "hold"; windowMs: number; scrollTop: number }
   /** A layout change the reader did not scroll through. */
   | { kind: "intent"; windowMs: number }
   /**
@@ -116,6 +161,8 @@ export type PlaceEvent =
   | { kind: "data-arrived"; windowMs: number }
   /** The pane wrote `scrollTop` to align; `scrollTop` is the value it reads back. */
   | { kind: "aligned"; scrollTop: number }
+  /** That followed content which moved: a hold keeps this position from now on. */
+  | { kind: "followed"; scrollTop: number }
   /** The hook captured the place. */
   | { kind: "captured" }
   /** A reconcile frame. */
@@ -138,8 +185,10 @@ const expire = (state: PlaceState, now: number): PlaceState =>
   state.session !== null && now > state.session.until ? { ...state, session: null } : state;
 
 /** The place is no longer the one a hold began with (see `PlaceState.cancellations`). */
-const cancelled = (state: PlaceState): Pick<PlaceState, "cancellations"> => ({
+const cancelled = (state: PlaceState) => ({
   cancellations: state.cancellations + 1,
+  holdUntil: 0,
+  heldTop: null,
 });
 
 export const step = (current: PlaceState, event: PlaceEvent, now: number): Result => {
@@ -159,6 +208,7 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
           session: null,
           ownScrollTop: null,
           awaitingData: false,
+          heldTop: null,
           ...(state.session !== null ? cancelled(state) : {}),
         },
         command: "capture",
@@ -177,9 +227,18 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
         command: state.hasPlace ? "align" : "none",
       };
     case "content-resized":
-      return { state, command: state.session !== null ? "align" : "capture" };
+      return state.session !== null
+        ? { state, command: "align" }
+        : { state: { ...state, heldTop: null }, command: "capture" };
     case "viewport-resized":
-      return { state, command: state.session !== null ? "align" : "none" };
+      return { state, command: now <= state.holdUntil ? "hold-position" : "none" };
+    case "hold":
+      return none({
+        ...state,
+        session: { until: Math.max(state.session?.until ?? 0, now + event.windowMs) },
+        holdUntil: now + event.windowMs,
+        heldTop: state.heldTop ?? event.scrollTop,
+      });
     case "intent": {
       const until = Math.max(state.session?.until ?? 0, now + event.windowMs);
       return {
@@ -207,6 +266,8 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
       return none({ ...state, session: null, awaitingData: false, ...cancelled(state) });
     case "aligned":
       return none({ ...state, ownScrollTop: event.scrollTop });
+    case "followed":
+      return none({ ...state, heldTop: now <= state.holdUntil ? event.scrollTop : null });
     case "captured":
       return none({ ...state, hasPlace: true });
     case "tick":
@@ -258,7 +319,6 @@ const stepRestoring = (state: PlaceState, event: PlaceEvent, now: number): Resul
     }
     case "tick":
     case "content-resized":
-    case "viewport-resized":
       return now > restore.until ? failed() : { state, command: "align" };
     case "gesture":
     case "release":
@@ -284,8 +344,8 @@ const stepRestoring = (state: PlaceState, event: PlaceEvent, now: number): Resul
         command: "align",
       };
     default:
-      // focus, scroll, settled, captured, intent, extend, rows-changed,
-      // awaiting-data, data-arrived: the saved place stays.
+      // focus, scroll, settled, captured, intent, extend, hold, viewport-resized,
+      // followed, rows-changed, awaiting-data, data-arrived: the saved place stays.
       return none(state);
   }
 };

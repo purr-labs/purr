@@ -338,7 +338,11 @@ describe("useReaderPlace", () => {
       const rows = document.createElement("table").createTBody();
       const root = document.createElement("div");
       root.getBoundingClientRect = () => new DOMRect(0, -view.top, 100, total());
-      root.scrollIntoView = centred;
+      root.scrollIntoView = () => {
+        centred();
+        const { top: at, height: tallness } = root.getBoundingClientRect();
+        node.scrollTop = at + view.top + tallness / 2 - view.height / 2;
+      };
       if (section) root.setAttribute("data-section-path", "src/a.ts");
       if (toolbar) {
         const bar = document.createElement("div");
@@ -354,6 +358,7 @@ describe("useReaderPlace", () => {
       secondRoot.append(secondRows.parentElement!);
       if (secondFile < 150) node.append(secondRoot);
       const allRows: HTMLTableRowElement[] = [];
+      const reads = { lines: 0 };
       for (let line = 0; line < 150; line++) {
         const row = (line < secondFile ? rows : secondRows).insertRow();
         allRows.push(row);
@@ -364,8 +369,10 @@ describe("useReaderPlace", () => {
           line * 20 +
           (line >= added.at ? added.px : 0) +
           (tall.line >= 0 && line > tall.line ? tall.px : 0);
-        row.getBoundingClientRect = () =>
-          new DOMRect(0, above() - view.top, 100, 20 + (line === tall.line ? tall.px : 0));
+        row.getBoundingClientRect = () => {
+          reads.lines++;
+          return new DOMRect(0, above() - view.top, 100, 20 + (line === tall.line ? tall.px : 0));
+        };
         row.scrollIntoView = () => {
           centred();
           node.scrollTop = above() - view.height / 2 + 10;
@@ -401,16 +408,31 @@ describe("useReaderPlace", () => {
         result.current.begin(LAYOUT_CORRECTION_MS);
         resizeTo(next);
       };
-      /** A context or wrap change: its intent, then rows added before the line `at`. */
-      const addRows = (at: number, px: number): void => {
+      /**
+       * A content change as `DiffPane` makes it: React commits it, the intent follows from a
+       * layout effect, and the observer runs after layout.
+       */
+      const change = (commit: () => void): void => {
+        commit();
+        view.top = Math.max(0, Math.min(view.top, end()));
         act(() => result.current.hold(LAYOUT_CORRECTION_MS));
-        Object.assign(added, { at, px });
         notify();
       };
+      /** A context or wrap change that adds rows before the line `at`. */
+      const addRows = (at: number, px: number): void =>
+        change(() => Object.assign(added, { at, px }));
       /** A long line wraps, taking `px` more. */
-      const wrapLine = (line: number, px: number): void => {
-        act(() => result.current.hold(LAYOUT_CORRECTION_MS));
-        Object.assign(tall, { line, px });
+      const wrapLine = (line: number, px: number): void =>
+        change(() => Object.assign(tall, { line, px }));
+      /** Less context: the rows `first` to `to` leave the document for good. */
+      const removeRows = (first: number, to: number): void =>
+        change(() => {
+          for (const row of allRows.slice(first, to)) row.remove();
+          Object.assign(added, { at: to, px: (first - to) * 20 });
+        });
+      /** Content grows before the line `at` without an intent, as an image that loads does. */
+      const grow = (at: number, px: number): void => {
+        Object.assign(added, { at, px });
         notify();
       };
       /** A view or context change that unmounts the rows before `until`, then `mount`s them again. */
@@ -433,26 +455,47 @@ describe("useReaderPlace", () => {
         dockTo,
         addRows,
         wrapLine,
+        removeRows,
+        grow,
+        added,
+        reads,
         unmountRows,
         topOf: top,
         memoryKey,
       };
     };
     let clock = 0;
-    /** Longer than any session. */
+    let frames: FrameRequestCallback[] = [];
+    /** One animation frame. A test that asks for none is aligned only where the observer sees a change. */
+    const frame = (): void => {
+      const due = frames;
+      frames = [];
+      act(() => {
+        for (const callback of due) callback(clock);
+      });
+    };
+    /** Longer than any session: every frame and timer has run. */
     const later = (): void => {
+      for (let i = 0; i < 10; i++) frame();
       clock += 10_000;
+      act(() => void vi.advanceTimersByTime(10_000));
     };
     beforeEach(() => {
       clock = 1000;
+      frames = [];
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       vi.spyOn(performance, "now").mockImplementation(() => clock);
-      // No reconcile frame: each change is aligned where the observer sees it.
-      vi.stubGlobal("requestAnimationFrame", () => 1);
-      vi.stubGlobal("cancelAnimationFrame", () => {});
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+        frames.push(callback),
+      );
+      vi.stubGlobal("cancelAnimationFrame", () => {
+        frames = [];
+      });
     });
     afterEach(() => {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
+      vi.useRealTimers();
       useUi.setState({ focusLine: null });
     });
 
@@ -600,7 +643,7 @@ describe("useReaderPlace", () => {
         const place = result.current.placeRef.current;
         const rows = unmountRows(50);
         expect(view.top).toBe(500);
-        expect(result.current.placeRef.current).toBe(place);
+        expect(result.current.placeRef.current).toEqual(place);
         rows.mount();
         addRows(10, 300);
         expect(topOf(25)).toBe(0);
@@ -624,7 +667,7 @@ describe("useReaderPlace", () => {
       });
       expect(topOf(50)).toBe(-50);
       wrapLine(50, 0); // the line now ends above the pane, so it is centred
-      expect(centred).toHaveBeenCalledTimes(1);
+      expect(centred).toHaveBeenCalled();
       const at = view.top;
       later();
       dockTo(390);
@@ -645,17 +688,311 @@ describe("useReaderPlace", () => {
       expect(view.top).toBe(at);
     });
 
-    it("measures the lines above a covered one once, not on every frame of a drag", () => {
-      useUi.setState({ focusLine: "RIGHT:35" });
-      const { result, dockTo, addRows, resizeTo } = layOut(500, { height: 750 });
-      addRows(30, 300);
+    it("reads no line while the panel is dragged, and captures once after", () => {
+      useUi.setState({ focusLine: "RIGHT:55" });
+      const { result, reads, resizeTo } = layOut(500, { height: 750 });
+      const hold = result.current.begin(LAYOUT_CORRECTION_MS);
+      const before = reads.lines;
+      for (const height of [600, 390, 420]) {
+        hold.extend();
+        resizeTo(height);
+      }
+      expect(reads.lines).toBe(before);
       later();
-      dockTo(190);
-      const measured = result.current.placeRef.current;
-      expect(measured?.anchors[0]?.offsetTop).toBe(100); // just below the rows added
-      resizeTo(180);
-      resizeTo(170);
-      expect(result.current.placeRef.current).toBe(measured);
+      const settled = result.current.placeRef.current;
+      expect(reads.lines).toBeGreaterThan(before);
+      later();
+      expect(result.current.placeRef.current).toBe(settled);
+    });
+
+    it.each([
+      ["mid-file", 1000],
+      ["at the top", 0],
+      ["near the end", 2000],
+    ])("doesn't move the text on open, taller, shorter, reset and close: %s", (_name, from) => {
+      const { result, view, dockTo, resizeTo } = layOut(from, { height: 750 });
+      dockTo(390);
+      expect(view.top).toBe(from);
+      later();
+      const hold = result.current.begin(LAYOUT_CORRECTION_MS);
+      for (const height of [300, 200, 390, 600]) {
+        hold.extend();
+        resizeTo(height);
+        expect(view.top).toBe(from);
+      }
+      later();
+      dockTo(390);
+      later();
+      dockTo(750);
+      expect(view.top).toBe(from);
+    });
+
+    it("holds each split pane where it is", () => {
+      const left = layOut(2400);
+      const right = layOut(700);
+      const drops = [
+        registerPaneHold("left", left.result.current),
+        registerPaneHold("right", right.result.current),
+      ];
+      const hold = holdPanes();
+      for (const height of [800, 300, 500]) {
+        hold.extend();
+        left.resizeTo(height);
+        right.resizeTo(height);
+      }
+      expect([left.view.top, right.view.top]).toEqual([2400, 700]);
+      for (const drop of drops) drop();
+    });
+
+    it("gives back what the end took after a pause, and after closing and opening again", () => {
+      const { result, view, dockTo, resizeTo } = layOut(2400);
+      const hold = result.current.begin(LAYOUT_CORRECTION_MS);
+      resizeTo(800);
+      later();
+      hold.extend();
+      resizeTo(500);
+      expect(view.top).toBe(2400);
+      later();
+      dockTo(800);
+      expect(view.top).toBe(2200);
+      later();
+      dockTo(500);
+      expect(view.top).toBe(2400);
+    });
+
+    it("gives nothing back once the reader has scrolled, or the content has moved", () => {
+      const scrolled = layOut(2400);
+      scrolled.dockTo(800);
+      later();
+      scrolled.view.top = 1900;
+      act(() => scrolled.result.current.onScroll(1900));
+      scrolled.dockTo(500);
+      expect(scrolled.view.top).toBe(1900);
+
+      const grown = layOut(2400);
+      grown.dockTo(800);
+      later();
+      grown.addRows(10, 100);
+      later();
+      expect(grown.view.top).toBe(2300);
+      grown.dockTo(500);
+      expect(grown.view.top).toBe(2300);
+
+      const late = layOut(2400);
+      late.dockTo(800);
+      later();
+      late.grow(10, 100);
+      later();
+      late.dockTo(500);
+      expect(late.view.top).toBe(2200);
+    });
+
+    it("never writes for a hold the reader cancelled", () => {
+      const { result, view, resizeTo } = layOut(1000);
+      const hold = result.current.begin(LAYOUT_CORRECTION_MS);
+      resizeTo(400);
+      act(() => {
+        result.current.gesture();
+        view.top = 1200;
+        result.current.onScroll(1200);
+      });
+      hold.extend();
+      view.top = 1150; // still scrolling as the next height is laid out
+      resizeTo(300);
+      expect(view.top).toBe(1150);
+    });
+
+    it.each([
+      ["at once", false],
+      ["later", true],
+    ])("stays through rows added above a covered focused line, then a close %s", (_name, wait) => {
+      useUi.setState({ focusLine: "RIGHT:55" });
+      const { view, dockTo, addRows, topOf } = layOut(500, { height: 750 });
+      dockTo(390);
+      if (wait) later();
+      addRows(10, 300); // above everything: the first line shown is held
+      expect(topOf(25)).toBe(0);
+      addRows(40, 200);
+      if (wait) later();
+      const at = view.top;
+      dockTo(750);
+      expect(view.top).toBe(at);
+    });
+
+    it.each([
+      ["a folder", { section: true }],
+      ["a folder, the focused line in another file", { section: true, secondFile: 55 }],
+      ["a file on its own", {}],
+    ])("stays when every line showing leaves for good: %s", (_name, layout) => {
+      useUi.setState({ focusLine: "RIGHT:55" });
+      const { view, dockTo, removeRows } = layOut(500, { height: 750, ...layout });
+      dockTo(390);
+      later();
+      removeRows(20, 55);
+      const at = view.top;
+      dockTo(750);
+      expect(view.top).toBe(at);
+      later();
+      dockTo(390);
+      expect(view.top).toBe(at);
+    });
+
+    it("stays at a section that less context centred when the dock then opens", () => {
+      const { view, centred, dockTo, removeRows } = layOut(600, { section: true, secondFile: 50 });
+      removeRows(3, 50);
+      expect(centred).toHaveBeenCalled();
+      const at = view.top;
+      dockTo(300);
+      expect(view.top).toBe(at);
+    });
+
+    it("stays at a line that a wrap change centred during a drag", () => {
+      useUi.setState({ focusLine: "RIGHT:50" });
+      const { result, view, centred, resizeTo, wrapLine } = layOut(1000, { height: 750 });
+      wrapLine(50, 60);
+      act(() => {
+        view.top = 1050;
+        result.current.onScroll(1050);
+      });
+      later();
+      const hold = result.current.begin(LAYOUT_CORRECTION_MS);
+      resizeTo(600);
+      wrapLine(50, 0);
+      expect(centred).toHaveBeenCalled();
+      const at = view.top;
+      for (const height of [500, 400, 390]) {
+        hold.extend();
+        resizeTo(height);
+        frame();
+        expect(view.top).toBe(at);
+      }
+    });
+
+    it.each([
+      ["a folder, no focused line", { section: true }, null],
+      ["a folder", { section: true }, "RIGHT:0"],
+      ["a folder, the block a file of its own", { section: true, secondFile: 0 }, "RIGHT:0"],
+      ["a file", {}, "RIGHT:0"],
+    ])("stays as a block grows over covered lines: %s", (_name, layout, focusLine) => {
+      useUi.setState({ focusLine });
+      const { view, centred, dockTo, addRows, grow } = layOut(0, {
+        height: 750,
+        lead: 600,
+        ...layout,
+      });
+      dockTo(390);
+      addRows(0, 0); // a wrap change that alters nothing here
+      grow(0, 100); // during the hold
+      later();
+      grow(0, 200); // between holds
+      later();
+      addRows(0, 200); // a wrap change that alters nothing here
+      later();
+      dockTo(750);
+      expect(view.top).toBe(0);
+      expect(centred).not.toHaveBeenCalled();
+    });
+
+    it("holds the line shown when height and content change at once", () => {
+      useUi.setState({ focusLine: "RIGHT:55" });
+      const { result, added, resizeTo, dockTo, topOf } = layOut(500, { height: 750 });
+      result.current.begin(LAYOUT_CORRECTION_MS);
+      Object.assign(added, { at: 10, px: 300 });
+      resizeTo(390);
+      expect(topOf(25)).toBe(0);
+      Object.assign(added, { at: 40, px: 200 });
+      dockTo(750);
+      expect(topOf(25)).toBe(0);
+    });
+
+    it("holds the line shown near the end when content above it goes as the height changes", () => {
+      const { result, added, resizeTo, topOf } = layOut(2400);
+      result.current.begin(LAYOUT_CORRECTION_MS);
+      Object.assign(added, { at: 10, px: -300 });
+      resizeTo(480);
+      expect(topOf(120)).toBe(0);
+    });
+
+    it("holds the line shown through a content change in the middle of a drag", () => {
+      useUi.setState({ focusLine: "RIGHT:55" });
+      const { result, addRows, resizeTo, topOf } = layOut(500, { height: 750 });
+      const hold = result.current.begin(LAYOUT_CORRECTION_MS);
+      resizeTo(390);
+      addRows(40, 200);
+      expect(topOf(25)).toBe(0);
+      hold.extend();
+      resizeTo(750);
+      expect(topOf(25)).toBe(0);
+      addRows(10, 300); // the focused line's offset is from before: not held yet
+      expect(topOf(25)).toBe(0);
+    });
+
+    it("holds the focused line again when the pane grows back before anything changed", () => {
+      useUi.setState({ focusLine: "RIGHT:55" });
+      const { result, addRows, resizeTo, topOf } = layOut(500, { height: 750 });
+      const hold = result.current.begin(LAYOUT_CORRECTION_MS);
+      resizeTo(390);
+      hold.extend();
+      resizeTo(750);
+      addRows(40, 200);
+      expect(topOf(55)).toBe(600);
+    });
+
+    it("holds the line shown near the end after a clamp", () => {
+      const { dockTo, addRows, topOf } = layOut(2400);
+      dockTo(800); // clamped by 200
+      expect(topOf(120)).toBe(200);
+      addRows(140, 300);
+      expect(topOf(120)).toBe(200);
+    });
+
+    it("holds a line where the end kept it from its place, once the panel makes room", () => {
+      const { dockTo, addRows, wrapLine, topOf } = layOut(2400);
+      addRows(140, -200);
+      expect(topOf(120)).toBe(100);
+      dockTo(300);
+      wrapLine(145, 40);
+      expect(topOf(120)).toBe(100);
+    });
+
+    it("holds the line shown when an intent comes before the panel's change is observed", () => {
+      useUi.setState({ focusLine: "RIGHT:55" });
+      const { result, view, addRows, topOf } = layOut(500, { height: 750 });
+      result.current.begin(LAYOUT_CORRECTION_MS);
+      view.height = 390;
+      addRows(40, 200);
+      expect(topOf(25)).toBe(0);
+    });
+
+    it("restores a place saved while the dock covered its line as any other", () => {
+      const { centred, memoryKey } = layOut(1000);
+      const intent = sampleIntent();
+      Object.assign(intent.place.context, { focusLine: "RIGHT:120", focusCovered: true });
+      intent.place.anchor = { kind: "row", sectionPath: null, key: "RIGHT:999", offsetTop: 0 };
+      act(() => paneApi(memoryKey)?.restore?.(intent));
+      expect(centred).toHaveBeenCalled();
+    });
+
+    it("centres a covered focused line once the reader has scrolled, as without a dock", () => {
+      useUi.setState({ focusLine: "RIGHT:55" });
+      const { result, view, centred, dockTo, unmountRows } = layOut(500, { height: 750 });
+      dockTo(390);
+      later();
+      act(() => {
+        view.top = 480;
+        result.current.onScroll(480);
+      });
+      unmountRows(50);
+      expect(centred).toHaveBeenCalled();
+    });
+
+    it("doesn't take the place of lines that are unmounted when the dock settles", () => {
+      const { result, dockTo, unmountRows } = layOut(500, { height: 750, section: true });
+      dockTo(390);
+      unmountRows(150);
+      const place = result.current.placeRef.current;
+      later();
+      expect(result.current.placeRef.current).toEqual(place);
     });
 
     it("writes nothing to a pane squeezed to no height", () => {

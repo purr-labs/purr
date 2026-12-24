@@ -2,16 +2,13 @@
 // each event means; this hook turns DOM events into those events and carries
 // out the commands.
 //
-// What changes the saved place (`placeRef`), and what doesn't:
-// - Replaced: a capture (the reader scrolled or focused a line, idle content settled), a restore,
-//   and a dock change right after the pane had to centre its target, whose old offset no longer
-//   says where it is.
-// - Its lines re-measured: a height change covers the focused line (or thread) after that held the
-//   text through a content change, which moved the lines around it. Once, until that happens again.
-// - Only the covered line or thread re-measured: a content change was aligned on one of the
-//   place's own lines instead. The lines keep their offsets.
-// - Untouched: everything else. Above all, while its lines are out of the document, and when only
-//   a section's top could be held: they come back, and are then held where they were.
+// A change of the pane's height (the dock) and a change of its content are answered apart:
+// - Height: the pane keeps its scroll position, never a line. The position is remembered until
+//   the text moves otherwise, so what the document's end took is given back.
+// - Content: the pane keeps the line the reader sees, from the last captured place cut to the
+//   pane's height (`cutPlace`). Once content was aligned on a cut place, that is the place.
+// The place is captured again when the dock is about to change and once its change has settled,
+// not in between, and not while a session or a restore runs or its lines are unmounted.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 
@@ -31,8 +28,10 @@ import {
 import {
   INITIAL_PLACE,
   LAYOUT_CORRECTION_MS,
+  cutPlace,
   isPaneScrollKey,
   step,
+  type HeldPlace,
   type PlaceEvent,
   type PlaceState,
 } from "./readerPlace.ts";
@@ -47,7 +46,8 @@ export const RECONCILE_QUIET_FRAMES = 2;
 export const RESTORE_WINDOW_MS = 4000;
 
 /** The saved context reshaped so the alignment's own priorities pick exactly `anchor`. */
-const restoreContext = (context: CapturedContext, anchor: RestoreAnchor): CapturedContext => {
+const restoreContext = (saved: HeldPlace, anchor: RestoreAnchor): CapturedContext => {
+  const { focusCovered: _, ...context } = saved;
   if (anchor.kind === "focus") return context;
   if (anchor.kind === "thread") return { ...context, focusedInView: false };
   return {
@@ -108,141 +108,6 @@ const effectiveAnchorOffsetTop = (
   return { offsetTop, visibleTop };
 };
 
-/** Something of the place still in the document, and where in the pane it was. */
-interface AlignTarget {
-  readonly el: HTMLElement;
-  /** Null when no offset was remembered: it can only be centred. */
-  readonly offsetTop: number | null;
-  readonly kind: "focus" | "thread" | "line" | "section";
-}
-
-const threadCard = (
-  root: HTMLElement,
-  { id, sectionPath }: { readonly id: string; readonly sectionPath: string | null },
-): HTMLElement | null => {
-  const inSection = sectionPath ? `[data-section-path="${cssEscape(sectionPath)}"] ` : "";
-  return root.querySelector<HTMLElement>(`${inSection}[data-thread-id="${cssEscape(id)}"]`);
-};
-
-/** What of the place `saved` can be held, best first; looked up only as far as it is asked for. */
-function* alignTargets(
-  root: HTMLElement,
-  saved: CapturedContext,
-  focusTarget: string | null,
-): Generator<AlignTarget> {
-  // 1. Priority: line in focus ONLY IF IT WAS IN VIEW
-  if (focusTarget && saved.focusedInView && saved.focusedOffsetTop !== null) {
-    // No unscoped fallback. A `"SIDE:line"` key repeats across a folder
-    // document, so widening the search to the whole container would find
-    // the same line number in a different FILE and scroll there — the very
-    // failure this anchor exists to prevent. If the row is not in its own
-    // section yet (its chunk has not mounted), the reconciler simply tries
-    // again on the next frame.
-    const el = queryLineElement(root, focusTarget, saved.focusedSectionPath);
-    if (el) yield { el, offsetTop: saved.focusedOffsetTop, kind: "focus" };
-  }
-  // 2. Priority: the thread card the reader was in (see `ThreadAnchor`).
-  // Held at its exact offset, unless the card has shrunk so far (a
-  // collapse) that it would sit wholly above the viewport there: then its
-  // top goes to the viewport top, so the summary is what the reader sees.
-  if (saved.thread) {
-    const el = threadCard(root, saved.thread);
-    if (el) yield { el, offsetTop: saved.thread.offsetTop, kind: "thread" };
-  }
-  // 3. Priority: lines that were previously visible in view
-  for (const anchor of saved.anchors) {
-    const el = queryLineElement(root, anchor.key, anchor.sectionPath);
-    if (el) yield { el, offsetTop: anchor.offsetTop, kind: "line" };
-  }
-  // 4. Priority: visible section in Folder View if no code row matched (e.g. section header/placeholder in view)
-  if (saved.visibleSectionPath) {
-    const el = root.querySelector<HTMLElement>(
-      `[data-section-path="${cssEscape(saved.visibleSectionPath)}"]`,
-    );
-    if (el) yield { el, offsetTop: saved.sectionOffsetTop ?? null, kind: "section" };
-  }
-}
-
-/** The target an alignment held, and the offset it was asked to stand at. */
-interface HeldTarget {
-  readonly el: HTMLElement;
-  readonly offsetTop: number;
-}
-
-/**
- * Reads offsets as they are once `held` stands where it was asked to: the document's end may keep
- * it from there now, and that is not to become the place.
- */
-const offsetsBeside = (
-  root: HTMLElement,
-  held: HeldTarget,
-): { gap: number; of: (el: Element) => number } => {
-  const top = root.getBoundingClientRect().top;
-  const gap = held.offsetTop - (held.el.getBoundingClientRect().top - top);
-  return {
-    gap,
-    of: (el) => (el === held.el ? held.offsetTop : el.getBoundingClientRect().top - top + gap),
-  };
-};
-
-/** `saved` with its focused line and thread where they are now; as they were when unmounted. */
-const withLiveTargets = (
-  root: HTMLElement,
-  saved: CapturedContext,
-  focusTarget: string | null,
-  offsetOf: (el: Element) => number,
-): CapturedContext => {
-  const { thread } = saved;
-  const line =
-    focusTarget && saved.focusedInView
-      ? queryLineElement(root, focusTarget, saved.focusedSectionPath)
-      : null;
-  const card = thread ? threadCard(root, thread) : null;
-  return {
-    ...saved,
-    ...(line ? { focusedOffsetTop: offsetOf(line) } : {}),
-    ...(thread && card ? { thread: { ...thread, offsetTop: offsetOf(card) } } : {}),
-  };
-};
-
-/**
- * The place once an alignment held one of its lines and passed over a covered one, which is where
- * the content now has it. `shift` is what the alignment added to `held`.
- */
-const placeWithCovered = (
-  root: HTMLElement,
-  saved: CapturedContext,
-  focusTarget: string | null,
-  held: HeldTarget,
-  shift: number,
-): CapturedContext => ({
-  ...withLiveTargets(root, saved, focusTarget, offsetsBeside(root, held).of),
-  anchors: saved.anchors.map((a) => ({ ...a, offsetTop: a.offsetTop + shift })),
-});
-
-/**
- * The place once the pane has shrunk over `held`: `held` keeps its offset, and the lines above it,
- * which a content change will hold instead, are where they are now. They may have moved since they
- * were captured, while `held` was what stayed put. Null while no line shows.
- */
-const placeAboveCovered = (
-  root: HTMLElement,
-  saved: CapturedContext,
-  focusTarget: string | null,
-  held: HeldTarget,
-): CapturedContext | null => {
-  const showing = captureContextAnchors(root, null);
-  if (showing.anchors.length === 0) return null;
-  const { gap, of } = offsetsBeside(root, held);
-  return {
-    ...withLiveTargets(root, saved, focusTarget, of),
-    visibleSectionPath: showing.visibleSectionPath,
-    sectionOffsetTop:
-      typeof showing.sectionOffsetTop === "number" ? showing.sectionOffsetTop + gap : null,
-    anchors: showing.anchors.map((a) => ({ ...a, offsetTop: a.offsetTop + gap })),
-  };
-};
-
 export interface ReaderPlaceOptions {
   container: RefObject<HTMLDivElement | null>;
   active: boolean;
@@ -260,10 +125,7 @@ export interface ReaderPlaceOptions {
 
 /** The reader's place held through one layout change, however long it takes (a drag). */
 export interface PlaceHold {
-  /**
-   * Keeps holding, also after a pause longer than the window. Does nothing once
-   * the hold is cancelled: the reader scrolled, or the pane went elsewhere.
-   */
+  /** Keeps holding, also after a pause; nothing once the reader scrolled or the pane went elsewhere. */
   extend(): void;
 }
 
@@ -271,11 +133,7 @@ export interface ReaderPlace {
   hold: (windowMs: number) => void;
   /** Keep the session open for a change that has not reached layout yet (a drag frame). */
   extend: (windowMs: number) => void;
-  /**
-   * Before a change that has not reached layout yet: holds the place already
-   * captured, reading nothing now (unless the pane last centred its target, which left
-   * the captured offset behind). The pane is aligned as the change is laid out.
-   */
+  /** Before the dock changes the pane's height: holds its scroll position through that. */
   begin: (windowMs: number) => PlaceHold;
   /**
    * The file's code-row model changed without an intent (context spliced
@@ -302,16 +160,9 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   const { container, active, focusLine, focusSectionPath, memoryKey, scrollSlot, hasContent } =
     options;
   const stateRef = useRef<PlaceState>(INITIAL_PLACE);
-  const placeRef = useRef<CapturedContext | null>(null);
-  /**
-   * What the last alignment added to the place's own offset, for a sticky header or a collapsed
-   * card (see `effectiveAnchorOffsetTop`): the text stands there, so a height change keeps it.
-   */
-  const placeShiftRef = useRef(0);
-  /** The focused line or thread held the text since the place's lines were measured: they may have moved. */
-  const linesStaleRef = useRef(false);
-  /** The last alignment had to centre its target: the place's offset for it is not where it is. */
-  const centredRef = useRef(false);
+  const placeRef = useRef<HeldPlace | null>(null);
+  /** The place before it was cut to the pane's height, and the scroll position its offsets are from. */
+  const uncutRef = useRef<{ place: HeldPlace; top: number } | null>(null);
   /** The Back/Forward restore this pane is carrying out, if any. */
   const restoreRef = useRef<{ intent: RestoreIntent } | null>(null);
   const onGestureRef = useRef(options.onGesture);
@@ -319,26 +170,32 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   const onRestoredRef = useRef(options.onRestored);
   onRestoredRef.current = options.onRestored;
 
-  const capture = useCallback((): void => {
-    const node = container.current;
-    if (!node) return;
-    const captured = captureContextAnchors(
-      node,
-      active ? useUi.getState().focusLine : null,
-      focusSectionPath,
-    );
-    placeRef.current = captured;
-    placeShiftRef.current = 0;
-    linesStaleRef.current = false;
-    centredRef.current = false;
-    panelAnchors.set(memoryKey, captured);
-    stateRef.current = step(stateRef.current, { kind: "captured" }, now()).state;
-  }, [container, active, focusSectionPath, memoryKey]);
+  const setPlace = useCallback((place: HeldPlace, top: number): void => {
+    placeRef.current = place;
+    uncutRef.current = { place, top };
+  }, []);
 
-  const captureRef = useRef(capture);
-  captureRef.current = capture;
+  /** Captures the place. Unless the reader `moved`, a line the dock covers stays covered. */
+  const capture = useCallback(
+    (moved = false): void => {
+      const node = container.current;
+      if (!node) return;
+      const captured = captureContextAnchors(
+        node,
+        active ? useUi.getState().focusLine : null,
+        focusSectionPath,
+      );
+      const before = placeRef.current;
+      const sameLine = before?.focusLine === captured.focusLine && !captured.focusedInView;
+      const covered = !moved && sameLine && before.focusCovered === true;
+      setPlace(covered ? { ...captured, focusCovered: true } : captured, node.scrollTop);
+      panelAnchors.set(memoryKey, captured);
+      stateRef.current = step(stateRef.current, { kind: "captured" }, now()).state;
+    },
+    [container, active, focusSectionPath, memoryKey, setPlace],
+  );
 
-  // alignTargetInView, moved from DiffPane.tsx, except that it
+  // alignTargetInView, moved from DiffPane.tsx unchanged, except that it
   // reports its final write as `aligned` (via a ref, so the callback does not
   // depend on `dispatch`) where it used to set `lastCapturedScrollTopRef`.
   const lastAlignDeltaRef = useRef(0);
@@ -355,118 +212,132 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     dispatchRef.current({ kind: "gesture" });
   };
   const alignTargetInView = useCallback(
-    (saved: CapturedContext, heightAlone = false): boolean => {
-      const node = container.current;
-      if (!node) return false;
+    (saved: HeldPlace): boolean => {
+      if (!container.current) return false;
+      let targetEl: HTMLElement | null = null;
+      let targetOffsetTop: number | null = null;
+      let preserveExactOffset = false;
+      let isThreadTarget = false;
+
+      // 1. Priority: line in focus ONLY IF IT WAS IN VIEW
       const focusTarget = (active ? useUi.getState().focusLine : null) ?? saved.focusLine;
-      const containerRect = node.getBoundingClientRect();
-      const height = containerRect.height;
-      const restoring = restoreRef.current !== null;
-      // A change of the pane's height alone re-wraps nothing: whichever target the place has goes
-      // back to its exact offset, in the pane or not, and nothing is ever centred.
-      const exact = heightAlone && !restoring;
-      if (exact && height <= 0) return false;
-
-      // The first target still in the document, passing over one whose place is below the pane's
-      // end (the dock opened over it): bringing that into view would move the text. With nothing
-      // else to hold, it is held where it is.
-      let target: AlignTarget | null = null;
-      let covered: AlignTarget | null = null;
-      for (const candidate of alignTargets(node, saved, focusTarget)) {
-        const below = height > 0 && candidate.offsetTop !== null && candidate.offsetTop >= height;
-        if (exact ? candidate.offsetTop !== null : restoring || !below) {
-          target = candidate;
-          break;
+      if (focusTarget && saved.focusedInView && saved.focusedOffsetTop !== null) {
+        // No unscoped fallback. A `"SIDE:line"` key repeats across a folder
+        // document, so widening the search to the whole container would find
+        // the same line number in a different FILE and scroll there — the very
+        // failure this anchor exists to prevent. If the row is not in its own
+        // section yet (its chunk has not mounted), the reconciler simply tries
+        // again on the next frame.
+        targetEl = queryLineElement(container.current, focusTarget, saved.focusedSectionPath);
+        if (targetEl) {
+          targetOffsetTop = saved.focusedOffsetTop;
+          preserveExactOffset = true;
         }
-        covered ??= candidate;
-      }
-      const passedOver = target !== null && covered !== null;
-      const heldBelow = target === null && covered !== null;
-      target ??= covered;
-
-      // Fallback: line in focus even if previously out of view. Scoped to
-      // its own file for the same reason as the focused target — an unscoped
-      // match here scrolled to a same-numbered line in a different file, which
-      // in a folder document is a jump of thousands of pixels.
-      if (!target && focusTarget && !exact) {
-        const el = queryLineElement(node, focusTarget, saved.focusedSectionPath);
-        if (el) target = { el, offsetTop: null, kind: "focus" };
-      }
-      if (!target) {
-        lastAlignDeltaRef.current = 0;
-        return false;
       }
 
-      const { el } = target;
-      if (target.offsetTop !== null && height > 0) {
-        const elRect = el.getBoundingClientRect();
-        const offsetTop = exact
-          ? target.offsetTop + placeShiftRef.current
-          : effectiveAnchorOffsetTop(
-              node,
-              containerRect,
-              el,
-              elRect.height,
-              target.offsetTop,
-              target.kind === "thread",
-            ).offsetTop;
-        // A section's top stands in for lines that are out of the document: the place is theirs.
-        const ownLine = target.kind !== "section";
-        if (!exact && ownLine) {
-          placeShiftRef.current = offsetTop - target.offsetTop;
-          // A covered line held for want of any other says nothing about the rest.
-          if (!heldBelow) linesStaleRef.current = target.kind !== "line";
+      // 2. Priority: the thread card the reader was in (see `ThreadAnchor`).
+      // Held at its exact offset, unless the card has shrunk so far (a
+      // collapse) that it would sit wholly above the viewport there: then its
+      // top goes to the viewport top, so the summary is what the reader sees.
+      if (!targetEl && saved.thread) {
+        const inSection = saved.thread.sectionPath
+          ? `[data-section-path="${cssEscape(saved.thread.sectionPath)}"] `
+          : "";
+        const card = container.current.querySelector<HTMLElement>(
+          `${inSection}[data-thread-id="${cssEscape(saved.thread.id)}"]`,
+        );
+        if (card) {
+          targetEl = card;
+          targetOffsetTop = saved.thread.offsetTop;
+          preserveExactOffset = true;
+          isThreadTarget = true;
         }
-        const delta = elRect.top - containerRect.top - offsetTop;
-        // A zero delta writes nothing: no scroll event, no scroll-anchoring pass.
-        if (delta !== 0) node.scrollTop += delta;
-        // How far this pass had to move things. The reconciler reads it to
-        // decide whether the geometry has settled; a residual near zero means
-        // the anchor is where it was asked to be and the loop can stop.
-        lastAlignDeltaRef.current = delta;
-        if (!exact) centredRef.current = false;
-        if (!exact && !heldBelow) {
-          const scopeEl = el.closest("[data-section-path]") ?? node;
-          const afterRect = el.getBoundingClientRect();
-          const cRect = node.getBoundingClientRect();
-          const afterVisibleTop = stickyTopEdge(scopeEl, cRect, el);
+      }
+
+      // 3. Priority: lines that were previously visible in view
+      if (!targetEl && saved.anchors.length > 0) {
+        for (const anchor of saved.anchors) {
+          const candidate = queryLineElement(container.current, anchor.key, anchor.sectionPath);
+          if (candidate) {
+            targetEl = candidate;
+            targetOffsetTop = anchor.offsetTop;
+            preserveExactOffset = true;
+            break;
+          }
+        }
+      }
+
+      // 4. Priority: visible section in Folder View if no code row matched (e.g. section header/placeholder in view)
+      if (!targetEl && saved.visibleSectionPath) {
+        const sectionEl = container.current.querySelector<HTMLElement>(
+          `[data-section-path="${cssEscape(saved.visibleSectionPath)}"]`,
+        );
+        if (sectionEl) {
+          targetEl = sectionEl;
+          if (saved.sectionOffsetTop !== null && saved.sectionOffsetTop !== undefined) {
+            targetOffsetTop = saved.sectionOffsetTop;
+            preserveExactOffset = true;
+          }
+        }
+      }
+
+      // 5. Fallback: line in focus even if previously out of view. Scoped to
+      // its own file for the same reason as priority 1 — an unscoped match
+      // here scrolled to a same-numbered line in a different file, which in a
+      // folder document is a jump of thousands of pixels. Not a line the dock covers:
+      // the reader was looking at what is above it.
+      if (!targetEl && focusTarget && !saved.focusCovered) {
+        targetEl = queryLineElement(container.current, focusTarget, saved.focusedSectionPath);
+      }
+
+      if (targetEl) {
+        const containerRect = container.current.getBoundingClientRect();
+        if (preserveExactOffset && targetOffsetTop !== null && containerRect.height > 0) {
+          const elRect = targetEl.getBoundingClientRect();
+          const { offsetTop: effectiveOffsetTop } = effectiveAnchorOffsetTop(
+            container.current,
+            containerRect,
+            targetEl,
+            elRect.height,
+            targetOffsetTop,
+            isThreadTarget,
+          );
+          const newOffset = elRect.top - containerRect.top;
+          const delta = newOffset - effectiveOffsetTop;
+          // A zero delta writes nothing: no scroll event, no scroll-anchoring pass.
+          if (delta !== 0) container.current.scrollTop += delta;
+          // How far this pass had to move things. The reconciler reads it to
+          // decide whether the geometry has settled; a residual near zero means
+          // the anchor is where it was asked to be and the loop can stop.
+          lastAlignDeltaRef.current = delta;
+          const scopeEl = targetEl.closest("[data-section-path]") ?? container.current;
+          const afterRect = targetEl.getBoundingClientRect();
+          const cRect = container.current.getBoundingClientRect();
+          const afterVisibleTop = stickyTopEdge(scopeEl, cRect, targetEl);
           if (afterRect.bottom <= afterVisibleTop || afterRect.top >= cRect.bottom) {
-            el.scrollIntoView({ block: "center" });
+            targetEl.scrollIntoView({ block: "center" });
             lastAlignDeltaRef.current = Infinity;
-            centredRef.current = ownLine;
           }
+        } else {
+          // No usable geometry (jsdom, a zero-height pane) or no remembered
+          // offset: centring is the only meaningful answer, and it is not a
+          // measurable correction, so the reconciler must not treat it as
+          // convergence evidence either way.
+          targetEl.scrollIntoView({ block: "center" });
+          lastAlignDeltaRef.current = 0;
         }
-        // See the rules at the top of this file.
-        const refreshLines = exact && offsetTop >= height && linesStaleRef.current;
-        if ((refreshLines || (passedOver && ownLine)) && placeRef.current === saved) {
-          const held = { el, offsetTop };
-          const place = refreshLines
-            ? placeAboveCovered(node, saved, focusTarget, held)
-            : placeWithCovered(node, saved, focusTarget, held, placeShiftRef.current);
-          if (place !== null) {
-            placeRef.current = place;
-            panelAnchors.set(memoryKey, place);
-            placeShiftRef.current = 0;
-            linesStaleRef.current = false;
-          }
-        }
-      } else {
-        // No usable geometry (jsdom, a zero-height pane) or no remembered
-        // offset: centring is the only meaningful answer, and it is not a
-        // measurable correction, so the reconciler must not treat it as
-        // convergence evidence either way.
-        el.scrollIntoView({ block: "center" });
-        lastAlignDeltaRef.current = 0;
+        scrollMemory.set(scrollSlot, container.current.scrollTop);
+        // Our own write must not read back as a user scroll on the next scroll
+        // event. Without this the handler re-captured the anchor from the
+        // POST-correction position, so each pass re-based the target it was
+        // converging on and repeated corrections drifted.
+        ownWrite(container.current.scrollTop);
+        return true;
       }
-      scrollMemory.set(scrollSlot, node.scrollTop);
-      // Our own write must not read back as a user scroll on the next scroll
-      // event. Without this the handler re-captured the anchor from the
-      // POST-correction position, so each pass re-based the target it was
-      // converging on and repeated corrections drifted.
-      ownWrite(node.scrollTop);
-      return true;
+      lastAlignDeltaRef.current = 0;
+      return false;
     },
-    [active, scrollSlot, memoryKey, container, ownWrite],
+    [active, scrollSlot, container, ownWrite],
   );
 
   const centreFocus = useCallback((): void => {
@@ -477,9 +348,26 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     if (!line) return;
     line.scrollIntoView({ block: "center" });
     // Where the line is now is the place the session holds.
-    capture();
+    capture(true);
     ownWrite(node.scrollTop);
   }, [container, active, focusSectionPath, capture, ownWrite]);
+
+  /** Holds the line the reader sees, or a restore's. Answers how far the pane had to move. */
+  const alignContent = useCallback((): number => {
+    const node = container.current;
+    if (!node || !placeRef.current) return 0;
+    const before = node.scrollTop;
+    const restoring = restoreRef.current !== null;
+    alignTargetInView(placeRef.current);
+    const { scrollTop } = node;
+    if (!restoring) {
+      // Where the pane was asked to be: its end may have kept it from there.
+      const delta = lastAlignDeltaRef.current;
+      setPlace(placeRef.current, Number.isFinite(delta) ? before + delta : scrollTop);
+      if (scrollTop !== before) dispatchRef.current({ kind: "followed", scrollTop });
+    }
+    return Math.abs(scrollTop - before);
+  }, [container, alignTargetInView, setPlace]);
 
   // The reconcile loop, moved from DiffPane.tsx. `reconcile` now dispatches a
   // `tick` and aligns when told to, instead of reading `correctionRef` and the
@@ -526,8 +414,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       stopLoop();
       return;
     }
-    const before = node.scrollTop;
-    alignTargetInView(placeRef.current);
+    const moved = alignContent();
     const restoring = restoreRef.current;
     if (restoring) {
       // A restore is done by its anchor's measured error, not by the scroll
@@ -591,7 +478,6 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       }
       return;
     }
-    const moved = Math.abs(node.scrollTop - before);
     const settled = moved < 1 || lastAlignDeltaRef.current === Infinity;
     quietFramesRef.current = settled ? quietFramesRef.current + 1 : 0;
     // Converged: stop the loop; the session stays open until its window
@@ -605,7 +491,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       scheduledRef.current = true;
       reconcileFrameRef.current = requestAnimationFrame(reconcile);
     }
-  }, [container, alignTargetInView, stopLoop]);
+  }, [container, alignContent, stopLoop]);
 
   const runLoop = useCallback((): void => {
     quietFramesRef.current = 0;
@@ -633,6 +519,53 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     idleCaptureRef.current = null;
   };
 
+  const inSession = useCallback((): boolean => {
+    const session = stateRef.current.session;
+    return session !== null && now() <= session.until;
+  }, []);
+
+  /** Captures the place for the dock, when it may (see the rules at the top of this file). */
+  const recapture = useCallback((): void => {
+    const node = container.current;
+    const place = placeRef.current;
+    if (!node || !place || inSession()) return;
+    const mounted = ({ key, sectionPath }: CapturedContext["anchors"][number]): boolean =>
+      queryLineElement(node, key, sectionPath) !== null;
+    if (place.anchors.length === 0 || place.anchors.some(mounted)) capture();
+  }, [container, capture, inSession]);
+  const recaptureRef = useRef(recapture);
+  recaptureRef.current = recapture;
+
+  const settleRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const recaptureOnceSettled = useCallback((): void => {
+    clearTimeout(settleRef.current);
+    const wait = (stateRef.current.session?.until ?? 0) - now() + 1;
+    if (inSession()) settleRef.current = setTimeout(recaptureOnceSettled, wait);
+    else recaptureRef.current();
+  }, [inSession]);
+
+  const holdPosition = useCallback(
+    (withContent: boolean): void => {
+      const node = container.current;
+      const top = stateRef.current.heldTop;
+      if (!node || top === null) return;
+      // The loop is for content still settling, which restarts it.
+      stopLoop();
+      if (node.scrollTop !== top) node.scrollTop = top;
+      scrollMemory.set(scrollSlot, node.scrollTop);
+      ownWrite(node.scrollTop);
+      // Content that changed too may have clamped the pane: that is not the dock's shift.
+      const shownTop = withContent ? top : node.scrollTop;
+      const { height } = node.getBoundingClientRect();
+      const uncut = uncutRef.current;
+      if (uncut) {
+        placeRef.current = cutPlace(uncut.place, height, uncut.top - shownTop);
+      }
+      recaptureOnceSettled();
+    },
+    [container, scrollSlot, stopLoop, ownWrite, recaptureOnceSettled],
+  );
+
   const dispatch = useCallback(
     (event: PlaceEvent): void => {
       const { state, command } = step(stateRef.current, event, now());
@@ -649,22 +582,18 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         }
       } else if (command === "capture") {
         cancelIdleCapture();
-        capture();
+        capture(event.kind !== "settled");
       } else if (command === "align" && placeRef.current && hasContent) {
-        const node = container.current;
-        const before = node?.scrollTop ?? 0;
-        const heightAlone = event.kind === "viewport-resized" && restoreRef.current === null;
-        alignTargetInView(placeRef.current, heightAlone);
-        // A height change is done in that one pass: the loop's own passes are for content still
-        // settling. An intent always runs the convergence loop. A resize inside a
+        const moved = alignContent();
+        // An intent always runs the convergence loop. A resize inside a
         // session is aligned right here, in the observer callback (after
         // layout, so its reads are free), and restarts the loop only if
         // that pass actually had to move.
-        const observed = event.kind === "content-resized" || event.kind === "viewport-resized";
-        const moved = Math.abs((node?.scrollTop ?? 0) - before) >= 1;
-        if (!heightAlone && (!observed || moved)) {
+        if (event.kind !== "content-resized" || moved >= 1) {
           runLoop();
         }
+      } else if (command === "hold-position") {
+        holdPosition(event.kind === "viewport-resized" && event.withContent);
       } else if (command === "centre-focus") {
         centreFocus();
       }
@@ -686,7 +615,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         if (useUi.getState().navCursor !== null) useUi.setState({ navCursor: null });
       }
     },
-    [capture, alignTargetInView, runLoop, centreFocus, stopLoop, hasContent],
+    [capture, alignContent, holdPosition, runLoop, centreFocus, stopLoop, hasContent],
   );
   dispatchRef.current = dispatch;
 
@@ -696,9 +625,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   const restore = useCallback((intent: RestoreIntent): void => {
     restoreRef.current = { intent };
     placeRef.current = restoreContext(intent.place.context, intent.place.anchor);
-    placeShiftRef.current = 0;
-    linesStaleRef.current = false;
-    centredRef.current = false;
+    uncutRef.current = null;
     dispatchRef.current({ kind: "restore-begin", windowMs: RESTORE_WINDOW_MS });
   }, []);
 
@@ -746,6 +673,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     if (documentRef.current === options.documentKey) return;
     documentRef.current = options.documentKey;
     placeRef.current = null;
+    uncutRef.current = null;
     restoreRef.current = null;
     stopLoop();
     dispatchRef.current({ kind: "navigate" });
@@ -770,6 +698,11 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       const nextViewport = node.clientHeight;
       const viewport = viewportRef.current;
       viewportRef.current = nextViewport;
+      // Before the content, which is then aligned on what this height shows.
+      if (viewport !== null && nextViewport !== viewport) {
+        const withContent = nextWidth !== widthRef.current || nextHeight !== heightRef.current;
+        dispatchRef.current({ kind: "viewport-resized", withContent });
+      }
       const width = widthRef.current;
       widthRef.current = nextWidth;
       if (width !== null && nextWidth !== width) {
@@ -779,13 +712,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         return;
       }
       const height = heightRef.current;
-      if (height === nextHeight) {
-        // A pane squeezed to nothing is aligned when it has height again.
-        if (viewport !== null && nextViewport !== viewport && nextViewport > 0) {
-          dispatchRef.current({ kind: "viewport-resized" });
-        }
-        return;
-      }
+      if (height === nextHeight) return;
       heightRef.current = nextHeight;
       // The first measurement is the pane learning its own size.
       if (height !== null) dispatchRef.current({ kind: "content-resized" });
@@ -818,6 +745,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   useEffect(
     () => () => {
       stopLoop();
+      clearTimeout(settleRef.current);
       if (idleCaptureRef.current !== null && typeof cancelAnimationFrame !== "undefined") {
         cancelAnimationFrame(idleCaptureRef.current);
       }
@@ -833,17 +761,23 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     (windowMs: number) => dispatchRef.current({ kind: "extend", windowMs }),
     [],
   );
-  const begin = useCallback((windowMs: number): PlaceHold => {
-    if (centredRef.current && restoreRef.current === null) captureRef.current();
-    dispatchRef.current({ kind: "extend", windowMs });
-    const begunAt = stateRef.current.cancellations;
-    return {
-      extend: () => {
-        if (stateRef.current.cancellations !== begunAt) return;
-        dispatchRef.current({ kind: "extend", windowMs });
-      },
-    };
-  }, []);
+  const begin = useCallback(
+    (windowMs: number): PlaceHold => {
+      const holdOn = (): void => {
+        const scrollTop = stateRef.current.heldTop ?? container.current?.scrollTop ?? 0;
+        dispatchRef.current({ kind: "hold", windowMs, scrollTop });
+      };
+      const { cancellations } = stateRef.current;
+      recaptureRef.current();
+      holdOn();
+      return {
+        extend: () => {
+          if (stateRef.current.cancellations === cancellations) holdOn();
+        },
+      };
+    },
+    [container],
+  );
   const gesture = useCallback(() => signalGesture(), []);
   const release = useCallback(() => dispatchRef.current({ kind: "release" }), []);
   // The rows land in one commit; chunks that re-key remount over the next
@@ -859,10 +793,6 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     () => dispatchRef.current({ kind: "data-arrived", windowMs: LAYOUT_CORRECTION_MS }),
     [],
   );
-  const inSession = useCallback((): boolean => {
-    const session = stateRef.current.session;
-    return session !== null && now() <= session.until;
-  }, []);
   const onScroll = useCallback(
     (scrollTop: number) => {
       scrollMemory.set(scrollSlot, scrollTop);

@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   INITIAL_PLACE,
+  cutPlace,
   isPaneScrollKey,
   step,
+  type HeldPlace,
   type PlaceEvent,
   type PlaceState,
 } from "./readerPlace.ts";
@@ -285,16 +287,112 @@ describe("readerPlace", () => {
     expect(state).toEqual({ ...INITIAL_PLACE, cancellations: 1 });
   });
 
-  it("a viewport that changed height aligns during a session, and is nobody's business outside one", () => {
+  it("a viewport that changed height goes back to the held position, in a hold only", () => {
+    const resized: PlaceEvent = { kind: "viewport-resized", withContent: false };
     const held = run(
       [
-        [{ kind: "extend", windowMs: 600 }, 0],
-        [{ kind: "viewport-resized" }, 100],
+        [hold(40), 0],
+        [resized, 100],
+        [resized, 700],
       ],
       placed,
     );
-    expect(held.commands).toEqual(["none", "align"]);
-    expect(run([[{ kind: "viewport-resized" }, 0]], placed).commands).toEqual(["none"]);
+    expect(held.commands).toEqual(["none", "hold-position", "none"]);
+    expect(
+      run(
+        [
+          [{ kind: "intent", windowMs: 600 }, 0],
+          [resized, 9],
+        ],
+        placed,
+      ).commands,
+    ).toEqual(["align", "none"]);
+  });
+});
+
+const hold = (scrollTop: number): PlaceEvent => ({ kind: "hold", windowMs: 600, scrollTop });
+
+describe("the held position", () => {
+  const after = (...events: PlaceEvent[]): number | null =>
+    run([[hold(40), 0], ...events.map((event): [PlaceEvent, number] => [event, 5000])], placed)
+      .state.heldTop;
+
+  it("is the first one, until something moves the text", () => {
+    expect(after(hold(30))).toBe(40);
+    for (const event of [
+      { kind: "scroll", scrollTop: 9 },
+      { kind: "content-resized" },
+      { kind: "followed", scrollTop: 9 },
+      { kind: "release" },
+      { kind: "navigate" },
+      { kind: "restore-begin", windowMs: 100 },
+    ] as const) {
+      expect(after(event), event.kind).toBeNull();
+      expect(after(event, { kind: "restore-cancel" }, hold(30)), event.kind).toBe(30);
+    }
+  });
+
+  it("follows the content within a hold", () => {
+    const { state } = run(
+      [
+        [hold(40), 0],
+        [{ kind: "followed", scrollTop: 90 }, 10],
+      ],
+      placed,
+    );
+    expect(state.heldTop).toBe(90);
+  });
+});
+
+describe("cutPlace", () => {
+  const line = (n: number, offsetTop: number) => ({
+    key: `RIGHT:${n}`,
+    sectionPath: null,
+    offsetTop,
+  });
+  const place: HeldPlace = {
+    focusLine: "RIGHT:3",
+    focusedOffsetTop: 40,
+    focusedInView: true,
+    focusedSectionPath: null,
+    thread: { id: "t", sectionPath: null, offsetTop: 20 },
+    visibleSectionPath: "a.ts",
+    sectionOffsetTop: -10,
+    anchors: [line(1, 0), line(2, 20), line(3, 40)],
+  };
+  const keys = (cut: HeldPlace): string[] => cut.anchors.map(({ key }) => key);
+
+  it("covers a line that starts exactly at the pane's end, not one partly showing", () => {
+    const atEdge = cutPlace(place, 40);
+    expect(keys(atEdge)).toEqual(["RIGHT:1", "RIGHT:2"]);
+    expect(atEdge).toMatchObject({ focusCovered: true, focusedInView: false });
+    const partly = cutPlace(place, 41);
+    expect(partly).toEqual(place);
+  });
+
+  it("keeps no line, thread or section when all start below the end", () => {
+    const cut = cutPlace({ ...place, sectionOffsetTop: 0 }, 10, 15);
+    expect(cut).toMatchObject({ anchors: [], visibleSectionPath: null, focusCovered: true });
+    expect(cut.thread).toBeUndefined();
+  });
+
+  it("moves every offset by what the document's end took", () => {
+    const cut = cutPlace(place, 200, 100);
+    expect(cut.anchors.map(({ offsetTop }) => offsetTop)).toEqual([100, 120, 140]);
+    expect(cut).toMatchObject({ focusedOffsetTop: 140, sectionOffsetTop: 90, focusedInView: true });
+    expect(cut.thread?.offsetTop).toBe(120);
+    expect(keys(cutPlace(place, 115, 100))).toEqual(["RIGHT:1"]);
+  });
+
+  it("leaves the place whole, so a pane that grows again shows all of it", () => {
+    cutPlace(place, 10);
+    expect(cutPlace(place, 500)).toEqual(place);
+  });
+
+  it("covers no line that was out of view already, and uncovers none", () => {
+    const away = { ...place, focusedInView: false, focusedOffsetTop: 900 };
+    expect(cutPlace(away, 100).focusCovered).toBeUndefined();
+    expect(cutPlace(cutPlace(place, 30), 500).focusCovered).toBe(true);
   });
 });
 
