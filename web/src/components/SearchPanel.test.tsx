@@ -1245,6 +1245,9 @@ describe("SearchPanel", () => {
     settle();
     act(() => openSearchSheet({ query: "needle", path: "src/a.ts" }));
     settle();
+    type("needle ");
+    settle();
+    expect(asked).toEqual(["old/diff/null", "needle/context/src/a.ts"]);
     type("needles");
     settle();
     expect(asked).toEqual(["old/diff/null", "needle/context/src/a.ts", "needles/diff/src/a.ts"]);
