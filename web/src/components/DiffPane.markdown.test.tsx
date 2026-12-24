@@ -1313,6 +1313,25 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       }
     });
 
+    it("opens a collapsed file on its first change once Load diff is pressed", () => {
+      const { container } = renderMdPane({
+        file: seedChangeAt(60),
+        session: makeSession({
+          base: "base-sha",
+          head: "head-sha",
+          headFiles: [makeFile(MD_PATH, { additions: 1, deletions: 1, generated: true })],
+        }),
+      });
+      expect(revealed).toEqual([]);
+      const load = screen.getByText("Load diff");
+      expect(container.querySelector("[data-diff-root]")!.contains(load)).toBe(true);
+      // A mouse press reaches the pane before its click does.
+      fireEvent.pointerDown(load);
+      fireEvent.click(load);
+      expect(revealed).toHaveLength(1);
+      expect(revealed[0]?.text).toContain("Paragraph 60");
+    });
+
     it("returns to the remembered place, the top included, not to the first change", () => {
       const file = seedChangeAt(60);
       for (const place of [140, 0]) {

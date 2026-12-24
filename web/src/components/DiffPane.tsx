@@ -10168,6 +10168,8 @@ interface DiffViewportProps {
   path: string | null;
   dir: string | null;
   hasContent: boolean;
+  /** Whether the file shows only its summary, until "Load diff". */
+  isCollapsed: boolean;
   /** Whether the pane draws rows for its file, so a line reveal has somewhere to look. */
   hasFileRows: boolean;
   isPlaceholderData: boolean;
@@ -10198,6 +10200,7 @@ const DiffViewport = ({
   path,
   dir,
   hasContent,
+  isCollapsed,
   hasFileRows,
   isPlaceholderData,
   findDoc,
@@ -10320,7 +10323,8 @@ const DiffViewport = ({
     hasContent,
     documentKey: navKey,
     onGesture: () => {
-      stopOpening();
+      // A summary has nothing to scroll: the press is on its "Load diff".
+      if (!isCollapsed) stopOpening();
       peekFindController(pane)?.gesture();
     },
     onRestored: noteRestored,
@@ -10828,6 +10832,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       path={path}
       dir={dir}
       hasContent={hasContent}
+      isCollapsed={dir === null && gate.collapsed}
       hasFileRows={
         file !== null || drawsHiddenMarkdown(path, diff.data?.whitespaceOnly ?? false, markdownMode)
       }
@@ -11073,6 +11078,7 @@ export const CommitDiffPane = ({
       path={path}
       dir={null}
       hasContent={hasContent}
+      isCollapsed={gate.collapsed}
       hasFileRows={Boolean(currentFile)}
       isPlaceholderData={commitDiff.isPlaceholderData}
       findDoc={findDoc}
