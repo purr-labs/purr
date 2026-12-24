@@ -5746,6 +5746,20 @@ void test("a call is left out only if all that shows it was read", async () => {
   const inherited =
     "class Base { void fetch(int §id) {} }\nclass Child extends Base { void fetch(String key) {} }\nclass R { void run(Child c) { c.fetch(1); } }\n";
   assert.deepEqual(await passedTo({ "A.java": inherited }), ["1 heuristic"]);
+  const child = inherited.replace("§", "").replace("String key", "String §key");
+  assert.deepEqual(await passedTo({ "A.java": child }), ["1 heuristic"]);
+  assert.deepEqual(await passedTo({ "A.java": child.replace("fetch(int", "get(int") }), [
+    "1 exact",
+  ]);
+  const alone = child.replace(/^.*class Base \{.*\n/m, "");
+  assert.notEqual(alone, child);
+  const broken = { "Base.java": "class Base { void get() {} }\nclass {{" };
+  assert.deepEqual(await passedTo({ "A.java": alone, ...broken }), ["1 heuristic"]);
+  // Where a name has one method, the class's own replaces what it inherits.
+  const override = `class Base { fetch(q: any) {} }
+class Client extends Base { fetch(§id: any) {} }
+function run(c: Client) { c.fetch(1); }\n`;
+  assert.deepEqual(await passedTo({ "a.ts": override }), ["1 exact"]);
 
   // `this` and `self` are of the class only where its method declares them.
   const client = "class Client { fetch(§id) {} }\n";
@@ -5760,6 +5774,10 @@ void test("a call is left out only if all that shows it was read", async () => {
   assert.deepEqual(await inPy("        self.fetch(1)\n"), []);
   assert.deepEqual(await inPy("        def go(): self.fetch(1)\n"), []);
   assert.notDeepEqual(await inPy("        def go(self): self.fetch(1)\n"), []);
+  assert.notDeepEqual(
+    await inPy("        pass\n    @staticmethod\n    def go(self): self.fetch(1)\n"),
+    [],
+  );
   assert.notDeepEqual(await inPy("        self = make()\n        self.fetch(1)\n"), []);
 
   const guess = ["1 heuristic"];
@@ -5776,6 +5794,57 @@ void test("a call is left out only if all that shows it was read", async () => {
   assert.deepEqual(await both("from a import Client as Mixin\n", "Mixin, Other"), guess);
   assert.deepEqual(await both("from a import Client\nMixin = Client\n", "Mixin, Other"), guess);
   assert.deepEqual(await both("from a import Client\n", "Client, make(Other)"), guess);
+  const renamed = (as: string, from = ""): Promise<string[]> =>
+    passedTo({
+      ...mine,
+      ...theirs,
+      "api.py": as,
+      "c.py": `from api import ${from}Mixin\nfrom b import Other\nclass Both(Mixin, Other): pass\n`,
+    });
+  assert.deepEqual(await renamed("from a import Client as Mixin\n"), guess);
+  assert.deepEqual(await renamed("import a\nMixin = a.Client\n"), guess);
+  assert.deepEqual(await renamed("from a import Client as Mix\n", "Mix as "), guess);
+  assert.deepEqual(await renamed("class Mixin: pass\n"), []);
+  const kept = "from a import Client\nclass Mixin:\n    def __init__(Mixin): Mixin.kind = Client\n";
+  assert.deepEqual(await renamed(kept), []);
+  const reexport = {
+    "a.ts": "export class Client { fetch(§id) {} }\n",
+    "b.ts": "export class Other { fetch(q) {} }\nfunction run(o: Other) { o.fetch(1); }\n",
+    "i.ts": 'export { Client as Mixin } from "./a";\n',
+    "c.ts":
+      'import { Mixin } from "./i";\nimport { Other } from "./b";\nclass Both extends Other implements Mixin {}\n',
+  };
+  assert.deepEqual(await passedTo(reexport), guess);
+  const aliased =
+    'import { Client } from "./a";\ntype Mixin = Client;\nclass Other implements Mixin { fetch(q) {} }\nfunction run(o: Other) { o.fetch(1); }\n';
+  assert.deepEqual(await passedTo({ "a.ts": reexport["a.ts"], "b.ts": aliased }), guess);
+  // The same where names aren't resolved by scope, for either of the two classes.
+  const cs = (rename: string, bases: string): Promise<string[]> =>
+    passedTo({
+      "a.cs": "interface Client { void Fetch(int §id) {} }\n",
+      "b.cs":
+        "class Other { public void Fetch(int q) {} }\nclass R { void Run(Other o) { o.Fetch(1); } }\n",
+      "c.cs": `${rename}class Both : ${bases} {}\n`,
+    });
+  assert.deepEqual(await cs("using Mix = Client;\n", "Other, Mix"), guess);
+  assert.deepEqual(await cs("using Oth = Other;\n", "Oth, Client"), guess);
+  assert.deepEqual(await cs("", "Client"), []);
+  const php = (use: string, name: string): Promise<string[]> =>
+    passedTo({
+      "a.php": "<?php\ninterface Client { function fetch(§$id); }\n",
+      "b.php":
+        "<?php\nclass Other { function fetch($q) {}\n function go() { $this->fetch(1); } }\n",
+      "c.php": `<?php\n${use}class Both extends Other implements ${name} {}\n`,
+    });
+  assert.deepEqual(await php("use Client as Mix;\n", "Mix"), guess);
+  // `a.Client` isn't the `Client` that is imported by name.
+  const qualified = {
+    ...mine,
+    "b.py": py("Other", "q"),
+    "c.py":
+      "import a\nfrom b import Other as Client\nclass Both(a.Client, Client): pass\ndef run(o: Client):\n    o.fetch(1)\n",
+  };
+  assert.deepEqual(await passedTo(qualified), guess);
   assert.deepEqual(await both("from a import Client\n", "Base[Client], Other"), []);
   // A line that is too long to parse may hold the class.
   const long = `from a import Client\nx = "${"x".repeat(3000)}"\n`;
@@ -5791,11 +5860,20 @@ void test("a call is left out only if all that shows it was read", async () => {
   ]) {
     assert.deepEqual(await passedTo({ ...mine, "b.py": other + run }), guess, other);
   }
+  const set =
+    "from a import Client\nfrom b import Other\no = Other()\no.fetch = Client().fetch\no.fetch(1)\n";
+  assert.deepEqual(await passedTo({ ...mine, "b.py": py("Other", "q"), "c.py": set }), guess);
+  const unread = `${set.replace(/o\.fetch = .*\n/, "")}def (:\n`;
+  assert.deepEqual(await passedTo({ ...mine, "b.py": py("Other", "q"), "c.py": unread }), guess);
   const getter = `${client}class Other { get fetch() { return make(); } }\nfunction run(o: Other) { o.fetch(1); }\n`;
   assert.deepEqual(await passedTo({ "a.ts": getter }), guess);
   // `Other.create()` is only taken to give an `Other`.
   const made = `${py("Other", "q")}o = Other.create()\no.fetch(1)\n`;
   assert.deepEqual(await passedTo({ ...mine, "b.py": made }), guess);
+  const use = { "c.py": "from b import o\no.fetch(1)\n" };
+  const lib = (value: string): string => `${py("Other", "q")}o = ${value}\n`;
+  assert.deepEqual(await passedTo({ ...mine, ...use, "b.py": lib("Other.create()") }), guess);
+  assert.deepEqual(await passedTo({ ...mine, ...use, "b.py": lib("Other()") }), []);
   const news =
     "struct Other;\nimpl Other { fn new() -> Self { Other } fn fetch(&self, zz: u8) {} }\nstruct Client;\nimpl Client { fn new() -> Self { Client } fn fetch(&self, §id: u8) {} }\nfn run() {\n    let o = Other::new();\n    let c = Client::new();\n    o.fetch(1);\n    c.fetch(2);\n}\n";
   assert.deepEqual(await passedTo({ "a.rs": news }), ["2 exact"]);

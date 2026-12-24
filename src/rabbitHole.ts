@@ -716,6 +716,16 @@ const mayDeclareClasses = (path: string): boolean => {
   return grammar !== null && !GRAMMARS_WITHOUT_CLASSES.has(grammar);
 };
 
+/** Where a class may have several methods of one name, and inherit more. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: languages that choose a method by its arguments
+const LANGUAGES_WITH_OVERLOADS: ReadonlySet<string> = new Set([
+  "cpp",
+  "csharp",
+  "java",
+  "kotlin",
+  "swift",
+]);
+
 const classKey = ({ path, name }: ClassId): string => `${path}\0${name}`;
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: the kinds of a type's definition
@@ -1198,7 +1208,12 @@ const traceRabbitHoleInternal = async (
     type: ValueType,
     methodName: string,
     stepsLeft = MAX_VALUE_TYPE_STEPS,
-  ): Promise<{ found: MethodCandidate[]; total: number; isComplete: boolean }> => {
+  ): Promise<{
+    found: MethodCandidate[];
+    total: number;
+    isComplete: boolean;
+    isAssumed: boolean;
+  }> => {
     const methodsIn = async (path: string, typeName: string): Promise<MethodCandidate[]> =>
       findMethodInOutline(
         path === req.path ? rootOutline : await getOutline(path, "foreground"),
@@ -1208,8 +1223,10 @@ const traceRabbitHoleInternal = async (
         findDiffFile(diffFiles, path, isLeft),
         isLeft,
       );
+    // `Client.create()` is only taken to give a `Client`; `Client.new()` does.
+    let isAssumed = type.from === "factory";
     const own = type.elsewhere ? [] : await methodsIn(filePath, type.name);
-    if (own.length > 0) return { found: own, total: own.length, isComplete: true };
+    if (own.length > 0) return { found: own, total: own.length, isComplete: true, isAssumed };
 
     const defs = await findDefsMemo(filePath, type.line, type.column);
     if (defs.transient) crossTransient = true;
@@ -1242,6 +1259,7 @@ const traceRabbitHoleInternal = async (
       const inner = await findMethods(cand.path, next, methodName, stepsLeft - 1);
       total = Math.max(total, inner.total);
       isComplete &&= inner.isComplete;
+      isAssumed ||= inner.isAssumed;
       return isProven(cand) ? inner.found : asGuesses(inner.found);
     };
     const perCandidate = await Promise.all(
@@ -1250,7 +1268,7 @@ const traceRabbitHoleInternal = async (
     // One that only shares the name may be the right one, so all of them must have the method.
     const isUnsaid = candidates.some((c, i) => c.match === "name" && perCandidate[i]?.length === 0);
     const found = perCandidate.flat().filter((c) => !isUnsaid || c.match !== "name");
-    return { found, total: Math.max(total, found.length), isComplete };
+    return { found, total: Math.max(total, found.length), isComplete, isAssumed };
   };
 
   /** What a file says about its classes, or null if it couldn't be read as a whole. */
@@ -1272,29 +1290,34 @@ const traceRabbitHoleInternal = async (
     };
   };
   const methodsOnce = once<Awaited<ReturnType<typeof findMethods>>>();
-  const ancestorsOnce = once<ReadonlySet<string> | null>();
+  const ancestorsOnce = once<ReadonlyMap<string, ClassId> | null>();
   const belowOnce = once<ClassId[] | null>();
   const relatedOnce = once<boolean>();
 
-  /** The keys of all that a class extends, directly or not; null if that isn't known. */
-  const ancestorsOf = async (start: ClassId): Promise<ReadonlySet<string> | null> =>
+  /** All that a class extends, directly or not, by their keys; null if that isn't known. */
+  const ancestorsOf = async (start: ClassId): Promise<ReadonlyMap<string, ClassId> | null> =>
     ancestorsOnce(classKey(start), async () => {
       const found = new Map([[classKey(start), start]]);
       for (const { path, name } of found.values()) {
-        const own = (await getClasses(path))?.classes.filter((c) => c.name === name);
-        if (!own || own.some((c) => c.isUnclear) || found.size > MAX_RELATED_CLASSES) return null;
+        const file = await getClasses(path);
+        if (!file) return null;
+        const own = file.classes.filter((c) => c.name === name);
+        const isRenamed = (as: string): boolean => file.renames.some(({ to }) => to === as);
+        if (own.length === 0 || own.some((c) => c.isUnclear) || found.size > MAX_RELATED_CLASSES)
+          return null;
         for (const base of own.flatMap((c) => c.bases)) {
           const defs = await findDefsMemo(path, base.line, base.column);
           if (defs.transient) crossTransient = true;
           if (!defs.complete) return null;
           // A type that isn't in the project extends none that is.
           const { candidates } = defs;
+          if (candidates.length === 0 && isRenamed(base.name)) return null;
           if (candidates.length > 0 && !candidates.some((c) => TYPE_KINDS.has(c.kind))) return null;
           for (const c of candidates) found.set(classKey(c), { path: c.path, name: c.name });
         }
       }
       found.delete(classKey(start));
-      return new Set(found.keys());
+      return found;
     });
 
   /** The classes that may extend `className`, directly or not; null if that isn't known. */
@@ -1322,6 +1345,8 @@ const traceRabbitHoleInternal = async (
         );
         for (const { path, file } of files) {
           if (!file) return null;
+          // The name that another file knows the class by.
+          for (const { from, to } of file.renames) if (from === name) names.add(to);
           for (const c of file.classes) {
             if (!c.isUnclear && !c.bases.some((b) => b.name === name)) continue;
             below.set(classKey({ path, name: c.name }), { path, name: c.name });
@@ -1357,6 +1382,26 @@ const traceRabbitHoleInternal = async (
     return (await Promise.all(below.map((c) => mayExtend(c, owner)))).includes(true);
   };
 
+  /** Whether a call of `ours`' method may mean one of the same name that it inherits. */
+  const mayBeOverload = async (ours: ClassId, methodName: string): Promise<boolean> => {
+    if (!language || !LANGUAGES_WITH_OVERLOADS.has(language)) return false;
+    const ancestors = await ancestorsOf(ours);
+    if (!ancestors) return true;
+    const inherited = await Promise.all(
+      [...ancestors.values()].map(async ({ path, name }) =>
+        findMethodInOutline(
+          await getOutline(path, "foreground"),
+          path,
+          name,
+          methodName,
+          undefined,
+          isLeft,
+        ),
+      ),
+    );
+    return inherited.some((methods) => methods.length > 0);
+  };
+
   const isCallsiteExact = (
     callerPath: string,
     callerOutline: ServerBlobOutline | null,
@@ -1384,7 +1429,11 @@ const traceRabbitHoleInternal = async (
     return fileImportsFromPath(callerOutline, callerPath, req.path, importSym);
   };
 
-  /** How sure it is that a call reaches the method `origin`, or null if it is another type's. */
+  /**
+   * How sure it is that a call reaches the method `origin`, or null if it is another type's.
+   * "exact" means that it is the method of the type that the receiver is said to be of: a class
+   * that extends that type may still replace it.
+   */
   const reachOf = async (
     callerPath: string,
     callerOutline: ServerBlobOutline | null,
@@ -1395,22 +1444,26 @@ const traceRabbitHoleInternal = async (
     const isCtor = isConstructorOrigin(fnName, className);
     if (origin.isMethod && className && !isCtor && site.receiverType) {
       const type = site.receiverType;
-      const { found, total, isComplete } = await methodsOnce(
+      const { found, total, isComplete, isAssumed } = await methodsOnce(
         JSON.stringify([callerPath, fnName, type]),
         () => findMethods(callerPath, type, fnName),
       );
-      // `Client.create()` is only taken to give a `Client`; `Client.new()` does.
       const isKnown =
         isComplete &&
         total === found.length &&
-        type.from !== "factory" &&
+        !isAssumed &&
         found.every((m) => m.match !== "name");
       const ours = { path: req.path, name: className };
       if (found.some((m) => m.path === ours.path && m.ownerName === ours.name)) {
-        return isKnown && found.length === 1 ? "exact" : "heuristic";
+        return isKnown && found.length === 1 && !(await mayBeOverload(ours, fnName))
+          ? "exact"
+          : "heuristic";
       }
       if (found.length > 0) {
         if (!isKnown) return "heuristic";
+        // `api.fetch = other.fetch` before the call.
+        const caller = await getClasses(callerPath);
+        if (!caller || caller.replaceable.includes(fnName)) return "heuristic";
         const mayBeOurs = await Promise.all(
           found.map((m) =>
             relatedOnce(JSON.stringify([ours, m.path, m.ownerName, m.name, m.kind]), () =>

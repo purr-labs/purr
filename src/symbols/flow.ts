@@ -85,6 +85,8 @@ export interface FileClasses {
     /** It also extends what a call or a variable gives. */
     readonly isUnclear: boolean;
   }[];
+  /** Other names that it gives to what has one: `from a import Client as Mixin`, `M = Client`. */
+  readonly renames: readonly { readonly from: string; readonly to: string }[];
   /** The members that may hold another function: those assigned to, and getters. */
   readonly replaceable: readonly string[];
 }
@@ -373,6 +375,30 @@ const CLASS_CONTAINER_TYPES: ReadonlySet<string> = new Set([
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
 const TYPE_ARGUMENTS_TYPES: ReadonlySet<string> = new Set(["type_arguments", "type_argument_list"]);
+
+/** What may give a thing another name. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const RENAME_TYPES: ReadonlySet<string> = new Set([
+  "aliased_import",
+  "assignment",
+  "export_specifier",
+  "import_specifier",
+  "namespace_use_clause",
+  "type_alias",
+  "type_alias_declaration",
+  "type_item",
+  "use_as_clause",
+  "using_directive",
+  "variable_declarator",
+]);
+
+/** What a renamed thing's name may be written in, besides a member's. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const RENAME_PART_TYPES: ReadonlySet<string> = new Set([
+  "dotted_name",
+  "namespace_name",
+  "qualified_name",
+]);
 
 /** Where a class names the types it extends or implements. */
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
@@ -7185,6 +7211,9 @@ const ownClassOf = (
       return null;
     }
     from = findEnclosingFunction(binding.declNodes[0]!) ?? receiver;
+    const around = from.parent;
+    if (around?.type === "decorated_definition" && /^@staticmethod\b/m.test(around.text))
+      return null;
   }
   for (let n = from.parent; n; n = n.parent) {
     if (CLASS_CONTAINER_TYPES.has(n.type)) {
@@ -7197,24 +7226,49 @@ const ownClassOf = (
   return null;
 };
 
+/** The two names in `Client as Mixin` or `Mixin = sdk.Client`. */
+const renameIn = (node: OutlineSyntaxNode): { from: string; to: string } | null => {
+  const names: string[] = [];
+  const visit = (n: OutlineSyntaxNode): boolean => {
+    if (IDENT_LEAF_TYPES.has(n.type) && n.namedChildren.length === 0) names.push(n.text.trim());
+    else if (!RENAME_PART_TYPES.has(n.type) && !MEMBER_NODE_TYPES.has(n.type)) return false;
+    return n.namedChildren.every((c) => c === null || visit(c));
+  };
+  if (!node.namedChildren.every((c) => c === null || visit(c)) || names.length < 2) return null;
+  const isNewFirst = node.children?.some((c) => c?.type === "=") === true;
+  // `self.kind = Client` gives a member a value.
+  if (isNewFirst && !IDENT_LEAF_TYPES.has(node.namedChildren[0]?.type ?? "")) return null;
+  const isRename = isNewFirst || node.children?.some((c) => c?.type === "as") === true;
+  const [from, to] = isNewFirst ? [names.at(-1)!, names[0]!] : [names.at(-2)!, names.at(-1)!];
+  return isRename && from !== to ? { from, to } : null;
+};
+
 /** What the file says about its classes. */
 export const findFileClasses = (
   rootNode: OutlineSyntaxNode,
   scopeTree: ScopeTree | null,
 ): FileClasses => {
   const classes: FileClasses["classes"][number][] = [];
+  const renames: FileClasses["renames"][number][] = [];
   const replaceable = new Set<string>();
+  const baseAt = (
+    { startPosition: { row, column } }: OutlineSyntaxNode,
+    name: string,
+  ): ValueType => ({
+    name,
+    line: row + 1,
+    column,
+  });
   const basesIn = (node: OutlineSyntaxNode): { bases: ValueType[]; isUnclear: boolean } => {
     if (KEYWORD_ARG_TYPES.has(node.type) || TYPE_ARGUMENTS_TYPES.has(node.type)) {
       return { bases: [], isUnclear: false };
     }
     if (CALL_NODE_TYPES.has(node.type)) return { bases: [], isUnclear: true };
     if (IDENT_LEAF_TYPES.has(node.type)) {
-      const { row, column } = node.startPosition;
       const binding = scopeTree && resolveWithScopeTree(scopeTree, node);
       const name = binding?.importedName ?? node.text.trim();
       return {
-        bases: [{ name, line: row + 1, column }],
+        bases: [baseAt(node, name)],
         isUnclear:
           binding !== null &&
           (binding.isReassigned === true ||
@@ -7225,7 +7279,7 @@ export const findFileClasses = (
     if (MEMBER_NODE_TYPES.has(node.type)) {
       const { objectNode, propNode } = getMemberParts(node);
       const { isUnclear } = objectNode ? basesIn(objectNode) : { isUnclear: true };
-      return { bases: propNode ? basesIn(propNode).bases : [], isUnclear };
+      return { bases: propNode ? [baseAt(propNode, propNode.text.trim())] : [], isUnclear };
     }
     const parts =
       node.type === "subscript" ? [node.childForFieldName("value")] : node.namedChildren;
@@ -7245,6 +7299,8 @@ export const findFileClasses = (
         isUnclear: found.some((f) => f.isUnclear),
       });
     }
+    const rename = RENAME_TYPES.has(node.type) && renameIn(node);
+    if (rename) renames.push(rename);
     if (MEMBER_NODE_TYPES.has(node.type) && isAssignmentLhs(node).isWrite) {
       const member = getMemberParts(node).propNode?.text.trim();
       if (member) replaceable.add(member);
@@ -7258,7 +7314,7 @@ export const findFileClasses = (
     for (const child of node.namedChildren) if (child) visit(child);
   };
   visit(rootNode);
-  return { classes, replaceable: [...replaceable] };
+  return { classes, renames, replaceable: [...replaceable] };
 };
 
 const isConstructorCallSiteMatch = (
