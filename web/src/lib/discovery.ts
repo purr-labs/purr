@@ -227,6 +227,15 @@ export interface ReleaseHighlight {
 
 export const RELEASES: readonly ReleaseHighlight[] = [
   {
+    id: "release-docked-search",
+    version: "0.9.0",
+    date: "Dec 2026",
+    title: "Search beside the code you are reading",
+    description:
+      "Search now opens in a panel below the diff. Move through the results to preview each match with the lines around it; the diff stays where it is until you open one, and the panel stays open after.",
+    shortcutIds: ["pr.search"],
+  },
+  {
     id: "release-conversation-find",
     version: "0.9.0",
     date: "Dec 2026",

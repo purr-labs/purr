@@ -114,6 +114,7 @@ import { patchQuery, patchUrl } from "./queries/patch.ts";
 import {
   blobLinesQuery,
   useBlobLines,
+  useResultLines,
   type BlobLinesRequest,
   type BlobLinesState,
 } from "./queries/lines.ts";
@@ -241,6 +242,7 @@ export {
   patchUrl,
   blobLinesQuery,
   useBlobLines,
+  useResultLines,
   lineMapQuery,
   fetchLineMap,
   useLineMaps,

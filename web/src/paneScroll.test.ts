@@ -66,6 +66,14 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     writes: 2,
     scrolls: "the Rabbit Hole explorer's own tree list and code preview scrollers",
   },
+  "components/SearchPanel.tsx": {
+    writes: 3,
+    scrolls: "the search results' own list, to keep the selected row visible",
+  },
+  "components/SearchCodePreview.tsx": {
+    writes: 1,
+    scrolls: "the search preview's own code scroller, to centre the match",
+  },
 };
 
 const writesIn = (source: string): number =>

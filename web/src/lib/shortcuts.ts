@@ -343,7 +343,8 @@ export const SHORTCUTS = {
     chords: [{ key: "s" }],
     help: {
       section: "Global",
-      description: "search the PR diff or the repo",
+      description:
+        "search the PR diff or the repo in a panel below the diff — arrow keys preview, Enter opens",
       order: 80,
     },
   },
