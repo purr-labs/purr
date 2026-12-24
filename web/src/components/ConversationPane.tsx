@@ -1447,7 +1447,7 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
   );
 };
 
-/** The outlines of the find bar's matches, beside the text they sit on. */
+/** The find bar's marks on its matches, beside the text they sit on. */
 const ConversationMatches = ({ root }: { root: RefObject<Element | null> }): ReactNode => {
   const ranges = useSyncExternalStore(conversationFind.subscribe, conversationFind.ranges);
   return <MatchOverlay root={root} ranges={ranges} />;
