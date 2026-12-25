@@ -96,6 +96,7 @@ import { conversationDraftKey, toast, toggleConversation, useUi } from "../store
 import { withShortcut } from "../lib/shortcuts.ts";
 import { sessionHasCommit } from "../lib/scope.ts";
 import { createBlockHeights } from "../lib/blockHeights.ts";
+import { focusEditor } from "../lib/editorFocus.ts";
 import { conversationFind, FIND_EXPAND_EVENT } from "../lib/conversationFind.ts";
 import { overviewItem, overviewRows } from "../lib/overviewRows.ts";
 import { useWidthHold } from "../lib/widthHold.ts";
@@ -1182,9 +1183,7 @@ const ConversationReply = ({
   useEffect(() => {
     if (focusRequested && textareaNode) {
       useUi.setState({ conversationReplyFocusRequest: false });
-      textareaNode.focus();
-      const end = textareaNode.value.length;
-      if (end > 0) textareaNode.setSelectionRange(end, end);
+      queueMicrotask(() => focusEditor(textareaNode));
     }
   }, [focusRequested, textareaNode]);
   const containerRef = useRef<HTMLDivElement | null>(null);

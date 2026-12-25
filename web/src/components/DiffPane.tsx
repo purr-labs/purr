@@ -816,6 +816,7 @@ import {
 import { DEFAULT_DIFF_SURFACE, DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { takesFocusOnMount } from "../lib/draftFocus.ts";
+import { focusEditor } from "../lib/editorFocus.ts";
 import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
 import { useRepoFileBlame } from "../queries/blame.ts";
 import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
@@ -2481,10 +2482,7 @@ export const useComposerDraft = (
         document.activeElement === textareaRef.current,
       focus: (within) => {
         const textarea = textareaRef.current;
-        if (!textarea?.closest(within)) return false;
-        textarea.focus();
-        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-        return true;
+        return textarea?.closest(within) ? focusEditor(textarea) : false;
       },
       shouldFlush: () => {
         if (done.current) return false;
@@ -2770,16 +2768,7 @@ const ComposerRow = ({
   </PlaceRow>
 );
 
-/** The line composer's card, for a comment row's cell. */
-export const Composer = ({
-  target,
-  scopeOverride,
-  oldPathOverride,
-  headerLabel,
-  onJump,
-  onDone,
-  pinVisit = true,
-}: {
+interface ComposerProps {
   target: ComposerTarget;
   scopeOverride?: string;
   oldPathOverride?: string | null;
@@ -2787,7 +2776,25 @@ export const Composer = ({
   onJump?: () => void;
   onDone?: () => void;
   pinVisit?: boolean;
-}): ReactNode => {
+}
+
+/**
+ * The line composer's card, for a comment row's cell. Another draft opened in its place gets an
+ * editor of its own: two can end on one row, and the text lives in the textarea.
+ */
+export const Composer = (props: ComposerProps): ReactNode => (
+  <LineComposer key={composerDraftKey(props.target)} {...props} />
+);
+
+const LineComposer = ({
+  target,
+  scopeOverride,
+  oldPathOverride,
+  headerLabel,
+  onJump,
+  onDone,
+  pinVisit = true,
+}: ComposerProps): ReactNode => {
   const mention = useMentionAutocomplete();
   const hasPendingReview = useReview().data?.pending != null;
   // Single-flight through the shared registry instead of a per-composer
@@ -3057,6 +3064,25 @@ export const Composer = ({
  * within one PR — two tabs on different PRs can comment on the same file at once.
  */
 export const FileComposer = ({
+  draftKey: savedKey,
+  ...props
+}: Omit<FileComposerProps, "draftKey"> & { draftKey?: string }): ReactNode => {
+  const draftKey = savedKey ?? fileDraftKey(props.path);
+  // One editor per draft, as for `Composer`.
+  return <WholeFileComposer key={draftKey} draftKey={draftKey} {...props} />;
+};
+
+interface FileComposerProps {
+  path: string;
+  draftKey: string;
+  scopeOverride?: string;
+  headerLabel?: string;
+  onJump?: () => void;
+  onDone?: () => void;
+  pinVisit?: boolean;
+}
+
+const WholeFileComposer = ({
   path,
   draftKey,
   scopeOverride,
@@ -3064,15 +3090,7 @@ export const FileComposer = ({
   onJump,
   onDone,
   pinVisit = true,
-}: {
-  path: string;
-  draftKey?: string;
-  scopeOverride?: string;
-  headerLabel?: string;
-  onJump?: () => void;
-  onDone?: () => void;
-  pinVisit?: boolean;
-}): ReactNode => {
+}: FileComposerProps): ReactNode => {
   // One of the file's threads block's items (see `ThreadCard`).
   const composerRef = useRef<HTMLDivElement>(null);
   usePlaceBlock(composerRef, { kind: "block" });
@@ -3085,8 +3103,7 @@ export const FileComposer = ({
   const posting = useInflight(composerKey);
   /** WHICH button is posting — for the label only, exactly like `ComposerRow`. */
   const [mode, setMode] = useState<CommentMode | null>(null);
-  const effectiveDraftKey = draftKey ?? fileDraftKey(path);
-  const draft = useComposerDraft(effectiveDraftKey, mention.textareaRef, {
+  const draft = useComposerDraft(draftKey, mention.textareaRef, {
     meta: { scope },
     pinVisit,
   });
@@ -3124,7 +3141,7 @@ export const FileComposer = ({
     setFailure(null);
     try {
       draft.submitting(body);
-      const outcome = await addFileComment(path, body, chosen, effectiveDraftKey, scope);
+      const outcome = await addFileComment(path, body, chosen, draftKey, scope);
       // The action closes the composer it was written in when its own draft was still here.
       if (!outcome.posted) setFailure(outcome.reason);
       else if (outcome.closes) onDone?.();
@@ -3186,7 +3203,7 @@ export const FileComposer = ({
                 aria-label="Delete draft"
                 disabled={busy}
                 onClick={() => {
-                  discardDraft(effectiveDraftKey);
+                  discardDraft(draftKey);
                   onDone?.();
                 }}
               >
@@ -3198,7 +3215,7 @@ export const FileComposer = ({
       </header>
       <MarkdownEditor
         placeholder="Leave a comment on the whole file…"
-        autoFocus={!pinVisit || takesFocusOnMount(effectiveDraftKey, true)}
+        autoFocus={!pinVisit || takesFocusOnMount(draftKey, true)}
         readOnly={busy}
         defaultValue={draft.initial}
         onBlur={draft.onBlur}

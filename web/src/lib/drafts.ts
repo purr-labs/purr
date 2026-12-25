@@ -839,7 +839,7 @@ export const settleHiddenDrafts = (
 
 export interface DraftInstanceHandlers {
   readonly isFocused: () => boolean;
-  /** Focuses the textarea, at its end, if it is shown inside `within`; false if it isn't. */
+  /** Focuses the textarea, at its end, if it is inside `within`; false if it didn't take it. */
   readonly focus: (within: string) => boolean;
   readonly shouldFlush: () => boolean;
   readonly flush: () => void;

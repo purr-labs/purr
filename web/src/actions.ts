@@ -5711,6 +5711,7 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
   const entry = "entry" in target ? target.entry : target;
   void jump(() => {
     const wasDrawerOpen = useUi.getState().drawerOpen;
+    useUi.setState({ drawerOpen: false });
     if (entry.kind === "conversation") {
       focusConversationReply();
       return null;
@@ -5721,7 +5722,6 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
     void currentNav()?.done.then((outcome) =>
       focus.settled(outcome, `[data-panel-id="${activePanelId()}"]`),
     );
-    useUi.setState({ drawerOpen: false });
     switch (entry.kind) {
       case "line": {
         const { scope: targetScope, path: targetPath } = resolveDraftDestinationScope(

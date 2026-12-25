@@ -577,6 +577,27 @@ describe("going to a draft", () => {
     await opensEditor("retry said", editorWith("retry said", "[data-conversation-reply]"));
   });
 
+  it.each([true, false])(
+    "closes the review drawer it was opened from on that reply (pane shown before: %s)",
+    async (shown) => {
+      if (shown) {
+        useUi.setState({ inspector: { open: true, tab: "convo" }, conversationOpen: true });
+      }
+      show({ drafts: { [conversationDraftKey()]: "retry said" } });
+      act(() => input().focus());
+      act(() => useUi.setState({ drawerOpen: true }));
+      const drawer = await screen.findByRole("dialog", { name: "Review" });
+      const row = within(drawer).getByRole("button", {
+        name: /^(?!Edit|Copy|Discard).*retry said/,
+      });
+      act(() => row.focus());
+      fireEvent.click(row);
+      await settle();
+      expect(screen.queryByRole("dialog", { name: "Review" })).toBeNull();
+      expect(document.activeElement).toBe(editorWith("retry said", "[data-conversation-reply]")());
+    },
+  );
+
   const inDiff = "[data-panel-id]";
   const thread = makeThread({
     path: PATH,
@@ -618,6 +639,31 @@ describe("going to a draft", () => {
     await settle();
     expect(document.activeElement).toBe(editor());
     expect(takesFocusOnMount(lineDraftKey(PATH, "RIGHT", 3), true)).toBe(false);
+  });
+
+  it.each<[string, Record<string, string>, string, Partial<ReviewPayload>]>([
+    ["a line comment", { [lineDraftKey(PATH, "RIGHT", 3)]: "retry it" }, inDiff, {}],
+    ["a file comment", { [fileDraftKey(PATH)]: "retry it" }, inDiff, {}],
+    ["a reply", { [replyDraftKey(thread.id)]: "retry it" }, inDiff, { threads: [thread] }],
+    [
+      "a comment's edit",
+      { [editDraftKey("b")]: "retry it" },
+      "[data-conversation-pane]",
+      { conversation: [comment("b", "was", 2, editable)] },
+    ],
+    ["the conversation's reply", { conversation: "retry it" }, "[data-conversation-reply]", {}],
+  ])("shows and focuses the text of %s left on Preview", async (_name, drafts, surface, review) => {
+    show({ review, drafts });
+    const editor = editorWith("retry it", surface);
+    await go("retry it");
+    await waitFor(() => expect(document.activeElement).toBe(editor()));
+    const tabs = within(editor()!.closest<HTMLElement>("[data-md-editor]")!);
+    fireEvent.click(tabs.getByRole("button", { name: "Preview" }));
+    act(() => input().focus());
+    await settle();
+    enter();
+    await waitFor(() => expect(document.activeElement).toBe(editor()));
+    expect(tabs.getByRole("button", { name: "Write" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("goes to a new file comment", async () => {
@@ -935,6 +981,100 @@ describe("going to a draft", () => {
       await waitFor(() => expect(surface()).toBeDefined());
       expect(document.activeElement).toBe(surface());
     }
+  });
+
+  describe("on the row of another that is open", () => {
+    const line = lineDraftKey(PATH, "RIGHT", 4);
+    const range = lineDraftKey(PATH, "RIGHT", 4, 3);
+    const meta = {
+      [line]: { scope: "head", oldPath: PATH },
+      [range]: {
+        scope: "head",
+        oldPath: PATH,
+        revs: { left: "base-sha", right: "head-sha", leftCommit: null },
+      },
+    };
+    const texts: Record<string, string> = { [line]: "retry one", [range]: "retry both" };
+    const openers: [string, (text: string) => Promise<void>][] = [
+      ["a search result", (text) => go(text)],
+      [
+        "the review drawer",
+        async (text) => {
+          act(() => useUi.setState({ drawerOpen: true }));
+          const drawer = await screen.findByRole("dialog", { name: "Review" });
+          fireEvent.click(
+            within(drawer).getByRole("button", {
+              name: new RegExp(`^(?!Edit|Copy|Discard).*${text}`),
+            }),
+          );
+        },
+      ],
+      [
+        "the Inbox",
+        (text) => {
+          act(() => setInspectorTab("inbox"));
+          const head = [...document.querySelectorAll<HTMLElement>("[data-inbox-item-head]")].find(
+            ({ textContent }) => textContent?.includes(text),
+          )!;
+          fireEvent.click(within(head.parentElement!).getByRole("button", { name: /^Open in/ }));
+          return Promise.resolve();
+        },
+      ],
+    ];
+    const cases = openers.flatMap(([from, open]) =>
+      (["split", "unified"] as const).flatMap((view) =>
+        [
+          [line, range],
+          [range, line],
+        ].map(([first, second]) => ({ from, open, view, first: first!, second: second! })),
+      ),
+    );
+    it.each(cases)(
+      "keeps both texts from $from ($view, $first first)",
+      async ({ open, view, first, second }) => {
+        useUi.setState({ view, draftMeta: meta });
+        show({ drafts: texts });
+        const editor = (): HTMLTextAreaElement | null =>
+          document.querySelector(".comment-row.composer textarea");
+        await open(texts[first]!);
+        await waitFor(() => expect(editor()?.value).toBe(texts[first]));
+        await settle();
+        // Typed on, and never blurred: the editor's own end has to keep it.
+        editor()!.value = "typed on";
+        await open(texts[second]!);
+        await waitFor(() => expect(editor()?.value).toBe(texts[second]));
+        await settle();
+        act(() => editor()!.focus());
+        fireEvent.blur(editor()!);
+        expect(useUi.getState().drafts).toEqual({
+          [first]: "typed on",
+          [second]: texts[second],
+        });
+        expect(useUi.getState().draftMeta).toEqual(meta);
+      },
+    );
+  });
+
+  it("keeps both texts of two files' comments, one opened straight after the other", async () => {
+    const OTHER = "src/other.ts";
+    const drafts = { [fileDraftKey(PATH)]: "retry one", [fileDraftKey(OTHER)]: "retry other" };
+    show({ session: { headFiles: [makeFile(PATH), makeFile(OTHER)] }, drafts });
+    const [file] = DIFF.files;
+    for (const context of [3, FULL_CONTEXT]) {
+      queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", OTHER, context, true), {
+        ...DIFF,
+        files: [{ ...file, oldPath: OTHER, path: OTHER, displayPath: OTHER }],
+      });
+    }
+    const editor = (): HTMLTextAreaElement | null =>
+      document.querySelector("[data-file-comment-composer] textarea");
+    await go("retry one");
+    await waitFor(() => expect(editor()?.value).toBe("retry one"));
+    editor()!.value = "typed on";
+    await go("retry other");
+    await waitFor(() => expect(editor()?.value).toBe("retry other"));
+    await settle();
+    expect(useUi.getState().drafts).toEqual({ ...drafts, [fileDraftKey(PATH)]: "typed on" });
   });
 
   it("forgets an undone discard's focus when its editor doesn't show in time", async () => {
