@@ -22,10 +22,19 @@ import {
 import { queryClient } from "../queryClient.ts";
 import { reviewKey, sessionKey } from "../queries.ts";
 import { authKey } from "../queries/keys.ts";
-import { adoptPrDetails, conversationDraftKey, lineDraftKey, openTab, useUi } from "../store.ts";
+import {
+  adoptPrDetails,
+  closeTab,
+  conversationDraftKey,
+  lineDraftKey,
+  openTab,
+  saveDraftFor,
+  useUi,
+} from "../store.ts";
 import { editDraftKey, reviewBodyDraftKey } from "../lib/drafts.ts";
 import * as actions from "../actions.ts";
 import { ReviewBar, reviewBarRecipe } from "./ReviewBar.tsx";
+import { isInflight, resetInflight, reviewBodyUploadKey, runQueued } from "../lib/inflight.ts";
 import { ReviewContext } from "../queries/review.ts";
 import {
   ActivePrActingContext,
@@ -1215,128 +1224,158 @@ describe("ReviewBar", () => {
   describe("an upload into the overall comment, left for another PR and come back to", () => {
     const other = { ...fixtureRef, locator: "L2", number: 77 };
     const link = "![s.png](https://x.test/a.png)";
-    const LEFT_OUT = /attachment's link couldn't be added/;
-    const actionButtons = (): HTMLButtonElement[] => [
-      screen.getByRole<HTMLButtonElement>("button", { name: "Comment" }),
-      screen.getByRole<HTMLButtonElement>("button", { name: "Discard pending review" }),
-    ];
-    const kept = (): string | undefined =>
-      useUi.getState().drafts[reviewBodyDraftKey(null)] ?? undefined;
+    const FINISHING = /An upload is finishing/;
+    const actionsDisabled = (): boolean[] =>
+      ["Comment", "Discard pending review"].map(
+        (name) => screen.getByRole<HTMLButtonElement>("button", { name }).disabled,
+      );
     const typeAtEnd = (text: string): void => {
       bodyComposer().value = text;
       bodyComposer().selectionStart = text.length;
       bodyComposer().selectionEnd = text.length;
     };
-    /** Types, pastes, goes to the other PR and comes back with the upload still out. */
-    const leaveAndReturn = async () => {
+    const go = async (to: typeof fixtureRef): Promise<void> => {
+      act(() => openTab(to));
+      act(() => useUi.setState({ drawerOpen: true }));
+      await waitFor(() => expect(bodyComposer()).toBeTruthy());
+    };
+    /** The drawer with `files` pasted after "look ", their uploads the test's to settle. */
+    const startUploads = (files = 1) => {
       resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
       for (const ref of [fixtureRef, other]) {
         queryClient.setQueryData(sessionKey(ref), makeSession());
         queryClient.setQueryData(reviewKey(ref), pendingReview());
       }
       stubReviewFetch();
-      const upload = Promise.withResolvers<string>();
-      vi.spyOn(actions, "uploadAttachment").mockReturnValueOnce(upload.promise);
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
-      renderWithData(<ReviewBar />, { client: queryClient, review: pendingReview() });
-      typeAtEnd("look ");
-      pastePngIntoBody();
-      act(() => openTab(other));
-      act(() => useUi.setState({ drawerOpen: true }));
-      await waitFor(() => expect(bodyComposer().value).toBe("so far so good"));
-      expect(actionButtons().map(({ disabled }) => disabled)).toEqual([false, false]);
-      act(() => openTab(fixtureRef));
-      await waitFor(() => expect(bodyComposer().value).toBe("look "));
-      const land = (): Promise<void> => act(async () => upload.resolve("https://x.test/a.png"));
-      return { upload, setBody, land };
-    };
-
-    it("holds Submit and Discard until it settles", async () => {
-      const { land } = await leaveAndReturn();
-      expect(actionButtons().map(({ disabled }) => disabled)).toEqual([true, true]);
-      await land();
-      await waitFor(() =>
-        expect(actionButtons().map(({ disabled }) => disabled)).toEqual([false, false]),
-      );
-    });
-
-    it("puts the link in the text it left, also in the box now open", async () => {
-      const { setBody, land } = await leaveAndReturn();
-      fireEvent.blur(bodyComposer());
-      expect(setBody).not.toHaveBeenCalled();
-      await land();
-      await waitFor(() => expect(setBody).toHaveBeenCalledTimes(1));
-      expect(setBody.mock.calls[0]?.[0]).toBe(`look ${link}`);
-      expect(bodyComposer().value).toBe(`look ${link}`);
-      expect(kept()).toBe(`look ${link}`);
-    });
-
-    it.each([true, false])(
-      "keeps text typed since, and says the link is left out (blurred: %s)",
-      async (blurred) => {
-        const { setBody, land } = await leaveAndReturn();
-        typeAtEnd("look again");
-        if (blurred) fireEvent.blur(bodyComposer());
-        expect(setBody).not.toHaveBeenCalled();
-        await land();
-        await waitFor(() => expect(setBody).toHaveBeenCalledTimes(1));
-        expect(setBody.mock.calls[0]?.[0]).toBe("look again");
-        expect(bodyComposer().value).toBe("look again");
-        expect(useUi.getState().toast?.message).toMatch(LEFT_OUT);
-      },
-    );
-
-    it("keeps text typed since when it fails, and says only that", async () => {
-      const { upload, setBody } = await leaveAndReturn();
-      typeAtEnd("look again");
-      const toasts: string[] = [];
-      const stop = useUi.subscribe(({ toast }, before) => {
-        if (toast && toast !== before.toast) toasts.push(toast.message);
-      });
-      await act(async () => upload.reject(new Error("boom")));
-      await waitFor(() => expect(setBody).toHaveBeenCalledTimes(1));
-      expect(setBody.mock.calls[0]?.[0]).toBe("look again");
-      stop();
-      expect(toasts).toEqual([expect.stringMatching(/Couldn't attach s\.png/)]);
-    });
-
-    it("saves once for two files, with both links", async () => {
-      resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
-      const uploads = [Promise.withResolvers<string>(), Promise.withResolvers<string>()];
+      const uploads = Array.from({ length: files }, () => Promise.withResolvers<string>());
       const upload = vi.spyOn(actions, "uploadAttachment");
       for (const { promise } of uploads) upload.mockReturnValueOnce(promise);
       const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
-      renderWithData(<ReviewBar />, { review: pendingReview() });
+      renderWithData(<ReviewBar />, { client: queryClient, review: pendingReview() });
       typeAtEnd("look ");
-      pastePngIntoBody();
+      for (const _ of uploads) pastePngIntoBody();
+      const land = (index = 0): Promise<void> =>
+        act(async () => uploads[index]!.resolve("https://x.test/a.png"));
+      const fail = (index = 0): Promise<void> =>
+        act(async () => uploads[index]!.reject(new Error("boom")));
+      return { setBody, land, fail };
+    };
+    /** Goes to the other PR and comes back with the upload still out. */
+    const leaveAndReturn = async (files = 1) => {
+      const started = startUploads(files);
+      await go(other);
+      await go(fixtureRef);
+      return started;
+    };
+
+    it("is read-only and says why, and holds Submit and Discard, until it settles", async () => {
+      const { setBody, land } = await leaveAndReturn();
+      expect(bodyComposer().readOnly).toBe(true);
+      expect(bodyComposer().value).toMatch(/^look /);
+      expect(screen.getByRole("textbox", { name: /upload is finishing/ })).toBe(bodyComposer());
+      expect(screen.getByText(FINISHING).closest('[role="status"]')).not.toBeNull();
+      expect(actionsDisabled()).toEqual([true, true]);
+      const before = bodyComposer().value;
       pastePngIntoBody();
       fireEvent.blur(bodyComposer());
-      act(() => useUi.setState({ drawerOpen: false }));
-      await act(async () => uploads[0]!.resolve("https://x.test/a.png"));
+      expect(bodyComposer().value).toBe(before);
+      expect(actions.uploadAttachment).toHaveBeenCalledTimes(1);
       expect(setBody).not.toHaveBeenCalled();
-      expect(kept()).toBe(`look ${link}`);
-      await act(async () => uploads[1]!.resolve("https://x.test/a.png"));
-      await waitFor(() => expect(setBody).toHaveBeenCalledTimes(1));
-      expect(setBody.mock.calls[0]?.[0]).toBe(`look ${link}${link}`);
+      await land();
+      await waitFor(() => expect(bodyComposer().readOnly).toBe(false));
+      expect(screen.queryByText(FINISHING)).toBeNull();
+      expect(actionsDisabled()).toEqual([false, false]);
     });
 
-    it("puts the link in the drawer closed and opened again on the same PR", async () => {
-      resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
-      const upload = Promise.withResolvers<string>();
-      vi.spyOn(actions, "uploadAttachment").mockReturnValueOnce(upload.promise);
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
-      renderWithData(<ReviewBar />, { review: pendingReview() });
-      typeAtEnd("look ");
-      pastePngIntoBody();
-      fireEvent.blur(bodyComposer());
+    it("then shows the text with its link, saved once, and can be edited", async () => {
+      const { setBody, land } = await leaveAndReturn();
+      const box = bodyComposer();
+      await land();
+      await waitFor(() => expect(bodyComposer().readOnly).toBe(false));
+      expect(bodyComposer()).toBe(box);
+      expect(box.value).toBe(`look ${link}`);
+      expect(setBody.mock.calls.map(([body]) => body)).toEqual([`look ${link}`]);
+      typeAtEnd("look again");
+      fireEvent.blur(box);
+      expect(setBody).toHaveBeenLastCalledWith("look again", expect.objectContaining(fixtureRef));
+      expect(box.value).toBe("look again");
+    });
+
+    it("shows the text also when its saving and the end of the wait show at once", async () => {
+      startUploads(0);
+      const out = Promise.withResolvers<void>();
+      act(() => void runQueued(reviewBodyUploadKey(other), () => out.promise));
+      await go(other);
+      expect(bodyComposer().readOnly).toBe(true);
+      act(() => {
+        saveDraftFor(other, reviewBodyDraftKey(null), `look ${link}`);
+        resetInflight();
+      });
+      expect(bodyComposer().readOnly).toBe(false);
+      expect(bodyComposer().value).toBe(`look ${link}`);
+      out.resolve();
+    });
+
+    it("then shows the typed text without a placeholder when it fails", async () => {
+      const { setBody, fail } = await leaveAndReturn();
+      await fail();
+      await waitFor(() => expect(bodyComposer().readOnly).toBe(false));
+      expect(bodyComposer().value).toBe("look ");
+      expect(setBody.mock.calls.map(([body]) => body)).toEqual(["look "]);
+      expect(actionsDisabled()).toEqual([false, false]);
+    });
+
+    it("waits for both of two files, and saves once with both links", async () => {
+      const { setBody, land } = await leaveAndReturn(2);
+      await land(0);
+      await waitFor(() => expect(bodyComposer().value).toContain(link));
+      expect(bodyComposer().readOnly).toBe(true);
+      expect(actionsDisabled()).toEqual([true, true]);
+      expect(setBody).not.toHaveBeenCalled();
+      await land(1);
+      await waitFor(() => expect(bodyComposer().readOnly).toBe(false));
+      expect(bodyComposer().value).toBe(`look ${link}${link}`);
+      expect(setBody.mock.calls.map(([body]) => body)).toEqual([`look ${link}${link}`]);
+    });
+
+    it("leaves the other PR's drawer as it is", async () => {
+      const { land } = startUploads();
+      await go(other);
+      expect(bodyComposer().value).toBe("so far so good");
+      expect(bodyComposer().readOnly).toBe(false);
+      expect(actionsDisabled()).toEqual([false, false]);
+      typeAtEnd("about the other");
+      await land();
+      expect(bodyComposer().value).toBe("about the other");
+      expect(screen.queryByText(FINISHING)).toBeNull();
+    });
+
+    it("holds nothing once it settles after its PR's tab closed", async () => {
+      const { fail } = startUploads();
+      await go(other);
+      act(() => closeTab(fixtureRef));
+      expect(isInflight(reviewBodyUploadKey(fixtureRef))).toBe(true);
+      await fail();
+      await waitFor(() => expect(isInflight(reviewBodyUploadKey(fixtureRef))).toBe(false));
+    });
+
+    it("stays editable in the drawer it began in, also closed and opened again", async () => {
+      const { land } = startUploads();
+      expect(bodyComposer().readOnly).toBe(false);
       act(() => useUi.setState({ drawerOpen: false }));
       act(() => useUi.setState({ drawerOpen: true }));
-      expect(bodyComposer().value).toBe("look ");
-      fireEvent.blur(bodyComposer());
-      await act(async () => upload.resolve("https://x.test/a.png"));
-      await waitFor(() => expect(setBody).toHaveBeenCalledTimes(1));
-      expect(setBody.mock.calls[0]?.[0]).toBe(`look ${link}`);
-      expect(bodyComposer().value).toBe(`look ${link}`);
+      expect(bodyComposer().readOnly).toBe(false);
+      expect(screen.queryByText(FINISHING)).toBeNull();
+      expect(actionsDisabled()).toEqual([true, true]);
+      await land();
+      await waitFor(() => expect(actionsDisabled()).toEqual([false, false]));
+    });
+
+    it("ignores a refused file: nothing is uploading", () => {
+      startUploads(0);
+      const file = new File(["x"], "a.exe", { type: "application/x-msdownload" });
+      fireEvent.paste(bodyComposer(), { clipboardData: { files: [file], types: ["Files"] } });
+      expect(actionsDisabled()).toEqual([false, false]);
     });
   });
 
