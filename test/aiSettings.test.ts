@@ -327,8 +327,9 @@ void test("an agent held to purr's tools can be chosen as it is, any other once 
   assert.equal((await settings.payload()).provider, "claude-code");
   assert.equal((await settings.provider())?.name, "Claude Code");
 
-  const { command, restricted, confirmed } = await agentOf(settings, "antigravity");
-  assert.deepEqual([restricted, confirmed], [false, false]);
+  const { command, restricted, confirmed, checkedWith } = await agentOf(settings, "antigravity");
+  assert.deepEqual([restricted, confirmed, checkedWith], [false, false, null]);
+  assert.equal((await agentOf(settings, "claude-code")).checkedWith, "2.1.358");
   await assert.rejects(settings.update({ provider: "antigravity" }), /Confirm the command/);
   await assert.rejects(
     settings.update({ provider: "antigravity", agents: { antigravity: { confirmed: "other" } } }),
@@ -391,6 +392,36 @@ void test("an agent that is not confirmed is never started, chosen or not", asyn
   assert.equal(existsSync(ran), false);
   // Changing something else is no reason to refuse.
   await settings.update({ models: { openai: "gpt-7" } });
+});
+
+void test("a provider starts the command that was confirmed, whatever is set since", async (t) => {
+  const { dir, settings } = setUp(t);
+  const ran = join(dir, "ran");
+  const touching = (name: string): string => `/bin/sh -c "touch ${ran}-${name}"`;
+  const custom = { command: touching("first"), confirmed: touching("first") };
+  await settings.update({ provider: "custom", agents: { custom } });
+  const provider = await settings.provider();
+  assert.ok(provider);
+  await settings.update({ provider: null });
+  await settings.update({ agents: { custom: { command: touching("second") } } });
+  assert.equal((await tryProvider(provider)).ok, false);
+  assert.deepEqual([existsSync(`${ran}-first`), existsSync(`${ran}-second`)], [true, false]);
+});
+
+void test("a stop does not wait for the user's shell to say where programs are", async (t) => {
+  const settings = createAiSettings({
+    dir: join(tmpDir(t, "purr-ai-settings-"), "ai"),
+    keychain: createFakeBunSecrets(),
+    path: () => new Promise(() => {}),
+  });
+  await settings.update({ provider: "claude-code" });
+  const session = (await settings.provider())?.open({ instructions: "", tools: [] });
+  assert.ok(session);
+  const before = performance.now();
+  for await (const event of session.turn({ prompt: "Hi?", signal: AbortSignal.timeout(50) })) {
+    assert.fail(event.kind);
+  }
+  assert.ok(performance.now() - before < 1000);
 });
 
 void test("trying an agent starts it and asks it", async (t) => {

@@ -20,6 +20,11 @@ export type FakeStart =
   | "ready"
   /** Fetches the tools a while after it says the session is there. */
   | "late-tools"
+  /** Needs a moment to offer the tools it has fetched. */
+  | "slow-tools"
+  /** Its session is in the mode `held`. */
+  | "held"
+  | "other-protocol"
   | "no-tools"
   | "no-http"
   | "signed-out"
@@ -48,13 +53,14 @@ const main = (start: FakeStart): void => {
   // purr's `SIGTERM` is no reason for this one to end.
   if (process.argv.includes("stubborn")) process.on("SIGTERM", () => {});
   let tools: Client | null = null;
+  let connecting = Promise.resolve();
   let cancelled = Promise.withResolvers<void>();
   const prompts: string[] = [];
   agent({ name: "fake" })
     .onRequest(methods.agent.initialize, async () => {
       if (start === "silent") await new Promise(() => {});
       return {
-        protocolVersion: 1,
+        protocolVersion: start === "other-protocol" ? 2 : 1,
         agentCapabilities: { mcpCapabilities: { http: start !== "no-http" } },
       };
     })
@@ -63,20 +69,28 @@ const main = (start: FakeStart): void => {
       const connect = async (): Promise<void> => {
         if (start === "late-tools") await sleep(300);
         const connected = await connectTools(params.mcpServers[0]);
-        // It has the list, and still needs a moment to offer what is on it.
-        await sleep(100);
+        if (start === "slow-tools") await sleep(100);
         tools = connected;
       };
-      if (start !== "no-tools") void connect();
+      if (start !== "no-tools") connecting = connect();
       // oxlint-disable-next-line no-underscore-dangle -- the protocol's own name
       writeFileSync("session.json", JSON.stringify(params._meta ?? null));
-      return { sessionId: "one" };
+      if (start !== "held") return { sessionId: "one" };
+      const option = { id: "agent", name: "Agent", category: "mode", type: "select" } as const;
+      return {
+        sessionId: "one",
+        configOptions: [
+          { ...option, currentValue: "held", options: [{ value: "held", name: "Held" }] },
+        ],
+      };
     })
     .onNotification(methods.agent.session.cancel, () => cancelled.resolve())
     .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
       cancelled = Promise.withResolvers<void>();
       const asked = params.prompt.map((part) => (part.type === "text" ? part.text : "")).join("");
       prompts.push(asked);
+      // purr knows that the list was fetched before this end has it.
+      if (start !== "slow-tools") await connecting;
       const send = (update: SessionUpdate): Promise<void> =>
         client.notify(methods.client.session.update, { sessionId: params.sessionId, update });
       const say = (text: string): Promise<void> =>
@@ -149,6 +163,25 @@ const main = (start: FakeStart): void => {
           await cancelled.promise;
           await say("too late");
           return { stopReason: "cancelled" };
+        case "ask-late": {
+          await say("Waiting");
+          await cancelled.promise;
+          const { outcome } = await client.request(methods.client.session.requestPermission, {
+            sessionId: params.sessionId,
+            toolCall: { toolCallId: "3", title: "purr: read_file" },
+            options: [
+              { optionId: "yes", name: "Yes", kind: "allow_once" },
+              { optionId: "no", name: "No", kind: "reject_once" },
+            ],
+          });
+          writeFileSync(detail, outcome.outcome);
+          return { stopReason: "cancelled" };
+        }
+        case "long-die":
+          await say(`The start.${"x".repeat(Number(detail))}The end.`);
+          await sleep(100);
+          process.exit(1);
+        // oxlint-disable-next-line no-fallthrough -- the process has ended
         case "ignore":
           await say("Waiting");
           return await new Promise<never>(() => {});

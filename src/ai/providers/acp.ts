@@ -4,7 +4,7 @@
 //
 // The agent keeps the conversation in its own process, which is there for a while after a turn. One
 // that ended is started again and told what was said so far.
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -16,6 +16,7 @@ import {
   PROTOCOL_VERSION,
   RequestError,
   type ActiveSession,
+  type NewSessionResponse,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
@@ -25,7 +26,7 @@ import type { IdleAgents } from "../agents/idle.ts";
 import type { AgentLaunch } from "../agents/presets.ts";
 import { startAgent } from "../agents/process.ts";
 import { serveTools } from "../mcp.ts";
-import { TOOL_SERVER_NAME } from "../tools/tool.ts";
+import { TOOL_SERVER_NAME, type Tool } from "../tools/tool.ts";
 import {
   ProviderError,
   type AiProvider,
@@ -37,10 +38,7 @@ import {
 const START_MS = 120_000;
 /** How long it then has to fetch the list of tools, without which it would answer blind. */
 const TOOLS_MS = 15_000;
-/**
- * How long it is given to take the list in once it has it. Nothing in the protocol says when that
- * is done: OpenCode, asked at once, answered that it had no tools.
- */
+/** How long one with `slowTools` is given to take the list in once it has it. */
 const TAKE_IN_MS = 500;
 /** How long it has to stop its turn by itself: below `closeMs` with the time to end it after. */
 const CANCEL_MS = 700;
@@ -61,12 +59,16 @@ export interface AgentProviderOptions {
   }) => Promise<AgentLaunch>;
   /** Whether it asks before it calls purr's tools, not being told that it may. */
   asksForTools: boolean;
+  /** As `AgentPreset.slowTools`. */
+  slowTools: boolean;
   idle: IdleAgents;
 }
 
 /** An agent that is running, with a session ready to be asked. */
 interface Running {
   session: ActiveSession;
+  /** Lets it call purr's tools, for a turn that begins. */
+  startCalls: () => void;
   /** Asks it to stop its turn. */
   cancel: () => void;
   /** Aborts the calls of purr's tools in progress, and resolves once none is. */
@@ -100,6 +102,13 @@ const permit = (
 /** An agent's own words on one line. */
 const labelOf = (title: string): string =>
   title.replaceAll(/\s+/g, " ").trim().slice(0, MAX_LABEL_CHARS);
+
+/** The mode a session is in, which agents tell in either of two places; null when it has none. */
+const modeOf = ({ modes, configOptions }: NewSessionResponse): string | null => {
+  const option = configOptions?.find(({ category }) => category === "mode");
+  const chosen = option && "currentValue" in option ? option.currentValue : null;
+  return modes?.currentModeId ?? (typeof chosen === "string" ? chosen : null);
+};
 
 const count = z.number().nullish();
 /** What agents add to the answer of a turn; the protocol has no settled place for it. */
@@ -141,11 +150,26 @@ const usageOf = (response: unknown): ProviderEvent | null => {
 };
 
 const openSession = (
-  { name, signIn, launch, asksForTools, idle }: AgentProviderOptions,
+  { name, signIn, launch, asksForTools, slowTools, idle }: AgentProviderOptions,
   { instructions, tools }: Parameters<AiProvider["open"]>[0],
 ): ProviderSession => {
   const toolNames = tools.map((tool) => tool.name);
   const said: { prompt: string; answer: string }[] = [];
+  /** `tool`, with what it saved for the reader told as part of the answer. */
+  const remembered = (tool: Tool): Tool =>
+    tool.isResult
+      ? {
+          ...tool,
+          call: async (input, signal) => {
+            const given = await tool.call(input, signal);
+            const current = said.at(-1);
+            if (!given.refused && current) {
+              current.answer += `\n[${given.text} ${JSON.stringify(input)}]\n`;
+            }
+            return given;
+          },
+        }
+      : tool;
   let running: Running | null = null;
 
   const notStarted = (): ProviderError =>
@@ -169,22 +193,23 @@ const openSession = (
     try {
       const folder = await mkdtemp(join(tmpdir(), "purr-agent-"));
       ends.push(() => rm(folder, { recursive: true, force: true }));
-      const { program, args, env, files, meta } = await launch({
+      const { program, args, env, meta, mode } = await launch({
         tools: toolNames,
         folder,
         signal: over,
       });
-      for (const [file, text] of Object.entries(files ?? {})) {
-        await writeFile(join(folder, file), text, { mode: 0o600 });
-      }
-      const server = await serveTools(tools);
+      over.throwIfAborted();
+      const server = await serveTools(tools.map(remembered));
       ends.push(server.close);
       over.throwIfAborted();
       const agent = startAgent({ program, args, env, cwd: folder });
       ends.push(agent.stop);
+      let cancelled = false;
       const connection = client({ name: "purr" })
         .onRequest(methods.client.session.requestPermission, ({ params }) =>
-          permit(params, (title) => asksForTools && namesTool(title, toolNames)),
+          cancelled
+            ? { outcome: { outcome: "cancelled" } }
+            : permit(params, (title) => asksForTools && namesTool(title, toolNames)),
         )
         .connect(ndJsonStream(agent.input, agent.output));
       ends.push(async () => connection.close());
@@ -209,7 +234,7 @@ const openSession = (
           over.removeEventListener("abort", fail);
         }
       };
-      const { agentCapabilities } = await orOver(
+      const { agentCapabilities, protocolVersion } = await orOver(
         connection.agent.request(
           methods.agent.initialize,
           {
@@ -220,6 +245,12 @@ const openSession = (
           options,
         ),
       );
+      if (protocolVersion !== PROTOCOL_VERSION) {
+        throw new ProviderError(
+          `${name} speaks another version of the Agent Client Protocol than purr. Update both.`,
+          "other-protocol",
+        );
+      }
       if (!agentCapabilities?.mcpCapabilities?.http) {
         throw new ProviderError(
           `${name} cannot use purr's tools: it does not take MCP servers over HTTP.`,
@@ -242,16 +273,27 @@ const openSession = (
           })
           .start(options),
       );
+      if (mode !== undefined && modeOf(session.newSessionResponse) !== mode) {
+        throw new ProviderError(
+          `purr could not limit ${name} to purr's own tools, so it did not ask it.`,
+          "other-mode",
+        );
+      }
       let timer: NodeJS.Timeout | undefined;
       const tooLate = new Promise<never>((_resolve, reject) => {
         const error = new ProviderError(`${name} did not load purr's tools.`, "no-tools");
         timer = setTimeout(() => reject(error), TOOLS_MS);
       });
       await orOver(Promise.race([server.listed, tooLate])).finally(() => clearTimeout(timer));
-      await orOver(sleep(TAKE_IN_MS));
+      if (slowTools) await orOver(sleep(TAKE_IN_MS));
       return {
         session,
+        startCalls: () => {
+          cancelled = false;
+          server.startCalls();
+        },
         cancel: () => {
+          cancelled = true;
           connection.agent
             .notify(methods.agent.session.cancel, { sessionId: session.sessionId })
             .catch(() => {});
@@ -277,16 +319,22 @@ const openSession = (
   /** The first question to an agent just started, with what was said to the one before it. */
   const opening = (prompt: string): string => {
     if (said.length === 0) return `${instructions}\n\n${prompt}`;
-    const parts: string[] = [];
-    let room = MAX_RETOLD_CHARS;
+    let told = "";
+    let cut = "";
     for (const { prompt: asked, answer } of said.toReversed()) {
-      const part = `Question:\n${asked}\n\nYour answer:\n${answer}`;
-      room -= part.length;
-      if (room < 0) break;
-      parts.unshift(part);
+      const part = `Question:\n${asked}\n\nYour answer:\n${answer}\n\n`;
+      const room = MAX_RETOLD_CHARS - told.length;
+      if (part.length > room) {
+        cut = "\n\n(The beginning is left out.)";
+        // Of the last answer at least its end, which is what a reply is most likely about.
+        if (told !== "") break;
+        const question = asked.slice(0, room / 4);
+        told = `Question:\n${question}\n\nThe end of your answer:\n${answer.slice(-room / 2)}\n\n`;
+        break;
+      }
+      told = part + told;
     }
-    const cut = parts.length < said.length ? "\n\n(The beginning is left out.)" : "";
-    return `${instructions}\n\nThe conversation so far:${cut}\n\n${parts.join("\n\n")}\n\nThe question now:\n${prompt}`;
+    return `${instructions}\n\nThe conversation so far:${cut}\n\n${told}The question now:\n${prompt}`;
   };
 
   const failureOf = (reason: string): ProviderError => {
@@ -340,6 +388,7 @@ const openSession = (
       killing = setTimeout(() => void current.end(), CANCEL_MS);
     };
     signal.addEventListener("abort", stop, { once: true });
+    current.startCalls();
     /** The agent's own calls that are shown, by their id. */
     const shown = new Map<string, string>();
     let paused = false;

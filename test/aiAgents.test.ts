@@ -3,7 +3,7 @@
 // programs are small scripts of the test's own.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -36,13 +36,48 @@ const programs = (t: TestContext, scripts: Record<string, string>): string => {
 
 const launch = async (t: TestContext, id: AiAgentId, path: string, command?: string) => {
   const preset = presetOf(id);
-  return await launchOf(preset, command ?? preset.command, {
+  const folder = tmpDir(t, "purr-ai-folder-");
+  const launched = await launchOf(preset, command ?? preset.command, {
     path,
-    folder: tmpDir(t, "purr-ai-folder-"),
+    folder,
     tools: ["read_file", "grep"],
     signal: new AbortController().signal,
   });
+  return { ...launched, folder };
 };
+
+/** A Codex that has these features and servers. */
+const codexWith = (features: string, servers: string, version = "0.200.0"): string =>
+  `case "$1" in
+    features) ${features};;
+    mcp) ${servers};;
+    *) echo codex-cli ${version};;
+  esac`;
+
+const FEATURES = `printf '%s\\n' 'shell_tool   stable   true' 'brand_new   under development   true' \\
+  'web_search_cached   deprecated   false' 'old   removed   true'`;
+const SERVERS = `echo '[{"name":"clickup","x":1},{"name":"my server"}]'`;
+
+type Rule = readonly [action: string, resource: string, effect: string];
+
+/** An OpenCode that puts these rules together for purr's agent. */
+const openCodeWith = (rules: readonly Rule[], id = "purr-only"): string => {
+  const permissions = rules.map(([action, resource, effect]) => ({ action, resource, effect }));
+  const agents = [
+    { id: "build", permissions: [] },
+    { id, permissions },
+  ];
+  return `if [ "$1" = debug ]; then
+    [ "$*" = "debug agents --standalone" ] && [ -f opencode.json ] && echo '${JSON.stringify(agents)}'
+  else echo 2.2.5; fi`;
+};
+
+const HELD: readonly Rule[] = [
+  ["shell", "*", "allow"],
+  ["*", "*", "deny"],
+  ["purr_read_file", "*", "allow"],
+  ["purr_grep", "*", "allow"],
+];
 
 const failsWith = (expected: RegExp) => (error: unknown) => {
   assert.ok(error instanceof ProviderError, String(error));
@@ -99,7 +134,8 @@ void test("an agent gets what it runs and signs in with, and none of the user's 
     PURR_GH_TOKEN: "x",
     COPILOT_GITHUB_TOKEN: "copilot's own",
     ANTHROPIC_API_KEY: "claude's",
-    AWS_SECRET_ACCESS_KEY: "claude's",
+    AWS_SECRET_ACCESS_KEY: "the cloud's",
+    GOOGLE_APPLICATION_CREDENTIALS: "the cloud's",
     OPENAI_API_KEY: "codex's",
     DATABASE_URL: "x",
     NPM_TOKEN: "x",
@@ -107,31 +143,39 @@ void test("an agent gets what it runs and signs in with, and none of the user's 
     XDG_CONFIG_HOME: undefined,
   };
   const common = { HOME: "/home/me", LC_ALL: "C", https_proxy: "http://proxy", PATH: "/new" };
-  const envFor = (id: AiAgentId) => programEnv("/new", presetOf(id).login, from);
-  assert.deepEqual(programEnv("/new", null, from), common);
-  assert.deepEqual(envFor("claude-code"), {
-    ...common,
-    ANTHROPIC_API_KEY: "claude's",
-    AWS_SECRET_ACCESS_KEY: "claude's",
+  const envFor = (id: AiAgentId, more: Record<string, string> = {}) => {
+    const all = { ...from, ...more };
+    return programEnv("/new", presetOf(id).login(all), all);
+  };
+  const claude = { ...common, ANTHROPIC_API_KEY: "claude's" };
+  assert.deepEqual(envFor("claude-code"), claude);
+  assert.deepEqual(envFor("claude-code", { CLAUDE_CODE_USE_BEDROCK: "0" }), claude);
+  const bedrock = { CLAUDE_CODE_USE_BEDROCK: "1" };
+  assert.deepEqual(envFor("claude-code", bedrock), {
+    ...claude,
+    ...bedrock,
+    AWS_SECRET_ACCESS_KEY: "the cloud's",
+  });
+  const vertex = { CLAUDE_CODE_USE_VERTEX: "true" };
+  assert.deepEqual(envFor("claude-code", vertex), {
+    ...claude,
+    ...vertex,
+    GOOGLE_APPLICATION_CREDENTIALS: "the cloud's",
   });
   assert.deepEqual(envFor("codex"), { ...common, OPENAI_API_KEY: "codex's" });
   assert.deepEqual(envFor("copilot"), { ...common, COPILOT_GITHUB_TOKEN: "copilot's own" });
   assert.deepEqual(envFor("cursor"), common);
-  const custom = envFor("custom");
-  assert.deepEqual(
-    Object.keys(custom).filter((name) => /^(GH|GITHUB|PURR|DATA|NPM|NODE)/.test(name)),
-    [],
-  );
-  assert.equal(custom["OPENAI_API_KEY"], "codex's");
+  // Whose it is is not known, so neither is what it would need.
+  assert.deepEqual(envFor("custom", { ...bedrock, ...vertex }), common);
 });
 
 void test("each agent that can be is held to purr's tools", async (t) => {
   const path = programs(t, {
     npx: "exit 0",
     claude: "echo '2.1.358 (Claude Code)'",
-    codex: `if [ "$1" = mcp ]; then echo '[{"name":"clickup","x":1},{"name":"my server"}]'; else echo codex-cli 0.200.0; fi`,
+    codex: codexWith(FEATURES, SERVERS),
     copilot: "echo 'GitHub Copilot CLI 1.1.0.'",
-    opencode: "echo 2.2.5",
+    opencode: openCodeWith(HELD),
   });
 
   const claude = await launch(t, "claude-code", path);
@@ -151,8 +195,8 @@ void test("each agent that can be is held to purr's tools", async (t) => {
     "my server": { enabled: false },
   });
   assert.equal(config.web_search, "disabled");
-  assert.equal(config.features.shell_tool, false);
-  assert.ok(Object.values(config.features).every((on) => on === false));
+  // Also one that purr never heard of.
+  assert.deepEqual(config.features, { shell_tool: false, brand_new: false });
 
   const copilot = await launch(t, "copilot", path);
   assert.deepEqual(copilot.args, [
@@ -163,23 +207,54 @@ void test("each agent that can be is held to purr's tools", async (t) => {
   ]);
 
   const opencode = await launch(t, "opencode", path);
-  assert.deepEqual(JSON.parse(opencode.files?.["opencode.json"] ?? ""), {
-    permissions: [
-      { action: "*", resource: "*", effect: "deny" },
-      { action: "purr_*", resource: "*", effect: "allow" },
-      { action: "skill", resource: "*", effect: "deny" },
-    ],
-  });
+  assert.equal(opencode.mode, "purr-only");
+  const written = JSON.parse(readFileSync(join(opencode.folder, "opencode.json"), "utf8"));
+  assert.equal(written.default_agent, "purr-only");
+  assert.deepEqual(written.agents["purr-only"].permissions, [
+    { action: "*", resource: "*", effect: "deny" },
+    { action: "purr_read_file", resource: "*", effect: "allow" },
+    { action: "purr_grep", resource: "*", effect: "allow" },
+  ]);
 });
 
-void test("Codex is not started when purr cannot tell which servers it would bring", async (t) => {
-  for (const answer of ["exit 1", "echo '{}'", "echo nonsense"]) {
-    const path = programs(t, {
-      npx: "exit 0",
-      codex: `if [ "$1" = mcp ]; then ${answer}; else echo 0.180.0; fi`,
-    });
-    await assert.rejects(launch(t, "codex", path), failsWith(/which MCP servers Codex has/));
+void test("Codex is not started when purr cannot tell what it would bring", async (t) => {
+  const codexes = [
+    ...["exit 1", "echo '{}'", "echo nonsense"].map((servers) => codexWith(FEATURES, servers)),
+    ...["exit 1", "echo nonsense"].map((features) => codexWith(features, SERVERS)),
+  ];
+  for (const codex of codexes) {
+    const path = programs(t, { npx: "exit 0", codex });
+    await assert.rejects(
+      launch(t, "codex", path),
+      failsWith(/could not tell what Codex has/),
+      codex,
+    );
   }
+});
+
+void test("OpenCode is not started when anything but purr's tools is left to it", async (t) => {
+  const opencodes = [
+    // What an administrator set comes after purr's rules.
+    openCodeWith([...HELD, ["shell", "*", "allow"]]),
+    openCodeWith([...HELD, ["*", "*", "allow"]]),
+    openCodeWith([...HELD, ["read", "/etc/*", "ask"]]),
+    openCodeWith([...HELD, ["purr_*", "*", "allow"]]),
+    openCodeWith(HELD.filter(([action]) => action !== "*")),
+    openCodeWith([["*", "/home/*", "deny"], ...HELD.slice(2)]),
+    openCodeWith(HELD, "build2"),
+    `[ "$1" = debug ] && echo nonsense || echo 2.2.5`,
+    `[ "$1" = debug ] || echo 2.2.5`,
+  ];
+  for (const opencode of opencodes) {
+    const path = programs(t, { opencode });
+    const launched = launch(t, "opencode", path);
+    await assert.rejects(launched, failsWith(/could not limit OpenCode to purr's own/), opencode);
+    // One the user agreed to start as it is starts.
+    const theirs = await launch(t, "opencode", path, "opencode acp --theirs");
+    assert.equal(theirs.mode, undefined);
+  }
+  const stricter = programs(t, { opencode: openCodeWith([...HELD, ["purr_grep", "*", "deny"]]) });
+  await launch(t, "opencode", stricter);
 });
 
 void test("an agent older than the one tried has to be updated", async (t) => {

@@ -176,6 +176,19 @@ const agentAfter = (
   };
 };
 
+/** What `wait` answers, not waited for once `signal` aborts. */
+const unlessOver = async <T>(wait: Promise<T>, signal: AbortSignal): Promise<T> => {
+  const over = Promise.withResolvers<never>();
+  const fail = (): void => over.reject(signal.reason);
+  signal.addEventListener("abort", fail, { once: true });
+  if (signal.aborted) fail();
+  try {
+    return await Promise.race([wait, over.promise]);
+  } finally {
+    signal.removeEventListener("abort", fail);
+  }
+};
+
 export const createAiSettings = (
   options: {
     /** Where the settings and keys are; by default purr's own state directory. */
@@ -186,6 +199,8 @@ export const createAiSettings = (
     fetch?: typeof fetch;
     /** Whether the desktop app started purr, which then has not the PATH of the user's terminal. */
     desktop?: boolean;
+    /** For tests: where agents are looked for. */
+    path?: () => Promise<string>;
     /** For tests: how `ai.json` is read and written. */
     fs?: JsonFileSystem;
   } = {},
@@ -246,16 +261,18 @@ export const createAiSettings = (
   const idle = createIdleAgents();
   let path: Promise<string> | null = null;
   /** Where agents are looked for, found out when it is first needed. */
-  const agentPath = (): Promise<string> => (path ??= programPath(options.desktop ?? false));
+  const agentPath = (): Promise<string> =>
+    (path ??= options.path?.() ?? programPath(options.desktop ?? false));
 
-  const agentOf = async (preset: AgentPreset): Promise<AiProvider> => {
-    const command = commandOf(saved(), preset);
+  const agentOf = async (preset: AgentPreset, command: string): Promise<AiProvider> => {
     const { agentProvider } = await import("./providers/acp.ts");
     return agentProvider({
       name: preset.name,
       signIn: preset.signIn,
-      launch: async (given) => launchOf(preset, command, { ...given, path: await agentPath() }),
+      launch: async (given) =>
+        launchOf(preset, command, { ...given, path: await unlessOver(agentPath(), given.signal) }),
       asksForTools: !isRestricted(preset, command),
+      slowTools: preset.slowTools ?? false,
       idle,
     });
   };
@@ -264,7 +281,10 @@ export const createAiSettings = (
   const providerOf = async (id: AiProviderId): Promise<AiProvider | null> => {
     if (!isAgent(id)) return await vendorOf(id);
     const preset = presetOf(id);
-    return whyNotStart(saved(), preset) === null ? await agentOf(preset) : null;
+    // Read once: the command that starts is the one that was checked.
+    const settings = saved();
+    if (whyNotStart(settings, preset) !== null) return null;
+    return await agentOf(preset, commandOf(settings, preset));
   };
 
   const vendorOf = async (vendor: AiVendor): Promise<AiProvider | null> => {
@@ -305,6 +325,7 @@ export const createAiSettings = (
               defaultCommand: preset.command,
               installed: isInstalled(preset, command, found),
               restricted: isRestricted(preset, command),
+              checkedWith: preset.cli?.oldest ?? null,
               confirmed: isConfirmed(settings, preset),
             };
           }),

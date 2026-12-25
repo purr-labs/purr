@@ -1,5 +1,8 @@
 // The processes of the user's agents: started without a shell, in a group of their own, and ended
 // with everything they started, whether purr asks them to, they end by themselves, or purr exits.
+//
+// Not so on Windows yet: a process there has no group. What a launcher that ended by itself had
+// started is out of reach, which would take a job object, and nothing of this was tried there.
 import type { ChildProcess } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 
@@ -124,6 +127,7 @@ export const printedBy = async (
   ms: number,
   signal: AbortSignal,
 ): Promise<string | null> => {
+  if (signal.aborted) return null;
   const { child, stop } = start(launch, "ignore");
   let printed = "";
   const ended = new Promise<boolean>((resolve) => {

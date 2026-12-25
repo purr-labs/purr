@@ -5778,6 +5778,8 @@ export interface AiAgentInfo {
    * into more by what a pull request says, so the user confirms its command first.
    */
   restricted: boolean;
+  /** The version of the agent that was tried with; null for one purr does not restrict. */
+  checkedWith: string | null;
   /** Whether the user confirmed this very command. */
   confirmed: boolean;
 }

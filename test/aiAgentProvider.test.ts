@@ -1,7 +1,7 @@
 // The provider for an agent on this machine (`src/ai/providers/acp.ts`), with a real process that
 // speaks the protocol and calls purr's tools over real MCP (`helpers/fakeAcpAgent.ts`).
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -36,8 +36,9 @@ const open = (
     tool?: Tool;
     asksForTools?: boolean;
     idle?: IdleAgents;
-    files?: Record<string, string>;
+    slowTools?: boolean;
     meta?: Record<string, unknown>;
+    mode?: string;
   } = {},
 ): { session: ProviderSession; started: () => number } => {
   let started = 0;
@@ -51,11 +52,12 @@ const open = (
         program,
         args: [...args, ...(options.stubborn ? ["stubborn"] : [])],
         env: programEnv(process.env.PATH ?? "", null),
-        ...(options.files ? { files: options.files } : {}),
         ...(options.meta ? { meta: options.meta } : {}),
+        ...(options.mode ? { mode: options.mode } : {}),
       };
     },
     asksForTools: options.asksForTools ?? false,
+    slowTools: options.slowTools ?? false,
     idle: options.idle ?? createIdleAgents(),
   });
   const tool = options.tool ?? readTool(async (input) => answered(JSON.stringify(input)));
@@ -123,14 +125,20 @@ void test("an agent answers with purr's tools, and a reply reaches the same one"
 });
 
 void test("nothing is asked before the agent has purr's tools", async (t) => {
-  const { session } = open(t, { start: "late-tools" });
-  assert.match(textOf(await ask(session, "What is a? [tool read_file]")), /path/);
+  for (const options of [
+    { start: "late-tools" },
+    { start: "slow-tools", slowTools: true },
+  ] as const) {
+    const { session } = open(t, options);
+    const answer = textOf(await ask(session, "What is a? [tool read_file]"));
+    assert.match(answer, /path/, options.start);
+  }
 });
 
 void test("an agent runs in an empty folder, which goes with it and all it started", async (t) => {
-  const { session } = open(t, { files: { "agent.json": "{}" }, meta: { its: "options" } });
+  const { session } = open(t, { meta: { its: "options" } });
   const { pid, files, meta, cwd } = await about(session);
-  assert.deepEqual(files, ["agent.json", "session.json"]);
+  assert.deepEqual(files, ["session.json"]);
   assert.deepEqual(meta, { its: "options" });
   const child = Number(textOf(await ask(session, "Start one. [child]")));
   assert.ok(isRunning(pid) && isRunning(child));
@@ -163,6 +171,34 @@ void test("an agent may do nothing it asks for, but for purr's tools where it ha
   for (const title of ["rm -rf ~", "purr: read_file && rm", "other: read_file", "write_file"]) {
     assert.equal(await answers(asking, title), "no", title);
   }
+});
+
+void test("an agent is asked nothing unless its session is in the mode that is held", async (t) => {
+  const held = open(t, { start: "held", mode: "held" });
+  assert.equal(textOf(await ask(held.session, "Hi?")), "Answer 1");
+  for (const options of [
+    { start: "held", mode: "purr-only" },
+    { start: "ready", mode: "held" },
+  ] as const) {
+    const { session } = open(t, options);
+    await assert.rejects(ask(session, "Hi?"), failsWith(/could not limit Fake to purr's own/));
+  }
+});
+
+void test("what an agent asks for once its turn is stopped is cancelled, not answered", async (t) => {
+  const { session } = open(t, { asksForTools: true });
+  const file = join(tmpDir(t, "purr-ai-asked-"), "outcome");
+  const stop = new AbortController();
+  for await (const event of session.turn({
+    prompt: `Go. [ask-late ${file}]`,
+    signal: stop.signal,
+  })) {
+    void event;
+    setImmediate(() => stop.abort());
+  }
+  assert.equal(readFileSync(file, "utf8"), "cancelled");
+  // The next turn's are answered again.
+  assert.equal(textOf(await ask(session, "May I? [may-i purr: read_file]")), "yes");
 });
 
 void test("a stopped turn ends soon, and an agent that let go of it is asked again", async (t) => {
@@ -253,6 +289,7 @@ void test("why an agent does not answer is told in purr's words", async (t) => {
   const cases: [FakeStart, string, RegExp][] = [
     ["exits", "Hi?", /Fake did not start/],
     ["no-http", "Hi?", /cannot use purr's tools/],
+    ["other-protocol", "Hi?", /speaks another version/],
     ["signed-out", "Hi?", /Fake is not signed in\. Run `fake login`\./],
     ["ready", "Hi? [die]", /ended before it had answered/],
     ["ready", "Hi? [fail secret]", /could not answer/],
@@ -273,6 +310,27 @@ void test("an agent that died is started again, knowing what it had said", async
   const { prompts } = await about(session);
   assert.equal(started(), 2);
   assert.match(prompts[0] ?? "", /Hi\? \[die\]\n\nYour answer:\nI am\n/);
+});
+
+void test("one started again is told the end of an answer too long to tell whole", async (t) => {
+  const { session } = open(t);
+  await ask(session, "Earlier?");
+  await assert.rejects(ask(session, "Long? [long-die 150000]"), ProviderError);
+  const { prompts } = await about(session);
+  const [told = ""] = prompts;
+  assert.match(told, /\(The beginning is left out\.\)\n\nQuestion:\nLong\? /);
+  assert.match(told, /The end of your answer:\nx+The end\.\n\nThe question now:/);
+  assert.doesNotMatch(told, /Earlier|The start/);
+  assert.ok(told.length < 101_000, String(told.length));
+});
+
+void test("one started again is told what it had saved for the reader", async (t) => {
+  const tool = readTool(async () => answered("Saved as step-1."));
+  const { session } = open(t, { tool: { ...tool, isResult: true } });
+  await ask(session, "Save it. [tool read_file]");
+  await assert.rejects(ask(session, "Hi? [die]"), ProviderError);
+  const { prompts } = await about(session);
+  assert.match(prompts[0] ?? "", /\[Saved as step-1\. \{"path":"a"\}\]/);
 });
 
 void test("what an agent had started ends with it, also between turns", async (t) => {
