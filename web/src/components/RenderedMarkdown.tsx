@@ -133,6 +133,7 @@ export const RenderedMarkdown = ({
   containerRef,
   onToggleTask,
   labelVideoLinks = false,
+  sourceBlocks = false,
   withCompare,
   ...rest
 }: {
@@ -146,6 +147,8 @@ export const RenderedMarkdown = ({
   onToggleTask?: ((next: string) => Promise<boolean>) | undefined;
   /** Word bare user-attachment videos as links (`MarkdownBlockOptions`); artifacts only. */
   labelVideoLinks?: boolean;
+  /** Mark each block with its source lines (`MarkdownBlockOptions`); artifacts only. */
+  sourceBlocks?: boolean;
   /**
    * Artifacts only (spec §5.11): look for a Before/After image pair in this render and lay the
    * block out with it. Gets the rendered block (keep it mounted: it owns the image listeners),
@@ -165,8 +168,18 @@ export const RenderedMarkdown = ({
       markdownBlock(text, footnoteDocId, resolveMentionUrl, resolveImageUrl, repo, webUrl, {
         labelVideoLinks,
         recognizeCompare,
+        sourceBlocks,
       }),
-    [text, resolveMentionUrl, repo, webUrl, footnoteDocId, labelVideoLinks, recognizeCompare],
+    [
+      text,
+      resolveMentionUrl,
+      repo,
+      webUrl,
+      footnoteDocId,
+      labelVideoLinks,
+      recognizeCompare,
+      sourceBlocks,
+    ],
     incarnation,
     source,
   );

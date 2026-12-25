@@ -22,13 +22,21 @@ const trustedParserImages = new WeakSet<Element>();
 /** The source line of each task checkbox the parser emitted, put back after sanitizing. */
 const pendingTaskLine = new WeakMap<Element, string>();
 /**
+ * Marks a rendered block with where it came from (`MarkdownBlockOptions.sourceBlocks`):
+ * `<number> <first line> <line after the last>`, lines from 0, or -1 for a block without any.
+ */
+export const SOURCE_BLOCK_ATTR = "data-source-block";
+/** How the parser hands it to the sanitizer, after the render's nonce: no other is kept. */
+const PARSER_SOURCE_ATTR = "data-purr-source";
+const pendingSourceBlock = new WeakMap<Element, string>();
+/**
  * The candidate of each image the parser itself emitted, read past the sanitizer by the
  * decorator (every render that marks parser images passes `decorateRawElement`).
  */
 const pendingImageCandidate = new WeakMap<Element, ImageCandidate>();
 /** Set by the parser beside an image's key when it is held: the key its Load offers. */
 const IMAGE_HELD_ATTR = "data-purr-image-held";
-/** The current render's nonce: marks the images and task checkboxes the parser itself emitted. */
+/** The current render's nonce: marks the images, checkboxes and source blocks of the parser's own. */
 let activeParserImgNonce: string | null = null;
 let parserImgNonceSeq = 0;
 
@@ -38,6 +46,14 @@ let parserImgNonceSeq = 0;
 addProseSanitizeHook("beforeSanitizeAttributes", (node) => {
   if (!(node instanceof Element)) return;
   const tag = node.tagName.toLowerCase();
+  const source = node.getAttribute(PARSER_SOURCE_ATTR);
+  if (source !== null && activeParserImgNonce !== null) {
+    // Taken off here: an attribute left on costs the sanitizer its checks, on every block.
+    node.removeAttribute(PARSER_SOURCE_ATTR);
+    if (source.startsWith(`${activeParserImgNonce} `)) {
+      pendingSourceBlock.set(node, source.slice(activeParserImgNonce.length + 1));
+    }
+  }
   if (tag === "ol" && node.hasAttribute("start")) {
     pendingOlStart.set(node, node.getAttribute("start") ?? "");
   } else if (
@@ -71,6 +87,11 @@ addProseSanitizeHook("afterSanitizeAttributes", (node) => {
   if (line !== undefined && node instanceof Element) {
     node.setAttribute("data-task-line", line);
     pendingTaskLine.delete(node);
+  }
+  const source = pendingSourceBlock.get(node);
+  if (source !== undefined && node instanceof Element) {
+    node.setAttribute(SOURCE_BLOCK_ATTR, source);
+    pendingSourceBlock.delete(node);
   }
   const start = pendingOlStart.get(node);
   if (start !== undefined && node instanceof Element && node.tagName.toLowerCase() === "ol") {
@@ -316,7 +337,7 @@ const imageRule: RendererRule = (tokens, idx, options, env, self) => {
  * for asynchronous server highlighting (`useFenceHighlight`). The info string
  * never reaches the HTML.
  */
-const fenceRule: RendererRule = (tokens, idx, _options, env) => {
+const fenceRule: RendererRule = (tokens, idx, _options, env, self) => {
   const token = tokens[idx]!;
   const language = languageForFence(token.info ?? "");
   const mermaid = isMermaidFenceInfo(token.info ?? "");
@@ -336,7 +357,7 @@ const fenceRule: RendererRule = (tokens, idx, _options, env) => {
     isHostedFence && (language !== null || mermaid)
       ? escapeHtml(token.content)
       : escapeHtmlWithSwatches(token.content);
-  return `<pre><code class="hl-fence">${body}</code></pre>\n`;
+  return `<pre${self.renderAttrs(token)}><code class="hl-fence">${body}</code></pre>\n`;
 };
 
 /**
@@ -940,6 +961,8 @@ interface MarkdownParserOptions {
   labelVideoLinks?: boolean;
   /** Look for a Before/After image pair (`comparePairPlugin`; artifacts, §5.11). */
   recognizeCompare?: boolean;
+  /** Mark each block with its source lines (`SOURCE_BLOCK_ATTR`). */
+  sourceBlocks?: boolean;
   /**
    * Parse `[^1]` footnotes (default on). The rendered file diff turns this off:
    * it shows each block at its own source lines, where a footnote would link to
@@ -1154,6 +1177,58 @@ const prefixFootnoteIds = (md: MarkdownItInstance): void => {
   }
 };
 
+/** One block of text in a parsed document. */
+interface SourceBlockToken {
+  /** What holds its text. */
+  readonly token: Token;
+  /** What opens its element; null when it has none of its own (more text of a tight list item). */
+  readonly open: Token | null;
+  /** Its first line and the one after its last; null without lines of its own. */
+  readonly lines: readonly [number, number] | null;
+}
+
+/** The blocks of text in `tokens`, in order. A table's cells have their row's lines. */
+const sourceBlocksOf = (tokens: readonly Token[]): SourceBlockToken[] => {
+  const blocks: SourceBlockToken[] = [];
+  let row: SourceBlockToken["lines"] = null;
+  for (const [i, token] of tokens.entries()) {
+    if (token.type === "tr_open") row = token.map;
+    else if (token.type === "table_close") row = null;
+    else if (token.type === "inline") {
+      const before = tokens[i - 1];
+      const item = tokens[i - 2];
+      // A tight list item's paragraph has no element: its text is the item's.
+      const tight = item?.type === "list_item_open" ? item : null;
+      const open = (before?.hidden ? tight : before) ?? null;
+      blocks.push({ token, open, lines: token.map ?? row });
+    } else if (["fence", "code_block", "html_block", "hr"].includes(token.type)) {
+      blocks.push({ token, open: token, lines: token.map });
+    }
+  }
+  return blocks;
+};
+
+/** Marks each block's element with its source lines (`SOURCE_BLOCK_ATTR`). Runs last. */
+const sourceBlocksPlugin = (md: MarkdownItInstance): void => {
+  md.core.ruler.push("source_blocks", (state: StateCore): void => {
+    const nonce = isRenderEnv(state.env) ? state.env.imgNonce : undefined;
+    if (!nonce) return;
+    for (const [index, { open, lines }] of sourceBlocksOf(state.tokens).entries()) {
+      const [from, to] = lines ?? [-1, -1];
+      open?.attrSet(PARSER_SOURCE_ATTR, `${nonce} ${index} ${from} ${to}`);
+    }
+  });
+  // Raw HTML renders as written: its first tag takes the mark, before any the author gave it, since
+  // the first of two attributes of one name is the one that counts.
+  md.renderer.rules.html_block = (tokens, idx, _options, _env, self) => {
+    const token = tokens[idx]!;
+    return token.content.replace(
+      /^(\s*<[a-z][a-z0-9-]*)(?=[\s/>])/i,
+      (tag) => `${tag}${self.renderAttrs(token)}`,
+    );
+  };
+};
+
 export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownItInstance => {
   const isFileMode = options.mode === "file";
   const md = new MarkdownIt({
@@ -1258,6 +1333,7 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
   }
   if (options.labelVideoLinks) labelVideoLinksPlugin(md);
   if (options.recognizeCompare) comparePairPlugin(md);
+  if (options.sourceBlocks) sourceBlocksPlugin(md);
 
   return md;
 };
@@ -1294,6 +1370,7 @@ const renderComment = (
     repo,
     labelVideoLinks: blockOptions.labelVideoLinks,
     recognizeCompare: blockOptions.recognizeCompare,
+    sourceBlocks: blockOptions.sourceBlocks,
   });
   // Raw-HTML decoration rides the sanitizer's element walk (see
   // `decorateRawElement`), so there is no second parse of the document here.
@@ -1353,7 +1430,33 @@ export interface MarkdownBlockOptions {
   labelVideoLinks?: boolean;
   /** See `MarkdownParserOptions.recognizeCompare`; the result's `compare`. */
   recognizeCompare?: boolean;
+  /** See `MarkdownParserOptions.sourceBlocks`. */
+  sourceBlocks?: boolean;
 }
+
+/** What decides a block's displayed text, beside its source. */
+export type PlainMarkdownOptions = Pick<
+  MarkdownParserOptions,
+  "repo" | "webUrl" | "labelVideoLinks"
+>;
+
+/**
+ * The blocks of `text` whose source holds `part`, numbered as `sourceBlocks` numbers them, each
+ * rendered alone: for reading their text, not for showing. No image has an address.
+ */
+export const markdownBlocksHolding = (
+  text: string,
+  part: string,
+  options: PlainMarkdownOptions,
+): { index: number; html: string }[] => {
+  const md = createMarkdownParser({ ...options, mode: "comment" });
+  const env: Env & RenderEnv = { resolveImageUrl: () => null };
+  return sourceBlocksOf(md.parse(text, env)).flatMap(({ token }, index) =>
+    token.content.includes(part)
+      ? [{ index, html: sanitizeHtml(md.renderer.render([token], md.options, env)) }]
+      : [],
+  );
+};
 
 /**
  * Renders one block of content on a page (a comment, a suggestion's prose, a

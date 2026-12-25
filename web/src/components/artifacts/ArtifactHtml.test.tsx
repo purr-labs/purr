@@ -84,6 +84,8 @@ const SOURCE = "<!doctype html><h1>Visual diff</h1>";
 /** A Reload that reads nothing: the tests of the frame alone, not of its content's read. */
 const reloadNothing = (): Promise<{ isError: boolean }> => Promise.resolve({ isError: false });
 const TOKEN = "tok-1";
+/** What its reader says of a version opened from the list. */
+const OPENED = { fingerprint: "FP", fromSearch: false, scrollerRef: { current: null } };
 
 const renderHtml = (
   props: { source?: string; previewToken?: string; onClose?: () => void } = {},
@@ -91,6 +93,7 @@ const renderHtml = (
   const onClose = props.onClose ?? vi.fn();
   const view = renderWithData(
     <ArtifactHtml
+      {...OPENED}
       name="Visual diff"
       source={props.source ?? SOURCE}
       previewToken={props.previewToken ?? TOKEN}
@@ -678,6 +681,7 @@ describe("ArtifactHtml", () => {
     fireEvent.load(frame);
     view.rerender(
       <ArtifactHtml
+        {...OPENED}
         name="Visual diff"
         source={SOURCE}
         previewToken="tok-2"
@@ -774,6 +778,7 @@ describe("ArtifactHtml", () => {
     );
     renderWithData(
       <ArtifactHtml
+        {...OPENED}
         name="Visual diff"
         source={source}
         previewToken={TOKEN}
@@ -806,6 +811,7 @@ describe("ArtifactHtml", () => {
     );
     renderWithData(
       <ArtifactHtml
+        {...OPENED}
         name="Visual diff"
         source={source}
         previewToken={TOKEN}
@@ -919,6 +925,7 @@ describe("ArtifactHtml", () => {
       expect(backdropOf(frameOf())).toBeNull();
       view.rerender(
         <ArtifactHtml
+          {...OPENED}
           name="Visual diff"
           source={SOURCE}
           previewToken="tok-2"
