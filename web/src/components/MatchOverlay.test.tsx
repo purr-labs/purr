@@ -284,3 +284,133 @@ describe("MatchOverlay", () => {
     expect(resized).toBeNull();
   });
 });
+
+describe("MatchOverlay over many matches", () => {
+  const PANE = 100;
+  /** One line of 10px per match. */
+  const LINE = 10;
+  let reads = 0;
+  let seen: (elements: readonly Element[], isIntersecting: boolean) => void;
+  let observed: Set<Element>;
+  let scroller: HTMLElement;
+
+  beforeEach(() => {
+    observed = new Set();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: (entries: readonly object[]) => void) {
+          seen = (elements, isIntersecting) =>
+            callback(elements.map((target) => ({ target, isIntersecting })));
+        }
+        observe(element: Element): void {
+          observed.add(element);
+        }
+        unobserve(element: Element): void {
+          observed.delete(element);
+        }
+        disconnect(): void {
+          observed.clear();
+        }
+      },
+    );
+    const boxOf = function (this: Range): DOMRect {
+      reads++;
+      const line = Number(this.startContainer.parentElement?.dataset.line ?? 0) + this.startOffset;
+      return new DOMRect(0, line * LINE - scroller.scrollTop, 5, LINE);
+    };
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(boxOf);
+    readRects.mockImplementation(function (this: Range) {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- read by iterating
+      return [boxOf.call(this)] as unknown as DOMRectList;
+    });
+  });
+
+  const readsOf = async (run: () => void): Promise<number> => {
+    reads = 0;
+    run();
+    await nextFrame();
+    return reads;
+  };
+  const show = (html: string, rangesIn: (root: Element) => Range[]): RenderResult => {
+    const root: { current: HTMLDivElement | null } = { current: null };
+    const Long = ({ ranges }: { ranges: MatchRanges }): ReactNode => (
+      <div data-testid="scroller" style={{ overflowY: "auto" }}>
+        <div ref={root} dangerouslySetInnerHTML={HTML} />
+        <MatchOverlay root={root} ranges={ranges} />
+      </div>
+    );
+    const HTML = { __html: html };
+    const view = render(<Long ranges={NONE} />);
+    scroller = view.getByTestId("scroller");
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, PANE));
+    vi.spyOn(scroller, "clientHeight", "get").mockReturnValue(PANE);
+    view.rerender(<Long ranges={{ all: rangesIn(root.current!), current: null }} />);
+    return view;
+  };
+  const characters = (node: Node, count: number): Range[] =>
+    Array.from({ length: count }, (_, i) => {
+      const made = document.createRange();
+      made.setStart(node, i);
+      made.setEnd(node, i + 1);
+      return made;
+    });
+  const scrollTo = (top: number) => (): void => {
+    scroller.scrollTop = top;
+    scroller.dispatchEvent(new Event("scroll"));
+  };
+  /** The lines marked, wherever the pane is scrolled to. */
+  const lines = (view: RenderResult): number[] =>
+    boxes(view, "match")
+      .map((box) => Number(/, (-?[\d.]+)px/.exec(box.style.transform)![1]) / LINE)
+      .toSorted((a, b) => a - b);
+
+  it("measures and draws only those around the pane in one long text, however many there are", async () => {
+    const costs: number[][] = [];
+    for (const count of [1_000, 10_000]) {
+      const view = show(`<pre>${"x".repeat(count)}</pre>`, (root) =>
+        characters(root.querySelector("pre")!.firstChild!, count),
+      );
+      await nextFrame();
+      const shown = await readsOf(() => seen([...observed], true));
+      // Ten lines, and five more on each side of the pane.
+      expect(lines(view)).toEqual(Array.from({ length: 15 }, (_, i) => i));
+      const near = await readsOf(scrollTo(10));
+      const far = await readsOf(scrollTo(5_000));
+      // The layer's own box doesn't move here, so places are the pane's.
+      expect(lines(view)).toEqual(Array.from({ length: 20 }, (_, i) => i - 5));
+      const resize = await readsOf(() => resized!());
+      expect(near).toBe(0);
+      costs.push([shown, far, resize]);
+      view.unmount();
+    }
+    // A binary search's few more for ten times the matches.
+    for (const cost of costs.flat()) expect(cost).toBeLessThan(75);
+  });
+
+  it("draws the elements in view, in whatever order they are on the page", async () => {
+    const view = show(
+      '<table><tr><td data-line="0">x</td><td data-line="900">x</td><td data-line="1">x</td></tr></table>',
+      (root) => [...root.querySelectorAll("td")].flatMap((cell) => characters(cell.firstChild!, 1)),
+    );
+    await nextFrame();
+    expect(await readsOf(() => {})).toBe(0);
+    const [first, , last] = [...observed];
+    seen([first!, last!], true);
+    expect(lines(view)).toEqual([0, 1]);
+    seen([first!], false);
+    expect(lines(view)).toEqual([1]);
+  });
+
+  it("watches no element, and hears no scroll, once unmounted", async () => {
+    const view = show(`<pre>${"x".repeat(1_000)}</pre>`, (root) =>
+      characters(root.querySelector("pre")!.firstChild!, 1_000),
+    );
+    await nextFrame();
+    seen([...observed], true);
+    expect(observed.size).toBe(1);
+    view.unmount();
+    expect(observed.size).toBe(0);
+    expect(await readsOf(scrollTo(5_000))).toBe(0);
+  });
+});
