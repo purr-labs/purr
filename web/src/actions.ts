@@ -191,6 +191,7 @@ import {
   fetchLineMap,
   isArea,
   keyPr,
+  diffQuery,
   diffSnippetQuery,
   mergeBoxKey,
   openRangeScopes,
@@ -283,7 +284,9 @@ import { currentNav, navMutate, readerChose } from "./navTransaction.ts";
 import { activePanelId, pinCurrentPlace } from "./navRegistry.ts";
 import { conversationFind } from "./lib/conversationFind.ts";
 import type { DiscussionRow } from "./lib/discussionSearch.ts";
+import { FULL_CONTEXT } from "./lib/diff.ts";
 import { claimDraftFocus } from "./lib/draftFocus.ts";
+import { commitContent } from "./lib/rowRevs.ts";
 import { overviewItem, overviewRows } from "./lib/overviewRows.ts";
 import {
   activatePanel,
@@ -359,8 +362,10 @@ import {
   toggleExpandedSymbol,
   toggleSymbolFold,
   type ToastAction,
+  unfinishedNoteKey,
   useUi,
   type CommitTab,
+  type UnfinishedPlace,
   type UiState,
 } from "./store.ts";
 import { correspond, findOutlineSymbol, hunkLabel } from "@purr/symbols";
@@ -5291,6 +5296,91 @@ export const jumpToNote = (note: NotePayload, options: { split?: boolean } = {})
 };
 
 /**
+ * The scope that shows the row an unfinished note was typed at as it read then: the open one if it
+ * does. Null when none is known to. Which blob is on a diff's left only the diff says, so for a
+ * left row (and a blob that wasn't known) it is asked for, in the open scope and All changes.
+ */
+const unfinishedNoteScope = (
+  pr: PrTab,
+  session: SessionWithRanges,
+  { path, side, content }: UnfinishedPlace,
+): string | null | Promise<string | null> => {
+  const { scope: openScope, hideWhitespace } = useUi.getState();
+  const holds = (scope: string): boolean => fileInScope(session, scope, path) !== null;
+  if (side === "RIGHT" && !content.startsWith("commit:")) {
+    return (
+      [openScope, "head", ...session.commits.map(({ oid }) => oid)].find(
+        (scope) => fileInScope(session, scope, path)?.blob === content,
+      ) ?? null
+    );
+  }
+  const reads = async (scope: string): Promise<boolean> => {
+    const { files, revs } = await queryClient.ensureQueryData(
+      // As the jump shows it.
+      diffQuery(pr, session.snapshotId ?? "unbound", scope, path, FULL_CONTEXT, hideWhitespace),
+    );
+    const file = files.find((candidate) => candidate.path === path);
+    if (!file) return false;
+    const blob = side === "LEFT" ? file.oldBlob : file.newBlob;
+    const rows = { ...revs, leftCommit: file.leftCommit ?? null };
+    return content === blob || content === commitContent(side, rows);
+  };
+  return (async () => {
+    for (const scope of new Set([openScope, "head"].filter(holds))) {
+      // oxlint-disable-next-line no-await-in-loop -- the second only if the first isn't it
+      if (await reads(scope).catch(() => false)) return scope;
+    }
+    return null;
+  })();
+};
+
+/** Goes to the line an unfinished note was typed at and opens its form; says so where it can't. */
+const jumpToUnfinishedNote = (
+  pr: PrTab,
+  on: UnfinishedPlace,
+  options: { split?: boolean } = {},
+): void => {
+  void jump(() => {
+    const focus = claimDraftFocus(unfinishedNoteKey({ kind: "note", on }));
+    const nav = currentNav();
+    void nav?.done.then((outcome) =>
+      focus.settled(outcome, `[data-panel-id="${activePanelId()}"]`),
+    );
+    const { path, side, line, content } = on;
+    const goTo = (scope: string | null): JumpDestination | null => {
+      // The reader has gone elsewhere while a diff was asked for.
+      if (currentNav() !== nav) return null;
+      if (scope === null) {
+        toast(
+          `${path}:${line} isn't in this pull request's changes as it was when you wrote there. Your unsaved note is kept.`,
+        );
+        return null;
+      }
+      return {
+        kind: "diff",
+        scope,
+        path,
+        target: { kind: "line", side, line },
+        widenContext: true,
+        folderMode: "single-file",
+        split: options.split,
+        afterSelect: () => {
+          useUi.setState({
+            noteForm: { path, side, line, content },
+            composer: null,
+            lineSelection: null,
+          });
+          focus.opened();
+        },
+      };
+    };
+    const session = getSession();
+    const scope = session ? unfinishedNoteScope(pr, session, on) : null;
+    return scope instanceof Promise ? scope.then(goTo) : goTo(scope);
+  });
+};
+
+/**
  * Jumps to a moved code location (source or target) in the current review scope.
  */
 export const jumpToMoveLocation = (
@@ -5526,21 +5616,16 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
         token: bumpUndoIntentToken(),
         targetKey: `draft:${key}`,
         run: () => {
-<<<<<<< HEAD
-          // An upload it waited for may have ended since, with no draft to end in.
-          const text = withoutDeadUploads(previousText);
-          saveDraftFor(pr, key, text, previousMeta);
-          restoreMountedDraftDom(key, text, prTab);
-=======
           // A comment's editor comes back with its text; asked for here, it takes the focus.
           if (parsed?.kind === "edit" && isActive(pr)) {
             const focus = claimDraftFocus(key);
             focus.opened();
             focus.settled("landed", "body");
           }
-          saveDraftFor(pr, key, previousText, previousMeta);
-          restoreMountedDraftDom(key, previousText, prTab);
->>>>>>> 094606e1 (fix(search): drop an opened result's late effects)
+          // An upload it waited for may have ended since, with no draft to end in.
+          const text = withoutDeadUploads(previousText);
+          saveDraftFor(pr, key, text, previousMeta);
+          restoreMountedDraftDom(key, text, prTab);
           if (isActive(pr)) {
             useUi.setState((current) => ({
               ...(closedComposer && current.composer === null ? { composer: closedComposer } : {}),
@@ -6243,7 +6328,7 @@ const draftPlaceExists = (entry: DraftEntry, review: ReviewPayload | undefined):
 
 /**
  * Goes to where a discussion result's text lives. The search stays open and keeps the focus, save
- * where a draft's editor takes it. `split` is for what the diff shows: threads and notes.
+ * where a draft's editor takes it. `split` is for what the diff shows: threads and notes, saved or not.
  */
 export const openDiscussionResult = (
   { source: { target } }: DiscussionRow,
@@ -6264,6 +6349,9 @@ export const openDiscussionResult = (
       return;
     case "note":
       jumpToNote(target.note, options);
+      return;
+    case "unfinished-note":
+      jumpToUnfinishedNote(pr, target.on, options);
       return;
     case "draft": {
       const { entry } = target.draft;
@@ -6680,7 +6768,8 @@ export const retryThreadPlacement = (): Promise<void> => {
 /**
  * The latest review-body save asked for each PR writer (`<pr>\0<draft key>`), until it settles:
  * the same text asked again shares its request, whose outcome is that text's; a failed save keeps
- * its text as the writer's unsaved body only while it is still the latest asked.
+ * its text as the writer's unsaved body only while it is still the latest asked, and no newer text
+ * was stored.
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: the latest body save per PR writer
 const latestBodySave = new Map<string, { body: string; promise: Promise<void> }>();
@@ -6738,7 +6827,12 @@ export const setReviewBody = (
       );
       forgetSentDraft(pr, draftKey, body, unsavedWhenAsked);
     } catch (error) {
-      if (latestBodySave.get(saveKey)?.body === body) saveDraftFor(pr, draftKey, body);
+      // As above: text stored since is newer. None stored is no text to protect.
+      const stored = draftOf(pr, draftKey);
+      const untouched = stored === undefined || stored === unsavedWhenAsked;
+      if (untouched && latestBodySave.get(saveKey)?.body === body) {
+        saveDraftFor(pr, draftKey, body);
+      }
       failureToast("Saving the review body failed", error);
     }
   });

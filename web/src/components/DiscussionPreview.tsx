@@ -306,7 +306,7 @@ const PreviewContent = ({
         <DiscussionBadges badges={source.badges} />
       </div>
       {matched(
-        target.kind === "note" ? (
+        target.kind === "note" || target.kind === "unfinished-note" ? (
           <PlainText text={source.body} />
         ) : (
           <StaticMarkdown text={source.body} />

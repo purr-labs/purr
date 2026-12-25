@@ -2,7 +2,7 @@
 // by then the reader may be elsewhere: any key, input, press, scroll or focus of theirs since the
 // jump withdraws it, and so does time.
 //
-// One rule, for the draft's own key: its editor takes the focus as it mounts in the diff while it
+// One rule, for the draft's own key (an unsaved note's is its `unfinishedNoteKey`): its editor takes the focus as it mounts in the diff while it
 // is owed, and doesn't once it is withdrawn. One already mounted is given it as the jump ends.
 import type { NavOutcome } from "../navTransaction.ts";
 import { composerDraftKey, useUi, type UiState } from "../store.ts";

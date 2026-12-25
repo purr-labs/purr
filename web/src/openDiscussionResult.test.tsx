@@ -36,13 +36,23 @@ import { queryClient } from "./queryClient.ts";
 import { artifactContentKey, artifactsKey, artifactsNewestKey } from "./queries/keys.ts";
 import { diffKey, notesKey, reviewKey, sessionKey } from "./queries.ts";
 import { clearFlashTimer } from "./reviewNavigation.ts";
-import { openSearch, setInspectorTab, toggleInspector, updateSearch, useUi } from "./store.ts";
+import {
+  openNoteForm,
+  openSearch,
+  setInspectorTab,
+  toggleInspector,
+  unfinishedNoteKey,
+  updateSearch,
+  useUi,
+  type UnfinishedPlace,
+} from "./store.ts";
 import {
   capabilitiesWithout,
   fixtureRef,
   makeArtifact,
   makeArtifactsPayload,
   makeArtifactVersion,
+  makeCommit,
   makeComment,
   makeConversationComment,
   makeFile,
@@ -1170,6 +1180,207 @@ describe("going to a draft", () => {
     act(() => useUi.setState({ drawerOpen: true }));
     await settle();
     expect(document.activeElement?.textContent).toBe("Close");
+  });
+});
+
+describe("going to a note still being typed", () => {
+  const NOW = "blob-now";
+  const THEN = "blob-then";
+  const GONE = "src/gone.ts";
+  const place = (overrides: Partial<UnfinishedPlace> = {}): UnfinishedPlace => ({
+    path: PATH,
+    side: "RIGHT",
+    line: 3,
+    content: NOW,
+    ...overrides,
+  });
+  const keyOf = (on: UnfinishedPlace): string => unfinishedNoteKey({ kind: "note", on });
+  const typed = (name: string) => ({ name, body: "" });
+  const texts = (): Record<string, string> =>
+    Object.fromEntries(
+      Object.entries(useUi.getState().unfinishedNotes).map(([key, { name }]) => [key, name]),
+    );
+  const nameField = (): HTMLInputElement | null =>
+    document.querySelector("[data-panel-id] [data-note-form] input");
+
+  const seedDiff = (scope: string, oldBlob: string, newBlob: string): void => {
+    const [file] = DIFF.files;
+    for (const context of [3, FULL_CONTEXT]) {
+      queryClient.setQueryData(diffKey(fixtureRef, "unbound", scope, PATH, context, true), {
+        ...DIFF,
+        files: [{ ...file, oldBlob, newBlob }],
+      });
+    }
+  };
+  /** The file reads `NOW` in All changes and `THEN` in the commit `c1`. */
+  const showNotes = (notes: readonly [UnfinishedPlace, string][]): void => {
+    useUi.setState({
+      unfinishedNotes: Object.fromEntries(notes.map(([on, name]) => [keyOf(on), typed(name)])),
+    });
+    show({
+      session: {
+        headFiles: [makeFile(PATH, { blob: NOW }), makeFile("src/slow.ts", { blob: NOW })],
+        commits: [
+          makeCommit({ oid: "c1", left: "base-sha", files: [makeFile(PATH, { blob: THEN })] }),
+        ],
+      },
+    });
+    act(() => {
+      seedDiff("head", "blob-base", NOW);
+      seedDiff("c1", "blob-base", THEN);
+    });
+  };
+
+  it.each(["split", "unified"] as const)(
+    "shows its form on the line, with the focus (%s view)",
+    async (view) => {
+      useUi.setState({ view });
+      showNotes([[place(), "retry typed"]]);
+      await go("retry typed");
+      await waitFor(() => expect(nameField()?.value).toBe("retry typed"));
+      await waitFor(() => expect(document.activeElement).toBe(nameField()));
+      expect(useUi.getState()).toMatchObject({ scope: "head", path: PATH, flashLine: "RIGHT:3" });
+      expect(selectSearchOpen(useUi.getState())).toBe(true);
+      await settle();
+      // Again, with the form there already.
+      const mounted = nameField();
+      act(() => input().focus());
+      await settle();
+      enter();
+      await waitFor(() => expect(document.activeElement).toBe(mounted));
+      expect(nameField()).toBe(mounted);
+    },
+  );
+
+  it("opens in a split, as a saved note does", async () => {
+    showNotes([[place(), "retry typed"]]);
+    await go("retry typed", { ctrlKey: true });
+    await waitFor(() => expect(nameField()?.value).toBe("retry typed"));
+    expect(useUi.getState().panels.panels).toHaveLength(2);
+  });
+
+  it("goes to the revision that reads as it did", async () => {
+    showNotes([[place({ content: THEN }), "retry earlier"]]);
+    await go("retry earlier");
+    await waitFor(() => expect(nameField()?.value).toBe("retry earlier"));
+    expect(useUi.getState()).toMatchObject({ scope: "c1", flashLine: "RIGHT:3" });
+    await waitFor(() => expect(document.activeElement).toBe(nameField()));
+  });
+
+  it("finds a left line by the blob its diff has there", async () => {
+    showNotes([[place({ side: "LEFT", content: "blob-base" }), "retry left"]]);
+    await go("retry left");
+    await waitFor(() => expect(nameField()?.value).toBe("retry left"));
+    expect(useUi.getState().flashLine).toBe("LEFT:3");
+  });
+
+  it.each([
+    ["whose line reads otherwise in every revision", place({ content: "blob-lost" })],
+    ["on a left line that reads otherwise", place({ side: "LEFT", content: "blob-lost" })],
+    ["whose file has gone", place({ path: GONE })],
+  ])("says so and keeps the text of one %s", async (_name, on) => {
+    showNotes([[on, "retry lost"]]);
+    await go("retry lost");
+    await waitFor(() =>
+      expect(useUi.getState().toast?.message).toBe(
+        `${on.path}:3 isn't in this pull request's changes as it was when you wrote there. Your unsaved note is kept.`,
+      ),
+    );
+    await settle();
+    expect(nameField()).toBeNull();
+    expect(useUi.getState()).toMatchObject({ scope: "head", path: PATH, noteForm: null });
+    expect(texts()).toEqual({ [keyOf(on)]: "retry lost" });
+    searchKeepsFocus();
+  });
+
+  it("says nothing of a line looked for when the reader has gone elsewhere", async () => {
+    const on = place({ side: "LEFT" });
+    showNotes([[on, "retry left"]]);
+    let refuse = (): void => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            refuse = () => resolve(new Response(JSON.stringify({ error: "no" }), { status: 400 }));
+          }),
+      ),
+    );
+    queryClient.removeQueries({
+      queryKey: diffKey(fixtureRef, "unbound", "head", PATH, FULL_CONTEXT, true),
+    });
+    await go("retry left");
+    act(() =>
+      jumpToSearchResult(
+        makeSearchResult({ kind: "add", path: PATH, line: 2, side: "RIGHT", text: "two" }),
+        { scope: "head", revs: { left: "base-sha", right: "head-sha" } },
+      ),
+    );
+    refuse();
+    await settle();
+    expect(useUi.getState().toast).toBeNull();
+    expect(useUi.getState().noteForm).toBeNull();
+  });
+
+  it.each([
+    ["another line", place({ line: 4 }), "head"],
+    ["the same line of another revision", place(), "c1"],
+  ])("keeps the text of a form open on %s", async (_name, other, scope) => {
+    const on = place(scope === "c1" ? { content: THEN } : {});
+    showNotes([[on, "retry typed"]]);
+    act(() => openNoteForm(other.side, other.line));
+    await waitFor(() => expect(nameField()).not.toBeNull());
+    fireEvent.change(nameField()!, { target: { value: "half typed" } });
+    await go("retry typed");
+    await waitFor(() => expect(nameField()?.value).toBe("retry typed"));
+    await waitFor(() => expect(document.activeElement).toBe(nameField()));
+    fireEvent.change(nameField()!, { target: { value: "retry typed on" } });
+    expect(texts()).toEqual({ [keyOf(on)]: "retry typed on", [keyOf(other)]: "half typed" });
+  });
+
+  it.each([true, false])(
+    "takes the focus as a slow diff shows it, unless the reader moved on (idle: %s)",
+    async (idle) => {
+      const SLOW = "src/slow.ts";
+      showNotes([[place({ path: SLOW }), "retry slow"]]);
+      await go("retry slow");
+      await settle();
+      expect(nameField()).toBeNull();
+      if (!idle) fireEvent.keyDown(input(), { key: "x" });
+      const [file] = DIFF.files;
+      act(() => {
+        for (const context of [3, FULL_CONTEXT]) {
+          queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", SLOW, context, true), {
+            ...DIFF,
+            files: [{ ...file, oldPath: SLOW, path: SLOW, displayPath: SLOW, newBlob: NOW }],
+          });
+        }
+      });
+      await waitFor(() => expect(nameField()?.value).toBe("retry slow"));
+      await settle();
+      expect(document.activeElement).toBe(idle ? nameField() : input());
+    },
+  );
+
+  it.each(["save", "dismiss"])("loses its row on %s", async (how) => {
+    showNotes([[place(), "retry typed"]]);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(makeNotes([])), {
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      ),
+    );
+    await go("retry typed");
+    await waitFor(() => expect(nameField()).not.toBeNull());
+    const row = screen.getByRole("option", { name: /retry typed/ });
+    expect(row.textContent).toMatch(/src\/widget\.ts:3.*Draft.*Private/);
+    fireEvent.click(screen.getByRole("button", { name: how === "save" ? "Add note" : "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("option")).toBeNull());
+    expect(nameField()).toBeNull();
   });
 });
 

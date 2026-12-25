@@ -28,6 +28,7 @@ import {
   type ResolvedDraft,
 } from "./drafts.ts";
 import { overviewItem, overviewRows } from "./overviewRows.ts";
+import { parseUnfinishedNoteKey, type UnfinishedNote, type UnfinishedPlace } from "../store.ts";
 import { matchTexts } from "./textMatch.ts";
 import { threadLocationLine } from "./threads.ts";
 
@@ -46,6 +47,8 @@ export type DiscussionTarget =
   | { kind: "conversation"; item: string }
   | { kind: "thread"; thread: ReviewThreadPayload; commentId: string }
   | { kind: "note"; note: NotePayload }
+  /** Text in a note form, neither saved nor dismissed. */
+  | { kind: "unfinished-note"; on: UnfinishedPlace }
   | { kind: "draft"; draft: ResolvedDraft }
   | { kind: "review-body" }
   | { kind: "artifact"; key: string; fingerprint: string; line: number; context: ArtifactContext };
@@ -122,6 +125,10 @@ const placeOrder = (
   };
 };
 
+/** A note's text, its name first. */
+const noteText = (name: string, body: string | undefined): string =>
+  [name, body].filter(Boolean).join("\n");
+
 const draftPlace = ({ entry, scopePath }: ResolvedDraft): Place => ({
   path: scopePath,
   line: entry.kind === "line" ? entry.line : null,
@@ -135,12 +142,15 @@ export const discussionSources = ({
   session,
   review,
   notes,
+  unfinishedNotes,
   drafts,
   reviewBody,
 }: {
   readonly session: Pick<SessionPayload, "pr" | "headFiles"> | undefined;
   readonly review: ReviewPayload | undefined;
   readonly notes: readonly NotePayload[] | undefined;
+  /** The store's, by `unfinishedNoteKey`. */
+  readonly unfinishedNotes: Readonly<Record<string, UnfinishedNote>>;
   readonly drafts: readonly ResolvedDraft[];
   readonly reviewBody: { readonly text: string; readonly saved: boolean } | null;
 }): DiscussionSource[] => {
@@ -263,18 +273,32 @@ export const discussionSources = ({
     addDraftsAt([replyDraftKey(thread.id)], "threads", location, state);
   }
 
-  const placedNotes = (notes ?? [])
-    .map((note) => ({ note, path: note.resolved?.path ?? null, line: note.line }))
-    .toSorted(byPlace);
-  for (const { note, path, line } of placedNotes) {
+  const savedNotes = (notes ?? []).map((note) => ({
+    id: `note:${note.id}`,
+    body: noteText(note.name, note.note),
+    target: { kind: "note", note } as const,
+    path: note.resolved?.path ?? null,
+    line: note.line,
+    badges: ["private"] as const,
+  }));
+  const typedNotes = Object.entries(unfinishedNotes).flatMap(([key, { name, body }]) => {
+    const { kind, on } = parseUnfinishedNoteKey(key);
+    if (kind !== "note" || (name.trim() === "" && body.trim() === "")) return [];
+    return {
+      id: `unfinished:${key}`,
+      body: noteText(name, body),
+      target: { kind: "unfinished-note", on } as const,
+      path: on.path,
+      line: on.line,
+      badges: ["draft", "private"] as const,
+    };
+  });
+  for (const { path, line, ...note } of [...savedNotes, ...typedNotes].toSorted(byPlace)) {
     sources.push({
       ...BARE,
-      id: `note:${note.id}`,
+      ...note,
       group: "notes",
-      body: note.note ? `${note.name}\n${note.note}` : note.name,
-      target: { kind: "note", note },
       location: path === null ? `line ${line}` : lineLocation(path, line),
-      badges: ["private"],
     });
   }
 

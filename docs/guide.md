@@ -486,7 +486,8 @@ with the merge box at the foot of it.
   file. `⌘↵` or a ⌘-click opens it in a split. The panel stays open afterwards.
 - The search panel's fourth mode, **Discussion**, searches what people wrote on
   the PR: its description, comments, reviews and review threads, its artifacts,
-  and your own private notes and unsent drafts. It matches the text as written,
+  and your own private notes and unsent drafts, a note you are still typing
+  included. It matches the text as written,
   Markdown included, a line at a time. Each result says who wrote it and when,
   and is marked when it is resolved, outdated, pending, queued, a draft or
   private. Notes and drafts are searched in your browser and sent nowhere. The
