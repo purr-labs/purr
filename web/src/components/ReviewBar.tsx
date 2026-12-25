@@ -32,8 +32,11 @@ import {
 import {
   draftUpkeep,
   flushActiveDrafts,
+  flushMountedDraft,
   parseDraftKey,
+  registerDraftInstance,
   resolveDrafts,
+  restoreMountedDraftDom,
   reviewBodyDraftKey,
   shownReviewBody,
   type ResolvedDraft,
@@ -44,6 +47,7 @@ import {
   isInflight,
   replyKey,
   reviewBodyKey,
+  reviewBodyUploadKey,
   submitKey,
   useInflight,
 } from "../lib/inflight.ts";
@@ -55,6 +59,7 @@ import { useActingIdentityKey } from "../queries/acting.ts";
 import { useActingLogin } from "../queries/auth.ts";
 import {
   clearDrafts,
+  draftOf,
   recordDraftOwner,
   saveDraft,
   saveDraftFor,
@@ -72,6 +77,7 @@ import { DraftSurfaceEditor } from "./DraftSurfaceEditor.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { PR_LOADING_LABEL } from "../lib/prRef.ts";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+import { withoutPlaceholders } from "../lib/attachments.ts";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
@@ -393,6 +399,9 @@ const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
+const LINK_LEFT_OUT_TOAST =
+  "The overall comment was changed while its attachment uploaded, so the attachment's link couldn't be added.";
+
 const close = (): void => useUi.setState({ drawerOpen: false });
 
 /** Marks an offline-outbox comment awaiting sync in the pending list. */
@@ -679,6 +688,11 @@ const ReviewSheet = (): ReactNode => {
   const savingBody = useInflight(pr ? reviewBodyKey(pr) : null);
   const mention = useMentionAutocomplete();
 
+  /** The box's text as it was last saved or kept. */
+  const handedOver = useRef<string | null>(null);
+  const uploadOut = useInflight(pr ? reviewBodyUploadKey(pr) : null);
+  const bodyKey = reviewBodyDraftKey(actingIdentityKey);
+
   // This composer persists on blur, so a blur skipped because an upload was in
   // flight has to be replayed when that upload settles — including when the
   // drawer has since closed and unmounted the textarea. `onSettled` fires on
@@ -686,18 +700,37 @@ const ReviewSheet = (): ReactNode => {
   // file was pasted under: once the PR is bound otherwise, the body is kept as
   // that user's unsaved body instead of being written as the new binding.
   const attach = useAttachmentPaste(mention.textareaRef, {
-    onSettled: (value, origin) => {
-      if (origin.pr) void setReviewBody(value, origin.pr, origin.binding ?? undefined);
+    inflightKey: reviewBodyUploadKey,
+    onSettled: (value, { pr: pastedIn, binding, left, more }) => {
+      if (!pastedIn) return;
+      let body = value;
+      if (left !== null) {
+        // The box it was pasted in has gone, its text kept without the placeholder. Another may
+        // show that text by now, and hold what was typed since.
+        flushMountedDraft(bodyKey, pastedIn.locator);
+        const kept = draftOf(pastedIn, bodyKey);
+        const before = withoutPlaceholders(left);
+        body = withoutPlaceholders(value);
+        if (kept !== undefined && kept !== before) {
+          if (body !== before) toast(LINK_LEFT_OUT_TOAST);
+          body = kept;
+        } else {
+          saveDraftFor(pastedIn, bodyKey, body);
+          restoreMountedDraftDom(bodyKey, body, pastedIn.locator);
+        }
+      } else if (!more) {
+        handedOver.current = value;
+      }
+      if (!more) void setReviewBody(body, pastedIn, binding ?? undefined);
     },
   });
   // Leaving the PR with the drawer open ends the overall comment's box without a blur: text no
   // blur has handed over yet is kept as the unsaved body of the PR it was typed in.
-  const handedOver = useRef<string | null>(null);
   const keepBody = (): void => {
     const box = mention.textareaRef.current;
     if (!box || pr === null || box.value === (handedOver.current ?? box.defaultValue)) return;
     if (attach.uploading) attach.noteValue(box.value);
-    else saveDraftFor(pr, reviewBodyDraftKey(actingIdentityKey), box.value);
+    saveDraftFor(pr, bodyKey, uploadOut ? withoutPlaceholders(box.value) : box.value);
   };
   useLayoutEffect(() => {
     if (open) handedOver.current = null;
@@ -707,6 +740,26 @@ const ReviewSheet = (): ReactNode => {
     keepBodyRef.current = keepBody;
   });
   useLayoutEffect(() => () => keepBodyRef.current(), []);
+  const { textareaRef: bodyRef } = mention;
+  const locator = pr?.locator ?? null;
+  useEffect(
+    () =>
+      registerDraftInstance(locator, bodyKey, {
+        flush: () => keepBodyRef.current(),
+        restoreDom: (text) => {
+          if (!bodyRef.current) return;
+          bodyRef.current.value = text;
+          bodyRef.current.dispatchEvent(new Event("input", { bubbles: true }));
+          handedOver.current = text;
+        },
+        // Its blur saves it and the drawer focuses it: only an upload that settles asks for it here.
+        shouldFlush: () => false,
+        isFocused: () => false,
+        focus: () => false,
+        clearDom: () => {},
+      }),
+    [locator, bodyKey, bodyRef],
+  );
   const resolvedDrafts = useMemo(
     () => resolveDrafts(drafts, review ?? undefined, session ?? undefined, scope, draftMeta),
     [drafts, draftMeta, review, session, scope],
@@ -765,7 +818,7 @@ const ReviewSheet = (): ReactNode => {
   // image upload counts too — the blur-persist deliberately skips a body holding
   // an `![Uploading …]()` placeholder, so submitting now would send the STALE
   // body the server still has (the upload's own `onSettled` saves the real one).
-  const busy = submitBusy || discarding || savingBody || attach.uploading;
+  const busy = submitBusy || discarding || savingBody || uploadOut || attach.uploading;
 
   const submit = async (event: SubmitEvent): Promise<void> => {
     setSubmitting(event);
@@ -914,18 +967,20 @@ const ReviewSheet = (): ReactNode => {
           // value to the hook first: if the drawer closes before the upload
           // settles, this is the only record of what the skipped save should
           // have written, and `onSettled` replays it from there.
-          if (attach.uploading) {
+          handedOver.current = value;
+          if (uploadOut || attach.uploading) {
             attach.noteValue(value);
+            // Kept for a drawer opened before it settles, on this PR or back on it.
+            if (pr) saveDraftFor(pr, bodyKey, withoutPlaceholders(value));
             return;
           }
-          handedOver.current = value;
           // `change`-event semantics: only post when the value differs from
           // the saved body. Back to the saved body, an unsaved one is moot.
           if (value !== savedPendingBody) {
             if (describedPr === null) return;
             void setReviewBody(value, describedPr);
           } else if (shownBody?.saved === false) {
-            saveDraft(reviewBodyDraftKey(actingIdentityKey), "");
+            saveDraft(bodyKey, "");
           }
         }}
       />
