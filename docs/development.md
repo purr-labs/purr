@@ -233,7 +233,9 @@ instructions, the tools and result types it has, its limits), listed in
 `agents/` run one turn, `tools/` reads the repository at the conversation's
 revisions, and `conversations.ts` owns turns, limits, Stop and what followers
 get. In the web app `queries/ai.ts` starts, follows, replies and stops, and
-`components/ai/AiConversation.tsx` shows any feature's conversation.
+`components/ai/AiConversation.tsx` shows a conversation as text, whatever the
+feature. It leaves out structured results (`defineResult`): a feature that has
+them draws them itself from the same transcript (`useAiTurn`).
 `explain.ts` and `ExplainPanel.tsx` are the first pair.
 
 Every AI route needs the page's secret (`X-Purr-Page`,

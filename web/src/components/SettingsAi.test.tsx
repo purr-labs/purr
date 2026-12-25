@@ -195,13 +195,35 @@ describe("Settings → AI", () => {
     );
   });
 
-  it("a key that was refused can be tried again, and says why", async () => {
+  it.each([
+    ["the connection was lost", () => Promise.reject(new TypeError("gone"))],
+    ["purr failed after it", () => Response.json({ error: "Oops." }, { status: 500 })],
+  ])("a key that may have been saved does not stay on the page: %s", async (_, answer) => {
+    await open("anthropic");
+    const field = screen.getByLabelText<HTMLInputElement>("API key");
+    fireEvent.change(field, { target: { value: "sk-secret" } });
+    server.settings = having("anthropic", { keySet: true }, "anthropic");
+    server.next("key", answer);
+    fireEvent.click(button("Save key"));
+    await screen.findByRole("alert");
+    expect(field.value).toBe("");
+    const kept = queryClient.getMutationCache().getAll();
+    expect(JSON.stringify(kept.map(({ state }) => state))).not.toContain("sk-secret");
+    // And what is saved is shown.
+    await screen.findByLabelText("Replace the API key");
+  });
+
+  it.each([
+    ["Not a key.", { status: 400 }],
+    ["The keychain is locked.", { status: 503, code: "ai-keychain" }],
+  ])("a key that was refused can be tried again, and says why: %s", async (error, refusal) => {
     await open("anthropic");
     const field = screen.getByLabelText<HTMLInputElement>("API key");
     fireEvent.change(field, { target: { value: "nope" } });
-    server.next("key", () => Response.json({ error: "Not a key." }, { status: 400 }));
+    const { status, ...code } = refusal;
+    server.next("key", () => Response.json({ error, ...code }, { status }));
     fireEvent.click(button("Save key"));
-    expect((await screen.findByRole("alert")).textContent).toBe("Not a key.");
+    expect((await screen.findByRole("alert")).textContent).toBe(error);
     expect(field.value).toBe("nope");
   });
 

@@ -550,6 +550,19 @@ void test("setting up a key: from nobody to an answer, and the key is never seen
   assert.doesNotMatch([...said, ...log].join("\n"), /sk-ant/);
 });
 
+void test("who answers is told for no account, refused or not", async (t) => {
+  const { send } = await settingsServer(t, []);
+  for (const response of [
+    await send("GET", "provider"),
+    await send("GET", "settings"),
+    await send("PUT", "settings", { provider: null }),
+    await send("PUT", "key", { provider: "anthropic", key: "x" }),
+  ]) {
+    // Else a page drops the answer when its account changed while it was on its way.
+    assert.equal(response.headers.get("x-purr-account"), null);
+  }
+});
+
 void test("a wrong settings request is refused without repeating what it sent", async (t) => {
   const { send } = await settingsServer(t, []);
   for (const [method, path, body] of [

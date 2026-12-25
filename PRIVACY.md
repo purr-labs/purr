@@ -76,12 +76,13 @@ purr commands you run. Nothing about the code you review.
 ## Questions you ask AI
 
 purr can answer questions about code with an AI provider, but only once you
-choose one in Settings → AI. Until then it contacts none. When you ask, the
-provider you chose receives the lines you ask about with the change around
-them, the pull request's title, your questions, and whatever files the model
-reads from that repository to answer. purr sends this from your computer
-straight to the provider, or gives it to the agent you have installed. None of
-it reaches us, and it is not part of the usage data above.
+choose one in Settings → AI. Until then it contacts none, unless you press Test
+there: that sends the one you test a short made-up question and nothing of your
+code. When you ask, the provider you chose receives the lines you ask about with
+the change around them, the pull request's title, your questions, and whatever
+files the model reads from that repository to answer. purr sends this from your
+computer straight to the provider, or gives it to the agent you have installed.
+None of it reaches us, and it is not part of the usage data above.
 
 What the provider does with it is up to your agreement with them, including how
 long they keep it. An agent you have installed may also keep the conversation in

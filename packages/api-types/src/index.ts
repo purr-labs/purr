@@ -1564,6 +1564,9 @@ export interface GlobalAssetUrlsBody {
 /** `GlobalAssetUrlsBody`'s route. It takes no account: the client names none on it. */
 export const GLOBAL_ASSET_URLS_ROUTE = "/api/asset-urls";
 
+/** Who answers AI questions, and the keys: this computer's, so asked and answered for no account. */
+export const GLOBAL_AI_ROUTES = "/api/ai/";
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
   /** The PR this session is: a tab opened by its locator alone takes its details from here. */
@@ -5723,7 +5726,9 @@ export interface AiStartBody {
   /**
    * The page's id for this start: repeating it answers the same turn, never a second one. Once
    * the conversation is gone it is refused (`ai-conversation-gone`), for as long as the server
-   * remembers it: past its latest 1000 such starts, and across a restart, it is a new start.
+   * remembers it: past its latest 1000 such starts, and across a restart, it is a new start. An id
+   * that began nothing, since the same question was being answered already, counts among those
+   * 1000 even while that conversation is there.
    */
   start: string;
   feature: string;

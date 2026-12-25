@@ -1,5 +1,6 @@
 import {
   BINDING_INCARNATION_HEADER,
+  GLOBAL_AI_ROUTES,
   GLOBAL_ASSET_URLS_ROUTE,
   parsePrApiPath,
   type PrLocated,
@@ -664,7 +665,10 @@ const executeFetch = async (
     headers["X-Purr-Identity"] = identity;
   }
   // A route that takes no account is never told one.
-  if (isNonGet && accountHeader !== null && pathnameOf(path) !== GLOBAL_ASSET_URLS_ROUTE) {
+  const pathname = pathnameOf(path);
+  const takesAccount =
+    pathname !== GLOBAL_ASSET_URLS_ROUTE && !pathname.startsWith(GLOBAL_AI_ROUTES);
+  if (isNonGet && accountHeader !== null && takesAccount) {
     headers["X-Purr-Account"] = accountHeader;
     if (requestIncarnation !== null) headers[BINDING_INCARNATION_HEADER] = requestIncarnation;
   }

@@ -37,6 +37,12 @@ import type { RepoSides } from "./tools/repo.ts";
 import { answered, refused, type Tool, type ToolAnswer } from "./tools/tool.ts";
 import { traceOf } from "./trace.ts";
 
+/** For `JSON.stringify`: an object's fields by name. */
+const inOrder = (_: string, value: unknown): unknown =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : 1)))
+    : value;
+
 /** Who a conversation belongs to: a change, as served to one account in one binding of it. */
 export interface ConversationOwner {
   /** Never given again once it no longer stands. */
@@ -589,8 +595,9 @@ export const createAiConversations = (options: {
     }
   };
 
+  /** What was asked, in whatever order its fields came. */
   const digest = (asked: readonly unknown[]): string =>
-    createHash("sha256").update(JSON.stringify(asked)).digest("base64");
+    createHash("sha256").update(JSON.stringify(asked, inOrder)).digest("base64");
 
   const startKey = (owner: ConversationOwner, start: string): string => `${owner.key}\0${start}`;
 

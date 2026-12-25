@@ -584,6 +584,7 @@ import {
   MAX_HIGHLIGHT_SNIPPETS,
   MAX_HIGHLIGHT_SNIPPETS_CHARS,
   BINDING_INCARNATION_HEADER,
+  GLOBAL_AI_ROUTES,
   PAGE_SECRET_HEADER,
   MAX_ASSET_URLS,
   type AssetUrlDisposition,
@@ -4989,12 +4990,13 @@ const stampAccountRevision = (res: ServerResponse, accountOf: () => Account): vo
   } as typeof res.writeHead;
 };
 
-// oxlint-disable-next-line purr/no-adhoc-state -- registry: the answers about local changes only, by response
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: the answers about no account, by response
 const ACCOUNT_FREE = new WeakSet<ServerResponse>();
 
 /**
- * Marks `res` as an answer about local changes only: it goes out without the account revision,
- * which it never reads (`stampAccountRevision`).
+ * Marks `res` as an answer that is about no account (local changes only, or this computer's own
+ * settings): it goes out without the account revision, which it never reads
+ * (`stampAccountRevision`).
  */
 const answerWithoutAccount = (res: ServerResponse): void => {
   ACCOUNT_FREE.add(res);
@@ -15122,10 +15124,12 @@ export const startServer = async ({
       const { status, code, error } = clientOutdatedRefusal;
       return sendJson(res, status, { error, code });
     }
+    // Who answers is this computer's setting: signing in or out meanwhile costs no page its answer.
+    const aiSettingsAsked = url.pathname.startsWith(GLOBAL_AI_ROUTES);
+    if (aiSettingsAsked) answerWithoutAccount(res);
     // Every AI route, a change's or purr's own, answers only the pages purr opened.
     const asksAi =
-      url.pathname.startsWith("/api/ai/") ||
-      (prPath !== null && "tail" in prPath && prPath.tail.startsWith("ai/"));
+      aiSettingsAsked || (prPath !== null && "tail" in prPath && prPath.tail.startsWith("ai/"));
     if (asksAi && !isSecret(req.headers[PAGE_SECRET_HEADER.toLowerCase()], pageSecret)) {
       const { status, code, message } = new AiRefusedError("ai-unknown-page");
       return sendJson(res, status, { error: message, code });
