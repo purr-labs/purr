@@ -15,6 +15,7 @@ import {
 
 import { Button, EmptyState, Notice } from "@/ui";
 import { ApiError } from "../../api.ts";
+import { artifactFind } from "../../lib/artifactFind.ts";
 import {
   answeredForOtherHead,
   groupArtifacts,
@@ -94,18 +95,18 @@ export const ArtifactsPanel = (): ReactNode => {
   const [pick, setPick] = useState<ArtifactSelection | "closed" | null>(null);
   // A deliberate pick, close or version switch is newer than any Conversation card request still
   // waiting for its list (below), so it consumes that request: its answer must not replace it.
+  // Nor is it what a search result went to: its find bar, or its wait for one, ends too.
   // Stable, so the reader's memoized body (and an HTML frame's Escape handler) keeps its props.
-  const closeReader = useCallback(() => {
+  const choose = useCallback((next: ArtifactSelection | "closed") => {
     clearArtifactsOpenKey();
-    setPick("closed");
+    artifactFind.leave();
+    setPick(next);
   }, []);
+  const closeReader = useCallback(() => choose("closed"), [choose]);
   // The list's filter, here so it outlives the switcher's popover (its list mounts only while
   // open) and carries between the popover and the full list.
   const [filter, setFilter] = useState<ArtifactFilter>(NO_ARTIFACT_FILTER);
-  const openRow = (picked: ArtifactSummary): void => {
-    clearArtifactsOpenKey();
-    setPick(selectionOf(picked));
-  };
+  const openRow = (picked: ArtifactSummary): void => choose(selectionOf(picked));
 
   // A Conversation card row's request to open one artifact (consumed once, below).
   const request = useUi((state) => state.artifactsOpenRequest);
@@ -118,8 +119,9 @@ export const ArtifactsPanel = (): ReactNode => {
       const unanswered = useUi.getState().artifactsOpenRequest;
       // Asked a moment later: StrictMode mounts the panel again at once.
       queueMicrotask(() => {
-        if (mounted.current || useUi.getState().artifactsOpenRequest !== unanswered) return;
-        clearArtifactsOpenKey();
+        if (mounted.current) return;
+        artifactFind.leave();
+        if (useUi.getState().artifactsOpenRequest === unanswered) clearArtifactsOpenKey();
       });
     };
   }, []);
@@ -173,7 +175,11 @@ export const ArtifactsPanel = (): ReactNode => {
     const row = data?.artifacts.find((artifact) => artifact.key === requestedKey);
     if (row === undefined && !isFetchedAfterMount) return; // a fresher answer is on its way
     if (fingerprint === undefined) {
-      if (row !== undefined) setPick(selectionOf(row));
+      if (row !== undefined) {
+        // It isn't what a search result went to.
+        artifactFind.leave();
+        setPick(selectionOf(row));
+      }
     } else {
       if (data === undefined) return;
       // What the search went by: it names the matched version when this scope's list doesn't.
@@ -187,6 +193,7 @@ export const ArtifactsPanel = (): ReactNode => {
         setPick(pinnedSelectionOf(searched ? [known, searched] : [known], fingerprint));
       } else {
         toast("The version that matched is no longer available");
+        artifactFind.leave();
         setPick("closed");
       }
     }
@@ -341,10 +348,7 @@ export const ArtifactsPanel = (): ReactNode => {
         stale={stale}
         busy={busy}
         onClose={closeReader}
-        onShowNewest={(row) => {
-          clearArtifactsOpenKey();
-          setPick(selectionOf(row, scope));
-        }}
+        onShowNewest={(row) => choose(selectionOf(row, scope))}
         bar={switcher ?? undefined}
       />
     ) : null;

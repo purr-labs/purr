@@ -39,6 +39,7 @@ import { diffQuery } from "./queries/diff.ts";
 import { diffKey, notesKey, reviewKey, sessionKey } from "./queries.ts";
 import { clearFlashTimer } from "./reviewNavigation.ts";
 import {
+  openArtifact,
   openNoteForm,
   openSearch,
   setInspectorTab,
@@ -1629,7 +1630,14 @@ describe("asking for no more than opening the view by hand", () => {
     ["a note", { kind: "note", note }, () => jumpToNote(note)],
     [
       "a cached artifact",
-      { kind: "artifact", key: "art1", fingerprint: "f2", line: 1, context },
+      {
+        kind: "artifact",
+        key: "art1",
+        fingerprint: "f2",
+        line: 1,
+        span: { start: 0, end: 5 },
+        context,
+      },
       () => setInspectorTab("artifacts"),
     ],
   ];
@@ -1675,6 +1683,7 @@ describe("going to an artifact", () => {
           key: "art1",
           fingerprint: "f2",
           line: 1,
+          span: { start: 0, end: 5 },
           context: { from: 1, lines: ["retry"], match: { start: 0, end: 5, partial: false } },
         }),
         { text: "retry", matchCase: false, wholeWord: false, regex: false },
@@ -1694,6 +1703,7 @@ describe("going to an artifact", () => {
       key: "art1",
       fingerprint: "f2",
       line: 1,
+      span: { start: 0, end: 5 },
       context: { from: 1, lines: ["retry"], match: { start: 0, end: 5, partial: false } },
     };
     const plain = { text: "retry", matchCase: false, wholeWord: false, regex: false };
@@ -1722,6 +1732,8 @@ describe("going to an artifact", () => {
       ["another tab while it loads", false, () => setInspectorTab("notes")],
       ["another tab after it failed", true, () => setInspectorTab("notes")],
       ["closing the Inspector", false, () => toggleInspector()],
+      ["another file", false, () => useUi.setState({ path: "src/other.ts" })],
+      ["another scope", false, () => useUi.setState({ scope: "all" })],
       [
         "another PR",
         false,
@@ -1747,6 +1759,15 @@ describe("going to an artifact", () => {
       if (fails) expect(await screen.findByText(/Couldn't load artifacts/)).toBeTruthy();
       act(leave);
       await waitFor(() => expect(request()).toBeNull());
+    });
+
+    it("takes back only its own request, not a newer one", async () => {
+      show({});
+      await ask();
+      act(() => void openArtifact("art2"));
+      act(() => useUi.setState({ path: "src/other.ts" }));
+      await settle();
+      expect(request()).toMatchObject({ key: "art2" });
     });
 
     it("is forgotten when the sign-in screen takes the PR's place", async () => {

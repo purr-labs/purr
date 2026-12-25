@@ -2,11 +2,11 @@ import { plainQuery } from "@purr/search-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  conversationBlocks,
   createConversationFind,
-  displayedBlocks,
-  FIND_EXPAND_EVENT,
   type ConversationFind,
 } from "./conversationFind.ts";
+import { displayedBlocks, FIND_EXPAND_EVENT, MAX_FIND_MATCHES } from "./paneFind.ts";
 import { cancelNav } from "../navTransaction.ts";
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
 import { matchTexts, TextMatchError, type TextMatches } from "./textMatch.ts";
@@ -24,7 +24,8 @@ const makeRoot = (html: string): HTMLElement => {
   return root;
 };
 
-const texts = (html: string): string[] => displayedBlocks(makeRoot(html)).map(({ text }) => text);
+const texts = (html: string): string[] =>
+  conversationBlocks(makeRoot(html)).map(({ text }) => text);
 
 const rect = (top: number, height = 10): DOMRect => new DOMRect(0, top, 100, height);
 
@@ -78,7 +79,7 @@ afterEach(() => {
 describe("displayedBlocks", () => {
   it("reads across bold, links and inline code as one block", () => {
     const root = makeRoot(item("a", "<p>re<strong>try</strong> <code>limit</code></p>"));
-    const [block, ...rest] = displayedBlocks(root);
+    const [block, ...rest] = conversationBlocks(root);
     expect(rest).toEqual([]);
     expect(block?.text).toBe("retry limit");
     expect(block?.item).toBe("a");
@@ -97,13 +98,13 @@ describe("displayedBlocks", () => {
   });
 
   it("maps offsets after an astral character", () => {
-    const [block] = displayedBlocks(makeRoot(item("a", "<p>🙂 retry</p>")));
+    const [block] = conversationBlocks(makeRoot(item("a", "<p>🙂 retry</p>")));
     expect(block?.range({ start: 3, end: 8 }).toString()).toBe("retry");
   });
 
   it("collapses whitespace as displayed, outside pre", () => {
     const root = makeRoot(item("a", "<p>\n  retry\n  the <b> limit</b> </p><pre>a\n  b</pre>"));
-    const [paragraph, pre] = displayedBlocks(root);
+    const [paragraph, pre] = conversationBlocks(root);
     expect(paragraph?.text).toBe("retry the limit");
     expect(paragraph?.range({ start: 6, end: 15 }).toString()).toBe("the  limit");
     expect(pre?.text).toBe("a\n  b");
@@ -111,7 +112,7 @@ describe("displayedBlocks", () => {
   });
 
   it("keeps a word's edge where only the layout shows one", () => {
-    const [block] = displayedBlocks(
+    const [block] = conversationBlocks(
       makeRoot(
         item(
           "a",
@@ -157,7 +158,7 @@ describe("displayedBlocks", () => {
 
   it("reads all of a root given as one item", () => {
     const root = makeRoot("<p>one</p><p>two</p>");
-    expect(displayedBlocks(root)).toEqual([]);
+    expect(conversationBlocks(root)).toEqual([]);
     expect(displayedBlocks(root, "doc").map((block) => [block.item, block.text])).toEqual([
       ["doc", "one"],
       ["doc", "two"],
@@ -250,6 +251,14 @@ describe("conversation find", () => {
       expect(shownName()).toBe("b retr");
     });
 
+    it("finds the match at the pane's top, with more before it than are kept", async () => {
+      const many = "retry ".repeat(MAX_FIND_MATCHES + 1).trim();
+      layOut({ [many]: -500, "retry here": 0, "retry below": 20 });
+      await start(item("a", paragraphs(many, "retry here", "retry below")), "retry");
+      expect(find.getSnapshot().capped).toBe(true);
+      expect(reveal.mock.lastCall![0].startContainer.textContent).toBe("retry here");
+    });
+
     it("searches from the match last stepped to", async () => {
       await begin();
       find.next();
@@ -335,6 +344,22 @@ describe("conversation find", () => {
       root.firstElementChild!.append("more");
       await nextFrame();
       expect(matchTexts).not.toHaveBeenCalled();
+    });
+
+    it("goes to an item's first match past the ones kept", async () => {
+      const root = makeRoot(
+        item("a", `<p>${"retry ".repeat(MAX_FIND_MATCHES + 1)}</p>`) +
+          item("b", "<p>no</p><p>say retry retry</p>"),
+      );
+      find.attach(root, reveal);
+      vi.mocked(matchTexts).mockClear();
+      find.revealItem({ locator: fixtureRef.locator, item: "b", spec: plainQuery("retry") });
+      await nextFrame();
+      await settle();
+      expect(find.getSnapshot()).toMatchObject({ open: true, capped: true });
+      // One answer, which alone says whether time ran out.
+      expect(matchTexts).toHaveBeenCalledOnce();
+      expect(reveal.mock.lastCall?.[0]).toMatchObject({ startOffset: 4, endOffset: 9 });
     });
 
     it("keeps the reader's own search when it only scrolls", async () => {

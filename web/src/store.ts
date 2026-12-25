@@ -664,6 +664,13 @@ export interface SnapshotUiRecord {
   };
 }
 
+/** What the Artifacts tab was asked to open. */
+export interface ArtifactsOpenRequest {
+  readonly locator: string;
+  readonly key: string;
+  readonly fingerprint?: string;
+}
+
 export interface UiState extends PrSnapshot {
   /** Ephemeral snapshot notices and in-progress Refresh holds per PR key. */
   snapshotUi: Readonly<Record<string, SnapshotUiRecord>>;
@@ -791,9 +798,10 @@ export interface UiState extends PrSnapshot {
   /**
    * The artifact a Conversation card row asked the Artifacts tab to open, with the PR it was asked
    * on (a panel for another PR ignores and clears it); the tab consumes it once its list answers,
-   * then clears it. A search result names the version that matched by its `fingerprint`.
+   * then clears it. A search result names the version that matched by its `fingerprint`; where in it
+   * is `artifactFind`'s to hold (lib/artifactFind.ts).
    */
-  artifactsOpenRequest: { locator: string; key: string; fingerprint?: string } | null;
+  artifactsOpenRequest: ArtifactsOpenRequest | null;
   /** What the review drawer was opened on, until it closes; null opens it at its top. */
   drawerTarget: DrawerTarget | null;
   /** The Notes panel — global like the PR selector, not per-tab UI state. */
@@ -3257,23 +3265,27 @@ export const openReviewDrawer = (target: DrawerTarget): void => {
 
 /**
  * Opens the Artifacts tab on the artifact `key` (the tab consumes the key once), on exactly the
- * version `fingerprint` names when given one.
+ * version `fingerprint` names when given one. Returns the request, for `clearArtifactsOpenKey`.
  */
-export const openArtifact = (key: string, fingerprint?: string): void => {
+export const openArtifact = (key: string, fingerprint?: string): ArtifactsOpenRequest | null => {
   const pr = useUi.getState().pr;
-  if (pr === null) return;
-  useUi.setState({
-    artifactsOpenRequest: {
-      locator: pr.locator,
-      key,
-      ...(fingerprint === undefined ? {} : { fingerprint }),
-    },
-  });
+  if (pr === null) return null;
+  const request = {
+    locator: pr.locator,
+    key,
+    ...(fingerprint === undefined ? {} : { fingerprint }),
+  };
+  useUi.setState({ artifactsOpenRequest: request });
   setInspectorTab("artifacts");
+  return request;
 };
 
-/** The Artifacts tab has consumed, can't find or no longer waits for what `openArtifact` asked. */
-export const clearArtifactsOpenKey = (): void => {
+/**
+ * The Artifacts tab has consumed, can't find or no longer waits for what `openArtifact` asked.
+ * Given a request, clears only that one, never a newer.
+ */
+export const clearArtifactsOpenKey = (request?: ArtifactsOpenRequest | null): void => {
+  if (request !== undefined && useUi.getState().artifactsOpenRequest !== request) return;
   useUi.setState({ artifactsOpenRequest: null });
 };
 

@@ -870,7 +870,7 @@ describe("ArtifactsPanel", () => {
           ...(newest ? { newest } : {}),
         },
       });
-      act(() => openArtifact("art1", fingerprint));
+      act(() => void openArtifact("art1", fingerprint));
     };
     const poll = (list: ArtifactsPayload): void =>
       act(() => void client.setQueryData(artifactsKey(fixtureRef, "head"), list));

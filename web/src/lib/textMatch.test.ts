@@ -27,12 +27,32 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const at = (start: number) => ({ start, end: start + 1 });
+
 describe("matchTexts", () => {
   it("matches plain text without a worker", async () => {
     const createWorker = vi.fn();
     const r = await matchTexts(plainQuery("foo"), ["a Foo", "x"], { createWorker });
     expect(r).toEqual({ spans: [[{ start: 2, end: 5 }], []], timedOut: false });
     expect(createWorker).not.toHaveBeenCalled();
+  });
+
+  it("stops at a limit over all the texts, and says when there was more", async () => {
+    const texts = ["a a", "a a", "a"];
+    const spans = [[at(0), at(2)], [at(0)], []];
+    const search = (limit: number) => matchTexts(plainQuery("a"), texts, { limit });
+    await expect(search(3)).resolves.toEqual({ spans, timedOut: false, capped: true });
+    expect((await search(5)).capped).toBeUndefined();
+  });
+
+  it("gives a regex's worker its limits, and answers what it says of them", async () => {
+    const { fake, createWorker } = setup();
+    const from = { text: 0, start: 1 };
+    const result = matchTexts(plainQuery("/a/"), ["a a"], { createWorker, limit: 1, from });
+    expect(fake.jobs).toEqual([{ query: plainQuery("/a/"), texts: ["a a"], limit: 1, from }]);
+    fake.reply({ index: 0, spans: [at(2)] });
+    fake.reply({ done: true, capped: true });
+    await expect(result).resolves.toEqual({ spans: [[at(2)]], timedOut: false, capped: true });
   });
 
   it("answers no matches for an empty query or one queryProblem names, without a worker", async () => {
@@ -166,6 +186,22 @@ describe("textMatchWorker", () => {
       },
       { index: 3, spans: [{ start: 1, end: 2 }] },
       { done: true },
+    ]);
+  });
+
+  it("stops at the job's limit", async () => {
+    const post = vi.spyOn(self, "postMessage").mockImplementation(() => {});
+    await import("./textMatchWorker.ts");
+    const job: TextMatchJob = { query: plainQuery("/a/"), texts: ["aaa", "a", "a"], limit: 2 };
+    self.dispatchEvent(
+      new MessageEvent("message", { data: { ...job, from: { text: 0, start: 1 } } }),
+    );
+    self.dispatchEvent(new MessageEvent("message", { data: job }));
+    expect(post.mock.calls.map(([reply]) => reply)).toEqual([
+      { index: 0, spans: [at(1), at(2)] },
+      { done: true, capped: true },
+      { index: 0, spans: [at(0), at(1)] },
+      { done: true, capped: true },
     ]);
   });
 

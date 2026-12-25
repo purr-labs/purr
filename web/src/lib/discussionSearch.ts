@@ -17,6 +17,7 @@ import {
   splitLines,
   type ArtifactContext,
   type Excerpt,
+  type MatchSpan,
   type SearchQuerySpec,
 } from "@purr/search-query";
 
@@ -51,7 +52,15 @@ export type DiscussionTarget =
   | { kind: "unfinished-note"; on: UnfinishedPlace }
   | { kind: "draft"; draft: ResolvedDraft }
   | { kind: "review-body" }
-  | { kind: "artifact"; key: string; fingerprint: string; line: number; context: ArtifactContext };
+  /** `span`: the match in its whole line. */
+  | {
+      kind: "artifact";
+      key: string;
+      fingerprint: string;
+      line: number;
+      span: MatchSpan;
+      context: ArtifactContext;
+    };
 
 export type DiscussionBadge =
   | "draft"
@@ -357,7 +366,7 @@ export const artifactRows = (
   artifacts: readonly ArtifactSummary[],
 ): DiscussionRow[] => {
   const newest = new Map(artifacts.map((artifact) => [artifact.key, artifact.newest]));
-  return matches.map(({ key, fingerprint, line, excerpt, context }) => {
+  return matches.map(({ key, fingerprint, line, span, excerpt, context }) => {
     const version = newest.get(key);
     const actor = version?.updatedBy ?? version?.createdBy;
     const source: DiscussionSource = {
@@ -365,7 +374,7 @@ export const artifactRows = (
       id: `artifact:${key}`,
       group: "artifacts",
       body: excerpt.text,
-      target: { kind: "artifact", key, fingerprint, line, context },
+      target: { kind: "artifact", key, fingerprint, line, span, context },
       author: actor?.login ?? null,
       at: version?.updatedAt ?? version?.createdAt ?? null,
       location: `${version?.title ?? key}:${line}`,
