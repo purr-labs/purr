@@ -62,6 +62,11 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     writes: 1,
     scrolls: "the artifact reader's own scroller, putting the Markdown view back where it was",
   },
+  "components/ai/AiConversation.tsx": {
+    writes: 1,
+    scrolls: "an AI conversation's own list, to the question just asked",
+  },
+  "components/SettingsAi.tsx": { writes: 1, scrolls: "the Settings sheet, opened at AI" },
   "components/RabbitHole.tsx": {
     writes: 2,
     scrolls: "the Rabbit Hole explorer's own tree list and code preview scrollers",

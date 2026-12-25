@@ -15,6 +15,7 @@ import {
 } from "../actions.ts";
 import { toggleChangedSymbolsMenu } from "../components/ChangedSymbolsMenu.tsx";
 import { openComposer } from "../components/DiffPane.tsx";
+import { runExplain } from "../explain.ts";
 import { actingChoicesOf, hasPendingWrites } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
 import { goBack, goForward, navigateUnreviewed } from "../reviewNavigation.ts";
@@ -479,6 +480,11 @@ export const COMMAND_HANDLERS = {
     title: "Add private note on focused line",
     keywords: ["note", "private", "line", "reminder"],
     run: runLineNote,
+  },
+  "pr.explainLines": {
+    title: "Explain selected lines with AI",
+    keywords: ["ai", "ask", "explain", "claude", "codex", "copilot", "openai", "anthropic"],
+    run: runExplain,
   },
   "pr.toggleInbox": {
     title: "Toggle Review Inbox",

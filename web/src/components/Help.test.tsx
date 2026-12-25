@@ -47,6 +47,8 @@ import {
   resetUi,
   testRef,
 } from "../test/fixtures.tsx";
+import { CLAUDE } from "../test/aiFixtures.ts";
+import { aiProviderKey } from "../queries/keys.ts";
 import {
   bootKey,
   diffKey,
@@ -1078,6 +1080,18 @@ describe("Comments bindings", () => {
     expect(useUi.getState().noteForm).toBeNull();
     fireEvent.keyDown(document.body, { key: "l" });
     expect(useUi.getState().noteForm).not.toBeNull();
+  });
+
+  it("a explains the focused line with AI, once that is set up", async () => {
+    covers("a");
+    await bootApp();
+    useUi.setState({ scope: "head", path: "a.ts", focusLine: "RIGHT:5" });
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(useUi.getState().inspector.tab).not.toBe("explain");
+    queryClient.setQueryData(aiProviderKey(), CLAUDE);
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "snap-1" }));
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "explain" });
   });
 });
 

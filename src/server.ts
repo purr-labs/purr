@@ -480,6 +480,7 @@ import type {
   WriteRefusalCode,
   ArtifactsPayload,
   ArtifactContentPayload,
+  AiChosenPayload,
   AiSettingsPayload,
   AiStarted,
   AiTestResult,
@@ -14963,6 +14964,10 @@ export const startServer = async ({
       if (!ok) throw new Error("failed to record usage notice disclosure");
       return usagePayloadNow();
     },
+
+    "GET /api/ai/provider": async (): Promise<AiChosenPayload> => ({
+      provider: aiSettings().chosen(),
+    }),
 
     "GET /api/ai/settings": async (): Promise<AiSettingsPayload> => await aiSettings().payload(),
 

@@ -19,6 +19,7 @@ import {
   type SessionPayload,
 } from "@purr/api-types";
 
+import { explain } from "../src/ai/features/explain.ts";
 import { createAiSettings } from "../src/ai/settings.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
@@ -314,6 +315,32 @@ void test("a request that is not well formed is refused before anything is read"
   assert.equal(ai.prompts.length, 1);
 });
 
+void test("the code an answer names opens where it was found", async (t) => {
+  const ai = fakeAi(async function* () {
+    yield says("`file.txt:2`, not `other.txt:1`.");
+  });
+  const s = await startWith(
+    t,
+    "purr-ai-explain-",
+    {},
+    { ai: { features: [explain], settings: settingsFor(ai) } },
+  );
+  const page = await pageOf(s.pr, s.server);
+  const subject = { path: "file.txt", side: "RIGHT", from: 2, to: 2 };
+  const started = await page.start({ feature: "explain", subject });
+  assert.match(ai.prompts[0] ?? "", /\+2\tline2/);
+  const records = await recordsOf(await page.stream(started));
+  const found = records.flatMap((record) => (record.kind === "places" ? record.places : []));
+  assert.deepEqual(
+    found.map(({ text: name, side }) => [name, side]),
+    [["file.txt:2", "RIGHT"]],
+  );
+  for (const { path, rev } of found) {
+    const blob = await fetch(`${s.pr}/blob?path=${path}&rev=${rev}`);
+    assert.equal(blob.status, 200, await blob.text());
+  }
+});
+
 void test("a server with no provider set up says so, and has no conversations", async (t) => {
   const s = await startWith(t, "purr-ai-none-", {});
   const page = await pageOf(s.pr, s.server);
@@ -489,12 +516,16 @@ void test("setting up a key: from nobody to an answer, and the key is never seen
   };
   const before = await told<AiSettingsPayload>(await send("GET", "settings"));
   assert.equal(before.provider, null);
+  assert.deepEqual(await told(await send("GET", "provider")), { provider: null });
   await refusedAs(await page.send("POST", page.at, page.asking()), 409, "ai-not-set-up");
 
   const saved = await told<AiSettingsPayload>(
     await send("PUT", "key", { provider: "anthropic", key }),
   );
   assert.equal(saved.provider, "anthropic");
+  assert.deepEqual(await told(await send("GET", "provider")), {
+    provider: { id: "anthropic", name: "Anthropic" },
+  });
   assert.deepEqual(await told(await send("POST", "test", { provider: "anthropic" })), { ok: true });
   const started = await page.start();
   const records = await recordsOf(await page.stream(started));

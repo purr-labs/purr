@@ -31,6 +31,27 @@ describe("RenderedMarkdown", () => {
     expect(root.querySelector("li[id^='user-content-fn-']")).not.toBeNull();
   });
 
+  it("inline code with somewhere to go is a link, and no other code is", () => {
+    resetUi({ scope: "head", path: null, booted: true });
+    const follow = vi.fn();
+    const text = "At `a.ts:1`, not `b.ts:2`.\n\n```\na.ts:1\n```\n\n[`a.ts:1`](https://x.test)";
+    renderWithData(
+      <RenderedMarkdown
+        source="unpublished"
+        text={text}
+        incarnation={null}
+        codeLinks={new Map([["a.ts:1", follow]])}
+      />,
+    );
+    const links = [...document.querySelectorAll<HTMLElement>("code[role=link]")];
+    expect(links.map((link) => link.textContent)).toEqual(["a.ts:1"]);
+    expect(links[0]?.tabIndex).toBe(0);
+    fireEvent.click(links[0]!);
+    fireEvent.keyDown(links[0]!, { key: "Enter" });
+    fireEvent.click(screen.getByText("b.ts:2"));
+    expect(follow).toHaveBeenCalledTimes(2);
+  });
+
   it("exports followCommentLinkTarget, a no-op for a conversation target", () => {
     expect(() => followCommentLinkTarget({ kind: "conversation" })).not.toThrow();
   });

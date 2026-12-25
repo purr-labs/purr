@@ -77,7 +77,7 @@ const fit = (lines: readonly string[]): string[] => {
   return end === -1 ? [...lines] : lines.slice(0, end);
 };
 
-const readFile = (repo: RepoSides): Tool =>
+export const readFile = (repo: RepoSides): Tool =>
   defineTool({
     name: "read_file",
     description:

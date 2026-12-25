@@ -15,6 +15,7 @@ import {
   AI_VENDORS,
   type AiAgentChange,
   type AiAgentId,
+  type AiChosenPayload,
   type AiProviderId,
   type AiSettingsBody,
   type AiSettingsPayload,
@@ -49,6 +50,8 @@ import { AiRefusedError } from "./refusal.ts";
 import { traceOf } from "./trace.ts";
 
 export interface AiSettings {
+  /** The provider chosen, by name; null when AI is not set up. It starts and looks for nothing. */
+  chosen(): AiChosenPayload["provider"];
   payload(): Promise<AiSettingsPayload>;
   update(change: AiSettingsBody): Promise<void>;
   setKey(vendor: AiVendor, key: string): Promise<void>;
@@ -223,6 +226,13 @@ export const createAiSettings = (
     return data === "newer" ? nothingSaved() : data;
   };
 
+  /** The provider chosen, unless it is an agent whose command is still to be confirmed. */
+  const chosenOf = (settings: Saved): AiProviderId | null => {
+    const { provider } = settings;
+    if (provider === null || !isAgent(provider)) return provider;
+    return whyNotStart(settings, presetOf(provider)) === null ? provider : null;
+  };
+
   const modelOf = ({ models }: Saved, vendor: AiVendor): string =>
     models[vendor] ?? API_PROVIDERS[vendor].models[0] ?? "";
 
@@ -306,14 +316,16 @@ export const createAiSettings = (
   };
 
   return {
+    chosen: () => {
+      const id = chosenOf(saved());
+      if (id === null) return null;
+      return { id, name: isAgent(id) ? presetOf(id).name : API_PROVIDERS[id].name };
+    },
     payload: async () => {
       const found = await agentPath();
       const settings = saved();
-      const { provider } = settings;
-      const ready =
-        provider === null || !isAgent(provider) || !whyNotStart(settings, presetOf(provider));
       return {
-        provider: ready ? provider : null,
+        provider: chosenOf(settings),
         providers: [
           ...AGENT_PRESETS.map((preset) => {
             const command = commandOf(settings, preset);

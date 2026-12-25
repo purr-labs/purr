@@ -133,6 +133,7 @@ export const RenderedMarkdown = ({
   containerRef,
   onToggleTask,
   labelVideoLinks = false,
+  codeLinks,
   withCompare,
   ...rest
 }: {
@@ -141,11 +142,13 @@ export const RenderedMarkdown = ({
   incarnation: string | null | undefined;
   /** Whether GitHub already has `text` as shown (`ContentSource`). */
   source: ContentSource;
-  containerRef: MentionHovercards["containerRef"];
+  containerRef?: MentionHovercards["containerRef"] | undefined;
   /** Saves `text` with one task ticked or unticked; answers whether it saved. */
   onToggleTask?: ((next: string) => Promise<boolean>) | undefined;
   /** Word bare user-attachment videos as links (`MarkdownBlockOptions`); artifacts only. */
   labelVideoLinks?: boolean;
+  /** Where inline code leads, by its text; code with an entry reads and works as a link. */
+  codeLinks?: ReadonlyMap<string, () => void> | undefined;
   /**
    * Artifacts only (spec §5.11): look for a Before/After image pair in this render and lay the
    * block out with it. Gets the rendered block (keep it mounted: it owns the image listeners),
@@ -207,6 +210,31 @@ export const RenderedMarkdown = ({
     }
   }, [html, linkContext]);
 
+  // Set on the rendered nodes for the reasons above.
+  useEffect(() => {
+    if (codeLinks === undefined) return;
+    for (const code of localRef.current?.querySelectorAll("code") ?? []) {
+      const linked = codeLinks.has(code.textContent) && code.closest("pre, a") === null;
+      code.classList.toggle("in-purr-link", linked);
+      if (linked) {
+        code.setAttribute("role", "link");
+        code.tabIndex = 0;
+      } else {
+        code.removeAttribute("role");
+        code.removeAttribute("tabindex");
+      }
+    }
+  }, [html, codeLinks]);
+  const followCode = (event: React.SyntheticEvent<HTMLDivElement>): boolean => {
+    const { target } = event;
+    const code = target instanceof HTMLElement ? target.closest('code[role="link"]') : null;
+    const follow = codeLinks?.get(code?.textContent ?? "");
+    if (code === null || follow === undefined) return false;
+    event.preventDefault();
+    follow();
+    return true;
+  };
+
   // Task checkboxes: enabled only where the text is editable, and all of them disabled while
   // one tick saves, so the next tick starts from the saved text (as GitHub does). The inputs
   // are raw HTML, so this sets `disabled` on them directly rather than re-rendering the body.
@@ -256,7 +284,17 @@ export const RenderedMarkdown = ({
 
   const block = (
     <>
-      <div ref={setRefs} dangerouslySetInnerHTML={html} onClick={onClick} {...rest} />
+      <div
+        ref={setRefs}
+        dangerouslySetInnerHTML={html}
+        onClick={(event) => {
+          if (!followCode(event)) onClick(event);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") followCode(event);
+        }}
+        {...rest}
+      />
       {fenceHighlighters}
       {imageNotices}
     </>

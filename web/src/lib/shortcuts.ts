@@ -789,6 +789,15 @@ export const SHORTCUTS = {
       order: 10,
     },
   },
+  "pr.explainLines": {
+    scope: "diff",
+    chords: [{ key: "a" }],
+    help: {
+      section: "Comments",
+      description: "ask AI to explain the focused line or selected range",
+      order: 25,
+    },
+  },
   "editor.bold": {
     scope: "editor",
     chords: [{ mod: true, key: "b" }],
@@ -1133,6 +1142,7 @@ export const KEYBAR_ENTRIES: Readonly<Record<KeybarContext, readonly KeybarItemS
     { id: "pr.toggleHunkReviewed", label: "Mark range" },
     { id: "pr.commentLine", label: "Comment" },
     { id: "pr.noteLine", label: "Note" },
+    { id: "pr.explainLines", label: "Explain" },
   ],
   commit: [
     { id: "pr.nextFile", pairId: "pr.prevFile", label: "Next file" },

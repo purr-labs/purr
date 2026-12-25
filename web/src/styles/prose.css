@@ -12,12 +12,13 @@
 }
 
 /* A link purr will open in-app rather than handing to the browser. */
-.comment-body a.in-purr-link {
+.comment-body .in-purr-link {
+  cursor: pointer;
   text-decoration: underline dotted;
   text-underline-offset: var(--space-1);
 }
 
-.comment-body a.in-purr-link::after {
+.comment-body .in-purr-link::after {
   content: "\21B3";
   margin-left: var(--space-1);
   font-size: 0.85em;

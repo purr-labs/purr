@@ -11,6 +11,7 @@ import type { Account } from "./account/account.ts";
 import type { Connectivity } from "./connectivity.ts";
 import type { IdentityContexts } from "./identityContexts.ts";
 import type { LocalProviders } from "./providers/dispatch.ts";
+import { explain } from "./ai/features/explain.ts";
 import { createAiSettings } from "./ai/settings.ts";
 import { createDeepener } from "./deepen.ts";
 import { demoRegistration } from "./providers/demo/provider.ts";
@@ -116,7 +117,10 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     account: options.account,
     identities: options.identities,
     providers: options.providers ?? builtInProviders(),
-    ai: { features: [], settings: createAiSettings({ desktop: options.shell === "desktop" }) },
+    ai: {
+      features: [explain],
+      settings: createAiSettings({ desktop: options.shell === "desktop" }),
+    },
   });
   server.on("close", () => {
     serverScope.dispose();

@@ -87,6 +87,10 @@ purr runs locally and connects to:
 - for avatars, your GitHub server: purr looks avatars up there, and loads
   each image from the HTTPS URL GitHub supplies or by following that
   server's avatar redirect (for github.com, `avatars.githubusercontent.com`);
+- if you save an API key in Settings → AI: `api.anthropic.com` or
+  `api.openai.com`, when you ask a question. An agent you choose there connects
+  to its own service, and the Claude Code and Codex presets fetch their
+  adapters from the npm registry with `npx`;
 - `usage.purr-labs.com`, for the usage report described in
   [PRIVACY.md](../PRIVACY.md).
 
@@ -488,11 +492,50 @@ with the merge box at the foot of it.
 Keys: `j`/`k` files (or folder-view sections), `[`/`]` scopes (All changes,
 Since my review, then each commit), `r` reviewed, `n`/`p` unreviewed changes,
 `u` undo, `v` split/unified, `f` single file/folder view, `s` search, `x`
-context, `c` comment, `l` note line, `/` filter, `d` conversation pane, `i`
+context, `c` comment, `l` note line, `a` explain with AI (once set up), `/` filter, `d` conversation pane, `i`
 review inbox, `⌘K` PR selector,
 `⌥⇧↑`/`⌥⇧↓` move the focused session, `⌘,` settings, `⌘↵` review bar, `?` help.
 Single-key bindings ignore ⌘/Ctrl/⌥ chords (⌘C copies; AltGr-typed characters
 still work).
+
+## Asking AI about code
+
+purr can have code explained while you review: select lines and press `a`, or
+choose **Explain** above a hunk. The answer appears in the Inspector's Explain
+tab. The model reads the rest of the repository as it needs to, at the versions
+under review, and the places it names are links into the diff or the file. You
+can ask follow-up questions, and stop an answer at any time. An answer nobody
+is looking at stops by itself after a minute.
+
+It is off until you set it up in Settings → AI, with one of:
+
+- **An agent you have installed:** Claude Code, Codex, GitHub Copilot,
+  OpenCode, Antigravity, Cursor, or any other that speaks the
+  [Agent Client Protocol](https://agentclientprotocol.com). It uses the login
+  it already has. You can change the command that starts it. purr runs that
+  command without a shell, with only basic environment variables and those the
+  agent signs in with. A custom agent gets the basic ones only.
+- **An API key** from Anthropic or OpenAI. They bill you for each question.
+  Anthropic's default here, Claude Opus 5.6, is available only to organizations
+  that let Anthropic keep requests for 30 days; choose another model if yours
+  does not.
+
+**What an agent can do.** What a pull request says is read by the model, and a
+hostile one could try to give it orders. With purr's own commands, Claude Code,
+Codex, Copilot and OpenCode get only purr's tools, which read that repository
+and nothing else. Antigravity, Cursor, custom agents and any command you edit
+cannot be limited that way: they may be able to read your files and run
+commands. purr shows you such a command and asks before it uses it.
+
+**What is sent, and to whom,** is in [PRIVACY.md](../PRIVACY.md).
+
+**Only pages purr opened can ask.** Other programs on your computer can reach
+purr's address, so AI works only on a page opened by the app, by `purr` itself,
+or from the link it prints in the terminal. A page opened at the bare address
+does everything else.
+
+Conversations are kept in memory: they end when purr quits. After a push, one
+about the earlier version says so and still answers questions about it.
 
 ## State
 
@@ -535,6 +578,12 @@ password prompt per launch, and none after "Always Allow" until purr updates.
   keeps a host's sign-ins in a plain `credentials.json` (mode `0600`) in that
   host's state directory instead, as before. A host keeps the storage it
   started with.
+
+### AI settings
+
+Settings → AI are saved in `ai/ai.json` in the state directory (mode `0600`).
+API keys are not in it. They are in the system keychain, or, where there is
+none, in a `0600` file beside it. purr never shows a saved key again.
 
 ### Durable UI state
 

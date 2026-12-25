@@ -1,0 +1,228 @@
+// The Inspector's Explain tab: the last explanation asked for on this change, and how to ask for
+// one, or to set AI up, while there is none.
+import type { ReactNode } from "react";
+import { sva } from "styled-system/css";
+import type { AiConversation, AiExplainSubject, AiView } from "@purr/api-types";
+import { z } from "zod";
+
+import { Button, EmptyState, Kbd } from "@/ui";
+import { ApiError } from "../../api.ts";
+import { explainLines, EXPLAIN } from "../../explain.ts";
+import { isOlderView } from "../../lib/aiPlaces.ts";
+import { pageSecret } from "../../lib/pageSecret.ts";
+import type { PrTab } from "../../lib/prRef.ts";
+import { HEAD_SCOPE } from "../../lib/scope.ts";
+import { shortcutText } from "../../lib/shortcuts.ts";
+import { useSession } from "../../queries.ts";
+import { usePrIncarnation } from "../../queries/acting.ts";
+import {
+  aiErrorText,
+  startAiConversation,
+  useAiConversation,
+  useAiConversations,
+  useAiProvider,
+  useLastAiStart,
+  type AiOwner,
+  type AiStartState,
+} from "../../queries/ai.ts";
+import { jump } from "../../reviewNavigation.ts";
+import { openExclusiveModal } from "../../store.ts";
+import { LoadingLine } from "../Spinner.tsx";
+import { AiConversationView } from "./AiConversation.tsx";
+
+const panelRecipe = sva({
+  slots: ["panel", "header", "title", "place"],
+  base: {
+    panel: {
+      display: "flex",
+      flexDirection: "column",
+      flex: "[1]",
+      minHeight: "[0]",
+    },
+    header: {
+      flex: "none",
+      paddingTop: "4.5",
+      paddingBottom: "3",
+      paddingInline: "5",
+      display: "flex",
+      flexDirection: "column",
+      gap: "1",
+    },
+    title: {
+      fontSize: "body",
+      fontWeight: "semibold",
+    },
+    place: {
+      alignSelf: "flex-start",
+      maxWidth: "full",
+      padding: "0",
+      border: "none",
+      background: "transparent",
+      font: "[inherit]",
+      fontFamily: "mono",
+      fontSize: "small",
+      color: "text.muted",
+      textAlign: "left",
+      overflowWrap: "anywhere",
+      cursor: "pointer",
+      "&:hover:not(:disabled)": { color: "accent" },
+      "&:disabled": { cursor: "default" },
+    },
+  },
+});
+
+const classes = panelRecipe();
+
+const subjectSchema: z.ZodType<AiExplainSubject> = z.object({
+  path: z.string(),
+  side: z.enum(["LEFT", "RIGHT"]),
+  from: z.number(),
+  to: z.number(),
+});
+
+/** The lines asked about, which lead back to them while the view they are in is still there. */
+const Place = ({ subject, view }: { subject: unknown; view: AiView | null }): ReactNode => {
+  const session = useSession().data;
+  const parsed = subjectSchema.safeParse(subject);
+  if (!parsed.success) return null;
+  const { path, side, from, to } = parsed.data;
+  const reachable = view !== null && session !== undefined && !isOlderView(session, view);
+  return (
+    <button
+      type="button"
+      className={classes.place}
+      disabled={!reachable}
+      onClick={() =>
+        void jump(() => ({
+          kind: "diff",
+          path,
+          scope: view?.scope ?? HEAD_SCOPE,
+          target: { kind: "line", side, line: from },
+          widenContext: true,
+        }))
+      }
+    >
+      {path}:{from === to ? from : `${String(from)}-${String(to)}`}
+      {side === "LEFT" && " (before the change)"}
+    </button>
+  );
+};
+
+const NotSetUp = (): ReactNode => {
+  if (pageSecret() === null) {
+    return (
+      <EmptyState compact>
+        To use AI, open purr from the app, or at the link it shows in the terminal.
+      </EmptyState>
+    );
+  }
+  return (
+    <EmptyState compact>
+      <span>
+        purr can ask AI to explain lines of a pull request, with an agent you have installed or your
+        own API key.
+      </span>
+      <Button
+        variant="primary"
+        onClick={() => openExclusiveModal("settings", { settingsSection: "ai" })}
+      >
+        Set up in Settings
+      </Button>
+    </EmptyState>
+  );
+};
+
+const NothingAsked = (): ReactNode => (
+  <EmptyState compact>
+    <span>
+      Select lines in the diff and press <Kbd>{shortcutText("pr.explainLines")}</Kbd>, or choose
+      Explain above a hunk.
+    </span>
+  </EmptyState>
+);
+
+const Loaded = ({ owner, id }: { owner: AiOwner; id: string }): ReactNode => {
+  const { data, error, refetch } = useAiConversation(owner, id);
+  // One that is gone leaves the list too; what was read of it stays until then.
+  if (data === undefined) {
+    if (error === null) return <LoadingLine text="Loading…" size="sm" inline inset="sm" />;
+    return (
+      <EmptyState compact>
+        <span>{aiErrorText(error)}</span>
+        <Button onClick={() => void refetch()}>Try again</Button>
+      </EmptyState>
+    );
+  }
+  return <Shown owner={owner} conversation={data} />;
+};
+
+const Shown = ({
+  owner,
+  conversation,
+}: {
+  owner: AiOwner;
+  conversation: AiConversation;
+}): ReactNode => (
+  <>
+    <div className={classes.header}>
+      <div className={classes.title}>Explain</div>
+      <Place subject={conversation.subject} view={conversation} />
+    </div>
+    <AiConversationView owner={owner} conversation={conversation} />
+  </>
+);
+
+/** Asks again: as it was when no answer came, so that it is paid once, else on the view now. */
+const askAgain = ({ error, start }: AiStartState): void => {
+  if (start === undefined) return;
+  const subject = subjectSchema.safeParse(start.body.subject);
+  if (!(error instanceof ApiError)) startAiConversation(start);
+  else if (subject.success) explainLines(subject.data);
+};
+
+const Asking = ({ last }: { last: AiStartState }): ReactNode => (
+  <>
+    <div className={classes.header}>
+      <div className={classes.title}>Explain</div>
+      <Place subject={last.start?.body.subject} view={null} />
+    </div>
+    {last.status === "error" ? (
+      <EmptyState compact>
+        <span role="alert">{last.error && aiErrorText(last.error)}</span>
+        <Button onClick={() => askAgain(last)}>Try again</Button>
+      </EmptyState>
+    ) : (
+      <LoadingLine text="Asking…" size="sm" inline inset="sm" />
+    )}
+  </>
+);
+
+const Conversations = ({ owner }: { owner: AiOwner }): ReactNode => {
+  const { data, error, refetch } = useAiConversations(owner);
+  const last = useLastAiStart(owner, EXPLAIN);
+  const provider = useAiProvider().data;
+  if (last !== null && last.status !== "success") return <Asking last={last} />;
+  const shown = data?.conversations.findLast(({ feature }) => feature === EXPLAIN);
+  if (shown !== undefined) return <Loaded key={shown.id} owner={owner} id={shown.id} />;
+  if (provider?.provider === null) return <NotSetUp />;
+  if (data !== undefined) return <NothingAsked />;
+  if (error === null) return <LoadingLine text="Loading…" size="sm" inline inset="sm" />;
+  return (
+    <EmptyState compact>
+      <span>{aiErrorText(error)}</span>
+      <Button onClick={() => void refetch()}>Try again</Button>
+    </EmptyState>
+  );
+};
+
+export const ExplainPanel = ({ pr }: { pr: PrTab }): ReactNode => {
+  const incarnation = usePrIncarnation(pr);
+  let body: ReactNode = null;
+  if (pageSecret() === null) body = <NotSetUp />;
+  else if (incarnation !== undefined) body = <Conversations owner={{ ref: pr, incarnation }} />;
+  return (
+    <div className={classes.panel} data-explain-panel="">
+      {body}
+    </div>
+  );
+};

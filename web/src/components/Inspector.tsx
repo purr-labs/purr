@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, type ReactNode, type RefObject } from "react";
-import { FileStack, Route, X } from "lucide-react";
+import { FileStack, MessageCircleQuestion, Route, X } from "lucide-react";
 import { css, cx, sva } from "styled-system/css";
 
 import { Button, IconButton, Kbd, Text, Tooltip } from "@/ui";
@@ -8,6 +8,7 @@ import { resolveDrafts } from "../lib/drafts.ts";
 import { inboxProgress } from "../lib/inbox.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { useNotes, useReview, useSession } from "../queries.ts";
+import { useAiReady } from "../queries/ai.ts";
 import { useArtifactsNewest } from "../queries/artifacts.ts";
 import { prKey } from "../queries/keys.ts";
 import { useCapability } from "../queries/session.ts";
@@ -20,6 +21,10 @@ import { CommentDiscussionIcon, InboxIcon, NoteIcon } from "./icons.tsx";
 
 const LazyRabbitHoleInspectorPanel = lazy(() =>
   import("./RabbitHole.tsx").then((m) => ({ default: m.RabbitHoleInspectorPanel })),
+);
+
+const LazyExplainPanel = lazy(() =>
+  import("./ai/ExplainPanel.tsx").then((m) => ({ default: m.ExplainPanel })),
 );
 
 const inspectorRecipe = sva({
@@ -176,6 +181,23 @@ const ArtifactsTab = ({ selected }: { selected: boolean }): ReactNode => {
   );
 };
 
+/** The Explain tab: there once AI is set up, or while it says how to. */
+const ExplainTab = ({ selected }: { selected: boolean }): ReactNode =>
+  useAiReady() || selected ? (
+    <Tooltip content="Explain — answers about lines you ask AI about">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={selected}
+        aria-label="Explain"
+        className={inspectorClasses.tab}
+        onClick={() => setInspectorTab("explain")}
+      >
+        <MessageCircleQuestion size={16} aria-hidden="true" />
+      </button>
+    </Tooltip>
+  ) : null;
+
 export interface InspectorProps {
   width?: number;
   paneRef?: RefObject<HTMLElement | null>;
@@ -305,6 +327,7 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
           </button>
         </Tooltip>
         {artifactsOffered && <ArtifactsTab selected={activeTab === "artifacts"} />}
+        <ExplainTab selected={activeTab === "explain"} />
       </div>
 
       {showInboxHint && (
@@ -345,6 +368,11 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
       {activeTab === "rabbit" && (
         <Suspense fallback={null}>
           <LazyRabbitHoleInspectorPanel />
+        </Suspense>
+      )}
+      {activeTab === "explain" && pr && (
+        <Suspense fallback={null}>
+          <LazyExplainPanel key={prKey(pr)} pr={pr} />
         </Suspense>
       )}
     </aside>

@@ -117,6 +117,8 @@ import {
   runLineComment,
   runLineNote,
 } from "./lib/commandPalette.ts";
+import { runExplain } from "./explain.ts";
+import { AiReadyContext, isAiReady, useAiProvider } from "./queries/ai.ts";
 import { useSelectionOccurrences } from "./lib/selectionOccurrences.ts";
 import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
@@ -784,6 +786,8 @@ const DIFF_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Pr
   ["pr.toggleHunkReviewed", toggleCurrentHunkReviewed],
   ["pr.commentLine", runLineComment],
   ["pr.noteLine", runLineNote],
+  // Without AI set up the key does nothing: the palette and Settings lead to it.
+  ["pr.explainLines", () => (isAiReady() ? runExplain() : undefined)],
 ];
 
 /**
@@ -1463,14 +1467,22 @@ const DefaultSignInNotice = ({ auth }: { auth: AuthPayload }): ReactNode => {
   );
 };
 
+const AiReadyProvider = ({ children }: { children: ReactNode }): ReactNode => {
+  const { data } = useAiProvider();
+  return <AiReadyContext value={data?.provider != null}>{children}</AiReadyContext>;
+};
+
 /**
  * The app, below the one observer of the active PR's revision its PR hooks
- * read and the one observation of every open tab's revision.
+ * read, the one observation of every open tab's revision and that of whether
+ * AI is set up.
  */
 export const App = (): ReactNode => (
   <PrRevisionProvider>
     <OpenTabRevisionsProvider>
-      <AppView />
+      <AiReadyProvider>
+        <AppView />
+      </AiReadyProvider>
     </OpenTabRevisionsProvider>
   </PrRevisionProvider>
 );

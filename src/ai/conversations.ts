@@ -31,7 +31,9 @@ import {
   type ProviderEvent,
   type ProviderSession,
 } from "./providers/provider.ts";
+import { placesIn } from "./places.ts";
 import { AiRefusedError } from "./refusal.ts";
+import type { RepoSides } from "./tools/repo.ts";
 import { answered, refused, type Tool, type ToolAnswer } from "./tools/tool.ts";
 import { traceOf } from "./trace.ts";
 
@@ -165,7 +167,7 @@ interface ConversationState {
   feature: Feature;
   subject: unknown;
   view: AiView;
-  dir: string;
+  repo: RepoSides;
   limits: ConversationLimits;
   provider: AiProvider;
   turns: Turn[];
@@ -362,6 +364,19 @@ export const createAiConversations = (options: {
     turn.unwatched = setTimeout(() => stopTurn(turn, "unwatched"), unwatched.stopAfterMs);
   };
 
+  /** Adds the code the answer points at, so that the page can lead there. */
+  const findPlaces = async (conversation: ConversationState, turn: Turn): Promise<void> => {
+    const said = turn.records.map((record) => (record.kind === "text" ? record.text : "")).join("");
+    try {
+      const places = await placesIn(said, conversation.repo, turn.stopping.signal);
+      if (places.length > 0) emit(conversation, turn, { kind: "places", places });
+    } catch (error) {
+      // The answer is whole without them.
+      if (turn.state !== "running") return;
+      console.error("purr: finding the code an AI answer names failed:", traceOf(error));
+    }
+  };
+
   /** Runs a turn already in its conversation's place until its provider let go of it. */
   const run = async (conversation: Conversation, turn: Turn, prompt: string): Promise<void> => {
     const release = conversation.owner.hold();
@@ -377,6 +392,7 @@ export const createAiConversations = (options: {
       });
       // Read to its end even once stopped: only that says nothing of the turn runs any more.
       for await (const event of events) emit(conversation, turn, event);
+      if (turn.state === "running") await findPlaces(conversation, turn);
     } catch (error) {
       fail(conversation, turn, error);
     }
@@ -512,7 +528,7 @@ export const createAiConversations = (options: {
       feature,
       subject,
       view: request.view,
-      dir: repo.dir,
+      repo,
       limits: {
         steps: least("steps"),
         ms: least("ms"),
@@ -649,7 +665,7 @@ export const createAiConversations = (options: {
         if (followers.delete(follower)) watch(conversation, turn);
       };
     },
-    dirs: () => new Set([...all()].map(({ dir }) => dir)),
+    dirs: () => new Set([...all()].map(({ repo }) => repo.dir)),
     sweep,
     close: async () => {
       closed = true;

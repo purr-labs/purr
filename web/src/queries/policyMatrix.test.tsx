@@ -86,6 +86,7 @@ import { definitionDisabledQuery, definitionQuery, repoDefinitionQuery } from ".
 import { rabbitHoleDisabledQuery, rabbitHoleQuery, repoRabbitHoleQuery } from "./rabbitHole.ts";
 import { sessionQuery } from "./session.ts";
 import { statusQuery } from "./status.ts";
+import { aiTurnQuery } from "./ai.ts";
 import { storageQuery } from "./storage.ts";
 import { usageQuery } from "./usage.ts";
 import { userProfileQuery } from "./userProfile.ts";
@@ -350,6 +351,10 @@ const entries: PolicyEntry[] = [
   { name: "resolvePrQuery", def: resolvePrQuery("locator", "octo/purr#7") },
   { name: "connectivityQuery", def: connectivityQuery() },
   { name: "storageQuery", def: storageQuery() },
+  {
+    name: "aiTurnQuery",
+    def: aiTurnQuery({ ref: fixtureRef, incarnation: null }, { conversation: "c1", turn: "t1" }),
+  },
   { name: "usageQuery", def: usageQuery() },
   { name: "cloneQuery", def: cloneQuery("octo/purr") },
   { name: "authQuery", def: authQuery() },

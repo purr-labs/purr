@@ -1499,6 +1499,33 @@ export const createMarkdownFileRenderer = (
   };
 };
 
+let blockParser: MarkdownItInstance | null = null;
+
+/**
+ * The top-level blocks of Markdown that is still being written, each as its source: whatever may
+ * change with the next words is left out until it cannot. That is the last block, or the last
+ * item of the list it is. Once it is `whole`, all of it.
+ */
+export const markdownBlocks = (text: string, whole: boolean): string[] => {
+  blockParser ??= createMarkdownParser({ mode: "comment", footnotes: false });
+  const tokens = blockParser.parse(text, {});
+  const starts = (level: number, type?: string): number[] =>
+    tokens.flatMap((token) =>
+      token.level === level && token.nesting >= 0 && token.map && (!type || token.type === type)
+        ? [token.map[0]]
+        : [],
+    );
+  const blocks = starts(0);
+  const last = blocks.at(-1);
+  if (last === undefined) return [];
+  const lines = text.split("\n");
+  // The last item of a list that ends the text; the start of any other last block.
+  const end = whole ? lines.length : Math.max(last, starts(1, "list_item_open").at(-1) ?? 0);
+  return blocks
+    .map((start, index) => lines.slice(start, Math.min(blocks[index + 1] ?? end, end)).join("\n"))
+    .filter((block) => block.trim() !== "");
+};
+
 export const parseMarkdownFileTokens = (text: string, options?: MarkdownFileOptions): Token[] =>
   createMarkdownFileRenderer(options).parse(text);
 

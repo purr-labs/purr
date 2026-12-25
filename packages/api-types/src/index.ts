@@ -5644,9 +5644,23 @@ export type AiPart =
     }
   /** Data the feature declared a type for, checked by the server; `id` is the conversation's. */
   | { kind: "result"; id: string; type: string; version: number; data: unknown }
+  /** The code the turn's text points at, once it is whole: what isn't there is not in it. */
+  | { kind: "places"; places: AiPlace[] }
   /** The turn's tokens so far; `cachedTokens` are those of the input read again for less. */
   | { kind: "usage"; inputTokens: number; cachedTokens: number; outputTokens: number }
   | { kind: "error"; message: string };
+
+/** Code named in a turn's text, found in the change's versions. */
+export interface AiPlace {
+  /** As the text has it, in backticks: `path:line` or `path:line-line`. */
+  text: string;
+  /** Its path in the version it was found in. */
+  path: string;
+  line: number;
+  side: Side;
+  /** The revision it was found in. */
+  rev: string;
+}
 
 /**
  * How a turn ended: the model finished, the reader stopped it, nobody was watching, it reached
@@ -5718,6 +5732,18 @@ export interface AiStartBody {
   resolution: string;
   scope?: string;
 }
+
+/** What `explain` is asked about: some lines of a file, on one side of the change. */
+export interface AiExplainSubject {
+  /** The file's path as the change lists it; one it does not list is the same on both sides. */
+  path: string;
+  side: Side;
+  from: number;
+  to: number;
+}
+
+/** The longest question a reader may ask. */
+export const MAX_AI_QUESTION_CHARS = 20_000;
 
 /** `POST ai/conversations/:id/turns`. */
 export interface AiReplyBody {
@@ -5793,6 +5819,12 @@ export interface AiSettingsPayload {
   providers: AiProviderInfo[];
   /** Where keys are kept: `file` is one only the user can read, where there is no keychain. */
   keyStorage: "keychain" | "file";
+}
+
+/** `GET /api/ai/provider`: who answers, without looking for what is installed. */
+export interface AiChosenPayload {
+  /** Null when AI is not set up. */
+  provider: { id: AiProviderId; name: string } | null;
 }
 
 /** `PUT /api/ai/settings`: what it leaves out stays. */

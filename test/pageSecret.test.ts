@@ -31,7 +31,7 @@ void test("every AI route refuses a request without the page's secret, and no ot
     return [method, `${s.pr}/${tail.replaceAll(/:\w+/g, "x")}`];
   });
   // Whatever is served under it later is covered from the start.
-  targets.push(["GET", `${origin}/api/ai/settings`]);
+  targets.push(["GET", `${origin}/api/ai/settings`], ["GET", `${origin}/api/ai/provider`]);
   for (const [method, path] of targets) {
     const without: Record<string, string>[] = [
       {},

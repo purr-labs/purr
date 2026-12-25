@@ -129,13 +129,13 @@ describe("comment body constructs that could not previously render", () => {
   it("distinguishes a link purr will open in-app", () => {
     // Whether a GitHub link navigates inside purr or leaves for the browser is
     // otherwise invisible until clicked. See `lib/commentLinkTarget.ts`.
-    expect(decl(ruleBody(".comment-body a.in-purr-link"), "text-decoration")).toContain("dotted");
+    expect(decl(ruleBody(".comment-body .in-purr-link"), "text-decoration")).toContain("dotted");
   });
 
   it("gives the in-app marker a glyph, not only an underline", () => {
     // Checked in a browser: a dotted underline alone is indistinguishable from
     // a solid one at 13px, so the underline cannot be the whole cue.
-    expect(decl(ruleBody(".comment-body a.in-purr-link::after"), "content")).not.toBe("");
+    expect(decl(ruleBody(".comment-body .in-purr-link::after"), "content")).not.toBe("");
   });
 
   it("gives inline code its own surface, not just a different font", () => {

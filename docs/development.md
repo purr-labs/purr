@@ -198,6 +198,7 @@ a draft by hand.
 | `src/mentions.ts`                         | @-mention candidate merge/cache behind `GET .../mentionable`                                                  |
 | `src/wellKnownBots.ts`                    | the always-offered `@copilot`/`@claude`/… list, see [Extra mentionable bots](guide.md#extra-mentionable-bots) |
 | `src/storage.ts`                          | cache inventory, eviction plan/apply, `purr gc`'s report, see [Storage lifecycle](guide.md#storage-lifecycle) |
+| `src/ai/`                                 | who answers questions about code, and the conversations, see [AI features](#ai-features)                      |
 | `src/mergeBox.ts`                         | the pure merge-gate derivation, shared by the read route and the write route's fresh recheck                  |
 | `src/mergeErrors.ts`                      | maps GitHub's merge refusal messages to purr's error codes                                                    |
 | `web/`                                    | the browser UI (React + Vite; `bun install` or `bun run build:web` builds it into `web/dist/`)                |
@@ -223,6 +224,22 @@ a draft by hand.
 | `packages/api-types`                      | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)                     |
 | `web/src/lib/browseColumns.ts`            | the dashboard table's one column list, the label chip width bounds, and the whole-chips-only fit              |
 | `web/src/lib/useMediaQuery.ts`            | a CSS breakpoint read from JS, for the two decisions that must change MARKUP and not just styling             |
+
+### AI features
+
+A feature is one definition in `src/ai/features/` (what it is asked about, the
+instructions, the tools and result types it has, its limits), listed in
+`src/launch.ts`, and its own UI. The rest knows no feature: `providers/` and
+`agents/` run one turn, `tools/` reads the repository at the conversation's
+revisions, and `conversations.ts` owns turns, limits, Stop and what followers
+get. In the web app `queries/ai.ts` starts, follows, replies and stops, and
+`components/ai/AiConversation.tsx` shows any feature's conversation.
+`explain.ts` and `ExplainPanel.tsx` are the first pair.
+
+Every AI route needs the page's secret (`X-Purr-Page`,
+`web/src/lib/pageSecret.ts`). A preset in `agents/presets.ts` counts as limited
+to purr's tools only once that was tried against the real agent; try them all
+again before a release.
 
 `bun run test` runs the suite, including an end-to-end check of the reviewed-state
 rule against a throwaway git repo.

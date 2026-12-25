@@ -1308,3 +1308,60 @@ void test("a provider that no longer stands takes its conversations with it", as
   await assert.rejects(conversations.start(late), refusal("ai-conversation-gone"));
   assert.equal(ai.prompts.length, asked);
 });
+
+void test("an answer that ran to its end says which code it names", async (t) => {
+  const { conversations, owner, repo, request } = world(t, [
+    async function* () {
+      yield says("It is in `src/a");
+      yield says(".ts:3`.");
+    },
+    async function* ({ signal }) {
+      yield says("`src/a.ts:1`");
+      await aborted(signal);
+    },
+    async function* () {
+      yield says("Nowhere: `src/b.ts:1`.");
+    },
+  ]);
+  const started = await conversations.start(request());
+  const first = watch(conversations, owner, started);
+  await first.ended;
+  assert.deepEqual(first.records.slice(2), [
+    {
+      seq: 3,
+      kind: "places",
+      places: [{ text: "src/a.ts:3", path: "src/a.ts", line: 3, side: "RIGHT", rev: repo.after }],
+    },
+    { seq: 4, kind: "end", outcome: "done" },
+  ]);
+
+  const second = conversations.reply(owner, started.conversation, { start: newStart(), text: "?" });
+  const stopped = watch(conversations, owner, second);
+  await until(() => stopped.records.length > 0, "the answer began");
+  conversations.stop(owner, started.conversation, second.turn);
+  await stopped.ended;
+  assert.deepEqual(kinds(stopped.records), ["text", "end"]);
+
+  const third = conversations.reply(owner, started.conversation, { start: newStart(), text: "?" });
+  const none = watch(conversations, owner, third);
+  await none.ended;
+  assert.deepEqual(kinds(none.records), ["text", "end"]);
+});
+
+void test("an answer stays whole when the code it names cannot be looked up", async (t) => {
+  const { conversations, owner, repo, request } = world(t, [
+    async function* () {
+      yield says("`src/a.ts:1`");
+    },
+  ]);
+  const lost = { ...repo, after: "1".repeat(40) };
+  const logged = t.mock.method(console, "error", () => {});
+  const started = await conversations.start(
+    request({ prepare: async () => ({ repo: lost, title: "" }) }),
+  );
+  const { records, ended } = watch(conversations, owner, started);
+  await ended;
+  assert.deepEqual(kinds(records), ["text", "end"]);
+  assert.equal(outcomeOf(records), "done");
+  assert.equal(logged.mock.callCount(), 1);
+});
