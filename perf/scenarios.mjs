@@ -1706,7 +1706,8 @@ export const SCENARIOS = [
           dock.held = dock.panes().map((sc, index, all) => {
             const near = (tr) => Math.abs(offsetOf(sc, tr) - lineAt);
             const row = rowsOf(sc).filter((tr) => inPane(sc, tr)).reduce((a, b) => (a !== null && near(a) <= near(b) ? a : b), null);
-            if (row === null || near(row) > 60) throw new Error("no line near " + lineAt + "px in the pane");
+            // Wrapped lines start far apart; any near one will do, its own offset is what is held.
+            if (row === null || near(row) > 120) throw new Error("no line near " + lineAt + "px in the pane");
             if (index === all.length - 1) {
               const cell = row.querySelector('td.num[data-side="RIGHT"]') ?? row.querySelector("td.num");
               cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); cell.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })); cell.click();
