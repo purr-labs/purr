@@ -1694,6 +1694,10 @@ export const browsePrefix = ["global", "browse"] as const;
 /** Who answers AI questions, and the settings that say so: this machine's, whatever the account. */
 export const aiProviderKey = () => ["global", "ai", "provider"] as const;
 export const aiSettingsKey = () => ["global", "ai", "settings"] as const;
+/** The mutations that change those settings, which no account's reset ends. */
+export const aiSettingsWriteKey = () => [...aiSettingsKey(), "write"] as const;
+export const isAiSettingsWriteKey = (key: readonly unknown[] | undefined): boolean =>
+  key !== undefined && isArea(key, "ai") && key[2] === "settings";
 
 /** Everything of a PR's AI conversations in one binding of it, which they never outlive. */
 const aiPrefix = (ref: PrLocated, incarnation: string | null) =>

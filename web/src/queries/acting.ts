@@ -59,6 +59,7 @@ import {
   prPrefix,
   prOfKey,
   resolvePrKey,
+  isAiSettingsWriteKey,
 } from "./keys.ts";
 import { nextEpochSnapshot } from "./snapshot.ts";
 
@@ -129,14 +130,14 @@ const retireBinding = (pr: string, nextRevision: string): void => {
 };
 
 /**
- * Removes the mutations an account reset ends: non-PR ones (but auth writes)
- * when `global`, and those of the PRs `owns` accepts (but a PR's switch).
+ * Removes the mutations an account reset ends: non-PR ones (but auth writes and those of this
+ * machine's AI settings) when `global`, and those of the PRs `owns` accepts (but a PR's switch).
  */
 export const removeResetMutations = (global: boolean, owns: (pr: string) => boolean): void => {
   const cache = queryClient.getMutationCache();
   for (const mutation of cache.getAll()) {
     const key = mutation.options.mutationKey;
-    if (key?.[0] === "auth" || isActingKey(key)) continue;
+    if (key?.[0] === "auth" || isActingKey(key) || isAiSettingsWriteKey(key)) continue;
     const pr = key === undefined ? null : keyPr(key);
     if (pr === null ? global : owns(pr)) cache.remove(mutation);
   }

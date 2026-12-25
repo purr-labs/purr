@@ -58,6 +58,7 @@ import {
   aiConversationsKey,
   aiProviderKey,
   aiSettingsKey,
+  aiSettingsWriteKey,
   aiStartKey,
   aiTurnKey,
   isArea,
@@ -106,9 +107,21 @@ export const useAiSettings = (): UseQueryResult<AiSettingsPayload> => useQuery(a
 
 export type AiSettingsChange =
   | { kind: "settings"; body: AiSettingsBody }
-  // Read as it is sent, so that the key is in the field it was typed into and nowhere else.
-  | { kind: "key"; provider: AiVendor; read: () => string }
+  | { kind: "key"; provider: AiVendor; take: () => string }
   | { kind: "remove-key"; provider: AiVendor };
+
+/**
+ * The way to hand over a key: what is typed now, for the request to take once. TanStack Query
+ * keeps a mutation's variables after it is over; the key is not in them by then.
+ */
+export const takenOnce = (typed: string): (() => string) => {
+  let held = typed;
+  return () => {
+    const taken = held;
+    held = "";
+    return taken;
+  };
+};
 
 /** Changes the settings; every change answers all of them as they are now. */
 export const useChangeAiSettings = (): UseMutationResult<
@@ -118,6 +131,7 @@ export const useChangeAiSettings = (): UseMutationResult<
 > => {
   const client = useQueryClient();
   return useMutation({
+    mutationKey: aiSettingsWriteKey(),
     networkMode: "always",
     // One after the other: the last answer is then what is saved.
     scope: { id: "ai-settings" },
@@ -126,7 +140,7 @@ export const useChangeAiSettings = (): UseMutationResult<
         return send<AiSettingsPayload>("PUT", "/api/ai/settings", change.body);
       }
       if (change.kind === "key") {
-        const body: AiKeyBody = { provider: change.provider, key: change.read() };
+        const body: AiKeyBody = { provider: change.provider, key: change.take() };
         return send<AiSettingsPayload>("PUT", "/api/ai/key", body);
       }
       return send<AiSettingsPayload>("DELETE", "/api/ai/key", { provider: change.provider });

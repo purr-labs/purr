@@ -525,8 +525,8 @@ export const useMentionUrlResolver = (): ((login: string) => string | undefined)
 
 /**
  * The epoch and mutation part of an account reset: the non-PR epoch and
- * mutations (but auth writes), and those of the PRs `owns` accepts (every PR
- * by default) with their snapshot notices. A PR's acting query and switch
+ * mutations (but those `removeResetMutations` keeps), and those of the PRs
+ * `owns` accepts (every PR by default) with their snapshot notices. A PR's acting query and switch
  * are never touched (`isActingKey`).
  */
 export const nextEpoch = (owns: (pr: string) => boolean = () => true): void => {
