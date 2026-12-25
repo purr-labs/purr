@@ -1359,16 +1359,134 @@ describe("ReviewBar", () => {
       await waitFor(() => expect(isInflight(reviewBodyUploadKey(fixtureRef))).toBe(false));
     });
 
-    it("stays editable in the drawer it began in, also closed and opened again", async () => {
-      const { land } = startUploads();
-      expect(bodyComposer().readOnly).toBe(false);
-      act(() => useUi.setState({ drawerOpen: false }));
-      act(() => useUi.setState({ drawerOpen: true }));
+    it("stays editable while its drawer stays open", async () => {
+      const { setBody, land } = startUploads();
       expect(bodyComposer().readOnly).toBe(false);
       expect(screen.queryByText(FINISHING)).toBeNull();
       expect(actionsDisabled()).toEqual([true, true]);
+      bodyComposer().value += " and on";
       await land();
       await waitFor(() => expect(actionsDisabled()).toEqual([false, false]));
+      expect(bodyComposer().value).toBe(`look ${link} and on`);
+      expect(setBody.mock.calls.map(([body]) => body)).toEqual([`look ${link} and on`]);
+      // Saved: leaving keeps no unsaved copy of it.
+      await go(other);
+      expect(useUi.getState().stash[fixtureRef.locator]?.drafts).toEqual({});
+    });
+
+    describe("in a drawer closed and opened again on its PR", () => {
+      const toggle = (drawerOpen: boolean): void => act(() => useUi.setState({ drawerOpen }));
+      const bodies = (setBody: ReturnType<typeof startUploads>["setBody"]) =>
+        setBody.mock.calls.map(([body]) => body);
+
+      it.each([true, false])(
+        "waits with the typed text, then shows what is saved (uploaded: %s)",
+        async (uploaded) => {
+          const { setBody, land, fail } = startUploads();
+          bodyComposer().value += " and on";
+          toggle(false);
+          toggle(true);
+          expect(bodyComposer().readOnly).toBe(true);
+          expect(bodyComposer().value).toMatch(/^look .* and on$/);
+          expect(screen.getByText(FINISHING)).toBeTruthy();
+          expect(actionsDisabled()).toEqual([true, true]);
+          await (uploaded ? land() : fail());
+          await waitFor(() => expect(bodyComposer().readOnly).toBe(false));
+          const text = `look ${uploaded ? link : ""} and on`;
+          expect(bodyComposer().value).toBe(text);
+          expect(bodies(setBody)).toEqual([text]);
+          expect(actionsDisabled()).toEqual([false, false]);
+          // The box is the reader's again: the next file is this drawer's own.
+          vi.mocked(actions.uploadAttachment).mockReturnValueOnce(new Promise(() => {}));
+          pastePngIntoBody();
+          expect(bodyComposer().value).toContain("Uploading");
+          expect(bodyComposer().readOnly).toBe(false);
+        },
+      );
+
+      it("waits again when closed while it waits", async () => {
+        const { setBody, land } = startUploads();
+        toggle(false);
+        toggle(true);
+        toggle(false);
+        toggle(true);
+        expect(bodyComposer().readOnly).toBe(true);
+        expect(bodyComposer().value).toMatch(/^look /);
+        toggle(false);
+        await land();
+        await waitFor(() => expect(isInflight(reviewBodyUploadKey(fixtureRef))).toBe(false));
+        toggle(true);
+        expect(bodyComposer().readOnly).toBe(false);
+        expect(bodyComposer().value).toBe(`look ${link}`);
+        expect(bodies(setBody)).toEqual([`look ${link}`]);
+      });
+
+      it("also waits after going to the other PR and back", async () => {
+        const { setBody, land } = startUploads();
+        toggle(false);
+        toggle(true);
+        await go(other);
+        await go(fixtureRef);
+        expect(bodyComposer().readOnly).toBe(true);
+        expect(bodyComposer().value).toMatch(/^look /);
+        await land();
+        await waitFor(() => expect(bodyComposer().readOnly).toBe(false));
+        expect(bodyComposer().value).toBe(`look ${link}`);
+        expect(bodies(setBody)).toEqual([`look ${link}`]);
+      });
+
+      it("waits for both of two files, and saves once", async () => {
+        const { setBody, land, fail } = startUploads(2);
+        toggle(false);
+        await land(0);
+        toggle(true);
+        expect(bodyComposer().readOnly).toBe(true);
+        expect(bodyComposer().value).toContain(link);
+        expect(setBody).not.toHaveBeenCalled();
+        await fail(1);
+        await waitFor(() => expect(bodyComposer().readOnly).toBe(false));
+        expect(bodyComposer().value).toBe(`look ${link}`);
+        expect(bodies(setBody)).toEqual([`look ${link}`]);
+      });
+
+      it("keeps the text when saving it fails", async () => {
+        const { setBody, land } = startUploads();
+        setBody.mockRestore();
+        vi.stubGlobal(
+          "fetch",
+          vi.fn((_url: string, init?: RequestInit) =>
+            Promise.resolve(
+              new Response(
+                JSON.stringify(init?.method === "POST" ? { error: "no" } : pendingReview()),
+                {
+                  status: init?.method === "POST" ? 400 : 200,
+                  headers: { "content-type": "application/json" },
+                },
+              ),
+            ),
+          ),
+        );
+        toggle(false);
+        toggle(true);
+        await land();
+        await waitFor(() =>
+          expect(useUi.getState().toast?.message).toMatch(/Saving the review body failed/),
+        );
+        await waitFor(() => expect(bodyComposer().readOnly).toBe(false));
+        expect(bodyComposer().value).toBe(`look ${link}`);
+        toggle(false);
+        toggle(true);
+        expect(bodyComposer().value).toBe(`look ${link}`);
+      });
+
+      it("saves the text as emptied before closing", async () => {
+        const { setBody, land } = startUploads();
+        bodyComposer().value = "";
+        toggle(false);
+        toggle(true);
+        await land();
+        await waitFor(() => expect(bodies(setBody)).toEqual([""]));
+      });
     });
 
     it("ignores a refused file: nothing is uploading", () => {
