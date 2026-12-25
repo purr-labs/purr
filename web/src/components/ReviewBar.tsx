@@ -26,7 +26,6 @@ import {
   discardReview,
   jumpToDraft,
   jumpToPendingComment,
-  overallCommentOf,
   setReviewBody,
   submitReview,
   updateComment,
@@ -398,6 +397,13 @@ const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
+/**
+ * The sheet each PR's overall comment was last written in (its `uploads`), while an upload into the
+ * comment is out: an upload that settles in an older one must not save that one's text.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: the last sheet written in, per PR
+const lastWrittenIn = new Map<string, object>();
+
 const LINK_LEFT_OUT_TOAST =
   "The overall comment was changed while its attachment uploaded, so the attachment's link couldn't be added.";
 
@@ -689,19 +695,25 @@ const ReviewSheet = (): ReactNode => {
 
   // The attachments this sheet is uploading. The registry holds them for the PR: going to another
   // and back ends this sheet, and the next one must still wait for them.
-  const uploads = useRef({ out: 0, owner: actingIdentityKey, release: () => {} });
-  /** Set once this sheet has ended: the overall comment its PR showed then. */
-  const ended = useRef<{ readonly shown: string | undefined } | null>(null);
+  const uploads = useRef({ out: 0, release: () => {} });
+  const ended = useRef(false);
   const uploadOut = useInflight(pr ? reviewBodyUploadKey(pr) : null);
+  const wrote = (): void => {
+    if (pr && isInflight(reviewBodyUploadKey(pr))) lastWrittenIn.set(pr.locator, uploads);
+  };
   const trackUploads = (files: Iterable<File>): void => {
     const accepted = Array.from(files).filter((file) => attachmentRejection(file) === null).length;
     if (accepted === 0 || pr === null) return;
     if (uploads.current.out === 0) {
       const { promise, resolve } = Promise.withResolvers<void>();
-      uploads.current = { out: 0, owner: actingIdentityKey, release: resolve };
-      void runQueued(reviewBodyUploadKey(pr), () => promise);
+      uploads.current = { out: 0, release: resolve };
+      const key = reviewBodyUploadKey(pr);
+      void runQueued(key, () => promise).then(() => {
+        if (!isInflight(key)) lastWrittenIn.delete(pr.locator);
+      });
     }
     uploads.current.out += accepted;
+    wrote();
   };
 
   // This composer persists on blur, so a blur skipped because an upload was in
@@ -713,16 +725,13 @@ const ReviewSheet = (): ReactNode => {
   const attach = useAttachmentPaste(mention.textareaRef, {
     onSettled: (value, origin) => {
       uploads.current.out -= 1;
-      const { out, owner, release } = uploads.current;
+      const { out, release } = uploads.current;
       try {
         if (!origin.pr) return;
         if (ended.current) {
           // Until the last one, the text holds another's placeholder.
           if (out > 0) return;
-          // Text written since in the PR's next sheet is newer than this one's.
-          const before = ended.current.shown;
-          const now = overallCommentOf(origin.pr, owner);
-          if (before !== undefined && now !== undefined && now.trim() !== before.trim()) {
+          if (lastWrittenIn.get(origin.pr.locator) !== uploads) {
             toast(LINK_LEFT_OUT_TOAST);
             return;
           }
@@ -757,9 +766,12 @@ const ReviewSheet = (): ReactNode => {
   // Leaving the PR with the drawer open ends the overall comment's box without a blur: text no
   // blur has handed over yet is kept as the unsaved body of the PR it was typed in.
   const handedOver = useRef<string | null>(null);
+  const isEdited = (box: HTMLTextAreaElement): boolean =>
+    box.value !== (handedOver.current ?? box.defaultValue);
   const keepBody = (): void => {
     const box = mention.textareaRef.current;
-    if (!box || pr === null || box.value === (handedOver.current ?? box.defaultValue)) return;
+    if (!box || pr === null || !isEdited(box)) return;
+    wrote();
     if (attach.uploading) attach.noteValue(box.value);
     else saveDraftFor(pr, reviewBodyDraftKey(actingIdentityKey), box.value);
   };
@@ -771,14 +783,12 @@ const ReviewSheet = (): ReactNode => {
     keepBodyRef.current = keepBody;
   });
   useLayoutEffect(() => {
-    ended.current = null;
+    ended.current = false;
     return () => {
+      ended.current = true;
       keepBodyRef.current();
-      const { out, owner } = uploads.current;
-      ended.current = { shown: out > 0 && pr ? overallCommentOf(pr, owner) : undefined };
     };
-    // One sheet is one PR's (`ReviewBar` keys it).
-  }, [pr?.locator]);
+  }, []);
   const resolvedDrafts = useMemo(
     () => resolveDrafts(drafts, review ?? undefined, session ?? undefined, scope, draftMeta),
     [drafts, draftMeta, review, session, scope],
@@ -979,7 +989,10 @@ const ReviewSheet = (): ReactNode => {
         mentionRef={mention.ref}
         after={mention.popup}
         {...attachHandlers}
+        onInput={wrote}
         onBlur={(blurEvent) => {
+          // Also what no input event told of: the toolbar's edits.
+          if (isEdited(blurEvent.target)) wrote();
           const value = blurEvent.target.value;
           // Never persist an in-flight `![Uploading …]()` placeholder. Hand the
           // value to the hook first: if the drawer closes before the upload
