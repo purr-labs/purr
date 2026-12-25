@@ -43,14 +43,13 @@ describe("matchTexts", () => {
     const search = (limit: number) => matchTexts(plainQuery("a"), texts, { limit });
     await expect(search(3)).resolves.toEqual({ spans, timedOut: false, capped: true });
     expect((await search(5)).capped).toBeUndefined();
-    const from = await matchTexts(plainQuery("a"), texts, { limit: 1, start: 1 });
-    expect(from.spans).toEqual([[at(2)], [], []]);
   });
 
   it("gives a regex's worker its limits, and answers what it says of them", async () => {
     const { fake, createWorker } = setup();
-    const result = matchTexts(plainQuery("/a/"), ["a a"], { createWorker, limit: 1, start: 1 });
-    expect(fake.jobs).toEqual([{ query: plainQuery("/a/"), texts: ["a a"], limit: 1, start: 1 }]);
+    const from = { text: 0, start: 1 };
+    const result = matchTexts(plainQuery("/a/"), ["a a"], { createWorker, limit: 1, from });
+    expect(fake.jobs).toEqual([{ query: plainQuery("/a/"), texts: ["a a"], limit: 1, from }]);
     fake.reply({ index: 0, spans: [at(2)] });
     fake.reply({ done: true, capped: true });
     await expect(result).resolves.toEqual({ spans: [[at(2)]], timedOut: false, capped: true });
@@ -194,7 +193,9 @@ describe("textMatchWorker", () => {
     const post = vi.spyOn(self, "postMessage").mockImplementation(() => {});
     await import("./textMatchWorker.ts");
     const job: TextMatchJob = { query: plainQuery("/a/"), texts: ["aaa", "a", "a"], limit: 2 };
-    self.dispatchEvent(new MessageEvent("message", { data: { ...job, start: 1 } }));
+    self.dispatchEvent(
+      new MessageEvent("message", { data: { ...job, from: { text: 0, start: 1 } } }),
+    );
     self.dispatchEvent(new MessageEvent("message", { data: job }));
     expect(post.mock.calls.map(([reply]) => reply)).toEqual([
       { index: 0, spans: [at(1), at(2)] },

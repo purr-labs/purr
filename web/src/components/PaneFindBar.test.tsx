@@ -9,9 +9,8 @@ const match = { item: "a", block: 0, span: { start: 0, end: 1 } };
 
 it.each<[string, number, number, boolean]>([
   ["2 of 12345", 1, 12_345, false],
-  ["1 of 10,000+", 0, MAX_FIND_MATCHES, true],
-  ["9,999 of 10,000+", 9_998, MAX_FIND_MATCHES, true],
-  ["10,000+ of 10,000+", MAX_FIND_MATCHES, MAX_FIND_MATCHES + 1, true],
+  ["10000 of 10000", 9_999, MAX_FIND_MATCHES, false],
+  ["10,000+", 0, MAX_FIND_MATCHES, true],
 ])("counts %s", (text, current, length, capped) => {
   const find = createPaneFind({ blocks: () => [], touches: () => true, opensOnOthers: true });
   const query = plainQuery("a");
@@ -33,5 +32,5 @@ it.each<[string, number, number, boolean]>([
       onHeight={() => {}}
     />,
   );
-  expect(screen.getByRole("search").textContent).toContain(text);
+  expect(screen.getByRole("search").textContent?.replace(/^\D*/, "")).toBe(text);
 });
