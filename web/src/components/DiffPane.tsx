@@ -4908,7 +4908,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const session = useConsumerSession();
   const activeScope = useUi((state) => state.scope);
   const noteBlob = content.startsWith("commit:") ? targetBlob : content;
-  const fileChanged =
+  const versionUnknown =
     content.startsWith("commit:") &&
     (content !== rowContent ||
       (noteBlob === undefined &&
@@ -4926,7 +4926,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
         ? { noteForm: { ...open, content } }
         : {},
     );
-  }, [side, line, targetPath, content]);
+  }, [side, line, targetPath, content, target.content]);
   const unfinished = useUnfinishedNote(
     unfinishedNoteKey({
       kind: "note",
@@ -4945,7 +4945,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
       if (hasText()) toast(`Unfinished note kept on ${targetPath ?? ""}:${target.line}`);
     };
   }, [target, targetPath, hasText]);
-  // The form stays open until the note is created (`createNote` closes it on
+  // The form stays open until the note is created (`save` closes it on
   // success), so the Add button is the pending surface — and Enter in either
   // input rides the same key, no keyboard-specific guard needed.
   const pr = useUi((state) => state.pr);
@@ -4956,18 +4956,48 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
     unfinished.drop();
     closeNoteForm();
   };
+  const nameRef = useRef<HTMLInputElement | null>(null);
+  const [nameAsked, setNameAsked] = useState(false);
+  const needsName = nameAsked && name.trim() === "";
   const save = (): void => {
     const text = name.trim();
+    if (!text && body.trim()) {
+      setNameAsked(true);
+      nameRef.current?.focus();
+      return;
+    }
     if (!text) {
       closeNoteForm();
       return;
     }
-    if (fileChanged) return;
+    if (versionUnknown) return;
+    const dropSent = unfinished.dropSent();
+    const shownElsewhere =
+      noteBlob !== undefined && targetBlob !== undefined && noteBlob !== targetBlob;
     void createNote(target.side, target.line, text, body.trim() || undefined, {
       path: targetPath,
       ...(noteBlob !== undefined ? { blobSha: noteBlob } : {}),
       ...(sliceScope !== undefined ? { scope: sliceScope } : {}),
-      onSaved: unfinished.dropSent(),
+      onSaved: () => {
+        const dropped = dropSent();
+        const { noteForm: open, path: shownPath, pr: shownPr } = useUi.getState();
+        // Only this form, and only without anything typed since: another may be open by now.
+        if (
+          dropped &&
+          shownPr?.locator === pr?.locator &&
+          open?.side === side &&
+          open.line === line &&
+          open.content === content &&
+          (open.path ?? shownPath) === targetPath
+        ) {
+          closeNoteForm();
+        }
+        if (shownElsewhere) {
+          toast(
+            "Note saved on the version of the file you opened it on, not the one shown now. It's in Notes.",
+          );
+        }
+      },
     });
   };
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
@@ -4990,7 +5020,9 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
       </header>
       <input
         {...NO_AUTOCORRECT}
+        ref={nameRef}
         placeholder="Name (required)"
+        aria-invalid={needsName}
         autoFocus
         value={name}
         onChange={(event) => unfinished.save({ name: event.target.value, body })}
@@ -5003,17 +5035,22 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
         onChange={(event) => unfinished.save({ name, body: event.target.value })}
         onKeyDown={onKeyDown}
       />
-      {fileChanged && (
+      {needsName && (
         <div className={composerErrorClass} role="alert">
-          This file changed while you were writing, so the note can't be added to this line. Copy
-          your text before you cancel.
+          Give the note a name to add it.
+        </div>
+      )}
+      {versionUnknown && (
+        <div className={composerErrorClass} role="alert">
+          The diff moved to another commit while you were writing, and which version of the file
+          this note is for isn't known, so it can't be added. Copy your text before you cancel.
         </div>
       )}
       <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
         <Button onClick={dismiss}>Cancel</Button>
         <Button
           variant="primary"
-          disabled={busy || fileChanged}
+          disabled={busy || versionUnknown}
           aria-busy={busy || undefined}
           onClick={save}
         >

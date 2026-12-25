@@ -2945,14 +2945,18 @@ export const saveUnfinishedNote = (pr: PrLocated, key: string, value: Unfinished
 
 /**
  * Drops it from `pr`'s own tab, active or not. With `sent`, only if the text is still what was
- * sent.
+ * sent. Whether it dropped any.
  */
-export const dropUnfinishedNote = (pr: PrLocated, key: string, sent?: UnfinishedNote): void =>
+export const dropUnfinishedNote = (pr: PrLocated, key: string, sent?: UnfinishedNote): boolean => {
+  let dropped = false;
   patchUnfinishedNotes(pr, (notes) => {
     const kept = notes[key];
     if (sent !== undefined && (kept?.name !== sent.name || kept.body !== sent.body)) return notes;
+    dropped = kept !== undefined;
     return withoutNote(notes, key);
   });
+  return dropped;
+};
 
 /** Drops multiple draft keys in one batch (e.g. orphan pruning after a comment/review delete). */
 export const clearDrafts = (keys: readonly string[]): void => {
