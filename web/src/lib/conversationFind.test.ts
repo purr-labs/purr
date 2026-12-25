@@ -373,6 +373,52 @@ describe("conversation find", () => {
     });
   });
 
+  describe("a slow answer to a typed query", () => {
+    /** Types a query answered only by the returned call: "b", then "c", the reader at "a". */
+    const typeSlowly = async (): Promise<[pane: HTMLElement, answer: () => Promise<void>]> => {
+      layOut({ "a one": 0, "b two": 10, "c two": 20 });
+      const root = await start(item("x", paragraphs("a one", "b two", "c two")), "one");
+      reveal.mockClear();
+      let answer = (_found: TextMatches): void => {};
+      vi.mocked(matchTexts).mockImplementationOnce(
+        () => new Promise((resolve) => (answer = resolve)),
+      );
+      find.typed(plainQuery("/two/"));
+      return [
+        root.parentElement!,
+        async () => {
+          answer({ spans: [[], [{ start: 2, end: 5 }], [{ start: 2, end: 5 }]], timedOut: false });
+          await settle();
+        },
+      ];
+    };
+
+    it("leaves a reader who scrolled meanwhile there, on the first match from there", async () => {
+      const [pane, answer] = await typeSlowly();
+      pane.dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }));
+      pane.dispatchEvent(new Event("scroll"));
+      layOut({ "a one": -20, "b two": -10, "c two": 0 });
+      find.next();
+      expect(find.ranges().current?.toString()).toBe("one");
+      await answer();
+      expect(reveal).not.toHaveBeenCalled();
+      expect(find.getSnapshot().matches).toHaveLength(2);
+      expect(find.ranges().all).toHaveLength(2);
+      expect(find.getSnapshot().current).toBe(1);
+      find.typed(plainQuery("two"));
+      await settle();
+      expect(reveal).toHaveBeenCalledOnce();
+    });
+
+    it("goes to the match when only the pane itself scrolled", async () => {
+      const [pane, answer] = await typeSlowly();
+      pane.dispatchEvent(new Event("scroll"));
+      await answer();
+      expect(reveal).toHaveBeenCalledOnce();
+      expect(find.getSnapshot().current).toBe(0);
+    });
+  });
+
   it("ignores a step while a typed query waits for its answer", async () => {
     await start(item("a", "<p>retry one</p><p>retry two</p>"), "retry");
     reveal.mockClear();
@@ -459,6 +505,18 @@ describe("conversation find", () => {
     expect(find.getSnapshot().current).toBe(3);
     expect(find.ranges().current?.startContainer.textContent).toBe("retry two");
     expect(reveal).not.toHaveBeenCalled();
+  });
+
+  it("keeps the same one of many matches in an item, by its block and place in it", async () => {
+    const lines = Array.from({ length: 50 }, () => "retry retry");
+    const root = await start(item("x", "<p>retry</p>") + item("a", paragraphs(...lines)), "retry");
+    for (let i = 0; i < 62; i++) find.next();
+    const kept = find.ranges().current;
+    expect(find.getSnapshot()).toMatchObject({ current: 62, matches: { length: 101 } });
+    root.insertAdjacentHTML("afterbegin", item("new", "<p>retry</p>"));
+    await vi.waitFor(() => expect(find.getSnapshot().matches).toHaveLength(102));
+    expect(find.getSnapshot().current).toBe(63);
+    expect(find.ranges().current).toBe(kept);
   });
 
   it("steps from the matches shown while a changed page waits to be read", async () => {

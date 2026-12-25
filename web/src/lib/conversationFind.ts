@@ -291,13 +291,10 @@ const indexOfPlace = (
 ): number => {
   const first = matches.findIndex((match) => match.item === place.item);
   if (first === -1) return Math.min(place.index, matches.length - 1);
+  const block = matches[first]!.block - blockInItem(blocks, matches[first]!) + place.blockInItem;
   let end = first;
-  while (end < matches.length && matches[end]!.item === place.item) end++;
-  for (let index = first; index < end; index++) {
-    const match = matches[index]!;
-    if (match.span.start === place.start && blockInItem(blocks, match) === place.blockInItem) {
-      return index;
-    }
+  for (; end < matches.length && matches[end]!.item === place.item; end++) {
+    if (matches[end]!.block === block && matches[end]!.span.start === place.start) return end;
   }
   return Math.min(first + place.nthInItem, end - 1);
 };
@@ -430,8 +427,11 @@ export const createConversationFind = (): ConversationFind => {
   let place: MatchPlace | null = null;
   let frame = 0;
   let run: AbortController | null = null;
-  /** A query was typed and its answer hasn't taken the reader to a match yet. */
-  let goToFirst = false;
+  /**
+   * What the awaited answer to a typed query does: goes to its first match, or only counts and
+   * marks, for a reader who scrolled meanwhile. Null with none awaited.
+   */
+  let awaited: "go" | "stay" | null = null;
   /**
    * Where typing searches from: the top of the pane when the search began, or the match last
    * stepped to. Null once the reader scrolls: the next search begins at what they see then.
@@ -508,10 +508,10 @@ export const createConversationFind = (): ConversationFind => {
       ranges.all,
       matches.map(({ block, span }) => read[block]!.range(span)),
     );
-    const going = goToFirst;
-    goToFirst = false;
+    const asked = awaited;
+    awaited = null;
     matched = read;
-    if (going) {
+    if (asked) {
       place = null;
       if (!origin || !root.contains(origin.startContainer)) origin = topOfPane(read, root);
     }
@@ -524,7 +524,7 @@ export const createConversationFind = (): ConversationFind => {
       { answered: query, matches, current, timedOut: found.timedOut, failed: false },
       all.length === 0 ? NO_RANGES : { all, current: all[current] ?? null },
     );
-    if (going && current !== -1) goTo(current);
+    if (asked === "go" && current !== -1) goTo(current);
   };
 
   /** Carries out the reveal. `found` answers its spec, or is null without one or when that failed. */
@@ -544,7 +544,7 @@ export const createConversationFind = (): ConversationFind => {
     if (spec && found && element && first !== -1) {
       // The bar covers the pane's top: it has to be there before what is in view is measured.
       flushSync(() => publish({ open: true, query: spec, timedOut: false, failed: false }));
-      goToFirst = true;
+      awaited = "go";
       origin = read[first]!.range({ start: 0, end: read[first]!.text.length });
       show(spec, read, found, root);
     } else {
@@ -573,7 +573,7 @@ export const createConversationFind = (): ConversationFind => {
     const going = revealing;
     const query = going ? (going.request.spec ?? plainQuery("")) : snapshot.query;
     if (query.text === "" && !going) {
-      goToFirst = false;
+      awaited = null;
       place = null;
       publish(NO_MATCHES, NO_RANGES);
       return;
@@ -601,13 +601,13 @@ export const createConversationFind = (): ConversationFind => {
         land(going, read, null, here);
         return;
       }
-      goToFirst = false;
+      awaited = null;
       publish({ ...NO_MATCHES, failed: true }, NO_RANGES);
     }
   };
 
   /**
-   * Clears `origin` when the reader scrolls. The pane also scrolls itself (a reveal, a
+   * Clears `origin` when the reader scrolls, who is then not taken to an awaited match either. The pane also scrolls itself (a reveal, a
    * correction for content above), so a scroll is the reader's only right after input that
    * scrolls the pane. One is enough: the rest of the gesture has nothing left to clear.
    */
@@ -637,7 +637,9 @@ export const createConversationFind = (): ConversationFind => {
     scroller.addEventListener(
       "scroll",
       () => {
-        if (performance.now() - scrollInputAt <= SCROLL_AFTER_INPUT_MS) origin = null;
+        if (performance.now() - scrollInputAt > SCROLL_AFTER_INPUT_MS) return;
+        origin = null;
+        if (awaited) awaited = "stay";
       },
       options,
     );
@@ -671,7 +673,7 @@ export const createConversationFind = (): ConversationFind => {
     listening = null;
     scrollInputAt = Number.NEGATIVE_INFINITY;
     origin = null;
-    goToFirst = false;
+    awaited = null;
     place = null;
     blocks = null;
     matched = [];
@@ -680,7 +682,7 @@ export const createConversationFind = (): ConversationFind => {
   const step = (by: 1 | -1): void => {
     const { length } = snapshot.matches;
     // Until a typed query is answered, the matches are the last one's.
-    if (length === 0 || goToFirst) return;
+    if (length === 0 || awaited) return;
     const index = (snapshot.current + by + length) % length;
     origin = ranges.all[index] ?? null;
     goTo(index);
@@ -709,7 +711,7 @@ export const createConversationFind = (): ConversationFind => {
     typed: (query) => {
       cancelReveal();
       if (querySpecKey(query) === querySpecKey(snapshot.query)) return;
-      goToFirst = true;
+      awaited = "go";
       publish({ query, timedOut: false, failed: false });
       void match();
     },
