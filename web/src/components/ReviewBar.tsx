@@ -685,21 +685,34 @@ const ReviewSheet = (): ReactNode => {
 
   /** The text the box was last given or last saved: what it holds then is no new text. */
   const handedOver = useRef<string | null>(null);
-  // The attachments this sheet is uploading. The registry holds them for every sheet of the PR:
-  // this one ends when the reader goes to another PR, and the one they come back to is new.
-  const uploads = useRef({ out: 0, owner: actingIdentityKey, release: () => {} });
-  const ended = useRef(false);
+  // The attachments uploading from this sheet's box, and whether that box has closed since. The
+  // registry holds them for every sheet of the PR: going to another PR and back mounts a new one.
+  const uploads = useRef({
+    out: 0,
+    owner: actingIdentityKey,
+    boxClosed: false,
+    release: () => {},
+  });
+  /** The box a file was last put in. Its uploads settle there, also when another has opened. */
+  const uploadBox = useRef<HTMLTextAreaElement | null>(null);
   const uploadOut = useInflight(pr ? reviewBodyUploadKey(pr) : null);
   const [leftUploading, setLeftUploading] = useState(uploadOut);
-  if (leftUploading && !uploadOut) setLeftUploading(false);
-  /** An earlier sheet's upload will still write this text: until it has, there is nothing to edit. */
+  const left = uploadOut && (leftUploading || !open);
+  if (left !== leftUploading) setLeftUploading(left);
+  /** A closed box's upload will still write this text: until it has, there is nothing to edit. */
   const waiting = leftUploading && uploadOut;
   const trackUploads = (files: Iterable<File>): void => {
+    uploadBox.current = mention.textareaRef.current;
     const accepted = Array.from(files).filter((file) => attachmentRejection(file) === null).length;
     if (accepted === 0 || pr === null) return;
     if (uploads.current.out === 0) {
       const { promise, resolve } = Promise.withResolvers<void>();
-      uploads.current = { out: 0, owner: actingIdentityKey, release: resolve };
+      uploads.current = {
+        out: 0,
+        owner: actingIdentityKey,
+        boxClosed: false,
+        release: resolve,
+      };
       void runQueued(reviewBodyUploadKey(pr), () => promise);
     }
     uploads.current.out += accepted;
@@ -711,18 +724,21 @@ const ReviewSheet = (): ReactNode => {
   // every settle for exactly this reason. The replay goes under the binding the
   // file was pasted under: once the PR is bound otherwise, the body is kept as
   // that user's unsaved body instead of being written as the new binding.
-  const attach = useAttachmentPaste(mention.textareaRef, {
+  const attach = useAttachmentPaste(uploadBox, {
     onSettled: (value, origin) => {
       uploads.current.out -= 1;
-      const { out, owner, release } = uploads.current;
+      const { out, owner, boxClosed, release } = uploads.current;
       try {
         if (origin.pr === null) return;
-        if (ended.current) {
+        if (boxClosed) {
           const writer = origin.binding ? origin.binding.identityKey : owner;
           saveDraftFor(origin.pr, reviewBodyDraftKey(writer), value);
         }
         // Until the last one, the text holds another's placeholder.
-        if (out === 0) void setReviewBody(value, origin.pr, origin.binding ?? undefined);
+        if (out === 0) {
+          if (!boxClosed) handedOver.current = value;
+          void setReviewBody(value, origin.pr, origin.binding ?? undefined);
+        }
       } finally {
         if (out === 0) release();
       }
@@ -751,28 +767,32 @@ const ReviewSheet = (): ReactNode => {
     : attach.handlers;
   // Leaving the PR with the drawer open ends the overall comment's box without a blur: text no
   // blur has handed over yet is kept as the unsaved body of the PR it was typed in. With an upload
-  // out it is kept as it stands, and kept again as the upload settles.
+  // out, closing the drawer does too: the box opened next shows it while it waits, and it is kept
+  // again as the upload settles.
   const keepBody = (): void => {
+    const { out, owner } = uploads.current;
+    if (out > 0) {
+      if (pr === null || !uploadBox.current) return;
+      uploads.current.boxClosed = true;
+      saveDraftFor(pr, reviewBodyDraftKey(owner), uploadBox.current.value);
+      return;
+    }
     const box = mention.textareaRef.current;
     if (!box || pr === null || box.value === (handedOver.current ?? box.defaultValue)) return;
-    if (attach.uploading) attach.noteValue(box.value);
-    const owner = attach.uploading ? uploads.current.owner : actingIdentityKey;
-    saveDraftFor(pr, reviewBodyDraftKey(owner), box.value);
+    saveDraftFor(pr, reviewBodyDraftKey(actingIdentityKey), box.value);
   };
-  useLayoutEffect(() => {
-    if (open) handedOver.current = null;
-  }, [open]);
   const keepBodyRef = useRef(keepBody);
   useLayoutEffect(() => {
     keepBodyRef.current = keepBody;
   });
   useLayoutEffect(() => {
-    ended.current = false;
+    if (!open) return undefined;
+    handedOver.current = null;
     return () => {
-      ended.current = true;
-      keepBodyRef.current();
+      if (uploads.current.out > 0) keepBodyRef.current();
     };
-  }, []);
+  }, [open]);
+  useLayoutEffect(() => () => keepBodyRef.current(), []);
   const shownBody = shownReviewBody(drafts, actingIdentityKey, review ?? undefined);
   const shownText = shownBody?.text ?? "";
   // While it waits, and as the wait ends, the box shows what the upload saved or kept.
@@ -782,10 +802,10 @@ const ReviewSheet = (): ReactNode => {
     const follows = waiting || waited.current;
     waited.current = waiting;
     const box = bodyRef.current;
-    if (!follows || !box) return;
+    if (!open || !follows || !box) return;
     if (box.value !== shownText) box.value = shownText;
     handedOver.current = shownText;
-  }, [waiting, shownText, bodyRef]);
+  }, [open, waiting, shownText, bodyRef]);
   const resolvedDrafts = useMemo(
     () => resolveDrafts(drafts, review ?? undefined, session ?? undefined, scope, draftMeta),
     [drafts, draftMeta, review, session, scope],
