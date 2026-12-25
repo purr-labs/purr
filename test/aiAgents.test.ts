@@ -54,7 +54,7 @@ const codexWith = (features: string, servers: string, version = "0.200.0"): stri
     *) echo codex-cli ${version};;
   esac`;
 
-const FEATURES = `printf '%s\\n' 'shell_tool   stable   true' 'brand_new   under development   true' \\
+const FEATURES = `printf '%s\\n' 'shell_tool   stable   true' 'brand-new   under development   true' \\
   'web_search_cached   deprecated   false' 'old   removed   true'`;
 const SERVERS = `echo '[{"name":"clickup","x":1},{"name":"my server"}]'`;
 
@@ -196,7 +196,7 @@ void test("each agent that can be is held to purr's tools", async (t) => {
   });
   assert.equal(config.web_search, "disabled");
   // Also one that purr never heard of.
-  assert.deepEqual(config.features, { shell_tool: false, brand_new: false });
+  assert.deepEqual(config.features, { shell_tool: false, "brand-new": false });
 
   const copilot = await launch(t, "copilot", path);
   assert.deepEqual(copilot.args, [
@@ -220,7 +220,14 @@ void test("each agent that can be is held to purr's tools", async (t) => {
 void test("Codex is not started when purr cannot tell what it would bring", async (t) => {
   const codexes = [
     ...["exit 1", "echo '{}'", "echo nonsense"].map((servers) => codexWith(FEATURES, servers)),
-    ...["exit 1", "echo nonsense"].map((features) => codexWith(features, SERVERS)),
+    ...[
+      "exit 1",
+      "true",
+      "echo nonsense",
+      // One it can read, and one it cannot.
+      `${FEATURES}; echo 'other   maybe   on'`,
+      `${FEATURES}; echo 'other true'`,
+    ].map((features) => codexWith(features, SERVERS)),
   ];
   for (const codex of codexes) {
     const path = programs(t, { npx: "exit 0", codex });
@@ -230,6 +237,12 @@ void test("Codex is not started when purr cannot tell what it would bring", asyn
       codex,
     );
   }
+});
+
+void test("Codex may have everything turned off already", async (t) => {
+  const allOff = codexWith("echo 'shell_tool   stable   false'", SERVERS);
+  const { env } = await launch(t, "codex", programs(t, { npx: "exit 0", codex: allOff }));
+  assert.deepEqual(JSON.parse(env["CODEX_CONFIG"] ?? "").features, {});
 });
 
 void test("OpenCode is not started when anything but purr's tools is left to it", async (t) => {

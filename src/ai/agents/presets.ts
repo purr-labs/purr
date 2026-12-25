@@ -75,14 +75,19 @@ const claudeLogin = (from: NodeJS.ProcessEnv): RegExp => {
 };
 
 /**
- * The features Codex would run with here. All are turned off: with none of them it still answers
- * from purr's tools, and one that a later version adds is off too.
+ * The features Codex would run with here, null when a line of its list says anything else. All are
+ * turned off: with none of them it still answers from purr's tools, and one that a later version
+ * adds is off too.
  */
-const codexFeatures = (printed: string): string[] =>
-  printed.split("\n").flatMap((line) => {
-    const [, name, stage] = /^(\w+)\s+(\S.*?)\s+true$/.exec(line.trim()) ?? [];
-    return name === undefined || stage === "removed" ? [] : [name];
+const codexFeatures = (printed: string): string[] | null => {
+  const lines = printed.split("\n").filter((line) => line.trim() !== "");
+  const rows = lines.map((line) => /^(\S+)\s{2,}(\S.*?)\s{2,}(true|false)$/.exec(line.trim()));
+  if (rows.length === 0 || rows.includes(null)) return null;
+  return rows.flatMap((row) => {
+    const [, name = "", stage, on] = row ?? [];
+    return on === "true" && stage !== "removed" ? [name] : [];
   });
+};
 
 const codexServers = z.array(z.object({ name: z.string() }));
 
@@ -100,7 +105,7 @@ const codexConfig = async ({ ask }: LockdownContext): Promise<Record<string, unk
     servers = null;
   }
   // It would start with them all on.
-  if (features.length === 0 || servers === null) {
+  if (features === null || servers === null) {
     throw new ProviderError(
       "purr could not tell what Codex has turned on, so it did not start it.",
       "codex-unknown",

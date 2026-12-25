@@ -19,6 +19,7 @@ import {
   type NewSessionResponse,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
+  type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 import { z } from "zod";
 
@@ -75,6 +76,8 @@ interface Running {
   endCalls: () => Promise<void>;
   /** Whether it can still be asked. */
   isAlive: () => boolean;
+  /** Whether it was ended for leaving the mode that keeps it to purr's tools. */
+  hasLeft: () => boolean;
   /** Ends it and everything it holds. May be called again. */
   end: () => Promise<void>;
 }
@@ -103,11 +106,22 @@ const permit = (
 const labelOf = (title: string): string =>
   title.replaceAll(/\s+/g, " ").trim().slice(0, MAX_LABEL_CHARS);
 
-/** The mode a session is in, which agents tell in either of two places; null when it has none. */
-const modeOf = ({ modes, configOptions }: NewSessionResponse): string | null => {
-  const option = configOptions?.find(({ category }) => category === "mode");
-  const chosen = option && "currentValue" in option ? option.currentValue : null;
-  return modes?.currentModeId ?? (typeof chosen === "string" ? chosen : null);
+/** The modes `options` say a session is in: one, unless the agent has several or none. */
+const modesIn = (options: NewSessionResponse["configOptions"]): unknown[] =>
+  (options ?? [])
+    .filter(({ category }) => category === "mode")
+    .map((option) => ("currentValue" in option ? option.currentValue : null));
+
+/** The modes a session that was made is in, which agents tell in either of two places. */
+const modesOf = ({ modes, configOptions }: NewSessionResponse): unknown[] => [
+  ...(modes ? [modes.currentModeId] : []),
+  ...modesIn(configOptions),
+];
+
+/** The modes `update` says a session is in from now on; none when it is about something else. */
+const modesAfter = (update: SessionUpdate): unknown[] => {
+  if (update.sessionUpdate === "current_mode_update") return [update.currentModeId];
+  return update.sessionUpdate === "config_option_update" ? modesIn(update.configOptions) : [];
 };
 
 const count = z.number().nullish();
@@ -164,7 +178,7 @@ const openSession = (
             const given = await tool.call(input, signal);
             const current = said.at(-1);
             if (!given.refused && current) {
-              current.answer += `\n[${given.text} ${JSON.stringify(input)}]\n`;
+              current.answer += `\n[${given.text} ${JSON.stringify(given.data)}]\n`;
             }
             return given;
           },
@@ -176,6 +190,12 @@ const openSession = (
     new ProviderError(
       `${name} did not start. Check in a terminal that it works, and its command in settings.`,
       "not-started",
+    );
+
+  const notHeld = (): ProviderError =>
+    new ProviderError(
+      `purr could not limit ${name} to purr's own tools, so it stopped it.`,
+      "other-mode",
     );
 
   /** Starts the agent; whatever was started is ended again when that fails or `signal` aborts. */
@@ -190,6 +210,8 @@ const openSession = (
       return ended;
     };
     const over = AbortSignal.any([signal, AbortSignal.timeout(START_MS)]);
+    /** Whether its session left the mode it is held in. */
+    let left = false;
     try {
       const folder = await mkdtemp(join(tmpdir(), "purr-agent-"));
       ends.push(() => rm(folder, { recursive: true, force: true }));
@@ -211,6 +233,13 @@ const openSession = (
             ? { outcome: { outcome: "cancelled" } }
             : permit(params, (title) => asksForTools && namesTool(title, toolNames)),
         )
+        // Whether or not it is being asked: an agent may change its mode by itself.
+        .onNotification(methods.client.session.update, ({ params }) => {
+          if (mode === undefined || modesAfter(params.update).every((now) => now === mode)) return;
+          left = true;
+          connection.close(new Error("the agent left its mode"));
+          void end();
+        })
         .connect(ndJsonStream(agent.input, agent.output));
       ends.push(async () => connection.close());
       let alive = true;
@@ -273,11 +302,9 @@ const openSession = (
           })
           .start(options),
       );
-      if (mode !== undefined && modeOf(session.newSessionResponse) !== mode) {
-        throw new ProviderError(
-          `purr could not limit ${name} to purr's own tools, so it did not ask it.`,
-          "other-mode",
-        );
+      const modes = modesOf(session.newSessionResponse);
+      if (mode !== undefined && (modes.length === 0 || modes.some((now) => now !== mode))) {
+        throw notHeld();
       }
       let timer: NodeJS.Timeout | undefined;
       const tooLate = new Promise<never>((_resolve, reject) => {
@@ -300,10 +327,12 @@ const openSession = (
         },
         endCalls: server.endCalls,
         isAlive: () => alive && !connection.signal.aborted,
+        hasLeft: () => left,
         end,
       };
     } catch (error) {
       await end();
+      if (left) throw notHeld();
       if (error instanceof ProviderError) throw error;
       if (isSignedOut(error)) throw signedOut();
       throw notStarted();
@@ -435,6 +464,7 @@ const openSession = (
     } catch (error) {
       if (signal.aborted) return;
       if (error instanceof ProviderError) throw error;
+      if (current.hasLeft()) throw notHeld();
       if (isSignedOut(error)) throw signedOut();
       throw current.isAlive()
         ? new ProviderError(`${name} could not answer. Try again.`, "agent-error")

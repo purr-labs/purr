@@ -104,6 +104,7 @@ void test("only who has the token gets anything, and only by POST", async (t) =>
   assert.equal(host, `127.0.0.1:${port}`);
   // A browser's request, even of a page that knows the token.
   assert.equal((await post(server.url, { origin })).status, 403);
+  assert.equal((await post(server.url, { origin, authorization: "" })).status, 403);
   assert.equal((await post(server.url, { origin: "null" })).status, 403);
   assert.equal((await post(server.url, { host: `purr.example:${port}` })).status, 403);
   assert.equal((await post(`${origin}/other`)).status, 404);

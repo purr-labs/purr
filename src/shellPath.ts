@@ -134,12 +134,16 @@ export const probeShell = (
         DISABLE_AUTO_UPDATE: "true",
       },
     });
+    // One that hangs would otherwise outlive purr: the timer below ends with it.
+    const onExit = (): void => killGroup(child);
+    process.once("exit", onExit);
     let out = "";
     let settled = false;
     const finish = (probe: ShellProbe | null): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      process.off("exit", onExit);
       // Whatever the shell does next, nothing waits for it.
       killGroup(child);
       resolve(probe);

@@ -325,7 +325,7 @@ export const createAiSettings = (
               defaultCommand: preset.command,
               installed: isInstalled(preset, command, found),
               restricted: isRestricted(preset, command),
-              checkedWith: preset.cli?.oldest ?? null,
+              checkedWith: isRestricted(preset, command) ? (preset.cli?.oldest ?? null) : null,
               confirmed: isConfirmed(settings, preset),
             };
           }),
