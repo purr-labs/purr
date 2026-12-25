@@ -4916,7 +4916,7 @@ const AwaitedNoteForm = (): null => {
 
 /**
  * Gives up the note form `path` awaits once its diff is in hand and reads otherwise: a push can
- * replace the revision while it loads. `file` is what that diff shows of the path.
+ * replace the revision while it loads. `file` is what the pane shows of the path.
  */
 const LostNoteForm = ({
   path,
@@ -9338,6 +9338,28 @@ const drawsHiddenMarkdown = (
   mode: RenderedDiffViewMode,
 ): boolean => whitespaceOnly && mode === "rendered" && isMarkdownFilename(path);
 
+/** That file, from what the session knows of it: its diff has no entry to draw it from. */
+const hiddenMarkdownFile = (
+  session: SessionWithRanges | undefined,
+  scope: string,
+  path: string,
+): DiffFile => {
+  const sessionFile = session ? fileInScope(session, scope, path) : null;
+  return {
+    oldPath: sessionFile?.oldPath ?? path,
+    path: sessionFile?.path ?? path,
+    oldBlob: null,
+    newBlob: sessionFile?.blob ?? null,
+    status: sessionFile?.status ?? "modified",
+    binary: false,
+    hunks: [],
+    displayPath: path,
+    additions: 0,
+    deletions: 0,
+    whitespace: "hidden",
+  };
+};
+
 /**
  * One file's diff body: the empty/binary/whitespace states plus the actual
  * unified/split diff table — everything below a file's header. Reused by the
@@ -9828,20 +9850,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   // `file` is only ever from `diff.data`; the second test narrows it for `diffRevs`.
   if (!file || !diff.data) {
     if (diff.data && whitespaceOnly && isMarkdownFilename(path)) {
-      const sessionFile = session ? fileInScope(session, scope, path) : null;
-      const syntheticMdFile: DiffFile = {
-        oldPath: sessionFile?.oldPath ?? path,
-        path: sessionFile?.path ?? path,
-        oldBlob: null,
-        newBlob: sessionFile?.blob ?? null,
-        status: sessionFile?.status ?? "modified",
-        binary: false,
-        hunks: [],
-        displayPath: path,
-        additions: 0,
-        deletions: 0,
-        whitespace: "hidden",
-      };
+      const syntheticMdFile = hiddenMarkdownFile(session, scope, path);
       if (drawsHiddenMarkdown(path, whitespaceOnly, markdownMode)) {
         return (
           <BlameGutterContext.Provider value={blameGutter}>
@@ -10968,6 +10977,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     ({ noteForm }) => noteForm?.awaitsRows === true && noteForm.path === path,
   );
   const markdownMode = useUi((state) => state.markdownDiffMode);
+  const drawsHidden = drawsHiddenMarkdown(path, diff.data?.whitespaceOnly ?? false, markdownMode);
   const viewedKey = dir === null ? path : `dir:${dir}`;
   const hasContent = dir !== null || file !== null || gate.collapsed;
 
@@ -11027,9 +11037,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       dir={dir}
       hasContent={hasContent}
       isCollapsed={dir === null && gate.collapsed}
-      hasFileRows={
-        file !== null || drawsHiddenMarkdown(path, diff.data?.whitespaceOnly ?? false, markdownMode)
-      }
+      hasFileRows={file !== null || drawsHidden}
       isPlaceholderData={diff.isPlaceholderData}
       findDoc={findDoc}
       findReady={findReady}
@@ -11062,7 +11070,13 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         if (!path) return <EmptyState>Select a file</EmptyState>;
         return (
           <FileAnnotationsProvider scope={scope}>
-            {awaitsNoteForm && <LostNoteForm path={path} fetched={!gate.collapsed} file={file} />}
+            {awaitsNoteForm && (
+              <LostNoteForm
+                path={path}
+                fetched={!gate.collapsed}
+                file={file ?? (drawsHidden ? hiddenMarkdownFile(session.data, scope, path) : null)}
+              />
+            )}
             <FolderMovesContext.Provider value={movesContextValue}>
               <PlaceBlock>
                 <ScopeContextBanner scope={scope} />
