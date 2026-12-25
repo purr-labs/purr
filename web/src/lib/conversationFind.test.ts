@@ -6,7 +6,7 @@ import {
   createConversationFind,
   type ConversationFind,
 } from "./conversationFind.ts";
-import { displayedBlocks, FIND_EXPAND_EVENT } from "./paneFind.ts";
+import { displayedBlocks, FIND_EXPAND_EVENT, MAX_FIND_MATCHES } from "./paneFind.ts";
 import { cancelNav } from "../navTransaction.ts";
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
 import { matchTexts, TextMatchError, type TextMatches } from "./textMatch.ts";
@@ -336,6 +336,19 @@ describe("conversation find", () => {
       root.firstElementChild!.append("more");
       await nextFrame();
       expect(matchTexts).not.toHaveBeenCalled();
+    });
+
+    it("goes to an item's first match past the ones kept", async () => {
+      const root = makeRoot(
+        item("a", `<p>${"retry ".repeat(MAX_FIND_MATCHES + 1)}</p>`) +
+          item("b", "<p>no</p><p>say retry retry</p>"),
+      );
+      find.attach(root, reveal);
+      find.revealItem({ locator: fixtureRef.locator, item: "b", spec: plainQuery("retry") });
+      await nextFrame();
+      await settle();
+      expect(find.getSnapshot()).toMatchObject({ open: true, current: MAX_FIND_MATCHES });
+      expect(reveal.mock.lastCall?.[0]).toMatchObject({ startOffset: 4, endOffset: 9 });
     });
 
     it("keeps the reader's own search when it only scrolls", async () => {

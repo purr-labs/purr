@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { beginNav, currentNav, resetNav } from "../navTransaction.ts";
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
-import { createPaneFind, displayedBlocks, type PaneFind } from "./paneFind.ts";
+import { createPaneFind, displayedBlocks, MAX_FIND_MATCHES, type PaneFind } from "./paneFind.ts";
 
 /** What a reveal showed: whether its text was still in the page, and which paragraph it was in. */
 interface Shown {
@@ -62,6 +62,43 @@ afterEach(() => {
   detach();
   resetNav();
   document.body.replaceChildren();
+});
+
+describe("more matches than are kept", () => {
+  const dense = `<p>${"retry ".repeat(MAX_FIND_MATCHES + 5)}</p>`;
+
+  it("keeps the first, and says there are more", async () => {
+    root.innerHTML = dense;
+    find.open();
+    find.typed(plainQuery("retry"));
+    await settle();
+    expect(find.getSnapshot()).toMatchObject({ capped: true, current: 0 });
+    expect(find.ranges().all).toHaveLength(MAX_FIND_MATCHES);
+  });
+
+  it("keeps the one gone to past them, also once the text is read again", async () => {
+    root.innerHTML = `${dense}<p>retry</p><p>retry</p>`;
+    goTo(2);
+    await settle();
+    const landed = (): void => {
+      expect(find.getSnapshot()).toMatchObject({ capped: true, current: MAX_FIND_MATCHES });
+      expect(find.ranges().all).toHaveLength(MAX_FIND_MATCHES + 1);
+      expect(find.ranges().current?.startContainer.parentElement).toBe(root.children[2]);
+    };
+    expect(shown).toEqual([{ connected: true, paragraph: 2 }]);
+    landed();
+    root.append(document.createElement("p"));
+    await settle();
+    landed();
+  });
+
+  it("says nothing of a limit that is only reached", async () => {
+    root.innerHTML = `<p>${"retry ".repeat(MAX_FIND_MATCHES)}</p>`;
+    find.open();
+    find.typed(plainQuery("retry"));
+    await settle();
+    expect(find.getSnapshot().capped).toBe(false);
+  });
 });
 
 describe("a reveal whose bar changes the page as it opens", () => {
