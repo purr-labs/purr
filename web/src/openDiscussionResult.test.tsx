@@ -1,8 +1,9 @@
 // Going to a result of the Discussion search: through the search panel's own keys, into the
 // Conversation pane, the diff, the review drawer and the Artifacts tab as the app shows them.
 
+import { createContext, useContext } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationCommentPayload, ReviewPayload } from "@purr/api-types";
 
@@ -154,11 +155,18 @@ afterEach(() => {
   queryClient.clear();
 });
 
+/** Whether the sign-in screen has the PR's place. */
+const SignedOut = createContext(false);
+
 const App = () => {
   const inspector = useUi((state) => state.inspector.open);
+  const inCommitTab = useUi((state) => state.activeCommit !== null);
+  const signedOut = useContext(SignedOut);
+  const active = useUi((state) => state.panels.active);
+  if (inCommitTab || signedOut) return null;
   return (
     <>
-      <DiffPane panelId={useUi((state) => state.panels.active)} />
+      <DiffPane panelId={active} />
       {inspector && <Inspector />}
       <ReviewBar />
       <SearchPanel />
@@ -1294,6 +1302,14 @@ describe("going to an artifact", () => {
         () => useUi.setState({ pr: { ...fixtureRef, locator: "other", number: 8 } }),
       ],
       [
+        "a commit tab",
+        false,
+        () =>
+          useUi.setState({
+            activeCommit: { repoPath: "octo/purr", oid: "c1oid0000000000", tab: "tab-1" },
+          }),
+      ],
+      [
         "another result",
         false,
         () => openDiscussionResult(rowTo({ kind: "thread", thread, commentId: "PRRC_1" }), plain),
@@ -1304,7 +1320,30 @@ describe("going to an artifact", () => {
       await ask();
       if (fails) expect(await screen.findByText(/Couldn't load artifacts/)).toBeTruthy();
       act(leave);
-      expect(request()).toBeNull();
+      await waitFor(() => expect(request()).toBeNull());
+    });
+
+    it("is forgotten when the sign-in screen takes the PR's place", async () => {
+      const { rerender } = show({});
+      await ask();
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <SignedOut value>
+            <App />
+          </SignedOut>
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(request()).toBeNull());
+    });
+
+    it("outlives the second mount StrictMode makes", async () => {
+      configure({ reactStrictMode: true });
+      try {
+        show({});
+        await ask();
+      } finally {
+        configure({ reactStrictMode: false });
+      }
     });
 
     it("opens after Retry while the tab stays open", async () => {

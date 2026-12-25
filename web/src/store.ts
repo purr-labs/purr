@@ -3257,16 +3257,7 @@ export const openArtifact = (key: string, fingerprint?: string): void => {
   setInspectorTab("artifacts");
 };
 
-// A request the tab hasn't answered yet goes with the tab: it must not open on a later visit.
-useUi.subscribe((state, previous) => {
-  if (state.artifactsOpenRequest === null) return;
-  const shown = ({ inspector }: UiState): boolean =>
-    inspector.open && inspector.tab === "artifacts";
-  const left = shown(previous) && !shown(state);
-  if (left || state.pr?.locator !== previous.pr?.locator) clearArtifactsOpenKey();
-});
-
-/** The Artifacts tab has consumed (or cannot find) the key `openArtifact` set. */
+/** The Artifacts tab has consumed, can't find or no longer waits for what `openArtifact` asked. */
 export const clearArtifactsOpenKey = (): void => {
   useUi.setState({ artifactsOpenRequest: null });
 };

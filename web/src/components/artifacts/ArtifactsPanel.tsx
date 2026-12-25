@@ -3,7 +3,7 @@
 // its locator), so what is open and the filter start afresh for each PR. While an artifact is
 // open, the list folds into the switcher's bar and the reader takes the rest of the height.
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { css, sva } from "styled-system/css";
 import {
@@ -109,6 +109,20 @@ export const ArtifactsPanel = (): ReactNode => {
 
   // A Conversation card row's request to open one artifact (consumed once, below).
   const request = useUi((state) => state.artifactsOpenRequest);
+  // An unanswered one goes with the panel, whatever takes it off the screen, and never opens later.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      const unanswered = useUi.getState().artifactsOpenRequest;
+      // Asked a moment later: StrictMode mounts the panel again at once.
+      queueMicrotask(() => {
+        if (mounted.current || useUi.getState().artifactsOpenRequest !== unanswered) return;
+        clearArtifactsOpenKey();
+      });
+    };
+  }, []);
   // A request made on another PR (left unanswered when the user moved on) is not this panel's.
   const requestedKey = request !== null && request.locator === pr?.locator ? request.key : null;
   const fingerprint = request?.fingerprint;
@@ -148,9 +162,8 @@ export const ArtifactsPanel = (): ReactNode => {
   // discovery answer the card row came from (a list cached on an earlier visit, refetched as the
   // tab mounts), so the key is cleared only once a read made since the tab mounted has settled
   // without it (a row gone upstream leaves the tab's default, with no notice), or failed. A search
-  // result's request outlives a failure, for Retry: the store drops it as the reader leaves the
-  // tab, so it can't surprise a later load either. Clearing the store is the one side effect, so this is an effect
-  // and not a render-time adjustment.
+  // result's request outlives a failure, for Retry; it goes with the panel (above). Clearing the store is the
+  // one side effect, so this is an effect and not a render-time adjustment.
   useEffect(() => {
     if (foreignRequest) {
       clearArtifactsOpenKey();
