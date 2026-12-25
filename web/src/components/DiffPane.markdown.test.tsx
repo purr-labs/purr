@@ -1238,6 +1238,44 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     },
   );
 
+  it.each([
+    ["shows", "blob-head", true],
+    ["gives up", "blob-earlier", false],
+  ])(
+    "%s a form awaiting a file whose only changes are hidden whitespace, by what it reads",
+    async (_name, content, shows) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => new Promise<Response>(() => {})),
+      );
+      useUi.setState({
+        hideWhitespace: true,
+        noteForm: { path: MD_PATH, side: "RIGHT", line: 3, content, awaitsRows: true },
+      });
+      renderMdPane({
+        hideWhitespace: true,
+        session: makeSession({
+          base: "base-sha",
+          head: "head-sha",
+          headFiles: [makeFile(MD_PATH, { blob: "blob-head" })],
+        }),
+        diffResponse: {
+          revs: { left: "base-sha", right: "head-sha" },
+          files: [],
+          whitespaceOnly: true,
+        },
+      });
+      // Its rows wait for the blobs.
+      await act(async () => {});
+      expect(document.querySelector("[data-md-rendered]")).toBeNull();
+      expect(useUi.getState().noteForm !== null).toBe(shows);
+      expect(useUi.getState().toast !== null).toBe(!shows);
+      act(() => seedMdBlobs(HEAD_MD, HEAD_MD));
+      await waitFor(() => expect(document.querySelector("[data-md-rendered]")).not.toBeNull());
+      expect(document.querySelector("[data-note-form]") !== null).toBe(shows);
+    },
+  );
+
   describe("where a file opens", () => {
     const ROW_PX = 28;
     const PANE_PX = 600;
