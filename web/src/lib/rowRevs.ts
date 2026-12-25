@@ -26,10 +26,10 @@ export const commitContent = (side: Side, revs: RowRevs | null): string => {
 /** Whether a side of the rows reads `content`, by the blob the diff names for it or its commit. */
 export const rowsRead = (
   { side, content }: { readonly side: Side; readonly content: string },
-  file: Pick<DiffFile, "oldBlob" | "newBlob">,
+  file: Pick<DiffFile, "oldBlob" | "newBlob"> | null,
   revs: RowRevs | null,
 ): boolean =>
-  content === (side === "LEFT" ? file.oldBlob : file.newBlob) ||
+  content === (side === "LEFT" ? file?.oldBlob : file?.newBlob) ||
   content === commitContent(side, revs);
 
 export const RowRevsContext = createContext<RowRevs | null>(null);

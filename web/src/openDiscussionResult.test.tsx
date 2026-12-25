@@ -9,6 +9,7 @@ import type { ConversationCommentPayload, ReviewPayload } from "@purr/api-types"
 
 import {
   discardDraft,
+  dropAwaitedNoteForm,
   jumpToNote,
   jumpToSearchResult,
   jumpToThread,
@@ -34,6 +35,7 @@ import {
 import { selectSearchOpen } from "./lib/searchTabs.ts";
 import { queryClient } from "./queryClient.ts";
 import { artifactContentKey, artifactsKey, artifactsNewestKey } from "./queries/keys.ts";
+import { diffQuery } from "./queries/diff.ts";
 import { diffKey, notesKey, reviewKey, sessionKey } from "./queries.ts";
 import { clearFlashTimer } from "./reviewNavigation.ts";
 import {
@@ -1412,6 +1414,102 @@ describe("going to a note still being typed", () => {
       expect(document.activeElement).toBe(idle ? nameField() : input());
     },
   );
+
+  it.each([true, false])(
+    "opens in the diff when its form is open in the trace search covers (split: %s)",
+    async (split) => {
+      showNotes([[place(), "retry typed"]]);
+      act(() =>
+        useUi.setState({
+          noteForm: { ...place(), panelId: "rabbit-hole" },
+        }),
+      );
+      await settle();
+      expect(nameField()).toBeNull();
+      await go("retry typed", { ctrlKey: split });
+      await waitFor(() => expect(nameField()?.value).toBe("retry typed"));
+      await waitFor(() => expect(document.activeElement).toBe(nameField()));
+      expect(texts()).toEqual({ [keyOf(place())]: "retry typed" });
+    },
+  );
+
+  it.each([
+    ["the file reads otherwise", true],
+    ["the file has gone", false],
+  ])("gives up a form whose rows never come, and says so: %s", async (_name, holds) => {
+    const on = place({ content: THEN });
+    showNotes([[on, "retry earlier"]]);
+    const key = diffKey(fixtureRef, "unbound", "c1", PATH, FULL_CONTEXT, true);
+    queryClient.removeQueries({ queryKey: key });
+    const answer = Promise.withResolvers<Response>();
+    const others = fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: RequestInfo | URL, init?: RequestInit) =>
+        (url instanceof Request ? url.url : String(url)).includes("/diff?")
+          ? answer.promise
+          : others(url, init),
+      ),
+    );
+    await go("retry earlier");
+    await settle();
+    expect(useUi.getState()).toMatchObject({ scope: "c1", toast: null });
+    expect(useUi.getState().noteForm).not.toBeNull();
+    const [file] = DIFF.files;
+    const pushed = {
+      ...DIFF,
+      files: holds ? [{ ...file, oldBlob: "blob-base", newBlob: "blob-pushed" }] : [],
+    };
+    await act(async () =>
+      answer.resolve(
+        new Response(JSON.stringify(pushed), { headers: { "content-type": "application/json" } }),
+      ),
+    );
+    await waitFor(() => expect(useUi.getState().noteForm).toBeNull());
+    expect(useUi.getState().toast?.message).toBe(
+      `${PATH}:3 isn't in this pull request's changes as it was when you wrote there. Your unsaved note is kept.`,
+    );
+    expect(nameField()).toBeNull();
+    expect(texts()).toEqual({ [keyOf(on)]: "retry earlier" });
+    expect(screen.getByRole("option", { name: /retry earlier/ })).toBeTruthy();
+  });
+
+  it("waits for a diff that is being asked for again", async () => {
+    showNotes([[place({ content: THEN }), "retry earlier"]]);
+    const key = diffKey(fixtureRef, "unbound", "c1", PATH, FULL_CONTEXT, true);
+    const [file] = DIFF.files;
+    const reads = (newBlob: string) => ({
+      ...DIFF,
+      files: [{ ...file, oldBlob: "blob-base", newBlob }],
+    });
+    act(() => void queryClient.setQueryData(key, reads("blob-older")));
+    const asked = diffQuery(fixtureRef, "unbound", "c1", PATH, FULL_CONTEXT, true);
+    void queryClient.prefetchQuery({ ...asked, staleTime: 0 });
+    expect(queryClient.getQueryState(key)?.fetchStatus).toBe("fetching");
+    await go("retry earlier");
+    await settle();
+    expect(nameField()).toBeNull();
+    expect(useUi.getState()).toMatchObject({ scope: "c1", toast: null });
+    act(() => void queryClient.setQueryData(key, reads(THEN)));
+    await waitFor(() => expect(nameField()?.value).toBe("retry earlier"));
+  });
+
+  it("isn't given up for what another pane's file reads", async () => {
+    const SLOW = "src/slow.ts";
+    showNotes([[place({ path: SLOW }), "retry slow"]]);
+    act(() => seedDiff("head", "blob-base", "blob-other"));
+    await go("retry slow", { ctrlKey: true });
+    await settle();
+    expect(useUi.getState().panels.panels).toHaveLength(2);
+    expect(useUi.getState()).toMatchObject({ path: SLOW, toast: null });
+    expect(useUi.getState().noteForm).not.toBeNull();
+  });
+
+  it("gives up only a form that waits", () => {
+    act(() => openNoteForm("RIGHT", 3));
+    act(() => dropAwaitedNoteForm());
+    expect(useUi.getState()).toMatchObject({ noteForm: { side: "RIGHT", line: 3 }, toast: null });
+  });
 
   it("finds a line of a deleted file, which has no path on the right", async () => {
     showNotes([[place({ path: GONE, side: "LEFT", content: "blob-gone" }), "retry deleted"]]);
