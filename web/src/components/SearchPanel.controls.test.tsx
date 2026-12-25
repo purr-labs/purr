@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { SearchResult } from "@purr/api-types";
+import { MAX_QUERY_LENGTH } from "@purr/search-query";
 
 import { queryClient } from "../queryClient.ts";
 import { sessionKey } from "../queries.ts";
@@ -158,6 +159,26 @@ describe("the query's options", () => {
     expect(screen.getByText(/^Invalid regex: /)).toBeTruthy();
     expect(asked).toHaveLength(1);
   });
+
+  it.each(["Changed lines", "+ Context", "Whole tree", "Discussion"])(
+    "says that a text is too long to search, and keeps all of it (%s)",
+    async (mode) => {
+      renderPanel();
+      fireEvent.click(screen.getByRole("radio", { name: mode }));
+      const long = "x".repeat(MAX_QUERY_LENGTH + 1);
+      await searchFor(long);
+      const reason = `Search takes at most ${MAX_QUERY_LENGTH} characters.`;
+      expect(screen.getByText(reason)).toBeTruthy();
+      expect(input().value).toBe(long);
+      expect(asked).toEqual([]);
+      act(() => openFindUses(long));
+      await settle();
+      expect(screen.getByText(reason)).toBeTruthy();
+      expect(asked).toEqual([]);
+      await searchFor("x".repeat(MAX_QUERY_LENGTH));
+      expect(screen.queryByText(reason)).toBeNull();
+    },
+  );
 
   it("are reached by Tab, and a mouse press on one leaves the focus in the input", () => {
     renderPanel();
@@ -435,6 +456,20 @@ describe("a filled-in search", () => {
     await searchFor("other");
     expect(pressed()).toEqual([true, true, true]);
     expect(asked.at(-1)).toEqual({ q: "other", case: "1", word: "1", regex: "1" });
+  });
+
+  it("keeps its mode while its query is edited, until the reader picks another", async () => {
+    useUi.setState({ searchMode: "discussion" });
+    renderPanel();
+    act(() => openFindUses("widget"));
+    await settle();
+    const mode = (name: string): string | null =>
+      screen.getByRole("radio", { name }).getAttribute("aria-pressed");
+    await searchFor(String.raw`/\bwidgets\b/`);
+    expect(mode("Whole tree")).toBe("true");
+    expect(asked.at(-1)).toEqual({ q: String.raw`/\bwidgets\b/` });
+    fireEvent.click(screen.getByRole("radio", { name: "Discussion" }));
+    expect(mode("Discussion")).toBe("true");
   });
 
   it("a toggle pressed on it starts from what it shows, and is remembered", () => {

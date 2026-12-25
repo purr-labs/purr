@@ -40,12 +40,17 @@ import {
   seedSession,
   testRef,
 } from "../test/fixtures.tsx";
+import { layOutResults, ROW_PX, scrollList } from "../test/resultList.ts";
 import { DiscussionResults } from "./DiscussionResults.tsx";
 import { StaticMarkdown } from "./DiscussionPreview.tsx";
 import { SearchPanel } from "./SearchPanel.tsx";
 
+/** Tells every live `ResizeObserver` that what it observes changed size. */
+const resized = new Set<() => void>();
+
 /** Reports every element as `width` wide, as soon as it is observed. */
 const stubSizes = (width: number): void => {
+  resized.clear();
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -57,11 +62,13 @@ const stubSizes = (width: number): void => {
       observe(target: Element): void {
         this.live = true;
         const entry = { target, contentRect: new DOMRect(0, 0, width, 200) };
-        queueMicrotask(() => {
+        const report = (): void => {
           if (!this.live) return;
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only what is read
           act(() => this.callback([entry as unknown as ResizeObserverEntry], this as never));
-        });
+        };
+        resized.add(report);
+        queueMicrotask(report);
       }
       unobserve(): void {}
       disconnect(): void {
@@ -288,6 +295,104 @@ describe("the Discussion mode", () => {
     expect(screen.queryByText(/Still loading/)).toBeNull();
   });
 
+  describe("where the list is scrolled to", () => {
+    const tenComments = Array.from({ length: 10 }, (_, i) => comment(`${i}`, `retry ${i}`, i));
+    const show10 = async (
+      artifacts: Parameters<typeof show>[0] = {},
+    ): Promise<ReturnType<typeof layOutResults>> => {
+      const layout = layOutResults(100);
+      show({ review: { conversation: tenComments }, ...artifacts });
+      await rowWith("retry 9");
+      await waitFor(() => expect(selected()).toContain("retry 0"));
+      return layout;
+    };
+
+    it.each([
+      ["the first row of a list scrolled slightly", 0, 10],
+      ["a row cut by the list's top edge", 1, 30],
+      ["a row cut by the list's bottom edge", 6, 30],
+    ])("a double-click on %s lands on it: the list doesn't move", async (_name, at, top) => {
+      const list = (await show10()).list();
+      press("ArrowDown");
+      press("ArrowDown");
+      scrollList(list, top);
+      const row = rows()[at]!;
+      fireEvent.click(row, { detail: 1 });
+      expect(row.getAttribute("aria-selected")).toBe("true");
+      expect(list.scrollTop).toBe(top);
+      fireEvent.doubleClick(row, { detail: 2 });
+      expect(activated.mock.calls[0]![0].id).toBe(`comment:${at}`);
+      press("ArrowDown");
+      press("ArrowUp");
+      expect(list.scrollTop).toBeLessThanOrEqual(at * ROW_PX);
+      expect(list.scrollTop + 100).toBeGreaterThanOrEqual((at + 1) * ROW_PX);
+    });
+
+    it("starts at the top again for another text, after a click", async () => {
+      const list = (await show10()).list();
+      scrollList(list, 100);
+      fireEvent.click(rows()[9]!);
+      act(() => updateSearch({ query: "retr" }));
+      await waitFor(() => expect(selected()).toContain("retry 0"));
+      expect(list.scrollTop).toBe(0);
+    });
+
+    describe("when artifact rows arrive above the selected note", () => {
+      const arrive = async (before: (list: HTMLElement) => void): Promise<HTMLElement> => {
+        let answer!: (payload: ArtifactSearchPayload) => void;
+        searchArtifacts = () => new Promise((resolve) => (answer = resolve));
+        const layout = await show10({
+          notes: [makeNote({ name: "retry: note" })],
+          artifacts: [makeArtifact()],
+        });
+        await waitFor(() => expect(answer).toBeTypeOf("function"));
+        scrollList(layout.list(), 120);
+        fireEvent.click(rows()[10]!);
+        before(layout.list());
+        const matches = [21, 22, 23].map((line) => matchOf({ line }));
+        answer({ ...nothing, matches, total: 3 });
+        await rowWith("retry in artifact");
+        expect(selected()).toContain("retry: note");
+        return layout.list();
+      };
+
+      it("keeps it in view", async () => {
+        // Its last row is now the fourteenth.
+        expect((await arrive(() => {})).scrollTop).toBe(14 * ROW_PX - 100);
+      });
+
+      it("leaves the list alone if the reader had scrolled away", async () => {
+        expect((await arrive((list) => scrollList(list, 40))).scrollTop).toBe(40);
+      });
+
+      it("leaves the list alone while as much of it shows as before", async () => {
+        // Cut by the bottom edge, and pressed there: a second press must find it.
+        const layout = await show10();
+        const list = layout.list();
+        scrollList(list, 30);
+        fireEvent.click(rows()[6]!);
+        setReview({ conversation: [...tenComments, comment("10", "retry 10", 10)] });
+        await rowWith("retry 10");
+        expect(list.scrollTop).toBe(30);
+      });
+    });
+
+    it("keeps the selected row in view as the panel shrinks, unless the reader scrolled away", async () => {
+      const layout = await show10();
+      const list = layout.list();
+      fireEvent.click(rows()[4]!);
+      const shrink = (height: number): void => {
+        layout.height = height;
+        for (const report of resized) report();
+      };
+      shrink(70);
+      expect(list.scrollTop).toBe(5 * ROW_PX - 70);
+      scrollList(list, 100);
+      shrink(40);
+      expect(list.scrollTop).toBe(100);
+    });
+  });
+
   it("selects the nearest row when the selected comment is deleted; Enter opens that one, once", async () => {
     const [a, b, c] = [
       comment("a", "retry a", 1),
@@ -324,12 +429,25 @@ describe("the Discussion mode", () => {
     expect(selected()).toContain("retry queued");
   });
 
+  it("starts at the first row when a query typed before a tab switch is searched after it", async () => {
+    show({
+      body: "retry: description",
+      review: { conversation: [comment("a", "retry other", 1)] },
+    });
+    fireEvent.click(await rowWith("retry other"));
+    fireEvent.change(input(), { target: { value: "retr" } });
+    act(() => openTab(testRef(42)));
+    act(() => openTab(fixtureRef));
+    await rowWith("retry other");
+    await waitFor(() => expect(selected()).toContain("description"));
+  });
+
   it("waits for a remembered artifact result, and drops the selection for another text", async () => {
     let answer!: (payload: ArtifactSearchPayload) => void;
     searchArtifacts = () => new Promise((resolve) => (answer = resolve));
     const id = `artifact:art1:${matchOf().fingerprint}:12`;
     openSearch();
-    updateSearch({ selected: id });
+    updateSearch({ selected: id, selectedFor: "retry" });
     show({ body: "retry: other description", artifacts: [makeArtifact()] });
     await rowWith("description");
     await waitFor(() => expect(answer).toBeTypeOf("function"));

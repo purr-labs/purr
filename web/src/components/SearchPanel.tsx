@@ -37,7 +37,13 @@ import {
   type SearchRefusal,
   type SearchStatus,
 } from "../lib/searchSheet.ts";
-import { codeResultId, isLeftResult, resultLineHtml, resultRowKind } from "../lib/searchResults.ts";
+import {
+  codeResultId,
+  isLeftResult,
+  resultLineHtml,
+  resultRowKind,
+  resultSource,
+} from "../lib/searchResults.ts";
 import {
   searchTabKey,
   selectSearch,
@@ -45,10 +51,10 @@ import {
   selectSearchToggles,
   type SearchTab,
 } from "../lib/searchTabs.ts";
-import { showInList } from "../lib/showInList.ts";
 import type { PanelMode } from "../lib/uiState.ts";
 import { useBlobHighlight, type HighlightRepoRef } from "../lib/useBlobHighlight.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
+import { useSelectedInView } from "../lib/useSelectedInView.ts";
 import { useCommitDetail, useSearch, useSession } from "../queries.ts";
 import {
   closeSearch,
@@ -383,6 +389,20 @@ const BACKGROUND_HIGHLIGHT = { priority: "background" } as const;
 const resultSign = (kind: SearchResult["kind"]): string =>
   kind === "add" ? "+" : kind === "del" ? "−" : "";
 
+const responseKeys = new WeakMap<SearchResponse, number>();
+let lastResponseKey = 0;
+
+/**
+ * A React key for one answer. TanStack keeps the answer itself through a refetch that returns the
+ * same, so that keeps its key too.
+ */
+const responseKey = (response: SearchResponse | undefined): number => {
+  if (response === undefined) return 0;
+  const key = responseKeys.get(response) ?? ++lastResponseKey;
+  responseKeys.set(response, key);
+  return key;
+};
+
 interface Group {
   path: string;
   results: SearchResult[];
@@ -561,7 +581,7 @@ const SearchGroup = ({
   );
   const scopeFile = useMemo(() => fileOf(group.path), [fileOf, group.path]);
   const generated = Boolean(scopeFile?.generated);
-  const leftPath = delResult ? (delResult.oldPath ?? (scopeFile?.oldPath || group.path)) : null;
+  const leftPath = delResult && revs ? resultSource(delResult, revs).path : null;
   const leftBlob = delResult?.blob ?? "";
   const rightBlob = rightResult?.blob ?? "";
 
@@ -730,7 +750,7 @@ const OpenSearchPanel = ({
   focusedFor: RefObject<number>;
   onActivate: typeof openDiscussionResult;
 }): ReactNode => {
-  const { query, selected, scope: currentScope, include, exclude } = tab;
+  const { query, selected, selectedFor, scope: currentScope, include, exclude } = tab;
   const mode = useUi(selectSearchMode);
   const toggles = useUi(selectSearchToggles);
   const ctx = useUi((state) => state.searchCtx);
@@ -749,7 +769,7 @@ const OpenSearchPanel = ({
   ).data;
 
   // What is searched. New text, in the query or a file filter, waits for typing to pause, and what
-  // changed with it (a prefill's mode, or a prefill's mode and options ending) waits too: the old
+  // changed with it (a prefill's mode, or its options ending) waits too: the old
   // query never runs with them. Everything else is searched at once.
   const [typing, setTyping] = useState(false);
   const wanted = useMemo(
@@ -861,10 +881,9 @@ const OpenSearchPanel = ({
   const listId = useId();
   const reasonId = useId();
   const optionId = useCallback((index: number) => `${listId}-${index}`, [listId]);
-  // Groups remount (invisible, observing afresh) when the response changes.
-  // The key is the response's content, so a refetch that returns the same
-  // results keeps the groups, their focus and their highlighting.
-  const resultSetKey = useMemo(() => JSON.stringify(search.data ?? null), [search.data]);
+  // Groups remount (invisible, observing afresh) when the response changes. A refetch that returns
+  // the same results keeps the groups, their focus and their highlighting.
+  const resultSetKey = responseKey(search.data);
 
   const commitFiles = activeCommit ? (commitDetail?.files ?? null) : null;
   const fileOf = useCallback(
@@ -916,9 +935,11 @@ const OpenSearchPanel = ({
   const select = useCallback(
     (index: number): void => {
       const result = orderedResults[index];
-      if (result) updateSearch({ selected: codeResultId(result) });
+      if (result) {
+        updateSearch({ selected: codeResultId(result), selectedFor: params.query.text });
+      }
     },
-    [orderedResults],
+    [orderedResults, params],
   );
 
   // The last selection found among the results, and the search it was found in.
@@ -928,8 +949,7 @@ const OpenSearchPanel = ({
   useLayoutEffect(() => {
     if (!actionable) return;
     const last = lastSelected.current;
-    const sameQuery = last === null || last.params.query.text === params.query.text;
-    if (sameQuery && selectedIndex >= 0) {
+    if (selectedFor === params.query.text && selectedIndex >= 0) {
       lastSelected.current = { params, index: selectedIndex };
       return;
     }
@@ -937,16 +957,16 @@ const OpenSearchPanel = ({
     const index = refetched ? Math.min(last.index, orderedResults.length - 1) : 0;
     lastSelected.current = { params, index };
     select(index);
-  }, [actionable, params, selected, selectedIndex, orderedResults, select]);
+  }, [actionable, params, selected, selectedFor, selectedIndex, orderedResults, select]);
 
-  useLayoutEffect(() => {
-    if (!actionable || selectedIndex < 0) return;
-    const list = resultsRef.current;
-    const row = document.getElementById(optionId(selectedIndex));
-    if (list && row) showInList(list, row, selectedIndex === 0);
-    // Only a new selection or search scrolls: a refetch leaves the list where the reader put it.
-    // oxlint-disable-next-line react/exhaustive-deps
-  }, [actionable, params, selected]);
+  const press = useSelectedInView(resultsRef, {
+    rowId: selectedIndex >= 0 ? optionId(selectedIndex) : undefined,
+    first: selectedIndex === 0,
+    selected,
+    search: params,
+    rows: orderedResults,
+    usable: actionable,
+  });
 
   const openResult = (index: number, { split }: { split: boolean }): void => {
     const result = orderedResults[index];
@@ -955,7 +975,11 @@ const OpenSearchPanel = ({
   };
 
   const selectRow = (index: number): void => {
-    if (actionable) select(index);
+    const result = orderedResults[index];
+    if (actionable && result) {
+      press(codeResultId(result));
+      select(index);
+    }
     inputRef.current?.focus({ preventScroll: true });
   };
 
@@ -1034,13 +1058,13 @@ const OpenSearchPanel = ({
                 value={query}
                 onChange={(event) => {
                   const next = event.target.value;
-                  // Another query ends a prefill's mode and options; a space the search trims off
-                  // doesn't.
+                  // Another query ends a prefill's options, not its mode; a space the search trims
+                  // off ends neither.
                   const same = next.trim() === query.trim();
                   setTyping(true);
                   updateSearch({
                     query: next,
-                    ...(same ? {} : { modeOverride: null, toggleOverride: null }),
+                    ...(same ? {} : { toggleOverride: null }),
                   });
                 }}
                 onKeyDown={onQueryKeyDown}
@@ -1134,6 +1158,7 @@ const OpenSearchPanel = ({
             searchable={badQuery === null}
             settled={searched === wanted}
             selected={selected}
+            selectedFor={selectedFor}
             listId={listId}
             keys={discussionKeys}
             onActiveOption={setDiscussionOption}

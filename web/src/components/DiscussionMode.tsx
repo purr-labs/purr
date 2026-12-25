@@ -15,9 +15,9 @@ import { querySpecKey, type SearchQuerySpec } from "@purr/search-query";
 import { Button } from "@/ui";
 
 import type { DiscussionRow } from "../lib/discussionSearch.ts";
-import { showInList } from "../lib/showInList.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useDiscussionSearch, type DiscussionSearch } from "../lib/useDiscussionSearch.ts";
+import { useSelectedInView } from "../lib/useSelectedInView.ts";
 import { updateSearch } from "../store.ts";
 import { DiscussionPreview } from "./DiscussionPreview.tsx";
 import { DiscussionResults } from "./DiscussionResults.tsx";
@@ -132,6 +132,9 @@ const standIn = (before: readonly string[], now: readonly string[], lost: string
   return 0;
 };
 
+const selectRow = (id: string | null, { text }: SearchQuerySpec): void =>
+  updateSearch({ selected: id, selectedFor: text });
+
 /**
  * Keeps one row selected. Another text starts from its first; otherwise the selection stays while
  * its row exists or may still arrive. When the same search loses it, what is now in its place
@@ -142,27 +145,27 @@ const useKeptSelection = (
   usable: boolean,
   query: SearchQuerySpec,
   selected: string | null,
+  selectedFor: string | null,
 ): void => {
   const { rows, awaits } = search;
-  const last = useRef<{ text: string; key: string; ids: readonly string[] } | null>(null);
+  const last = useRef<{ key: string; ids: readonly string[] } | null>(null);
   useLayoutEffect(() => {
     if (!usable) return;
-    const { text } = query;
     const key = querySpecKey(query);
     const ids = rows.map(({ id }) => id);
     const before = last.current;
-    if (selected !== null && (before === null || before.text === text)) {
+    if (selected !== null && selectedFor === query.text) {
       if (ids.includes(selected)) {
-        last.current = { text, key, ids };
+        last.current = { key, ids };
         return;
       }
       if (awaits(selected)) return;
     }
     const lost = selected !== null && before?.key === key && before.ids.includes(selected);
     const next = ids[lost ? standIn(before.ids, ids, selected) : 0] ?? null;
-    last.current = { text, key, ids };
-    if (next !== selected) updateSearch({ selected: next });
-  }, [usable, query, rows, selected, awaits]);
+    last.current = { key, ids };
+    if (next !== selected || (next !== null && selectedFor !== query.text)) selectRow(next, query);
+  }, [usable, query, rows, selected, selectedFor, awaits]);
 };
 
 export const DiscussionMode = ({
@@ -170,6 +173,7 @@ export const DiscussionMode = ({
   searchable,
   settled,
   selected,
+  selectedFor,
   listId,
   keys,
   onActiveOption,
@@ -182,6 +186,8 @@ export const DiscussionMode = ({
   /** Whether `query` is what the reader has typed by now. */
   settled: boolean;
   selected: string | null;
+  /** The query text `selected` was chosen in. */
+  selectedFor: string | null;
   listId: string;
   keys: Ref<ResultKeys>;
   onActiveOption: (option: ActiveOption) => void;
@@ -192,13 +198,13 @@ export const DiscussionMode = ({
   const search = useDiscussionSearch(query, asking);
   const { rows } = search;
   // What a row's own events read, so that no row renders because these change.
-  const latest = useRef({ usable: false, onActivate });
+  const latest = useRef({ usable: false, query, onActivate });
   // Rows of an earlier search, or of texts changed since, can't be used.
   const usable = asking && settled && search.current;
   useLayoutEffect(() => {
-    latest.current = { usable, onActivate };
-  }, [usable, onActivate]);
-  useKeptSelection(search, usable, query, selected);
+    latest.current = { usable, query, onActivate };
+  }, [usable, query, onActivate]);
+  useKeptSelection(search, usable, query, selected, selectedFor);
 
   const index = useMemo(() => rows.findIndex(({ id }) => id === selected), [rows, selected]);
   const optionId = useCallback((at: number) => `${listId}-${at}`, [listId]);
@@ -215,33 +221,37 @@ export const DiscussionMode = ({
     () => ({
       move: (by) => {
         const row = rows[Math.max(0, Math.min(index + by, rows.length - 1))];
-        if (usable && row) updateSearch({ selected: row.id });
+        if (usable && row) selectRow(row.id, query);
       },
       open: (options) => {
         const row = rows[index];
         if (usable && row) onActivate(row, options);
       },
     }),
-    [rows, index, usable, onActivate],
+    [rows, index, usable, query, onActivate],
   );
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const press = useSelectedInView(listRef, {
+    rowId: activeId,
+    first: index === 0,
+    selected,
+    search: query,
+    rows,
+    usable,
+  });
   const select = useCallback(
     (id: string): void => {
-      if (latest.current.usable) updateSearch({ selected: id });
+      if (latest.current.usable) {
+        press(id);
+        selectRow(id, latest.current.query);
+      }
       focusInput();
     },
-    [focusInput],
+    [focusInput, press],
   );
   const activate = useCallback((row: DiscussionRow, options: { split: boolean }): void => {
     if (latest.current.usable) latest.current.onActivate(row, options);
   }, []);
-
-  const listRef = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    const row = activeId === undefined ? null : document.getElementById(activeId);
-    if (usable && listRef.current && row) showInList(listRef.current, row, index === 0);
-    // Only a new selection or search scrolls: rows that arrive leave the list where the reader put it.
-    // oxlint-disable-next-line react/exhaustive-deps
-  }, [usable, query, selected]);
 
   // The row is always one of those shown now; only which one waits for the selection to rest.
   const rested = useDebouncedValue(selected, PREVIEW_SETTLE_MS);

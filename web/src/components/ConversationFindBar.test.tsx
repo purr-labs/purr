@@ -95,7 +95,6 @@ describe("ConversationFindBar", () => {
     expect(tooltip.textContent).toBe("Find in conversation");
     openBar();
     expect(document.activeElement).toBe(input());
-    expect(input().maxLength).toBe(MAX_QUERY_LENGTH);
   });
 
   it("counts the matches and steps with Enter, Shift+Enter and the buttons", async () => {
@@ -120,6 +119,13 @@ describe("ConversationFindBar", () => {
   it("says what is wrong with a query, a slow regex and a failed worker", async () => {
     renderPane();
     openBar();
+    const long = "x".repeat(MAX_QUERY_LENGTH + 1);
+    type(long);
+    expect(status()).toBe("Too long");
+    // Refused, not cut: no input limit would say that some of a pasted text is gone.
+    expect(input().value).toBe(long);
+    expect(input().maxLength).toBe(-1);
+
     type("/(/");
     expect(status()).toBe("Invalid regex");
     expect(input().getAttribute("aria-invalid")).toBe("true");

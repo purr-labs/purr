@@ -53,10 +53,10 @@ export interface ParsedQuery {
 export const parseQuery = (query: string | SearchQuerySpec | null): ParsedQuery => {
   const spec = typeof query === "string" ? plainQuery(query) : query;
   if (spec === null || spec.text === "") throw new SearchQueryError("q is required");
-  if (spec.text.length > MAX_QUERY_LENGTH) {
+  const problem = queryProblem(spec);
+  if (problem?.kind === "too-long") {
     throw new SearchQueryError(`q must be at most ${MAX_QUERY_LENGTH} characters`);
   }
-  const problem = queryProblem(spec);
   if (problem?.kind === "invalid-regex") {
     throw new SearchQueryError(`invalid regex: ${problem.reason}`);
   }

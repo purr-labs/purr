@@ -13,13 +13,15 @@ export interface SearchTab {
   readonly query: string;
   /** The selected result's id. */
   readonly selected: string | null;
+  /** The query text it was selected in: among the results of another it says nothing. */
+  readonly selectedFor: string | null;
   readonly scope: string;
   /** Files to include and exclude, as typed; "" for every file and none. */
   readonly include: string;
   readonly exclude: string;
   /**
    * The mode a prefill asked for, over the remembered `searchMode`; null once the reader picks a
-   * mode or types.
+   * mode. Editing the prefilled query keeps it.
    */
   readonly modeOverride: PanelMode | null;
   /**
@@ -75,6 +77,7 @@ export const searchFromView = (s: UiState): SearchTab => ({
   open: false,
   query: "",
   selected: null,
+  selectedFor: null,
   scope: s.scope,
   include: includeOf(
     s.activeCommit !== null
