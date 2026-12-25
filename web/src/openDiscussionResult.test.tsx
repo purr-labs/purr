@@ -1043,7 +1043,7 @@ describe("going to a draft", () => {
         useUi.setState({ view, draftMeta: meta });
         show({ drafts: texts });
         const editor = (): HTMLTextAreaElement | null =>
-          document.querySelector(".comment-row.composer textarea");
+          document.querySelector(`${inDiff} [data-draft="true"] textarea`);
         await open(texts[first]!);
         await waitFor(() => expect(editor()?.value).toBe(texts[first]));
         await settle();
