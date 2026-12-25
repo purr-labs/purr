@@ -1674,11 +1674,15 @@ export const SCENARIOS = [
       const page = (body) => evaluate(`(async () => { ${HELPERS}\n${body}\n})()`);
       await page(String.raw`
         await until(() => pane());
-        // An earlier scenario may leave the Inspector open: a narrower pane wraps lines taller than
-        // the room the cases below leave them.
+        // Earlier scenarios may leave the Inspector or a split open. The cases below start from one
+        // pane, wide enough that wrapped lines fit the room they are given.
         if (document.querySelector("aside[data-inspector]")) {
           for (let i = 0; i < 2 && document.querySelector("aside[data-inspector]"); i++) { document.getElementById("insp-toggle").click(); await wait(300); }
           await until(() => !document.querySelector("aside[data-inspector]"));
+        }
+        for (let open = document.querySelectorAll("[data-diff-root]").length; open > 1; open--) {
+          [...document.querySelectorAll("[data-dock-tab-close]")].at(-1).click();
+          await until(() => document.querySelectorAll("[data-diff-root]").length === open - 1);
         }
         await loadAllInView();
         await setContext("3 lines");
