@@ -3,13 +3,16 @@
 // of the AI settings.
 import type { ServerResponse } from "node:http";
 
-import type {
-  AiKeyBody,
-  AiProviderBody,
-  AiReplyBody,
-  AiSettingsBody,
-  AiStartBody,
-  AiTurnRecord,
+import {
+  AI_AGENTS,
+  AI_VENDORS,
+  type AiKeyBody,
+  type AiProviderBody,
+  type AiReplyBody,
+  type AiSettingsBody,
+  type AiStartBody,
+  type AiTurnRecord,
+  type AiVendorBody,
 } from "@purr/api-types";
 import { z } from "zod";
 
@@ -34,16 +37,28 @@ const replyBody: z.ZodType<AiReplyBody> = z.strictObject({
   text: z.string().trim().min(1).max(MAX_QUESTION_CHARS),
 });
 
-const vendor = z.enum(["anthropic", "openai"]);
+const vendor = z.enum(AI_VENDORS);
+
+const agent = z.enum(AI_AGENTS);
+
+const provider = z.union([vendor, agent]);
 
 const settingsBody = z.strictObject({
-  provider: vendor.nullable().optional(),
+  provider: provider.nullable().optional(),
   models: z.partialRecord(vendor, z.string()).optional(),
+  agents: z
+    .partialRecord(
+      agent,
+      z.strictObject({ command: z.string().optional(), confirmed: z.string().optional() }),
+    )
+    .optional(),
 });
 
 const keyBody: z.ZodType<AiKeyBody> = z.strictObject({ provider: vendor, key: z.string() });
 
-const providerBody: z.ZodType<AiProviderBody> = z.strictObject({ provider: vendor });
+const vendorBody: z.ZodType<AiVendorBody> = z.strictObject({ provider: vendor });
+
+const providerBody: z.ZodType<AiProviderBody> = z.strictObject({ provider });
 
 const bodyAs = <Body>(schema: z.ZodType<Body>, body: unknown): Body => {
   const parsed = schema.safeParse(body);
@@ -63,6 +78,8 @@ export const keyBodyOf = (body: unknown): AiKeyBody => {
   if (!parsed.success) throw new BadRequest("This takes a provider and its API key.");
   return parsed.data;
 };
+
+export const vendorBodyOf = (body: unknown): AiVendorBody => bodyAs(vendorBody, body);
 
 export const providerBodyOf = (body: unknown): AiProviderBody => bodyAs(providerBody, body);
 

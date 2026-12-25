@@ -109,9 +109,10 @@ import {
   settingsBodyOf,
   startBodyOf,
   streamTurn,
+  vendorBodyOf,
 } from "./ai/routes.ts";
 import type { AiSettings } from "./ai/settings.ts";
-import { createPageSecret, isPageSecret, openInBrowser, pageLink } from "./pageSecret.ts";
+import { createPageSecret, isSecret, openInBrowser, pageLink } from "./pageSecret.ts";
 import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
 import { resolveSince, parseSinceScope } from "./range.ts";
 import {
@@ -14963,26 +14964,26 @@ export const startServer = async ({
       return usagePayloadNow();
     },
 
-    "GET /api/ai/settings": async (): Promise<AiSettingsPayload> => aiSettings().payload(),
+    "GET /api/ai/settings": async (): Promise<AiSettingsPayload> => await aiSettings().payload(),
 
     "PUT /api/ai/settings": async (_url, body): Promise<AiSettingsPayload> => {
       await aiSettings().update(settingsBodyOf(body));
-      return aiSettings().payload();
+      return await aiSettings().payload();
     },
 
     "PUT /api/ai/key": async (_url, body): Promise<AiSettingsPayload> => {
       const { provider, key } = keyBodyOf(body);
       await aiSettings().setKey(provider, key).finally(sweepConversations);
-      return aiSettings().payload();
+      return await aiSettings().payload();
     },
 
     "DELETE /api/ai/key": async (_url, body): Promise<AiSettingsPayload> => {
       // Also when the keychain kept the key: it is not used any more.
-      await aiSettings().removeKey(providerBodyOf(body).provider).finally(sweepConversations);
-      return aiSettings().payload();
+      await aiSettings().removeKey(vendorBodyOf(body).provider).finally(sweepConversations);
+      return await aiSettings().payload();
     },
 
-    /** Asks the provider a short question, which its vendor charges like any other. */
+    /** Asks the provider a short question, which costs what any other does. */
     "POST /api/ai/test": async (_url, body): Promise<AiTestResult> =>
       await aiSettings().test(providerBodyOf(body).provider),
 
@@ -15118,7 +15119,7 @@ export const startServer = async ({
     const asksAi =
       url.pathname.startsWith("/api/ai/") ||
       (prPath !== null && "tail" in prPath && prPath.tail.startsWith("ai/"));
-    if (asksAi && !isPageSecret(req.headers[PAGE_SECRET_HEADER.toLowerCase()], pageSecret)) {
+    if (asksAi && !isSecret(req.headers[PAGE_SECRET_HEADER.toLowerCase()], pageSecret)) {
       const { status, code, message } = new AiRefusedError("ai-unknown-page");
       return sendJson(res, status, { error: message, code });
     }

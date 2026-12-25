@@ -5732,10 +5732,26 @@ export interface AiStarted {
 }
 
 /** Who can answer over an API, with the user's own key. */
-export type AiVendor = "anthropic" | "openai";
+export const AI_VENDORS = ["anthropic", "openai"] as const;
+export type AiVendor = (typeof AI_VENDORS)[number];
 
-/** One provider in Settings → AI. */
-export interface AiProviderInfo {
+/** An agent the user has installed, which purr starts; `custom` is any other. */
+export const AI_AGENTS = [
+  "claude-code",
+  "codex",
+  "copilot",
+  "opencode",
+  "antigravity",
+  "cursor",
+  "custom",
+] as const;
+export type AiAgentId = (typeof AI_AGENTS)[number];
+
+export type AiProviderId = AiVendor | AiAgentId;
+
+/** One provider in Settings → AI that answers over an API. */
+export interface AiApiInfo {
+  kind: "api";
   id: AiVendor;
   name: string;
   /** Whether a key is saved. The key itself never comes back. */
@@ -5746,10 +5762,32 @@ export interface AiProviderInfo {
   models: string[];
 }
 
+/** One provider in Settings → AI that is an agent on this machine. */
+export interface AiAgentInfo {
+  kind: "agent";
+  id: AiAgentId;
+  name: string;
+  /** What starts it: the user's, or else purr's own. */
+  command: string;
+  /** purr's own; empty where the user has to say. */
+  defaultCommand: string;
+  /** Whether what the command starts was found. */
+  installed: boolean;
+  /**
+   * Whether purr can keep it to purr's own tools with this command. One it cannot could be talked
+   * into more by what a pull request says, so the user confirms its command first.
+   */
+  restricted: boolean;
+  /** Whether the user confirmed this very command. */
+  confirmed: boolean;
+}
+
+export type AiProviderInfo = AiApiInfo | AiAgentInfo;
+
 /** `GET /api/ai/settings`, and what every change to them answers. */
 export interface AiSettingsPayload {
   /** Who answers conversations started from now on; null when AI is not set up. */
-  provider: AiVendor | null;
+  provider: AiProviderId | null;
   providers: AiProviderInfo[];
   /** Where keys are kept: `file` is one only the user can read, where there is no keychain. */
   keyStorage: "keychain" | "file";
@@ -5757,21 +5795,34 @@ export interface AiSettingsPayload {
 
 /** `PUT /api/ai/settings`: what it leaves out stays. */
 export interface AiSettingsBody {
-  /** One whose key is saved, or nobody. */
-  provider?: AiVendor | null;
+  /** One that can be asked, with its key saved or its command confirmed, or nobody. */
+  provider?: AiProviderId | null;
   /** A model for each provider named; empty for purr's own choice. */
   models?: Partial<Record<AiVendor, string>>;
+  agents?: Partial<Record<AiAgentId, AiAgentChange>>;
 }
 
-/** `PUT /api/ai/key`. The first one saved also chooses its provider. */
+export interface AiAgentChange {
+  /** Empty for purr's own. */
+  command?: string;
+  /** The command the user confirms, as they were shown it. */
+  confirmed?: string;
+}
+
+/** `PUT /api/ai/key`. The first one saved also chooses its provider, when nobody is. */
 export interface AiKeyBody {
   provider: AiVendor;
   key: string;
 }
 
-/** `DELETE /api/ai/key` and `POST /api/ai/test`. */
-export interface AiProviderBody {
+/** `DELETE /api/ai/key`. */
+export interface AiVendorBody {
   provider: AiVendor;
+}
+
+/** `POST /api/ai/test`. */
+export interface AiProviderBody {
+  provider: AiProviderId;
 }
 
 /** `POST /api/ai/test`: whether the provider answered a short question. */

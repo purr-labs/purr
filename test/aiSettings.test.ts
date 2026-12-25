@@ -6,11 +6,14 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import type { AiAgentId, AiAgentInfo } from "@purr/api-types";
+
 import { tryProvider } from "../src/ai/providers/provider.ts";
 import { AiRefusedError } from "../src/ai/refusal.ts";
 import { createAiSettings, type AiSettings } from "../src/ai/settings.ts";
 import type { JsonFileSystem } from "../src/jsonFileStore.ts";
 import { BadRequest } from "../src/scope.ts";
+import { fakeAgentCommand } from "./helpers/fakeAcpAgent.ts";
 import { createFakeBunSecrets, type FakeBunSecrets } from "./helpers/fakeBunSecrets.ts";
 import { fakeModelApi, type FakeRound } from "./helpers/fakeModelApi.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -37,12 +40,25 @@ const filesOf = (dir: string): string =>
         .join("\n")
     : "";
 
+/** The settings as a page gets them, the providers over an API alone. */
+const apiOf = async (settings: AiSettings) => {
+  const payload = await settings.payload();
+  return { ...payload, providers: payload.providers.filter((one) => one.kind === "api") };
+};
+
+const agentOf = async (settings: AiSettings, id: AiAgentId): Promise<AiAgentInfo> => {
+  const { providers } = await settings.payload();
+  const found = providers.find((one) => one.kind === "agent" && one.id === id);
+  assert.ok(found?.kind === "agent");
+  return found;
+};
+
 const refusedAs = (code: string) => (error: unknown) =>
   error instanceof AiRefusedError && error.code === code;
 
 void test("nothing is set up, written or asked of the keychain until the user does it", async (t) => {
   const { dir, keychain, settings } = setUp(t);
-  const payload = settings.payload();
+  const payload = await apiOf(settings);
   assert.equal(payload.provider, null);
   assert.deepEqual(
     payload.providers.map(({ id, keySet }) => [id, keySet]),
@@ -61,21 +77,21 @@ void test("the first key chooses its provider; it is kept out of the file and th
   const { dir, settings, open } = setUp(t);
   await settings.setKey("anthropic", ` ${KEY}\n`);
   await settings.setKey("openai", "sk-proj-0123456789012345");
-  const payload = settings.payload();
+  const payload = await apiOf(settings);
   assert.equal(payload.provider, "anthropic");
   assert.equal(payload.keyStorage, "keychain");
   assert.ok(payload.providers.every(({ keySet }) => keySet));
   assert.doesNotMatch(JSON.stringify(payload) + filesOf(dir), /sk-ant|sk-proj/);
   assert.equal(statSync(join(dir, "ai.json")).mode & 0o777, 0o600);
   // Another purr, or this one started again.
-  assert.deepEqual(open().payload(), payload);
+  assert.deepEqual(await apiOf(open()), payload);
   assert.equal((await open().provider())?.name, `Anthropic (${payload.providers[0]?.model})`);
 });
 
 void test("without a keychain the key is in a file only the user can read, and it says so", async (t) => {
   const { dir, settings } = setUp(t, { keychain: null });
   await settings.setKey("anthropic", KEY);
-  assert.equal(settings.payload().keyStorage, "file");
+  assert.equal((await apiOf(settings)).keyStorage, "file");
   assert.equal(statSync(join(dir, "credentials.json")).mode & 0o777, 0o600);
   assert.ok(await settings.provider());
 });
@@ -99,7 +115,7 @@ void test("a provider stands until its key is replaced or removed, by any purr",
 
   await open().removeKey("anthropic");
   assert.equal(second.stands(), false);
-  assert.equal(settings.payload().provider, null, "nobody is chosen for the user");
+  assert.equal((await apiOf(settings)).provider, null, "nobody is chosen for the user");
   assert.equal(await settings.provider(), null);
 });
 
@@ -182,7 +198,7 @@ void test("a key half removed is not used, and goes with the next change", async
   const later = createAiSettings({ dir, keychain: refusing });
   await assert.rejects(later.removeKey("anthropic"), refusedAs("ai-keychain"));
   assert.equal(before?.stands(), false);
-  assert.equal(later.payload().providers[0]?.keySet, false);
+  assert.equal((await apiOf(later)).providers[0]?.keySet, false);
   assert.match(readFileSync(join(dir, "ai.json"), "utf8"), /"leftover": \[\n/);
   await settings.removeKey("anthropic");
   assert.match(readFileSync(join(dir, "ai.json"), "utf8"), /"leftover": \[\]/);
@@ -205,7 +221,7 @@ void test("a key file that cannot be read is neither emptied nor taken for empty
   assert.match(readFileSync(file, "utf8"), /first.*\n.*sk-proj-0123/);
   await settings.removeKey("anthropic");
   assert.doesNotMatch(readFileSync(file, "utf8"), /first/);
-  assert.ok(settings.payload().providers[1]?.keySet);
+  assert.ok((await apiOf(settings)).providers[1]?.keySet);
 
   // Not JSON: a removal cannot tell what is in it, a new key replaces it.
   writeFileSync(file, "{");
@@ -231,20 +247,20 @@ void test("a key replaced while its provider was being made is not sent", async 
 void test("where keys are kept is told as it is now, whichever purr changed it", async (t) => {
   t.mock.method(console, "error", () => {});
   const { dir, settings } = setUp(t);
-  assert.equal(settings.payload().keyStorage, "keychain");
+  assert.equal((await apiOf(settings)).keyStorage, "keychain");
   const none = createFakeBunSecrets();
   none.failWith = new Error("no secret service");
   await createAiSettings({ dir, keychain: none }).setKey("anthropic", KEY);
-  assert.equal(settings.payload().keyStorage, "file");
+  assert.equal((await apiOf(settings)).keyStorage, "file");
 });
 
 void test("an empty model goes back to purr's own", async (t) => {
   const { settings } = setUp(t);
-  const own = settings.payload().providers[0]?.model;
+  const own = (await apiOf(settings)).providers[0]?.model;
   await settings.update({ models: { anthropic: "claude-next" } });
-  assert.equal(settings.payload().providers[0]?.model, "claude-next");
+  assert.equal((await apiOf(settings)).providers[0]?.model, "claude-next");
   await settings.update({ models: { anthropic: "" } });
-  assert.equal(settings.payload().providers[0]?.model, own);
+  assert.equal((await apiOf(settings)).providers[0]?.model, own);
 });
 
 void test("a keychain that refuses is told as such, changes nothing, and is asked again", async (t) => {
@@ -258,7 +274,7 @@ void test("a keychain that refuses is told as such, changes nothing, and is aske
   refusing.failWith = new Error("User interaction is not allowed");
   await assert.rejects(later.provider(), refusedAs("ai-keychain"));
   await assert.rejects(later.setKey("anthropic", OTHER), refusedAs("ai-keychain"));
-  assert.equal(later.payload().provider, "anthropic");
+  assert.equal((await apiOf(later)).provider, "anthropic");
   const before = await settings.provider();
   refusing.failWith = undefined;
   assert.ok(await later.provider());
@@ -271,7 +287,7 @@ void test("a newer purr's settings are left alone", async (t) => {
   const file = join(dir, "ai.json");
   const newer = JSON.stringify({ version: 2, provider: "someone" });
   writeFileSync(file, newer);
-  assert.equal(settings.payload().provider, null);
+  assert.equal((await apiOf(settings)).provider, null);
   assert.equal(await settings.provider(), null);
   for (const change of [
     () => settings.update({ provider: null }),
@@ -302,5 +318,92 @@ void test("trying a provider asks it one short question, whoever is chosen", asy
   assert.deepEqual(await settings.test("anthropic"), {
     ok: false,
     message: "Anthropic refused the API key. Check it in settings.",
+  });
+});
+
+void test("an agent held to purr's tools can be chosen as it is, any other once confirmed", async (t) => {
+  const { settings, open } = setUp(t);
+  await settings.update({ provider: "claude-code" });
+  assert.equal((await settings.payload()).provider, "claude-code");
+  assert.equal((await settings.provider())?.name, "Claude Code");
+
+  const { command, restricted, confirmed } = await agentOf(settings, "antigravity");
+  assert.deepEqual([restricted, confirmed], [false, false]);
+  await assert.rejects(settings.update({ provider: "antigravity" }), /Confirm the command/);
+  await assert.rejects(
+    settings.update({ provider: "antigravity", agents: { antigravity: { confirmed: "other" } } }),
+    /not the one that is set/,
+  );
+  assert.equal((await settings.payload()).provider, "claude-code");
+  await settings.update({
+    provider: "antigravity",
+    agents: { antigravity: { confirmed: command } },
+  });
+  assert.equal((await open().provider())?.name, "Antigravity");
+});
+
+void test("another command needs its own confirmation, whoever is chosen", async (t) => {
+  const { settings } = setUp(t);
+  const own = (await agentOf(settings, "codex")).command;
+  await settings.update({ provider: "codex" });
+  await assert.rejects(settings.update({ agents: { codex: { command: "mine" } } }), /Confirm/);
+  assert.equal((await agentOf(settings, "codex")).command, own);
+  await settings.update({ agents: { codex: { command: " mine --x ", confirmed: "mine --x" } } });
+  const mine = await agentOf(settings, "codex");
+  assert.equal(mine.command, "mine --x");
+  assert.equal(mine.defaultCommand, own);
+  assert.deepEqual([mine.restricted, mine.confirmed], [false, true]);
+  await assert.rejects(settings.update({ agents: { codex: { command: "mine --y" } } }), /Confirm/);
+  // purr's own again.
+  await settings.update({ agents: { codex: { command: "" } } });
+  assert.equal((await agentOf(settings, "codex")).restricted, true);
+  // What is not chosen may wait for its confirmation.
+  await settings.update({ agents: { custom: { command: "mine" } } });
+  assert.equal((await agentOf(settings, "custom")).confirmed, false);
+  await assert.rejects(settings.update({ provider: "custom" }), /Confirm/);
+  await assert.rejects(
+    settings.update({ agents: { custom: { command: 'mine "x' } } }),
+    /not a command/,
+  );
+});
+
+void test("an agent that is not confirmed is never started, chosen or not", async (t) => {
+  const { dir, settings } = setUp(t);
+  const ran = join(dir, "ran");
+  const command = `/bin/sh -c "touch ${ran}"`;
+  assert.deepEqual(await settings.test("custom"), {
+    ok: false,
+    message: "Enter a command for Custom agent first.",
+  });
+  await settings.update({ agents: { custom: { command } } });
+  assert.deepEqual(await settings.test("custom"), {
+    ok: false,
+    message: "Confirm the command that starts Custom agent first.",
+  });
+  // As if a purr with another list of what is held had chosen it.
+  const file = join(dir, "ai.json");
+  writeFileSync(
+    file,
+    JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), provider: "custom" }),
+  );
+  assert.equal(await settings.provider(), null);
+  assert.equal((await settings.payload()).provider, null);
+  assert.equal(existsSync(ran), false);
+  // Changing something else is no reason to refuse.
+  await settings.update({ models: { openai: "gpt-7" } });
+});
+
+void test("trying an agent starts it and asks it", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { settings } = setUp(t);
+  const command = fakeAgentCommand();
+  await settings.update({ agents: { custom: { command, confirmed: command } } });
+  assert.equal((await agentOf(settings, "custom")).installed, true);
+  assert.deepEqual(await settings.test("custom"), { ok: true });
+  const signedOut = fakeAgentCommand("signed-out");
+  await settings.update({ agents: { custom: { command: signedOut, confirmed: signedOut } } });
+  assert.deepEqual(await settings.test("custom"), {
+    ok: false,
+    message: "Custom agent is not signed in. Sign in to it in a terminal.",
   });
 });

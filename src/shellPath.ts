@@ -14,10 +14,13 @@
 // shell runs in its own process group so a timeout, or an answer, kills
 // everything it started, not just the shell.
 //
-// `node:` APIs only, so the server suite covers it; `src/desktopMain.ts` is the caller.
+// `node:` APIs only, so the server suite covers it; `src/desktopMain.ts` is the caller, and
+// `src/ai/agents/programs.ts`, which looks for the user's agents the same way.
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { userInfo } from "node:os";
 
 import { mergePath } from "./desktopEnv.ts";
 
@@ -62,6 +65,25 @@ export const shellCandidates = ({
   }
   return out;
 };
+
+/** Per shell. VS Code allows the same for its shell-environment resolution. */
+export const SHELL_PROBE_TIMEOUT_MS = 10_000;
+
+/** `shellCandidates` of this user on this machine. */
+export const userShells = (): string[] =>
+  shellCandidates({
+    platform: process.platform,
+    // `userInfo()` throws for a uid with no user-database entry.
+    userShell: (() => {
+      try {
+        return userInfo().shell;
+      } catch {
+        return undefined;
+      }
+    })(),
+    envShell: process.env.SHELL,
+    exists: existsSync,
+  });
 
 /**
  * One command line that zsh, bash and fish all read the same way. `printenv`,
