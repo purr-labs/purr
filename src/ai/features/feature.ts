@@ -135,8 +135,9 @@ export const defineResult = <Data>(definition: {
 }): ResultType => ({
   type: definition.type,
   version: definition.version,
-  tool: (repo) =>
-    defineTool({
+  tool: (repo) => ({
+    isResult: true,
+    ...defineTool({
       name: definition.type,
       description: definition.description,
       input: definition.data,
@@ -148,6 +149,7 @@ export const defineResult = <Data>(definition: {
         return { ...answered(""), data };
       },
     }),
+  }),
 });
 
 /** Every tool a conversation of `feature` has: the repository's, its own, one for each result. */

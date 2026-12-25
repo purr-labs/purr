@@ -9,7 +9,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
 import { isSecret } from "../pageSecret.ts";
-import { TOOL_SERVER_NAME, type Tool, type ToolAnswer } from "./tools/tool.ts";
+import { refused, TOOL_SERVER_NAME, type Tool, type ToolAnswer } from "./tools/tool.ts";
 import { traceOf } from "./trace.ts";
 
 export interface ToolServer {
@@ -18,30 +18,41 @@ export interface ToolServer {
   token: string;
   /** Resolves once the agent asked which tools there are: before that it would answer without. */
   listed: Promise<void>;
-  /** Aborts the calls in progress, and resolves once none is. */
+  /** Lets the agent call tools, for a turn that begins. */
+  startCalls: () => void;
+  /** Aborts the calls in progress, and resolves once none is; no other is taken until a start. */
   endCalls: () => Promise<void>;
   close: () => Promise<void>;
 }
+
+const PATH = "/mcp";
 
 export const serveTools = async (tools: readonly Tool[]): Promise<ToolServer> => {
   const token = randomBytes(32).toString("base64url");
   const listed = Promise.withResolvers<void>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: calls in progress, each until it settles
   const calls = new Set<Promise<unknown>>();
-  let ending = new AbortController();
+  /** Aborts when the turn that may call tools is over; null before the first. */
+  let turn: AbortController | null = null;
 
-  const run = async (name: string, input: unknown, signal: AbortSignal): Promise<ToolAnswer> => {
+  const run = async (
+    name: string,
+    input: unknown,
+    signal: AbortSignal,
+    asking: AbortSignal | undefined,
+  ): Promise<ToolAnswer> => {
     const tool = tools.find((candidate) => candidate.name === name);
-    if (tool === undefined) return { text: `There is no tool ${name}.`, refused: true };
-    const call = tool.call(input, AbortSignal.any([signal, ending.signal]));
+    if (tool === undefined) return refused(`There is no tool ${name}.`);
+    // The request may have taken until the next turn to get here.
+    if (asking === undefined || asking.aborted) return refused("This turn is over.");
+    const call = tool.call(input, AbortSignal.any([signal, asking]));
     calls.add(call);
     try {
       return await call;
     } catch (error) {
       // The conversation has ended the turn over it, in its own words for the reader.
-      if (!ending.signal.aborted)
-        console.error("purr: a tool for an agent failed:", traceOf(error));
-      return { text: "The tool failed.", refused: true };
+      if (!asking.aborted) console.error("purr: a tool for an agent failed:", traceOf(error));
+      return refused("The tool failed.");
     } finally {
       calls.delete(call);
     }
@@ -49,6 +60,8 @@ export const serveTools = async (tools: readonly Tool[]): Promise<ToolServer> =>
 
   /** One request's protocol server: nothing is kept from one to the next. */
   const answer = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    // The turn it was sent in, whenever the rest of it is read.
+    const asking = turn?.signal;
     const server = new Server(
       { name: TOOL_SERVER_NAME, version: "1" },
       { capabilities: { tools: {} } },
@@ -65,8 +78,8 @@ export const serveTools = async (tools: readonly Tool[]): Promise<ToolServer> =>
       };
     });
     server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
-      const { text, refused } = await run(params.name, params.arguments ?? {}, signal);
-      return { content: [{ type: "text" as const, text }], isError: refused };
+      const given = await run(params.name, params.arguments ?? {}, signal, asking);
+      return { content: [{ type: "text" as const, text: given.text }], isError: given.refused };
     });
     const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
     // Ends its call too when the agent hung up.
@@ -75,9 +88,15 @@ export const serveTools = async (tools: readonly Tool[]): Promise<ToolServer> =>
     await transport.handleRequest(req, res);
   };
 
+  let host = "";
   const http = createServer((req, res) => {
     if (!isSecret(req.headers.authorization, `Bearer ${token}`)) {
       res.writeHead(401).end();
+    } else if (req.headers.origin !== undefined || req.headers.host !== host) {
+      // A page in a browser, or a name that was made to lead here: an agent is neither.
+      res.writeHead(403).end();
+    } else if (req.url !== PATH) {
+      res.writeHead(404).end();
     } else if (req.method !== "POST") {
       // No stream of its own and no session to end: the protocol has a client go on without.
       res.writeHead(405, { allow: "POST" }).end();
@@ -95,16 +114,19 @@ export const serveTools = async (tools: readonly Tool[]): Promise<ToolServer> =>
   });
   const address = http.address();
   if (address === null || typeof address === "string") throw new Error("no port for the tools");
+  host = `127.0.0.1:${String(address.port)}`;
 
   const endCalls = async (): Promise<void> => {
-    ending.abort();
+    turn?.abort();
     await Promise.allSettled(calls);
-    ending = new AbortController();
   };
   return {
-    url: `http://127.0.0.1:${String(address.port)}/mcp`,
+    url: `http://${host}${PATH}`,
     token,
     listed: listed.promise,
+    startCalls: () => {
+      turn = new AbortController();
+    },
     endCalls,
     close: async () => {
       const closed = new Promise<void>((resolve) => http.close(() => resolve()));

@@ -21,6 +21,8 @@ export interface Tool {
   inputSchema: Record<string, unknown>;
   /** What a call is about, in a few words for the reader; empty when there is nothing to say. */
   label(input: unknown): string;
+  /** What it is given is part of the answer (`ResultType`), not a look at something. */
+  isResult?: true;
   /**
    * Runs the tool on whatever the model sent. A mistake the model can correct is a refused answer;
    * a throw (an abort, a revision the clone no longer holds, a failing git) is not for the model.
