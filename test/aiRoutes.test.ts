@@ -533,6 +533,6 @@ void test("a wrong settings request is refused without repeating what it sent", 
     const response = await send(method, path, body);
     const answer = await response.text();
     assert.equal(response.status, 400, answer);
-    assert.doesNotMatch(answer, /0123456789/);
+    assert.doesNotMatch(answer, /0123/);
   }
 });

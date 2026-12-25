@@ -1,12 +1,15 @@
 // Who answers in purr, as the user set it up (`src/ai/settings.ts`): the file, the stored keys and
 // what a changed key does to a provider made with the old one. The keychain is a fake.
 import assert from "node:assert/strict";
+import * as nodeFs from "node:fs";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { tryProvider } from "../src/ai/providers/provider.ts";
 import { AiRefusedError } from "../src/ai/refusal.ts";
 import { createAiSettings, type AiSettings } from "../src/ai/settings.ts";
+import type { JsonFileSystem } from "../src/jsonFileStore.ts";
 import { BadRequest } from "../src/scope.ts";
 import { createFakeBunSecrets, type FakeBunSecrets } from "./helpers/fakeBunSecrets.ts";
 import { fakeModelApi, type FakeRound } from "./helpers/fakeModelApi.ts";
@@ -100,19 +103,24 @@ void test("a provider stands until its key is replaced or removed, by any purr",
   assert.equal(await settings.provider(), null);
 });
 
-void test("a removed key is gone from the store", async (t) => {
+void test("a replaced or removed key is gone from the store", async (t) => {
   const { dir, settings } = setUp(t, { keychain: null });
   await settings.setKey("anthropic", KEY);
-  assert.match(filesOf(dir), /sk-ant/);
+  assert.match(filesOf(dir), /first/);
+  await settings.setKey("anthropic", OTHER);
+  assert.match(filesOf(dir), /other/);
+  assert.doesNotMatch(filesOf(dir), /first/);
   await settings.removeKey("anthropic");
   assert.doesNotMatch(filesOf(dir), /sk-ant/);
 });
 
 void test("what cannot be a key, a model or a choice is refused, never repeating the key", async (t) => {
-  const { dir, settings } = setUp(t);
+  const { dir, settings, requests } = setUp(t);
   const cases: [() => Promise<unknown>, RegExp][] = [
     [() => settings.setKey("anthropic", "sk-ant-oat01-0123456789012345"), /subscription/],
     [() => settings.setKey("openai", KEY), /Anthropic/],
+    [() => settings.setKey("anthropic", "sk-proj-0123456789012345"), /OpenAI/],
+    [() => settings.setKey("anthropic", "sk-0123456789012345678901"), /OpenAI/],
     [() => settings.setKey("anthropic", "short"), /not an API key/],
     [() => settings.setKey("anthropic", "sk-ant-api03 with spaces 0123"), /not an API key/],
     [() => settings.setKey("anthropic", "sk-ant-api03-é0123456789012345"), /not an API key/],
@@ -127,7 +135,81 @@ void test("what cannot be a key, a model or a choice is refused, never repeating
       return true;
     });
   }
-  assert.equal(existsSync(join(dir, "ai.json")), false);
+  assert.equal(filesOf(dir), "");
+  assert.equal(requests.length, 0);
+});
+
+/** `ai.json` as a full disk treats it: write number `fails`, from 1, is lost. */
+const losing = (fails: number): JsonFileSystem => {
+  let writes = 0;
+  return {
+    ...nodeFs,
+    renameSync: (from, to) => {
+      writes += 1;
+      if (writes === fails) throw new Error("ENOSPC");
+      nodeFs.renameSync(from, to);
+    },
+  };
+};
+
+void test("a key half saved is not used, and the one before it stands", async (t) => {
+  t.mock.method(console, "error", () => {});
+  for (const fails of [1, 2]) {
+    const { dir, open } = setUp(t, { keychain: null });
+    const settings = open();
+    await settings.setKey("anthropic", KEY);
+    const before = await settings.provider();
+    const full = createAiSettings({ dir, keychain: null, fs: losing(fails) });
+    await assert.rejects(full.setKey("anthropic", OTHER), /ENOSPC/);
+    assert.equal(before?.stands(), true);
+    assert.match(filesOf(dir), /first/);
+    // Whatever was left of it goes with the next change.
+    await settings.setKey("openai", "sk-proj-0123456789012345");
+    assert.doesNotMatch(filesOf(dir), /other/);
+    assert.equal(before.stands(), true);
+  }
+});
+
+void test("a key half removed is not used, and goes with the next change", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { dir, keychain, settings } = setUp(t);
+  assert.ok(keychain);
+  await settings.setKey("anthropic", KEY);
+  const before = await settings.provider();
+  // purr started again, with a keychain that lets nothing be changed.
+  const refusing = createFakeBunSecrets({ data: keychain.data });
+  refusing.failWith = new Error("User interaction is not allowed");
+  const later = createAiSettings({ dir, keychain: refusing });
+  await assert.rejects(later.removeKey("anthropic"), refusedAs("ai-keychain"));
+  assert.equal(before?.stands(), false);
+  assert.equal(later.payload().providers[0]?.keySet, false);
+  assert.match(readFileSync(join(dir, "ai.json"), "utf8"), /"leftover": \[\n/);
+  await settings.removeKey("anthropic");
+  assert.match(readFileSync(join(dir, "ai.json"), "utf8"), /"leftover": \[\]/);
+});
+
+void test("a key replaced while its provider was being made is not sent", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { settings, open, requests } = setUp(t, { rounds: [{ text: "OK" }] });
+  await settings.setKey("anthropic", KEY);
+  const provider = await settings.provider();
+  assert.ok(provider);
+  await open().setKey("anthropic", OTHER);
+  assert.deepEqual(await tryProvider(provider), {
+    ok: false,
+    message: "The API key for Anthropic was replaced or removed.",
+  });
+  assert.equal(requests.length, 0);
+});
+
+void test("where keys are kept is told as it is now, whichever purr changed it", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { dir, settings } = setUp(t);
+  assert.equal(settings.payload().keyStorage, "keychain");
+  const none = createFakeBunSecrets();
+  none.failWith = new Error("no secret service");
+  await createAiSettings({ dir, keychain: none }).setKey("anthropic", KEY);
+  assert.equal(settings.payload().keyStorage, "file");
 });
 
 void test("an empty model goes back to purr's own", async (t) => {

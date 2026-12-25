@@ -131,12 +131,8 @@ export const createSecretStore = (deps: {
     isServiceUnavailable: deps.isServiceUnavailable,
     io: deps.io,
   });
-  let kind: "keychain" | "file" = vault.backing() === "file" ? "file" : "keychain";
-  /** Re-applies the backing rule from the files on disk; `kind` follows it. */
-  const follow = (): "keychain" | "file" => {
-    kind = vault.backing() === "file" ? "file" : "keychain";
-    return kind;
-  };
+  /** The backing, by the rule above, as the files on disk are now. */
+  const follow = (): "keychain" | "file" => (vault.backing() === "file" ? "file" : "keychain");
 
   const fileStore = {
     async get(n: string): Promise<string | null> {
@@ -175,14 +171,13 @@ export const createSecretStore = (deps: {
       if (existsSync(vaultPath)) {
         throw new SecretStoreError(`Secret store ${op} failed: secret service unavailable`);
       }
-      kind = "file";
       await fileWrite();
     }
   }
 
   return {
     get kind(): "keychain" | "file" {
-      return kind;
+      return follow();
     },
     allowAgain(): void {
       vault.allowAgain();

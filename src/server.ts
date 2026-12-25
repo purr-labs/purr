@@ -5775,7 +5775,8 @@ export const startServer = async ({
   storage?.attachConversations(() => conversations.dirs());
   /**
    * Ends the AI conversations whose change was let go or moved to another account, or whose key
-   * was replaced or removed, once what is changing that is done. They would find out by themselves at the model's next word or request.
+   * was replaced or removed, once what is changing that is done. They would find out by
+   * themselves at the model's next word or request.
    */
   const sweepConversations = (): void => queueMicrotask(() => conversations.sweep());
   const aiSettings = (): AiSettings => {
@@ -14971,14 +14972,13 @@ export const startServer = async ({
 
     "PUT /api/ai/key": async (_url, body): Promise<AiSettingsPayload> => {
       const { provider, key } = keyBodyOf(body);
-      await aiSettings().setKey(provider, key);
-      sweepConversations();
+      await aiSettings().setKey(provider, key).finally(sweepConversations);
       return aiSettings().payload();
     },
 
     "DELETE /api/ai/key": async (_url, body): Promise<AiSettingsPayload> => {
-      await aiSettings().removeKey(providerBodyOf(body).provider);
-      sweepConversations();
+      // Also when the keychain kept the key: it is not used any more.
+      await aiSettings().removeKey(providerBodyOf(body).provider).finally(sweepConversations);
       return aiSettings().payload();
     },
 

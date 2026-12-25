@@ -57,7 +57,12 @@ export const replyBodyOf = (body: unknown): AiReplyBody => bodyAs(replyBody, bod
 
 export const settingsBodyOf = (body: unknown): AiSettingsBody => bodyAs(settingsBody, body);
 
-export const keyBodyOf = (body: unknown): AiKeyBody => bodyAs(keyBody, body);
+export const keyBodyOf = (body: unknown): AiKeyBody => {
+  const parsed = keyBody.safeParse(body);
+  // Zod's own words name what it did not expect, which here can be the key.
+  if (!parsed.success) throw new BadRequest("This takes a provider and its API key.");
+  return parsed.data;
+};
 
 export const providerBodyOf = (body: unknown): AiProviderBody => bodyAs(providerBody, body);
 

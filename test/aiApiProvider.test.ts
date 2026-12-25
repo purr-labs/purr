@@ -53,7 +53,7 @@ const readTool = (call: (input: unknown, signal: AbortSignal) => Promise<ToolAns
 const open = (
   vendor: AiVendor,
   rounds: FakeRound[],
-  options: { tool?: Tool; fetch?: typeof fetch; model?: string } = {},
+  options: { tool?: Tool; fetch?: typeof fetch; model?: string; stands?: () => boolean } = {},
 ): { session: ProviderSession; requests: FakeRequest[] } => {
   const api = fakeModelApi(vendor, rounds);
   const provider = apiProvider({
@@ -61,7 +61,7 @@ const open = (
     name: NAMES[vendor],
     model: options.model ?? MODELS[vendor],
     key: KEY,
-    stands: () => true,
+    stands: options.stands ?? (() => true),
     fetch: options.fetch ?? api.fetch,
   });
   const tool = options.tool ?? readTool(async (input) => answered(JSON.stringify(input)));
@@ -276,7 +276,8 @@ for (const vendor of ["anthropic", "openai"] as const) {
       let seen = "";
       for await (const event of session.turn({ prompt: "What?", signal: stop.signal })) {
         if (event.kind === "text") seen += event.text;
-        if (seen.endsWith("It adds two")) stop.abort();
+        // A reader's stop comes by itself, not while a word is being taken.
+        if (seen.endsWith("It adds two")) setImmediate(() => stop.abort());
       }
       assert.equal(textOf(await ask(session, "Two what?")), "Numbers.");
       const last = JSON.stringify(historyOf(vendor, requests.at(-1)));
@@ -300,13 +301,81 @@ for (const vendor of ["anthropic", "openai"] as const) {
         await ask(session, "Again?");
         assert.equal(requests.length, 2, at);
         const last = JSON.stringify(historyOf(vendor, requests.at(-1)));
-        assert.match(last, /What\?.*L.*Again\?/);
+        assert.match(last, /What\?.*Again\?/);
         assert.ok(last.split("Look.").length <= 2, `${at}: ${last}`);
         for (const id of ["a", "b"]) {
           const uses = last.split(`"${id}"`).length - 1;
           assert.ok(uses === 0 || uses === 2, `${at}: ${last}`);
         }
       }
+    });
+
+    void it("leaves out of its history the text that took a turn past its limit", async () => {
+      const stop = new AbortController();
+      const { session, requests } = open(vendor, [{ text: "Shown!" }, { text: "Fine." }]);
+      for await (const event of session.turn({ prompt: "What?", signal: stop.signal })) {
+        if (event.kind === "text" && event.text === "!") stop.abort();
+      }
+      await ask(session, "Again?");
+      const last = JSON.stringify(historyOf(vendor, requests.at(-1)));
+      assert.match(last, /What\?.*Shown".*Again\?/);
+    });
+
+    void it("runs no call that was cut off, and does not pay for another try", async () => {
+      let called = 0;
+      const tool = readTool(async () => {
+        called += 1;
+        return answered("some code");
+      });
+      const { session, requests } = open(
+        vendor,
+        [{ text: "Look.", calls: [call("a", "x.ts")], stop: "max_tokens" }, { text: "Fine." }],
+        { tool },
+      );
+      await assert.rejects(ask(session, "What?"), /cut off/);
+      assert.equal(called, 0);
+      assert.equal(requests.length, 1);
+      assert.equal(textOf(await ask(session, "Again?")), "Fine.");
+    });
+
+    void it("sends nothing more with a key that was replaced or removed", async () => {
+      let stands = true;
+      const tool = readTool(async () => {
+        stands = false;
+        return answered("some code");
+      });
+      const { session, requests } = open(
+        vendor,
+        [{ calls: [call("a", "x.ts")] }, { text: "Never." }],
+        { tool, stands: () => stands },
+      );
+      await assert.rejects(ask(session, "What?"), /was replaced or removed/);
+      assert.equal(requests.length, 1);
+    });
+
+    void it("tells how much it keeps besides what was asked and said, round by round", async () => {
+      const file = "x".repeat(50_000);
+      const { session } = open(
+        vendor,
+        [
+          { thinking: "hm", text: "Look.", calls: [call("a", "x.ts")] },
+          { text: "A".repeat(3000) },
+          { text: "B".repeat(3000) },
+        ],
+        { tool: readTool(async () => answered(file)) },
+      );
+      assert.equal(session.held(), 0);
+      let during = 0;
+      const signal = new AbortController().signal;
+      for await (const event of session.turn({ prompt: "?".repeat(3000), signal })) {
+        if (event.kind === "text" && event.text === "A") during ||= session.held();
+      }
+      const between = (held: number): void =>
+        assert.ok(held >= file.length && held < file.length + 1500, String(held));
+      between(during);
+      assert.ok(session.held() > during, "the last round counts once it is over");
+      await ask(session, "Again?");
+      between(session.held());
     });
 
     void it("goes on after a refused answer with its words once", async () => {
@@ -346,7 +415,8 @@ for (const vendor of ["anthropic", "openai"] as const) {
 
 void it("sends a key to its vendor's own address alone, with purr's own headers", async () => {
   const sent: { url: string; headers: Record<string, string> }[] = [];
-  const pinned = pinnedTo("openai", KEY, async (input, init) => {
+  const options = { vendor: "openai", key: KEY, stands: () => true } as const;
+  const pinned = pinnedTo(options, async (input, init) => {
     const headers = Object.fromEntries(new Headers(init?.headers));
     sent.push({ url: new Request(input).url, headers });
     return new Response("ok");
