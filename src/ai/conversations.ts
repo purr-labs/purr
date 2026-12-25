@@ -102,7 +102,7 @@ export interface ConversationCeilings extends ConversationLimits {
   conversations: number;
   /** Turns running at once, those still being let go included. */
   running: number;
-  /** What all of them hold together, counted as `chars` is. */
+  /** What all of them hold together, counted as `chars` is, and what their sessions keep. */
   totalChars: number;
   /**
    * Starts remembered once their conversation is gone, the latest ones, so that repeating one
@@ -130,6 +130,10 @@ const CEILINGS: ConversationCeilings = {
 const LEAST_ANSWER_CHARS = 100;
 const roomFor = (prompt: string): number => prompt.length + LEAST_ANSWER_CHARS;
 
+/** What was asked and said in a conversation, and what its session keeps besides. */
+const heldBy = ({ turns, session }: ConversationState): number =>
+  turns.reduce((sum, { chars }) => sum + chars, session?.held() ?? 0);
+
 /** For the reader, when the clone lost the revisions a conversation reads. */
 const REVISION_GONE =
   "This version of the code is no longer in purr's copy of the repository, so the conversation ended.";
@@ -146,7 +150,10 @@ interface Turn {
   outcome: AiOutcome | null;
   steps: number;
   chars: number;
-  /** What it was let start with: its question, and the least its answer takes. */
+  /**
+   * What its conversation may hold whatever the others do: what it held before, the question, and
+   * the least its answer takes.
+   */
   room: number;
   unwatched: NodeJS.Timeout | undefined;
 }
@@ -165,6 +172,8 @@ interface ConversationState {
   running: Turn | null;
   results: number;
   over: string | null;
+  /** Missing only while the session is being made, before there is a turn. */
+  session?: ProviderSession;
 }
 
 interface Conversation extends ConversationState {
@@ -250,16 +259,13 @@ export const createAiConversations = (options: {
   const all = (): Set<ConversationState> => new Set([...conversations.values(), ...busy]);
 
   /**
-   * What all of them hold, each running turn at least the room it started with, once `turn` has
-   * taken `size` more.
+   * What all of them hold, each with a turn at least the room that started with, once `growing`
+   * has taken `size` more.
    */
-  const held = (turn?: Turn, size = 0): number => {
+  const held = (growing?: ConversationState, size = 0): number => {
     let total = 0;
-    for (const { turns } of all()) {
-      for (const one of turns) {
-        const chars = one.chars + (one === turn ? size : 0);
-        total += one.state === "ended" ? chars : Math.max(chars, one.room);
-      }
+    for (const one of all()) {
+      total += Math.max(heldBy(one) + (one === growing ? size : 0), one.running?.room ?? 0);
     }
     return total;
   };
@@ -279,7 +285,10 @@ export const createAiConversations = (options: {
     if (!standing(conversation) || turn.state !== "running") return false;
     const { size } = nextRecord(turn, part);
     let room = turn.chars + size <= conversation.limits.chars;
-    while (room && held(turn, size) > ceilings.totalChars) room = dropIdle();
+    // Inside the turn's own room it takes nothing from the others, whatever they hold by now.
+    const fits = (): boolean =>
+      heldBy(conversation) + size <= turn.room || held(conversation, size) <= ceilings.totalChars;
+    while (room && !fits()) room = dropIdle();
     if (!room) {
       limit(turn, "The answer got too long, so it was stopped.");
       return false;
@@ -409,7 +418,7 @@ export const createAiConversations = (options: {
       outcome: null,
       steps: 0,
       chars: prompt.length,
-      room: roomFor(prompt),
+      room: heldBy(conversation) + roomFor(prompt),
       unwatched: undefined,
     };
     conversation.turns.push(turn);

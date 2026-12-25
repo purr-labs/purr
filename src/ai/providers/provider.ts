@@ -28,6 +28,11 @@ export interface ProviderSession {
    * model's history is the provider's to decide, by what keeps that history valid.
    */
   turn(turn: ProviderTurn): AsyncIterable<ProviderEvent>;
+  /**
+   * How many characters of the conversation it keeps in purr's memory besides the questions and
+   * the text of the answers, such as what tools answered. Asked for at every event.
+   */
+  held(): number;
   /** Lets go of everything the session holds. Called once, after its last turn ended. */
   close(): Promise<void>;
 }

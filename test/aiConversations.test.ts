@@ -1095,6 +1095,74 @@ void test("the room a turn starts with for its answer is not given to another", 
   await assert.rejects(tight.conversations.start(tight.request()), refusal("ai-busy"));
 });
 
+void test("a turn that ended first leaves another the room it started with", async (t) => {
+  const go = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
+  const asking = defineFeature({
+    id: "ask",
+    subject: z.unknown(),
+    begin: () => ({ instructions: "", prompt: "?".repeat(400) }),
+    unwatched: "runs-on",
+  });
+  const answer = says("x".repeat(60));
+  const { conversations, owner, request } = world(
+    t,
+    [
+      async function* () {
+        await go[0].promise;
+        yield answer;
+      },
+      async function* () {
+        await go[1].promise;
+        yield answer;
+      },
+    ],
+    { features: [asking], ceilings: { totalChars: 1000 } },
+  );
+  const both = [await conversations.start(request()), await conversations.start(request())];
+  const [first, second] = both.map((started) => watch(conversations, owner, started));
+  assert.ok(first && second);
+  go[0].resolve();
+  await first.ended;
+  go[1].resolve();
+  await second.ended;
+  assert.equal(outcomeOf(second.records), "done");
+  assert.equal(conversations.list(owner).length, 2);
+});
+
+void test("what a session keeps besides counts too, and goes with its conversation", async (t) => {
+  const { conversations, owner, request } = world(
+    t,
+    [
+      async function* ({ keep }) {
+        keep(600);
+        yield says("read a lot");
+      },
+      async function* ({ keep }) {
+        keep(600);
+        yield says("dropped the first");
+        keep(600);
+        yield says("never shown");
+      },
+    ],
+    { ceilings: { totalChars: 1000 } },
+  );
+  const first = await conversations.start(request());
+  await watch(conversations, owner, first).ended;
+  const second = await conversations.start(request());
+  const { records, ended } = watch(conversations, owner, second);
+  await ended;
+  assert.equal(text(records), "dropped the first");
+  assert.equal(outcomeOf(records), "limit");
+  assert.deepEqual(
+    conversations.list(owner).map(({ id }) => id),
+    [second.conversation],
+  );
+  assert.throws(
+    () => conversations.reply(owner, second.conversation, { start: newStart(), text: "More?" }),
+    refusal("ai-turn-limit"),
+  );
+});
+
 void test("a tool whose end takes the turn past its limit answers nothing", async (t) => {
   let answer: ToolAnswer | undefined;
   const { conversations, owner, request } = world(
