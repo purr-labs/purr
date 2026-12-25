@@ -217,6 +217,8 @@ export interface PaneFindSnapshot<To = unknown> {
   current: number;
   timedOut: boolean;
   failed: boolean;
+  /** There are more than `MAX_FIND_MATCHES`: `matches` holds the first, and the one gone to. */
+  capped: boolean;
   /** Goes up each time the bar should take the focus; 0 while a reveal opened it, which leaves it. */
   focusSeq: number;
   /** The item a reveal went to that shows no match, for a moment after. */
@@ -316,7 +318,11 @@ const NO_MATCHES = {
   current: -1,
   timedOut: false,
   failed: false,
+  capped: false,
 };
+
+/** The most matches found in a pane: each is a range in its text, and boxes over it. */
+export const MAX_FIND_MATCHES = 10_000;
 
 /** Which match is current, in terms that survive other items coming and going. */
 interface MatchPlace {
@@ -376,6 +382,15 @@ const indexOfMatch = (found: TextMatches, match: Landing["match"]): number => {
   let before = 0;
   for (let block = 0; block < match.block; block++) before += found.spans[block]!.length;
   return before + inBlock;
+};
+
+/** `found`, and the first match of `more`, whose first text is `found`'s at `from`. */
+const withFirst = (found: TextMatches, more: TextMatches, from: number): TextMatches => {
+  const at = more.spans.findIndex((spans) => spans.length > 0);
+  if (at === -1) return found;
+  const spans = [...found.spans];
+  spans[from + at] = [...spans[from + at]!, more.spans[at]![0]!];
+  return { ...found, spans };
 };
 
 /** The first index below `length` that passes, where every later one does too; `length` with none. */
@@ -634,7 +649,14 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
     // No match now keeps the place: an edit under way may bring it back.
     if (current !== -1) place = placeOf(read, matches, current);
     publish(
-      { answered: query, matches, current, timedOut: found.timedOut, failed: false },
+      {
+        answered: query,
+        matches,
+        current,
+        timedOut: found.timedOut,
+        failed: false,
+        capped: found.capped === true,
+      },
       all.length === 0 && !ranges.marked
         ? NO_RANGES
         : { all, current: all[current] ?? null, marked: ranges.marked },
@@ -648,6 +670,36 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
     // First, or the bar going would count as content that moved the match.
     host?.release?.();
     publish({ open: false, focusSeq: 0, ...NO_MATCHES }, NO_RANGES);
+  };
+
+  /**
+   * Where to look for the match to keep though it comes after the ones found: the one the reveal
+   * goes to, or the current one. From `start` of a block, up to the block `to`. Null with none.
+   */
+  const pastLimit = (
+    going: Reveal<To> | null,
+    read: readonly DisplayedBlock[],
+    found: TextMatches,
+    here: FindHost<To>,
+  ): { from: number; to: number; start: number } | null => {
+    const landing = going && here.locate(going.request.to, read, found);
+    const item = going ? landing?.item : awaited ? null : place?.item;
+    const first = read.findIndex((block) => block.item === item);
+    const end = read.findLastIndex((block) => block.item === item) + 1;
+    const at = landing?.match
+      ? { from: landing.match.block, to: landing.match.block + 1, start: landing.match.start }
+      : first === -1
+        ? null
+        : {
+            from: first + (going ? 0 : (place?.blockInItem ?? 0)),
+            to: end,
+            start: going ? 0 : (place?.start ?? 0),
+          };
+    if (!at || at.from >= at.to) return null;
+    const last = found.spans.findLastIndex((spans) => spans.length > 0);
+    const isPast =
+      at.from > last || (at.from === last && at.start >= found.spans[last]!.at(-1)!.end);
+    return isPast ? at : null;
   };
 
   /** Carries out the reveal. `found` answers its spec, or is null without one or when that failed. */
@@ -718,11 +770,15 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
     const mine = new AbortController();
     run = mine;
     try {
-      const found = await matchTexts(
-        query,
-        read.map((block) => block.text),
-        { signal: mine.signal },
-      );
+      const texts = read.map((block) => block.text);
+      const { signal } = mine;
+      let found = await matchTexts(query, texts, { signal, limit: MAX_FIND_MATCHES });
+      const past = found.capped && !signal.aborted ? pastLimit(going, read, found, here) : null;
+      if (past) {
+        const { from, to, start } = past;
+        const one = await matchTexts(query, texts.slice(from, to), { signal, limit: 1, start });
+        found = withFirst(found, one, from);
+      }
       if (mine.signal.aborted || (going && !isCurrent(going.tx))) return;
       // The DOM changed in the same task as the answer, before the observer was told.
       if (changesPending()) onDomChange();

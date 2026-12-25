@@ -68,6 +68,19 @@ void test("a regex's empty matches mark nothing", () => {
   assert.deepEqual(spans("/^/", "abc"), []);
 });
 
+void test("matchSpans starts where it is told, reading what is before", () => {
+  for (const query of ["a", "/a/", "/(?<=a)a/"]) {
+    assert.deepEqual(
+      matchSpans(parseSearchQuery(query), "aaa", 5, 1),
+      [
+        { start: 1, end: 2 },
+        { start: 2, end: 3 },
+      ],
+      query,
+    );
+  }
+});
+
 void test("matchSpans stops at the limit", () => {
   assert.deepEqual(matchSpans(parseSearchQuery("/a/"), "aaa", 1), [{ start: 0, end: 1 }]);
 });

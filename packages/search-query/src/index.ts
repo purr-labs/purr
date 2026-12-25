@@ -212,21 +212,22 @@ export const queryProblem = (spec: string | SearchQuerySpec): QueryProblem | nul
 const isWordAt = (text: string, index: number): boolean => /\w/.test(text.charAt(index));
 
 /**
- * The non-overlapping matches of `query` in `text`, in order, at most
- * `limit`. A regex's empty matches (`^`, `\b`, `x*`) mark nothing and are
- * skipped.
+ * The non-overlapping matches of `query` in `text` from index `from` on, in
+ * order, at most `limit`. A regex's empty matches (`^`, `\b`, `x*`) mark
+ * nothing and are skipped.
  */
 export const matchSpans = (
   query: SearchQuery,
   text: string,
   limit = Number.POSITIVE_INFINITY,
+  from = 0,
 ): MatchSpan[] => {
   const spans: MatchSpan[] = [];
   if (query.kind === "substring") {
     const needle = query.matchCase ? query.text : query.folded;
     if (needle === "") return spans;
     const haystack = query.matchCase ? text : foldCase(text);
-    let at = haystack.indexOf(needle);
+    let at = haystack.indexOf(needle, from);
     while (at !== -1 && spans.length < limit) {
       const end = at + needle.length;
       // Of `text`, not `haystack`: folding makes the Kelvin sign a "k".
@@ -237,7 +238,7 @@ export const matchSpans = (
     return spans;
   }
   const { regex } = query;
-  regex.lastIndex = 0;
+  regex.lastIndex = from;
   while (spans.length < limit) {
     const found = regex.exec(text);
     if (found === null) break;

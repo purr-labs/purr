@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode
 import { css } from "styled-system/css";
 import { plainQuery, queryProblem, querySpecKey } from "@purr/search-query";
 
-import type { PaneFind, PaneFindSnapshot } from "../lib/paneFind.ts";
+import { MAX_FIND_MATCHES, type PaneFind, type PaneFindSnapshot } from "../lib/paneFind.ts";
 import { queryProblemText } from "../lib/searchSheet.ts";
 import { FindControls } from "./FindControls.tsx";
 
@@ -19,11 +19,14 @@ const barClass = css({
 const STEP_SHORTCUTS = { next: "findBar.next", prev: "findBar.prev" } as const;
 
 const countText = (snapshot: PaneFindSnapshot): string => {
-  const { query, answered, matches, current, timedOut, failed } = snapshot;
+  const { query, answered, matches, current, timedOut, failed, capped } = snapshot;
   if (query.text === "") return "";
   if (failed) return "Search failed";
   if (matches.length > 0) {
-    const count = `${current + 1} of ${matches.length}`;
+    const most = `${MAX_FIND_MATCHES.toLocaleString("en-US")}+`;
+    // Which one a match past the limit is isn't known.
+    const at = current < MAX_FIND_MATCHES ? (current + 1).toLocaleString("en-US") : most;
+    const count = capped ? `${at} of ${most}` : `${current + 1} of ${matches.length}`;
     return timedOut ? `${count} · Timed out` : count;
   }
   if (timedOut) return "Timed out";
