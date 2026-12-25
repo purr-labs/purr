@@ -73,7 +73,8 @@ import {
   isImageZoomMode,
   isProgressMode,
   isRenderedDiffViewMode,
-  isSearchMode,
+  isPanelMode,
+  type PanelMode,
   persistGlobal,
   persistPr,
   NO_TOGGLES,
@@ -143,6 +144,7 @@ import {
   searchFromView,
   searchTabKey,
   selectSearch,
+  selectSearchMode,
   selectSearchOpen,
   selectSearchToggles,
   type SearchTab,
@@ -217,6 +219,8 @@ export interface NoteFormTarget {
    * kept for.
    */
   content?: string;
+  /** It was asked for before its rows had loaded: it shows once the rows read `content`. */
+  awaitsRows?: boolean;
 }
 
 /**
@@ -562,6 +566,9 @@ export interface LightboxImage {
   title?: string;
 }
 
+/** What the review drawer opens on: an unsent draft's row, by its key, or the overall comment. */
+export type DrawerTarget = { draft: string } | "review-body";
+
 /** A toast's optional button: its label and what choosing it does. */
 export interface ToastAction {
   label: string;
@@ -784,9 +791,11 @@ export interface UiState extends PrSnapshot {
   /**
    * The artifact a Conversation card row asked the Artifacts tab to open, with the PR it was asked
    * on (a panel for another PR ignores and clears it); the tab consumes it once its list answers,
-   * then clears it.
+   * then clears it. A search result names the version that matched by its `fingerprint`.
    */
-  artifactsOpenRequest: { locator: string; key: string } | null;
+  artifactsOpenRequest: { locator: string; key: string; fingerprint?: string } | null;
+  /** What the review drawer was opened on, until it closes; null opens it at its top. */
+  drawerTarget: DrawerTarget | null;
   /** The Notes panel — global like the PR selector, not per-tab UI state. */
   notesPanelOpen: boolean;
   /** Each tab's search, by `searchTabKey`; a tab has none before its first open. Session-only. */
@@ -818,7 +827,7 @@ export interface UiState extends PrSnapshot {
    */
   pendingIdentityQuestion: PendingIdentityQuestion | null;
   /** The search panel's last picked mode; persisted (see `setSearchMode`), queries are not. */
-  searchMode: SearchMode;
+  searchMode: PanelMode;
   /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
   searchCtx: number;
   /** Search's remembered options; a prefilled tab may override them (`toggleOverride`). */
@@ -1056,8 +1065,8 @@ const initialFileSortDirection = (fileSort: FileSortMode): SortDirection =>
 const SEARCH_DEFAULT_CTX = 3;
 export const SEARCH_MAX_CTX = 50;
 
-const initialSearchMode = (): SearchMode =>
-  saved.searchMode && isSearchMode(saved.searchMode) ? saved.searchMode : "diff";
+const initialSearchMode = (): PanelMode =>
+  saved.searchMode && isPanelMode(saved.searchMode) ? saved.searchMode : "diff";
 
 const initialSearchCtx = (): number => {
   const ctx = saved.searchCtx;
@@ -1272,6 +1281,7 @@ export const useUi = create<UiState>(() => ({
   conversationFocusNonce: 0,
   conversationReplyFocusRequest: false,
   artifactsOpenRequest: null,
+  drawerTarget: null,
   notesPanelOpen: false,
   searches: {},
   searchFocusNonce: 0,
@@ -2901,6 +2911,15 @@ export const unfinishedNoteKey = (
   );
 };
 
+/** What `unfinishedNoteKey` put in `key`: what was being written, and the row it was typed at. */
+export const parseUnfinishedNoteKey = (
+  key: string,
+): { kind: "note" | "comment"; on: UnfinishedPlace } => {
+  const [kind, [path, side, line, content]]: ["note" | "comment", [string, Side, number, string]] =
+    JSON.parse(key);
+  return { kind, on: { path, side, line, content } };
+};
+
 /** Changes `pr`'s own unfinished notes, whether its tab is the active one or stashed. */
 const patchUnfinishedNotes = (
   pr: PrLocated,
@@ -2937,14 +2956,18 @@ export const saveUnfinishedNote = (pr: PrLocated, key: string, value: Unfinished
 
 /**
  * Drops it from `pr`'s own tab, active or not. With `sent`, only if the text is still what was
- * sent.
+ * sent. Whether it dropped any.
  */
-export const dropUnfinishedNote = (pr: PrLocated, key: string, sent?: UnfinishedNote): void =>
+export const dropUnfinishedNote = (pr: PrLocated, key: string, sent?: UnfinishedNote): boolean => {
+  let dropped = false;
   patchUnfinishedNotes(pr, (notes) => {
     const kept = notes[key];
     if (sent !== undefined && (kept?.name !== sent.name || kept.body !== sent.body)) return notes;
+    dropped = kept !== undefined;
     return withoutNote(notes, key);
   });
+  return dropped;
+};
 
 /** Drops multiple draft keys in one batch (e.g. orphan pruning after a comment/review delete). */
 export const clearDrafts = (keys: readonly string[]): void => {
@@ -3227,23 +3250,41 @@ export const toggleConversation = (): void => {
   });
 };
 
-/** Opens the Artifacts tab on the artifact `key` (the tab consumes the key once). */
-export const openArtifact = (key: string): void => {
+/** Opens the review drawer with the focus on one of its drafts. */
+export const openReviewDrawer = (target: DrawerTarget): void => {
+  useUi.setState({ drawerOpen: true, drawerTarget: target });
+};
+
+/**
+ * Opens the Artifacts tab on the artifact `key` (the tab consumes the key once), on exactly the
+ * version `fingerprint` names when given one.
+ */
+export const openArtifact = (key: string, fingerprint?: string): void => {
   const pr = useUi.getState().pr;
   if (pr === null) return;
-  useUi.setState({ artifactsOpenRequest: { locator: pr.locator, key } });
+  useUi.setState({
+    artifactsOpenRequest: {
+      locator: pr.locator,
+      key,
+      ...(fingerprint === undefined ? {} : { fingerprint }),
+    },
+  });
   setInspectorTab("artifacts");
 };
 
-/** The Artifacts tab has consumed (or cannot find) the key `openArtifact` set. */
+/** The Artifacts tab has consumed, can't find or no longer waits for what `openArtifact` asked. */
 export const clearArtifactsOpenKey = (): void => {
   useUi.setState({ artifactsOpenRequest: null });
 };
 
 /**
- * Sets the active tab on the Inspector and ensures it is open.
+ * Sets the active tab on the Inspector and ensures it is open. The Conversation takes the focus
+ * unless `focus` is false.
  */
-export const setInspectorTab = (tab: InspectorTab): void => {
+export const setInspectorTab = (
+  tab: InspectorTab,
+  { focus = true }: { focus?: boolean } = {},
+): void => {
   setDockState((state) => {
     const nextInspector: InspectorState = { open: true, tab };
     const adoptActiveRabbitHole =
@@ -3260,7 +3301,7 @@ export const setInspectorTab = (tab: InspectorTab): void => {
       inboxOpen: tab === "inbox",
       notesPanelOpen: tab === "notes",
       conversationFocusNonce:
-        tab === "convo" ? state.conversationFocusNonce + 1 : state.conversationFocusNonce,
+        tab === "convo" && focus ? state.conversationFocusNonce + 1 : state.conversationFocusNonce,
     };
   });
 };
@@ -3763,6 +3804,10 @@ export const openNoteForm = (
     };
   });
 
+/** The note form as the rows show it: none while it awaits its own. */
+export const selectNoteForm = ({ noteForm }: Pick<UiState, "noteForm">): NoteFormTarget | null =>
+  noteForm?.awaitsRows ? null : noteForm;
+
 export const closeNoteForm = (): void => useUi.setState({ noteForm: null });
 
 /* ------------------------------------------------------------ globals */
@@ -3980,10 +4025,16 @@ const patchSearch = (state: UiState, patch: Partial<SearchTab>): SearchTabs => {
 };
 
 /** The reader picks a mode: it is remembered, and replaces the one a prefill asked for. */
-export const setSearchMode = (searchMode: SearchMode): void => {
+export const setSearchMode = (searchMode: PanelMode): void => {
   useUi.setState((state) => ({
     searchMode,
-    searches: patchSearch(state, { modeOverride: null }),
+    searches: patchSearch(state, {
+      modeOverride: null,
+      // No result of code is one of the discussion.
+      ...((selectSearchMode(state) === "discussion") === (searchMode === "discussion")
+        ? {}
+        : { selected: null }),
+    }),
   }));
   persistGlobal({ searchMode });
 };

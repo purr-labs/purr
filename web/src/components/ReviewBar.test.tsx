@@ -1,7 +1,7 @@
 import { configure as configureTestingLibrary } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useContext, type ReactElement } from "react";
 import type { ReviewPayload } from "@purr/api-types";
 
@@ -22,10 +22,11 @@ import {
 import { queryClient } from "../queryClient.ts";
 import { reviewKey, sessionKey } from "../queries.ts";
 import { authKey } from "../queries/keys.ts";
-import { adoptPrDetails, conversationDraftKey, lineDraftKey, useUi } from "../store.ts";
-import { editDraftKey } from "../lib/drafts.ts";
+import { adoptPrDetails, conversationDraftKey, lineDraftKey, openTab, useUi } from "../store.ts";
+import { editDraftKey, reviewBodyDraftKey } from "../lib/drafts.ts";
 import * as actions from "../actions.ts";
 import { ReviewBar, reviewBarRecipe } from "./ReviewBar.tsx";
+import { isInflight, reviewBodyKey, reviewBodyUploadKey } from "../lib/inflight.ts";
 import { ReviewContext } from "../queries/review.ts";
 import {
   ActivePrActingContext,
@@ -1153,6 +1154,345 @@ describe("ReviewBar", () => {
     });
   });
 
+  describe("across PRs, open in both", () => {
+    const other = { ...fixtureRef, locator: "L2", number: 77 };
+    const line = lineDraftKey("src/a.ts", "RIGHT", 3);
+    /** Both PRs' data cached and their drawers open, as going between them by link finds them. */
+    const openBoth = (): void => {
+      resetUi({
+        pr: fixtureRef,
+        drawerOpen: true,
+        routeSettled: true,
+        drafts: { [line]: "for the first" },
+      });
+      for (const ref of [fixtureRef, other]) {
+        queryClient.setQueryData(sessionKey(ref), makeSession());
+        queryClient.setQueryData(reviewKey(ref), makeReview());
+      }
+      stubReviewFetch();
+      renderWithData(<ReviewBar />, { client: queryClient, review: makeReview() });
+      act(() => openTab(other));
+      act(() => useUi.setState({ drawerOpen: true, drafts: { [line]: "for the second" } }));
+    };
+
+    it("never shows one PR's draft editor in the other", async () => {
+      openBoth();
+      fireEvent.click(await screen.findByRole("button", { name: /^Edit draft/ }));
+      const editor = await screen.findByDisplayValue<HTMLTextAreaElement>("for the second");
+      editor.value = "for the second, typed on";
+      act(() => openTab(fixtureRef));
+      await waitFor(() => expect(screen.getByText("for the first")).toBeTruthy());
+      expect(screen.queryByDisplayValue(/for the second/)).toBeNull();
+      expect(useUi.getState().drafts[line]).toBe("for the first");
+      expect(useUi.getState().stash[other.locator]?.drafts[line]).toBe("for the second, typed on");
+    });
+
+    it("keeps an overall comment typed in one PR out of the other, and has it on return", async () => {
+      openBoth();
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
+      await waitFor(() => expect(bodyComposer()).toBeTruthy());
+      bodyComposer().value = "about the second";
+      act(() => openTab(fixtureRef));
+      await waitFor(() => expect(bodyComposer().value).toBe(""));
+      fireEvent.blur(bodyComposer());
+      expect(setBody).not.toHaveBeenCalled();
+      expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBeUndefined();
+      act(() => openTab(other));
+      await waitFor(() => expect(bodyComposer().value).toBe("about the second"));
+    });
+
+    it("keeps no unsaved copy of an overall comment its blur already saved", async () => {
+      openBoth();
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
+      await waitFor(() => expect(bodyComposer()).toBeTruthy());
+      bodyComposer().value = "about the second";
+      fireEvent.blur(bodyComposer());
+      expect(setBody).toHaveBeenCalledWith("about the second", expect.objectContaining(other));
+      act(() => openTab(fixtureRef));
+      expect(useUi.getState().stash[other.locator]?.drafts).toEqual({ [line]: "for the second" });
+    });
+  });
+
+  describe("an upload into the overall comment, left for another PR and come back to", () => {
+    const other = { ...fixtureRef, locator: "L2", number: 77 };
+    const actionsDisabled = (): boolean[] =>
+      ["Comment", "Discard pending review"].map(
+        (name) => screen.getByRole<HTMLButtonElement>("button", { name }).disabled,
+      );
+    const go = async (to: typeof fixtureRef): Promise<void> => {
+      act(() => openTab(to));
+      act(() => useUi.setState({ drawerOpen: true }));
+      await waitFor(() => expect(bodyComposer()).toBeTruthy());
+    };
+    /** The drawer with `files` pasted into it, their uploads the test's to settle. */
+    const startUploads = (files = 1) => {
+      resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
+      for (const ref of [fixtureRef, other]) {
+        queryClient.setQueryData(sessionKey(ref), makeSession());
+        queryClient.setQueryData(reviewKey(ref), pendingReview());
+      }
+      stubReviewFetch();
+      const uploads = Array.from({ length: files }, () => Promise.withResolvers<string>());
+      const upload = vi.spyOn(actions, "uploadAttachment");
+      for (const { promise } of uploads) upload.mockReturnValueOnce(promise);
+      vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
+      renderWithData(<ReviewBar />, { client: queryClient, review: pendingReview() });
+      for (const _ of uploads) pastePngIntoBody();
+      return {
+        land: (index = 0): Promise<void> =>
+          act(async () => uploads[index]!.resolve("https://x.test/a.png")),
+        fail: (index = 0): Promise<void> =>
+          act(async () => uploads[index]!.reject(new Error("boom"))),
+      };
+    };
+
+    it.each(["land", "fail"] as const)(
+      "holds Submit and Discard until it settles (%s)",
+      async (end) => {
+        const uploads = startUploads();
+        await go(other);
+        expect(actionsDisabled()).toEqual([false, false]);
+        await go(fixtureRef);
+        expect(actionsDisabled()).toEqual([true, true]);
+        await uploads[end]();
+        await waitFor(() => expect(actionsDisabled()).toEqual([false, false]));
+      },
+    );
+
+    it("holds them until the last of two files settles", async () => {
+      const { land, fail } = startUploads(2);
+      await go(other);
+      await go(fixtureRef);
+      await fail(0);
+      expect(actionsDisabled()).toEqual([true, true]);
+      await land(1);
+      await waitFor(() => expect(actionsDisabled()).toEqual([false, false]));
+    });
+
+    describe("and written in since", () => {
+      const link = "![s.png](https://x.test/a.png)";
+      const LEFT_OUT = /attachment's link couldn't be added/;
+      const typeAtEnd = (text: string): void => {
+        bodyComposer().value = text;
+        bodyComposer().selectionStart = text.length;
+        bodyComposer().selectionEnd = text.length;
+      };
+      /**
+       * Types "first ", pastes `files`, closes the drawer, goes to the other PR and comes back.
+       * The server answers each save as `answers` says, in turn: at once unless it is a promise.
+       */
+      const leaveAndReturn = async (
+        files = 1,
+        answers: readonly ("ok" | "refused" | Promise<void>)[] = [],
+      ) => {
+        const uploads = startUploads(0);
+        const settle = Array.from({ length: files }, () => Promise.withResolvers<string>());
+        for (const { promise } of settle) {
+          vi.mocked(actions.uploadAttachment).mockReturnValueOnce(promise);
+        }
+        vi.mocked(actions.setReviewBody).mockRestore();
+        const saved: string[] = [];
+        let shown = "so far so good";
+        const review = () =>
+          makeReview({ ...pendingReview(), pending: { id: "PRR_1", body: shown } });
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (url: string, init?: RequestInit) => {
+            const headers = { "content-type": "application/json" };
+            if (url.includes("/review/body") && typeof init?.body === "string") {
+              const { body } = JSON.parse(init.body);
+              const outcome = answers[saved.length] ?? "ok";
+              saved.push(body);
+              if (outcome === "refused")
+                return new Response(JSON.stringify({ error: "no" }), { status: 400, headers });
+              if (outcome !== "ok") await outcome;
+              shown = body;
+            }
+            return new Response(JSON.stringify(review()), { headers });
+          }),
+        );
+        typeAtEnd("first ");
+        for (const _ of settle) pastePngIntoBody();
+        act(() => useUi.setState({ drawerOpen: false }));
+        await go(other);
+        await go(fixtureRef);
+        return {
+          ...uploads,
+          saved,
+          land: (index = 0) => act(async () => settle[index]!.resolve("https://x.test/a.png")),
+        };
+      };
+      const type = (text: string): void => {
+        typeAtEnd(text);
+        fireEvent.input(bodyComposer());
+      };
+      const write = async (text: string): Promise<void> => {
+        type(text);
+        await act(async () => void fireEvent.blur(bodyComposer()));
+        act(() => useUi.setState({ drawerOpen: false }));
+      };
+      const kept = (): string | undefined => useUi.getState().drafts[reviewBodyDraftKey(null)];
+      const idle = (): Promise<void> =>
+        waitFor(() => {
+          expect(isInflight(reviewBodyUploadKey(fixtureRef))).toBe(false);
+          expect(isInflight(reviewBodyKey(fixtureRef))).toBe(false);
+        });
+
+      it("leaves newer text that was saved, and says the link is left out", async () => {
+        const { saved, land } = await leaveAndReturn();
+        await write("second");
+        await waitFor(() => expect(isInflight(reviewBodyKey(fixtureRef))).toBe(false));
+        await land();
+        await idle();
+        expect(saved).toEqual(["second"]);
+        expect(useUi.getState().toast?.message).toMatch(LEFT_OUT);
+        act(() => useUi.setState({ drawerOpen: true }));
+        expect(bodyComposer().value).toBe("second");
+      });
+
+      it("leaves newer text whose save is still out", async () => {
+        const out = Promise.withResolvers<void>();
+        const { saved, land } = await leaveAndReturn(1, [out.promise]);
+        await write("second");
+        await land();
+        expect(useUi.getState().toast?.message).toMatch(LEFT_OUT);
+        await act(async () => out.resolve());
+        await idle();
+        expect(saved).toEqual(["second"]);
+      });
+
+      it("leaves newer text whose save failed, kept as the unsaved copy", async () => {
+        const { saved, land } = await leaveAndReturn(1, ["refused"]);
+        await write("second");
+        await waitFor(() => expect(kept()).toBe("second"));
+        await land();
+        await idle();
+        expect(saved).toEqual(["second"]);
+        expect(kept()).toBe("second");
+        expect(useUi.getState().toast?.message).toMatch(LEFT_OUT);
+      });
+
+      it("counts text no input event told of, as the toolbar writes it", async () => {
+        const { saved, land } = await leaveAndReturn();
+        typeAtEnd("so far **so good**");
+        await act(async () => void fireEvent.blur(bodyComposer()));
+        await land();
+        await idle();
+        expect(saved).toEqual(["so far **so good**"]);
+      });
+
+      it("leaves text kept as the reader left the PR without a blur", async () => {
+        const { saved, land } = await leaveAndReturn();
+        typeAtEnd("so far **so good**");
+        await go(other);
+        await land();
+        await idle();
+        expect(saved).toEqual([]);
+        await go(fixtureRef);
+        expect(bodyComposer().value).toBe("so far **so good**");
+      });
+
+      it.each(["    so far so good", ""])("leaves newer text %j", async (text) => {
+        const { saved, land } = await leaveAndReturn();
+        await write(text);
+        await land();
+        await idle();
+        expect(saved).toEqual([text]);
+      });
+
+      it("saves the text it left while newer is being typed, which its blur then saves", async () => {
+        const { saved, land } = await leaveAndReturn();
+        type("second");
+        await land();
+        await idle();
+        expect(bodyComposer().value).toBe("second");
+        await act(async () => void fireEvent.blur(bodyComposer()));
+        await idle();
+        expect(saved).toEqual([`first ${link}`, "second"]);
+      });
+
+      it("saves the text it left when typing was closed with Escape, unsaved", async () => {
+        const { saved, land } = await leaveAndReturn();
+        type("second");
+        fireEvent.keyDown(bodyComposer(), { key: "Escape" });
+        expect(useUi.getState().drawerOpen).toBe(false);
+        await land();
+        await idle();
+        expect(saved).toEqual([`first ${link}`]);
+      });
+
+      it("saves the text it left when typing was undone", async () => {
+        const { saved, land } = await leaveAndReturn();
+        type("second");
+        await write("so far so good");
+        await land();
+        await idle();
+        expect(saved).toEqual([`first ${link}`]);
+      });
+
+      it("saves the text it left when the box was only looked at", async () => {
+        const { saved, land } = await leaveAndReturn();
+        await act(async () => void fireEvent.blur(bodyComposer()));
+        await go(other);
+        await land();
+        await idle();
+        expect(saved).toEqual([`first ${link}`]);
+      });
+
+      it.each([
+        ["older", [0, 1]],
+        ["newer", [1, 0]],
+      ])(
+        "saves the newer of two texts with uploads (the %s settles first)",
+        async (_name, order) => {
+          const { saved, land } = await leaveAndReturn();
+          const second = Promise.withResolvers<string>();
+          vi.mocked(actions.uploadAttachment).mockReturnValueOnce(second.promise);
+          typeAtEnd("second ");
+          pastePngIntoBody();
+          act(() => useUi.setState({ drawerOpen: false }));
+          await go(other);
+          for (const index of order) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await (index === 0 ? land() : act(async () => second.resolve("https://x.test/a.png")));
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await waitFor(() => expect(isInflight(reviewBodyKey(fixtureRef))).toBe(false));
+          }
+          await idle();
+          expect(saved).toEqual([`second ${link}`]);
+          // The next upload starts afresh.
+          cleanup();
+          const { saved: next, land: landNext } = await leaveAndReturn();
+          await landNext();
+          await idle();
+          expect(next).toEqual([`first ${link}`]);
+        },
+      );
+
+      it.each([1, 2])(
+        "saves the text it left, once, when there is none (files: %s)",
+        async (files) => {
+          const { saved, land } = await leaveAndReturn(files);
+          for (let index = 0; index < files; index += 1) {
+            expect(saved).toEqual([]);
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await land(index);
+          }
+          await idle();
+          expect(saved).toEqual([`first ${link.repeat(files)}`]);
+          expect(useUi.getState().toast).toBeNull();
+        },
+      );
+    });
+
+    it("holds nothing for a refused file", () => {
+      startUploads(0);
+      const file = new File(["x"], "a.exe", { type: "application/x-msdownload" });
+      fireEvent.paste(bodyComposer(), { clipboardData: { files: [file], types: ["Files"] } });
+      expect(actionsDisabled()).toEqual([false, false]);
+    });
+  });
+
   describe("across identities", () => {
     let uninstall: (() => void) | undefined;
     afterEach(() => uninstall?.());
@@ -1466,6 +1806,36 @@ describe("ReviewBar", () => {
       act(() => useUi.setState({ drawerOpen: true }));
       expect(bodyComposer().value).toBe("newly typed analysis");
       expect(writes).toEqual([]);
+    });
+
+    it("keeps the body for its own user when another user wrote in the PR's next sheet", async () => {
+      const other = { ...fixtureRef, locator: "L2", number: 77 };
+      resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
+      uninstall = installPrScope();
+      let current = answer("A");
+      queryClient.setQueryData(actingKey(fixtureRef), current);
+      queryClient.setQueryData(actingKey(other), current);
+      const pending = Promise.withResolvers<string>();
+      vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
+      const writes = bodyServer(() => current);
+      const review = makeReview({ pending: { id: "review-A", body: "previously saved" } });
+      renderWithData(withReview(review), { client: queryClient });
+      await typePasteAndClose("newly typed analysis");
+      act(() => openTab(other));
+      current = answer("B");
+      await switchTo("B");
+      act(() => openTab(fixtureRef));
+      act(() => useUi.setState({ drawerOpen: true }));
+      bodyComposer().value = "from B";
+      fireEvent.blur(bodyComposer());
+      await waitFor(() => expect(writes).toEqual([{ body: "from B", revision: "rev-B" }]));
+      await act(async () => {
+        pending.reject(new ApiError("The tab account changed", 409, "account-changed"));
+      });
+      await waitFor(() =>
+        expect(useUi.getState().drafts[reviewBodyDraftKey("A")]).toBe("newly typed analysis"),
+      );
+      expect(writes).toHaveLength(1);
     });
   });
 

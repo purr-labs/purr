@@ -1,20 +1,24 @@
 import type { SearchMode, SessionPayload } from "@purr/api-types";
 import {
+  MAX_QUERY_LENGTH,
   pathPatternProblemText,
   type PathPatternProblem,
   type QueryProblem,
 } from "@purr/search-query";
 import { ApiError } from "../api.ts";
 import { sessionHasCommit, sinceScopeOf } from "./scope.ts";
+import type { PanelMode } from "./uiState.ts";
 
-export const LINE_LABELS: Record<SearchMode, string> = {
+export const LINE_LABELS: Record<PanelMode, string> = {
   diff: "Changed lines",
   context: "+ Context",
   repo: "Whole tree",
+  discussion: "Discussion",
 };
 
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion
-export const MODES = Object.keys(LINE_LABELS) as SearchMode[];
+/** The modes that search code: all a commit tab has. */
+export const MODES: readonly SearchMode[] = ["diff", "context", "repo"];
+export const PR_MODES: readonly PanelMode[] = [...MODES, "discussion"];
 
 /** The search path the view implies: its folder, or its file; none at the root. */
 export const viewSearchPath = (path: string | null, dir: string | null): string | null =>
@@ -65,17 +69,27 @@ export const axesLabel = (
  * (the find bar's count slot), the full `sentence`, and a `hint` at what to
  * do instead where there is one. `surface` names the feature speaking.
  */
+// oxlint-disable-next-line typescript/consistent-return
 export const queryProblemText = (
   problem: QueryProblem,
   surface: "Search" | "Find",
-): { label: string; sentence: string; hint?: string } =>
-  problem.kind === "invalid-regex"
-    ? { label: "Invalid regex", sentence: `Invalid regex: ${problem.reason}` }
-    : {
+): { label: string; sentence: string; hint?: string } => {
+  switch (problem.kind) {
+    case "too-long":
+      return {
+        label: "Too long",
+        sentence: `${surface} takes at most ${MAX_QUERY_LENGTH} characters.`,
+      };
+    case "invalid-regex":
+      return { label: "Invalid regex", sentence: `Invalid regex: ${problem.reason}` };
+    case "line-break":
+      return {
         label: "Can't match \\n",
         sentence: `${surface} matches one line at a time, so \\n never matches.`,
         hint: "Search for text within a single line.",
       };
+  }
+};
 
 /** What search says of why it can't run, or was refused. */
 export interface SearchRefusal {

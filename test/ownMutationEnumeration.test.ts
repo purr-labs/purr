@@ -82,6 +82,8 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
     "a local change's own session: releases and reopens it; touches no GitHub state",
   ],
   ["POST asset-urls", "a read: classifies attachment URLs; mutates nothing"],
+  ["POST artifacts/search", "a read: searches the artifacts purr holds; mutates nothing"],
+  ["POST artifacts/load", "a read: reads the artifact list again and searches it; mutates nothing"],
   ["POST repo/:owner/:repo/*", "a read of the change's repository (highlighting); mutates nothing"],
   ["PATCH notes/:id", "purr-local notes; never leaves the machine"],
   ["DELETE notes/:id", "purr-local notes; never leaves the machine"],

@@ -210,7 +210,8 @@ with the merge box at the foot of it.
   "Find in conversation" in the Command Palette. It searches the description,
   the comments and the timeline as you see them, collapsed parts included, and
   `/like this/` is a regex. `Enter` and `⇧Enter` go to the next and previous
-  match, and `Esc` closes the bar. `⌘F` still finds in the code.
+  match, and `Esc` closes the bar. `⌘F` still finds in the code. To search the
+  whole discussion, review threads included, use Discussion in the search panel.
 - Each scope remembers where you left it: come back to a commit and it reopens
   the file — and the place in it — you were reading, in the panel you were
   reading it in.
@@ -422,7 +423,9 @@ with the merge box at the foot of it.
   header.
 - Add a note to any line, with a name and optional body (`l`); the Notes panel
   jumps back to it from any commit, file, or tab. Notes are blob-keyed like
-  reviewed state, so they survive rebases until the file itself changes.
+  reviewed state, so they survive rebases until the file itself changes. One
+  written while the file changes is saved on the version you opened it on, and
+  stays in Notes.
 - Marking a file reviewed pushes GitHub's native Viewed checkbox automatically
   whenever the head-level verdict changes — no manual sync step in the UI.
   Rapid marks debounce into one batch, and each batch is dispatched only after
@@ -460,12 +463,13 @@ with the merge box at the foot of it.
   `N commits: a1b2c3d..e4f5a6b` with the range's own churn breakdown, and the
   hash carries `commit=from..to` so range views deep-link. `[`/`]` collapse a
   range to its first/last commit; a plain click returns to one commit.
-- Search (`s`) in three modes: the PR's changed lines, changed lines plus
+- Search (`s`) the code in three modes: the PR's changed lines, changed lines plus
   nearby context (the adjacency is a number you set inline), or the whole repo
   at the PR head. Plain text in any case by default; three buttons in the input
   match case, match whole words only, and read the text as a JavaScript regex.
   They are remembered. With the regex button off, `/regex/` is still a
-  case-sensitive regex and `/regex/i` a case-insensitive one. **Files…** shows
+  case-sensitive regex and `/regex/i` a case-insensitive one. A search takes at
+  most 200 characters; a longer one says so and searches nothing. **Files…** shows
   two fields, for the files to include and to exclude. The first search in a
   tab includes the file or folder you are viewing; **All files** clears that.
   Both take comma-separated patterns, matched case-sensitively: `*.ts` or
@@ -476,10 +480,24 @@ with the merge box at the foot of it.
   opens in a panel docked below the diff, with a height you can drag; `s` again
   goes back to its input and Escape closes it. Results group by file on the
   left. `↑`/`↓` or a click selects one and shows it on the right with the lines
-  around it, while the diff stays where it is; a narrow panel shows the list
-  alone. Enter or a double-click goes to the line, widening the diff context
+  around it, a very long line only in part, while the diff stays where it is; a
+  narrow panel shows the list alone. Enter or a double-click goes to the line, widening the diff context
   when it is an unchanged one, and a result outside the diff opens as the whole
   file. `⌘↵` or a ⌘-click opens it in a split. The panel stays open afterwards.
+- The search panel's fourth mode, **Discussion**, searches what people wrote on
+  the PR: its description, comments, reviews and review threads, its artifacts,
+  and your own private notes and unsent drafts, a note you are still typing
+  included. It matches the text as written,
+  Markdown included, a line at a time. Each result says who wrote it and when,
+  and is marked when it is resolved, outdated, pending, queued, a draft or
+  private. Notes and drafts are searched in your browser and sent nowhere. The
+  line above the results says what is not covered yet; **Load** there reads
+  artifacts purr doesn't hold. Selecting a result shows its text on the right.
+  Enter or a double-click goes to where it lives: a comment opens in the
+  Conversation with its find bar on the match, a thread or a note at its line, a
+  draft in its editor, and an artifact on exactly the version that matched. `⌘↵`
+  or a ⌘-click opens a thread or a note in a split. A commit's own tab doesn't
+  offer this mode.
 - Files sort by path (default) or by diff size, in both flat and tree modes;
   the active sort shows a ↑/↓ arrow and clicking it again flips the
   direction. Flat view groups each directory into a single section whatever

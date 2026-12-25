@@ -226,9 +226,26 @@ const useShownDiffsSettled = (pr: PrLocated | null): boolean => {
   return resolved && settled;
 };
 
-/** Discovery: read only once the shown diffs have answered (`useShownDiffsSettled`). */
-export const useArtifactsNewest = (): UseQueryResult<ArtifactsPayload> =>
-  useRoutedArtifacts(artifactsNewestQuery, true, useShownDiffsSettled(useRoutedPr()));
+/** `artifactsNewestQuery` read only when no list is held: no poll, and no read again on mount or focus. */
+const artifactsHeldQuery: typeof artifactsNewestQuery = (ref) => ({
+  ...artifactsNewestQuery(ref),
+  refetchInterval: false,
+  refetchOnMount: false,
+  refetchOnWindowFocus: false,
+});
+
+/**
+ * Discovery: read only once the shown diffs have answered (`useShownDiffsSettled`).
+ * `keepFresh: false` is for a view that must not ask GitHub for a list it holds.
+ */
+export const useArtifactsNewest = ({
+  keepFresh = true,
+}: { keepFresh?: boolean } = {}): UseQueryResult<ArtifactsPayload> =>
+  useRoutedArtifacts(
+    keepFresh ? artifactsNewestQuery : artifactsHeldQuery,
+    true,
+    useShownDiffsSettled(useRoutedPr()),
+  );
 
 /**
  * `enabled` is whether the Artifacts tab is showing: the list is read only then. While a new

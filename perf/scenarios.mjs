@@ -1674,6 +1674,16 @@ export const SCENARIOS = [
       const page = (body) => evaluate(`(async () => { ${HELPERS}\n${body}\n})()`);
       await page(String.raw`
         await until(() => pane());
+        // Earlier scenarios may leave the Inspector or a split open. The cases below start from one
+        // pane, wide enough that wrapped lines fit the room they are given.
+        if (document.querySelector("aside[data-inspector]")) {
+          for (let i = 0; i < 2 && document.querySelector("aside[data-inspector]"); i++) { document.getElementById("insp-toggle").click(); await wait(300); }
+          await until(() => !document.querySelector("aside[data-inspector]"));
+        }
+        for (let open = document.querySelectorAll("[data-diff-root]").length; open > 1; open--) {
+          [...document.querySelectorAll("[data-dock-tab-close]")].at(-1).click();
+          await until(() => document.querySelectorAll("[data-diff-root]").length === open - 1);
+        }
         await loadAllInView();
         await setContext("3 lines");
         await until(() => rows() > 0);
@@ -1706,7 +1716,8 @@ export const SCENARIOS = [
           dock.held = dock.panes().map((sc, index, all) => {
             const near = (tr) => Math.abs(offsetOf(sc, tr) - lineAt);
             const row = rowsOf(sc).filter((tr) => inPane(sc, tr)).reduce((a, b) => (a !== null && near(a) <= near(b) ? a : b), null);
-            if (row === null || near(row) > 60) throw new Error("no line near " + lineAt + "px in the pane");
+            // Wrapped lines start far apart; any near one will do, its own offset is what is held.
+            if (row === null || near(row) > 120) throw new Error("no line near " + lineAt + "px in the pane");
             if (index === all.length - 1) {
               const cell = row.querySelector('td.num[data-side="RIGHT"]') ?? row.querySelector("td.num");
               cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); cell.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })); cell.click();

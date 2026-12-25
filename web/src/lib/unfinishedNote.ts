@@ -9,8 +9,11 @@ export interface UnfinishedNoteField {
   readonly value: UnfinishedNote;
   readonly save: (value: UnfinishedNote) => void;
   readonly drop: () => void;
-  /** For a request's `onSaved`: drops the text as it is now, not what is typed after. */
-  readonly dropSent: () => () => void;
+  /**
+   * For a request's `onSaved`: drops the text as it is now, not what is typed after. The call it
+   * returns says whether it dropped any.
+   */
+  readonly dropSent: () => () => boolean;
   /** Whether text is kept here and its PR is still the one on screen. */
   readonly hasText: () => boolean;
 }
@@ -27,11 +30,9 @@ export const useUnfinishedNote = (key: string): UnfinishedNoteField => {
       drop: (): void => {
         if (pr) dropUnfinishedNote(pr, key);
       },
-      dropSent: (): (() => void) => {
+      dropSent: (): (() => boolean) => {
         const sent = useUi.getState().unfinishedNotes[key] ?? BLANK;
-        return () => {
-          if (pr) dropUnfinishedNote(pr, key, sent);
-        };
+        return () => pr !== null && dropUnfinishedNote(pr, key, sent);
       },
       hasText: (): boolean => {
         const state = useUi.getState();

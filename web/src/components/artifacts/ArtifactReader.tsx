@@ -17,7 +17,6 @@ import { css, sva } from "styled-system/css";
 import {
   ARTIFACT_VERSION_GONE_CODE,
   type ArtifactSummary,
-  type ArtifactVersionRef,
   type ArtifactsPayload,
   type SessionPayload,
 } from "@purr/api-types";
@@ -32,6 +31,7 @@ import {
   newerPushSentence,
   shortOid,
   type OpenArtifact,
+  type ShownVersion,
 } from "../../lib/artifacts.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
@@ -238,7 +238,7 @@ const ContentBody = memo(function ContentBody({
   data: ContentAnswer;
   webUrl: string | null;
   title: string;
-  size: number;
+  size: number | null;
   onClose: () => void;
   /** Reads the version's content again: an expired HTML preview's recovery. */
   onReload: () => Promise<{ isError: boolean }>;
@@ -296,7 +296,7 @@ const HeadRelationView = ({
   version,
   payload,
 }: {
-  version: ArtifactVersionRef;
+  version: ShownVersion;
   payload: ArtifactsPayload;
 }): ReactNode => {
   const revision = version.revision;
@@ -379,7 +379,7 @@ const ReaderBody = ({
   row: ArtifactSummary;
   open: OpenArtifact;
   /** The version the reader shows (`useShownVersion`). */
-  version: ArtifactVersionRef;
+  version: ShownVersion;
   payload: ArtifactsPayload;
   stale: boolean;
   busy: boolean;
@@ -411,7 +411,18 @@ const ReaderBody = ({
       : null;
   // Only when the row's version is not the newest: a row with no version (missing evidence)
   // already shows its newest, so there is nothing newer to view.
-  const newerBar = which === "selected" && current.fingerprint !== newest.fingerprint;
+  const newerBar = which !== "newest" && current.fingerprint !== newest.fingerprint;
+  // Said at once: whatever the lists name next, it isn't the version that was asked for.
+  const pinnedGone =
+    which === "pinned" &&
+    data === undefined &&
+    error instanceof ApiError &&
+    error.code === ARTIFACT_VERSION_GONE_CODE;
+  const viewLatest = (
+    <Button variant="ghost" size="sm" onClick={() => onShowNewest(row)}>
+      View latest version
+    </Button>
+  );
   // The shown version's text: disabled until it loads, absent when the version has none.
   const raw = data === undefined ? undefined : rawText(data);
 
@@ -430,6 +441,13 @@ const ReaderBody = ({
         toolbarSlot={toolbarSlot}
         scrollerRef={scrollerRef}
       />
+    );
+  } else if (pinnedGone) {
+    content = (
+      <EmptyState compact>
+        <span>The version that matched is no longer available</span>
+        {viewLatest}
+      </EmptyState>
     );
   } else if (
     error === null ||
@@ -482,7 +500,7 @@ const ReaderBody = ({
               {missing}
             </div>
           )}
-          {newerBar && (
+          {newerBar && !pinnedGone && (
             <div className={classes.notice} data-stale={staleMark}>
               <span className={noticeRowClass}>
                 <span>
@@ -491,9 +509,7 @@ const ReaderBody = ({
                     : `A newer version exists (for ${shortOid(newest.revision)})`}
                 </span>
                 <span aria-hidden="true">·</span>
-                <Button variant="ghost" size="sm" onClick={() => onShowNewest(row)}>
-                  View latest version
-                </Button>
+                {viewLatest}
               </span>
             </div>
           )}

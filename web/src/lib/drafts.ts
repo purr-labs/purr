@@ -91,6 +91,20 @@ export const conversationDraftKey = (): string => "conversation";
  */
 export const reviewBodyDraftKey = (owner: string | null): string => `review-body|${owner ?? ""}`;
 
+/**
+ * The overall review text the drawer shows `owner`, or null for none: their body that could not
+ * be saved earlier, being what they last wrote, in place of the pending review's saved one.
+ */
+export const shownReviewBody = (
+  drafts: Readonly<Record<string, string>>,
+  owner: string | null,
+  review: Pick<ReviewPayload, "pending"> | undefined,
+): { readonly text: string; readonly saved: boolean } | null => {
+  const draft = drafts[reviewBodyDraftKey(owner)];
+  if (draft !== undefined) return { text: draft, saved: false };
+  return review?.pending ? { text: review.pending.body, saved: true } : null;
+};
+
 const LINE_ANCHOR_RE = /^(LEFT|RIGHT):(?:(\d+)-)?(\d+)(?::(LEFT|RIGHT))?$/;
 
 const isSide = (value: string | undefined): value is Side => value === "LEFT" || value === "RIGHT";
@@ -825,6 +839,8 @@ export const settleHiddenDrafts = (
 
 export interface DraftInstanceHandlers {
   readonly isFocused: () => boolean;
+  /** Focuses the textarea, at its end, if it is inside `within`; false if it didn't take it. */
+  readonly focus: (within: string) => boolean;
   readonly shouldFlush: () => boolean;
   readonly flush: () => void;
   /** Clears the textarea; given `sent`, only while it holds that text (or nothing). */
@@ -892,6 +908,15 @@ export const clearMountedDraftDom = (key: string, prTab?: string | null, sent?: 
     }
   }
 };
+
+/**
+ * Focuses the editor of `(prTab, key)` shown inside `within`, a selector: the same draft can be
+ * open in another panel, the inbox or the drawer. False if none is.
+ */
+export const focusMountedDraft = (key: string, prTab: string | null, within: string): boolean =>
+  [...(activeInstances.get(instanceSlotKey(prTab, key)) ?? [])].some((instance) =>
+    instance.focus(within),
+  );
 
 /** Writes `text` back into any mounted textarea for `(prTab, key)` (e.g. Undo after Discard). */
 export const restoreMountedDraftDom = (key: string, text: string, prTab?: string | null): void => {

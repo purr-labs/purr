@@ -96,6 +96,12 @@ const searchDisabledQueryOptions = () => ({
   queryFn: (): Promise<SearchResponse> => Promise.reject(new Error("no search available")),
 });
 
+/**
+ * As answered. An observer shares structure across its queries only through a `select`: with it, a
+ * new snapshot's search that finds the same keeps the answer it had.
+ */
+const asAnswered = (response: SearchResponse): SearchResponse => response;
+
 export const useSearch = (
   p: SearchParams,
   enabled: boolean,
@@ -125,6 +131,7 @@ export const useSearch = (
       ...query,
       enabled: enabled && p.query.text !== "",
       placeholderData: keepPreviousData,
+      select: asAnswered,
     };
   }, [commitScope, commitRepoPath, commitOid, commitParent, pr, snapshotId, p, enabled]);
 

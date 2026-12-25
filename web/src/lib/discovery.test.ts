@@ -458,13 +458,14 @@ describe("discovery hints, guide cards, and release highlights", () => {
     expect(visibleReleases().length).toBeLessThanOrEqual(MAX_VISIBLE_RELEASES);
     expect(RELEASES.length).toBeGreaterThanOrEqual(5);
     // Newest first: each release is prepended on top of the ones before it.
-    expect(RELEASES[0]?.id).toBe("release-search-controls");
+    expect(RELEASES[0]?.id).toBe("release-discussion-search");
     expect(RELEASES[0]?.version).toBe("0.9.0");
-    expect(RELEASES[1]?.id).toBe("release-docked-search");
-    expect(RELEASES[2]?.id).toBe("release-conversation-find");
-    expect(RELEASES[3]?.id).toBe("release-pr-artifacts");
-    expect(RELEASES[4]?.id).toBe("release-github-identities");
-    expect(RELEASES[5]?.id).toBe("release-rabbit-hole");
+    expect(RELEASES[1]?.id).toBe("release-search-controls");
+    expect(RELEASES[2]?.id).toBe("release-docked-search");
+    expect(RELEASES[3]?.id).toBe("release-conversation-find");
+    expect(RELEASES[4]?.id).toBe("release-pr-artifacts");
+    expect(RELEASES[5]?.id).toBe("release-github-identities");
+    expect(RELEASES[6]?.id).toBe("release-rabbit-hole");
     expect(GUIDE_CARDS.some((c) => c.id === "rabbit-hole")).toBe(true);
 
     // Brand-new user (`seenReleaseIds === null`, `!hasPriorGlobalState`):

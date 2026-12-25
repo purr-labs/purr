@@ -3,9 +3,15 @@
 // it holds as data; a rendered conversation has no such rows, so this one reads the DOM, and
 // never writes to it: `MatchOverlay` draws the marks over the text.
 //
-// While the bar is closed nothing here watches, reads or listens.
+// Search and drafts go to an item of the pane through it too (`revealItem`): a reveal waits for
+// the pane, then opens the bar on the item's first match, or marks an item that shows none.
+//
+// While the bar is closed and no reveal is under way nothing here watches, reads or listens.
+import { flushSync } from "react-dom";
 import { plainQuery, querySpecKey, type MatchSpan, type SearchQuerySpec } from "@purr/search-query";
 
+import { beginNav, endNav, isCurrent, type NavTx } from "../navTransaction.ts";
+import { toast, useUi } from "../store.ts";
 import { isPaneScrollKey } from "./readerPlace.ts";
 import { matchTexts, TextMatchError, type TextMatches } from "./textMatch.ts";
 
@@ -190,8 +196,19 @@ export interface ConversationFindSnapshot {
   current: number;
   timedOut: boolean;
   failed: boolean;
-  /** Goes up each time the bar should take the focus. */
+  /** Goes up each time the bar should take the focus; 0 while a reveal opened it, which leaves it. */
   focusSeq: number;
+  /** The item a reveal went to that shows no match, for a moment after. */
+  marked: string | null;
+}
+
+export interface RevealRequest {
+  /** The PR it was asked on. */
+  readonly locator: string;
+  /** Its `data-conversation-item`. */
+  readonly item: string;
+  /** What the bar opens with; null only scrolls to the item. */
+  readonly spec: SearchQuerySpec | null;
 }
 
 export interface ConversationFind {
@@ -205,10 +222,20 @@ export interface ConversationFind {
   prev: () => void;
   close: () => void;
   /**
+   * Goes to an item of the pane, once the pane shows and has its place back. A navigation like any
+   * other: a later one, or the reader scrolling the pane, cancels it. It never moves the focus.
+   */
+  revealItem: (request: RevealRequest) => void;
+  /**
    * Searches `root`, a direct child of its scroller. `reveal` scrolls to a match.
    * Returns the detach.
    */
   attach: (root: Element, reveal: (range: Range) => void) => () => void;
+}
+
+interface Reveal {
+  readonly request: RevealRequest;
+  readonly tx: NavTx;
 }
 
 const NO_RANGES: MatchRanges = { all: [], current: null };
@@ -264,13 +291,10 @@ const indexOfPlace = (
 ): number => {
   const first = matches.findIndex((match) => match.item === place.item);
   if (first === -1) return Math.min(place.index, matches.length - 1);
+  const block = matches[first]!.block - blockInItem(blocks, matches[first]!) + place.blockInItem;
   let end = first;
-  while (end < matches.length && matches[end]!.item === place.item) end++;
-  for (let index = first; index < end; index++) {
-    const match = matches[index]!;
-    if (match.span.start === place.start && blockInItem(blocks, match) === place.blockInItem) {
-      return index;
-    }
+  for (; end < matches.length && matches[end]!.item === place.item; end++) {
+    if (matches[end]!.block === block && matches[end]!.span.start === place.start) return end;
   }
   return Math.min(first + place.nthInItem, end - 1);
 };
@@ -377,6 +401,9 @@ const uncollapse = ({ startContainer }: Range, root: Element): void => {
     ?.dispatchEvent(new CustomEvent(FIND_EXPAND_EVENT, { bubbles: true }));
 };
 
+/** How long an item without a match stays marked: as long as the line a jump lands on. */
+const MARK_MS = 1500;
+
 /** How soon after the reader's input a scroll of the pane is theirs: a few slow frames. */
 const SCROLL_AFTER_INPUT_MS = 250;
 
@@ -385,6 +412,7 @@ export const createConversationFind = (): ConversationFind => {
     open: false,
     query: plainQuery(""),
     focusSeq: 0,
+    marked: null,
     ...NO_MATCHES,
   };
   let ranges = NO_RANGES;
@@ -399,8 +427,11 @@ export const createConversationFind = (): ConversationFind => {
   let place: MatchPlace | null = null;
   let frame = 0;
   let run: AbortController | null = null;
-  /** A query was typed and its answer hasn't taken the reader to a match yet. */
-  let goToFirst = false;
+  /**
+   * What the awaited answer to a typed query does: goes to its first match, or only counts and
+   * marks, for a reader who scrolled meanwhile. Null with none awaited.
+   */
+  let awaited: "go" | "stay" | null = null;
   /**
    * Where typing searches from: the top of the pane when the search began, or the match last
    * stepped to. Null once the reader scrolls: the next search begins at what they see then.
@@ -409,6 +440,9 @@ export const createConversationFind = (): ConversationFind => {
   /** When the reader last gave input that scrolls the pane; a reveal since then takes it back. */
   let scrollInputAt = Number.NEGATIVE_INFINITY;
   let listening: AbortController | null = null;
+  /** The reveal under way, and the navigation it is: nothing else says whether it still holds. */
+  let revealing: Reveal | null = null;
+  let markTimer: ReturnType<typeof setTimeout> | undefined;
 
   const publish = (patch: Partial<ConversationFindSnapshot>, nextRanges = ranges): void => {
     snapshot = { ...snapshot, ...patch };
@@ -416,14 +450,34 @@ export const createConversationFind = (): ConversationFind => {
     listeners.forEach((listener) => listener());
   };
 
-  const onDomChange = (): void => {
-    blocks = null;
+  const mark = (item: string | null): void => {
+    clearTimeout(markTimer);
+    if (item !== snapshot.marked) publish({ marked: item });
+    if (item !== null) markTimer = setTimeout(() => mark(null), MARK_MS);
+  };
+
+  const matchOnFrame = (): void => {
     run?.abort();
     if (frame !== 0) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
       void match();
     });
+  };
+
+  const onDomChange = (): void => {
+    blocks = null;
+    matchOnFrame();
+  };
+
+  /** Gives the reveal up. A bar that was open goes on with its own query. */
+  const cancelReveal = (): void => {
+    if (!revealing) return;
+    const { tx } = revealing;
+    revealing = null;
+    endNav(tx, "cancelled");
+    if (snapshot.open) matchOnFrame();
+    else stop();
   };
 
   /** Takes the changes not yet reported; true if they can change the searched text. */
@@ -454,10 +508,10 @@ export const createConversationFind = (): ConversationFind => {
       ranges.all,
       matches.map(({ block, span }) => read[block]!.range(span)),
     );
-    const going = goToFirst;
-    goToFirst = false;
+    const asked = awaited;
+    awaited = null;
     matched = read;
-    if (going) {
+    if (asked) {
       place = null;
       if (!origin || !root.contains(origin.startContainer)) origin = topOfPane(read, root);
     }
@@ -470,16 +524,56 @@ export const createConversationFind = (): ConversationFind => {
       { answered: query, matches, current, timedOut: found.timedOut, failed: false },
       all.length === 0 ? NO_RANGES : { all, current: all[current] ?? null },
     );
-    if (going && current !== -1) goTo(current);
+    if (asked === "go" && current !== -1) goTo(current);
+  };
+
+  /** Carries out the reveal. `found` answers its spec, or is null without one or when that failed. */
+  const land = (
+    { request: { item, spec }, tx }: Reveal,
+    read: readonly DisplayedBlock[],
+    found: TextMatches | null,
+    { root, reveal }: NonNullable<typeof host>,
+  ): void => {
+    revealing = null;
+    const element = [...root.querySelectorAll(ITEM)].find(
+      (candidate) => candidate.getAttribute("data-conversation-item") === item,
+    );
+    const first = read.findIndex(
+      (block, i) => block.item === item && (found?.spans[i]?.length ?? 0) > 0,
+    );
+    if (spec && found && element && first !== -1) {
+      // The bar covers the pane's top: it has to be there before what is in view is measured.
+      flushSync(() => publish({ open: true, query: spec, timedOut: false, failed: false }));
+      awaited = "go";
+      origin = read[first]!.range({ start: 0, end: read[first]!.text.length });
+      show(spec, read, found, root);
+    } else {
+      // An earlier result's bar is on other matches. Without a spec it is the reader's own.
+      if (!snapshot.open) stop();
+      else if (spec) close();
+      else matchOnFrame();
+      if (!element) {
+        endNav(tx, "failed");
+        toast("That text is no longer in the conversation");
+        return;
+      }
+      const range = root.ownerDocument.createRange();
+      range.selectNodeContents(element);
+      reveal(range);
+      if (spec) mark(item);
+    }
+    endNav(tx, "landed");
   };
 
   const match = async (): Promise<void> => {
     run?.abort();
-    if (!snapshot.open || !host) return;
-    const { root } = host;
-    const { query } = snapshot;
-    if (query.text === "") {
-      goToFirst = false;
+    if (!host || !(snapshot.open || revealing)) return;
+    const here = host;
+    const { root } = here;
+    const going = revealing;
+    const query = going ? (going.request.spec ?? plainQuery("")) : snapshot.query;
+    if (query.text === "" && !going) {
+      awaited = null;
       place = null;
       publish(NO_MATCHES, NO_RANGES);
       return;
@@ -495,20 +589,25 @@ export const createConversationFind = (): ConversationFind => {
         read.map((block) => block.text),
         { signal: mine.signal },
       );
-      if (mine.signal.aborted) return;
+      if (mine.signal.aborted || (going && !isCurrent(going.tx))) return;
       // The DOM changed in the same task as the answer, before the observer was told.
       if (changesPending()) onDomChange();
+      else if (going) land(going, read, found, here);
       else show(query, read, found, root);
     } catch (error) {
-      if (mine.signal.aborted) return;
+      if (mine.signal.aborted || (going && !isCurrent(going.tx))) return;
       if (!(error instanceof TextMatchError)) throw error;
-      goToFirst = false;
+      if (going) {
+        land(going, read, null, here);
+        return;
+      }
+      awaited = null;
       publish({ ...NO_MATCHES, failed: true }, NO_RANGES);
     }
   };
 
   /**
-   * Clears `origin` when the reader scrolls. The pane also scrolls itself (a reveal, a
+   * Clears `origin` when the reader scrolls, who is then not taken to an awaited match either. The pane also scrolls itself (a reveal, a
    * correction for content above), so a scroll is the reader's only right after input that
    * scrolls the pane. One is enough: the rest of the gesture has nothing left to clear.
    */
@@ -518,6 +617,7 @@ export const createConversationFind = (): ConversationFind => {
     const options = { passive: true, signal: listening.signal };
     const scrolls = (): void => {
       scrollInputAt = performance.now();
+      cancelReveal();
     };
     scroller.addEventListener("wheel", ({ deltaY }) => deltaY !== 0 && scrolls(), options);
     scroller.addEventListener("touchmove", scrolls, options);
@@ -537,14 +637,16 @@ export const createConversationFind = (): ConversationFind => {
     scroller.addEventListener(
       "scroll",
       () => {
-        if (performance.now() - scrollInputAt <= SCROLL_AFTER_INPUT_MS) origin = null;
+        if (performance.now() - scrollInputAt > SCROLL_AFTER_INPUT_MS) return;
+        origin = null;
+        if (awaited) awaited = "stay";
       },
       options,
     );
   };
 
   const start = (): void => {
-    if (!snapshot.open || !host) return;
+    if (observer || !host || !(snapshot.open || revealing)) return;
     observer = new MutationObserver((records) => {
       if (records.some(touchesItems)) onDomChange();
     });
@@ -556,7 +658,9 @@ export const createConversationFind = (): ConversationFind => {
       attributeFilter: ["hidden", "aria-hidden"],
     });
     watchReader(host.root.parentElement);
-    void match();
+    // A pane just shown puts its place back in this commit: a reveal goes after that.
+    if (revealing) matchOnFrame();
+    else void match();
   };
 
   const stop = (): void => {
@@ -569,7 +673,7 @@ export const createConversationFind = (): ConversationFind => {
     listening = null;
     scrollInputAt = Number.NEGATIVE_INFINITY;
     origin = null;
-    goToFirst = false;
+    awaited = null;
     place = null;
     blocks = null;
     matched = [];
@@ -578,10 +682,17 @@ export const createConversationFind = (): ConversationFind => {
   const step = (by: 1 | -1): void => {
     const { length } = snapshot.matches;
     // Until a typed query is answered, the matches are the last one's.
-    if (length === 0 || goToFirst) return;
+    if (length === 0 || awaited) return;
     const index = (snapshot.current + by + length) % length;
     origin = ranges.all[index] ?? null;
     goTo(index);
+  };
+
+  const close = (): void => {
+    if (!snapshot.open) return;
+    cancelReveal();
+    stop();
+    publish({ open: false, focusSeq: 0, ...NO_MATCHES }, NO_RANGES);
   };
 
   return {
@@ -592,22 +703,32 @@ export const createConversationFind = (): ConversationFind => {
       return () => listeners.delete(listener);
     },
     open: () => {
-      const wasOpen = snapshot.open;
+      cancelReveal();
+      mark(null);
       publish({ open: true, focusSeq: snapshot.focusSeq + 1 });
-      if (!wasOpen) start();
+      start();
     },
     typed: (query) => {
+      cancelReveal();
       if (querySpecKey(query) === querySpecKey(snapshot.query)) return;
-      goToFirst = true;
+      awaited = "go";
       publish({ query, timedOut: false, failed: false });
       void match();
     },
     next: () => step(1),
     prev: () => step(-1),
-    close: () => {
-      if (!snapshot.open) return;
-      stop();
-      publish({ open: false, ...NO_MATCHES }, NO_RANGES);
+    close,
+    revealItem: (request) => {
+      if (useUi.getState().pr?.locator !== request.locator) return;
+      mark(null);
+      // oxlint-disable-next-line purr/jump-discipline -- `jump()` lands in the diff and records it for Back; this only takes the one navigation's turn
+      const tx = beginNav("jump", { record: false, departure: null });
+      revealing = { request, tx };
+      void tx.done.then(() => {
+        if (revealing?.tx === tx) cancelReveal();
+      });
+      if (observer) matchOnFrame();
+      else start();
     },
     attach: (root, reveal) => {
       if (host) stop();
@@ -618,7 +739,12 @@ export const createConversationFind = (): ConversationFind => {
         if (host !== mine) return;
         stop();
         host = null;
+        mark(null);
         if (snapshot.answered !== null) publish(NO_MATCHES, NO_RANGES);
+        // Strict Mode attaches again in the same commit; a pane left takes its reveal with it.
+        queueMicrotask(() => {
+          if (!host) cancelReveal();
+        });
       };
     },
   };

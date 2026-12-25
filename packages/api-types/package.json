@@ -10,6 +10,7 @@
     }
   },
   "dependencies": {
+    "@purr/search-query": "workspace:*",
     "@purr/usage-wire": "workspace:*",
     "zod": "^4.6.7"
   }

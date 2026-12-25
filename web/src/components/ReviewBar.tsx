@@ -4,12 +4,14 @@
 
 import {
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Copy, PenLine, Trash2 } from "lucide-react";
 import type { SubmitEvent } from "@purr/api-types";
@@ -34,6 +36,7 @@ import {
   parseDraftKey,
   resolveDrafts,
   reviewBodyDraftKey,
+  shownReviewBody,
   type ResolvedDraft,
 } from "../lib/drafts.ts";
 import {
@@ -42,6 +45,8 @@ import {
   isInflight,
   replyKey,
   reviewBodyKey,
+  reviewBodyUploadKey,
+  runQueued,
   submitKey,
   useInflight,
 } from "../lib/inflight.ts";
@@ -49,13 +54,13 @@ import { commentSnippet, pendingComments, type PendingComment } from "../lib/thr
 import { eventBlockedReason } from "../lib/selfReview.ts";
 import { useReview, useSession } from "../queries.ts";
 import { useCapability, useProviderName } from "../queries/session.ts";
-import { ActivePrActingContext } from "../queries/acting.ts";
-import { prKey } from "../queries/keys.ts";
+import { useActingIdentityKey } from "../queries/acting.ts";
 import { useActingLogin } from "../queries/auth.ts";
 import {
   clearDrafts,
   recordDraftOwner,
   saveDraft,
+  saveDraftFor,
   selectDescribedPr,
   toast,
   useUi,
@@ -70,6 +75,7 @@ import { DraftSurfaceEditor } from "./DraftSurfaceEditor.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { PR_LOADING_LABEL } from "../lib/prRef.ts";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+import { attachmentRejection, filesFromTransfer } from "../lib/attachments.ts";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
@@ -391,6 +397,17 @@ const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
+/**
+ * By PR and user (`reviewBodyDraftKey`), the sheet that user's overall comment was last written in
+ * (its `uploads`), while an upload into the PR's is out: one that settles in an older sheet must
+ * not save that one's text.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: the last sheet written in, per PR
+const lastWrittenIn = new Map<string, Map<string, object>>();
+
+const LINK_LEFT_OUT_TOAST =
+  "The overall comment was changed while its attachment uploaded, so the attachment's link couldn't be added.";
+
 const close = (): void => useUi.setState({ drawerOpen: false });
 
 /** Marks an offline-outbox comment awaiting sync in the pending list. */
@@ -406,9 +423,12 @@ const LocalChip = (): ReactNode => (
 
 const UnsentDraftRow = ({
   draft,
+  copyRef,
   onEditingChange,
 }: {
   draft: ResolvedDraft;
+  /** Its Copy button, for the row the drawer was opened on. */
+  copyRef: RefObject<HTMLButtonElement | null> | undefined;
   onEditingChange: (id: string, editing: boolean) => void;
 }): ReactNode => {
   const [editing, setEditing] = useState(false);
@@ -461,6 +481,7 @@ const UnsentDraftRow = ({
         )}
         <Tooltip content="Copy markdown">
           <IconButton
+            ref={copyRef}
             variant="ghost"
             icon={<Copy size={13} aria-hidden="true" />}
             aria-label={`Copy draft on ${draft.locationLabel}`}
@@ -603,11 +624,20 @@ const PendingCommentRow = ({
   );
 };
 
-/** The review bar submits a pending review: absent where the PR's provider has none. */
-export const ReviewBar = (): ReactNode => (useCapability("batchedReview") ? <ReviewSheet /> : null);
+/**
+ * The review bar submits a pending review: absent where the PR's provider has none. Each PR has
+ * its own: its editors hold their text themselves, and draft keys repeat between PRs.
+ */
+export const ReviewBar = (): ReactNode => {
+  const locator = useUi((state) => state.pr?.locator);
+  return useCapability("batchedReview") ? <ReviewSheet key={locator} /> : null;
+};
 
 const ReviewSheet = (): ReactNode => {
   const open = useUi((state) => state.drawerOpen);
+  const target = useUi((state) => state.drawerTarget);
+  const targetDraft = target === "review-body" ? null : (target?.draft ?? null);
+  const targetCopyRef = useRef<HTMLButtonElement | null>(null);
   const pr = useUi((state) => state.pr);
   // What this drawer writes to. While the tab is still opening every field and action that
   // writes to the PR is read-only or disabled, so no edit made meanwhile can be lost.
@@ -625,13 +655,14 @@ const ReviewSheet = (): ReactNode => {
     if (open) flushActiveDrafts();
   }, [open]);
 
+  useEffect(() => {
+    // The next opening starts at the top again.
+    if (!open) useUi.setState({ drawerTarget: null });
+  }, [open]);
+
   // The review shown is read under the acting answer's revision, so it is the
   // acting identity's view: drafts are judged against it as that identity only.
-  const activeActing = useContext(ActivePrActingContext);
-  const actingIdentityKey =
-    pr !== null && activeActing?.pr === prKey(pr)
-      ? (activeActing.acting?.identityKey ?? null)
-      : null;
+  const actingIdentityKey = useActingIdentityKey(pr);
   useEffect(() => {
     const { orphaned, unowned } = draftUpkeep(drafts, draftMeta, review, actingIdentityKey);
     if (actingIdentityKey !== null) recordDraftOwner(unowned, actingIdentityKey);
@@ -663,6 +694,32 @@ const ReviewSheet = (): ReactNode => {
   const savingBody = useInflight(pr ? reviewBodyKey(pr) : null);
   const mention = useMentionAutocomplete();
 
+  // The attachments this sheet is uploading. The registry holds them for the PR: going to another
+  // and back ends this sheet, and the next one must still wait for them.
+  const uploads = useRef({ out: 0, release: () => {} });
+  const ended = useRef(false);
+  const uploadOut = useInflight(pr ? reviewBodyUploadKey(pr) : null);
+  const bodyKey = reviewBodyDraftKey(actingIdentityKey);
+  const wrote = (): void => {
+    if (!pr || !isInflight(reviewBodyUploadKey(pr))) return;
+    const byUser = lastWrittenIn.get(pr.locator) ?? new Map<string, object>();
+    lastWrittenIn.set(pr.locator, byUser.set(bodyKey, uploads));
+  };
+  const trackUploads = (files: Iterable<File>): void => {
+    const accepted = Array.from(files).filter((file) => attachmentRejection(file) === null).length;
+    if (accepted === 0 || pr === null) return;
+    if (uploads.current.out === 0) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      uploads.current = { out: 0, release: resolve };
+      const key = reviewBodyUploadKey(pr);
+      void runQueued(key, () => promise).then(() => {
+        if (!isInflight(key)) lastWrittenIn.delete(pr.locator);
+      });
+    }
+    uploads.current.out += accepted;
+    wrote();
+  };
+
   // This composer persists on blur, so a blur skipped because an upload was in
   // flight has to be replayed when that upload settles — including when the
   // drawer has since closed and unmounted the textarea. `onSettled` fires on
@@ -671,9 +728,73 @@ const ReviewSheet = (): ReactNode => {
   // that user's unsaved body instead of being written as the new binding.
   const attach = useAttachmentPaste(mention.textareaRef, {
     onSettled: (value, origin) => {
-      if (origin.pr) void setReviewBody(value, origin.pr, origin.binding ?? undefined);
+      uploads.current.out -= 1;
+      const { out, release } = uploads.current;
+      try {
+        if (!origin.pr) return;
+        if (ended.current) {
+          // Until the last one, the text holds another's placeholder.
+          if (out > 0) return;
+          // `bodyKey` is the user's who added the file: this runs with that render's values.
+          const last = lastWrittenIn.get(origin.pr.locator)?.get(bodyKey);
+          if (last !== uploads) {
+            toast(LINK_LEFT_OUT_TOAST);
+            return;
+          }
+        }
+        void setReviewBody(value, origin.pr, origin.binding ?? undefined);
+      } finally {
+        if (out === 0) release();
+      }
     },
   });
+  const { attachFiles } = attach;
+  const attachHandlers: Pick<
+    ComponentProps<typeof MarkdownEditor>,
+    "onPaste" | "onDrop" | "onDragOver" | "attachFiles"
+  > = attachFiles
+    ? {
+        ...attach.handlers,
+        onPaste: (event) => {
+          trackUploads(filesFromTransfer(event.clipboardData));
+          attach.handlers.onPaste(event);
+        },
+        onDrop: (event) => {
+          trackUploads(filesFromTransfer(event.dataTransfer));
+          attach.handlers.onDrop(event);
+        },
+        attachFiles: (files) => {
+          trackUploads(files);
+          attachFiles(files);
+        },
+      }
+    : attach.handlers;
+  // Leaving the PR with the drawer open ends the overall comment's box without a blur: text no
+  // blur has handed over yet is kept as the unsaved body of the PR it was typed in.
+  const handedOver = useRef<string | null>(null);
+  const isEdited = (box: HTMLTextAreaElement): boolean =>
+    box.value !== (handedOver.current ?? box.defaultValue);
+  const keepBody = (): void => {
+    const box = mention.textareaRef.current;
+    if (!box || pr === null || !isEdited(box)) return;
+    wrote();
+    if (attach.uploading) attach.noteValue(box.value);
+    else saveDraftFor(pr, reviewBodyDraftKey(actingIdentityKey), box.value);
+  };
+  useLayoutEffect(() => {
+    if (open) handedOver.current = null;
+  }, [open]);
+  const keepBodyRef = useRef(keepBody);
+  useLayoutEffect(() => {
+    keepBodyRef.current = keepBody;
+  });
+  useLayoutEffect(() => {
+    ended.current = false;
+    return () => {
+      ended.current = true;
+      keepBodyRef.current();
+    };
+  }, []);
   const resolvedDrafts = useMemo(
     () => resolveDrafts(drafts, review ?? undefined, session ?? undefined, scope, draftMeta),
     [drafts, draftMeta, review, session, scope],
@@ -722,11 +843,8 @@ const ReviewSheet = (): ReactNode => {
     );
   }
 
-  // The acting user's body that could not be saved earlier is what they last
-  // wrote, so it is shown in place of the saved one until it lands.
   const savedPendingBody = review.pending?.body ?? "";
-  const bodyDraftKey = reviewBodyDraftKey(actingIdentityKey);
-  const bodyDraft = drafts[bodyDraftKey];
+  const shownBody = shownReviewBody(drafts, actingIdentityKey, review);
   const pending = pendingComments(review.threads);
   const pendingCount = pending.length;
   const hasPending = review.pending !== null || pendingCount > 0;
@@ -735,7 +853,7 @@ const ReviewSheet = (): ReactNode => {
   // image upload counts too — the blur-persist deliberately skips a body holding
   // an `![Uploading …]()` placeholder, so submitting now would send the STALE
   // body the server still has (the upload's own `onSettled` saves the real one).
-  const busy = submitBusy || discarding || savingBody || attach.uploading;
+  const busy = submitBusy || discarding || savingBody || uploadOut || attach.uploading;
 
   const submit = async (event: SubmitEvent): Promise<void> => {
     setSubmitting(event);
@@ -770,6 +888,9 @@ const ReviewSheet = (): ReactNode => {
       trap="manual"
       aria-label="Review"
       className={reviewBarClasses.sheet}
+      initialFocus={
+        target === "review-body" ? mention.textareaRef : targetDraft === null ? null : targetCopyRef
+      }
     >
       <div className={reviewBarClasses.drawerHead}>
         <strong className={reviewBarClasses.drawerTitle}>
@@ -844,7 +965,12 @@ const ReviewSheet = (): ReactNode => {
           </div>
           <ul className={reviewBarClasses.unsentDraftsList} aria-label="Unsent draft list">
             {unsentDrafts.map((draft) => (
-              <UnsentDraftRow key={draft.key} draft={draft} onEditingChange={handleEditingChange} />
+              <UnsentDraftRow
+                key={draft.key}
+                draft={draft}
+                copyRef={draft.key === targetDraft ? targetCopyRef : undefined}
+                onEditingChange={handleEditingChange}
+              />
             ))}
           </ul>
         </div>
@@ -865,12 +991,12 @@ const ReviewSheet = (): ReactNode => {
         placeholder="Overall comment…"
         readOnly={describedPr === null}
         {...(describedPr === null ? { "aria-label": `Overall comment (${PR_LOADING_LABEL})` } : {})}
-        defaultValue={bodyDraft ?? savedPendingBody}
+        defaultValue={shownBody?.text ?? ""}
         mentionRef={mention.ref}
         after={mention.popup}
-        {...attach.handlers}
-        attachFiles={attach.attachFiles}
+        {...attachHandlers}
         onBlur={(blurEvent) => {
+          if (isEdited(blurEvent.target)) wrote();
           const value = blurEvent.target.value;
           // Never persist an in-flight `![Uploading …]()` placeholder. Hand the
           // value to the hook first: if the drawer closes before the upload
@@ -880,13 +1006,14 @@ const ReviewSheet = (): ReactNode => {
             attach.noteValue(value);
             return;
           }
+          handedOver.current = value;
           // `change`-event semantics: only post when the value differs from
           // the saved body. Back to the saved body, an unsaved one is moot.
           if (value !== savedPendingBody) {
             if (describedPr === null) return;
             void setReviewBody(value, describedPr);
-          } else if (bodyDraft !== undefined) {
-            saveDraft(bodyDraftKey, "");
+          } else if (shownBody?.saved === false) {
+            saveDraft(reviewBodyDraftKey(actingIdentityKey), "");
           }
         }}
       />

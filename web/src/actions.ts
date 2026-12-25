@@ -1,3 +1,4 @@
+import type { SearchQuerySpec } from "@purr/search-query";
 import { diffPrefix, identityPrefix } from "./queries/keys.ts";
 // The imperative flows of the app: every server mutation, plus the selection
 // logic that ties them together. Ported behavior-for-behavior from the
@@ -190,6 +191,7 @@ import {
   fetchLineMap,
   isArea,
   keyPr,
+  diffQuery,
   diffSnippetQuery,
   mergeBoxKey,
   openRangeScopes,
@@ -278,8 +280,14 @@ import {
   type WriteBounds,
 } from "./lib/reviewProgress.ts";
 import { clearFlashTimer, jump, type JumpDestination } from "./reviewNavigation.ts";
-import { currentNav, navMutate } from "./navTransaction.ts";
-import { pinCurrentPlace } from "./navRegistry.ts";
+import { cancelNav, currentNav, navMutate } from "./navTransaction.ts";
+import { activePanelId, pinCurrentPlace } from "./navRegistry.ts";
+import { conversationFind } from "./lib/conversationFind.ts";
+import type { DiscussionRow } from "./lib/discussionSearch.ts";
+import { FULL_CONTEXT } from "./lib/diff.ts";
+import { claimDraftFocus } from "./lib/draftFocus.ts";
+import { rowsRead } from "./lib/rowRevs.ts";
+import { overviewItem, overviewRows } from "./lib/overviewRows.ts";
 import {
   activatePanel,
   activePanelPath,
@@ -307,11 +315,12 @@ import {
   type ResolvedDraft,
 } from "./lib/drafts.ts";
 import {
+  closeNoteForm,
   adoptPanelLayout,
   beginLineSelection,
+  clearArtifactsOpenKey,
   clearDrafts,
   clearLineSelection,
-  closeNoteForm,
   closeSinceNotice,
   conversationDraftKey,
   dismissToastFor,
@@ -343,6 +352,8 @@ import {
   setInboxCursor,
   setInboxFilter,
   setInboxReplyOpen,
+  openArtifact,
+  openReviewDrawer,
   setInspectorTab,
   setHideWhitespace,
   setView,
@@ -351,8 +362,10 @@ import {
   toggleExpandedSymbol,
   toggleSymbolFold,
   type ToastAction,
+  unfinishedNoteKey,
   useUi,
   type CommitTab,
+  type UnfinishedPlace,
   type UiState,
 } from "./store.ts";
 import { correspond, findOutlineSymbol, hunkLabel } from "@purr/symbols";
@@ -4717,7 +4730,6 @@ export const createNote = (
           return notes;
         });
         if (saved) target?.onSaved?.();
-        if (isActive(pr)) closeNoteForm();
       } catch (error) {
         toast(`Note failed: ${message(error)}`);
       }
@@ -5255,6 +5267,110 @@ export const jumpToNote = (note: NotePayload, options: { split?: boolean } = {})
 };
 
 /**
+ * The scope that shows the row an unfinished note was typed at as it read then: the open one if it
+ * does. Null when none is known to. Which blob is on a diff's left only the diff says, so for a
+ * left row (and a blob that wasn't known) it is asked for, in the open scope and All changes.
+ */
+const unfinishedNoteScope = (
+  pr: PrTab,
+  session: SessionWithRanges,
+  { path, side, content }: UnfinishedPlace,
+): string | null | Promise<string | null> => {
+  const { scope: openScope, hideWhitespace } = useUi.getState();
+  const holds = (scope: string): boolean => fileInScope(session, scope, path) !== null;
+  if (side === "RIGHT" && !content.startsWith("commit:")) {
+    return (
+      [openScope, "head", ...session.commits.map(({ oid }) => oid)].find(
+        (scope) => fileInScope(session, scope, path)?.blob === content,
+      ) ?? null
+    );
+  }
+  const reads = async (scope: string): Promise<boolean> => {
+    const { files, revs } = await queryClient.ensureQueryData(
+      // As the jump shows it.
+      diffQuery(pr, session.snapshotId ?? "unbound", scope, path, FULL_CONTEXT, hideWhitespace),
+    );
+    const file = files.find((candidate) => candidate.displayPath === path);
+    if (!file) return false;
+    return rowsRead({ side, content }, file, { ...revs, leftCommit: file.leftCommit ?? null });
+  };
+  return (async () => {
+    for (const scope of new Set([openScope, "head"].filter(holds))) {
+      // oxlint-disable-next-line no-await-in-loop -- the second only if the first isn't it
+      if (await reads(scope).catch(() => false)) return scope;
+    }
+    return null;
+  })();
+};
+
+const unfinishedNoteLineGone = (path: string, line: number): void =>
+  toast(
+    `${path}:${line} isn't in this pull request's changes as it was when you wrote there. Your unsaved note is kept.`,
+  );
+
+/** Gives up a note form whose rows won't come: the diff it awaited shows others. */
+export const dropAwaitedNoteForm = (): void => {
+  const { noteForm, path } = useUi.getState();
+  if (!noteForm?.awaitsRows) return;
+  closeNoteForm();
+  unfinishedNoteLineGone(noteForm.path ?? path ?? "", noteForm.line);
+};
+
+/** Goes to the line an unfinished note was typed at and opens its form; says so where it can't. */
+const jumpToUnfinishedNote = (
+  pr: PrTab,
+  on: UnfinishedPlace,
+  options: { split?: boolean } = {},
+): void => {
+  void jump(() => {
+    const focus = claimDraftFocus(unfinishedNoteKey({ kind: "note", on }));
+    const nav = currentNav();
+    void nav?.done.then((outcome) =>
+      focus.settled(outcome, `[data-panel-id="${activePanelId()}"]`),
+    );
+    const { path, side, line, content } = on;
+    const goTo = (scope: string | null): JumpDestination | null => {
+      // The reader has gone elsewhere while a diff was asked for.
+      if (currentNav() !== nav) return null;
+      if (scope === null) {
+        unfinishedNoteLineGone(path, line);
+        return null;
+      }
+      return {
+        kind: "diff",
+        scope,
+        path,
+        target: { kind: "line", side, line },
+        widenContext: true,
+        folderMode: "single-file",
+        split: options.split,
+        afterSelect: () => {
+          useUi.setState(({ noteForm: open }) => ({
+            // One the diff has open already stays as it is. Another surface's (a trace that search
+            // covers) doesn't show here.
+            noteForm:
+              open !== null &&
+              open.panelId === undefined &&
+              open.side === side &&
+              open.line === line &&
+              open.content === content &&
+              (open.path ?? path) === path
+                ? open
+                : { path, side, line, content, awaitsRows: true },
+            composer: null,
+            lineSelection: null,
+          }));
+          focus.opened();
+        },
+      };
+    };
+    const session = getSession();
+    const scope = session ? unfinishedNoteScope(pr, session, on) : null;
+    return scope instanceof Promise ? scope.then(goTo) : goTo(scope);
+  });
+};
+
+/**
  * Jumps to a moved code location (source or target) in the current review scope.
  */
 export const jumpToMoveLocation = (
@@ -5416,11 +5532,16 @@ export const jumpToBlameCommit = (oid: string): void => {
   switchScope(oid);
 };
 
-const pendingCommentDestination = (path: string, side: Side, line: number): JumpDestination => ({
+/** A comment's line on head, or its file's start without one. */
+const pendingCommentDestination = (
+  path: string,
+  side: Side,
+  line: number | null,
+): Extract<JumpDestination, { kind: "diff" }> => ({
   kind: "diff",
   scope: "head",
   path,
-  target: { kind: "line", side, line },
+  target: line === null ? { kind: "file-start" } : { kind: "line", side, line },
   folderMode: "single-file",
 });
 
@@ -5485,6 +5606,12 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
         token: bumpUndoIntentToken(),
         targetKey: `draft:${key}`,
         run: () => {
+          // A comment's editor comes back with its text; asked for here, it takes the focus.
+          if (parsed?.kind === "edit" && isActive(pr)) {
+            const focus = claimDraftFocus(key);
+            focus.opened();
+            focus.settled("landed", "body");
+          }
           saveDraftFor(pr, key, previousText, previousMeta);
           restoreMountedDraftDom(key, previousText, prTab);
           if (isActive(pr)) {
@@ -5693,6 +5820,16 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
   void jump(() => {
     const wasDrawerOpen = useUi.getState().drawerOpen;
     useUi.setState({ drawerOpen: false });
+    if (entry.kind === "conversation") {
+      focusConversationReply();
+      return null;
+    }
+    const focus = claimDraftFocus(
+      entry.kind === "posting-edit" ? editDraftKey(entry.commentId) : entry.key,
+    );
+    void currentNav()?.done.then((outcome) =>
+      focus.settled(outcome, `[data-panel-id="${activePanelId()}"]`),
+    );
     switch (entry.kind) {
       case "line": {
         const { scope: targetScope, path: targetPath } = resolveDraftDestinationScope(
@@ -5721,6 +5858,7 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
                 : null,
             noteForm: null,
           });
+          focus.opened();
         };
         if (!targetPath) {
           navMutate(() => {
@@ -5746,6 +5884,7 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
         );
         if (!targetPath) {
           openFileComposer(entry.path);
+          focus.opened();
           return null;
         }
         return {
@@ -5754,7 +5893,10 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
           path: targetPath,
           folderMode: wasDrawerOpen ? "single-file" : "keep",
           target: { kind: "file-start" },
-          afterSelect: () => openFileComposer(targetPath),
+          afterSelect: () => {
+            openFileComposer(targetPath);
+            focus.opened();
+          },
         };
       }
       case "reply": {
@@ -5764,13 +5906,15 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
           : undefined;
         if (!thread) return null;
         const dest = resolveThreadJump(thread);
-        if (!dest) {
+        const openReply = (): void => {
           useUi.setState({ replyTo: thread.id });
+          focus.opened();
+        };
+        if (!dest) {
+          openReply();
           return null;
         }
-        return dest.kind === "diff"
-          ? { ...dest, afterSelect: () => useUi.setState({ replyTo: thread.id }) }
-          : dest;
+        return dest.kind === "diff" ? { ...dest, afterSelect: openReply } : dest;
       }
       case "edit":
       case "posting-edit": {
@@ -5788,15 +5932,28 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
         const thread = review?.threads.find((candidate) =>
           candidate.comments.some((c) => c.id === entry.commentId),
         );
-        if (thread) return resolveThreadJump(thread);
-        setInspectorTab("convo");
-        return null;
-      }
-      case "conversation": {
-        break;
+        if (thread) {
+          const dest = resolveThreadJump(thread);
+          return dest?.kind === "diff" ? { ...dest, afterSelect: focus.opened } : dest;
+        }
+        const row = overviewRows(review?.conversation ?? [], review?.timeline ?? []).find(
+          (candidate) =>
+            (candidate.kind === "comment" ? candidate.comment.id : candidate.event.id) ===
+            entry.commentId,
+        );
+        if (!pr || !row) {
+          setInspectorTab("convo");
+          return null;
+        }
+        // A claim of its own: this jump ends where the reveal, the navigation from here on, starts.
+        const editFocus = claimDraftFocus(editDraftKey(entry.commentId));
+        setInspectorTab("convo", { focus: false });
+        conversationFind.revealItem({ locator: pr.locator, item: overviewItem(row), spec: null });
+        void currentNav()?.done.then((outcome) =>
+          editFocus.settled(outcome, "[data-conversation-pane]"),
+        );
       }
     }
-    focusConversationReply();
     return null;
   });
 };
@@ -6116,6 +6273,95 @@ export const jumpToThread = (
   options: { split?: boolean; scope?: string } = {},
 ): void => {
   void jump(() => resolveThreadJump(thread, options));
+};
+
+/** Goes to a thread as it is now, or to its line or file, saying so, once it has gone. */
+const openThreadResult = (
+  pr: PrTab,
+  found: ReviewThreadPayload,
+  options: { split?: boolean },
+): void => {
+  const review = getReviewFor(pr);
+  const thread = review ? review.threads.find(({ id }) => id === found.id) : found;
+  if (thread) {
+    jumpToThread(thread, options);
+    return;
+  }
+  const line = found.subjectType === "FILE" ? null : found.line;
+  toast(
+    `That thread is no longer on this pull request — showing its ${line === null ? "file" : "line"}`,
+  );
+  void jump(() => ({
+    ...pendingCommentDestination(found.path, found.side, line),
+    split: options.split,
+  }));
+};
+
+/** Whether a draft's own place is still there to open; without it only its text is left. */
+const draftPlaceExists = (entry: DraftEntry, review: ReviewPayload | undefined): boolean => {
+  switch (entry.kind) {
+    case "reply":
+      return review?.threads.some(({ id }) => id === entry.threadId) ?? false;
+    case "edit":
+    case "posting-edit": {
+      const target =
+        review && findEditableCommentTarget(entry.commentId, review, undefined, "head");
+      if (!target?.viewerCanUpdate) return false;
+      return target.kind !== "review" || (target.body !== "" && sessionOffers("reviewEdits"));
+    }
+    default:
+      return true;
+  }
+};
+
+/**
+ * Goes to where a discussion result's text lives. The search stays open and keeps the focus, save
+ * where a draft's editor takes it. `split` is for what the diff shows: threads and notes, saved or not.
+ */
+export const openDiscussionResult = (
+  { source: { target } }: DiscussionRow,
+  spec: SearchQuerySpec,
+  options: { split?: boolean } = {},
+): void => {
+  const { pr } = useUi.getState();
+  if (!pr) return;
+  // An artifact result still waiting for its list is superseded, wherever this one goes.
+  clearArtifactsOpenKey();
+  switch (target.kind) {
+    case "conversation":
+      setInspectorTab("convo", { focus: false });
+      conversationFind.revealItem({ locator: pr.locator, item: target.item, spec });
+      return;
+    case "thread":
+      openThreadResult(pr, target.thread, options);
+      return;
+    case "note":
+      jumpToNote(target.note, options);
+      return;
+    case "unfinished-note":
+      jumpToUnfinishedNote(pr, target.on, options);
+      return;
+    case "draft": {
+      const { entry } = target.draft;
+      if (draftPlaceExists(entry, getReviewFor(pr))) {
+        jumpToDraft(entry);
+        return;
+      }
+      cancelNav();
+      // The Inbox lists the unsent drafts where there is no review drawer.
+      if (sessionOffers("batchedReview")) openReviewDrawer({ draft: entry.key });
+      else setInspectorTab("inbox");
+      return;
+    }
+    case "review-body":
+      cancelNav();
+      openReviewDrawer("review-body");
+      return;
+    case "artifact":
+      cancelNav();
+      openArtifact(target.key, target.fingerprint);
+      return;
+  }
 };
 
 /** Jumps to the exclusive `since:<originalCommit>` scope comparing the commented revision to HEAD. */
@@ -6510,7 +6756,8 @@ export const retryThreadPlacement = (): Promise<void> => {
 /**
  * The latest review-body save asked for each PR writer (`<pr>\0<draft key>`), until it settles:
  * the same text asked again shares its request, whose outcome is that text's; a failed save keeps
- * its text as the writer's unsaved body only while it is still the latest asked.
+ * its text as the writer's unsaved body only while it is still the latest asked, and no newer text
+ * was stored.
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: the latest body save per PR writer
 const latestBodySave = new Map<string, { body: string; promise: Promise<void> }>();
@@ -6568,7 +6815,12 @@ export const setReviewBody = (
       );
       forgetSentDraft(pr, draftKey, body, unsavedWhenAsked);
     } catch (error) {
-      if (latestBodySave.get(saveKey)?.body === body) saveDraftFor(pr, draftKey, body);
+      // As above: text stored since is newer. None stored is no text to protect.
+      const stored = draftOf(pr, draftKey);
+      const untouched = stored === undefined || stored === unsavedWhenAsked;
+      if (untouched && latestBodySave.get(saveKey)?.body === body) {
+        saveDraftFor(pr, draftKey, body);
+      }
       failureToast("Saving the review body failed", error);
     }
   });

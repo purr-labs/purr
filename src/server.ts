@@ -466,6 +466,8 @@ import type {
   WriteRefusalCode,
   ArtifactsPayload,
   ArtifactContentPayload,
+  ArtifactSearchBody,
+  ArtifactSearchPayload,
 } from "@purr/api-types";
 import {
   ChangeRefusedError,
@@ -549,6 +551,8 @@ import {
 } from "./whitespaceMode.ts";
 import { movedSinceReview } from "./movedSinceReview.ts";
 import { ArtifactsUnavailableError, ArtifactVersionGoneError } from "./artifacts/errors.ts";
+import { MAX_LISTED_ARTIFACTS } from "./artifacts/load.ts";
+import { loadAndSearchArtifacts, searchArtifacts } from "./artifacts/search.ts";
 import { createArtifactService } from "./artifacts/service.ts";
 import {
   ARTIFACT_FRAME_EXPIRED_HTML,
@@ -2788,6 +2792,8 @@ const LOCAL_FRAME_INCARNATION = "local";
 const ARTIFACT_CONTENT_TAIL = /^artifacts\/([0-9A-Za-z_-]{1,64})\/content$/;
 /** The same tail where it ends a request's path. */
 const ARTIFACT_CONTENT_PATH_END = /\/artifacts\/([0-9A-Za-z_-]{1,64})\/content$/;
+/** An artifact's key, as those tails hold it. */
+const ARTIFACT_KEY = /^[0-9A-Za-z_-]{1,64}$/;
 /** An artifact version's fingerprint, as the server mints it (`artifactFingerprint`). */
 const ARTIFACT_FINGERPRINT = /^[A-Za-z0-9_-]{22}$/;
 /**
@@ -3403,6 +3409,12 @@ interface ChangeRouteEntry {
    * resolving one; one with none is refused (`BindingGoneError`).
    */
   readonly scopedRead?: true;
+  /**
+   * Opening the session for it starts no refresh of a stale viewer state, which asks GitHub: it
+   * is a read made as a query is typed or its results are gone through. The next other read of
+   * the PR starts one, as does the poller.
+   */
+  readonly quiet?: true;
   /** Admitted under a lease of the PR's identity once its body is read, though no PR write. */
   readonly lease?: true;
   /** Answered whatever identity the request resolves, from ownership records alone. */
@@ -3694,6 +3706,50 @@ const asAssetUrlsBody = (body: unknown): AssetUrlsBody => {
   // Anything but exactly "published" is unpublished: never sent to GitHub to render.
   const source: ContentSource = body.source === "published" ? "published" : "unpublished";
   return { incarnation: body.incarnation, urls: body.urls, source };
+};
+
+/** An artifact search's body (`ArtifactSearchBody`), its query validated as code search's is. */
+const asArtifactSearchBody = (
+  body: unknown,
+): { versions: ArtifactSearchBody["versions"]; query: diffSearch.ParsedQuery } => {
+  if (!isRecord(body) || !Array.isArray(body.versions) || !isRecord(body.query)) {
+    throw new BadRequest("expected { versions, query }", "invalid-body");
+  }
+  if (body.versions.length > MAX_LISTED_ARTIFACTS) {
+    throw new BadRequest(`at most ${MAX_LISTED_ARTIFACTS} versions`, "invalid-body");
+  }
+  // Each version once, however often it is named: a repeat would be matched and counted again.
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: one request's versions by name, dropped with it
+  const versions = new Map<string, ArtifactSearchBody["versions"][number]>();
+  for (const version of body.versions as readonly unknown[]) {
+    if (
+      !isRecord(version) ||
+      typeof version.key !== "string" ||
+      !ARTIFACT_KEY.test(version.key) ||
+      typeof version.fingerprint !== "string" ||
+      !ARTIFACT_FINGERPRINT.test(version.fingerprint)
+    ) {
+      throw new BadRequest(
+        "a version is an artifact's key and that version's fingerprint",
+        "invalid-body",
+      );
+    }
+    const { key, fingerprint } = version;
+    versions.set(`${key} ${fingerprint}`, { key, fingerprint });
+  }
+  const { text, matchCase, wholeWord, regex } = body.query;
+  if (
+    typeof text !== "string" ||
+    typeof matchCase !== "boolean" ||
+    typeof wholeWord !== "boolean" ||
+    typeof regex !== "boolean"
+  ) {
+    throw new BadRequest("query must be { text, matchCase, wholeWord, regex }", "invalid-body");
+  }
+  return {
+    versions: [...versions.values()],
+    query: diffSearch.parseQuery({ text, matchCase, wholeWord, regex }),
+  };
 };
 
 /** `{ ghAccount?: string }`; an absent body is `{}`. */
@@ -8674,6 +8730,18 @@ export const startServer = async ({
     if (review.isGitHubSession(session)) throw new Error("a GitHub session on a local change");
     return { ops: session.source.operations, account: undefined, ctx: ctx(null) };
   };
+  /**
+   * Searches change `id`'s artifacts among the versions the store holds. It takes the change's
+   * key and nothing else, so no session is opened and nothing is asked of GitHub.
+   */
+  const searchHeldArtifacts = async (
+    id: ChangeRef,
+    body: unknown,
+    signal: AbortSignal,
+  ): Promise<ArtifactSearchPayload> => {
+    const { versions, query } = asArtifactSearchBody(body);
+    return await searchArtifacts(artifacts.body, changeKey(id), versions, query, signal);
+  };
   /** The tokens HTML artifacts' frame URLs carry (`artifact-frame/:token`): purr's, never GitHub's. */
   const frameTokens = createSignedTokens(isFrameToken);
   /**
@@ -10235,6 +10303,7 @@ export const startServer = async ({
   const repoRoute: ChangeRouteEntry = {
     match: matching(REPO_TAIL),
     scopedRead: true,
+    quiet: true,
     // A local change's repository is the one its id names. A GitHub PR's is where its session
     // opened, which a renamed or transferred repository moved it to: checked once it is open.
     validate: (id, params) => {
@@ -11057,29 +11126,38 @@ export const startServer = async ({
     // splices in around a review thread whose placed line the context setting
     // (or `-w`) left out of the rendered hunks. Same validation as blame's:
     // a PR rev (or `<oid>^`), a PR path, a bounded 1-based range.
-    "GET lines": changeRoute(async (entry, url): Promise<BlobLinesPayload> => {
-      const path = await requireKnownPath(entry, url.searchParams.get("path"));
-      const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
-      const { from, to } = requireLineRange(
-        url.searchParams.get("from"),
-        url.searchParams.get("to"),
-      );
-      return linesOrRefuse(review.blobLinesFor(entry.session, { rev, path, from, to }));
-    }),
+    "GET lines": {
+      quiet: true,
+      ...changeRoute(async (entry, url): Promise<BlobLinesPayload> => {
+        const path = await requireKnownPath(entry, url.searchParams.get("path"));
+        const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
+        const { from, to } = requireLineRange(
+          url.searchParams.get("from"),
+          url.searchParams.get("to"),
+        );
+        return linesOrRefuse(review.blobLinesFor(entry.session, { rev, path, from, to }));
+      }),
+    },
 
     // One blob's syntax highlighting, whole-file and per line (see
     // src/highlightService.ts). Accepts any revision the repository resolves
     // and any repo-relative path, like `GET blob`. Generated, binary,
     // unsupported and oversized files answer `lines: null`.
-    "GET highlight": changeRoute((entry, url): Promise<HighlightPayload> =>
-      highlightOneSide(entry.session.dir, url, entry.session),
-    ),
+    "GET highlight": {
+      quiet: true,
+      ...changeRoute((entry, url): Promise<HighlightPayload> =>
+        highlightOneSide(entry.session.dir, url, entry.session),
+      ),
+    },
 
     // Many sides in one request (the idle prefetch's batch), validated as the
     // GET validates one.
-    "POST highlight/bulk": changeRoute((entry, _url, body): Promise<HighlightBulkPayload> =>
-      highlightBulkSides(entry.session.dir, body, entry.session),
-    ),
+    "POST highlight/bulk": {
+      quiet: true,
+      ...changeRoute((entry, _url, body): Promise<HighlightBulkPayload> =>
+        highlightBulkSides(entry.session.dir, body, entry.session),
+      ),
+    },
 
     // Markdown code fences highlighted through the worker pool.
     "POST highlight/snippets": {
@@ -11231,8 +11309,9 @@ export const startServer = async ({
       return diff;
     }),
 
-    "GET search": changeRoute(
-      async ({ session }, url, body, scopes, opts): Promise<SearchResponse> => {
+    "GET search": {
+      quiet: true,
+      ...changeRoute(async ({ session }, url, body, scopes, opts): Promise<SearchResponse> => {
         const response = await diffSearch.runSearch(
           diffSearch.searchSourcesFor(
             session,
@@ -11244,8 +11323,8 @@ export const startServer = async ({
         );
         rememberSearchBlobs(session.dir, response);
         return response;
-      },
-    ),
+      }),
+    },
 
     "POST reviewed": {
       write: true,
@@ -12509,6 +12588,47 @@ export const startServer = async ({
       }),
     },
 
+    /**
+     * Searches the versions named among those purr holds. Never reaches GitHub, so it is not a
+     * `changeRoute`: opening the PR's session can refresh the viewer's state from GitHub.
+     */
+    "POST artifacts/search": {
+      needs: ["artifacts"],
+      scopedRead: true,
+      github: {
+        direct: async ({ res, ref, body }) =>
+          sendJson<ArtifactSearchPayload>(
+            res,
+            200,
+            await searchHeldArtifacts(githubChangeRef(ref), body, requestSignal(res)),
+          ),
+      },
+      local: {
+        unadmitted: async ({ res, id, body }): Promise<ArtifactSearchPayload> =>
+          await searchHeldArtifacts(id, body, requestSignal(res)),
+      },
+    },
+
+    /** Reads the PR's newest list again, and searches the versions named as its pages come. */
+    "POST artifacts/load": {
+      needs: ["artifacts"],
+      scopedRead: true,
+      ...changeRoute(
+        async (change, _url, body, _scopes, { signal }): Promise<ArtifactSearchPayload> => {
+          const { versions, query } = asArtifactSearchBody(body);
+          const read = artifactReadOf(change, resolvedHeadScope(change.session).right);
+          const key = changeKey(change.id);
+          return await loadAndSearchArtifacts(
+            (onPage) => artifacts.reload(read.ops, key, onPage, read.account),
+            key,
+            versions,
+            query,
+            signal,
+          );
+        },
+      ),
+    },
+
     /** One exact version's content, by its fingerprint; a version gone upstream answers 409. */
     "GET artifacts/:key/content": {
       needs: ["artifacts"],
@@ -13558,9 +13678,11 @@ export const startServer = async ({
       seedFingerprints(ref, entry.session);
       startCarryOver(ref, entry.session);
       poller.touch(ref, statusBaseline(entry.session));
-      triggerViewerRefresh(ref, entry, ctxOf(entry.session).account, (r, e) =>
-        refreshViewerStateForEntry(r, e),
-      );
+      if (!route.quiet) {
+        triggerViewerRefresh(ref, entry, ctxOf(entry.session).account, (r, e) =>
+          refreshViewerStateForEntry(r, e),
+        );
+      }
       return entry;
     };
     const checkRawIncarnation = (): void => {

@@ -42,7 +42,7 @@ import {
   type RefObject,
 } from "react";
 import { flushSync } from "react-dom";
-import { cx, sva } from "styled-system/css";
+import { css, cx, sva } from "styled-system/css";
 import { button } from "styled-system/recipes";
 import type {
   ConversationCommentPayload,
@@ -96,7 +96,9 @@ import { conversationDraftKey, toast, toggleConversation, useUi } from "../store
 import { withShortcut } from "../lib/shortcuts.ts";
 import { sessionHasCommit } from "../lib/scope.ts";
 import { createBlockHeights } from "../lib/blockHeights.ts";
+import { focusEditor } from "../lib/editorFocus.ts";
 import { conversationFind, FIND_EXPAND_EVENT } from "../lib/conversationFind.ts";
+import { overviewItem, overviewRows } from "../lib/overviewRows.ts";
 import { useWidthHold } from "../lib/widthHold.ts";
 import {
   createPlaceKeeper,
@@ -1156,31 +1158,6 @@ const TimelineEvent = ({
   }
 };
 
-/** One row of `Overview`'s interleaved conversation: either an issue comment or a timeline event. */
-type OverviewRow =
-  | { kind: "comment"; at: number; comment: ConversationCommentPayload }
-  | { kind: "event"; at: number; event: TimelineEventPayload };
-
-/**
- * Merges issue comments and timeline events into one chronological list —
- * the Conversation view's whole point: a submitted review or a force-push
- * reads in its actual place among the comments, not off in its own tab.
- * Stable sort (`Array.prototype.sort` is spec-guaranteed stable) keeps ties
- * (rare — same-instant events) in each source's own original order.
- */
-const overviewRows = (
-  conversation: ConversationCommentPayload[],
-  timeline: TimelineEventPayload[],
-): OverviewRow[] =>
-  [
-    ...conversation.map((comment) => ({
-      kind: "comment" as const,
-      at: Date.parse(comment.createdAt),
-      comment,
-    })),
-    ...timeline.map((event) => ({ kind: "event" as const, at: Date.parse(event.at), event })),
-  ].toSorted((a, b) => a.at - b.at);
-
 const ConversationReply = ({
   textareaOutRef,
 }: {
@@ -1206,9 +1183,7 @@ const ConversationReply = ({
   useEffect(() => {
     if (focusRequested && textareaNode) {
       useUi.setState({ conversationReplyFocusRequest: false });
-      textareaNode.focus();
-      const end = textareaNode.value.length;
-      if (end > 0) textareaNode.setSelectionRange(end, end);
+      queueMicrotask(() => focusEditor(textareaNode));
     }
   }, [focusRequested, textareaNode]);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1454,6 +1429,33 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
   );
 };
 
+const itemClass = css({
+  borderRadius: "card",
+  "&[data-marked]": {
+    outlineWidth: "1px",
+    outlineStyle: "solid",
+    outlineColor: "accent",
+  },
+});
+
+/** One text of the conversation, which find and search know as `item`. */
+const ConversationItem = ({ item, children }: { item: string; children: ReactNode }): ReactNode => {
+  const marked = useSyncExternalStore(
+    conversationFind.subscribe,
+    () => conversationFind.getSnapshot().marked === item,
+  );
+  return (
+    <PlaceDiv
+      data-conversation-block=""
+      data-conversation-item={item}
+      data-marked={marked ? "" : undefined}
+      className={itemClass}
+    >
+      {children}
+    </PlaceDiv>
+  );
+};
+
 /** The find bar's marks on its matches, beside the text they sit on. */
 const ConversationMatches = ({ root }: { root: RefObject<Element | null> }): ReactNode => {
   const ranges = useSyncExternalStore(conversationFind.subscribe, conversationFind.ranges);
@@ -1493,9 +1495,9 @@ const Overview = ({
   return (
     <>
       <div ref={documentRef} data-overview="" className={overviewClass}>
-        <PlaceDiv data-conversation-block="" data-conversation-item="description">
+        <ConversationItem item="description">
           <PrDescription onQuoteReply={quoteReply} />
-        </PlaceDiv>
+        </ConversationItem>
         <PlaceDiv data-conversation-block="">
           <ArtifactsSummaryCard />
         </PlaceDiv>
@@ -1511,21 +1513,13 @@ const Overview = ({
         )}
         {overviewRows(review?.conversation ?? [], review?.timeline ?? []).map((row) =>
           row.kind === "comment" ? (
-            <PlaceDiv
-              key={row.comment.id}
-              data-conversation-block=""
-              data-conversation-item={`comment:${row.comment.id}`}
-            >
+            <ConversationItem key={row.comment.id} item={overviewItem(row)}>
               <ConversationComment comment={row.comment} onQuoteReply={quoteReply} />
-            </PlaceDiv>
+            </ConversationItem>
           ) : (
-            <PlaceDiv
-              key={row.event.id}
-              data-conversation-block=""
-              data-conversation-item={`event:${row.event.id}`}
-            >
+            <ConversationItem key={row.event.id} item={overviewItem(row)}>
               <TimelineEvent event={row.event} onQuoteReply={quoteReply} />
-            </PlaceDiv>
+            </ConversationItem>
           ),
         )}
         <PlaceDiv data-conversation-block="">

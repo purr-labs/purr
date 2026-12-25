@@ -115,6 +115,23 @@ describe("SearchPanel", () => {
     expect(screen.queryByPlaceholderText("Search…")).toBeNull();
   });
 
+  it("Enter takes a selected discussion result to its place and keeps the focus", async () => {
+    resetUi({ scope: "head", path: null, booted: true, searchMode: "discussion" });
+    openSearch();
+    const session = makeSession();
+    renderPanel({ ...session, pr: { ...session.pr, body: "retry it" } });
+    type("retry");
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    fireEvent.click(screen.getByRole("option", { name: /retry it/ }));
+    expect(useUi.getState().inspector.open).toBe(false);
+    act(() => input().focus());
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "convo" });
+    expect(useUi.getState().conversationFocusNonce).toBe(0);
+    expect(document.activeElement).toBe(input());
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
+  });
+
   it("the syntax help tooltip renders above the panel", () => {
     renderPanel();
     fireEvent.focus(screen.getByRole("button", { name: "Search syntax help" }));
@@ -1049,9 +1066,13 @@ describe("SearchPanel", () => {
     const before = screen.getByRole("option", { name: /widget/ });
     act(() => before.focus());
 
+    // Read by this realm's JSON, as a page's is: Node's gives objects TanStack doesn't see through.
+    const answer = Object.assign(new Response(null, { status: 200 }), {
+      json: () => Promise.resolve(JSON.parse(JSON.stringify(response))),
+    });
     vi.stubGlobal(
       "fetch",
-      vi.fn(() => Promise.resolve(new Response(JSON.stringify(response), { status: 200 }))),
+      vi.fn(() => Promise.resolve(answer)),
     );
     await act(async () => {
       const refreshing = client.invalidateQueries({ queryKey: searchPrefix(fixtureRef) });
@@ -1064,6 +1085,35 @@ describe("SearchPanel", () => {
     const after = screen.getByRole("option", { name: /widget/ });
     expect(after).toBe(before);
     expect(document.activeElement).toBe(before);
+  });
+
+  it("keeps the result groups when a new snapshot's search finds the same", () => {
+    resetUi({ pr: fixtureRef, scope: "head", path: null });
+    openSearch();
+    const session = makeSession({ snapshotId: "one" });
+    const client = renderPanel(session);
+    for (const snapshot of ["one", "two"]) {
+      client.setQueryData(
+        searchKey(fixtureRef, snapshot, {
+          query: plainQuery("widget"),
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          include: "",
+          exclude: "",
+          hideWhitespace: false,
+        }),
+        makeSearchResponse([makeSearchResult()]),
+      );
+    }
+    type("widget");
+    settle();
+    const before = screen.getByRole("option", { name: /widget/ });
+    act(() => {
+      client.setQueryData(sessionKey(fixtureRef), { ...session, snapshotId: "two" });
+    });
+    settle();
+    expect(screen.getByRole("option", { name: /widget/ })).toBe(before);
   });
 
   it("shows Search failed and disables result buttons when a refetch errors with retained results", async () => {
@@ -1161,7 +1211,7 @@ describe("SearchPanel", () => {
     return asked;
   };
 
-  it("never searches the old query with a prefill's path and mode, or with the mode typing returns to", () => {
+  it("never searches the old query with a prefill's path and mode, or an edited one in another mode", () => {
     const asked = recordSearches();
     renderPanel();
     type("old");
@@ -1176,7 +1226,7 @@ describe("SearchPanel", () => {
     expect(asked).toEqual([
       "old/diff/null",
       "needle/context/./src/a.ts",
-      "needles/diff/./src/a.ts",
+      "needles/context/./src/a.ts",
     ]);
   });
 

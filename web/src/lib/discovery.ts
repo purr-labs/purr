@@ -227,6 +227,15 @@ export interface ReleaseHighlight {
 
 export const RELEASES: readonly ReleaseHighlight[] = [
   {
+    id: "release-discussion-search",
+    version: "0.9.0",
+    date: "Dec 2026",
+    title: "Search the discussion",
+    description:
+      "Choose Discussion in the search panel to find text in the description, comments, reviews, artifacts, and your notes and drafts. Enter opens a result where it lives.",
+    shortcutIds: ["pr.search"],
+  },
+  {
     id: "release-search-controls",
     version: "0.9.0",
     date: "Dec 2026",

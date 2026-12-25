@@ -14,6 +14,7 @@ import {
 } from "@purr/api-types";
 import {
   ApiError,
+  DiscardedResponseError,
   IncarnationEndedError,
   api,
   apiBytes,
@@ -244,6 +245,21 @@ describe("binding incarnation adoption", () => {
     ]);
   });
 
+  it.each(["artifacts/search", "artifacts/load", "repo/octo/purr/highlight/bulk"])(
+    "a read sent as POST (%s) whose binding moved while it waited is never sent",
+    async (tail) => {
+      let live = "i1";
+      const net = server((path) => json(path === `${PR}/acting` ? acting() : {}, live));
+      await ensureActing(ref);
+      live = "i2";
+      staleActing(prKey(ref));
+      await expect(post(`${PR}/${tail}`, {})).rejects.toBeInstanceOf(DiscardedResponseError);
+      expect(net.to(tail)).toHaveLength(0);
+      // Issued again, under the binding as it is now, it goes out.
+      await expect(post(`${PR}/${tail}`, {})).resolves.toEqual({});
+    },
+  );
+
   it("a write names the incarnation of the binding its gesture captured, not the PR's at send", async () => {
     let live = "i1";
     const net = server((path) => json(path === `${PR}/acting` ? acting() : {}, live));
@@ -315,6 +331,18 @@ describe("binding-gone on a scoped read", () => {
     const failure = await api(`${PR}/user/octo`).catch((error: unknown) => error);
     expect(failure instanceof ApiError && failure.code).toBe("binding-gone");
     expect(net.to("user/octo")).toHaveLength(2);
+  });
+
+  it("sends an artifact search again, though it is a POST", async () => {
+    let gone = 1;
+    const net = server((path) => {
+      if (path === `${PR}/acting`) return json(acting(), "i1");
+      if (gone-- > 0) return json({ code: "binding-gone", error: "gone" }, null, 409);
+      return json({ total: 0 }, "i1");
+    });
+    await ensureActing(ref);
+    await expect(post(`${PR}/artifacts/search`, {})).resolves.toEqual({ total: 0 });
+    expect(net.to("artifacts/search")).toHaveLength(2);
   });
 
   it("never sends a minting request again by itself", async () => {

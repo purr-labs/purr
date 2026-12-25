@@ -43,6 +43,7 @@ import { IconButton, Segmented, Tooltip } from "@/ui";
 import { markdownBlock, type MarkdownFence } from "../markdown.ts";
 import { useFootnoteBlock } from "../lib/useFootnoteBlock.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
+import { registerWriteTab } from "../lib/editorFocus.ts";
 import { applyLink, prefixLines, wrapCode, wrapSelection } from "../lib/markdownEditing.ts";
 import { hasSuggestion, insertSuggestion } from "../lib/suggestions.ts";
 import { useCommentRepo, useMentionUrlResolver } from "../queries.ts";
@@ -494,6 +495,7 @@ export const MarkdownEditor = ({
           aria-label={ariaLabel}
           ref={composeRefs(mentionRef, (node) => {
             nodeRef.current = node;
+            if (node) registerWriteTab(node, () => setTab("write"));
           })}
           onChange={() => bumpRevision((tick) => tick + 1)}
           onBlur={onBlur}

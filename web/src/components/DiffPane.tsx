@@ -782,6 +782,7 @@ import {
 } from "@tanstack/react-query";
 
 import {
+  dropAwaitedNoteForm,
   addCommentAt,
   commentRefusal,
   addFileComment,
@@ -815,11 +816,13 @@ import {
 } from "../actions.ts";
 import { DEFAULT_DIFF_SURFACE, DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
+import { takesFocusOnMount } from "../lib/draftFocus.ts";
+import { focusEditor } from "../lib/editorFocus.ts";
 import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
 import { useRepoFileBlame } from "../queries/blame.ts";
 import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
 import type { ReadScope } from "../lib/prRef.ts";
-import { RowRevsContext } from "../lib/rowRevs.ts";
+import { commitContent, rowsRead, RowRevsContext } from "../lib/rowRevs.ts";
 import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
@@ -1126,6 +1129,7 @@ import {
   setCommitActiveSurface,
   setHideWhitespace,
   closeNoteForm,
+  selectNoteForm,
   dragLineSelection,
   editDraftKey,
   effectiveContext,
@@ -1588,7 +1592,8 @@ export const CommentEditor = ({
         defaultValue={draft.initial || initial}
         readOnly={busy}
         onBlur={draft.onBlur}
-        autoFocus
+        // One brought back with its unsent text opens as its comment mounts: only a jump to it asks.
+        autoFocus={draft.initial === "" || takesFocusOnMount(editDraftKey(commentId), false)}
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
@@ -1974,7 +1979,7 @@ const ReplyBox = ({
       <MarkdownEditor
         placeholder="Reply…"
         editorSize="compact"
-        autoFocus
+        autoFocus={takesFocusOnMount(replyDraftKey(threadId), true)}
         readOnly={busy}
         defaultValue={draft.initial}
         onBlur={draft.onBlur}
@@ -2477,6 +2482,10 @@ export const useComposerDraft = (
         typeof document !== "undefined" &&
         textareaRef.current !== null &&
         document.activeElement === textareaRef.current,
+      focus: (within) => {
+        const textarea = textareaRef.current;
+        return textarea?.closest(within) ? focusEditor(textarea) : false;
+      },
       shouldFlush: () => {
         if (done.current) return false;
         const textarea = textareaRef.current;
@@ -2761,16 +2770,7 @@ const ComposerRow = ({
   </PlaceRow>
 );
 
-/** The line composer's card, for a comment row's cell. */
-export const Composer = ({
-  target,
-  scopeOverride,
-  oldPathOverride,
-  headerLabel,
-  onJump,
-  onDone,
-  pinVisit = true,
-}: {
+interface ComposerProps {
   target: ComposerTarget;
   scopeOverride?: string;
   oldPathOverride?: string | null;
@@ -2778,7 +2778,25 @@ export const Composer = ({
   onJump?: () => void;
   onDone?: () => void;
   pinVisit?: boolean;
-}): ReactNode => {
+}
+
+/**
+ * The line composer's card, for a comment row's cell. Another draft opened in its place gets an
+ * editor of its own: two can end on one row, and the text lives in the textarea.
+ */
+export const Composer = (props: ComposerProps): ReactNode => (
+  <LineComposer key={composerDraftKey(props.target)} {...props} />
+);
+
+const LineComposer = ({
+  target,
+  scopeOverride,
+  oldPathOverride,
+  headerLabel,
+  onJump,
+  onDone,
+  pinVisit = true,
+}: ComposerProps): ReactNode => {
   const mention = useMentionAutocomplete();
   const hasPendingReview = useReview().data?.pending != null;
   // Single-flight through the shared registry instead of a per-composer
@@ -2965,7 +2983,7 @@ export const Composer = ({
       <SuggestionAnchorProvider value={anchor}>
         <MarkdownEditor
           placeholder="Leave a comment…"
-          autoFocus
+          autoFocus={!pinVisit || takesFocusOnMount(draftKey, true)}
           readOnly={busy}
           defaultValue={draft.initial}
           onBlur={draft.onBlur}
@@ -3048,6 +3066,25 @@ export const Composer = ({
  * within one PR — two tabs on different PRs can comment on the same file at once.
  */
 export const FileComposer = ({
+  draftKey: savedKey,
+  ...props
+}: Omit<FileComposerProps, "draftKey"> & { draftKey?: string }): ReactNode => {
+  const draftKey = savedKey ?? fileDraftKey(props.path);
+  // One editor per draft, as for `Composer`.
+  return <WholeFileComposer key={draftKey} draftKey={draftKey} {...props} />;
+};
+
+interface FileComposerProps {
+  path: string;
+  draftKey: string;
+  scopeOverride?: string;
+  headerLabel?: string;
+  onJump?: () => void;
+  onDone?: () => void;
+  pinVisit?: boolean;
+}
+
+const WholeFileComposer = ({
   path,
   draftKey,
   scopeOverride,
@@ -3055,15 +3092,7 @@ export const FileComposer = ({
   onJump,
   onDone,
   pinVisit = true,
-}: {
-  path: string;
-  draftKey?: string;
-  scopeOverride?: string;
-  headerLabel?: string;
-  onJump?: () => void;
-  onDone?: () => void;
-  pinVisit?: boolean;
-}): ReactNode => {
+}: FileComposerProps): ReactNode => {
   // One of the file's threads block's items (see `ThreadCard`).
   const composerRef = useRef<HTMLDivElement>(null);
   usePlaceBlock(composerRef, { kind: "block" });
@@ -3076,8 +3105,7 @@ export const FileComposer = ({
   const posting = useInflight(composerKey);
   /** WHICH button is posting — for the label only, exactly like `ComposerRow`. */
   const [mode, setMode] = useState<CommentMode | null>(null);
-  const effectiveDraftKey = draftKey ?? fileDraftKey(path);
-  const draft = useComposerDraft(effectiveDraftKey, mention.textareaRef, {
+  const draft = useComposerDraft(draftKey, mention.textareaRef, {
     meta: { scope },
     pinVisit,
   });
@@ -3115,7 +3143,7 @@ export const FileComposer = ({
     setFailure(null);
     try {
       draft.submitting(body);
-      const outcome = await addFileComment(path, body, chosen, effectiveDraftKey, scope);
+      const outcome = await addFileComment(path, body, chosen, draftKey, scope);
       // The action closes the composer it was written in when its own draft was still here.
       if (!outcome.posted) setFailure(outcome.reason);
       else if (outcome.closes) onDone?.();
@@ -3177,7 +3205,7 @@ export const FileComposer = ({
                 aria-label="Delete draft"
                 disabled={busy}
                 onClick={() => {
-                  discardDraft(effectiveDraftKey);
+                  discardDraft(draftKey);
                   onDone?.();
                 }}
               >
@@ -3189,7 +3217,7 @@ export const FileComposer = ({
       </header>
       <MarkdownEditor
         placeholder="Leave a comment on the whole file…"
-        autoFocus
+        autoFocus={!pinVisit || takesFocusOnMount(draftKey, true)}
         readOnly={busy}
         defaultValue={draft.initial}
         onBlur={draft.onBlur}
@@ -4862,6 +4890,57 @@ const NoteFormRow = ({
   </PlaceRow>
 );
 
+/** Shows a note form asked for before its file had loaded, once this file's rows are its own. */
+const AwaitedNoteForm = (): null => {
+  const path = useContext(FilePathContext);
+  const file = useContext(DiffFileContext);
+  const revs = useContext(RowRevsContext);
+  const panelId = useContext(PanelIdContext);
+  const isCommit = useContext(DiffSurfaceContext).kind === "commit";
+  const arrived = useUi(({ noteForm, panels }) => {
+    if (isCommit || file === null || !noteForm?.awaitsRows) return false;
+    if (panelId !== undefined && panels.active !== panelId) return false;
+    const { side, content } = noteForm;
+    return (
+      noteForm.path === path && content !== undefined && rowsRead({ side, content }, file, revs)
+    );
+  });
+  useLayoutEffect(() => {
+    if (!arrived) return;
+    useUi.setState(({ noteForm }) =>
+      noteForm ? { noteForm: { ...noteForm, awaitsRows: false } } : {},
+    );
+  }, [arrived]);
+  return null;
+};
+
+/**
+ * Gives up the note form `path` awaits once its diff is in hand and reads otherwise: a push can
+ * replace the revision while it loads. `file` is what the pane shows of the path.
+ */
+const LostNoteForm = ({
+  path,
+  fetched,
+  file,
+}: {
+  path: string;
+  /** Whether the pane fetches the diff at all: a collapsed large one waits for the reader. */
+  fetched: boolean;
+  file: DiffFile | null;
+}): null => {
+  const { data, isFetching } = useDiff(fetched ? path : null);
+  const revs = data && !isFetching ? data.revs : null;
+  const lost = useUi(({ noteForm }) => {
+    if (revs === null || !noteForm?.awaitsRows || noteForm.content === undefined) return false;
+    const { side, content } = noteForm;
+    return !rowsRead({ side, content }, file, { ...revs, leftCommit: file?.leftCommit ?? null });
+  });
+  useEffect(() => {
+    if (lost) dropAwaitedNoteForm();
+  }, [lost]);
+  return null;
+};
+
 /** The inline "new note" form, opened from the gutter's note button or the `l` shortcut. */
 const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const contextPath = useContext(FilePathContext);
@@ -4872,9 +4951,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const targetBlob =
     target.side === "LEFT" ? (diffFile?.oldBlob ?? undefined) : (diffFile?.newBlob ?? undefined);
   const rowRevs = useContext(RowRevsContext);
-  const rowCommit =
-    target.side === "LEFT" ? (rowRevs?.leftCommit ?? rowRevs?.left) : rowRevs?.right;
-  const rowContent = `commit:${rowCommit ?? ""}`;
+  const rowContent = commitContent(target.side, rowRevs);
   const content = target.content ?? targetBlob ?? rowContent;
   // The note goes on the content the form was opened on, also once the row reads another: it is
   // then listed like any note of an earlier revision. Opened with the blob unknown, it can only be
@@ -4882,7 +4959,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const session = useConsumerSession();
   const activeScope = useUi((state) => state.scope);
   const noteBlob = content.startsWith("commit:") ? targetBlob : content;
-  const fileChanged =
+  const versionUnknown =
     content.startsWith("commit:") &&
     (content !== rowContent ||
       (noteBlob === undefined &&
@@ -4900,13 +4977,12 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
         ? { noteForm: { ...open, content } }
         : {},
     );
-  }, [side, line, targetPath, content]);
-  const unfinished = useUnfinishedNote(
-    unfinishedNoteKey({
-      kind: "note",
-      on: { path: targetPath ?? "", side: target.side, line: target.line, content },
-    }),
-  );
+  }, [side, line, targetPath, content, target.content]);
+  const textKey = unfinishedNoteKey({
+    kind: "note",
+    on: { path: targetPath ?? "", side: target.side, line: target.line, content },
+  });
+  const unfinished = useUnfinishedNote(textKey);
   const { name, body } = unfinished.value;
   // The trace moved to another revision with this form open (`closeTraceForms`, a scope switch):
   // say that the text is kept, once, also when that closing ran before this effect.
@@ -4919,7 +4995,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
       if (hasText()) toast(`Unfinished note kept on ${targetPath ?? ""}:${target.line}`);
     };
   }, [target, targetPath, hasText]);
-  // The form stays open until the note is created (`createNote` closes it on
+  // The form stays open until the note is created (`save` closes it on
   // success), so the Add button is the pending surface — and Enter in either
   // input rides the same key, no keyboard-specific guard needed.
   const pr = useUi((state) => state.pr);
@@ -4930,18 +5006,65 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
     unfinished.drop();
     closeNoteForm();
   };
+  const nameRef = useRef<HTMLInputElement | null>(null);
+  const prTab = pr?.locator ?? null;
+  useEffect(
+    () =>
+      registerDraftInstance(prTab, textKey, {
+        focus: (within) => {
+          const field = nameRef.current;
+          return field?.closest(within) ? focusEditor(field) : false;
+        },
+        // The text is the store's as it is typed, so there is nothing to write or replace.
+        isFocused: () => false,
+        shouldFlush: () => false,
+        flush: () => {},
+        clearDom: () => {},
+        restoreDom: () => {},
+      }),
+    [prTab, textKey],
+  );
+  const [nameAsked, setNameAsked] = useState(false);
+  const needsName = nameAsked && name.trim() === "";
   const save = (): void => {
     const text = name.trim();
+    if (!text && body.trim()) {
+      setNameAsked(true);
+      nameRef.current?.focus();
+      return;
+    }
     if (!text) {
       closeNoteForm();
       return;
     }
-    if (fileChanged) return;
+    if (versionUnknown) return;
+    const dropSent = unfinished.dropSent();
+    const shownElsewhere =
+      noteBlob !== undefined && targetBlob !== undefined && noteBlob !== targetBlob;
     void createNote(target.side, target.line, text, body.trim() || undefined, {
       path: targetPath,
       ...(noteBlob !== undefined ? { blobSha: noteBlob } : {}),
       ...(sliceScope !== undefined ? { scope: sliceScope } : {}),
-      onSaved: unfinished.dropSent(),
+      onSaved: () => {
+        const dropped = dropSent();
+        const { noteForm: open, path: shownPath, pr: shownPr } = useUi.getState();
+        // Only this form, and only without anything typed since: another may be open by now.
+        if (
+          dropped &&
+          shownPr?.locator === pr?.locator &&
+          open?.side === side &&
+          open.line === line &&
+          open.content === content &&
+          (open.path ?? shownPath) === targetPath
+        ) {
+          closeNoteForm();
+        }
+        if (shownElsewhere) {
+          toast(
+            "Note saved on the version of the file you opened it on, not the one shown now. It's in Notes.",
+          );
+        }
+      },
     });
   };
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
@@ -4964,8 +5087,10 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
       </header>
       <input
         {...NO_AUTOCORRECT}
+        ref={nameRef}
         placeholder="Name (required)"
-        autoFocus
+        aria-invalid={needsName}
+        autoFocus={takesFocusOnMount(textKey, true)}
         value={name}
         onChange={(event) => unfinished.save({ name: event.target.value, body })}
         maxLength={50}
@@ -4977,17 +5102,22 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
         onChange={(event) => unfinished.save({ name, body: event.target.value })}
         onKeyDown={onKeyDown}
       />
-      {fileChanged && (
+      {needsName && (
         <div className={composerErrorClass} role="alert">
-          This file changed while you were writing, so the note can't be added to this line. Copy
-          your text before you cancel.
+          Give the note a name to add it.
+        </div>
+      )}
+      {versionUnknown && (
+        <div className={composerErrorClass} role="alert">
+          The diff moved to another commit while you were writing, and which version of the file
+          this note is for isn't known, so it can't be added. Copy your text before you cancel.
         </div>
       )}
       <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
         <Button onClick={dismiss}>Cancel</Button>
         <Button
           variant="primary"
-          disabled={busy || fileChanged}
+          disabled={busy || versionUnknown}
           aria-busy={busy || undefined}
           onClick={save}
         >
@@ -5989,8 +6119,8 @@ const UnifiedRow = memo(function UnifiedRow({
     return anchored ? target : null;
   });
   const noteFormTarget = useUi((state) => {
-    if (isCommit || state.noteForm === null) return null;
-    const nf = state.noteForm;
+    const nf = selectNoteForm(state);
+    if (isCommit || nf === null) return null;
     const panelMatches = nf.panelId
       ? nf.panelId === pane
       : (panelId ? state.panels.active === panelId : true) &&
@@ -6984,8 +7114,8 @@ const SplitRow = memo(function SplitRow({
     return composerInPair(target, left, right);
   });
   const noteFormTarget = useUi((state) => {
-    if (isCommit || state.noteForm === null) return null;
-    const nf = state.noteForm;
+    const nf = selectNoteForm(state);
+    if (isCommit || nf === null) return null;
     const panelMatches = nf.panelId
       ? nf.panelId === pane
       : (panelId ? state.panels.active === panelId : true) &&
@@ -8909,6 +9039,7 @@ const DiffFileContent = ({
               <DiffFileContext.Provider value={shown}>
                 <RowRevsContext.Provider value={rowIdentity}>
                   <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
+                  <AwaitedNoteForm />
                   <MoveUI.MoveContext.Provider value={moveContextValue}>
                     {banner}
                     {blameNote}
@@ -9206,6 +9337,28 @@ const drawsHiddenMarkdown = (
   whitespaceOnly: boolean,
   mode: RenderedDiffViewMode,
 ): boolean => whitespaceOnly && mode === "rendered" && isMarkdownFilename(path);
+
+/** That file, from what the session knows of it: its diff has no entry to draw it from. */
+const hiddenMarkdownFile = (
+  session: SessionWithRanges | undefined,
+  scope: string,
+  path: string,
+): DiffFile => {
+  const sessionFile = session ? fileInScope(session, scope, path) : null;
+  return {
+    oldPath: sessionFile?.oldPath ?? path,
+    path: sessionFile?.path ?? path,
+    oldBlob: null,
+    newBlob: sessionFile?.blob ?? null,
+    status: sessionFile?.status ?? "modified",
+    binary: false,
+    hunks: [],
+    displayPath: path,
+    additions: 0,
+    deletions: 0,
+    whitespace: "hidden",
+  };
+};
 
 /**
  * One file's diff body: the empty/binary/whitespace states plus the actual
@@ -9697,20 +9850,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   // `file` is only ever from `diff.data`; the second test narrows it for `diffRevs`.
   if (!file || !diff.data) {
     if (diff.data && whitespaceOnly && isMarkdownFilename(path)) {
-      const sessionFile = session ? fileInScope(session, scope, path) : null;
-      const syntheticMdFile: DiffFile = {
-        oldPath: sessionFile?.oldPath ?? path,
-        path: sessionFile?.path ?? path,
-        oldBlob: null,
-        newBlob: sessionFile?.blob ?? null,
-        status: sessionFile?.status ?? "modified",
-        binary: false,
-        hunks: [],
-        displayPath: path,
-        additions: 0,
-        deletions: 0,
-        whitespace: "hidden",
-      };
+      const syntheticMdFile = hiddenMarkdownFile(session, scope, path);
       if (drawsHiddenMarkdown(path, whitespaceOnly, markdownMode)) {
         return (
           <BlameGutterContext.Provider value={blameGutter}>
@@ -10833,7 +10973,11 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const file =
     diff.data?.files?.find((entry) => entry.displayPath === path) ??
     (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
+  const awaitsNoteForm = useUi(
+    ({ noteForm }) => noteForm?.awaitsRows === true && noteForm.path === path,
+  );
   const markdownMode = useUi((state) => state.markdownDiffMode);
+  const drawsHidden = drawsHiddenMarkdown(path, diff.data?.whitespaceOnly ?? false, markdownMode);
   const viewedKey = dir === null ? path : `dir:${dir}`;
   const hasContent = dir !== null || file !== null || gate.collapsed;
 
@@ -10893,9 +11037,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       dir={dir}
       hasContent={hasContent}
       isCollapsed={dir === null && gate.collapsed}
-      hasFileRows={
-        file !== null || drawsHiddenMarkdown(path, diff.data?.whitespaceOnly ?? false, markdownMode)
-      }
+      hasFileRows={file !== null || drawsHidden}
       isPlaceholderData={diff.isPlaceholderData}
       findDoc={findDoc}
       findReady={findReady}
@@ -10928,6 +11070,13 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         if (!path) return <EmptyState>Select a file</EmptyState>;
         return (
           <FileAnnotationsProvider scope={scope}>
+            {awaitsNoteForm && (
+              <LostNoteForm
+                path={path}
+                fetched={!gate.collapsed}
+                file={file ?? (drawsHidden ? hiddenMarkdownFile(session.data, scope, path) : null)}
+              />
+            )}
             <FolderMovesContext.Provider value={movesContextValue}>
               <PlaceBlock>
                 <ScopeContextBanner scope={scope} />
@@ -12276,6 +12425,7 @@ export {
   cssEscape,
   DependencyItemsContext,
   diffCellMarksKey,
+  AwaitedNoteForm,
   DiffFileContext,
   DraftCard,
   DraftPlacementsContext,

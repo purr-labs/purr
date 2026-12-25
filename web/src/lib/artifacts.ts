@@ -51,8 +51,11 @@ export interface ArtifactGroup {
   items: ArtifactSummary[];
 }
 
-/** Which of an artifact's versions the reader shows: the commit's, or the newest it was asked for. */
-export type ArtifactWhich = "selected" | "newest";
+/**
+ * Which of an artifact's versions the reader shows: the commit's, the newest it was asked for, or
+ * the one pinned by a search result.
+ */
+export type ArtifactWhich = "selected" | "newest" | "pinned";
 
 /**
  * The version a row (and the reader) shows: the commit's own, else the newest, as missing
@@ -61,35 +64,99 @@ export type ArtifactWhich = "selected" | "newest";
  */
 export const shownVersion = (
   artifact: ArtifactSummary,
-  which: ArtifactWhich = "selected",
+  which: Exclude<ArtifactWhich, "pinned"> = "selected",
 ): ArtifactVersionRef =>
   which === "newest" ? artifact.newest : (artifact.selected ?? artifact.newest);
 
+/** A version as the reader shows it. Of one no list names, only what its content says is known. */
+export type ShownVersion = Omit<ArtifactVersionRef, "size"> & { readonly size: number | null };
+
+/** What is known of `ref` where no list judges it: the version itself, and nothing on its relation. */
+const unjudged = (ref: ShownVersion): ShownVersion => ({
+  ...ref,
+  relation: "unknown-commit",
+  commitsBehind: null,
+});
+
+/**
+ * The version `fingerprint` names, as the first of `rows` that has it: a search found it, so it is
+ * pinned whatever the lists name later. No row has it once it was replaced: its fingerprint is
+ * then all that is known, and it goes by the artifact's number.
+ */
+const versionToPin = (
+  rows: readonly [ArtifactSummary, ...ArtifactSummary[]],
+  fingerprint: string,
+): ShownVersion =>
+  rows
+    .flatMap(({ selected, newest }) => [selected, newest])
+    .find((ref) => ref?.fingerprint === fingerprint) ?? {
+    fingerprint,
+    title: rows[0].number === null ? "Artifact" : `Artifact #${rows[0].number}`,
+    revision: null,
+    relation: "unknown-commit",
+    commitsBehind: null,
+    selectable: false,
+    createdBy: null,
+    updatedBy: null,
+    createdAt: null,
+    updatedAt: null,
+    size: null,
+  };
+
+/** The pinned version as the row judges it now, or without a relation once the row doesn't name it. */
+const pinnedVersion = ({ selected, newest }: ArtifactSummary, pinned: ShownVersion): ShownVersion =>
+  [selected, newest].find((ref) => ref?.fingerprint === pinned.fingerprint) ?? unjudged(pinned);
+
 /**
  * The panel's one record of what the reader has open. Which version shows is derived from the
- * row as it stands (`openArtifactOf`); only what the list can no longer say once the artifact is
- * deleted is kept beside its key.
+ * row as it stands (`openArtifactOf`); only what the list can no longer say is kept beside its key.
  */
 export interface ArtifactSelection {
   readonly key: string;
-  /** The version and format to describe it by once no list has its row. */
-  readonly lastKnown: { readonly version: ArtifactVersionRef; readonly format: ArtifactFormat };
-  /** The scope "View latest version" was picked in, the only one it holds for; null for none. */
-  readonly newestIn: string | null;
+  /**
+   * The version and format to describe it by once no list has its row. A pinned one's version is
+   * the pinned one itself.
+   */
+  readonly lastKnown: { readonly version: ShownVersion; readonly format: ArtifactFormat };
+  /**
+   * How its version is chosen: by the row; its newest, for `scope` alone ("View latest version");
+   * or the one a search matched, whatever the lists name, until the reader picks another.
+   */
+  readonly choice:
+    | { readonly which: "selected" }
+    | { readonly which: "newest"; readonly scope: string }
+    | { readonly which: "pinned" };
 }
 
 /** `row` opened: at the scope's own version, or its newest when asked for in `newestIn`. */
 export const selectionOf = (
   row: ArtifactSummary,
   newestIn: string | null = null,
+): ArtifactSelection => {
+  const choice: ArtifactSelection["choice"] =
+    newestIn === null ? { which: "selected" } : { which: "newest", scope: newestIn };
+  return {
+    key: row.key,
+    lastKnown: { version: shownVersion(row, choice.which), format: row.format },
+    choice,
+  };
+};
+
+/** The artifact of `rows` (its row in each list that has it) opened on the version `fingerprint`. */
+export const pinnedSelectionOf = (
+  rows: readonly [ArtifactSummary, ...ArtifactSummary[]],
+  fingerprint: string,
 ): ArtifactSelection => ({
-  key: row.key,
-  lastKnown: {
-    version: shownVersion(row, newestIn === null ? "selected" : "newest"),
-    format: row.format,
-  },
-  newestIn,
+  key: rows[0].key,
+  lastKnown: { version: versionToPin(rows, fingerprint), format: rows[0].format },
+  choice: { which: "pinned" },
 });
+
+/** `selection` in `scope`: "View latest version" lasts only for the scope it was picked in. */
+export const selectionIn = (selection: ArtifactSelection, scope: string): ArtifactSelection =>
+  selection.choice.which === "newest" && selection.choice.scope !== scope
+    ? { ...selection, choice: { which: "selected" } }
+    : selection;
 
 /** The open artifact as the list stands, resolved once for the switcher and the reader. */
 export interface OpenArtifact {
@@ -97,8 +164,8 @@ export interface OpenArtifact {
   /** Its row; undefined once the list no longer has it (deleted, or a list cut short). */
   readonly row: ArtifactSummary | undefined;
   readonly which: ArtifactWhich;
-  /** The version the row names now, or the last known one without a row. */
-  readonly version: ArtifactVersionRef;
+  /** The version the row names now, the pinned one, or the last known one without a row. */
+  readonly version: ShownVersion;
   readonly format: ArtifactFormat;
 }
 
@@ -107,15 +174,13 @@ export const openArtifactOf = (
   artifacts: readonly ArtifactSummary[],
   scope: string,
 ): OpenArtifact => {
-  const row = artifacts.find((artifact) => artifact.key === selection.key);
-  const which = selection.newestIn === scope ? "newest" : "selected";
-  return {
-    key: selection.key,
-    row,
-    which,
-    version: row === undefined ? selection.lastKnown.version : shownVersion(row, which),
-    format: (row ?? selection.lastKnown).format,
-  };
+  const { key, lastKnown, choice } = selectionIn(selection, scope);
+  const row = artifacts.find((artifact) => artifact.key === key);
+  const { which } = choice;
+  let { version } = lastKnown;
+  if (row !== undefined)
+    version = which === "pinned" ? pinnedVersion(row, version) : shownVersion(row, which);
+  return { key, row, which, version, format: (row ?? lastKnown).format };
 };
 
 /** The row's title, as GitHub names the artifact. */
@@ -274,13 +339,15 @@ export interface HeadRelation {
 }
 
 export const headRelation = (
-  ref: ArtifactVersionRef,
+  ref: ShownVersion,
   payload: ArtifactsPayload,
   inSession: boolean,
 ): HeadRelation => {
   const atHead = payload.commit === payload.displayedHead;
   const none: HeadRelation = { label: null, commit: null, reviewable: false, behind: null };
   if (ref.revision === null) {
+    // A version no list names any more: whether it had a commit isn't known.
+    if (ref.relation === "unknown-commit") return none;
     if (ref.relation !== "this-commit") return { ...none, label: "PR-wide" };
     return { ...none, label: atHead ? "Current commit" : "This commit" };
   }

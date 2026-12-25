@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 
 import {
   InvalidRegexError,
+  MAX_QUERY_LENGTH,
   compileSearchRegex,
   foldCase,
   matchSpans,
@@ -80,6 +81,14 @@ void test("queryProblem names an invalid regex with its reason", () => {
   const problem = queryProblem("/(/");
   assert.equal(problem?.kind, "invalid-regex");
   assert.ok(problem?.kind === "invalid-regex" && problem.reason.length > 0);
+});
+
+void test("queryProblem refuses a query over the limit before it is read as a regex", () => {
+  const long = "(".repeat(MAX_QUERY_LENGTH + 1);
+  for (const spec of [long, `/${long}/`, withOptions(long, REGEX), withOptions(long, WORD)]) {
+    assert.deepEqual(queryProblem(spec), { kind: "too-long" });
+  }
+  assert.equal(queryProblem("x".repeat(MAX_QUERY_LENGTH)), null);
 });
 
 void test("queryProblem flags a query every match of which holds a line break", () => {

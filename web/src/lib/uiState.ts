@@ -160,7 +160,7 @@ export interface GlobalUiState {
   sidebarSplit: number;
   /** Percent of the sidebar's height; clamped like `sidebarWidth`. */
   railHeight: number;
-  searchMode: SearchMode;
+  searchMode: PanelMode;
   searchCtx: number;
   /** Search's options, for every tab; all off at first. */
   searchToggles?: SearchToggles;
@@ -360,11 +360,14 @@ export interface PrUiState {
 /** Sanity bound on the restored tab strip — a relaunch shouldn't open 500 PRs. */
 export const MAX_RESTORED_TABS = 50;
 
+/** What the search panel searches: the server's code modes, and the PR's discussion. */
+export type PanelMode = SearchMode | "discussion";
+
 /** The search panel's scope. Lives here (not in the store) because the store
  * reads its persisted value from this module, which would otherwise import it
  * back out of the store. */
-export const isSearchMode = (value: string): value is SearchMode =>
-  value === "diff" || value === "context" || value === "repo";
+export const isPanelMode = (value: string): value is PanelMode =>
+  value === "diff" || value === "context" || value === "repo" || value === "discussion";
 
 const isInboxFilter = (value: string): value is InboxFilter =>
   INBOX_FILTERS.some((filter) => filter === value);
@@ -737,7 +740,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "sidebarWidth", asFiniteNumber(raw.sidebarWidth));
   set(out, "sidebarSplit", asFiniteNumber(raw.sidebarSplit));
   set(out, "railHeight", asFiniteNumber(raw.railHeight));
-  set(out, "searchMode", asGuarded(raw.searchMode, isSearchMode));
+  set(out, "searchMode", asGuarded(raw.searchMode, isPanelMode));
   set(out, "searchCtx", asFiniteNumber(raw.searchCtx));
   set(out, "searchToggles", asSearchToggles(raw.searchToggles));
   const inspectorWidth =
@@ -1226,7 +1229,7 @@ const legacyGlobal = (): Partial<GlobalUiState> => {
   set(out, "sidebarWidth", legacyNumber("purr.sidebarWidth"));
   set(out, "sidebarSplit", legacyNumber("purr.sidebarSplit"));
   set(out, "railHeight", legacyNumber("purr.railHeight"));
-  set(out, "searchMode", asGuarded(legacyItem("purr.searchMode"), isSearchMode));
+  set(out, "searchMode", asGuarded(legacyItem("purr.searchMode"), isPanelMode));
   set(out, "searchCtx", legacyNumber("purr.searchCtx"));
   const inspectorWidth =
     legacyNumber("purr.inspectorWidth") ?? legacyNumber("purr.conversationWidth");

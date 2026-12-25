@@ -1,11 +1,11 @@
-import type { CommitRefPayload, SearchMode } from "@purr/api-types";
+import type { CommitRefPayload } from "@purr/api-types";
 import { literalPathPattern, MAX_PATH_FILTER_LENGTH } from "@purr/search-query";
 
 import type { UiState } from "../store.ts";
 import { getFindSurface } from "./findSurfaces.ts";
 import { COMMIT_MAIN_PANEL_ID } from "./reviewModels.ts";
 import { viewSearchPath } from "./searchSheet.ts";
-import type { SearchToggles } from "./uiState.ts";
+import type { PanelMode, SearchToggles } from "./uiState.ts";
 
 /** One tab's search, kept for the session: it outlives closing the panel and goes with the tab. */
 export interface SearchTab {
@@ -13,15 +13,17 @@ export interface SearchTab {
   readonly query: string;
   /** The selected result's id. */
   readonly selected: string | null;
+  /** The query text it was selected in: among the results of another it says nothing. */
+  readonly selectedFor: string | null;
   readonly scope: string;
   /** Files to include and exclude, as typed; "" for every file and none. */
   readonly include: string;
   readonly exclude: string;
   /**
    * The mode a prefill asked for, over the remembered `searchMode`; null once the reader picks a
-   * mode or types.
+   * mode. Editing the prefilled query keeps it.
    */
-  readonly modeOverride: SearchMode | null;
+  readonly modeOverride: PanelMode | null;
   /**
    * The options a prefill asked for, all off, over the remembered `searchToggles`; null once the
    * reader changes one or types.
@@ -56,9 +58,11 @@ export const selectSearch = (s: UiState): SearchTab | null => {
 
 export const selectSearchOpen = (s: UiState): boolean => selectSearch(s)?.open ?? false;
 
-/** The mode the active tab searches in. */
-export const selectSearchMode = (s: UiState): SearchMode =>
-  selectSearch(s)?.modeOverride ?? s.searchMode;
+/** The mode the active tab searches in. A commit tab has no discussion: it uses Changed lines. */
+export const selectSearchMode = (s: UiState): PanelMode => {
+  const mode = selectSearch(s)?.modeOverride ?? s.searchMode;
+  return mode === "discussion" && s.activeCommit !== null ? "diff" : mode;
+};
 
 /** The options the active tab searches with. */
 export const selectSearchToggles = (s: UiState): SearchToggles =>
@@ -73,6 +77,7 @@ export const searchFromView = (s: UiState): SearchTab => ({
   open: false,
   query: "",
   selected: null,
+  selectedFor: null,
   scope: s.scope,
   include: includeOf(
     s.activeCommit !== null
