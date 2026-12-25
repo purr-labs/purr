@@ -233,6 +233,16 @@ const settle = (): Promise<void> =>
   act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 80));
   });
+/** Does `act_`, then lets `ms` go by at once. */
+const elapse = async (ms: number, act_: () => void): Promise<void> => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    act_();
+    await act(() => vi.advanceTimersByTimeAsync(ms));
+  } finally {
+    vi.useRealTimers();
+  }
+};
 const bar = (): HTMLElement | null =>
   screen.queryByRole("search", { name: "Find in conversation" });
 const searchKeepsFocus = (): void => {
@@ -792,17 +802,17 @@ describe("going to a draft", () => {
       await waitFor(() => expect(document.activeElement).toBe(editor));
     });
 
-    it("leaves the focus alone once the place has taken too long to show", async () => {
-      await start(replyDraftKey("slow"));
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        enter();
-        await act(() => vi.advanceTimersByTimeAsync(30_000));
-      } finally {
-        vi.useRealTimers();
-      }
+    it.each(kinds)("focuses %s whose diff takes 10 s, for an idle reader", async (_name, key) => {
+      await start(key);
+      await elapse(10_000, enter);
+      const editor = await answer();
+      await waitFor(() => expect(document.activeElement).toBe(editor));
+    });
+
+    it.each(kinds)("lands on %s without the focus after far too long", async (_name, key) => {
+      await start(key);
       // The landing's own wait is up, and the focus's after it.
-      await settle();
+      await elapse(40_000, enter);
       await answer();
       expect(document.activeElement).toBe(input());
     });
@@ -935,14 +945,10 @@ describe("going to a draft", () => {
     });
     act(() => discardDraft(editDraftKey("b")));
     const undo = useUi.getState().toast!.action!;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
+    await elapse(40_000, () => {
       act(() => input().focus());
       act(() => undo.run());
-      await act(() => vi.advanceTimersByTimeAsync(30_000));
-    } finally {
-      vi.useRealTimers();
-    }
+    });
     act(() => setInspectorTab("convo", { focus: false }));
     await waitFor(() =>
       expect(editorWith("retry edited", "[data-conversation-pane]")()).not.toBeNull(),
