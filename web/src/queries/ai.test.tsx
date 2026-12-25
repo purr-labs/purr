@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
 import { CLAUDE, fakeAiServer, openedByPurr } from "../test/aiFixtures.ts";
-import { isAiReady, useAiProvider } from "./ai.ts";
+import { isAiReady, useAiProvider, useChangeAiSettings } from "./ai.ts";
 
 beforeEach(() => {
   localStorage.clear();
@@ -16,6 +16,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
+  resetAccountRevisionForTests();
 });
 
 const wrapper = ({ children }: { children: ReactNode }): ReactNode => (
@@ -35,15 +36,21 @@ it("only a page purr opened asks who answers", async () => {
   expect(server.asked.map(({ path }) => path)).toEqual(["provider"]);
 });
 
-it("asks again who answers when the account was found out meanwhile, as on every page load", async () => {
+it("who answers is no account's: an answer stands whatever the account became meanwhile", async () => {
   openedByPurr();
   const server = fakeAiServer();
+  await setAccountRevision("account-1");
   server.next("provider", async () => {
-    await setAccountRevision("account-1");
-    return Response.json(CLAUDE, { headers: { "x-purr-account": "account-1" } });
+    await setAccountRevision("account-2");
+    return Response.json(CLAUDE);
   });
   const { result } = renderHook(() => useAiProvider(), { wrapper });
   await waitFor(() => expect(result.current.data).toEqual(CLAUDE));
-  expect(server.asked.map(({ path }) => path)).toEqual(["provider", "provider"]);
-  resetAccountRevisionForTests();
+  expect(server.asked.map(({ path }) => path)).toEqual(["provider"]);
+  // Nor is an account named to it.
+  const change = renderHook(() => useChangeAiSettings(), { wrapper });
+  await act(() => change.result.current.mutateAsync({ kind: "settings", body: {} }));
+  const writes = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PUT");
+  expect(writes).toHaveLength(1);
+  expect(new Headers(writes[0]?.[1]?.headers).has("x-purr-account")).toBe(false);
 });

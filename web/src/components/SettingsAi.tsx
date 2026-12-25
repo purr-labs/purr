@@ -13,7 +13,7 @@ import type {
 
 import { Button, Flex, ListRow, Spacer, Stack, Text, TextInput } from "@/ui";
 import { pageSecret } from "../lib/pageSecret.ts";
-import { useAiSettings, useChangeAiSettings, useTestAiProvider } from "../queries/ai.ts";
+import { isRefused, useAiSettings, useChangeAiSettings, useTestAiProvider } from "../queries/ai.ts";
 import { useUi } from "../store.ts";
 import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
 
@@ -224,19 +224,20 @@ const ApiDetail = ({
   const keyField = useId();
   const modelField = useId();
   const modelList = useId();
-  // The key is read from the field once, as it is sent, and kept nowhere else.
   const saveKey = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     const form = event.currentTarget;
-    const key = new FormData(form).get("key");
-    if (typeof key !== "string" || key.trim() === "") return;
+    const read = (): string => {
+      const key = new FormData(form).get("key");
+      return typeof key === "string" ? key : "";
+    };
+    if (read().trim() === "") return;
     change.mutate(
-      { kind: "key", body: { provider: id, key } },
+      { kind: "key", provider: id, read },
       {
-        onSuccess: () => {
-          form.reset();
-          // Else the request, and the key in it, stays with this form for as long as it is open.
-          change.reset();
+        // One that was refused can be corrected. Any other may be saved by now, so it goes.
+        onSettled: (_, error) => {
+          if (error === null || !isRefused(error)) form.reset();
         },
       },
     );
@@ -401,7 +402,8 @@ export const SettingsAi = (): ReactNode => {
         </div>
         <Text as="div" size="caption" tone="muted">
           Ask about lines of a pull request, answered by an agent you have installed or over an API
-          with your own key. Off until you choose one.
+          with your own key. Off until you choose one. A conversation goes on with the one it
+          started with, whatever you choose later.
         </Text>
         {pageSecret() === null ? (
           <Text as="div" size="caption" tone="muted">

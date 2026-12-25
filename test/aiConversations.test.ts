@@ -231,6 +231,8 @@ void test("the same question asked again while it is answered joins it, whatever
   assert.deepEqual(second, first);
   const late = newStart();
   assert.deepEqual(await ask({ start: late }), first);
+  // In whatever order its fields come.
+  assert.deepEqual(await ask({ start: late, subject: { line: 2, path: "src/a.ts" } }), first);
   assert.equal(ai.prompts.length, 1);
   // Another view, other lines or another owner is another question.
   const others = await Promise.all([

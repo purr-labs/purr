@@ -38,7 +38,6 @@ import {
   apiNdjson,
   ApiError,
   captureWriteBinding,
-  DiscardedResponseError,
   isSnapshotChangedError,
   post,
   send,
@@ -67,16 +66,6 @@ import {
 
 /* ---------------------------------------------------------------- settings */
 
-/**
- * An answer about this machine, whatever the account: one dropped because the account was found out
- * meanwhile, as it is while the page loads, is asked for again.
- */
-const askedAgain = {
-  retry: (failures: number, error: unknown): boolean =>
-    error instanceof DiscardedResponseError && failures < 5,
-  retryDelay: (failures: number): number => 100 * 2 ** failures,
-};
-
 const aiProviderQuery = (): QueryDef<
   AiChosenPayload,
   DefaultError,
@@ -86,7 +75,6 @@ const aiProviderQuery = (): QueryDef<
     class: "live",
     account: "local",
     queryKey: aiProviderKey(),
-    ...askedAgain,
     queryFn: ({ signal }) => api<AiChosenPayload>("/api/ai/provider", { signal }),
   });
 
@@ -111,7 +99,6 @@ const aiSettingsQuery = (): QueryDef<
     class: "on-demand",
     account: "local",
     queryKey: aiSettingsKey(),
-    ...askedAgain,
     queryFn: ({ signal }) => api<AiSettingsPayload>("/api/ai/settings", { signal }),
   });
 
@@ -119,7 +106,8 @@ export const useAiSettings = (): UseQueryResult<AiSettingsPayload> => useQuery(a
 
 export type AiSettingsChange =
   | { kind: "settings"; body: AiSettingsBody }
-  | { kind: "key"; body: AiKeyBody }
+  // Read as it is sent, so that the key is in the field it was typed into and nowhere else.
+  | { kind: "key"; provider: AiVendor; read: () => string }
   | { kind: "remove-key"; provider: AiVendor };
 
 /** Changes the settings; every change answers all of them as they are now. */
@@ -133,22 +121,21 @@ export const useChangeAiSettings = (): UseMutationResult<
     networkMode: "always",
     // One after the other: the last answer is then what is saved.
     scope: { id: "ai-settings" },
-    // A key is not kept once it is sent.
-    gcTime: 0,
     mutationFn: (change) => {
       if (change.kind === "settings") {
         return send<AiSettingsPayload>("PUT", "/api/ai/settings", change.body);
       }
       if (change.kind === "key") {
-        return send<AiSettingsPayload>("PUT", "/api/ai/key", change.body);
+        const body: AiKeyBody = { provider: change.provider, key: change.read() };
+        return send<AiSettingsPayload>("PUT", "/api/ai/key", body);
       }
       return send<AiSettingsPayload>("DELETE", "/api/ai/key", { provider: change.provider });
     },
     onSuccess: async (settings) => {
       await client.cancelQueries({ queryKey: aiSettingsKey(), exact: true });
       client.setQueryData(aiSettingsQuery().queryKey, settings);
-      // Who answers, and the conversations a removed key ended. Not waited for: the change, and a
-      // key in it, would stay for as long. An answer being followed hears by itself how it ends.
+      // Who answers, and the conversations a removed key ended. Not waited for: the form would be
+      // held up for as long. An answer being followed hears by itself how it ends.
       void client.invalidateQueries({
         predicate: ({ queryKey, meta }) =>
           isArea(queryKey, "ai") && queryKey[2] !== "settings" && meta?.stream !== true,
@@ -242,6 +229,10 @@ async function* recordsAfter(
   }
 }
 
+/** Whether purr itself said no, and so did nothing; any other failure can have come after it did. */
+export const isRefused = (error: Error): boolean =>
+  error instanceof ApiError && (error.status < 500 || error.code !== undefined);
+
 /** What to tell the reader of a request that failed: purr's own words, if it answered at all. */
 export const aiErrorText = (error: Error): string =>
   error instanceof ApiError ? error.message : "The connection to purr was lost.";
@@ -330,10 +321,16 @@ const startMutation = ({
       body,
       binding,
     ),
-  onSuccess: async () => {
+  onSuccess: async ({ conversation }) => {
     const list = { queryKey: aiConversationsKey(ref, incarnation), exact: true };
     // One being read may be from before this start.
     await queryClient.cancelQueries(list);
+    // A conversation it joined is the last used by now, whether or not the list can be read.
+    queryClient.setQueryData<AiConversationsPayload>(list.queryKey, (read) => {
+      const joined = read?.conversations.find(({ id }) => id === conversation);
+      if (read === undefined || joined === undefined) return read;
+      return { conversations: [...read.conversations.filter((one) => one !== joined), joined] };
+    });
     void queryClient.invalidateQueries(list);
   },
 });

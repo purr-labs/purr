@@ -242,6 +242,23 @@ describe("what is shown of several", () => {
     expect(server.of("GET", "conversations")).toHaveLength(2);
   });
 
+  it("is one asked for again, whatever was asked in between, while the list cannot be read", async () => {
+    const [first, second] = ["c1", "c2"].map((id) => makeConversation({ id, over: `I am ${id}.` }));
+    server.conversation = first!;
+    server.next("conversations", () => listed("c1", "c2"));
+    server.next("conversations/c2", () => Response.json(second));
+    show();
+    await screen.findByText("I am c2.");
+    server.next("conversations", () => {
+      server.next("conversations", () => Response.json({ error: "No." }, { status: 400 }));
+      return Response.json({ conversation: "c1", turn: "t1" });
+    });
+    act(() => explainLines(SUBJECT));
+    await screen.findByText("I am c1.");
+    await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(2));
+    expect(panel()).toContain("I am c1.");
+  });
+
   it("a second click sends the same start, so that it is paid once however fast it is answered", async () => {
     show();
     await waitFor(() => expect(panel()).toContain("Select lines"));
