@@ -4,12 +4,16 @@
 //
 // One rule, for the draft's own key: its editor takes the focus as it mounts in the diff while it
 // is owed, and doesn't once it is withdrawn. One already mounted is given it as the jump ends.
-import { LANDING_DEADLINE_MS, type NavOutcome } from "../navTransaction.ts";
+import type { NavOutcome } from "../navTransaction.ts";
 import { composerDraftKey, useUi, type UiState } from "../store.ts";
 import { focusMountedDraft } from "./drafts.ts";
 
-/** How long after the jump its editor may still mount and take the focus. */
-const MOUNT_MS = LANDING_DEADLINE_MS;
+/**
+ * How long after the jump settles its editor may still mount and take the focus. An outer limit
+ * only, for a reader who has done nothing since: a jump can settle long before its diff has loaded
+ * (a file's start is answered at once), so this has to outlast a slow diff, not a landing.
+ */
+const MOUNT_MS = 30_000;
 
 interface Claim {
   readonly key: string;
