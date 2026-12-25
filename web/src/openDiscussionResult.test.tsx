@@ -1500,7 +1500,16 @@ describe("going to a note still being typed", () => {
     act(() => seedDiff("head", "blob-base", "blob-other"));
     await go("retry slow", { ctrlKey: true });
     await settle();
-    expect(useUi.getState().panels.panels).toHaveLength(2);
+    const [first, second] = useUi.getState().panels.panels;
+    expect(first?.path).toBe(PATH);
+    expect(second?.path).toBe(SLOW);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DiffPane panelId={first!.id} />
+      </QueryClientProvider>,
+    );
+    await settle();
+    expect(screen.getAllByText("three").length).toBeGreaterThan(0);
     expect(useUi.getState()).toMatchObject({ path: SLOW, toast: null });
     expect(useUi.getState().noteForm).not.toBeNull();
   });
