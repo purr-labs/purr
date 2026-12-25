@@ -821,7 +821,7 @@ import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSourc
 import { useRepoFileBlame } from "../queries/blame.ts";
 import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
 import type { ReadScope } from "../lib/prRef.ts";
-import { RowRevsContext } from "../lib/rowRevs.ts";
+import { commitContent, RowRevsContext } from "../lib/rowRevs.ts";
 import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
@@ -4898,9 +4898,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const targetBlob =
     target.side === "LEFT" ? (diffFile?.oldBlob ?? undefined) : (diffFile?.newBlob ?? undefined);
   const rowRevs = useContext(RowRevsContext);
-  const rowCommit =
-    target.side === "LEFT" ? (rowRevs?.leftCommit ?? rowRevs?.left) : rowRevs?.right;
-  const rowContent = `commit:${rowCommit ?? ""}`;
+  const rowContent = commitContent(target.side, rowRevs);
   const content = target.content ?? targetBlob ?? rowContent;
   // The note goes on the content the form was opened on, also once the row reads another: it is
   // then listed like any note of an earlier revision. Opened with the blob unknown, it can only be
@@ -4927,12 +4925,11 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
         : {},
     );
   }, [side, line, targetPath, content, target.content]);
-  const unfinished = useUnfinishedNote(
-    unfinishedNoteKey({
-      kind: "note",
-      on: { path: targetPath ?? "", side: target.side, line: target.line, content },
-    }),
-  );
+  const textKey = unfinishedNoteKey({
+    kind: "note",
+    on: { path: targetPath ?? "", side: target.side, line: target.line, content },
+  });
+  const unfinished = useUnfinishedNote(textKey);
   const { name, body } = unfinished.value;
   // The trace moved to another revision with this form open (`closeTraceForms`, a scope switch):
   // say that the text is kept, once, also when that closing ran before this effect.
@@ -4957,6 +4954,23 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
     closeNoteForm();
   };
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const prTab = pr?.locator ?? null;
+  useEffect(
+    () =>
+      registerDraftInstance(prTab, textKey, {
+        focus: (within) => {
+          const field = nameRef.current;
+          return field?.closest(within) ? focusEditor(field) : false;
+        },
+        // The text is the store's as it is typed, so there is nothing to write or replace.
+        isFocused: () => false,
+        shouldFlush: () => false,
+        flush: () => {},
+        clearDom: () => {},
+        restoreDom: () => {},
+      }),
+    [prTab, textKey],
+  );
   const [nameAsked, setNameAsked] = useState(false);
   const needsName = nameAsked && name.trim() === "";
   const save = (): void => {
@@ -5023,7 +5037,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
         ref={nameRef}
         placeholder="Name (required)"
         aria-invalid={needsName}
-        autoFocus
+        autoFocus={takesFocusOnMount(textKey, true)}
         value={name}
         onChange={(event) => unfinished.save({ name: event.target.value, body })}
         maxLength={50}

@@ -1,6 +1,6 @@
 // The search of a PR's discussion: everything but artifacts matched in this browser
 // (discussionSearch.ts), artifacts by the server, and what neither could cover.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import type { ArtifactSearchPayload } from "@purr/api-types";
 import { parseSearchQuery, querySpecKey, type SearchQuerySpec } from "@purr/search-query";
 
@@ -119,6 +119,8 @@ const useLocalSources = () => {
   const scope = useUi((state) => state.scope);
   const drafts = useUi((state) => state.drafts);
   const draftMeta = useUi((state) => state.draftMeta);
+  // They change with every key typed in a note form, which must not wait for the search.
+  const unfinishedNotes = useDeferredValue(useUi((state) => state.unfinishedNotes));
   // As the review drawer: the review shown is this identity's, and so is its unsent text.
   const identity = useActingIdentityKey(useRoutedPr());
 
@@ -141,10 +143,11 @@ const useLocalSources = () => {
         session: pr && headFiles ? { pr, headFiles } : undefined,
         review: reviewData,
         notes: notesData?.notes,
+        unfinishedNotes,
         drafts: resolved,
         reviewBody,
       }),
-    [pr, headFiles, reviewData, notesData, resolved, reviewBody],
+    [pr, headFiles, reviewData, notesData, unfinishedNotes, resolved, reviewBody],
   );
 
   const truncated = reviewData?.threads.filter((thread) => thread.commentsTruncated).length ?? 0;

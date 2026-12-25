@@ -6,6 +6,7 @@
 // file's diff body for what renders in its rows, and by the pane's hover
 // strip for what it portals into them. Null outside any rows.
 import { createContext } from "react";
+import type { Side } from "@purr/api-types";
 
 /** A file's rows' identity, from the one diff response they came from. */
 export interface RowRevs {
@@ -15,5 +16,11 @@ export interface RowRevs {
   /** The commit holding the file's left-side blob (`DiffFile.leftCommit`), or null when none does. */
   leftCommit: string | null;
 }
+
+/** What a side of the rows reads (`UnfinishedPlace.content`) where the diff names no blob for it. */
+export const commitContent = (side: Side, revs: RowRevs | null): string => {
+  const commit = side === "LEFT" ? (revs?.leftCommit ?? revs?.left) : revs?.right;
+  return `commit:${commit ?? ""}`;
+};
 
 export const RowRevsContext = createContext<RowRevs | null>(null);

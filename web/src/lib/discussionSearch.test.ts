@@ -27,6 +27,7 @@ import {
   shownReviewBody,
 } from "./drafts.ts";
 import { discussionRows, discussionSources, type DiscussionSource } from "./discussionSearch.ts";
+import { unfinishedNoteKey, type UnfinishedNote, type UnfinishedPlace } from "../store.ts";
 import { CLIENT_REGEX_DEADLINE_MS } from "./textMatch.ts";
 import type { TextMatchJob } from "./textMatchWorker.ts";
 
@@ -70,12 +71,14 @@ const sourcesOf = ({
   body = "",
   review = makeReview(),
   notes = [],
+  unfinishedNotes = {},
   drafts = {},
   owner = "me",
 }: {
   body?: string;
   review?: ReviewPayload | undefined;
   notes?: readonly NotePayload[];
+  unfinishedNotes?: Readonly<Record<string, UnfinishedNote>>;
   drafts?: Readonly<Record<string, string>>;
   owner?: string;
 }): DiscussionSource[] => {
@@ -84,6 +87,7 @@ const sourcesOf = ({
     session,
     review,
     notes,
+    unfinishedNotes,
     drafts: resolveDrafts(drafts, review, session, "head"),
     reviewBody: shownReviewBody(drafts, owner, review),
   });
@@ -102,6 +106,68 @@ const dismissed: TimelineEventPayload = {
   actor: "maintainer",
   dismissalMessage: "retry: outdated",
 };
+
+describe("a note still being typed", () => {
+  const on = (path: string, line: number): UnfinishedPlace => ({
+    path,
+    side: "RIGHT",
+    line,
+    content: "blob",
+  });
+  const key = (path: string, line: number): string =>
+    unfinishedNoteKey({ kind: "note", on: on(path, line) });
+
+  it("is a private draft among the notes, in the files' order", async () => {
+    const at = (id: string, line: number): NotePayload =>
+      makeNote({ id, line, name: "retry saved", resolved: { scope: "head", path: "src/a.ts" } });
+    const rows = await search(
+      sourcesOf({
+        notes: [at("n9", 9), at("n4", 4)],
+        unfinishedNotes: {
+          [key("src/a.ts", 4)]: { name: "look here", body: "retry typed" },
+          [key("src/b.ts", 7)]: { name: "", body: "retry unnamed" },
+        },
+      }),
+      "retry",
+    );
+    expect(
+      rows.map(({ id, source, line }) => [id, source.group, source.location, source.badges, line]),
+    ).toEqual([
+      [`unfinished:${key("src/b.ts", 7)}`, "notes", "src/b.ts:7", ["draft", "private"], 1],
+      ["note:n4", "notes", "src/a.ts:4", ["private"], 1],
+      [`unfinished:${key("src/a.ts", 4)}`, "notes", "src/a.ts:4", ["draft", "private"], 2],
+      ["note:n9", "notes", "src/a.ts:9", ["private"], 1],
+    ]);
+    expect(rows[2]!.source.body).toBe("look here\nretry typed");
+    expect(rows[2]!.source.target).toEqual({ kind: "unfinished-note", on: on("src/a.ts", 4) });
+  });
+
+  it("isn't listed while blank, nor is the trace's comment", () => {
+    const comment = unfinishedNoteKey({
+      kind: "comment",
+      on: on("src/a.ts", 4),
+      postsTo: on("src/b.ts", 1),
+    });
+    expect(
+      sourcesOf({
+        unfinishedNotes: {
+          [key("src/a.ts", 4)]: { name: " ", body: "\t" },
+          [comment]: { name: "", body: "retry comment" },
+        },
+      }),
+    ).toEqual([]);
+  });
+
+  it("keeps its row while it is typed on", async () => {
+    const idOf = async (name: string): Promise<string[]> => {
+      const unfinishedNotes = { [key("src/a.ts", 4)]: { name, body: "" } };
+      return (await search(sourcesOf({ unfinishedNotes }), "retry")).map(({ id }) => id);
+    };
+    const [id] = await idOf("retry");
+    expect(id).toBeDefined();
+    expect(await idOf("retry, and more")).toEqual([id]);
+  });
+});
 
 describe("discussionSources", () => {
   it("gives a row for each place a word is written, in group order", async () => {
@@ -365,6 +431,7 @@ describe("discussionSources", () => {
       session: undefined,
       review: undefined,
       notes: [makeNote()],
+      unfinishedNotes: {},
       drafts: [],
       reviewBody: null,
     });

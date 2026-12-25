@@ -2909,6 +2909,15 @@ export const unfinishedNoteKey = (
   );
 };
 
+/** What `unfinishedNoteKey` put in `key`: what was being written, and the row it was typed at. */
+export const parseUnfinishedNoteKey = (
+  key: string,
+): { kind: "note" | "comment"; on: UnfinishedPlace } => {
+  const [kind, [path, side, line, content]]: ["note" | "comment", [string, Side, number, string]] =
+    JSON.parse(key);
+  return { kind, on: { path, side, line, content } };
+};
+
 /** Changes `pr`'s own unfinished notes, whether its tab is the active one or stashed. */
 const patchUnfinishedNotes = (
   pr: PrLocated,
