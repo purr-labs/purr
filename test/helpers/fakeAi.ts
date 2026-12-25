@@ -10,6 +10,8 @@ import type { Tool, ToolAnswer } from "../../src/ai/tools/tool.ts";
 export interface ScriptedTurn extends ProviderTurn {
   /** Calls a tool the conversation was given, as the model would. */
   call: (tool: string, input: unknown, signal?: AbortSignal) => Promise<ToolAnswer>;
+  /** Has the session keep this many characters more than what was asked and said. */
+  keep: (chars: number) => void;
 }
 
 export type Script = (turn: ScriptedTurn) => AsyncIterable<ProviderEvent>;
@@ -35,6 +37,10 @@ export const fakeAi = (...scripts: Script[]): FakeAi => {
       name: "Fake",
       open: (options) => {
         fake.opened.push(options);
+        let held = 0;
+        const keep = (chars: number): void => {
+          held += chars;
+        };
         return {
           turn: (turn) => {
             fake.prompts.push(turn.prompt);
@@ -45,8 +51,9 @@ export const fakeAi = (...scripts: Script[]): FakeAi => {
               if (!tool) throw new Error(`no tool ${name}`);
               return tool.call(input, signal);
             };
-            return script({ ...turn, call });
+            return script({ ...turn, call, keep });
           },
+          held: () => held,
           close: async () => {
             fake.closed += 1;
           },
