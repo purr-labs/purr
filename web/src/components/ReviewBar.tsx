@@ -398,11 +398,12 @@ const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /**
- * The sheet each PR's overall comment was last written in (its `uploads`), while an upload into the
- * comment is out: an upload that settles in an older one must not save that one's text.
+ * By PR and user (`reviewBodyDraftKey`), the sheet that user's overall comment was last written in
+ * (its `uploads`), while an upload into the PR's is out: one that settles in an older sheet must
+ * not save that one's text.
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: the last sheet written in, per PR
-const lastWrittenIn = new Map<string, object>();
+const lastWrittenIn = new Map<string, Map<string, object>>();
 
 const LINK_LEFT_OUT_TOAST =
   "The overall comment was changed while its attachment uploaded, so the attachment's link couldn't be added.";
@@ -698,8 +699,11 @@ const ReviewSheet = (): ReactNode => {
   const uploads = useRef({ out: 0, release: () => {} });
   const ended = useRef(false);
   const uploadOut = useInflight(pr ? reviewBodyUploadKey(pr) : null);
+  const bodyKey = reviewBodyDraftKey(actingIdentityKey);
   const wrote = (): void => {
-    if (pr && isInflight(reviewBodyUploadKey(pr))) lastWrittenIn.set(pr.locator, uploads);
+    if (!pr || !isInflight(reviewBodyUploadKey(pr))) return;
+    const byUser = lastWrittenIn.get(pr.locator) ?? new Map<string, object>();
+    lastWrittenIn.set(pr.locator, byUser.set(bodyKey, uploads));
   };
   const trackUploads = (files: Iterable<File>): void => {
     const accepted = Array.from(files).filter((file) => attachmentRejection(file) === null).length;
@@ -731,7 +735,9 @@ const ReviewSheet = (): ReactNode => {
         if (ended.current) {
           // Until the last one, the text holds another's placeholder.
           if (out > 0) return;
-          if (lastWrittenIn.get(origin.pr.locator) !== uploads) {
+          // `bodyKey` is the user's who added the file: this runs with that render's values.
+          const last = lastWrittenIn.get(origin.pr.locator)?.get(bodyKey);
+          if (last !== uploads) {
             toast(LINK_LEFT_OUT_TOAST);
             return;
           }
@@ -989,9 +995,7 @@ const ReviewSheet = (): ReactNode => {
         mentionRef={mention.ref}
         after={mention.popup}
         {...attachHandlers}
-        onInput={wrote}
         onBlur={(blurEvent) => {
-          // Also what no input event told of: the toolbar's edits.
           if (isEdited(blurEvent.target)) wrote();
           const value = blurEvent.target.value;
           // Never persist an in-flight `![Uploading …]()` placeholder. Hand the

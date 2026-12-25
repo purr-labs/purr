@@ -1400,13 +1400,34 @@ describe("ReviewBar", () => {
         expect(saved).toEqual([text]);
       });
 
-      it("leaves text being typed, not handed over yet", async () => {
+      it("saves the text it left while newer is being typed, which its blur then saves", async () => {
         const { saved, land } = await leaveAndReturn();
         type("second");
         await land();
         await idle();
-        expect(saved).toEqual([]);
         expect(bodyComposer().value).toBe("second");
+        await act(async () => void fireEvent.blur(bodyComposer()));
+        await idle();
+        expect(saved).toEqual([`first ${link}`, "second"]);
+      });
+
+      it("saves the text it left when typing was closed with Escape, unsaved", async () => {
+        const { saved, land } = await leaveAndReturn();
+        type("second");
+        fireEvent.keyDown(bodyComposer(), { key: "Escape" });
+        expect(useUi.getState().drawerOpen).toBe(false);
+        await land();
+        await idle();
+        expect(saved).toEqual([`first ${link}`]);
+      });
+
+      it("saves the text it left when typing was undone", async () => {
+        const { saved, land } = await leaveAndReturn();
+        type("second");
+        await write("so far so good");
+        await land();
+        await idle();
+        expect(saved).toEqual([`first ${link}`]);
       });
 
       it("saves the text it left when the box was only looked at", async () => {
@@ -1785,6 +1806,36 @@ describe("ReviewBar", () => {
       act(() => useUi.setState({ drawerOpen: true }));
       expect(bodyComposer().value).toBe("newly typed analysis");
       expect(writes).toEqual([]);
+    });
+
+    it("keeps the body for its own user when another user wrote in the PR's next sheet", async () => {
+      const other = { ...fixtureRef, locator: "L2", number: 77 };
+      resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
+      uninstall = installPrScope();
+      let current = answer("A");
+      queryClient.setQueryData(actingKey(fixtureRef), current);
+      queryClient.setQueryData(actingKey(other), current);
+      const pending = Promise.withResolvers<string>();
+      vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
+      const writes = bodyServer(() => current);
+      const review = makeReview({ pending: { id: "review-A", body: "previously saved" } });
+      renderWithData(withReview(review), { client: queryClient });
+      await typePasteAndClose("newly typed analysis");
+      act(() => openTab(other));
+      current = answer("B");
+      await switchTo("B");
+      act(() => openTab(fixtureRef));
+      act(() => useUi.setState({ drawerOpen: true }));
+      bodyComposer().value = "from B";
+      fireEvent.blur(bodyComposer());
+      await waitFor(() => expect(writes).toEqual([{ body: "from B", revision: "rev-B" }]));
+      await act(async () => {
+        pending.reject(new ApiError("The tab account changed", 409, "account-changed"));
+      });
+      await waitFor(() =>
+        expect(useUi.getState().drafts[reviewBodyDraftKey("A")]).toBe("newly typed analysis"),
+      );
+      expect(writes).toHaveLength(1);
     });
   });
 
