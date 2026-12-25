@@ -18,7 +18,8 @@ import {
 } from "./installRoutes.ts";
 import { createAiConversations } from "./ai/conversations.ts";
 import type { Feature } from "./ai/features/feature.ts";
-import type { AiProvider } from "./ai/providers/provider.ts";
+import { createAiInstallRoutes } from "./ai/installRoutes.ts";
+import type { AiSettings } from "./ai/settings.ts";
 import { createChangeConversations } from "./changeConversations.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
 import { createPageSecret, isPageSecret, openInBrowser, pageLink } from "./pageSecret.ts";
@@ -493,10 +494,8 @@ export interface TopLayerOptions {
   providers?: LocalProviders;
   /** Dependency insight service; defaults to production service with disk caching. */
   dependencyInsight?: InsightService;
-  /**
-   * The AI features offered, and who answers them (null: nobody is set up). Defaults to none.
-   */
-  ai?: { features: readonly Feature[]; provider: () => AiProvider | null };
+  /** The AI features offered, and the settings that say who answers them. Defaults to no AI. */
+  ai?: { features: readonly Feature[]; settings: AiSettings };
   /** Test hook: overrides the outline resolver for GET definition (defaults to createHighlightSides.outline). */
   outlineFor?: (
     commit: string,
@@ -691,7 +690,7 @@ export const startServerWith = async ({
   outlineFor: explicitOutlineFor,
   now = () => Date.now(),
   providers = new Map(),
-  ai = { features: [], provider: () => null },
+  ai,
   showLink,
 }: TopLayerOptions & { engines: readonly EngineOptions[] }): Promise<PurrServer> => {
   // Refused before anything is made: two engines on one host would each take the other's PRs, and
@@ -787,7 +786,10 @@ export const startServerWith = async ({
     scope: serverScope,
   });
   const pageSecret = createPageSecret();
-  const aiConversations = createAiConversations(ai);
+  const aiConversations = createAiConversations({
+    features: ai?.features ?? [],
+    provider: async () => (await ai?.settings.provider()) ?? null,
+  });
   const conversations = createChangeConversations(aiConversations);
   const stopSweeping = owners.onRelease(() => conversations.sweep());
   unlessStarted.defer(stopSweeping);
@@ -986,6 +988,7 @@ export const startServerWith = async ({
         onThemeChange,
         now,
       }),
+      ...createAiInstallRoutes({ settings: ai?.settings, sweep: () => conversations.sweep() }),
     },
     hostRoutes,
   );

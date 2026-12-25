@@ -1,7 +1,9 @@
 {
   "routes": [
+    "DELETE /api/ai/key",
     "DELETE /api/auth/device",
     "GET /api/activity",
+    "GET /api/ai/settings",
     "GET /api/auth",
     "GET /api/auth/gh-accounts",
     "GET /api/boot",
@@ -16,6 +18,7 @@
     "GET /api/ui-state",
     "GET /api/usage",
     "GET /api/whitespace-mode",
+    "POST /api/ai/test",
     "POST /api/auth/confirm",
     "POST /api/auth/device",
     "POST /api/auth/gh",
@@ -31,6 +34,8 @@
     "POST /api/prs/resolve",
     "POST /api/storage/gc",
     "POST /api/usage/notice",
+    "PUT /api/ai/key",
+    "PUT /api/ai/settings",
     "PUT /api/presence",
     "PUT /api/storage/policy",
     "PUT /api/ui-state/global",
@@ -3507,6 +3512,146 @@
             "payload.identities[].handle": [null],
             "payload.identities[].host": ["github.com"]
           }
+        }
+      }
+    },
+    "GET /api/ai/settings": {
+      "signed in": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "the account's",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      },
+      "signed out": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "the account's",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      }
+    },
+    "PUT /api/ai/settings": {
+      "signed in": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "the account's",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      },
+      "signed out": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "the account's",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      }
+    },
+    "PUT /api/ai/key": {
+      "signed in": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "the account's",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      },
+      "signed out": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "the account's",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      }
+    },
+    "DELETE /api/ai/key": {
+      "signed in": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "the account's",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      },
+      "signed out": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "the account's",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      }
+    },
+    "POST /api/ai/test": {
+      "signed in": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "the account's",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      },
+      "signed out": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "the account's",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
         }
       }
     }

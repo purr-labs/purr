@@ -59,8 +59,9 @@ export type AiHandlers = Readonly<Record<AiRouteKey, AiServe>>;
 export interface ChangeConversations {
   readonly handlers: AiHandlers;
   /**
-   * Ends the AI conversations whose change was let go or moved to another account, once what is
-   * moving it is done. They would find out by themselves at the model's next word or request.
+   * Ends the AI conversations whose change was let go or moved to another account, or whose key
+   * was replaced or removed, once what is changing that is done. They would find out by
+   * themselves at the model's next word or request.
    */
   sweep(): void;
 }

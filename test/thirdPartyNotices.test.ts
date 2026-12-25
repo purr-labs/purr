@@ -24,7 +24,7 @@ import {
 import { tmpDir } from "./helpers/tmp.ts";
 
 void describe("JS license allowlist check", () => {
-  test("checkJsLicenses rejects unaccepted licenses and missing license text", () => {
+  void test("checkJsLicenses rejects unaccepted licenses and missing license text", () => {
     assert.throws(
       () =>
         checkJsLicenses([
@@ -38,7 +38,7 @@ void describe("JS license allowlist check", () => {
     );
   });
 
-  test("checkJsLicenses accepts Apache-2.0 and dual-licensed EPL-2.0 OR GPL-3.0-or-later", () => {
+  void test("checkJsLicenses accepts Apache-2.0 and dual-licensed EPL-2.0 OR GPL-3.0-or-later", () => {
     checkJsLicenses([
       { name: "chevrotain", version: "13.2.0", identifier: "Apache-2.0", text: "Apache 2.0" },
       {
@@ -50,7 +50,7 @@ void describe("JS license allowlist check", () => {
     ]);
   });
 
-  test("applyMissingLicenseOverrides fills pinned missing identifiers without clobbering explicit ones", () => {
+  void test("applyMissingLicenseOverrides fills pinned missing identifiers without clobbering explicit ones", () => {
     const entries: LicenseEntry[] = [
       { name: "khroma", version: "2.1.0", text: "The MIT License (MIT)" },
       { name: "khroma", version: "2.2.0", text: "The MIT License (MIT)" },
@@ -61,10 +61,22 @@ void describe("JS license allowlist check", () => {
     assert.equal(result[1]?.identifier, undefined);
     assert.equal(result[2]?.identifier, "GPL-3.0-only");
   });
+
+  void test("applyMissingLicenseOverrides adds the text a pinned package leaves out", () => {
+    const missing = { name: "@cfworker/json-schema", version: "4.2.0", identifier: "MIT" };
+    const result = applyMissingLicenseOverrides([
+      missing,
+      { ...missing, version: "4.3.0" },
+      { ...missing, text: "Its own" },
+    ]);
+    assert.match(result[0]?.text ?? "", /^MIT License\n\nCopyright \(c\) 2020 Jeremy Danyow/);
+    assert.equal(result[1]?.text, undefined);
+    assert.equal(result[2]?.text, "Its own");
+  });
 });
 
 void describe("metafile -> package mapping (collectServerLicenses)", () => {
-  test("resolves Bun's isolated layout to the package, not a nested package.json", (t) => {
+  void test("resolves Bun's isolated layout to the package, not a nested package.json", (t) => {
     const root = tmpDir(t, "notices-bun-layout-");
     const pkgDir = join(root, "node_modules/.bun/highlight.js@11.12.0/node_modules/highlight.js");
     mkdirSync(join(pkgDir, "es/languages"), { recursive: true });
@@ -86,7 +98,7 @@ void describe("metafile -> package mapping (collectServerLicenses)", () => {
     );
   });
 
-  test("skips files outside node_modules (app source, workspace packages)", () => {
+  void test("skips files outside node_modules (app source, workspace packages)", () => {
     const inputs = [
       "src/server.ts",
       "packages/highlight/src/index.ts",
@@ -97,7 +109,7 @@ void describe("metafile -> package mapping (collectServerLicenses)", () => {
     assert.deepEqual(result, []);
   });
 
-  test("maps inputs to nearest package.json, skipping submodule package.jsons without name/version", (t) => {
+  void test("maps inputs to nearest package.json, skipping submodule package.jsons without name/version", (t) => {
     const root = tmpDir(t, "notices-nested-manifest-");
     const pkgADir = join(root, "node_modules/pkg-a");
     mkdirSync(join(pkgADir, "lib"), { recursive: true });
@@ -143,7 +155,7 @@ void describe("metafile -> package mapping (collectServerLicenses)", () => {
     });
   });
 
-  test("dedupes multiple inputs from the same package@version and sorts by name", (t) => {
+  void test("dedupes multiple inputs from the same package@version and sorts by name", (t) => {
     const root = tmpDir(t, "notices-dedupe-");
     const zDir = join(root, "node_modules/z-pkg");
     mkdirSync(zDir, { recursive: true });
@@ -196,7 +208,7 @@ const sha256Hex = (content: string): string =>
   createHash("sha256").update(content, "utf8").digest("hex");
 
 void describe("syntax grammars notices section (buildGrammarSection)", () => {
-  test("buildGrammarSection builds section sorted by id with repo, commit, license, and fenced license text", async (t) => {
+  void test("buildGrammarSection builds section sorted by id with repo, commit, license, and fenced license text", async (t) => {
     const dir = tmpDir(t, "grammar-notices-");
     const licDir = join(dir, "LICENSES");
     mkdirSync(licDir, { recursive: true });
@@ -250,7 +262,7 @@ void describe("syntax grammars notices section (buildGrammarSection)", () => {
     );
   });
 
-  test("buildGrammarSection rejects unaccepted license", async (t) => {
+  void test("buildGrammarSection rejects unaccepted license", async (t) => {
     const dir = tmpDir(t, "grammar-notices-unaccepted-");
     const licDir = join(dir, "LICENSES");
     mkdirSync(licDir, { recursive: true });
@@ -277,7 +289,7 @@ void describe("syntax grammars notices section (buildGrammarSection)", () => {
     );
   });
 
-  test("buildGrammarSection rejects missing license file", async (t) => {
+  void test("buildGrammarSection rejects missing license file", async (t) => {
     const dir = tmpDir(t, "grammar-notices-missing-file-");
     const manifest = {
       sources: [
@@ -299,7 +311,7 @@ void describe("syntax grammars notices section (buildGrammarSection)", () => {
     );
   });
 
-  test("buildGrammarSection rejects license sha256 mismatch", async (t) => {
+  void test("buildGrammarSection rejects license sha256 mismatch", async (t) => {
     const dir = tmpDir(t, "grammar-notices-sha-mismatch-");
     const licDir = join(dir, "LICENSES");
     mkdirSync(licDir, { recursive: true });
@@ -328,7 +340,7 @@ void describe("syntax grammars notices section (buildGrammarSection)", () => {
 });
 
 void describe("THIRD_PARTY_NOTICES.md (renderNotices)", () => {
-  test("lists the syntax grammars' sources between the JavaScript packages and the Rust crates", async (t) => {
+  void test("lists the syntax grammars' sources between the JavaScript packages and the Rust crates", async (t) => {
     const dir = tmpDir(t, "notices-render-");
     mkdirSync(join(dir, "LICENSES"), { recursive: true });
     const text = "Grammar license text";
@@ -387,7 +399,7 @@ const findCssFiles = (dir: string): string[] => {
 };
 
 void describe("Notices review fixes", () => {
-  test("1. loadWebLicenses warns when missing in local builds, but throws under PURR_RELEASE or CI", async () => {
+  void test("1. loadWebLicenses warns when missing in local builds, but throws under PURR_RELEASE or CI", async () => {
     const missingPath = "web/dist/.vite/nonexistent-license.json";
     // Local build without flags returns empty array without throwing
     const local = await loadWebLicenses(missingPath, {});
@@ -406,7 +418,7 @@ void describe("Notices review fixes", () => {
     );
   });
 
-  test("1b. loadAllWebLicenses reads the app's and the Mermaid frame's licence files, each held to the same rule", async (t) => {
+  void test("1b. loadAllWebLicenses reads the app's and the Mermaid frame's licence files, each held to the same rule", async (t) => {
     assert.deepEqual(
       [...WEB_LICENSE_FILES],
       ["web/dist/.vite/license.json", "web/dist/.vite/license-mermaid-frame.json"],
@@ -433,7 +445,7 @@ void describe("Notices review fixes", () => {
     );
   });
 
-  test("2. CSS bare package imports in web/src/**/*.css match CSS_IMPORTED_PACKAGES", () => {
+  void test("2. CSS bare package imports in web/src/**/*.css match CSS_IMPORTED_PACKAGES", () => {
     const cssFiles = findCssFiles("web/src");
     const bareImports = new Set<string>();
 
@@ -466,7 +478,7 @@ void describe("Notices review fixes", () => {
     assert.ok(cssLicenses.some((l) => l.name === "dockview" && Boolean(l.text)));
   });
 
-  test("7. readPackageLicense discovers regular files only, sorted by name, and concatenates them", (t) => {
+  void test("7. readPackageLicense discovers regular files only, sorted by name, and concatenates them", (t) => {
     const dir = tmpDir(t, "license-discovery-");
     writeFileSync(
       join(dir, "package.json"),
@@ -487,7 +499,7 @@ void describe("Notices review fixes", () => {
     assert.equal(entry.text, "Copying text here\n\nLicense text here");
   });
 
-  test("8. dedupeAndSortJsLicenses preserves entry with license text, preferring the first with text", () => {
+  void test("8. dedupeAndSortJsLicenses preserves entry with license text, preferring the first with text", () => {
     const entryWithoutText: LicenseEntry = {
       name: "pkg-a",
       version: "1.0.0",
@@ -522,7 +534,7 @@ void describe("Notices review fixes", () => {
     assert.equal(deduped3[0]?.text, "First text");
   });
 
-  test("9. fenceText renders fence longer than longest run of backticks (min 3)", () => {
+  void test("9. fenceText renders fence longer than longest run of backticks (min 3)", () => {
     // No backticks -> 3 backticks
     assert.equal(fenceText("plain text"), "```\nplain text\n```");
 
@@ -536,7 +548,7 @@ void describe("Notices review fixes", () => {
     assert.equal(fenceText("text with ````` inside"), "``````\ntext with ````` inside\n``````");
   });
 
-  test("10. buildGrammarSection rejects empty sources and grammar repos missing from sources", async (t) => {
+  void test("10. buildGrammarSection rejects empty sources and grammar repos missing from sources", async (t) => {
     const emptyDir = tmpDir(t, "grammar-notices-empty-");
     writeFileSync(join(emptyDir, "manifest.json"), JSON.stringify({ sources: [] }));
     await assert.rejects(() => buildGrammarSection(emptyDir), /missing or empty sources array/);
@@ -572,7 +584,7 @@ void describe("Notices review fixes", () => {
     );
   });
 
-  test("11. readPackageLicense follows symlinked license files while skipping directories", (t) => {
+  void test("11. readPackageLicense follows symlinked license files while skipping directories", (t) => {
     const dir = tmpDir(t, "license-symlink-");
     const targetFile = join(dir, "actual-license.txt");
     writeFileSync(targetFile, "Symlinked MIT license");
@@ -589,7 +601,7 @@ void describe("Notices review fixes", () => {
     assert.equal(entry.text, "Symlinked MIT license");
   });
 
-  test("12. enrichDualLicenses expands single-file Vite output with all license files from node_modules", (t) => {
+  void test("12. enrichDualLicenses expands single-file Vite output with all license files from node_modules", (t) => {
     const nm = tmpDir(t, "dual-license-nm-");
     const pkgDir = join(nm, "dompurify");
     mkdirSync(pkgDir, { recursive: true });
@@ -614,7 +626,7 @@ void describe("Notices review fixes", () => {
     assert.equal(enriched[0]?.text, "Apache License 2.0 full text\n\nMPL 2.0 full text");
   });
 
-  test("13. renderNotices includes Bun source link and written LGPL source offer", () => {
+  void test("13. renderNotices includes Bun source link and written LGPL source offer", () => {
     const notices = renderNotices({
       jsLicenses: [{ name: "zod", version: "4.6.7", identifier: "MIT", text: "MIT" }],
       grammarNotices: "## Syntax grammars\n",

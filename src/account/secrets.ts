@@ -38,6 +38,10 @@ declare const Bun: {
   secrets: BunSecrets;
 };
 
+/** The system's keychain, through Bun; null where the runtime has none. */
+export const systemKeychain = (): BunSecrets | null =>
+  typeof Bun === "undefined" ? null : (Bun.secrets ?? null);
+
 export const defaultIsServiceUnavailable = (err: unknown): boolean => {
   if (!(err instanceof Error)) return false;
   const msg = err.message.toLowerCase();

@@ -28,7 +28,11 @@ export const LOCAL_SOURCES: readonly string[] = ["localChanges.ts"];
  * The files of `src/` the routes the install answers are written in, whoever hosts the changes a
  * request names, with the one interface they ask a host through.
  */
-export const INSTALL_SOURCES: readonly string[] = ["installRoutes.ts", "hostAnswers.ts"];
+export const INSTALL_SOURCES: readonly string[] = [
+  "installRoutes.ts",
+  "ai/installRoutes.ts",
+  "hostAnswers.ts",
+];
 
 /**
  * The files of `src/` every provider's route handlers are written with: a request's admission,

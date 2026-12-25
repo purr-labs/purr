@@ -3,7 +3,7 @@
 // lost connection neither loses nor repeats anything, and only `start` and `reply` cost money.
 //
 // In memory only. A conversation keeps the revisions it started on, and goes with its owner (the
-// change's account binding, or the ownership of a local change).
+// change's account binding, or the ownership of a local change) and with its provider's key.
 import { createHash, randomUUID } from "node:crypto";
 
 import type {
@@ -18,7 +18,6 @@ import type {
 } from "@purr/api-types";
 
 import { RevisionMissingError } from "../git.ts";
-import { terminalSafeLines } from "../terminalText.ts";
 import {
   toolsOf,
   type ConversationLimits,
@@ -34,6 +33,7 @@ import {
 } from "./providers/provider.ts";
 import { AiRefusedError } from "./refusal.ts";
 import { answered, refused, type Tool, type ToolAnswer } from "./tools/tool.ts";
+import { traceOf } from "./trace.ts";
 
 /** Who a conversation belongs to: a change, as served to one account in one binding of it. */
 export interface ConversationOwner {
@@ -91,7 +91,7 @@ export interface AiConversations {
   ): () => void;
   /** The clones conversations read. */
   dirs(): ReadonlySet<string>;
-  /** Drops the conversations whose owner no longer stands. */
+  /** Drops the conversations whose owner or provider no longer stands. */
   sweep(): void;
   /** Ends everything, and resolves once the models let go, or after `closeMs`. */
   close(): Promise<void>;
@@ -117,6 +117,7 @@ const CEILINGS: ConversationCeilings = {
   steps: 100,
   ms: 15 * 60_000,
   chars: 1_000_000,
+  tokens: 500_000,
   turns: 50,
   conversations: 30,
   running: 4,
@@ -166,7 +167,7 @@ interface ConversationState {
   view: AiView;
   dir: string;
   limits: ConversationLimits;
-  provider: string;
+  provider: AiProvider;
   turns: Turn[];
   /** The turn that has not ended. */
   running: Turn | null;
@@ -179,6 +180,10 @@ interface ConversationState {
 interface Conversation extends ConversationState {
   session: ProviderSession;
 }
+
+/** What counts as `tokens`: input read again from the vendor's cache costs a tenth, at most. */
+const tokensOf = (usage: Extract<AiPart, { kind: "usage" }>): number =>
+  usage.inputTokens - usage.cachedTokens * 0.9 + usage.outputTokens;
 
 const OVER = refused("This turn is over.");
 
@@ -207,28 +212,11 @@ const nextRecord = (turn: Turn, part: Unnumbered): { record: AiTurnRecord; size:
   return { record, size: JSON.stringify(record).length + 1 };
 };
 
-/**
- * An error for the log: its class, code and place. Not its words, which can hold what was sent
- * to a provider, or its answer: a stack starts with them, so only what follows them is read.
- */
-const traceOf = (error: unknown): string => {
-  if (!(error instanceof Error)) return typeof error;
-  const word = (value: string): string => (/^\w{1,50}$/.test(value) ? value : "");
-  const code = "code" in error && typeof error.code === "string" ? word(error.code) : "";
-  const { stack = "", message } = error;
-  const after = stack.indexOf(message);
-  const frames = (after === -1 ? "" : stack.slice(after + message.length))
-    .split("\n")
-    .filter((line) => /^ +at .*:\d+:\d+\)?$/.test(line));
-  const named = `${word(error.name) || "Error"} ${code}`.trimEnd();
-  return terminalSafeLines([named, ...frames].join("\n"));
-};
-
 const summaryOf = (conversation: Conversation): Omit<AiConversationSummary, "running"> => ({
   id: conversation.id,
   feature: conversation.feature.id,
   subject: conversation.subject,
-  provider: conversation.provider,
+  provider: conversation.provider.name,
   ...conversation.view,
   over: conversation.over,
 });
@@ -236,11 +224,11 @@ const summaryOf = (conversation: Conversation): Omit<AiConversationSummary, "run
 export const createAiConversations = (options: {
   features: readonly Feature[];
   /** Who answers a conversation started now; null when none is set up. */
-  provider: () => AiProvider | null;
+  provider: () => Promise<AiProvider | null> | AiProvider | null;
   ceilings?: Partial<ConversationCeilings>;
 }): AiConversations => {
   const ceilings = { ...CEILINGS, ...options.ceilings };
-  // oxlint-disable-next-line purr/no-adhoc-state -- registry: live conversations, the least recently used first; dropped with their owner, by `totalChars` and `conversations`, and on close
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: live conversations, the least recently used first; dropped with their owner or provider, by `totalChars` and `conversations`, and on close
   const conversations = new Map<string, Conversation>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: conversations with a turn, each until its model let go, even once dropped
   const busy = new Set<ConversationState>();
@@ -294,6 +282,9 @@ export const createAiConversations = (options: {
       return false;
     }
     push(turn, part);
+    if (part.kind === "usage" && tokensOf(part) > conversation.limits.tokens) {
+      limit(turn, "The answer used too many tokens, so it was stopped.");
+    }
     return true;
   };
 
@@ -336,11 +327,11 @@ export const createAiConversations = (options: {
     stopTurn(turn, "failed");
   };
 
-  /** Whether the conversation still has its owner; one that lost it is dropped here. */
+  /** Whether the conversation still has its owner and provider; one that lost any is dropped. */
   const standing = ({ id }: ConversationState): boolean => {
     const conversation = conversations.get(id);
     if (conversation === undefined) return false;
-    if (conversation.owner.stands()) return true;
+    if (conversation.owner.stands() && conversation.provider.stands()) return true;
     drop(conversation);
     return false;
   };
@@ -504,12 +495,13 @@ export const createAiConversations = (options: {
     const feature = options.features.find(({ id }) => id === request.feature);
     if (feature === undefined) throw new AiRefusedError("ai-unknown-feature");
     const { subject, begin: beginFeature } = feature.read(request.subject);
-    const provider = options.provider();
+    const provider = await options.provider();
     if (provider === null) throw new AiRefusedError("ai-not-set-up");
     const prepared = await request.prepare();
     const { instructions, prompt, tools = [] } = await beginFeature(prepared);
     // Nothing is awaited from here until the turn runs.
-    if (closed || !request.owner.stands()) throw new AiRefusedError("ai-conversation-gone");
+    if (closed || !request.owner.stands() || !provider.stands())
+      throw new AiRefusedError("ai-conversation-gone");
     const { repo } = prepared;
     const least = (name: keyof ConversationLimits): number =>
       Math.min(ceilings[name], feature.limits[name] ?? ceilings[name]);
@@ -525,9 +517,10 @@ export const createAiConversations = (options: {
         steps: least("steps"),
         ms: least("ms"),
         chars: least("chars"),
+        tokens: least("tokens"),
         turns: least("turns"),
       },
-      provider: provider.name,
+      provider,
       turns: [],
       running: null,
       results: 0,

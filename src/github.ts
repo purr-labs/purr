@@ -21,6 +21,7 @@ import { fileFingerprintStore, type FingerprintStore } from "./account/fingerpri
 import {
   createSecretStore,
   defaultIsServiceUnavailable,
+  systemKeychain,
   type BunSecrets,
   type SecretStore,
 } from "./account/secrets.ts";
@@ -7311,11 +7312,7 @@ export const accountStores = (
     secrets:
       overrides.secrets ??
       createSecretStore({
-        secrets:
-          overrides.keychain !== undefined
-            ? overrides.keychain
-            : // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-              ((globalThis as Record<string, unknown>).Bun as { secrets: BunSecrets })?.secrets,
+        secrets: overrides.keychain === undefined ? systemKeychain() : overrides.keychain,
         fallbackPath: join(stateRoot, "credentials.json"),
         keychainLockPath: join(userStateDir(), "credentials.lock"),
         isServiceUnavailable: defaultIsServiceUnavailable,

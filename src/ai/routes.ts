@@ -1,8 +1,16 @@
-// What the AI routes of a change read from a request and write back, whichever provider serves
-// the change: `server.ts` says whose conversation it is and prepares what it is about.
+// What the AI routes read from a request and write back: those of a change, whichever provider
+// serves it (`server.ts` says whose conversation it is and prepares what it is about), and those
+// of the AI settings.
 import type { ServerResponse } from "node:http";
 
-import type { AiReplyBody, AiStartBody, AiTurnRecord } from "@purr/api-types";
+import type {
+  AiKeyBody,
+  AiProviderBody,
+  AiReplyBody,
+  AiSettingsBody,
+  AiStartBody,
+  AiTurnRecord,
+} from "@purr/api-types";
 import { z } from "zod";
 
 import { BadRequest } from "../scope.ts";
@@ -26,6 +34,17 @@ const replyBody: z.ZodType<AiReplyBody> = z.strictObject({
   text: z.string().trim().min(1).max(MAX_QUESTION_CHARS),
 });
 
+const vendor = z.enum(["anthropic", "openai"]);
+
+const settingsBody = z.strictObject({
+  provider: vendor.nullable().optional(),
+  models: z.partialRecord(vendor, z.string()).optional(),
+});
+
+const keyBody: z.ZodType<AiKeyBody> = z.strictObject({ provider: vendor, key: z.string() });
+
+const providerBody: z.ZodType<AiProviderBody> = z.strictObject({ provider: vendor });
+
 const bodyAs = <Body>(schema: z.ZodType<Body>, body: unknown): Body => {
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new BadRequest(z.prettifyError(parsed.error));
@@ -35,6 +54,12 @@ const bodyAs = <Body>(schema: z.ZodType<Body>, body: unknown): Body => {
 export const startBodyOf = (body: unknown): AiStartBody => bodyAs(startBody, body);
 
 export const replyBodyOf = (body: unknown): AiReplyBody => bodyAs(replyBody, body);
+
+export const settingsBodyOf = (body: unknown): AiSettingsBody => bodyAs(settingsBody, body);
+
+export const keyBodyOf = (body: unknown): AiKeyBody => bodyAs(keyBody, body);
+
+export const providerBodyOf = (body: unknown): AiProviderBody => bodyAs(providerBody, body);
 
 /** `?after=`: the last record the page has; none when it has none. */
 const afterOf = (url: URL): number => {
