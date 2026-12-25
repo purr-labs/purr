@@ -20,7 +20,7 @@ import {
   type AiConversation,
   type AiConversationsPayload,
   type AiKeyBody,
-  type AiProviderId,
+  type AiProviderBody,
   type AiSettingsBody,
   type AiSettingsPayload,
   type AiStartBody,
@@ -37,6 +37,8 @@ import {
   apiNdjson,
   ApiError,
   captureWriteBinding,
+  DiscardedResponseError,
+  isSnapshotChangedError,
   post,
   send,
   StreamEndedError,
@@ -64,6 +66,16 @@ import {
 
 /* ---------------------------------------------------------------- settings */
 
+/**
+ * An answer about this machine, whatever the account: one dropped because the account was found out
+ * meanwhile, as it is while the page loads, is asked for again.
+ */
+const askedAgain = {
+  retry: (failures: number, error: unknown): boolean =>
+    error instanceof DiscardedResponseError && failures < 5,
+  retryDelay: (failures: number): number => 100 * 2 ** failures,
+};
+
 const aiProviderQuery = (): QueryDef<
   AiChosenPayload,
   DefaultError,
@@ -73,6 +85,7 @@ const aiProviderQuery = (): QueryDef<
     class: "live",
     account: "local",
     queryKey: aiProviderKey(),
+    ...askedAgain,
     queryFn: ({ signal }) => api<AiChosenPayload>("/api/ai/provider", { signal }),
   });
 
@@ -97,6 +110,7 @@ const aiSettingsQuery = (): QueryDef<
     class: "on-demand",
     account: "local",
     queryKey: aiSettingsKey(),
+    ...askedAgain,
     queryFn: ({ signal }) => api<AiSettingsPayload>("/api/ai/settings", { signal }),
   });
 
@@ -132,19 +146,29 @@ export const useChangeAiSettings = (): UseMutationResult<
     onSuccess: async (settings) => {
       await client.cancelQueries({ queryKey: aiSettingsKey(), exact: true });
       client.setQueryData(aiSettingsQuery().queryKey, settings);
-      // Who answers, and the conversations a removed key ended.
-      await client.invalidateQueries({
-        predicate: ({ queryKey }) => isArea(queryKey, "ai") && queryKey[2] !== "settings",
+      // Who answers, and the conversations a removed key ended. Not waited for: the change, and a
+      // key in it, would stay for as long. An answer being followed hears by itself how it ends.
+      void client.invalidateQueries({
+        predicate: ({ queryKey, meta }) =>
+          isArea(queryKey, "ai") && queryKey[2] !== "settings" && meta?.stream !== true,
       });
     },
+    // What is shown may not be what is set.
+    onError: () => void client.invalidateQueries({ queryKey: aiSettingsKey(), exact: true }),
   });
 };
 
-export const useTestAiProvider = (): UseMutationResult<AiTestResult, Error, AiProviderId> =>
-  useMutation({
+/** Asks a provider, as it is saved, one short question. */
+export const useTestAiProvider = (): UseMutationResult<AiTestResult, Error, AiProviderBody> => {
+  const client = useQueryClient();
+  return useMutation({
     networkMode: "always",
-    mutationFn: (provider) => post<AiTestResult>("/api/ai/test", { provider }),
+    mutationFn: (body) => post<AiTestResult>("/api/ai/test", body),
+    onSuccess: ({ ok }) => {
+      if (!ok) void client.invalidateQueries({ queryKey: aiSettingsKey(), exact: true });
+    },
   });
+};
 
 /* ----------------------------------------------------------- conversations */
 
@@ -231,6 +255,8 @@ export const aiTurnQuery = (owner: AiOwner, started: AiStarted): StreamDef<AiTra
     account: "viewer",
     stream: true,
     queryKey: key,
+    // What was read of a turn when it was left is kept, and is not all of it yet.
+    refetchOnMount: ({ state }) => (state.data?.outcome === null ? "always" : false),
     retry: (count, error) => error instanceof StreamEndedError && count < FOLLOW_AGAIN,
     queryFn: experimental_streamedQuery<AiTurnRecord, AiTranscript>({
       streamFn: ({ client, signal }) => {
@@ -267,6 +293,19 @@ export const useAiTurn = (owner: AiOwner, conversation: string, turn: AiTurn): F
   };
 };
 
+/**
+ * Whether the turn still runs: following it can have shown its end already when reading the
+ * conversation again is still to come, or failed.
+ */
+export const useAiTurnRuns = (owner: AiOwner, conversation: string, turn: AiTurn): boolean => {
+  const { data: ended = false } = useQuery({
+    ...aiTurnQuery(owner, { conversation, turn: turn.id }),
+    enabled: false,
+    select: ({ outcome }) => outcome !== null,
+  });
+  return turn.state !== "ended" && !ended;
+};
+
 /* ------------------------------------------------------------------ writes */
 
 export interface AiStart {
@@ -282,15 +321,20 @@ const startMutation = ({
 }: AiOwner): MutationOptions<AiStarted, Error, AiStart> => ({
   mutationKey: aiStartKey(ref, incarnation),
   networkMode: "always",
+  // One after the other: the last one asked for is then the last one listed.
+  scope: { id: JSON.stringify(aiStartKey(ref, incarnation)) },
   mutationFn: ({ owner, snapshotId, body, binding }) =>
     post<AiStarted>(
       `${conversationsPath(owner.ref)}?snapshot=${encodeURIComponent(snapshotId)}`,
       body,
       binding,
     ),
-  // Pending until the list has it, so that what is shown goes from one to the other.
-  onSuccess: () =>
-    queryClient.invalidateQueries({ queryKey: aiConversationsKey(ref, incarnation), exact: true }),
+  onSuccess: async () => {
+    const list = { queryKey: aiConversationsKey(ref, incarnation), exact: true };
+    // One being read may be from before this start.
+    await queryClient.cancelQueries(list);
+    void queryClient.invalidateQueries(list);
+  },
 });
 
 /**
@@ -305,10 +349,27 @@ export const startAiConversation = (start: AiStart): void => {
     .catch(() => {});
 };
 
+/** Whether a start was refused because the page showed another view than the one served by now. */
+export const isViewChanged = (error: Error | null): boolean =>
+  isSnapshotChangedError(error) || (error instanceof ApiError && error.code === "ai-view-changed");
+
+/** Forgets the starts of `feature` that failed. */
+export const dismissAiStart = (owner: AiOwner, feature: string): void => {
+  const cache = queryClient.getMutationCache();
+  const mutationKey = aiStartKey(owner.ref, owner.incarnation);
+  for (const mutation of cache.findAll({ mutationKey, exact: true, status: "error" })) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to `startMutation`
+    const start = mutation.state.variables as AiStart | undefined;
+    if (start?.body.feature === feature) cache.remove(mutation);
+  }
+};
+
 export interface AiStartState {
   status: "idle" | "pending" | "success" | "error";
   error: Error | null;
   start: AiStart | undefined;
+  /** What it began. */
+  started: AiStarted | undefined;
 }
 
 /** The last conversation of `feature` this page asked to start; null when it asked for none. */
@@ -320,6 +381,8 @@ export const useLastAiStart = (owner: AiOwner, feature: string): AiStartState | 
       error: state.error,
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to `startMutation`
       start: state.variables as AiStart | undefined,
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
+      started: state.data as AiStarted | undefined,
     }),
   });
   return starts.findLast(({ start }) => start?.body.feature === feature) ?? null;

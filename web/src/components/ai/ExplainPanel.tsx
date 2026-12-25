@@ -5,10 +5,10 @@ import { sva } from "styled-system/css";
 import type { AiConversation, AiExplainSubject, AiView } from "@purr/api-types";
 import { z } from "zod";
 
-import { Button, EmptyState, Kbd } from "@/ui";
-import { ApiError } from "../../api.ts";
-import { explainLines, EXPLAIN } from "../../explain.ts";
-import { isOlderView } from "../../lib/aiPlaces.ts";
+import { Button, EmptyState, Flex, Kbd, Notice } from "@/ui";
+import { refresh } from "../../actions.ts";
+import { EXPLAIN } from "../../explain.ts";
+import { viewStateOf } from "../../lib/aiPlaces.ts";
 import { pageSecret } from "../../lib/pageSecret.ts";
 import type { PrTab } from "../../lib/prRef.ts";
 import { HEAD_SCOPE } from "../../lib/scope.ts";
@@ -17,12 +17,15 @@ import { useSession } from "../../queries.ts";
 import { usePrIncarnation } from "../../queries/acting.ts";
 import {
   aiErrorText,
+  dismissAiStart,
+  isViewChanged,
   startAiConversation,
   useAiConversation,
   useAiConversations,
   useAiProvider,
   useLastAiStart,
   type AiOwner,
+  type AiStart,
   type AiStartState,
 } from "../../queries/ai.ts";
 import { jump } from "../../reviewNavigation.ts";
@@ -86,7 +89,7 @@ const Place = ({ subject, view }: { subject: unknown; view: AiView | null }): Re
   const parsed = subjectSchema.safeParse(subject);
   if (!parsed.success) return null;
   const { path, side, from, to } = parsed.data;
-  const reachable = view !== null && session !== undefined && !isOlderView(session, view);
+  const reachable = view !== null && session !== undefined && viewStateOf(session, view) === "same";
   return (
     <button
       type="button"
@@ -153,7 +156,16 @@ const Loaded = ({ owner, id }: { owner: AiOwner; id: string }): ReactNode => {
       </EmptyState>
     );
   }
-  return <Shown owner={owner} conversation={data} />;
+  return (
+    <>
+      <Shown owner={owner} conversation={data} />
+      {error !== null && (
+        <Notice role="alert">
+          {aiErrorText(error)} <Button onClick={() => void refetch()}>Try again</Button>
+        </Notice>
+      )}
+    </>
+  );
 };
 
 const Shown = ({
@@ -172,25 +184,58 @@ const Shown = ({
   </>
 );
 
-/** Asks again: as it was when no answer came, so that it is paid once, else on the view now. */
-const askAgain = ({ error, start }: AiStartState): void => {
-  if (start === undefined) return;
-  const subject = subjectSchema.safeParse(start.body.subject);
-  if (!(error instanceof ApiError)) startAiConversation(start);
-  else if (subject.success) explainLines(subject.data);
+/**
+ * Why nothing was asked. The very same start is what is sent again, so that one whose answer was
+ * lost is paid once; on a view that changed those line numbers can be other code, so there the
+ * reader picks the lines anew.
+ */
+const NotAsked = ({
+  owner,
+  start,
+  error,
+}: {
+  owner: AiOwner;
+  start: AiStart;
+  error: Error;
+}): ReactNode => {
+  const dismiss = (): void => dismissAiStart(owner, EXPLAIN);
+  const changed = isViewChanged(error);
+  return (
+    <EmptyState compact>
+      <span role="alert">
+        {changed
+          ? "The change was refreshed meanwhile, so nothing was asked. Refresh, then select the lines again."
+          : aiErrorText(error)}
+      </span>
+      <Flex css={{ gap: "2" }}>
+        {changed ? (
+          <Button
+            onClick={() => {
+              dismiss();
+              void refresh();
+            }}
+          >
+            Refresh
+          </Button>
+        ) : (
+          <Button onClick={() => startAiConversation(start)}>Try again</Button>
+        )}
+        <Button variant="ghost" onClick={dismiss}>
+          Dismiss
+        </Button>
+      </Flex>
+    </EmptyState>
+  );
 };
 
-const Asking = ({ last }: { last: AiStartState }): ReactNode => (
+const Asking = ({ owner, last }: { owner: AiOwner; last: AiStartState }): ReactNode => (
   <>
     <div className={classes.header}>
       <div className={classes.title}>Explain</div>
       <Place subject={last.start?.body.subject} view={null} />
     </div>
-    {last.status === "error" ? (
-      <EmptyState compact>
-        <span role="alert">{last.error && aiErrorText(last.error)}</span>
-        <Button onClick={() => askAgain(last)}>Try again</Button>
-      </EmptyState>
+    {last.error !== null && last.start !== undefined ? (
+      <NotAsked owner={owner} start={last.start} error={last.error} />
     ) : (
       <LoadingLine text="Asking…" size="sm" inline inset="sm" />
     )}
@@ -198,12 +243,19 @@ const Asking = ({ last }: { last: AiStartState }): ReactNode => (
 );
 
 const Conversations = ({ owner }: { owner: AiOwner }): ReactNode => {
-  const { data, error, refetch } = useAiConversations(owner);
+  const { data, error, refetch, isFetching } = useAiConversations(owner);
   const last = useLastAiStart(owner, EXPLAIN);
   const provider = useAiProvider().data;
-  if (last !== null && last.status !== "success") return <Asking last={last} />;
-  const shown = data?.conversations.findLast(({ feature }) => feature === EXPLAIN);
-  if (shown !== undefined) return <Loaded key={shown.id} owner={owner} id={shown.id} />;
+  if (last !== null && last.status !== "success") return <Asking owner={owner} last={last} />;
+  // The one just started, until the list was read since and says which there are.
+  const started = last?.started?.conversation;
+  const unlisted =
+    (isFetching || error !== null) && !data?.conversations.some(({ id }) => id === started);
+  const shown =
+    started !== undefined && unlisted
+      ? started
+      : data?.conversations.findLast(({ feature }) => feature === EXPLAIN)?.id;
+  if (shown !== undefined) return <Loaded key={shown} owner={owner} id={shown} />;
   if (provider?.provider === null) return <NotSetUp />;
   if (data !== undefined) return <NothingAsked />;
   if (error === null) return <LoadingLine text="Loading…" size="sm" inline inset="sm" />;

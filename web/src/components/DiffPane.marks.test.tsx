@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import type { DiffResponse, MarksPayload, SessionPayload, WhitespaceMode } from "@purr/api-types";
-import { cleanupGutterDrag, DiffPane } from "./DiffPane.tsx";
+import { cleanupGutterDrag, DiffPane, DiffRowsSlice } from "./DiffPane.tsx";
 import { FilePane } from "./FilePane.tsx";
 import { Toolbar } from "./Toolbar.tsx";
 import { useUi } from "../store.ts";
@@ -20,6 +20,7 @@ import {
   emptyNotes,
   emptyReview,
   fixtureRef,
+  makeCommit,
   makeFile,
   makeRangeView,
   makeSession,
@@ -589,6 +590,39 @@ describe("DiffPane marks shading & interactions", () => {
       );
       cleanup();
     }
+    localStorage.clear();
+  });
+
+  it("explains an excerpt's hunk in the scope the excerpt is of, not the one on screen", async () => {
+    openedByPurr();
+    const server = fakeAiServer();
+    const commit = makeCommit({ oid: "c".repeat(40), resolution: "commit-1" });
+    const session = makeSession({ snapshotId: "snap-1", commits: [commit] });
+    resetUi({ pr: fixtureRef, scope: "head", path: "src/widget.ts", booted: true });
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AiReadyContext value>
+          <DiffRowsSlice
+            file={SAMPLE_DIFF.files[0]!}
+            revs={{ left: "base-sha", right: "head-sha" }}
+            scope={commit.oid}
+            focusSide="RIGHT"
+            focusLine={2}
+            fromLine={1}
+            toLine={8}
+            view="unified"
+          />
+        </AiReadyContext>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Explain this hunk" }));
+    await waitFor(() =>
+      expect(server.of("POST", "conversations")[0]?.body).toMatchObject({
+        scope: commit.oid,
+        resolution: "commit-1",
+      }),
+    );
     localStorage.clear();
   });
 

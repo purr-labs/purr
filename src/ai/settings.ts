@@ -59,7 +59,7 @@ export interface AiSettings {
   /** The chosen provider; null when AI is not set up. */
   provider(): Promise<AiProvider | null>;
   /** Asks a provider one short question, chosen or not. */
-  test(provider: AiProviderId): Promise<AiTestResult>;
+  test(provider: AiProviderId, expected?: string): Promise<AiTestResult>;
 }
 
 /** What the user reads of each vendor, and the models to suggest: the first is purr's choice. */
@@ -154,6 +154,8 @@ const keyProblem = (vendor: AiVendor, key: string): string | null => {
 
 const MAX_COMMAND_CHARS = 4000;
 
+const ANOTHER_COMMAND = "The command was changed in another window. Look at it again first.";
+
 /** What is saved of an agent once `change` is made to it. */
 const agentAfter = (
   settings: Saved,
@@ -161,6 +163,9 @@ const agentAfter = (
   change: AiAgentChange,
 ): { command?: string; confirmed?: string } => {
   const before = settings.agents[preset.id];
+  if (change.expected !== undefined && change.expected !== commandOf(settings, preset)) {
+    throw new BadRequest(ANOTHER_COMMAND);
+  }
   const typed = change.command?.trim() ?? before?.command ?? "";
   if (typed.length > MAX_COMMAND_CHARS || wordsOf(typed) === null) {
     throw new BadRequest(
@@ -369,6 +374,11 @@ export const createAiSettings = (
           const change = agents[preset.id];
           if (change !== undefined) next.agents[preset.id] = agentAfter(settings, preset, change);
         }
+        // Nobody answers once the command that did is removed.
+        const before = settings.provider;
+        if (provider === undefined && before !== null && isAgent(before) && agents[before]) {
+          if (commandOf(next, presetOf(before)) === "") next.provider = null;
+        }
         // One chosen before stays as it is, unless this is about it.
         const chosen = next.provider;
         if (chosen !== null && isAgent(chosen) && (provider || agents[chosen])) {
@@ -419,7 +429,10 @@ export const createAiSettings = (
       const { provider } = saved();
       return provider === null ? null : await providerOf(provider);
     },
-    test: async (id) => {
+    test: async (id, expected) => {
+      if (expected !== undefined && isAgent(id) && expected !== commandOf(saved(), presetOf(id))) {
+        return { ok: false, message: ANOTHER_COMMAND };
+      }
       const provider = await providerOf(id);
       if (provider !== null) return await tryProvider(provider);
       const message = isAgent(id)

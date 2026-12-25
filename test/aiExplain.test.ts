@@ -148,3 +148,15 @@ void test("the code an answer names is found, after the change or else before it
     { text: "gone.ts:2", path: "gone.ts", line: 2, side: "LEFT", rev: repo.before },
   ]);
 });
+
+void test("looking for the code an answer names has an end, and keeps what it found by then", async (t) => {
+  const repo = change(t);
+  const long = `\`${"a/".repeat(490)}b.ts:1\` `;
+  const names = Array.from({ length: 12 }, (_, index) =>
+    long.replace(":1", `:${String(index + 1)}`),
+  );
+  const signal = AbortSignal.timeout(5000);
+  assert.equal((await placesIn(`\`same.ts:1\` ${names.join("")}`, repo, signal)).length, 1);
+  assert.deepEqual(await placesIn(`${names.join("")}\`same.ts:1\``, repo, signal), []);
+  assert.deepEqual(await placesIn("`same.ts:1`", repo, AbortSignal.abort()), []);
+});

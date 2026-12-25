@@ -369,6 +369,39 @@ void test("another command needs its own confirmation, whoever is chosen", async
   );
 });
 
+void test("a page that shows another command than the one set neither uses nor tests it", async (t) => {
+  const { settings } = setUp(t);
+  const command = `${process.execPath} -e 0`;
+  await settings.update({ agents: { custom: { command, confirmed: command } } });
+  const use = (expected: string) =>
+    settings.update({ provider: "custom", agents: { custom: { expected } } });
+  await assert.rejects(use("another"), /changed in another window/);
+  assert.equal(settings.chosen(), null);
+  assert.deepEqual(await settings.test("custom", "another"), {
+    ok: false,
+    message: "The command was changed in another window. Look at it again first.",
+  });
+  await use(command);
+  assert.equal(settings.chosen()?.id, "custom");
+});
+
+void test("removing the command that answers leaves nobody chosen", async (t) => {
+  const { settings } = setUp(t);
+  await settings.update({
+    provider: "custom",
+    agents: { custom: { command: "mine", confirmed: "mine" } },
+  });
+  await settings.update({ agents: { custom: { command: "" } } });
+  assert.equal((await settings.payload()).provider, null);
+  // One of purr's goes back to its own command, and stays.
+  await settings.update({
+    provider: "codex",
+    agents: { codex: { command: "mine", confirmed: "mine" } },
+  });
+  await settings.update({ agents: { codex: { command: "" } } });
+  assert.equal((await settings.payload()).provider, "codex");
+});
+
 void test("an agent that is not confirmed is never started, chosen or not", async (t) => {
   const { dir, settings } = setUp(t);
   const ran = join(dir, "ran");

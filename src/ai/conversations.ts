@@ -111,6 +111,8 @@ export interface ConversationCeilings extends ConversationLimits {
    * doesn't pay again. One whose conversation is there, or being prepared, always is.
    */
   starts: number;
+  /** How long the code an answer names is looked for, once it is whole. */
+  placesMs: number;
   /** How long closing waits for the models to let go. */
   closeMs: number;
 }
@@ -125,6 +127,7 @@ const CEILINGS: ConversationCeilings = {
   running: 4,
   totalChars: 10_000_000,
   starts: 1000,
+  placesMs: 3000,
   // Below `SHUTDOWN_GRACE_MS`, when purr exits whatever still runs.
   closeMs: 1500,
 };
@@ -364,12 +367,20 @@ export const createAiConversations = (options: {
     turn.unwatched = setTimeout(() => stopTurn(turn, "unwatched"), unwatched.stopAfterMs);
   };
 
-  /** Adds the code the answer points at, so that the page can lead there. */
+  /**
+   * Adds the code the answer points at, so that the page can lead there: for as long as that takes
+   * `placesMs` at most, and only if there is room. A whole answer is never cut or held up for it.
+   */
   const findPlaces = async (conversation: ConversationState, turn: Turn): Promise<void> => {
     const said = turn.records.map((record) => (record.kind === "text" ? record.text : "")).join("");
+    const signal = AbortSignal.any([turn.stopping.signal, AbortSignal.timeout(ceilings.placesMs)]);
     try {
-      const places = await placesIn(said, conversation.repo, turn.stopping.signal);
-      if (places.length > 0) emit(conversation, turn, { kind: "places", places });
+      const places = await placesIn(said, conversation.repo, signal);
+      if (places.length === 0 || !standing(conversation) || turn.state !== "running") return;
+      const part: AiPart = { kind: "places", places };
+      const { size } = nextRecord(turn, part);
+      if (turn.chars + size > conversation.limits.chars) return;
+      if (held(conversation, size) <= ceilings.totalChars) push(turn, part);
     } catch (error) {
       // The answer is whole without them.
       if (turn.state !== "running") return;
@@ -573,6 +584,25 @@ export const createAiConversations = (options: {
 
   const startKey = (owner: ConversationOwner, start: string): string => `${owner.key}\0${start}`;
 
+  /**
+   * The same question of the same owner while it is still being answered for the first time: a key
+   * held down, a second click or another window asks nothing new, whatever start id it sends.
+   */
+  const underWay = (
+    owner: ConversationOwner,
+    asked: string,
+  ): Promise<AiStarted> | AiStarted | null => {
+    for (const [key, one] of starts) {
+      if (one.asked !== asked || !key.startsWith(startKey(owner, ""))) continue;
+      if (!("conversation" in one.started)) return one.started;
+      const conversation = conversations.get(one.started.conversation);
+      if (conversation === undefined || !standing(conversation)) continue;
+      const [first, ...more] = conversation.turns;
+      if (first?.state === "running" && more.length === 0) return one.started;
+    }
+    return null;
+  };
+
   const find = (owner: ConversationOwner, id: string): Conversation => {
     const conversation = conversations.get(id);
     if (conversation?.owner.key !== owner.key || !standing(conversation)) {
@@ -598,7 +628,7 @@ export const createAiConversations = (options: {
       const asked = digest([request.feature, request.subject, request.view]);
       const known = begun(key, asked);
       if (known !== null) return known;
-      const started = begin(request);
+      const started = underWay(request.owner, asked) ?? begin(request);
       remember(key, asked, started);
       try {
         const answer = await started;

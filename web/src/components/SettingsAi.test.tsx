@@ -1,14 +1,16 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { queryClient } from "../queryClient.ts";
 import {
   fakeAiServer,
   makeAiSettings,
+  makeConversation,
   openedByPurr,
   type FakeAiServer,
 } from "../test/aiFixtures.ts";
-import { renderWithData, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { ExplainPanel } from "./ai/ExplainPanel.tsx";
 import { SettingsAi } from "./SettingsAi.tsx";
 
 let server: FakeAiServer;
@@ -87,7 +89,7 @@ describe("Settings → AI", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Turn off" }));
     await waitFor(() =>
       expect(server.of("PUT", "settings").map(({ body }) => body)).toEqual([
-        { provider: "claude-code" },
+        { provider: "claude-code", agents: { "claude-code": { expected: "claude-code acp" } } },
         { provider: null },
       ]),
     );
@@ -158,6 +160,41 @@ describe("Settings → AI", () => {
     await waitFor(() => expect(kept().includes("sk-secret")).toBe(false));
   });
 
+  it("does not keep a key for as long as an answer is being written", async () => {
+    server.conversation = makeConversation({
+      turns: [{ id: "t1", question: null, state: "running", records: [], lastSeq: 0 }],
+    });
+    resetUi({ pr: fixtureRef });
+    renderWithData(<ExplainPanel pr={fixtureRef} />, { client: queryClient });
+    await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(1));
+    await act(async () => server.send({ kind: "text", text: "One.\n\nTw" }));
+    await screen.findByText("One.");
+    // Nor for as long as a conversation takes to be read again.
+    server.next("conversations/c1", () => new Promise(() => {}));
+    await open("openai");
+    const field = screen.getByLabelText<HTMLInputElement>("API key");
+    fireEvent.change(field, { target: { value: "sk-secret" } });
+    fireEvent.click(button("Save key"));
+    await waitFor(() => expect(field.value).toBe(""));
+    expect(button("Save key").disabled).toBe(false);
+    const kept = queryClient.getMutationCache().getAll();
+    expect(JSON.stringify(kept.map(({ state }) => state))).not.toContain("sk-secret");
+    // Nor is the answer followed anew for it.
+    expect(server.of("GET", "/stream")).toHaveLength(1);
+  });
+
+  it("shows what is set once a change is refused: another window may have made one", async () => {
+    await open("claude-code");
+    server.settings = having("claude-code", { command: "theirs" });
+    server.next("settings", () => Response.json({ error: "Changed." }, { status: 400 }));
+    fireEvent.click(button("Use claude-code"));
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>("Command that starts it").value).toBe(
+        "theirs",
+      ),
+    );
+  });
+
   it("a key that was refused can be tried again, and says why", async () => {
     await open("anthropic");
     const field = screen.getByLabelText<HTMLInputElement>("API key");
@@ -198,6 +235,9 @@ describe("Settings → AI", () => {
     server.next("test", () => Response.json({ ok: false, message: "Run `claude` first." }));
     fireEvent.click(button("Test"));
     expect((await screen.findByRole("alert")).textContent).toBe("Run `claude` first.");
-    expect(server.of("POST", "test")[0]?.body).toEqual({ provider: "claude-code" });
+    expect(server.of("POST", "test")[0]?.body).toEqual({
+      provider: "claude-code",
+      expected: "claude-code acp",
+    });
   });
 });

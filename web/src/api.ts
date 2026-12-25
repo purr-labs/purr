@@ -1122,7 +1122,7 @@ const failureOf = (status: number, payload: Record<string, unknown>, path?: stri
   return new ApiError(msg ?? "request failed", actualStatus, code, committed, epoch, payload);
 };
 
-/** A stream that ended before its closing record: the server or the connection gave out. */
+/** A stream that ended, or broke, before its closing record: the server or the connection gave out. */
 export class StreamEndedError extends Error {}
 
 /**
@@ -1159,7 +1159,10 @@ export async function* apiNdjson<T extends { kind: string }>(
   let drained = false;
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      const { value, done } = await reader.read().catch((error: unknown) => {
+        signal.throwIfAborted();
+        throw new StreamEndedError("the connection was lost", { cause: error });
+      });
       if (done) {
         drained = true;
         break;

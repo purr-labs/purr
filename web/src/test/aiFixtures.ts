@@ -78,8 +78,8 @@ export interface FakeAiServer {
   next: (path: string, response: () => Response | Promise<Response>) => void;
   /** Adds records to the running turn; whoever follows it gets them. */
   send: (...parts: Sent[]) => void;
-  /** Cuts whoever follows. */
-  cut: () => void;
+  /** Cuts whoever follows: the stream closes early, or, with an `error`, breaks. */
+  cut: (error?: Error) => void;
 }
 
 const json = (body: unknown, status = 200): Response => Response.json(body, { status });
@@ -114,8 +114,11 @@ export const fakeAiServer = (): FakeAiServer => {
         if (record.kind === "end") followers = [];
       }
     },
-    cut: () => {
-      for (const follower of followers) follower.close();
+    cut: (error) => {
+      for (const follower of followers) {
+        if (error === undefined) follower.close();
+        else follower.error(error);
+      }
       followers = [];
     },
   };
