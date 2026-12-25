@@ -285,7 +285,9 @@ export const usePaneResize = ({
         endDrag.current = null;
         if (frame !== null && typeof cancelAnimationFrame !== "undefined") {
           cancelAnimationFrame(frame);
-          frame = null;
+          // What that frame would have painted: React writes nothing when the drag ends on the
+          // value it started from.
+          flush();
         }
         // Commit to React exactly once. `request` (not a bare `setValue`) so the
         // re-fit effect's `desired` stays the value the user actually asked for.
