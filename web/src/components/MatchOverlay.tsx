@@ -1,10 +1,10 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { css, cva } from "styled-system/css";
 
-import { closedDetailsAround, type MatchRanges } from "../lib/conversationFind.ts";
+import { closedDetailsAround, type MatchRanges } from "../lib/paneFind.ts";
 
-// The marks on found text, and the current match's outline, drawn over text whose DOM must not
-// change. Not CSS custom highlights: macOS WebKit (the desktop app) mispaints them. The layer is
+// The marks on found text, the current match's outline, and that of a place gone to that shows no
+// match, drawn over text whose DOM must not change. Not CSS custom highlights: macOS WebKit (the desktop app) mispaints them. The layer is
 // a zero-height sibling right after the searched root in the same scroller, so the boxes scroll
 // with the text and a watcher of the root's DOM never sees them. Positions are written to the
 // boxes, never held in React state.
@@ -30,6 +30,13 @@ const boxRecipe = cva({
       },
       // Over the match's own box. No `find.current` fill: that one needs the text recoloured.
       current: {
+        outlineWidth: "1px",
+        outlineStyle: "solid",
+        outlineColor: "accent",
+      },
+      // A whole block, as an item of the Conversation is marked.
+      place: {
+        borderRadius: "card",
         outlineWidth: "1px",
         outlineStyle: "solid",
         outlineColor: "accent",
@@ -103,11 +110,16 @@ const visibleArea = (
   return area;
 };
 
+type AskedRange = NonNullable<MatchRanges["marked"]>;
+
 interface Mark {
-  readonly kind: "match" | "current";
-  readonly range: Range;
+  readonly kind: "match" | "current" | "place";
+  /** What it is drawn over; a place is asked for each time. */
+  readonly range: Range | AskedRange;
   readonly boxes: HTMLElement[];
 }
+
+const rangeOf = ({ range }: Mark): Range | null => (typeof range === "function" ? range() : range);
 
 /** Draws marks into `layer` over ranges in `root`, and keeps them there as the layout changes. */
 const createMarks = (
@@ -117,20 +129,28 @@ const createMarks = (
   let shown: MatchRanges = { all: [], current: null };
   let matches: Mark[] = [];
   let current: Mark[] = [];
+  let place: Mark[] = [];
+  const everyMark = (): Mark[] => [...matches, ...current, ...place];
   const stale = new Set<Mark>();
   let frame = 0;
 
   /** Every read, then every write. */
-  const place = (): void => {
+  const placeBoxes = (): void => {
     cancelAnimationFrame(frame);
     frame = 0;
     if (stale.size === 0) return;
     const origin = layer.getBoundingClientRect();
     const areas = new Map<Element, Box | null>();
     const placed = [...stale].map((mark) => {
-      const area = visibleArea(mark.range.startContainer.parentElement, root, areas);
-      const collapsed = closedDetailsAround(mark.range.startContainer, root).length > 0;
-      const lines = collapsed ? [] : lineBoxes(mark.range.getClientRects());
+      const range = rangeOf(mark);
+      if (!range) return { mark, lines: [] };
+      const area = visibleArea(range.startContainer.parentElement, root, areas);
+      const collapsed = closedDetailsAround(range.startContainer, root).length > 0;
+      const lines = collapsed
+        ? []
+        : lineBoxes(
+            mark.kind === "place" ? [range.getBoundingClientRect()] : range.getClientRects(),
+          );
       const visible = area ? lines.map((line) => intersect(line, area)) : lines;
       return {
         mark,
@@ -156,13 +176,13 @@ const createMarks = (
     }
   };
   const placeOnFrame = (): void => {
-    if (frame === 0) frame = requestAnimationFrame(place);
+    if (frame === 0) frame = requestAnimationFrame(placeBoxes);
   };
 
   // Its callback runs in the frame, after layout and before paint: the boxes never lag a resize.
   const resizes = new ResizeObserver(() => {
-    for (const mark of [...matches, ...current]) stale.add(mark);
-    place();
+    for (const mark of everyMark()) stale.add(mark);
+    placeBoxes();
   });
   /** Watches afresh, which reports once at once: that report places the marks. */
   const observeSizes = (): void => {
@@ -178,14 +198,18 @@ const createMarks = (
   // Scroll events don't bubble; tables and code blocks inside the root scroll on their own.
   const onScroll = ({ target }: Event): void => {
     if (!(target instanceof Element)) return;
-    for (const mark of [...matches, ...current]) {
-      if (target.contains(mark.range.startContainer)) stale.add(mark);
+    for (const mark of everyMark()) {
+      if (target.contains(rangeOf(mark)?.startContainer ?? null)) stale.add(mark);
     }
     if (stale.size > 0) placeOnFrame();
   };
   root.addEventListener("scroll", onScroll, { capture: true, passive: true });
 
-  const replace = (old: readonly Mark[], kind: Mark["kind"], ranges: readonly Range[]): Mark[] => {
+  const replace = (
+    old: readonly Mark[],
+    kind: Mark["kind"],
+    ranges: readonly Mark["range"][],
+  ): Mark[] => {
     const gone = new Map(old.map((mark) => [mark.range, mark]));
     const marks = ranges.map((range): Mark => {
       const kept = gone.get(range);
@@ -205,6 +229,9 @@ const createMarks = (
       if (next.all !== shown.all) matches = replace(matches, "match", next.all);
       if (next.current !== shown.current) {
         current = replace(current, "current", next.current ? [next.current] : []);
+      }
+      if (next.marked !== shown.marked) {
+        place = replace(place, "place", next.marked ? [next.marked] : []);
       }
       if (next.all !== shown.all) observeSizes();
       else placeOnFrame();
@@ -233,7 +260,7 @@ export const MatchOverlay = ({
 }): ReactNode => {
   const layerRef = useRef<HTMLDivElement>(null);
   const marksRef = useRef<ReturnType<typeof createMarks> | null>(null);
-  const shown = ranges.all.length > 0;
+  const shown = ranges.all.length > 0 || Boolean(ranges.marked);
   useEffect(() => {
     if (!shown || !layerRef.current || !root.current) return undefined;
     const marks = createMarks(layerRef.current, root.current);

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { act, render, type RenderResult } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import type { MatchRanges } from "../lib/conversationFind.ts";
+import type { MatchRanges } from "../lib/paneFind.ts";
 import { MatchOverlay } from "./MatchOverlay.tsx";
 
 const NONE: MatchRanges = { all: [], current: null };

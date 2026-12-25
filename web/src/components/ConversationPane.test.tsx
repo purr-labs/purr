@@ -35,7 +35,7 @@ import {
   makeTimelineReview,
   resetUi,
 } from "../test/fixtures.tsx";
-import { conversationFind, displayedBlocks } from "../lib/conversationFind.ts";
+import { conversationBlocks, conversationFind } from "../lib/conversationFind.ts";
 import { conversationDraftKey, useUi } from "../store.ts";
 import {
   ConversationPane,
@@ -673,7 +673,7 @@ describe("ConversationPane timeline events", () => {
       expect(list()?.hidden).toBe(true);
       expect(screen.getByRole("button", { name: "show" })).toBeTruthy();
       for (const query of ["kept work", "c1oid00", "removed work"]) {
-        const found = displayedBlocks(container).filter(({ text }) => text.includes(query));
+        const found = conversationBlocks(container).filter(({ text }) => text.includes(query));
         expect(found.map(({ item }) => item)).toEqual(["event:commits:c1"]);
       }
       act(() => conversationFind.typed(plainQuery("ccc3333")));
@@ -700,7 +700,7 @@ describe("ConversationPane timeline events", () => {
     expect(new Set(items.map((item) => item.getAttribute("data-conversation-item")))).toEqual(
       new Set(["description", "comment:IC_1", "event:PRR_1"]),
     );
-    const texts = displayedBlocks(container).map(({ text }) => text);
+    const texts = conversationBlocks(container).map(({ text }) => text);
     expect(texts).toContain("a comment");
     expect(texts).toContain("a review");
     expect(
