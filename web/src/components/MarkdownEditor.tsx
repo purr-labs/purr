@@ -254,6 +254,8 @@ export interface MarkdownEditorProps {
   onCancel?: () => void;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   onBlur?: (event: ReactFocusEvent<HTMLTextAreaElement>) => void;
+  /** Called on each edit typed into the textarea, not on the toolbar's own. */
+  onInput?: () => void;
   onPaste?: (event: ReactClipboardEvent<HTMLTextAreaElement>) => void;
   /**
    * Forwarded to the textarea alongside `onPaste` — together these three are
@@ -305,6 +307,7 @@ export const MarkdownEditor = ({
   onCancel,
   onKeyDown,
   onBlur,
+  onInput,
   onPaste,
   onDrop,
   onDragOver,
@@ -499,6 +502,7 @@ export const MarkdownEditor = ({
           })}
           onChange={() => bumpRevision((tick) => tick + 1)}
           onBlur={onBlur}
+          onInput={onInput}
           onPaste={readOnly ? undefined : onPaste}
           onDrop={readOnly ? undefined : onDrop}
           onDragOver={readOnly ? undefined : onDragOver}

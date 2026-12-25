@@ -1,7 +1,7 @@
 import { configure as configureTestingLibrary } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useContext, type ReactElement } from "react";
 import type { ReviewPayload } from "@purr/api-types";
 
@@ -1322,8 +1322,12 @@ describe("ReviewBar", () => {
           land: (index = 0) => act(async () => settle[index]!.resolve("https://x.test/a.png")),
         };
       };
-      const write = async (text: string): Promise<void> => {
+      const type = (text: string): void => {
         typeAtEnd(text);
+        fireEvent.input(bodyComposer());
+      };
+      const write = async (text: string): Promise<void> => {
+        type(text);
         await act(async () => void fireEvent.blur(bodyComposer()));
         act(() => useUi.setState({ drawerOpen: false }));
       };
@@ -1367,6 +1371,82 @@ describe("ReviewBar", () => {
         expect(kept()).toBe("second");
         expect(useUi.getState().toast?.message).toMatch(LEFT_OUT);
       });
+
+      it("counts text no input event told of, as the toolbar writes it", async () => {
+        const { saved, land } = await leaveAndReturn();
+        typeAtEnd("so far **so good**");
+        await act(async () => void fireEvent.blur(bodyComposer()));
+        await land();
+        await idle();
+        expect(saved).toEqual(["so far **so good**"]);
+      });
+
+      it("leaves text kept as the reader left the PR without a blur", async () => {
+        const { saved, land } = await leaveAndReturn();
+        typeAtEnd("so far **so good**");
+        await go(other);
+        await land();
+        await idle();
+        expect(saved).toEqual([]);
+        await go(fixtureRef);
+        expect(bodyComposer().value).toBe("so far **so good**");
+      });
+
+      it.each(["    so far so good", ""])("leaves newer text %j", async (text) => {
+        const { saved, land } = await leaveAndReturn();
+        await write(text);
+        await land();
+        await idle();
+        expect(saved).toEqual([text]);
+      });
+
+      it("leaves text being typed, not handed over yet", async () => {
+        const { saved, land } = await leaveAndReturn();
+        type("second");
+        await land();
+        await idle();
+        expect(saved).toEqual([]);
+        expect(bodyComposer().value).toBe("second");
+      });
+
+      it("saves the text it left when the box was only looked at", async () => {
+        const { saved, land } = await leaveAndReturn();
+        await act(async () => void fireEvent.blur(bodyComposer()));
+        await go(other);
+        await land();
+        await idle();
+        expect(saved).toEqual([`first ${link}`]);
+      });
+
+      it.each([
+        ["older", [0, 1]],
+        ["newer", [1, 0]],
+      ])(
+        "saves the newer of two texts with uploads (the %s settles first)",
+        async (_name, order) => {
+          const { saved, land } = await leaveAndReturn();
+          const second = Promise.withResolvers<string>();
+          vi.mocked(actions.uploadAttachment).mockReturnValueOnce(second.promise);
+          typeAtEnd("second ");
+          pastePngIntoBody();
+          act(() => useUi.setState({ drawerOpen: false }));
+          await go(other);
+          for (const index of order) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await (index === 0 ? land() : act(async () => second.resolve("https://x.test/a.png")));
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await waitFor(() => expect(isInflight(reviewBodyKey(fixtureRef))).toBe(false));
+          }
+          await idle();
+          expect(saved).toEqual([`second ${link}`]);
+          // The next upload starts afresh.
+          cleanup();
+          const { saved: next, land: landNext } = await leaveAndReturn();
+          await landNext();
+          await idle();
+          expect(next).toEqual([`first ${link}`]);
+        },
+      );
 
       it.each([1, 2])(
         "saves the text it left, once, when there is none (files: %s)",
