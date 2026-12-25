@@ -150,7 +150,7 @@ const createMarks = (
   let matches: Mark<Range>[] = [];
   let current: Mark[] = [];
   let place: Mark[] = [];
-  /** The matches by the element their text starts in, and which of those are in view. */
+  /** The matches by the innermost element that holds all their text, and which of those are in view. */
   let byElement = new Map<Element, Mark<Range>[]>();
   const inView = new Set<Element>();
   /** The matches drawn; the current one's outline and a place always are. */
@@ -215,6 +215,7 @@ const createMarks = (
       const before = drawn;
       drawn = chosen();
       gone = [...before].filter((mark) => !drawn.has(mark));
+      for (const mark of gone) stale.delete(mark);
       for (const mark of drawn) if (!before.has(mark)) stale.add(mark);
       chosenAt = scroller?.scrollTop ?? 0;
       paneHeight = scroller?.clientHeight ?? 0;
@@ -272,6 +273,8 @@ const createMarks = (
     resizes.observe(root);
     // The root can be stretched to its pane: then its content grows and it doesn't.
     for (const child of root.children) resizes.observe(child);
+    // A taller pane shows more of a text that keeps its size.
+    if (scroller) resizes.observe(scroller);
   };
 
   const children = new MutationObserver(observeSizes);
@@ -301,8 +304,8 @@ const createMarks = (
     const old = byElement;
     byElement = new Map();
     for (const mark of matches) {
-      const { startContainer } = mark.range;
-      const element = startContainer.parentElement ?? root;
+      const { commonAncestorContainer: holder } = mark.range;
+      const element = holder instanceof Element ? holder : (holder.parentElement ?? root);
       const marks = byElement.get(element);
       if (marks) marks.push(mark);
       else byElement.set(element, [mark]);
