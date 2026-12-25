@@ -781,13 +781,16 @@ const DIFF_OR_COMMIT_SHORTCUT_ACTIONS: ReadonlyArray<
   ["pr.toggleHunkSymbol", toggleFocusedHunkSymbol],
 ];
 
-const DIFF_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Promise<void>]> = [
+const DIFF_SHORTCUT_ACTIONS: ReadonlyArray<
+  readonly [ShortcutId, (event: KeyboardEvent) => void | Promise<void>]
+> = [
   ["pr.toggleReviewed", toggleReviewed],
   ["pr.toggleHunkReviewed", toggleCurrentHunkReviewed],
   ["pr.commentLine", runLineComment],
   ["pr.noteLine", runLineNote],
-  // Without AI set up the key does nothing: the palette and Settings lead to it.
-  ["pr.explainLines", () => (isAiReady() ? runExplain() : undefined)],
+  // Without AI set up the key does nothing: the palette and Settings lead to it. Held down, it
+  // asks once.
+  ["pr.explainLines", ({ repeat }) => (!repeat && isAiReady() ? runExplain() : undefined)],
 ];
 
 /**
@@ -1015,7 +1018,7 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
       for (const [id, action] of DIFF_SHORTCUT_ACTIONS) {
         if (matchesShortcut(event, id)) {
           event.preventDefault();
-          void action();
+          void action(event);
           return;
         }
       }

@@ -90,7 +90,8 @@ const world = (
     start: newStart(),
     feature: "ask",
     subject: { path: "src/a.ts", line: 2 },
-    view: { snapshotId: "snapshot", resolution: "resolution", scope: null },
+    // Its own: the same question of the same view would join the one being answered.
+    view: { snapshotId: `snapshot-${String(starts)}`, resolution: "resolution", scope: null },
     prepare: async () => ({ repo, title: "Two is 2" }),
     ...changes,
   });
@@ -218,6 +219,35 @@ void test("a start repeated with its id is the same turn, however it comes, and 
     conversations.start({ ...asked, subject: { path: "src/a.ts", line: 1 } }),
     refusal("ai-start-reused"),
   );
+});
+
+void test("the same question asked again while it is answered joins it, whatever its id", async (t) => {
+  const { ai, conversations, owner, request } = world(t, [talksUntilStopped, hello, hello, hello]);
+  const { view } = request();
+  const ask = (changes: Partial<StartRequest> = {}) =>
+    conversations.start(request({ view, ...changes }));
+  // At once, and once it runs.
+  const [first, second] = await Promise.all([ask(), ask()]);
+  assert.deepEqual(second, first);
+  const late = newStart();
+  assert.deepEqual(await ask({ start: late }), first);
+  assert.equal(ai.prompts.length, 1);
+  // Another view, other lines or another owner is another question.
+  const others = await Promise.all([
+    ask({ view: { ...view, resolution: "other" } }),
+    ask({ subject: { path: "src/a.ts", line: 1 } }),
+    ask({ owner: ownerOf("octo/smoke#2") }),
+  ]);
+  assert.equal(new Set([first, ...others].map(({ conversation }) => conversation)).size, 4);
+
+  // Once it was stopped or answered, asking again is meant.
+  const { ended } = watch(conversations, owner, first);
+  conversations.stop(owner, first.conversation, first.turn);
+  await ended;
+  const again = await ask();
+  assert.notEqual(again.conversation, first.conversation);
+  // The id that joined is remembered as any other.
+  assert.deepEqual(await ask({ start: late }), first);
 });
 
 void test("a start whose conversation is gone is refused, never paid for again", async (t) => {
@@ -380,7 +410,8 @@ void test("a reload reads the whole conversation at once, and following from the
       yield says("d");
     },
   ]);
-  const started = await conversations.start(request());
+  const view = { snapshotId: "snapshot", resolution: "resolution", scope: null };
+  const started = await conversations.start(request({ view }));
   await until(() => conversations.read(owner, started.conversation).turns[0]?.lastSeq === 4, "c");
   const read = conversations.read(owner, started.conversation);
   assert.deepEqual(read, {
@@ -1364,4 +1395,24 @@ void test("an answer stays whole when the code it names cannot be looked up", as
   assert.deepEqual(kinds(records), ["text", "end"]);
   assert.equal(outcomeOf(records), "done");
   assert.equal(logged.mock.callCount(), 1);
+});
+
+void test("looking up the code an answer names neither cuts the answer nor holds it up", async (t) => {
+  const answer = "`src/a.ts:1` ".repeat(3);
+  const script: Script = async function* () {
+    yield says(answer);
+  };
+  // Room for the answer and its end, and not for the places.
+  const small = world(t, [script], { ceilings: { chars: 150 } });
+  const first = await small.conversations.start(small.request());
+  const cramped = watch(small.conversations, small.owner, first);
+  await cramped.ended;
+  assert.deepEqual(kinds(cramped.records), ["text", "end"]);
+  assert.equal(outcomeOf(cramped.records), "done");
+
+  const hurried = world(t, [script], { ceilings: { placesMs: 0 } });
+  const second = await hurried.conversations.start(hurried.request());
+  const cut = watch(hurried.conversations, hurried.owner, second);
+  await cut.ended;
+  assert.equal(outcomeOf(cut.records), "done");
 });

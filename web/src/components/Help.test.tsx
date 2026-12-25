@@ -48,6 +48,7 @@ import {
   testRef,
 } from "../test/fixtures.tsx";
 import { CLAUDE } from "../test/aiFixtures.ts";
+import { AiReadyContext } from "../queries/ai.ts";
 import { aiProviderKey } from "../queries/keys.ts";
 import {
   bootKey,
@@ -91,11 +92,13 @@ const HELP_CAPABILITIES = capabilitiesWith(
   ),
 );
 /** What Help documents with `HELP_CAPABILITIES`: every key the tests below must cover. */
-const SECTIONS = buildHelpSections(HELP_CAPABILITIES);
+const SECTIONS = buildHelpSections(HELP_CAPABILITIES, { aiReady: true });
 /** Help as the app root renders it: under the cached auth answer, the host's column. */
-const HelpWithAuth = (): ReactElement => (
+const HelpWithAuth = ({ aiReady = true }: { aiReady?: boolean }): ReactElement => (
   <CachedAuthContext.Provider value={makeAuth({ capabilities: HELP_CAPABILITIES })}>
-    <Help />
+    <AiReadyContext value={aiReady}>
+      <Help />
+    </AiReadyContext>
   </CachedAuthContext.Provider>
 );
 
@@ -245,6 +248,12 @@ describe("Help content", () => {
         expect(screen.getByText(description)).toBeTruthy();
       }
     }
+  });
+
+  it("says nothing of AI until it is set up", () => {
+    useUi.setState({ activeModal: "help" });
+    render(<HelpWithAuth aiReady={false} />);
+    expect(screen.queryByText(/ask AI/)).toBeNull();
   });
 
   it("states the review rules next to the keymap", () => {
@@ -1090,6 +1099,9 @@ describe("Comments bindings", () => {
     expect(useUi.getState().inspector.tab).not.toBe("explain");
     queryClient.setQueryData(aiProviderKey(), CLAUDE);
     queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "snap-1" }));
+    // Held down it asks once: what repeats is not another press.
+    fireEvent.keyDown(document.body, { key: "a", repeat: true });
+    expect(useUi.getState().inspector.tab).not.toBe("explain");
     fireEvent.keyDown(document.body, { key: "a" });
     expect(useUi.getState().inspector).toEqual({ open: true, tab: "explain" });
   });

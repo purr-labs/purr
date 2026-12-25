@@ -45,13 +45,17 @@ export const placeProblem = async (
   }
 };
 
-/** The most places looked for in one answer. */
+/** The most places looked for in one answer, and how long all their names may be. */
 const MAX_PLACES = 100;
+const MAX_NAMED_CHARS = 10_000;
 
 /** `path:line` or `path:line-line`, alone in a code span. */
 const NAMED = /`([^`\n]{1,1000}?):(\d{1,7})(?:-(\d{1,7}))?`/g;
 
-/** The code `text` names that is there: after the change, or else before it. */
+/**
+ * The code `text` names that is there: after the change, or else before it. Once `signal` aborts,
+ * what was found by then.
+ */
 export const placesIn = async (
   text: string,
   repo: RepoSides,
@@ -64,9 +68,17 @@ export const placesIn = async (
     ]),
   );
   const places: AiPlace[] = [];
+  let chars = 0;
   for (const [span, { path, from, to }] of [...named].slice(0, MAX_PLACES)) {
+    chars += span.length;
+    if (chars > MAX_NAMED_CHARS) break;
     for (const side of ["after", "before"] as const) {
-      if ((await placeProblem(repo, { side, path, from, to }, signal)) !== null) continue;
+      try {
+        if ((await placeProblem(repo, { side, path, from, to }, signal)) !== null) continue;
+      } catch (error) {
+        if (signal.aborted) return places;
+        throw error;
+      }
       places.push({
         text: span,
         path,

@@ -6,7 +6,7 @@ import { css } from "styled-system/css";
 import type {
   AiAgentInfo,
   AiApiInfo,
-  AiProviderId,
+  AiProviderBody,
   AiProviderInfo,
   AiSettingsPayload,
 } from "@purr/api-types";
@@ -61,13 +61,12 @@ const rowClass = css({
   gap: "3",
 });
 
-/** Asks the provider, as it is saved, one short question. */
-const TryIt = ({ id }: { id: AiProviderId }): ReactNode => {
+const TryIt = ({ asked }: { asked: AiProviderBody }): ReactNode => {
   const test = useTestAiProvider();
   const problem = test.error?.message ?? (test.data?.ok === false ? test.data.message : null);
   return (
     <>
-      <Button disabled={test.isPending} onClick={() => test.mutate(id)}>
+      <Button disabled={test.isPending} onClick={() => test.mutate(asked)}>
         <ButtonProgress busy={test.isPending} idleLabel="Test" busyLabel="Testing…" />
       </Button>
       {test.data?.ok === true && (
@@ -151,12 +150,17 @@ const AgentDetail = ({ info, inUse }: { info: AiAgentInfo; inUse: boolean }): Re
               <Button
                 variant="primary"
                 disabled={change.isPending || !installed}
-                onClick={() => change.mutate({ kind: "settings", body: { provider: id } })}
+                onClick={() =>
+                  change.mutate({
+                    kind: "settings",
+                    body: { provider: id, agents: { [id]: { expected: command } } },
+                  })
+                }
               >
                 Use {name}
               </Button>
             )}
-            {installed && <TryIt id={id} />}
+            {installed && <TryIt asked={{ provider: id, expected: command }} />}
           </>
         ) : (
           <Button
@@ -317,7 +321,7 @@ const ApiDetail = ({
               Use {name}
             </Button>
           )}
-          <TryIt id={id} />
+          <TryIt asked={{ provider: id }} />
         </div>
       )}
       <Problem error={change.error} />

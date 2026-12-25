@@ -1,6 +1,7 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as actions from "../../actions.ts";
 import { explainLines } from "../../explain.ts";
 import { queryClient } from "../../queryClient.ts";
 import { useUi } from "../../store.ts";
@@ -138,6 +139,40 @@ describe("an explanation", () => {
     expect(server.of("POST", "conversations")).toHaveLength(1);
   });
 
+  it("goes on when a connection breaks, not only when it is closed", async () => {
+    await asking();
+    await send({ kind: "text", text: "One.\n\nTw" });
+    await screen.findByText("One.");
+    await act(async () => server.cut(new TypeError("network error")));
+    await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(2), { timeout: 5000 });
+    // It can be stopped all the while.
+    expect(button("Stop").disabled).toBe(false);
+    await send({ kind: "text", text: "o." }, { kind: "end", outcome: "done" });
+    await screen.findByText("Two.");
+  });
+
+  it("is followed again from where it was when the tab is left and opened again", async () => {
+    show();
+    act(() => explainLines(SUBJECT));
+    await screen.findByText("Claude Code is answering…");
+    await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(1));
+    await send({ kind: "text", text: "One.\n\nTw" });
+    await screen.findByText("One.");
+    cleanup();
+    await send({ kind: "text", text: "o.\n\nThr" });
+    show();
+    await screen.findByText("Two.");
+    await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(2));
+    await send({ kind: "text", text: "ee." }, { kind: "end", outcome: "done" });
+    await screen.findByText("Three.");
+    expect(panel().match(/One\./g)).toHaveLength(1);
+    // One that ended is not.
+    cleanup();
+    show();
+    await screen.findByText("Three.");
+    expect(server.of("GET", "/stream")).toHaveLength(2);
+  });
+
   it("is there again on a page opened while it is written", async () => {
     server.conversation = makeConversation({
       turns: [
@@ -176,8 +211,85 @@ describe("an explanation", () => {
   });
 });
 
+describe("what is shown of several", () => {
+  const listed = (...ids: string[]): Response =>
+    Response.json({ conversations: ids.map((id) => makeConversation({ id })) });
+
+  it("is the one just asked for, also when the list was being read before it was", async () => {
+    const list = Promise.withResolvers<Response>();
+    server.next("conversations", () => list.promise);
+    show();
+    await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(1));
+    act(() => explainLines(SUBJECT));
+    await screen.findByText("Claude Code is answering…");
+    await act(async () => list.resolve(listed()));
+    // What was read before counts for nothing.
+    await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(2));
+    expect(panel()).toContain("Claude Code is answering…");
+  });
+
+  it("is the one just asked for, also when the list cannot be read again", async () => {
+    show();
+    await waitFor(() => expect(panel()).toContain("Select lines"));
+    server.next("conversations", () => {
+      // The next one is the list, asked for once this start is made.
+      server.next("conversations", () => Response.json({ error: "No." }, { status: 400 }));
+      server.conversation = makeConversation({ over: "The new one." });
+      return Response.json({ conversation: "c1", turn: "t1" });
+    });
+    act(() => explainLines(SUBJECT));
+    await screen.findByText("The new one.");
+    expect(server.of("GET", "conversations")).toHaveLength(2);
+  });
+
+  it("is the last one asked for: each is sent once the one before it was answered", async () => {
+    show();
+    await waitFor(() => expect(panel()).toContain("Select lines"));
+    const first = Promise.withResolvers<Response>();
+    server.next("conversations", () => first.promise);
+    act(() => explainLines(SUBJECT));
+    act(() => explainLines({ ...SUBJECT, from: 7, to: 7 }));
+    await waitFor(() => expect(panel()).toContain("src/widget.ts:7"));
+    expect(server.of("POST", "conversations")).toHaveLength(1);
+    await act(async () => first.resolve(Response.json({ conversation: "c0", turn: "t0" })));
+    await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(2));
+    await screen.findByText("Claude Code is answering…");
+    expect(panel()).toContain("src/widget.ts:7");
+  });
+});
+
 describe("a start that failed", () => {
   const starts = (): unknown[] => server.of("POST", "conversations").map(({ body }) => body.start);
+
+  it.each([
+    ["snapshot", { error: "Changed.", code: "snapshot-changed", snapshotId: "snap-2" }],
+    ["scope", { error: "Moved on.", code: "ai-view-changed" }],
+  ])("is not sent again once the %s is another: the lines are picked anew", async (_, refused) => {
+    const refresh = vi.spyOn(actions, "refresh").mockResolvedValue(undefined);
+    server.conversation = makeConversation({ over: "The one before." });
+    show();
+    await screen.findByText("The one before.");
+    server.next("conversations", () => Response.json(refused, { status: 409 }));
+    act(() => explainLines(SUBJECT));
+    expect((await screen.findByRole("alert")).textContent).toContain("select the lines again");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    fireEvent.click(button("Refresh"));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await screen.findByText("The one before.");
+    expect(starts()).toHaveLength(1);
+    refresh.mockRestore();
+  });
+
+  it("can be dismissed, which leads back to the conversation before it", async () => {
+    server.conversation = makeConversation({ over: "The one before." });
+    show();
+    await screen.findByText("The one before.");
+    server.next("conversations", () => Response.json({ error: "Busy." }, { status: 429 }));
+    act(() => explainLines(SUBJECT));
+    await screen.findByText("Busy.");
+    fireEvent.click(button("Dismiss"));
+    await screen.findByText("The one before.");
+  });
 
   it("is sent again as it was when no answer came, so that it is paid once", async () => {
     server.next("conversations", () => Promise.reject(new TypeError("offline")));
@@ -189,7 +301,7 @@ describe("a start that failed", () => {
     expect(new Set(starts()).size).toBe(1);
   });
 
-  it("is asked anew when it was refused, and says why it was", async () => {
+  it("is the same one also after it was refused, and says why it was", async () => {
     show();
     await waitFor(() => expect(panel()).toContain("Select lines"));
     server.next("conversations", () =>
@@ -199,7 +311,8 @@ describe("a start that failed", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Too much runs already.");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await screen.findByText("Claude Code is answering…");
-    expect(new Set(starts()).size).toBe(2);
+    expect(starts()).toHaveLength(2);
+    expect(new Set(starts()).size).toBe(1);
   });
 });
 
@@ -241,6 +354,19 @@ describe("going on with it", () => {
     scrolled.mockRestore();
   });
 
+  it("goes on once the answer is whole, whether or not the conversation can be read again", async () => {
+    await asking();
+    await waitFor(() => expect(server.of("GET", "conversations/c1")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "Why?" } });
+    expect(button("Ask").disabled).toBe(true);
+    server.next("conversations/c1", () => Response.json({ error: "Not now." }, { status: 400 }));
+    await send({ kind: "text", text: "One." }, { kind: "end", outcome: "done" });
+    await screen.findByText(/Not now\./);
+    expect(button("Ask").disabled).toBe(false);
+    fireEvent.click(button("Try again"));
+    await waitFor(() => expect(screen.queryByText(/Not now\./)).toBeNull());
+  });
+
   it("a question that failed stays, and is the same one until it is changed", async () => {
     await answered();
     const fail = () => Response.json({ error: "Busy." }, { status: 429 });
@@ -274,7 +400,18 @@ describe("going on with it", () => {
   });
 
   it("says so once the change moved on, and leads to no line of another version", async () => {
-    server.conversation = makeConversation({ resolution: "older" });
+    server.conversation = makeConversation({
+      resolution: "older",
+      turns: [
+        {
+          id: "t1",
+          question: null,
+          state: "ended",
+          records: [{ seq: 1, kind: "end", outcome: "done" }],
+          lastSeq: 1,
+        },
+      ],
+    });
     show();
     await screen.findByText(/earlier version of the change/);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: /widget/ }).disabled).toBe(true);

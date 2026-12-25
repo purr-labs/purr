@@ -14989,8 +14989,10 @@ export const startServer = async ({
     },
 
     /** Asks the provider a short question, which costs what any other does. */
-    "POST /api/ai/test": async (_url, body): Promise<AiTestResult> =>
-      await aiSettings().test(providerBodyOf(body).provider),
+    "POST /api/ai/test": async (_url, body): Promise<AiTestResult> => {
+      const { provider, expected } = providerBodyOf(body);
+      return await aiSettings().test(provider, expected);
+    },
 
     "POST /api/storage/import": async (): Promise<{ copied: string[]; kept: string[] }> => {
       const host = account.host().host;

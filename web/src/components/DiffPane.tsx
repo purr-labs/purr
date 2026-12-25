@@ -5635,6 +5635,7 @@ const HunkHead = ({
   const isCommitSurface = surface.kind === "commit";
   const panelId = useContext(PanelIdContext);
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
+  const sliceScope = useContext(SliceScopeContext);
   const aiReady = useAiReady();
 
   const { changed: totalChanged, left } = isCommitSurface
@@ -5712,7 +5713,7 @@ const HunkHead = ({
                 onClick={(event) => {
                   event.stopPropagation();
                   const lines = changedLinesOf(hunk);
-                  if (lines !== null) explainLines({ path, ...lines });
+                  if (lines !== null) explainLines({ path, ...lines }, sliceScope);
                 }}
               >
                 Explain

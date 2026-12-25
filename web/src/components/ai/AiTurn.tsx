@@ -201,6 +201,19 @@ export const AiTurnView = ({
   const stopping = running && (stop.isPending || stop.isSuccess || turn.state === "stopping");
   const doing = entries.findLast((entry) => entry.kind === "activity" && entry.state === "running");
   const ended = outcome === null ? null : ENDED[outcome];
+  const stopButton = (
+    <Button
+      size="sm"
+      disabled={stopping}
+      onClick={() =>
+        stop.mutate(turn.id, {
+          onError: (reason) => failureToast("Couldn't stop the answer", reason),
+        })
+      }
+    >
+      Stop
+    </Button>
+  );
   return (
     <Stack gap="4">
       {turn.question !== null && <div className={questionClass}>{turn.question}</div>}
@@ -241,17 +254,7 @@ export const AiTurnView = ({
             size="sm"
             inline
           />
-          <Button
-            size="sm"
-            disabled={stopping}
-            onClick={() =>
-              stop.mutate(turn.id, {
-                onError: (reason) => failureToast("Couldn't stop the answer", reason),
-              })
-            }
-          >
-            Stop
-          </Button>
+          {stopButton}
         </Flex>
       )}
       {running && error !== null && (
@@ -259,9 +262,12 @@ export const AiTurnView = ({
           <Text size="caption" tone="danger" role="alert">
             {aiErrorText(error)}
           </Text>
-          <Button size="sm" onClick={followAgain}>
-            Try again
-          </Button>
+          <Flex css={{ gap: "2" }}>
+            <Button size="sm" onClick={followAgain}>
+              Try again
+            </Button>
+            {stopButton}
+          </Flex>
         </Flex>
       )}
       {!running && (

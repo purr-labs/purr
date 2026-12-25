@@ -2,7 +2,7 @@ import type { AiPlace, AiView } from "@purr/api-types";
 import { describe, expect, it } from "vitest";
 
 import { makeCommit, makeFile, makeSession } from "../test/fixtures.tsx";
-import { destinationOf, isOlderView } from "./aiPlaces.ts";
+import { destinationOf, viewStateOf } from "./aiPlaces.ts";
 
 const session = makeSession({
   commits: [makeCommit({ oid: "c1" })],
@@ -51,9 +51,11 @@ describe("where a place in an answer leads", () => {
 });
 
 describe("whether the view asked about has moved on", () => {
-  it("tells by its token, and says no while it cannot tell", () => {
-    expect(isOlderView(session, view)).toBe(false);
-    expect(isOlderView(session, { ...view, resolution: "older" })).toBe(true);
-    expect(isOlderView(session, { ...view, scope: "since:unknown" })).toBe(false);
+  it("tells by its token, a commit that left the change included, and when it cannot tell", () => {
+    expect(viewStateOf(session, view)).toBe("same");
+    expect(viewStateOf(session, { ...view, resolution: "older" })).toBe("older");
+    expect(viewStateOf(session, { ...view, scope: "a".repeat(40) })).toBe("older");
+    const since = `since:${"a".repeat(40)}`;
+    expect(viewStateOf(session, { ...view, scope: since })).toBe("unknown");
   });
 });

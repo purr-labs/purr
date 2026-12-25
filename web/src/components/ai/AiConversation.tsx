@@ -2,12 +2,12 @@
 // it is about and where it shows are the feature's (`ExplainPanel.tsx`).
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { sva } from "styled-system/css";
-import { MAX_AI_QUESTION_CHARS, type AiConversation } from "@purr/api-types";
+import { MAX_AI_QUESTION_CHARS, type AiConversation, type AiTurn } from "@purr/api-types";
 
 import { Button, Notice, Text } from "@/ui";
-import { isOlderView } from "../../lib/aiPlaces.ts";
+import { viewStateOf } from "../../lib/aiPlaces.ts";
 import { useSession } from "../../queries.ts";
-import { aiErrorText, useReplyToAi, type AiOwner } from "../../queries/ai.ts";
+import { aiErrorText, useAiTurnRuns, useReplyToAi, type AiOwner } from "../../queries/ai.ts";
 import { ButtonProgress } from "../Spinner.tsx";
 import { AiTurnView } from "./AiTurn.tsx";
 
@@ -64,12 +64,14 @@ const classes = conversationRecipe();
 const ReplyBox = ({
   owner,
   conversation,
-  running,
+  last,
 }: {
   owner: AiOwner;
   conversation: string;
-  running: boolean;
+  /** The turn a reply comes after. */
+  last: AiTurn;
 }): ReactNode => {
+  const running = useAiTurnRuns(owner, conversation, last);
   const [text, setText] = useState("");
   const reply = useReplyToAi(owner, conversation);
   // Asked again with the same id while it is the same question: it may have got there.
@@ -140,7 +142,7 @@ export const AiConversationView = ({
   }, [last]);
   return (
     <>
-      {session && isOlderView(session, conversation) && (
+      {session && viewStateOf(session, conversation) === "older" && (
         <Notice role="status">
           This is about an earlier version of the change. Select the lines again to ask about the
           current one.
@@ -153,14 +155,9 @@ export const AiConversationView = ({
           </div>
         ))}
       </div>
-      {over === null ? (
-        <ReplyBox
-          owner={owner}
-          conversation={conversation.id}
-          running={last !== undefined && last.state !== "ended"}
-        />
-      ) : (
-        <Notice role="status">{over}</Notice>
+      {over !== null && <Notice role="status">{over}</Notice>}
+      {over === null && last !== undefined && (
+        <ReplyBox owner={owner} conversation={conversation.id} last={last} />
       )}
     </>
   );

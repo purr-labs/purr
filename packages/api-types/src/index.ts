@@ -5841,6 +5841,8 @@ export interface AiAgentChange {
   command?: string;
   /** The command the user confirms, as they were shown it. */
   confirmed?: string;
+  /** The command the page shows: the change is refused when another is set by now. */
+  expected?: string;
 }
 
 /** `PUT /api/ai/key`. The first one saved also chooses its provider, when nobody is. */
@@ -5857,6 +5859,8 @@ export interface AiVendorBody {
 /** `POST /api/ai/test`. */
 export interface AiProviderBody {
   provider: AiProviderId;
+  /** An agent's command as the page shows it: another one is not tested in its place. */
+  expected?: string;
 }
 
 /** `POST /api/ai/test`: whether the provider answered a short question. */

@@ -47,7 +47,11 @@ const settingsBody = z.strictObject({
   agents: z
     .partialRecord(
       agent,
-      z.strictObject({ command: z.string().optional(), confirmed: z.string().optional() }),
+      z.strictObject({
+        command: z.string().optional(),
+        confirmed: z.string().optional(),
+        expected: z.string().optional(),
+      }),
     )
     .optional(),
 });
@@ -56,7 +60,10 @@ const keyBody: z.ZodType<AiKeyBody> = z.strictObject({ provider: vendor, key: z.
 
 const vendorBody: z.ZodType<AiVendorBody> = z.strictObject({ provider: vendor });
 
-const providerBody: z.ZodType<AiProviderBody> = z.strictObject({ provider });
+const providerBody: z.ZodType<AiProviderBody> = z.strictObject({
+  provider,
+  expected: z.string().optional(),
+});
 
 const bodyAs = <Body>(schema: z.ZodType<Body>, body: unknown): Body => {
   const parsed = schema.safeParse(body);

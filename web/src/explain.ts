@@ -13,9 +13,12 @@ import { isSide, setInspectorTab, toast, useUi } from "./store.ts";
 /** The feature's id, and its tab's. */
 export const EXPLAIN = "explain";
 
-/** Asks about `subject` in the view on screen, and shows the answer. */
-export const explainLines = (subject: AiExplainSubject): void => {
-  const { pr, scope } = useUi.getState();
+/** Asks about `subject` as `scope` shows it, and shows the answer. */
+export const explainLines = (
+  subject: AiExplainSubject,
+  scope: string = useUi.getState().scope,
+): void => {
+  const { pr } = useUi.getState();
   const session = getSessionNow();
   if (!pr || !session?.snapshotId) return;
   setInspectorTab(EXPLAIN);
