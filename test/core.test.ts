@@ -20,6 +20,7 @@ import {
   fileContentAt,
   commitMeta,
   grepAtRev,
+  grepFilesAtRev,
   grepRecordsAtRev,
   gitOrNull,
   GrepError,
@@ -886,6 +887,45 @@ void test("grepRecordsAtRev reads a last record that has no newline", async (t) 
   const records = [];
   for await (const record of grepRecordsAtRev("HEAD", ["-e", "text"])) records.push(record);
   assert.deepEqual(records, [{ path: "f", line: 1, text: "text" }]);
+});
+
+void test("grepRecordsAtRev keeps at most maxTextBytes of a line and reads on", async (t) => {
+  const root = tmpDir(t, "purr-grep-cap-");
+  shell(root, "git init -q -b main");
+  // The cap falls inside the second byte pair of "é"; the long line spans many stdout chunks.
+  writeFileSync(join(root, "a.txt"), `hit é${"x".repeat(1_000_000)}\nhit b\nhit cd\n`);
+  shell(root, "git add -A && git -c user.email=t@t -c user.name=t commit -qm lines");
+  const records = [];
+  const options = { dir: root, maxTextBytes: 5 };
+  for await (const record of grepRecordsAtRev("HEAD", ["-e", "hit"], options)) records.push(record);
+  assert.deepEqual(records, [
+    { path: "a.txt", line: 1, text: "hit ", cut: true },
+    { path: "a.txt", line: 2, text: "hit b" },
+    { path: "a.txt", line: 3, text: "hit c", cut: true },
+  ]);
+});
+
+void test("grepRecordsAtRev reads the lines around each match, group separators left out", async (t) => {
+  const { root, head } = manyLinesRepo(t);
+  const seen: string[] = [];
+  const args = ["-e", "line 10", "-e", "line 20"];
+  const options = { dir: root, linesBefore: 1, linesAfter: 2 };
+  for await (const { path, line, text } of grepRecordsAtRev(head, args, options)) {
+    seen.push(`${path}:${String(line)}:${text}`);
+  }
+  assert.deepEqual(
+    seen,
+    [9, 10, 11, 12, 19, 20, 21, 22].map((n) => `lines.txt:${String(n + 1)}:line ${String(n)}`),
+  );
+});
+
+void test("the greps read their records whatever the user's git config prints", async (t) => {
+  const { root, head } = manyLinesRepo(t);
+  shell(root, "git config grep.column true && git config color.grep always");
+  assert.deepEqual(await grepFilesAtRev(head, ["-e", "line"], { dir: root }), ["lines.txt"]);
+  assert.deepEqual(await grepLines(head, ["-e", "line 20"], { dir: root }), [
+    ["lines.txt", 21, "line 20"],
+  ]);
 });
 
 void test("grepAtRev resolves with no lines when nothing matches — not an error", async (t) => {
