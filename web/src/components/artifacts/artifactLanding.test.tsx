@@ -25,7 +25,7 @@ import { ARTIFACT_MARKDOWN_PREVIEW_CHARS } from "../../lib/artifacts.ts";
 import { cancelNav } from "../../navTransaction.ts";
 import { artifactContentKey, artifactsKey, authKey } from "../../queries/keys.ts";
 import { queryClient } from "../../queryClient.ts";
-import { useUi } from "../../store.ts";
+import { openArtifact, useUi } from "../../store.ts";
 import {
   fixtureRef,
   makeArtifact,
@@ -536,6 +536,15 @@ describe("going on from there", () => {
     await waitFor(() => expect(bar()).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Previous artifact" }));
     expect(await screen.findByText("retry one")).toBeTruthy();
+    expect(bar()).toBeNull();
+  });
+
+  it("has no bar for the same artifact opened from its card", async () => {
+    show({ two: EVERY });
+    open("two", 5);
+    await waitFor(() => expect(bar()).toBeTruthy());
+    act(() => void openArtifact("two"));
+    await settle();
     expect(bar()).toBeNull();
   });
 

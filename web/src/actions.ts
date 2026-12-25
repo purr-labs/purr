@@ -6358,15 +6358,18 @@ export const openDiscussionResult = (
       cancelNav();
       openReviewDrawer("review-body");
       return;
-    case "artifact":
-      openArtifact(target.key, target.fingerprint);
+    case "artifact": {
+      const request = openArtifact(target.key, target.fingerprint);
       artifactFind.reveal({
         locator: pr.locator,
         id: target.fingerprint,
         to: artifactPlaceOf(target),
         spec,
+        // The one owner of what was asked: given up, it opens no artifact later either.
+        cancelled: () => clearArtifactsOpenKey(request),
       });
       return;
+    }
   }
 };
 

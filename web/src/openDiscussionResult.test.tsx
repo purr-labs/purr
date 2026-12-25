@@ -39,6 +39,7 @@ import { diffQuery } from "./queries/diff.ts";
 import { diffKey, notesKey, reviewKey, sessionKey } from "./queries.ts";
 import { clearFlashTimer } from "./reviewNavigation.ts";
 import {
+  openArtifact,
   openNoteForm,
   openSearch,
   setInspectorTab,
@@ -1731,6 +1732,8 @@ describe("going to an artifact", () => {
       ["another tab while it loads", false, () => setInspectorTab("notes")],
       ["another tab after it failed", true, () => setInspectorTab("notes")],
       ["closing the Inspector", false, () => toggleInspector()],
+      ["another file", false, () => useUi.setState({ path: "src/other.ts" })],
+      ["another scope", false, () => useUi.setState({ scope: "all" })],
       [
         "another PR",
         false,
@@ -1756,6 +1759,15 @@ describe("going to an artifact", () => {
       if (fails) expect(await screen.findByText(/Couldn't load artifacts/)).toBeTruthy();
       act(leave);
       await waitFor(() => expect(request()).toBeNull());
+    });
+
+    it("takes back only its own request, not a newer one", async () => {
+      show({});
+      await ask();
+      act(() => void openArtifact("art2"));
+      act(() => useUi.setState({ path: "src/other.ts" }));
+      await settle();
+      expect(request()).toMatchObject({ key: "art2" });
     });
 
     it("is forgotten when the sign-in screen takes the PR's place", async () => {

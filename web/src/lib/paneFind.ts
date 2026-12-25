@@ -230,6 +230,8 @@ export interface RevealRequest<To> extends Destination<To> {
   readonly locator: string;
   /** What the bar opens with; null only scrolls to the place. */
   readonly spec: SearchQuerySpec | null;
+  /** Told when it is given up before it went there: takes back what was asked for it elsewhere. */
+  readonly cancelled?: () => void;
 }
 
 /** Where a destination is in the text as displayed. */
@@ -575,9 +577,10 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
   /** Gives the reveal up. A bar that was open goes on with its own query. */
   const cancelReveal = (): void => {
     if (!revealing) return;
-    const { tx } = revealing;
+    const { request, tx } = revealing;
     revealing = null;
     endNav(tx, "cancelled");
+    request.cancelled?.();
     publish({ destination: null });
     if (snapshot.open) matchOnFrame();
     else stop();

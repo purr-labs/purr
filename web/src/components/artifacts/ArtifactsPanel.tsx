@@ -175,7 +175,11 @@ export const ArtifactsPanel = (): ReactNode => {
     const row = data?.artifacts.find((artifact) => artifact.key === requestedKey);
     if (row === undefined && !isFetchedAfterMount) return; // a fresher answer is on its way
     if (fingerprint === undefined) {
-      if (row !== undefined) setPick(selectionOf(row));
+      if (row !== undefined) {
+        // It isn't what a search result went to.
+        artifactFind.leave();
+        setPick(selectionOf(row));
+      }
     } else {
       if (data === undefined) return;
       // What the search went by: it names the matched version when this scope's list doesn't.
