@@ -21,6 +21,7 @@ import { type DesktopMessage, desktopMessageLine, knownBinDirs } from "./desktop
 import { createGitHubContext } from "./github.ts";
 import { selectHost } from "./account/hostSelection.ts";
 import { createShutdown, type LaunchedWeb, launchWeb } from "./launch.ts";
+import { pageSecretOf } from "./server.ts";
 import { probeShell, resolveGhPath, shellCandidates } from "./shellPath.ts";
 import { createDisposerScope, type DisposerScope } from "./cache.ts";
 import { DESKTOP_INSTANCE, load as loadUiState } from "./uiState.ts";
@@ -151,5 +152,5 @@ if (address === null || typeof address === "string") {
   if (storedTheme === "light" || storedTheme === "dark") {
     await send({ kind: "theme", theme: storedTheme });
   }
-  await send({ kind: "ready", port: address.port });
+  await send({ kind: "ready", port: address.port, page: pageSecretOf(server) });
 }

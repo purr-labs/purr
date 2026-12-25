@@ -9,7 +9,8 @@ export const DESKTOP_MESSAGE_PREFIX = "purr-desktop ";
 
 /** What the server tells the native shell, which reads it off the server's stdout. */
 export type DesktopMessage =
-  | { kind: "ready"; port: number }
+  /** `page` is the page secret (`pageSecret.ts`), for the address the window opens. */
+  | { kind: "ready"; port: number; page: string }
   /** `message` is the dialog text; the server exits 1 right after. */
   | { kind: "fatal"; message: string }
   /**

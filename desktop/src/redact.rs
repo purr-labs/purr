@@ -21,7 +21,6 @@ fn registry() -> &'static Mutex<Vec<String>> {
 
 /// Adds `secret` to the registry, so that `redact` removes it from now on.
 /// Surrounding whitespace is not part of the secret.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn register(secret: &str) {
     let secret = secret.trim();
     if secret.len() < MIN_SECRET_LEN {

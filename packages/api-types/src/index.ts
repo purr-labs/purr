@@ -2243,6 +2243,14 @@ export interface PrRefPayload {
  */
 export const CLIENT_PROTOCOL_HEADER = "X-Purr-Client";
 
+/**
+ * The header a page names the server's page secret in: the AI routes answer no request without
+ * it. The page has it from the address purr opened it at, whose fragment carries it as
+ * `PAGE_SECRET_PARAM`.
+ */
+export const PAGE_SECRET_HEADER = "X-Purr-Page";
+export const PAGE_SECRET_PARAM = "purr-page";
+
 /** The protocol this build's client speaks: PRs named by locator, identities by identity key. */
 export const CLIENT_PROTOCOL = "2";
 
@@ -5725,6 +5733,8 @@ export interface AiStarted {
 
 /** Why a request about a conversation was refused. */
 export type AiRefusalCode =
+  /** The page is not one this purr opened: it named no page secret, or an old one. */
+  | "ai-unknown-page"
   /** No provider is set up. */
   | "ai-not-set-up"
   | "ai-unknown-feature"

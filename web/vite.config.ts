@@ -3,7 +3,7 @@
 // `root` is pinned to this directory so the config works when invoked from
 // the repo root (`vite build --config web/vite.config.ts`). The dev server
 // proxies /api to a locally running purr server: start one on a fixed port
-// (`purr <pr> --port 7777 --no-open`) or point PURR_API at its printed URL.
+// (`purr <pr> --port 7777 --no-open`) or point PURR_API at its address.
 
 import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";

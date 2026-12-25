@@ -2,12 +2,14 @@
 // what ends it. The model is scripted; everything else is the server's own.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
+import type { Server } from "node:http";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import {
   BINDING_INCARNATION_HEADER,
+  PAGE_SECRET_HEADER,
   SERVED_IDENTITY_HEADER,
   type AiConversation,
   type AiConversationsPayload,
@@ -18,7 +20,7 @@ import {
 
 import { createPrOwners } from "../src/prOwners.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
-import { startServer } from "../src/server.ts";
+import { pageSecretOf, startServer } from "../src/server.ts";
 import { withEnv } from "./helpers/env.ts";
 import {
   aborted,
@@ -87,10 +89,11 @@ const aiOf = (ai: FakeAi) => ({
 });
 
 /** A page showing a change at `path`: what it knows of the change, and what it sends. */
-const pageOf = async (path: string) => {
+const pageOf = async (path: string, server: Server) => {
   const opened = await fetch(`${path}/session`);
   const session = await ok<SessionPayload>(opened);
-  const headers: Record<string, string> = { "content-type": "application/json" };
+  const secret = { [PAGE_SECRET_HEADER]: pageSecretOf(server) };
+  const headers: Record<string, string> = { "content-type": "application/json", ...secret };
   for (const [name, from] of [
     ["X-Purr-Account", "X-Purr-Account"],
     ["X-Purr-Identity", SERVED_IDENTITY_HEADER],
@@ -124,7 +127,7 @@ const pageOf = async (path: string) => {
     stream: ({ conversation, turn }: AiStarted, after = 0, init: RequestInit = {}) =>
       fetch(
         `${path}/ai/conversations/${conversation}/turns/${turn}/stream?after=${String(after)}`,
-        init,
+        { ...init, headers: secret },
       ),
   };
 };
@@ -132,7 +135,7 @@ const pageOf = async (path: string) => {
 const pr = async (t: TestContext, ...scripts: Script[]) => {
   const ai = fakeAi(...scripts);
   const s = await startWith(t, "purr-ai-routes-", {}, { ai: aiOf(ai) });
-  return { ai, s, page: await pageOf(s.pr) };
+  return { ai, s, page: await pageOf(s.pr, s.server) };
 };
 
 void test("a PR's conversation: start, follow, reply, read, stop, delete", async (t) => {
@@ -309,7 +312,7 @@ void test("a request that is not well formed is refused before anything is read"
 
 void test("a server with no provider set up says so, and has no conversations", async (t) => {
   const s = await startWith(t, "purr-ai-none-", {});
-  const page = await pageOf(s.pr);
+  const page = await pageOf(s.pr, s.server);
   assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
   await refusedAs(await page.send("POST", page.at, page.asking()), 404, "ai-unknown-feature");
 });
@@ -334,11 +337,13 @@ void test("signing out ends the account's conversations and cuts who follows the
 void test("a PR moved to another identity takes no conversation along", async (t) => {
   const ai = fakeAi(talksUntilStopped);
   const s = await startWith(t, "purr-ai-moved-", { others: [hubot] }, { ai: aiOf(ai) });
-  const page = await pageOf(s.pr);
+  const page = await pageOf(s.pr, s.server);
   const { conversation } = await page.start();
   await s.hook.rebind(s.ref, asHubot);
   await eventually(() => ai.closed === 1, "the model let go");
-  const listed = await fetch(`${s.pr}/ai/conversations/${conversation}`);
+  const listed = await fetch(`${s.pr}/ai/conversations/${conversation}`, {
+    headers: { [PAGE_SECRET_HEADER]: pageSecretOf(s.server) },
+  });
   assert.equal(listed.status, 404);
 });
 
@@ -422,9 +427,12 @@ void test("a local change's conversation needs no account, and goes with its own
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const path = `http://127.0.0.1:${String(address.port)}/api/pr/${encodeURIComponent(LOCATOR)}`;
-  assert.deepEqual(await ok(await fetch(`${path}/ai/conversations`)), { conversations: [] });
+  const before = await fetch(`${path}/ai/conversations`, {
+    headers: { [PAGE_SECRET_HEADER]: pageSecretOf(server) },
+  });
+  assert.deepEqual(await ok(before), { conversations: [] });
 
-  const page = await pageOf(path);
+  const page = await pageOf(path, server);
   assert.equal(page.headers["X-Purr-Account"], undefined);
   const started = await page.start();
   const response = await page.stream(started);

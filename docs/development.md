@@ -37,7 +37,10 @@ the post-merge hook; if hooks aren't set up yet (the hook path is wired up by
 
 For hacking on the web UI, `bun run dev` starts the Vite dev server with hot
 reload; it proxies `/api` to a running purr server — start one on a fixed port
-(`purr <pr> --port 7777 --no-open`), or set `PURR_API` to its printed URL.
+(`purr <pr> --port 7777 --no-open`), or set `PURR_API` to its address, such as
+`http://127.0.0.1:7777` (without the `#purr-page=…` after it, which is a secret).
+The AI features answer only a page purr opened: add that `#purr-page=…` to the
+dev server's own address once, and again after the purr server restarts.
 
 Mermaid diagrams render in a sandboxed frame the purr server serves from the web
 build (`web/dist/mermaid-frame/runtime.js`), so the dev server needs it built

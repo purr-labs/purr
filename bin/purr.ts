@@ -347,6 +347,8 @@ const main = async () => {
           launchTarget,
           port: options.port ? Number(options.port) : 0,
           open: !options["no-open"],
+          // The link holds the page's secret: into a file or a supervisor's log it doesn't go.
+          showLink: process.stdout.isTTY ? (link) => console.log(`  ${link}`) : undefined,
           github: context.github,
           connectivity: context.connectivity,
           account: context.account,
