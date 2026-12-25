@@ -12,6 +12,9 @@ import { markdownBlock, SOURCE_BLOCK_ATTR } from "../markdown.ts";
 import { artifactBlocks, spanInSource, type ArtifactPlace } from "./artifactFind.ts";
 import { markdownPlace } from "./markdownPlace.ts";
 
+/** Every character a mark could be. */
+const EVERY_PRIVATE = String.fromCharCode(...Array.from({ length: 0x1900 }, (_, i) => 0xe000 + i));
+
 const OPTIONS = { repo: "octo/purr", labelVideoLinks: true };
 
 const render = (source: string): HTMLElement => {
@@ -72,6 +75,7 @@ describe("markdownPlace", () => {
   it.each<[string, string, number, string]>([
     ["the second line of a paragraph", "one retry\ntwo **retry** too", 2, "two [retry] too"],
     ["after a link whose address matches", "[a](http://x/b) then retry", 1, "a then [retry]"],
+    ["a word after a reference to a private character", "&#xE000; retry", 1, "\ue000 [retry]"],
     ["a word partly bold", "say re**try** or retry", 1, "say retry or [retry]"],
     [
       "a heading after frontmatter",
@@ -164,9 +168,37 @@ describe("markdownPlace", () => {
     ["markup", "one\n\n<div title='retry'>two</div>", 3, "two"],
     // Search counts no line at a lone CR; the renderer does.
     ["an address below a lone CR", "a\rb\rc\n\n[d](http://retry.example)\n\nlast", 3, "d"],
+    [
+      "an address in a table's cell",
+      "| a | b |\n|---|---|\n| first | [docs](https://retry.example) |\n| x | y |",
+      3,
+      "docs",
+    ],
+    [
+      "a comment in a table's cell",
+      "| a | b |\n|---|---|\n| first | two <!-- retry --> |",
+      3,
+      "two",
+    ],
+    // The mark can't be told from a character the text shows already.
+    ["an address beside &#xE000;", "one\n\n&#xE000; [d](http://retry.example)", 3, "\ue000 d"],
+    ["an address beside &#57344", "one\n\n<div>&#57344 <a href='retry'>d</a></div>", 3, "\ue000 d"],
+    [
+      "a word in a text with every private character",
+      `one\n\n${EVERY_PRIVATE}retry`,
+      3,
+      `${EVERY_PRIVATE}retry`,
+    ],
     ["a fence's language", "one\n\n```retry\ntwo\n```", 3, "two"],
   ])("goes to the block around %s, or the nearest", (_name, source, line, around) => {
     expect(landing(source, line)).toEqual({ around });
+  });
+
+  it("goes by the line where the mark makes another block of it", () => {
+    const source = "see[^1]\n\n[^1]: note\n\nlast";
+    expect(landing(source, 3, { ...plainQuery("^\\[\\^1\\]: "), regex: true })).toEqual({
+      around: "note ↩︎",
+    });
   });
 
   it("goes to the diagram shown in its source's place", () => {

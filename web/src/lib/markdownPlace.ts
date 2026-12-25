@@ -26,11 +26,24 @@ const sourceBlocksIn = (root: Element): SourceBlock[] =>
     return { element, index, from, to };
   });
 
-/** A character `text` doesn't have, from those no font or syntax knows. */
-const unusedCharacter = (text: string): string => {
-  let code = 0xe000;
-  while (text.includes(String.fromCharCode(code))) code += 1;
-  return String.fromCharCode(code);
+/** The private use characters, which no font or syntax knows. */
+const FIRST_PRIVATE = 0xe000;
+const LAST_PRIVATE = 0xf8ff;
+
+/** One that `text` doesn't have, itself or as a character reference; null when it has them all. */
+const unusedCharacter = (text: string): string | null => {
+  const used = new Set<number>();
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= FIRST_PRIVATE && code <= LAST_PRIVATE) used.add(code);
+  }
+  for (const [, hex, decimal] of text.matchAll(/&#(?:x([\da-f]+)|(\d+))/gi)) {
+    used.add(hex === undefined ? Number(decimal) : Number.parseInt(hex, 16));
+  }
+  for (let code = FIRST_PRIVATE; code <= LAST_PRIVATE; code++) {
+    if (!used.has(code)) return String.fromCharCode(code);
+  }
+  return null;
 };
 
 /** `html`'s text as the reader shows it. Nothing in it runs or loads: its document has no window. */
@@ -67,20 +80,27 @@ const blocksOf = (
   };
 };
 
-/** Where the text at `offset` is displayed; null when it isn't. */
+/**
+ * Where the text at `offset` is displayed: `match`, null when it isn't. `index` is the number of
+ * the source block that holds it either way, null when none does.
+ */
 const displayedAt = (
   text: string,
   offset: number,
   sources: readonly SourceBlock[],
   blocks: readonly DisplayedBlock[],
   options: PlainMarkdownOptions,
-): { block: number; start: number } | null => {
+): { index: number | null; match: { block: number; start: number } | null } => {
   const mark = unusedCharacter(text);
+  if (mark === null) return { index: null, match: null };
   const marked = text.slice(0, offset) + mark + text.slice(offset);
-  for (const { index, html } of markdownBlocksHolding(marked, mark, options)) {
+  const holding = markdownBlocksHolding(marked, mark, options);
+  for (const { index, html } of holding) {
     const rendered = blocksOfHtml(html);
     const at = rendered.findIndex((block) => block.text.includes(mark));
     if (at === -1) continue;
+    // Shown twice, it doesn't say which of them is the place.
+    if (rendered.reduce((shown, block) => shown + block.text.split(mark).length - 1, 0) > 1) break;
     const start = rendered[at]!.text.indexOf(mark);
     const wanted = rendered[at]!.text.replace(mark, "");
     if (wanted.trim() === "") continue;
@@ -94,9 +114,11 @@ const displayedAt = (
     };
     // A notice in an image's place can stand in the same line.
     const block = pick((shown) => shown === wanted) ?? pick((shown) => shown.includes(wanted));
-    if (block !== undefined) return { block, start: blocks[block]!.text.indexOf(wanted) + start };
+    if (block !== undefined) {
+      return { index, match: { block, start: blocks[block]!.text.indexOf(wanted) + start } };
+    }
   }
-  return null;
+  return { index: holding[0]?.index ?? null, match: null };
 };
 
 /** The block `line` is in, else the nearest one shown. */
@@ -134,10 +156,13 @@ export const markdownPlace = (
   options: PlainMarkdownOptions,
 ): Landing => {
   const sources = sourceBlocksIn(root);
-  const match = displayedAt(text, offset, sources, blocks, options);
+  const { index: held, match } = displayedAt(text, offset, sources, blocks, options);
   // As the parser counts them, a lone CR ends a line too.
   const line = text.slice(0, offset).match(/\r\n?|\n/g)?.length ?? 0;
-  const index = nearestTo(line, sources)?.index;
+  // The cells of a table's row share its line. A mark can change what is a block: then the line says.
+  const holds = ({ index: at, from, to }: SourceBlock): boolean =>
+    at === held && from <= line && line < to;
+  const index = (sources.find(holds) ?? nearestTo(line, sources))?.index;
   const around = (): Range | null => {
     const element =
       index === undefined ? root : root.querySelector(`[${SOURCE_BLOCK_ATTR}^="${index} "]`);
