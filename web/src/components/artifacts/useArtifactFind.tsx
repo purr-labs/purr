@@ -9,7 +9,7 @@ import {
 
 import { artifactFind, type ArtifactPlace } from "../../lib/artifactFind.ts";
 import { createMatchHold } from "../../lib/matchHold.ts";
-import type { DisplayedBlock, Landing } from "../../lib/paneFind.ts";
+import { uncollapse, type DisplayedBlock, type Landing } from "../../lib/paneFind.ts";
 import { scrollToShow, showSideways } from "../../lib/revealRange.ts";
 import { MatchOverlay } from "../MatchOverlay.tsx";
 
@@ -59,8 +59,14 @@ export const useArtifactFindHost = ({
         const start = scroller.getBoundingClientRect().top + scroller.clientTop;
         const by = scrollToShow(top, bottom, start, start + scroller.clientHeight);
         if (by !== 0) scroller.scrollTop += by;
-        hold.hold(range, again);
+        hold.hold(range, () => {
+          const found = again();
+          // The new text has its details closed again.
+          if (found && !found.collapsed) uncollapse(found, root);
+          return found;
+        });
       },
+      release: hold.release,
       locate: (place, blocks) => latest.current(place, root, blocks),
     });
     return () => {

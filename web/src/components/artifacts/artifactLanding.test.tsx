@@ -507,6 +507,91 @@ describe("going on from there", () => {
     expect(reader().scrollTop).toBe(before + 200);
   });
 
+  describe("in details, when an image's address arrives", () => {
+    const BODY =
+      "![shot](https://github.com/user-attachments/assets/aaaaaaaa-0000-0000-0000-000000000001)\n\n" +
+      "<details>\n<summary>s</summary>\n\nretry\n\n</details>";
+    /** Opens the result; what it returns lets the address arrive, which renders the text again. */
+    const landInside = async (): Promise<() => Promise<void>> => {
+      let mint = (): void => {};
+      const minted = new Promise<Response>((resolve) => {
+        const urls = [{ kind: "minted", url: "/api/asset/1" }];
+        mint = () => resolve(Response.json({ urls }));
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: RequestInfo | URL) =>
+          urlOf(url).endsWith("/asset-urls") ? minted : new Promise<Response>(() => {}),
+        ),
+      );
+      show({ two: BODY });
+      open("two", 6);
+      await waitFor(() => expect(bar()?.textContent).toContain("1 of 1"));
+      const before = document.querySelector("details")!;
+      expect(before.open).toBe(true);
+      return async () => {
+        mint();
+        await waitFor(() => expect(before.isConnected).toBe(false));
+        await settle();
+      };
+    };
+
+    it("opens them again around the match, still in its place", async () => {
+      const arriveNow = await landInside();
+      above = 70;
+      await arriveNow();
+      expect(document.querySelector("details")!.open).toBe(true);
+      landedOn();
+    });
+
+    it("leaves them closed once the reader has acted", async () => {
+      const arriveNow = await landInside();
+      const summary = document.querySelector("summary")!;
+      fireEvent.pointerDown(summary);
+      document.querySelector("details")!.open = false;
+      await arriveNow();
+      expect(document.querySelector("details")!.open).toBe(false);
+    });
+  });
+
+  it.each<[string, () => void]>([
+    ["the bar", () => fireEvent.keyDown(within(bar()!).getByRole("textbox"), { key: "Escape" })],
+    ["the reader's find", () => act(() => artifactFind.leave())],
+  ])("closing %s lets the pane go", async (_name, close) => {
+    show({ two: EVERY });
+    open("two", 5);
+    await waitFor(() => expect(bar()).toBeTruthy());
+    expect(reader().style.overflowAnchor).toBe("none");
+    const top = reader().scrollTop;
+    close();
+    await settle();
+    expect(reader().style.overflowAnchor).toBe("");
+    expect(resized.size).toBe(0);
+    above = 90;
+    act(() => resized.forEach((report) => report([])));
+    expect(reader().scrollTop).toBe(top);
+  });
+
+  it.each<[string, () => void]>([
+    ["scrolls", () => fireEvent.wheel(reader(), { deltaY: 1 })],
+    ["leaves it", () => act(() => artifactFind.leave())],
+  ])("holds a place without a match past its mark, until the reader %s", async (_name, end) => {
+    show({ two: "one\n\n[the docs](http://retry.example)" });
+    open("two", 3);
+    await waitFor(() => expect(marks("place")).toBe(1));
+    await waitFor(() => expect(marks("place")).toBe(0), { timeout: 3000 });
+    const top = reader().scrollTop;
+    above = 60;
+    act(() => resized.forEach((report) => report([])));
+    expect(reader().scrollTop).toBe(top + 60);
+    end();
+    expect(reader().style.overflowAnchor).toBe("");
+    expect(resized.size).toBe(0);
+    above = 0;
+    act(() => resized.forEach((report) => report([])));
+    expect(reader().scrollTop).toBe(top + 60);
+  });
+
   it.each<[string, () => void]>([
     ["the bar", () => fireEvent.keyDown(within(bar()!).getByRole("textbox"), { key: "Escape" })],
     ["the reader", () => fireEvent.click(screen.getByRole("button", { name: "Close artifact" }))],

@@ -257,6 +257,8 @@ export interface FindHost<To> {
   readonly top: () => number;
   /** Scrolls to a match, or to a place that shows none, which `again` finds in a rebuilt page. */
   readonly reveal: (range: Range, again?: () => Range | null) => void;
+  /** The find is closed or left: stops what `reveal` still does to keep its place in view. */
+  readonly release?: () => void;
   /** Finds a place; null when it is gone. `found` is null when matching failed or wasn't asked. */
   readonly locate: (
     to: To,
@@ -458,7 +460,7 @@ const reuseRanges = (old: readonly Range[], found: readonly Range[]): Range[] =>
 };
 
 /** Opens whatever collapsed content holds `range`. */
-const uncollapse = ({ startContainer }: Range, root: Element): void => {
+export const uncollapse = ({ startContainer }: Range, root: Element): void => {
   for (const details of closedDetailsAround(startContainer, root)) details.open = true;
   startContainer.parentElement
     ?.closest("[data-find-collapsed][hidden]")
@@ -643,6 +645,8 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
   /** Takes the bar and its marks away, whatever else is under way. */
   const closeBar = (): void => {
     stop();
+    // First, or the bar going would count as content that moved the match.
+    host?.release?.();
     publish({ open: false, focusSeq: 0, ...NO_MATCHES }, NO_RANGES);
   };
 
@@ -838,6 +842,8 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
       cancelReveal();
       mark(null);
       close();
+      // A place without a match is held with no bar open.
+      host?.release?.();
     },
     reveal: (request) => {
       if (useUi.getState().pr?.locator !== request.locator) return;
