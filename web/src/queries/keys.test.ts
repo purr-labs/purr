@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, QueryObserver, hashKey } from "@tanst
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import type { PrActingPayload, PrRefPayload } from "@purr/api-types";
+import { plainQuery, querySpecKey } from "@purr/search-query";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { queryClient } from "../queryClient.ts";
 import {
@@ -196,6 +197,47 @@ import {
   shapeDisabledKey,
   statusDisabledKey,
 } from "./keys.ts";
+
+describe("a search's options in its key", () => {
+  const pr = testRef(42);
+  const params = {
+    query: plainQuery("foo"),
+    mode: "diff" as const,
+    ctx: 3,
+    scope: "c1..c2",
+    include: "",
+    exclude: "",
+    hideWhitespace: false,
+  };
+  const variants = [
+    params,
+    { ...params, query: { ...params.query, matchCase: true } },
+    { ...params, query: { ...params.query, wholeWord: true } },
+    { ...params, query: { ...params.query, regex: true } },
+    { ...params, include: "src" },
+    { ...params, exclude: "src" },
+  ];
+
+  it("gives the same text with other options or filters a key of its own", () => {
+    const own = variants.map((p) => hashKey(searchKey(pr, "snap-1", p)));
+    expect(new Set(own).size).toBe(variants.length);
+    const repo = variants.map((p) =>
+      hashKey(repoSearchKey(GLOBAL_READ_SCOPE, "o/r", "c1", "first", p)),
+    );
+    expect(new Set(repo).size).toBe(variants.length);
+  });
+
+  it("leaves its scope and snapshot where they are read", () => {
+    for (const p of variants) {
+      expect(keyScope(searchKey(pr, "snap-1", p))).toBe("c1..c2");
+      expect(keySnapshotId(searchKey(pr, "snap-1", p))).toBe("snap-1");
+      // A commit's search has neither: the commit is its scope.
+      const repo = repoSearchKey(GLOBAL_READ_SCOPE, "o/r", "c1", "first", p);
+      expect(keyScope(repo)).toBeNull();
+      expect(keySnapshotId(repo)).toBeNull();
+    }
+  });
+});
 
 describe("Contract 1 hierarchical query key shapes", () => {
   const pr: PrRefPayload = {
@@ -619,14 +661,27 @@ describe("Contract 1 hierarchical query key shapes", () => {
     expect(prSearchPrefix).toEqual(["global", "pr-search"]);
     expect(
       searchKey(pr, "snap-1", {
-        q: "foo",
+        query: plainQuery("foo"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: true,
       }),
-    ).toEqual(["pr", "L42", "search", "snap-1", "foo", "diff", null, "head", null, true]);
+    ).toEqual([
+      "pr",
+      "L42",
+      "search",
+      "snap-1",
+      querySpecKey(plainQuery("foo")),
+      "diff",
+      null,
+      "head",
+      "",
+      "",
+      true,
+    ]);
     expect(searchPrefix(pr)).toEqual(["pr", "L42", "search"]);
     expect(
       definitionKey(pr, "snap-1", {
@@ -642,33 +697,60 @@ describe("Contract 1 hierarchical query key shapes", () => {
     expect(definitionDisabledKey()).toEqual(["pr", "none", "definition"]);
     expect(
       repoSearchKey(GLOBAL_READ_SCOPE, "owner/repo", "oid1", "first", {
-        q: "foo",
+        query: plainQuery("foo"),
         mode: "context",
         ctx: 2,
         scope: "head",
-        path: "src/",
+        include: "./src/",
+        exclude: "",
         hideWhitespace: true,
       }),
-    ).toEqual(["repo", "owner/repo", "search", "oid1", "", "foo", "context", 2, "src/", true]);
+    ).toEqual([
+      "repo",
+      "owner/repo",
+      "search",
+      "oid1",
+      "",
+      querySpecKey(plainQuery("foo")),
+      "context",
+      2,
+      "./src/",
+      "",
+      true,
+    ]);
     // The first parent reads the same whether it is named "first" or left out;
     // the scope is not part of a commit search (the commit is the scope).
     expect(
       repoSearchKey(GLOBAL_READ_SCOPE, "owner/repo", "oid1", "", {
-        q: "foo",
+        query: plainQuery("foo"),
         mode: "repo",
         ctx: 2,
         scope: "since:abc",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: true,
       }),
-    ).toEqual(["repo", "owner/repo", "search", "oid1", "", "foo", "repo", null, null, null]);
+    ).toEqual([
+      "repo",
+      "owner/repo",
+      "search",
+      "oid1",
+      "",
+      querySpecKey(plainQuery("foo")),
+      "repo",
+      null,
+      "",
+      "",
+      null,
+    ]);
     expect(
       repoSearchKey(GLOBAL_READ_SCOPE, "owner/repo", "oid1", "p2", {
-        q: "foo",
+        query: plainQuery("foo"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       })[4],
     ).toBe("p2");
@@ -884,11 +966,12 @@ describe("key matchers", () => {
     expect(
       keySnapshotId(
         searchKey(pr, "snap-1", {
-          q: "foo",
+          query: plainQuery("foo"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: true,
         }),
       ),
@@ -1453,11 +1536,12 @@ describe("matchers table test across all keys.ts exports", () => {
     {
       name: "searchKey",
       key: searchKey(pr, "snap-1", {
-        q: "foo",
+        query: plainQuery("foo"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: true,
       }),
       expectedArea: "search",
@@ -1515,11 +1599,12 @@ describe("matchers table test across all keys.ts exports", () => {
     {
       name: "repoSearchKey",
       key: repoSearchKey(GLOBAL_READ_SCOPE, "o/r", "c1", "first", {
-        q: "foo",
+        query: plainQuery("foo"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: true,
       }),
       expectedArea: "search",
@@ -2126,11 +2211,12 @@ describe("every accessor output starts with its hierarchy root", () => {
     historyPrefix(pr),
     historyPrefix(pr, "snap-1"),
     searchKey(pr, "snap-1", {
-      q: "q",
+      query: plainQuery("q"),
       mode: "diff",
       ctx: 3,
       scope: "head",
-      path: null,
+      include: "",
+      exclude: "",
       hideWhitespace: false,
     }),
     searchPrefix(pr),
@@ -2216,11 +2302,12 @@ describe("every accessor output starts with its hierarchy root", () => {
       column: 0,
     }),
     repoSearchKey(GLOBAL_READ_SCOPE, "o/r", "c1", "first", {
-      q: "q",
+      query: plainQuery("q"),
       mode: "repo",
       ctx: 3,
       scope: "head",
-      path: null,
+      include: "",
+      exclude: "",
       hideWhitespace: false,
     }),
     lineBeforeDisabledKey(),
@@ -2630,11 +2717,12 @@ describe("every decoder round-trips every accessor output", () => {
     {
       name: "searchKey",
       key: searchKey(pr, "snap-1", {
-        q: "foo",
+        query: plainQuery("foo"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: true,
       }),
       expected: { family: "search", prKey: "L42", scope: "head", snapshotId: "snap-1" },
@@ -2726,11 +2814,12 @@ describe("every decoder round-trips every accessor output", () => {
     {
       name: "repoSearchKey",
       key: repoSearchKey(GLOBAL_READ_SCOPE, "o/r", "c1", "first", {
-        q: "q",
+        query: plainQuery("q"),
         mode: "repo",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
       expected: { family: "search", prKey: null, scope: null, snapshotId: null },
@@ -3106,11 +3195,12 @@ describe("pr-prefix invalidation reaches all areas of the target PR and nothing 
       lineMapKey(pr1, "snap-1", { rev: "1", path: "a" }, { rev: "2", path: "b" }),
       blobLinesKey(pr1, "snap-1", "rev", "path", 1, 10),
       searchKey(pr1, "snap-1", {
-        q: "test",
+        query: plainQuery("test"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
       commentAnchorKey(

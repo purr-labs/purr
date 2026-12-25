@@ -21,6 +21,7 @@ import { dirname, join, parse } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
+import { plainQuery } from "@purr/search-query";
 import { bundle, copyDemoScenarios, SERVER_ENTRYPOINTS } from "../scripts/build-desktop-sidecar.ts";
 import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -98,7 +99,7 @@ void test("the bundled regex search service matches in its bundled worker", asyn
   );
   const service = bundled.createRegexSearchService();
   t.after(() => service.terminate());
-  const matcher = service.open("/c[a-z]t/i");
+  const matcher = service.open(plainQuery("/c[a-z]t/i"));
   assert.deepEqual(await matcher.match(["a Cat", "dog"]), [{ start: 2, end: 5 }, null]);
   matcher.close();
 });

@@ -1,6 +1,7 @@
 import { configure as configureTestingLibrary } from "@testing-library/react";
 import { runSessionRefresh } from "./sessionMutations.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { plainQuery } from "@purr/search-query";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
@@ -1005,11 +1006,12 @@ describe("snapshot changes across windows (UI)", () => {
                                               )
                                             : family === "search"
                                               ? searchQuery(fixtureRef, "B", {
-                                                  q: "foo",
+                                                  query: plainQuery("foo"),
                                                   mode: "context",
                                                   ctx: 3,
                                                   scope: "head",
-                                                  path: null,
+                                                  include: "",
+                                                  exclude: "",
                                                   hideWhitespace: false,
                                                 })
                                               : family === "checkAnnotations"

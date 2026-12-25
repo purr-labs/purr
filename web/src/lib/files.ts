@@ -302,6 +302,7 @@ export const compilePathFilter = (input: PathFilterInput): CompiledPathFilter =>
         kind: "regex",
         pattern: query,
         ignoreCase: !caseSensitive,
+        wholeWord: false,
         regex: compiled,
       };
       return {

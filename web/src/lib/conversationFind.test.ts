@@ -1,3 +1,4 @@
+import { plainQuery } from "@purr/search-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -60,7 +61,7 @@ const start = async (html: string, query: string): Promise<HTMLElement> => {
   const root = makeRoot(html);
   find.attach(root, reveal);
   find.open();
-  find.typed(query);
+  find.typed(plainQuery(query));
   await settle();
   return root;
 };
@@ -199,7 +200,7 @@ describe("conversation find", () => {
     layOut({ "a retry": 0, "b retry": 10, "c retry": 20 });
     find.attach(root, reveal);
     find.open();
-    find.typed("retry");
+    find.typed(plainQuery("retry"));
     await settle();
     expect(find.ranges().current?.startContainer.textContent).toBe("b retry");
   });
@@ -236,7 +237,7 @@ describe("conversation find", () => {
     const shownName = (): string | null | undefined =>
       find.ranges().current?.startContainer.textContent;
     const type = async (query: string): Promise<void> => {
-      find.typed(query);
+      find.typed(plainQuery(query));
       await settle();
     };
 
@@ -306,6 +307,20 @@ describe("conversation find", () => {
     });
   });
 
+  it("searches again when only an option changes, and not for an equal query", async () => {
+    await start(item("a", "<p>retry Retry</p>"), "Retry");
+    expect(find.getSnapshot().matches).toHaveLength(2);
+    const cased = { ...plainQuery("Retry"), matchCase: true };
+    find.typed(cased);
+    await settle();
+    expect(find.getSnapshot()).toMatchObject({ query: cased, answered: cased });
+    expect(find.getSnapshot().matches.map(({ span }) => span)).toEqual([{ start: 6, end: 11 }]);
+    vi.mocked(matchTexts).mockClear();
+    find.typed({ ...cased });
+    await settle();
+    expect(matchTexts).not.toHaveBeenCalled();
+  });
+
   it("ignores a step while a typed query waits for its answer", async () => {
     await start(item("a", "<p>retry one</p><p>retry two</p>"), "retry");
     reveal.mockClear();
@@ -313,7 +328,7 @@ describe("conversation find", () => {
     vi.mocked(matchTexts).mockImplementationOnce(
       () => new Promise((resolve) => (answer = resolve)),
     );
-    find.typed("/two/");
+    find.typed(plainQuery("/two/"));
     find.next();
     expect(find.getSnapshot().current).toBe(0);
     expect(reveal).not.toHaveBeenCalled();
@@ -328,7 +343,7 @@ describe("conversation find", () => {
     const root = makeRoot(item("a", "<p>retry</p>"));
     const detach = find.attach(root, reveal);
     find.open();
-    find.typed("retry");
+    find.typed(plainQuery("retry"));
     detach();
     find.attach(root, reveal);
     await settle();
@@ -339,17 +354,17 @@ describe("conversation find", () => {
   it("has no answer once detached, also after one with no matches", async () => {
     const detach = find.attach(makeRoot(item("a", "<p>limit</p>")), reveal);
     find.open();
-    find.typed("retry");
+    find.typed(plainQuery("retry"));
     expect(find.getSnapshot().answered).toBeNull();
     await settle();
-    expect(find.getSnapshot()).toMatchObject({ answered: "retry", matches: [] });
+    expect(find.getSnapshot()).toMatchObject({ answered: plainQuery("retry"), matches: [] });
     detach();
     expect(find.getSnapshot().answered).toBeNull();
   });
 
   it("goes to the match of a query typed before the pane was there", async () => {
     find.open();
-    find.typed("retry");
+    find.typed(plainQuery("retry"));
     find.attach(makeRoot(item("a", "<p>retry</p>")), reveal);
     await settle();
     expect(reveal).toHaveBeenCalledOnce();
@@ -439,7 +454,7 @@ describe("conversation find", () => {
     const seen: [boolean, boolean][] = [];
     find.attach(root, () => seen.push([details.open, list.hasAttribute("hidden")]));
     find.open();
-    find.typed("retry");
+    find.typed(plainQuery("retry"));
     await settle();
     find.next();
     find.next();
@@ -465,9 +480,9 @@ describe("conversation find", () => {
     const detach = find.attach(root, reveal);
     find.open();
     late();
-    find.typed("/r/");
+    find.typed(plainQuery("/r/"));
     late();
-    find.typed("/re/");
+    find.typed(plainQuery("/re/"));
     expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
     answers[0]!(found);
     await settle();
@@ -495,7 +510,7 @@ describe("conversation find", () => {
       void answer.then(() => (root.querySelector("p")!.firstChild!.nodeValue = "retry"));
       return answer;
     });
-    find.typed("retry");
+    find.typed(plainQuery("retry"));
     await vi.waitFor(() => expect(find.getSnapshot().current).toBe(0));
     expect(find.ranges().current?.toString()).toBe("retry");
     expect(reveal).toHaveBeenCalledOnce();
@@ -509,7 +524,7 @@ describe("conversation find", () => {
     await start(item("a", "<p>retry</p>"), "/a/");
     expect(find.getSnapshot()).toMatchObject({ timedOut: true, failed: false, current: 0 });
     vi.mocked(matchTexts).mockRejectedValueOnce(new TextMatchError("no worker"));
-    find.typed("/b/");
+    find.typed(plainQuery("/b/"));
     await settle();
     expect(find.getSnapshot()).toMatchObject({
       timedOut: false,
@@ -523,9 +538,9 @@ describe("conversation find", () => {
     const observe = vi.spyOn(MutationObserver.prototype, "observe");
     const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
     const detach = find.attach(makeRoot(item("a", "<p>retry</p>")), reveal);
-    find.typed("retry");
+    find.typed(plainQuery("retry"));
     expect(observe).not.toHaveBeenCalled();
-    expect(matchTexts).not.toHaveBeenCalledWith("retry", ["retry"], expect.anything());
+    expect(matchTexts).not.toHaveBeenCalledWith(plainQuery("retry"), ["retry"], expect.anything());
     find.open();
     expect(observe).toHaveBeenCalledOnce();
     find.close();

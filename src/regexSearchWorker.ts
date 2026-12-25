@@ -1,14 +1,20 @@
-// A `/regex/` search query's matching, off the server's event loop: a pattern that
+// A regex search query's matching, off the server's event loop: a pattern that
 // backtracks catastrophically can hold the thread that runs it for as long as there are
 // lines to match, and only ending the thread stops it. See src/regexSearchService.ts.
 import { parentPort } from "node:worker_threads";
 
-import { matchSpans, parseSearchQuery, type SearchQuery } from "@purr/search-query";
+import {
+  matchSpans,
+  parseSearchQuery,
+  querySpecKey,
+  type SearchQuery,
+  type SearchQuerySpec,
+} from "@purr/search-query";
 
 export interface RegexSearchJob {
   id: number;
-  /** The query as typed (`/re/` or `/re/i`), already validated by the server. */
-  q: string;
+  /** The query, already validated by the server. */
+  q: SearchQuerySpec;
   texts: readonly string[];
   /**
    * Where the matches go as they are found, so those before a line that never finishes
@@ -23,10 +29,11 @@ export interface RegexSearchReply {
   id: number;
 }
 
-let compiled: { q: string; query: SearchQuery } | null = null;
+let compiled: { key: string; query: SearchQuery } | null = null;
 
 parentPort?.on("message", (job: RegexSearchJob) => {
-  if (compiled?.q !== job.q) compiled = { q: job.q, query: parseSearchQuery(job.q) };
+  const key = querySpecKey(job.q);
+  if (compiled?.key !== key) compiled = { key, query: parseSearchQuery(job.q) };
   const { query } = compiled;
   const found = new Int32Array(job.found);
   let count = 0;

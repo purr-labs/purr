@@ -423,7 +423,7 @@ describe("FindBar", () => {
     expect(selectSearchOpen(useUi.getState())).toBe(true);
     expect(selectSearch(useUi.getState())).toMatchObject({
       query: "searchterm",
-      path: "src/custom.ts",
+      include: "./src/custom.ts",
     });
   });
 

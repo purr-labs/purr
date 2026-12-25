@@ -4,7 +4,7 @@
 // never writes to it: `MatchOverlay` draws the marks over the text.
 //
 // While the bar is closed nothing here watches, reads or listens.
-import type { MatchSpan } from "@purr/search-query";
+import { plainQuery, querySpecKey, type MatchSpan, type SearchQuerySpec } from "@purr/search-query";
 
 import { isPaneScrollKey } from "./readerPlace.ts";
 import { matchTexts, TextMatchError, type TextMatches } from "./textMatch.ts";
@@ -182,9 +182,9 @@ export interface MatchRanges {
 
 export interface ConversationFindSnapshot {
   open: boolean;
-  query: string;
+  query: SearchQuerySpec;
   /** The query the matches answer; a regex can take a while to. Null with none answered. */
-  answered: string | null;
+  answered: SearchQuerySpec | null;
   matches: readonly ConversationMatch[];
   /** The current match's position in `matches`; -1 with none. */
   current: number;
@@ -200,7 +200,7 @@ export interface ConversationFind {
   ranges: () => MatchRanges;
   subscribe: (listener: () => void) => () => void;
   open: () => void;
-  typed: (query: string) => void;
+  typed: (query: SearchQuerySpec) => void;
   next: () => void;
   prev: () => void;
   close: () => void;
@@ -383,7 +383,7 @@ const SCROLL_AFTER_INPUT_MS = 250;
 export const createConversationFind = (): ConversationFind => {
   let snapshot: ConversationFindSnapshot = {
     open: false,
-    query: "",
+    query: plainQuery(""),
     focusSeq: 0,
     ...NO_MATCHES,
   };
@@ -442,7 +442,7 @@ export const createConversationFind = (): ConversationFind => {
   };
 
   const show = (
-    query: string,
+    query: SearchQuerySpec,
     read: readonly DisplayedBlock[],
     found: TextMatches,
     root: Element,
@@ -478,7 +478,7 @@ export const createConversationFind = (): ConversationFind => {
     if (!snapshot.open || !host) return;
     const { root } = host;
     const { query } = snapshot;
-    if (query === "") {
+    if (query.text === "") {
       goToFirst = false;
       place = null;
       publish(NO_MATCHES, NO_RANGES);
@@ -597,7 +597,7 @@ export const createConversationFind = (): ConversationFind => {
       if (!wasOpen) start();
     },
     typed: (query) => {
-      if (query === snapshot.query) return;
+      if (querySpecKey(query) === querySpecKey(snapshot.query)) return;
       goToFirst = true;
       publish({ query, timedOut: false, failed: false });
       void match();

@@ -62,7 +62,7 @@ void test("a zero-radius commit search finds the change on line 513 in either mo
   for (const ws of [false, true]) {
     const response = await diffSearch.runSearch(
       await diffSearch.commitSearchSourcesFor(s.root, s.oids[1]!, { ws }),
-      { q: "x", mode: "context", ctx: "0", path: null },
+      { q: "x", mode: "context", ctx: "0" },
     );
     assert.deepEqual(addedHits(response), [513], String(ws));
   }

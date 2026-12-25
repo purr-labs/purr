@@ -14,6 +14,7 @@ import {
   type RegexSearchService,
 } from "../src/regexSearchService.ts";
 import type { DiffFile } from "@purr/api-types";
+import { plainQuery } from "@purr/search-query";
 
 // `^(a+)+$` backtracks exponentially on a run of a's that ends in something else. Bun's
 // engine gives up on one such line after most of a second (as no match), so a file of them
@@ -93,7 +94,7 @@ for (const [mode, fast] of [
     const { value: response, ticks } = await countingTicks(() =>
       runSearch(
         gitSources(base, head, root),
-        { q: SLOW, mode, ctx: null, path: null },
+        { q: SLOW, mode, ctx: null },
         undefined,
         service(t, 400),
       ),
@@ -113,7 +114,7 @@ void test("a regex search that finishes says nothing of a deadline", async (t) =
   const { root, base, head } = buildFixture(t);
   const response = await runSearch(
     gitSources(base, head, root),
-    { q: "/^a{3}$/", mode: "repo", ctx: null, path: null },
+    { q: "/^a{3}$/", mode: "repo", ctx: null },
     undefined,
     service(t, 5_000),
   );
@@ -131,7 +132,7 @@ void test("a plain-text search matches on the event loop, never in the worker", 
   };
   const response = await runSearch(
     gitSources(base, head, root),
-    { q: "aaa", mode: "repo", ctx: null, path: null },
+    { q: "aaa", mode: "repo", ctx: null },
     undefined,
     never,
   );
@@ -147,7 +148,7 @@ void test("an abandoned regex search stops at once with its signal's reason", as
   await assert.rejects(
     runSearch(
       gitSources(base, head, root),
-      { q: SLOW, mode: "repo", ctx: null, path: null },
+      { q: SLOW, mode: "repo", ctx: null },
       controller.signal,
       service(t, 60_000),
     ),
@@ -174,7 +175,7 @@ for (const [kind, q, files] of [
           return loaded;
         },
       },
-      { q, mode: "diff", ctx: null, path: null },
+      { q, mode: "diff", ctx: null },
       controller.signal,
       service(t, 60_000),
     );
@@ -195,7 +196,7 @@ void test("a repo search abandoned while its matches' files load stops with the 
         return {};
       },
     },
-    { q: "aaa", mode: "repo", ctx: null, path: null },
+    { q: "aaa", mode: "repo", ctx: null },
     controller.signal,
     service(t, 60_000),
   );
@@ -204,12 +205,12 @@ void test("a repo search abandoned while its matches' files load stops with the 
 
 void test("the service answers the next search after ending a worker past its deadline", async (t) => {
   const regex = service(t, 300);
-  const slow = regex.open(SLOW);
+  const slow = regex.open(plainQuery(SLOW));
   await assert.rejects(slow.match([SLOW_LINE]), SearchTimedOutError);
   await assert.rejects(slow.match(["aaa"]), SearchTimedOutError, "a timed-out matcher stays so");
   slow.close();
 
-  const next = regex.open("/b+/i");
+  const next = regex.open(plainQuery("/b+/i"));
   assert.deepEqual(await next.match(["abba", "xyz", "B"]), [
     { start: 1, end: 3 },
     null,
@@ -232,7 +233,7 @@ void test("the deadline stops a grep that has given the regex nothing to match y
   const started = Date.now();
   const response = await runSearch(
     gitSources(base, head, root),
-    { q: SLOW, mode: "repo", ctx: null, path: null },
+    { q: SLOW, mode: "repo", ctx: null },
     undefined,
     service(t, 300),
   );
@@ -243,20 +244,20 @@ void test("the deadline stops a grep that has given the regex nothing to match y
 
 void test("a stopped service starts nothing, for a matcher opened before or between its batches", async (t) => {
   const regex = createRegexSearchService({ deadlineMs: 5_000 });
-  const before = regex.open("/c[a-z]t/");
-  const between = regex.open("/c[a-z]t/");
+  const before = regex.open(plainQuery("/c[a-z]t/"));
+  const between = regex.open(plainQuery("/c[a-z]t/"));
   assert.deepEqual(await between.match(["cat"]), [{ start: 0, end: 3 }]);
   await regex.terminate();
   await assert.rejects(before.match(["cat"]), /stopped/);
   await assert.rejects(between.match(["cat"]), /stopped/);
   assert.equal(before.signal.aborted, true);
-  assert.throws(() => regex.open("/c[a-z]t/"), /stopped/);
+  assert.throws(() => regex.open(plainQuery("/c[a-z]t/")), /stopped/);
   t.after(() => regex.terminate());
 });
 
 void test("terminate settles only once a worker a matcher was using has exited", async (t) => {
   const regex = createRegexSearchService({ deadlineMs: 5_000 });
-  const matcher = regex.open(SLOW);
+  const matcher = regex.open(plainQuery(SLOW));
   const batch = matcher.match([SLOW_LINE]).catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 50));
   // The worker's ending is held until released.
@@ -275,4 +276,32 @@ void test("terminate settles only once a worker a matcher was using has exited",
   release.resolve();
   await shutdown;
   await batch;
+});
+
+void test("one worker answers the same text by the options of each search", async (t) => {
+  const postMessage = t.mock.method(Worker.prototype, "postMessage");
+  const regex = service(t, 5_000);
+  const texts = ["foobar", "Foo", "/foo/"];
+  const first = async (options: { matchCase?: true; wholeWord?: true; regex?: true }) => {
+    const matcher = regex.open({ ...plainQuery("/foo/"), ...options });
+    try {
+      return await matcher.match(texts);
+    } finally {
+      matcher.close();
+    }
+  };
+  const foobar = { start: 0, end: 3 };
+  const slashed = { start: 1, end: 4 };
+  for (let round = 0; round < 2; round++) {
+    assert.deepEqual(await first({}), [foobar, null, slashed]);
+    assert.deepEqual(await first({ wholeWord: true }), [null, null, slashed]);
+    assert.deepEqual(await first({ regex: true }), [null, null, { start: 0, end: 5 }]);
+  }
+  const matcher = regex.open({ ...plainQuery("foo"), regex: true });
+  assert.deepEqual(await matcher.match(texts), [foobar, foobar, slashed]);
+  matcher.close();
+  const cased = regex.open({ ...plainQuery("foo"), regex: true, matchCase: true });
+  assert.deepEqual(await cased.match(texts), [foobar, null, slashed]);
+  cased.close();
+  assert.equal(new Set(postMessage.mock.calls.map((call) => call.this)).size, 1);
 });

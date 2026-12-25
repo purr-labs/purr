@@ -224,6 +224,7 @@ describe("validated reads", () => {
         groupByDirectory: "no", // not a boolean
         fileSortDirection: "sideways", // not a SortDirection
         sidebarWidth: "420", // not a number
+        searchToggles: { matchCase: true, wholeWord: "yes" }, // not three booleans
         searchMode: "diff", // valid, to prove the rest isn't just all-or-nothing
         lightTheme: "nonsense", // not a LightFamilyId
         darkTheme: "paper", // a real family id, but a LIGHT one — not a DarkFamilyId
@@ -237,6 +238,7 @@ describe("validated reads", () => {
     expect(global.groupByDirectory).toBeUndefined();
     expect(global.fileSortDirection).toBeUndefined();
     expect(global.sidebarWidth).toBeUndefined();
+    expect(global.searchToggles).toBeUndefined();
     expect(global.searchMode).toBe("diff");
     expect(global.lightTheme).toBeUndefined();
     expect(global.darkTheme).toBeUndefined();

@@ -35,6 +35,13 @@ const toggleRecipe = cva({
         lineHeight: "[22px]",
         borderRadius: "sm",
       },
+      // An icon alone, inside a text input (search's match case, whole word and regex).
+      icon: {
+        width: "[22px]",
+        height: "[20px]",
+        padding: "0",
+        borderRadius: "sm",
+      },
     },
     // Joins a toggle to the control beside it (a toggle and its action): the side that touches
     // loses its radius, and the right half drops the shared border.
@@ -184,7 +191,7 @@ export interface ToggleProps extends Omit<
   onPressedChange?: (pressed: boolean) => void;
   tone?: "solid" | "tint";
   variant?: ButtonVariant;
-  size?: "md" | "sm";
+  size?: "md" | "sm" | "icon";
   attached?: "none" | "left" | "right";
   children?: ReactNode;
   ref?: Ref<HTMLButtonElement>;

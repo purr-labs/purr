@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { plainQuery } from "@purr/search-query";
 import { QueryObserver } from "@tanstack/react-query";
 import { queryClient } from "../queryClient.ts";
 
@@ -170,11 +171,12 @@ describe("the view-moved reaction", () => {
       const hidden = rangeViewKey(fixtureRef, "A", scope, "hidden");
       const marks = marksKey(fixtureRef, "A", scope, "shown");
       const search = searchKey(fixtureRef, "A", {
-        q: "needle",
+        query: plainQuery("needle"),
         mode: "diff",
         ctx: 3,
         scope,
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       });
       const moves = movesKey(fixtureRef, "A", scope);
@@ -258,11 +260,12 @@ describe("the view-moved reaction", () => {
     const range = rangeViewKey(fixtureRef, "A", scope, "shown");
     client.setQueryData(range, makeRangeView({ resolution: "r1" }));
     const key = searchKey(fixtureRef, "A", {
-      q: "needle",
+      query: plainQuery("needle"),
       mode: "diff",
       ctx: 3,
       scope,
-      path: null,
+      include: "",
+      exclude: "",
       hideWhitespace: false,
     });
     client.setQueryData(key, { token: "r1" });

@@ -76,6 +76,7 @@ import {
   isSearchMode,
   persistGlobal,
   persistPr,
+  NO_TOGGLES,
   persistSession,
   readBootWhitespaceMode,
   readGlobal,
@@ -88,6 +89,7 @@ import {
   type PrUiState,
   type ProgressMode,
   type RenderedDiffViewMode,
+  type SearchToggles,
 } from "./lib/uiState.ts";
 import {
   mergeSeenReleaseIds,
@@ -137,10 +139,12 @@ import {
 } from "./lib/threadCollapse.ts";
 import {
   dropSearches,
+  includeOf,
   searchFromView,
   searchTabKey,
   selectSearch,
   selectSearchOpen,
+  selectSearchToggles,
   type SearchTab,
   type SearchTabs,
 } from "./lib/searchTabs.ts";
@@ -817,6 +821,8 @@ export interface UiState extends PrSnapshot {
   searchMode: SearchMode;
   /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
   searchCtx: number;
+  /** Search's remembered options; a prefilled tab may override them (`toggleOverride`). */
+  searchToggles: SearchToggles;
   toast: ToastState | null;
   /** Whether to show CI annotations directly in the diff; persisted, default true. */
   showCiAnnotations: boolean;
@@ -1278,6 +1284,7 @@ export const useUi = create<UiState>(() => ({
   pendingIdentityQuestion: null,
   searchMode: initialSearchMode(),
   searchCtx: initialSearchCtx(),
+  searchToggles: saved.searchToggles ?? NO_TOGGLES,
   toast: null,
   showCiAnnotations: readGlobal().showCiAnnotations ?? true,
   artifactPreviewByDefault: saved.artifactPreviewByDefault ?? false,
@@ -3981,6 +3988,16 @@ export const setSearchMode = (searchMode: SearchMode): void => {
   persistGlobal({ searchMode });
 };
 
+/** The reader changes an option, from those shown: they are remembered, and end a prefill's. */
+export const setSearchToggles = (change: Partial<SearchToggles>): void => {
+  const searchToggles = { ...selectSearchToggles(useUi.getState()), ...change };
+  useUi.setState((state) => ({
+    searchToggles,
+    searches: patchSearch(state, { toggleOverride: null }),
+  }));
+  persistGlobal({ searchToggles });
+};
+
 export const setSearchCtx = (searchCtx: number): void => {
   useUi.setState({ searchCtx });
   persistGlobal({ searchCtx });
@@ -4024,12 +4041,13 @@ export const setOccurrence = (next: OccurrenceState | null): void => {
 };
 
 /**
- * Opens the active tab's search, or refocuses it when open. A `prefill` replaces its query, path
- * and mode, and searches the revision the view shows; without one, a reopened search is as it was.
+ * Opens the active tab's search, or refocuses it when open. A `prefill` replaces its query, files
+ * and mode, turns its options off, and searches the revision the view shows; without one, a
+ * reopened search is as it was.
  */
 export const openSearch = (prefill?: {
   query: string;
-  path: string | null;
+  include: string;
   mode: SearchMode;
 }): void => {
   setDockState((state) => {
@@ -4043,8 +4061,10 @@ export const openSearch = (prefill?: {
       open: true,
       ...(prefill && {
         query: prefill.query,
-        path: prefill.path,
+        include: prefill.include,
+        exclude: "",
         modeOverride: prefill.mode,
+        toggleOverride: NO_TOGGLES,
         scope: state.scope,
         selected: null,
       }),
@@ -4067,15 +4087,15 @@ export const toggleSearch = (): void => {
 export const updateSearch = (patch: Partial<Omit<SearchTab, "open">>): void =>
   useUi.setState((state) => ({ searches: patchSearch(state, patch) }));
 
-export const openSearchSheet = (prefill: { query: string; path: string | null }): void =>
-  openSearch({ ...prefill, mode: "context" });
+export const openSearchSheet = ({ query, path }: { query: string; path: string | null }): void =>
+  openSearch({ query, include: includeOf(path), mode: "context" });
 
 /**
  * Opens the whole-tree search panel pre-filled with `/\bname\b/` (escaped)
  * across all files in the current scope ("Find uses", spec §4).
  */
 export const openFindUses = (name: string): void =>
-  openSearch({ query: findUsesQuery(name), path: null, mode: "repo" });
+  openSearch({ query: findUsesQuery(name), include: "", mode: "repo" });
 
 export const findCurrentStart = (
   state: UiState,
