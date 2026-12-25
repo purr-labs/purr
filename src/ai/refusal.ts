@@ -2,6 +2,10 @@
 import type { AiRefusalCode } from "@purr/api-types";
 
 const REFUSALS: Readonly<Record<AiRefusalCode, { status: number; message: string }>> = {
+  "ai-unknown-page": {
+    status: 403,
+    message: "To use AI, open purr from the app, or at the link it shows in the terminal",
+  },
   "ai-not-set-up": { status: 409, message: "No AI provider is set up" },
   "ai-unknown-feature": { status: 404, message: "purr has no such AI feature" },
   "ai-view-changed": { status: 409, message: "The change moved on; look at it again and retry" },

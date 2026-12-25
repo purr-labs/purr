@@ -31,6 +31,8 @@ export interface LaunchWebOptions {
   port: number;
   /** Whether to `open` the address in the default browser. */
   open: boolean;
+  /** As `StartServerOptions.showLink`: only for a terminal. */
+  showLink?: ((link: string) => void) | undefined;
   /** Shell kind to stamp onto served HTML; "desktop" stamps data-shell="desktop". */
   shell?: "desktop";
   /** Notified whenever `PUT /api/ui-state/global` stores a valid `ThemePref`. */
@@ -122,6 +124,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     launchTarget: options.launchTarget,
     port: options.port,
     open: options.open,
+    showLink: options.showLink,
     shell: options.shell,
     onThemeChange: options.onThemeChange,
     storage,

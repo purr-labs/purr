@@ -6,8 +6,8 @@ import { desktopMessageLine, knownBinDirs, mergePath } from "../src/desktopEnv.t
 
 void test("desktopMessageLine: one prefixed JSON line, even for a multi-line dialog text", () => {
   assert.equal(
-    desktopMessageLine({ kind: "ready", port: 54321 }),
-    'purr-desktop {"kind":"ready","port":54321}\n',
+    desktopMessageLine({ kind: "ready", port: 54321, page: "s3cret" }),
+    'purr-desktop {"kind":"ready","port":54321,"page":"s3cret"}\n',
   );
   assert.equal(
     desktopMessageLine({ kind: "theme", theme: "dark" }),

@@ -20,6 +20,8 @@ import { createAiConversations } from "./ai/conversations.ts";
 import type { Feature } from "./ai/features/feature.ts";
 import type { AiProvider } from "./ai/providers/provider.ts";
 import { createChangeConversations } from "./changeConversations.ts";
+import { AiRefusedError } from "./ai/refusal.ts";
+import { createPageSecret, isPageSecret, openInBrowser, pageLink } from "./pageSecret.ts";
 import { createLocalChanges } from "./localChanges.ts";
 import { legacyKey } from "./providers/github/prKeys.ts";
 import { createPrOwners, type PrOwners } from "./prOwners.ts";
@@ -91,6 +93,7 @@ import {
   CLIENT_OUTDATED,
   CLIENT_PROTOCOL,
   CLIENT_PROTOCOL_HEADER,
+  PAGE_SECRET_HEADER,
   type ThemePref,
 } from "@purr/api-types";
 import {
@@ -425,6 +428,12 @@ export interface TopLayerOptions {
   launchTarget?: string | null;
   port?: number;
   open?: boolean;
+  /**
+   * Shows the reader the link that opens the page with its secret (`pageSecret.ts`), when no
+   * browser is opened on it. Only for a terminal: what purr logs, a file may keep. Without it
+   * the address alone is logged.
+   */
+  showLink?: ((link: string) => void) | undefined;
   /** Shell kind to stamp onto served HTML; "desktop" stamps data-shell="desktop". */
   shell?: "desktop";
   /** Override `process.platform` when stamping `data-platform` on desktop HTML (for tests). */
@@ -542,6 +551,16 @@ export const sessionsOf = (
   server: Server,
   host?: string,
 ): import("./sessions.ts").SessionManager | undefined => testHooksOf(server, host)?.sessions;
+
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: each server's page secret, gone with the server
+const serverPageSecrets = new WeakMap<Server, string>();
+
+/** The secret the page of a running server is opened with (`pageSecret.ts`). */
+export const pageSecretOf = (server: Server): string => {
+  const secret = serverPageSecrets.get(server);
+  if (secret === undefined) throw new Error("not a running purr server");
+  return secret;
+};
 
 /**
  * A purr server: the HTTP server plus its only engine's merge-operation reconciler, service and
@@ -673,6 +692,7 @@ export const startServerWith = async ({
   now = () => Date.now(),
   providers = new Map(),
   ai = { features: [], provider: () => null },
+  showLink,
 }: TopLayerOptions & { engines: readonly EngineOptions[] }): Promise<PurrServer> => {
   // Refused before anything is made: two engines on one host would each take the other's PRs, and
   // an engine that closes ends the downloads it was given.
@@ -766,6 +786,7 @@ export const startServerWith = async ({
     outlineFor: explicitOutlineFor,
     scope: serverScope,
   });
+  const pageSecret = createPageSecret();
   const aiConversations = createAiConversations(ai);
   const conversations = createChangeConversations(aiConversations);
   const stopSweeping = owners.onRelease(() => conversations.sweep());
@@ -1072,6 +1093,14 @@ export const startServerWith = async ({
       const { status, code, error } = clientOutdatedRefusal;
       return sendJson(res, status, { error, code });
     }
+    // Every AI route, a change's or purr's own, answers only the pages purr opened.
+    const asksAi =
+      url.pathname.startsWith("/api/ai/") ||
+      (prPath !== null && "tail" in prPath && prPath.tail.startsWith("ai/"));
+    if (asksAi && !isPageSecret(req.headers[PAGE_SECRET_HEADER.toLowerCase()], pageSecret)) {
+      const { status, code, message } = new AiRefusedError("ai-unknown-page");
+      return sendJson(res, status, { error: message, code });
+    }
     // Images on a surface that reads for no change are judged here, with no account read and
     // nothing minted (`accountFreeAssetUrl`).
     if (req.method === "POST" && GLOBAL_ASSET_URLS_PATH.test(url.pathname)) {
@@ -1264,11 +1293,24 @@ export const startServerWith = async ({
   } else {
     console.log("purr — no PR open; pick one in the UI");
   }
-  console.log(`  ${address}`);
+  const link = pageLink(address, pageSecret);
+  const tellLink =
+    showLink ??
+    (() => {
+      if (shell === "desktop") return;
+      console.log("purr — AI features need the link purr shows when it runs in a terminal");
+    });
+  if (open || !showLink) console.log(`  ${address}`);
   if (open) {
-    const { spawn } = await import("node:child_process");
-    spawn("open", [address], { stdio: "ignore", detached: true }).unref();
+    const removeFile = openInBrowser(link, () => {
+      console.log("purr — no browser opened; open purr yourself");
+      tellLink(link);
+    });
+    serverScope.add(removeFile);
+  } else {
+    tellLink(link);
   }
+  serverPageSecrets.set(server, pageSecret);
   serverEngines.set(server, hosts);
   serverChangeRoutes.set(server, routeCensus);
   // The merge-operation reconciler, service, and in-flight set ride along so tests can drive them.
