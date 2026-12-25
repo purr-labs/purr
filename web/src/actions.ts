@@ -315,6 +315,7 @@ import {
   type ResolvedDraft,
 } from "./lib/drafts.ts";
 import {
+  closeNoteForm,
   adoptPanelLayout,
   beginLineSelection,
   clearArtifactsOpenKey,
@@ -5302,6 +5303,19 @@ const unfinishedNoteScope = (
   })();
 };
 
+const unfinishedNoteLineGone = (path: string, line: number): void =>
+  toast(
+    `${path}:${line} isn't in this pull request's changes as it was when you wrote there. Your unsaved note is kept.`,
+  );
+
+/** Gives up a note form whose rows won't come: the diff it awaited shows others. */
+export const dropAwaitedNoteForm = (): void => {
+  const { noteForm, path } = useUi.getState();
+  if (!noteForm?.awaitsRows) return;
+  closeNoteForm();
+  unfinishedNoteLineGone(noteForm.path ?? path ?? "", noteForm.line);
+};
+
 /** Goes to the line an unfinished note was typed at and opens its form; says so where it can't. */
 const jumpToUnfinishedNote = (
   pr: PrTab,
@@ -5319,9 +5333,7 @@ const jumpToUnfinishedNote = (
       // The reader has gone elsewhere while a diff was asked for.
       if (currentNav() !== nav) return null;
       if (scope === null) {
-        toast(
-          `${path}:${line} isn't in this pull request's changes as it was when you wrote there. Your unsaved note is kept.`,
-        );
+        unfinishedNoteLineGone(path, line);
         return null;
       }
       return {
@@ -5334,9 +5346,11 @@ const jumpToUnfinishedNote = (
         split: options.split,
         afterSelect: () => {
           useUi.setState(({ noteForm: open }) => ({
-            // One the reader has open already stays as it is.
+            // One the diff has open already stays as it is. Another surface's (a trace that search
+            // covers) doesn't show here.
             noteForm:
               open !== null &&
+              open.panelId === undefined &&
               open.side === side &&
               open.line === line &&
               open.content === content &&

@@ -782,6 +782,7 @@ import {
 } from "@tanstack/react-query";
 
 import {
+  dropAwaitedNoteForm,
   addCommentAt,
   commentRefusal,
   addFileComment,
@@ -4910,6 +4911,33 @@ const AwaitedNoteForm = (): null => {
       noteForm ? { noteForm: { ...noteForm, awaitsRows: false } } : {},
     );
   }, [arrived]);
+  return null;
+};
+
+/**
+ * Gives up the note form `path` awaits once its diff is in hand and reads otherwise: a push can
+ * replace the revision while it loads. `file` is what that diff shows of the path.
+ */
+const LostNoteForm = ({
+  path,
+  fetched,
+  file,
+}: {
+  path: string;
+  /** Whether the pane fetches the diff at all: a collapsed large one waits for the reader. */
+  fetched: boolean;
+  file: DiffFile | null;
+}): null => {
+  const { data, isFetching } = useDiff(fetched ? path : null);
+  const revs = data && !isFetching ? data.revs : null;
+  const lost = useUi(({ noteForm }) => {
+    if (revs === null || !noteForm?.awaitsRows || noteForm.content === undefined) return false;
+    const { side, content } = noteForm;
+    return !rowsRead({ side, content }, file, { ...revs, leftCommit: file?.leftCommit ?? null });
+  });
+  useEffect(() => {
+    if (lost) dropAwaitedNoteForm();
+  }, [lost]);
   return null;
 };
 
@@ -10936,6 +10964,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const file =
     diff.data?.files?.find((entry) => entry.displayPath === path) ??
     (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
+  const awaitsNoteForm = useUi(
+    ({ noteForm }) => noteForm?.awaitsRows === true && noteForm.path === path,
+  );
   const markdownMode = useUi((state) => state.markdownDiffMode);
   const viewedKey = dir === null ? path : `dir:${dir}`;
   const hasContent = dir !== null || file !== null || gate.collapsed;
@@ -11031,6 +11062,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         if (!path) return <EmptyState>Select a file</EmptyState>;
         return (
           <FileAnnotationsProvider scope={scope}>
+            {awaitsNoteForm && <LostNoteForm path={path} fetched={!gate.collapsed} file={file} />}
             <FolderMovesContext.Provider value={movesContextValue}>
               <PlaceBlock>
                 <ScopeContextBanner scope={scope} />
