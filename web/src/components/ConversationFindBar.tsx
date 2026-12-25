@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode
 import { Search } from "lucide-react";
 import { css } from "styled-system/css";
 import { IconButton, Tooltip } from "@/ui";
-import { MAX_QUERY_LENGTH, plainQuery, queryProblem, querySpecKey } from "@purr/search-query";
+import { plainQuery, queryProblem, querySpecKey } from "@purr/search-query";
 
 import { conversationFind, type ConversationFindSnapshot } from "../lib/conversationFind.ts";
 import { queryProblemText } from "../lib/searchSheet.ts";
@@ -84,7 +84,6 @@ const OpenBar = ({ onClose, onHeight }: ConversationFindBarProps): ReactNode => 
         input={{
           "aria-label": "Find in conversation",
           "aria-invalid": problem !== null,
-          maxLength: MAX_QUERY_LENGTH,
           value: composition ?? query.text,
           onChange: (e) =>
             composing
