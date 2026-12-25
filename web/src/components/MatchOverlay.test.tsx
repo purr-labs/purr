@@ -8,6 +8,8 @@ import { MatchOverlay } from "./MatchOverlay.tsx";
 const NONE: MatchRanges = { all: [], current: null };
 
 let resized: (() => void) | null = null;
+/** What is watched for its size. */
+const sized = new Set<Element>();
 let readRects: MockInstance<(this: Range) => DOMRectList>;
 /** Each range's client rects; jsdom has no layout. */
 const rects = new Map<Range, DOMRect[]>();
@@ -61,13 +63,15 @@ beforeEach(() => {
       constructor(private readonly callback: () => void) {
         resized = callback;
       }
-      observe(): void {
+      observe(element: Element): void {
+        sized.add(element);
         if (this.frame !== 0) return;
         this.frame = requestAnimationFrame(() => {
           this.end = setTimeout(this.report, 0);
         });
       }
       disconnect(): void {
+        sized.clear();
         cancelAnimationFrame(this.frame);
         clearTimeout(this.end);
         this.frame = 0;
@@ -84,6 +88,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   rects.clear();
+  sized.clear();
   resized = null;
 });
 
@@ -286,7 +291,7 @@ describe("MatchOverlay", () => {
 });
 
 describe("MatchOverlay over many matches", () => {
-  const PANE = 100;
+  let paneHeight = 100;
   /** One line of 10px per match. */
   const LINE = 10;
   let reads = 0;
@@ -296,6 +301,7 @@ describe("MatchOverlay over many matches", () => {
 
   beforeEach(() => {
     observed = new Set();
+    paneHeight = 100;
     vi.stubGlobal(
       "IntersectionObserver",
       class {
@@ -343,8 +349,10 @@ describe("MatchOverlay over many matches", () => {
     const HTML = { __html: html };
     const view = render(<Long ranges={NONE} />);
     scroller = view.getByTestId("scroller");
-    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, PANE));
-    vi.spyOn(scroller, "clientHeight", "get").mockReturnValue(PANE);
+    vi.spyOn(scroller, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, 100, paneHeight),
+    );
+    vi.spyOn(scroller, "clientHeight", "get").mockImplementation(() => paneHeight);
     view.rerender(<Long ranges={{ all: rangesIn(root.current!), current: null }} />);
     return view;
   };
@@ -386,6 +394,46 @@ describe("MatchOverlay over many matches", () => {
     }
     // A binary search's few more for ten times the matches.
     for (const cost of costs.flat()) expect(cost).toBeLessThan(75);
+  });
+
+  it("draws what a taller pane shows, though the text keeps its size", async () => {
+    const view = show(`<pre>${"x".repeat(1_000)}</pre>`, (root) =>
+      characters(root.querySelector("pre")!.firstChild!, 1_000),
+    );
+    await nextFrame();
+    seen([...observed], true);
+    expect(lines(view)).toHaveLength(15);
+    paneHeight = 300;
+    // As a browser reports it: to who watches the pane.
+    if (sized.has(scroller)) resized!();
+    expect(lines(view)).toHaveLength(45);
+  });
+
+  it("measures nothing again that a resize takes out of view, and leaves no box of it", async () => {
+    const view = show(`<pre>${"x".repeat(1_000)}</pre>`, (root) =>
+      characters(root.querySelector("pre")!.firstChild!, 1_000),
+    );
+    await nextFrame();
+    seen([...observed], true);
+    scroller.scrollTop = 5_000;
+    resized!();
+    expect(lines(view)).toEqual(Array.from({ length: 20 }, (_, i) => i - 5));
+    scroller.scrollTop = 0;
+    resized!();
+    expect(lines(view)).toEqual(Array.from({ length: 15 }, (_, i) => i));
+  });
+
+  it("keeps a match across elements while any of what holds it is in view", async () => {
+    const view = show("<pre><strong>re</strong>try</pre>", (root) => {
+      const made = document.createRange();
+      made.setStart(root.querySelector("strong")!.firstChild!, 0);
+      made.setEnd(root.querySelector("pre")!.lastChild!, 3);
+      return [made];
+    });
+    await nextFrame();
+    const inView = (element: Element): boolean => element.tagName !== "STRONG";
+    seen([...observed].filter(inView), true);
+    expect(lines(view)).toEqual([0]);
   });
 
   it("draws the elements in view, in whatever order they are on the page", async () => {
