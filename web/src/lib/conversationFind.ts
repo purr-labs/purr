@@ -73,16 +73,14 @@ export const createConversationFind = (): ConversationFind => {
         scroller,
         top: () => topOf(scroller),
         reveal: (range) => reveal(range),
-        locate: (item, blocks, found) => {
+        locate: (item, blocks) => {
           const element = [...root.querySelectorAll(ITEM)].find((held) => nameOf(held) === item);
           if (!element) return null;
-          const first = blocks.findIndex(
-            (block, i) => block.item === item && (found?.spans[i]?.length ?? 0) > 0,
-          );
-          const block = blocks[first];
+          const block = blocks.findIndex((held) => held.item === item);
+          const until = blocks.findLastIndex((held) => held.item === item) + 1;
           return {
-            match: block ? { block: first, start: found!.spans[first]![0]!.start } : null,
-            origin: block?.range({ start: 0, end: block.text.length }) ?? null,
+            match: block === -1 ? null : { block, start: 0, until },
+            origin: null,
             around: () => {
               const range = root.ownerDocument.createRange();
               range.selectNodeContents(element);

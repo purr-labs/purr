@@ -217,7 +217,7 @@ export interface PaneFindSnapshot<To = unknown> {
   current: number;
   timedOut: boolean;
   failed: boolean;
-  /** There are more than `MAX_FIND_MATCHES`: `matches` holds the first, and the one gone to. */
+  /** There are more than `MAX_FIND_MATCHES`: `matches` holds those from where the find was on. */
   capped: boolean;
   /** Goes up each time the bar should take the focus; 0 while a reveal opened it, which leaves it. */
   focusSeq: number;
@@ -236,11 +236,20 @@ export interface RevealRequest<To> extends Destination<To> {
   readonly cancelled?: () => void;
 }
 
+/** A place in the displayed text: a block's position, and a character of it. */
+interface TextPlace {
+  readonly block: number;
+  readonly start: number;
+}
+
 /** Where a destination is in the text as displayed. */
 export interface Landing {
-  /** Where the match to go to starts: a block's position, and a character of it. */
-  readonly match: { readonly block: number; readonly start: number } | null;
-  /** Where typing in the bar then searches from. */
+  /**
+   * Where the match to go to starts: a block's position, and a character of it. With `until`, it
+   * is the first one from there up to that block.
+   */
+  readonly match: (TextPlace & { readonly until?: number }) | null;
+  /** Where typing in the bar then searches from; the block of the match with `until`. */
   readonly origin: Range | null;
   /** The place itself, for when no match is there. Asked again if the page is rebuilt. */
   readonly around: () => Range | null;
@@ -261,12 +270,8 @@ export interface FindHost<To> {
   readonly reveal: (range: Range, again?: () => Range | null) => void;
   /** The find is closed or left: stops what `reveal` still does to keep its place in view. */
   readonly release?: () => void;
-  /** Finds a place; null when it is gone. `found` is null when matching failed or wasn't asked. */
-  readonly locate: (
-    to: To,
-    blocks: readonly DisplayedBlock[],
-    found: TextMatches | null,
-  ) => Landing | null;
+  /** Finds a place; null when it is gone. */
+  readonly locate: (to: To, blocks: readonly DisplayedBlock[]) => Landing | null;
 }
 
 export interface PaneFindOptions {
@@ -329,6 +334,8 @@ interface MatchPlace {
   readonly index: number;
   readonly item: string;
   readonly blockInItem: number;
+  /** Its block's text. */
+  readonly text: string;
   readonly start: number;
   readonly nthInItem: number;
 }
@@ -352,6 +359,7 @@ const placeOf = (
     index,
     item: match.item,
     blockInItem: blockInItem(blocks, match),
+    text: blocks[match.block]!.text,
     start: match.span.start,
     nthInItem: index - first,
   };
@@ -373,24 +381,61 @@ const indexOfPlace = (
   return Math.min(first + place.nthInItem, end - 1);
 };
 
-/** The position among all matches of the one starting at `match`; -1 when nothing matches there. */
-const indexOfMatch = (found: TextMatches, match: Landing["match"]): number => {
-  const inBlock = match
-    ? (found.spans[match.block]?.findIndex(({ start }) => start === match.start) ?? -1)
-    : -1;
-  if (!match || inBlock === -1) return -1;
-  let before = 0;
-  for (let block = 0; block < match.block; block++) before += found.spans[block]!.length;
-  return before + inBlock;
+/**
+ * Where a place is among blocks read again: the block that has its text, the nearest to where it
+ * was in its item with several. Null when the item is gone or empty.
+ */
+const refind = (blocks: readonly DisplayedBlock[], place: MatchPlace): TextPlace | null => {
+  const first = blocks.findIndex((block) => block.item === place.item);
+  if (first === -1) return null;
+  const last = blocks.findLastIndex((block) => block.item === place.item);
+  const was = Math.min(first + place.blockInItem, last);
+  for (let by = 0; by <= last - first; by++) {
+    for (const at of [was + by, was - by]) {
+      if (at >= first && at <= last && blocks[at]!.text === place.text) {
+        return { block: at, start: place.start };
+      }
+    }
+  }
+  return { block: was, start: place.start };
 };
 
-/** `found`, and the first match of `more`, whose first text is `found`'s at `from`. */
-const withFirst = (found: TextMatches, more: TextMatches, from: number): TextMatches => {
-  const at = more.spans.findIndex((spans) => spans.length > 0);
-  if (at === -1) return found;
-  const spans = [...found.spans];
-  spans[from + at] = [...spans[from + at]!, more.spans[at]![0]!];
-  return { ...found, spans };
+/** Where `range` starts in the text of `blocks`; past the last one when it is after them all. */
+const textPlaceOf = (blocks: readonly DisplayedBlock[], range: Range): TextPlace => {
+  const { startContainer, startOffset } = range;
+  const block = firstPassing(blocks.length, (i) => {
+    const { text } = blocks[i]!;
+    return (
+      blocks[i]!.range({ start: 0, end: text.length }).comparePoint(startContainer, startOffset) <=
+      0
+    );
+  });
+  const start = firstPassing(
+    blocks[block]?.text.length ?? 0,
+    (at) =>
+      blocks[block]!.range({ start: at, end: at + 1 }).compareBoundaryPoints(
+        Range.START_TO_START,
+        range,
+      ) >= 0,
+  );
+  return { block, start };
+};
+
+/** The position among all matches of the one `match` means; -1 when nothing matches there. */
+const indexOfMatch = (found: TextMatches, match: Landing["match"]): number => {
+  if (!match) return -1;
+  const { block: first, start, until } = match;
+  let before = 0;
+  for (let block = 0; block < first; block++) before += found.spans[block]?.length ?? 0;
+  for (let block = first; block < (until ?? first + 1); block++) {
+    const spans = found.spans[block] ?? [];
+    const at = spans.findIndex((span) =>
+      until === undefined ? span.start === start : block > first || span.start >= start,
+    );
+    if (at !== -1) return before + at;
+    before += spans.length;
+  }
+  return -1;
 };
 
 /** The first index below `length` that passes, where every later one does too; `length` with none. */
@@ -456,6 +501,15 @@ const firstFrom = (origin: Range | null, all: readonly Range[]): number => {
     (i) => all[i]!.compareBoundaryPoints(Range.START_TO_START, origin) >= 0,
   );
   return at === all.length ? 0 : at;
+};
+
+/** The first match at or after `from`, or the first of all; -1 with none. */
+const indexFrom = (matches: readonly PaneMatch[], { block, start }: TextPlace): number => {
+  const at = firstPassing(matches.length, (i) => {
+    const match = matches[i]!;
+    return match.block > block || (match.block === block && match.span.start >= start);
+  });
+  return at < matches.length ? at : Math.min(0, matches.length - 1);
 };
 
 /** `found`, with the old range wherever one covers the same text, so that its mark is kept. */
@@ -618,11 +672,40 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
     host.reveal(range);
   };
 
+  /** The current match, while its text is still in the page. */
+  const liveMatch = (root: Element): Range | null => {
+    const { current } = ranges;
+    return current && !current.collapsed && root.contains(current.startContainer) ? current : null;
+  };
+
+  /** Where the find is, for a search of `read` to start: matches past a limit are lost elsewhere. */
+  const searchFrom = (
+    read: readonly DisplayedBlock[],
+    landing: Landing | null,
+    { root, top }: FindHost<To>,
+  ): TextPlace | null => {
+    if (landing?.match) return landing.match;
+    let at = landing?.origin ?? null;
+    if (!landing) {
+      if (!awaited && place) {
+        const live = liveMatch(root);
+        return live ? textPlaceOf(read, live) : refind(read, place);
+      }
+      if (awaited && (!origin || !root.contains(origin.startContainer))) {
+        origin = topOfPane(read, root, top());
+      }
+      at = origin ?? topOfPane(read, root, top());
+    }
+    return at && root.contains(at.startContainer) ? textPlaceOf(read, at) : null;
+  };
+
   const show = (
     query: SearchQuerySpec,
     read: readonly DisplayedBlock[],
     found: TextMatches,
     { root, top }: FindHost<To>,
+    /** Where the search started. */
+    from: TextPlace | null,
     /** The match to go to, by its position; -1 for the first from `origin`. */
     at = -1,
   ): void => {
@@ -641,10 +724,17 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
       if (!origin || !root.contains(origin.startContainer)) origin = topOfPane(read, root, top());
     }
     let current = at;
-    if (at === -1) {
-      current = place
-        ? indexOfPlace(read, matches, place)
-        : firstFrom(origin ?? topOfPane(read, root, top()), all);
+    if (at === -1 && place) {
+      const live = liveMatch(root);
+      current = live ? all.indexOf(live) : -1;
+      if (current === -1) {
+        // How many come before it says nothing where only some are kept.
+        current = found.capped
+          ? indexFrom(matches, from ?? { block: 0, start: 0 })
+          : indexOfPlace(read, matches, place);
+      }
+    } else if (at === -1) {
+      current = firstFrom(origin ?? topOfPane(read, root, top()), all);
     }
     // No match now keeps the place: an edit under way may bring it back.
     if (current !== -1) place = placeOf(read, matches, current);
@@ -673,48 +763,21 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
   };
 
   /**
-   * Where to look for the match to keep though it comes after the ones found: the one the reveal
-   * goes to, or the current one. From `start` of a block, up to the block `to`. Null with none.
+   * Carries out the reveal, to `landing` in `read`. `found` answers its spec, or is null without
+   * one or when that failed.
    */
-  const pastLimit = (
-    going: Reveal<To> | null,
-    read: readonly DisplayedBlock[],
-    found: TextMatches,
-    here: FindHost<To>,
-  ): { from: number; to: number; start: number } | null => {
-    const landing = going && here.locate(going.request.to, read, found);
-    const item = going ? landing?.item : awaited ? null : place?.item;
-    const first = read.findIndex((block) => block.item === item);
-    const end = read.findLastIndex((block) => block.item === item) + 1;
-    const at = landing?.match
-      ? { from: landing.match.block, to: landing.match.block + 1, start: landing.match.start }
-      : first === -1
-        ? null
-        : {
-            from: first + (going ? 0 : (place?.blockInItem ?? 0)),
-            to: end,
-            start: going ? 0 : (place?.start ?? 0),
-          };
-    if (!at || at.from >= at.to) return null;
-    const last = found.spans.findLastIndex((spans) => spans.length > 0);
-    const isPast =
-      at.from > last || (at.from === last && at.start >= found.spans[last]!.at(-1)!.end);
-    return isPast ? at : null;
-  };
-
-  /** Carries out the reveal. `found` answers its spec, or is null without one or when that failed. */
   const land = (
     going: Reveal<To>,
+    landing: Landing | null,
     read: readonly DisplayedBlock[],
     found: TextMatches | null,
     here: FindHost<To>,
   ): void => {
     revealing = null;
     const {
-      request: { to, spec },
+      request: { spec },
       tx,
     } = going;
-    const landing = here.locate(to, read, spec && found);
     const at = found && landing ? indexOfMatch(found, landing.match) : -1;
     const others = options.opensOnOthers && found?.spans.some((spans) => spans.length > 0);
     if (spec && found && landing && (at !== -1 || others)) {
@@ -723,14 +786,21 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
         publish({ open: true, query: spec, timedOut: false, failed: false, destination: null }),
       );
       // Rendering it can replace the text: what was found in the old one has no place any more.
-      if (!going.again && (host !== here || changesPending())) {
-        revealing = { ...going, again: true };
+      if (host !== here || changesPending()) {
+        if (going.again) {
+          // The bar stays, on the first match from what the reader sees.
+          place = null;
+          origin = null;
+          endNav(tx, "failed");
+        } else revealing = { ...going, again: true };
         onDomChange();
         return;
       }
       awaited = at === -1 ? "stay" : "go";
-      origin = landing.origin;
-      show(spec, read, found, here, at);
+      const block = landing.match?.block ?? 0;
+      const matching = read[found.spans.findIndex((spans, i) => i >= block && spans.length > 0)];
+      origin = landing.origin ?? matching?.range({ start: 0, end: matching.text.length }) ?? null;
+      show(spec, read, found, here, landing.match, at);
     } else {
       publish({ destination: null });
       // An earlier result's bar is on other matches. Without a spec it is the reader's own.
@@ -767,28 +837,30 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
     if (changesPending()) blocks = null;
     blocks ??= options.blocks(here.root);
     const read = blocks;
+    const landing = going && here.locate(going.request.to, read);
+    const from = searchFrom(read, landing, here);
     const mine = new AbortController();
     run = mine;
     try {
-      const texts = read.map((block) => block.text);
-      const { signal } = mine;
-      let found = await matchTexts(query, texts, { signal, limit: MAX_FIND_MATCHES });
-      const past = found.capped && !signal.aborted ? pastLimit(going, read, found, here) : null;
-      if (past) {
-        const { from, to, start } = past;
-        const one = await matchTexts(query, texts.slice(from, to), { signal, limit: 1, start });
-        found = withFirst(found, one, from);
-      }
+      const found = await matchTexts(
+        query,
+        read.map((block) => block.text),
+        {
+          signal: mine.signal,
+          limit: MAX_FIND_MATCHES,
+          ...(from ? { from: { text: from.block, start: from.start } } : {}),
+        },
+      );
       if (mine.signal.aborted || (going && !isCurrent(going.tx))) return;
       // The DOM changed in the same task as the answer, before the observer was told.
       if (changesPending()) onDomChange();
-      else if (going) land(going, read, found, here);
-      else show(query, read, found, here);
+      else if (going) land(going, landing, read, going.request.spec && found, here);
+      else show(query, read, found, here, from);
     } catch (error) {
       if (mine.signal.aborted || (going && !isCurrent(going.tx))) return;
       if (!(error instanceof TextMatchError)) throw error;
       if (going) {
-        land(going, read, null, here);
+        land(going, landing, read, null, here);
         return;
       }
       awaited = null;

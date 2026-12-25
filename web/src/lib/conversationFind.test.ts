@@ -251,6 +251,14 @@ describe("conversation find", () => {
       expect(shownName()).toBe("b retr");
     });
 
+    it("finds the match at the pane's top, with more before it than are kept", async () => {
+      const many = "retry ".repeat(MAX_FIND_MATCHES + 1).trim();
+      layOut({ [many]: -500, "retry here": 0, "retry below": 20 });
+      await start(item("a", paragraphs(many, "retry here", "retry below")), "retry");
+      expect(find.getSnapshot().capped).toBe(true);
+      expect(reveal.mock.lastCall![0].startContainer.textContent).toBe("retry here");
+    });
+
     it("searches from the match last stepped to", async () => {
       await begin();
       find.next();
@@ -344,10 +352,13 @@ describe("conversation find", () => {
           item("b", "<p>no</p><p>say retry retry</p>"),
       );
       find.attach(root, reveal);
+      vi.mocked(matchTexts).mockClear();
       find.revealItem({ locator: fixtureRef.locator, item: "b", spec: plainQuery("retry") });
       await nextFrame();
       await settle();
-      expect(find.getSnapshot()).toMatchObject({ open: true, current: MAX_FIND_MATCHES });
+      expect(find.getSnapshot()).toMatchObject({ open: true, capped: true });
+      // One answer, which alone says whether time ran out.
+      expect(matchTexts).toHaveBeenCalledOnce();
       expect(reveal.mock.lastCall?.[0]).toMatchObject({ startOffset: 4, endOffset: 9 });
     });
 

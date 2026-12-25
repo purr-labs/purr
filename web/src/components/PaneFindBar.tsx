@@ -23,10 +23,10 @@ const countText = (snapshot: PaneFindSnapshot): string => {
   if (query.text === "") return "";
   if (failed) return "Search failed";
   if (matches.length > 0) {
-    const most = `${MAX_FIND_MATCHES.toLocaleString("en-US")}+`;
-    // Which one a match past the limit is isn't known.
-    const at = current < MAX_FIND_MATCHES ? (current + 1).toLocaleString("en-US") : most;
-    const count = capped ? `${at} of ${most}` : `${current + 1} of ${matches.length}`;
+    // Which one of them all it is isn't known when only some are kept.
+    const count = capped
+      ? `${MAX_FIND_MATCHES.toLocaleString("en-US")}+`
+      : `${current + 1} of ${matches.length}`;
     return timedOut ? `${count} · Timed out` : count;
   }
   if (timedOut) return "Timed out";
