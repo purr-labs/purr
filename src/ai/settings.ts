@@ -155,6 +155,7 @@ const keyProblem = (vendor: AiVendor, key: string): string | null => {
 const MAX_COMMAND_CHARS = 4000;
 
 const ANOTHER_COMMAND = "The command was changed in another window. Look at it again first.";
+const ANOTHER_MODEL = "The model was changed in another window. Look at it again first.";
 
 /** What is saved of an agent once `change` is made to it. */
 const agentAfter = (
@@ -292,18 +293,18 @@ export const createAiSettings = (
     });
   };
 
-  /** Who can be asked as the settings are: null without its key, or its command confirmed. */
-  const providerOf = async (id: AiProviderId): Promise<AiProvider | null> => {
-    if (!isAgent(id)) return await vendorOf(id);
+  /**
+   * Who can be asked as `settings` are: null without its key, or its command confirmed. They are
+   * read once, so that what starts is what was checked.
+   */
+  const providerOf = async (id: AiProviderId, settings: Saved): Promise<AiProvider | null> => {
+    if (!isAgent(id)) return await vendorOf(id, settings);
     const preset = presetOf(id);
-    // Read once: the command that starts is the one that was checked.
-    const settings = saved();
     if (whyNotStart(settings, preset) !== null) return null;
     return await agentOf(preset, commandOf(settings, preset));
   };
 
-  const vendorOf = async (vendor: AiVendor): Promise<AiProvider | null> => {
-    const settings = saved();
+  const vendorOf = async (vendor: AiVendor, settings: Saved): Promise<AiProvider | null> => {
     const id = settings.keys[vendor];
     if (id === undefined) return null;
     const key = await withKeys(() => secrets.get(id));
@@ -318,6 +319,19 @@ export const createAiSettings = (
       stands: () => saved().keys[vendor] === id,
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
+  };
+
+  /** Why `id` cannot be tried as `settings` are, or not as the page shows it (`expected`). */
+  const whyNotTry = (settings: Saved, id: AiProviderId, expected?: string): string | null => {
+    if (isAgent(id)) {
+      const preset = presetOf(id);
+      const other = expected !== undefined && expected !== commandOf(settings, preset);
+      return other ? ANOTHER_COMMAND : whyNotStart(settings, preset);
+    }
+    if (expected !== undefined && expected !== modelOf(settings, id)) return ANOTHER_MODEL;
+    return settings.keys[id] === undefined
+      ? `No API key is saved for ${API_PROVIDERS[id].name}.`
+      : null;
   };
 
   return {
@@ -426,19 +440,16 @@ export const createAiSettings = (
         await clean();
       }),
     provider: async () => {
-      const { provider } = saved();
-      return provider === null ? null : await providerOf(provider);
+      const settings = saved();
+      return settings.provider === null ? null : await providerOf(settings.provider, settings);
     },
     test: async (id, expected) => {
-      if (expected !== undefined && isAgent(id) && expected !== commandOf(saved(), presetOf(id))) {
-        return { ok: false, message: ANOTHER_COMMAND };
-      }
-      const provider = await providerOf(id);
+      const settings = saved();
+      const problem = whyNotTry(settings, id, expected);
+      if (problem !== null) return { ok: false, message: problem };
+      const provider = await providerOf(id, settings);
       if (provider !== null) return await tryProvider(provider);
-      const message = isAgent(id)
-        ? whyNotStart(saved(), presetOf(id))
-        : `No API key is saved for ${API_PROVIDERS[id].name}.`;
-      return { ok: false, message: message ?? "The settings changed meanwhile. Try again." };
+      return { ok: false, message: "The settings changed meanwhile. Try again." };
     },
   };
 };

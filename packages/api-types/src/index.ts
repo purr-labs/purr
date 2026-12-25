@@ -5859,7 +5859,7 @@ export interface AiVendorBody {
 /** `POST /api/ai/test`. */
 export interface AiProviderBody {
   provider: AiProviderId;
-  /** An agent's command as the page shows it: another one is not tested in its place. */
+  /** The agent's command, or the model, as the page shows it: no other is tested in its place. */
   expected?: string;
 }
 

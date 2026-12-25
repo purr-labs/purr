@@ -108,7 +108,8 @@ export interface ConversationCeilings extends ConversationLimits {
   totalChars: number;
   /**
    * Starts remembered once their conversation is gone, the latest ones, so that repeating one
-   * doesn't pay again. One whose conversation is there, or being prepared, always is.
+   * doesn't pay again. One whose conversation is there, or being prepared, always is, unless it
+   * only joined it.
    */
   starts: number;
   /** How long the code an answer names is looked for, once it is whole. */
@@ -162,6 +163,13 @@ interface Turn {
    */
   room: number;
   unwatched: NodeJS.Timeout | undefined;
+}
+
+/** What a start id began, or, `joined`, what already ran when it asked the same. */
+interface Start {
+  asked: string;
+  started: Promise<AiStarted> | AiStarted;
+  joined: boolean;
 }
 
 interface ConversationState {
@@ -238,7 +246,7 @@ export const createAiConversations = (options: {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: conversations with a turn, each until its model let go, even once dropped
   const busy = new Set<ConversationState>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: what each start id began, the oldest first; those whose conversation is gone bounded by `starts`
-  const starts = new Map<string, { asked: string; started: Promise<AiStarted> | AiStarted }>();
+  const starts = new Map<string, Start>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: turns and closing sessions, each until it settles
   const work = new Set<Promise<void>>();
   let closed = false;
@@ -403,6 +411,8 @@ export const createAiConversations = (options: {
       });
       // Read to its end even once stopped: only that says nothing of the turn runs any more.
       for await (const event of events) emit(conversation, turn, event);
+      // The answer is whole: from here on it can no longer take too much time.
+      clearTimeout(deadline);
       if (turn.state === "running") await findPlaces(conversation, turn);
     } catch (error) {
       fail(conversation, turn, error);
@@ -570,10 +580,10 @@ export const createAiConversations = (options: {
     return known.started;
   };
 
-  /** Remembers a start that was paid for, or is about to be. */
-  const remember = (key: string, asked: string, started: Promise<AiStarted> | AiStarted): void => {
-    starts.set(key, { asked, started });
-    const gone = [...starts].filter((entry) => isGone(entry[1].started));
+  /** Remembers a start that was paid for, or is about to be, or joined one that was. */
+  const remember = (key: string, start: Start): void => {
+    starts.set(key, start);
+    const gone = [...starts].filter(([, one]) => one.joined || isGone(one.started));
     for (const [oldest] of gone.slice(0, Math.max(0, gone.length - ceilings.starts))) {
       starts.delete(oldest);
     }
@@ -603,6 +613,14 @@ export const createAiConversations = (options: {
     return null;
   };
 
+  /** Makes the conversation the last used, which is the one a page shows. */
+  const use = ({ conversation: id }: AiStarted): void => {
+    const conversation = conversations.get(id);
+    if (conversation === undefined) return;
+    conversations.delete(id);
+    conversations.set(id, conversation);
+  };
+
   const find = (owner: ConversationOwner, id: string): Conversation => {
     const conversation = conversations.get(id);
     if (conversation?.owner.key !== owner.key || !standing(conversation)) {
@@ -627,12 +645,15 @@ export const createAiConversations = (options: {
       const key = startKey(request.owner, request.start);
       const asked = digest([request.feature, request.subject, request.view]);
       const known = begun(key, asked);
-      if (known !== null) return known;
-      const started = underWay(request.owner, asked) ?? begin(request);
-      remember(key, asked, started);
+      const running = known === null ? underWay(request.owner, asked) : null;
+      const joins = running !== null;
+      const started = known ?? running ?? begin(request);
+      if (known === null) remember(key, { asked, started, joined: joins });
       try {
         const answer = await started;
-        remember(key, asked, answer);
+        if (known === null) remember(key, { asked, started: answer, joined: joins });
+        // Asked for again, it is what the reader wants to see, whatever was asked in between.
+        use(answer);
         return answer;
       } catch (error) {
         // Nothing was sent, so the page may ask again with the same id.
@@ -654,7 +675,7 @@ export const createAiConversations = (options: {
       }
       makeRoom(text, conversation.limits.chars, conversation);
       const started = beginTurn(conversation, text, text);
-      remember(key, asked, started);
+      remember(key, { asked, started, joined: false });
       return started;
     },
     stop: (owner, id, turn) => stopTurn(findTurn(find(owner, id), turn), "stopped"),

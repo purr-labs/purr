@@ -4,6 +4,7 @@
 import { createContext, useContext, useMemo } from "react";
 import {
   experimental_streamedQuery,
+  hashKey,
   useMutation,
   useMutationState,
   useQuery,
@@ -337,15 +338,28 @@ const startMutation = ({
   },
 });
 
+/** What a start asks, whatever its id. */
+const questionOf = ({ snapshotId, body }: AiStart): string =>
+  hashKey([snapshotId, { ...body, start: "" }]);
+
 /**
  * Starts a conversation. Sent again after no answer came, the same `start` costs nothing more
- * (`AiStartBody.start`). How it goes is `useAiStarts`.
+ * (`AiStartBody.start`), so what is asked again while its first request is under way takes that
+ * one's id: a second click is then never paid for, however fast the first is answered. How it goes
+ * is `useLastAiStart`.
  */
 export const startAiConversation = (start: AiStart): void => {
-  queryClient
-    .getMutationCache()
+  const cache = queryClient.getMutationCache();
+  const mutationKey = aiStartKey(start.owner.ref, start.owner.incarnation);
+  const same = cache
+    .findAll({ mutationKey, exact: true, status: "pending" })
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to `startMutation`
+    .map(({ state }) => state.variables as AiStart | undefined)
+    .find((pending) => pending !== undefined && questionOf(pending) === questionOf(start));
+  const id = same?.body.start ?? start.body.start;
+  cache
     .build(queryClient, startMutation(start.owner))
-    .execute(start)
+    .execute({ ...start, body: { ...start.body, start: id } })
     .catch(() => {});
 };
 

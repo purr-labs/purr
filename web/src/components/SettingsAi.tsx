@@ -321,7 +321,8 @@ const ApiDetail = ({
               Use {name}
             </Button>
           )}
-          <TryIt asked={{ provider: id }} />
+          {/* What is tested is what is saved. */}
+          {draft.trim() === model && <TryIt asked={{ provider: id, expected: model }} />}
         </div>
       )}
       <Problem error={change.error} />

@@ -242,6 +242,26 @@ describe("what is shown of several", () => {
     expect(server.of("GET", "conversations")).toHaveLength(2);
   });
 
+  it("a second click sends the same start, so that it is paid once however fast it is answered", async () => {
+    show();
+    await waitFor(() => expect(panel()).toContain("Select lines"));
+    const first = Promise.withResolvers<Response>();
+    server.next("conversations", () => first.promise);
+    act(() => explainLines(SUBJECT));
+    act(() => explainLines(SUBJECT));
+    act(() => explainLines({ ...SUBJECT, from: 7, to: 7 }));
+    await act(async () => first.resolve(Response.json({ conversation: "c1", turn: "t1" })));
+    await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(3));
+    const [one, again, other] = server.of("POST", "conversations").map(({ body }) => body.start);
+    expect(again).toBe(one);
+    expect(other).not.toBe(one);
+    // Once it was answered, asking again is meant.
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    act(() => explainLines(SUBJECT));
+    await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(4));
+    expect(server.of("POST", "conversations")[3]?.body.start).not.toBe(one);
+  });
+
   it("is the last one asked for: each is sent once the one before it was answered", async () => {
     show();
     await waitFor(() => expect(panel()).toContain("Select lines"));

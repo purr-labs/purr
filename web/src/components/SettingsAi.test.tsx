@@ -214,7 +214,16 @@ describe("Settings → AI", () => {
   it("removes a key, and saves another model", async () => {
     server.settings = having("anthropic", { keySet: true });
     await open("anthropic");
+    fireEvent.click(button("Test"));
+    await waitFor(() =>
+      expect(server.of("POST", "test")[0]?.body).toEqual({
+        provider: "anthropic",
+        expected: "anthropic-1",
+      }),
+    );
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "anthropic-2" } });
+    // What is tested is what is saved.
+    expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
     fireEvent.click(button("Save model"));
     await waitFor(() =>
       expect(server.of("PUT", "settings")[0]?.body).toEqual({
