@@ -385,6 +385,49 @@ void test("a page that shows another command than the one set neither uses nor t
   assert.equal(settings.chosen()?.id, "custom");
 });
 
+void test("a command another purr sets while the one shown is being tested is not run", async (t) => {
+  const { dir, settings, keychain } = setUp(t);
+  const ran = join(dir, "ran");
+  const theirs = `/bin/sh -c "touch ${ran}"`;
+  const shown = "/bin/true";
+  await settings.update({ agents: { custom: { command: shown, confirmed: shown } } });
+  const file = join(dir, "ai.json");
+  const before = readFileSync(file, "utf8");
+  await settings.update({ agents: { custom: { command: theirs, confirmed: theirs } } });
+  const after = readFileSync(file, "utf8");
+  writeFileSync(file, before);
+  // The other purr's change lands once the settings were looked at for this test.
+  let looks = 0;
+  const reading = createAiSettings({
+    dir,
+    keychain,
+    fs: {
+      ...nodeFs,
+      statSync: (path, options) => {
+        looks += 1;
+        if (looks === 2) writeFileSync(file, after);
+        return nodeFs.statSync(path, options);
+      },
+    },
+  });
+  reading.chosen();
+  looks = 0;
+  await reading.test("custom", shown);
+  assert.equal(existsSync(ran), false);
+});
+
+void test("another model than the one shown is not tested in its place", async (t) => {
+  const { settings, requests } = setUp(t, { rounds: [{ text: "OK" }] });
+  await settings.setKey("anthropic", KEY);
+  await settings.update({ models: { anthropic: "theirs" } });
+  assert.deepEqual(await settings.test("anthropic", "shown"), {
+    ok: false,
+    message: "The model was changed in another window. Look at it again first.",
+  });
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await settings.test("anthropic", "theirs"), { ok: true });
+});
+
 void test("removing the command that answers leaves nobody chosen", async (t) => {
   const { settings } = setUp(t);
   await settings.update({

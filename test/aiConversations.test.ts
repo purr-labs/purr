@@ -250,6 +250,41 @@ void test("the same question asked again while it is answered joins it, whatever
   assert.deepEqual(await ask({ start: late }), first);
 });
 
+void test("what is asked for again while it is answered is the last used, whatever came between", async (t) => {
+  const { conversations, owner, request } = world(t, [talksUntilStopped, talksUntilStopped]);
+  const { view } = request();
+  const other = { path: "src/a.ts", line: 1 };
+  const first = await conversations.start(request({ view }));
+  const between = await conversations.start(request({ view, subject: other }));
+  const listed = (): string[] => conversations.list(owner).map(({ id }) => id);
+  assert.deepEqual(listed(), [first.conversation, between.conversation]);
+  const start = newStart();
+  assert.deepEqual(await conversations.start(request({ view, start })), first);
+  assert.deepEqual(listed(), [between.conversation, first.conversation]);
+  // As is one whose answer was lost, sent again with its id.
+  await conversations.start(request({ view, subject: other }));
+  await conversations.start(request({ view, start }));
+  assert.deepEqual(listed(), [between.conversation, first.conversation]);
+});
+
+void test("the ids that only joined a conversation are remembered up to a limit", async (t) => {
+  const { conversations, request } = world(t, [talksUntilStopped, hello], {
+    ceilings: { starts: 2 },
+  });
+  const { view } = request();
+  const paid = request({ view });
+  const first = await conversations.start(paid);
+  const joins = [request({ view }), request({ view }), request({ view })];
+  for (const again of joins) await conversations.start(again);
+  conversations.stop(paid.owner, first.conversation, first.turn);
+  // The latest, and the one that was paid for, still name it.
+  for (const known of [joins[2]!, joins[1]!, paid]) {
+    assert.deepEqual(await conversations.start(known), first);
+  }
+  const forgotten = await conversations.start(joins[0]!);
+  assert.notEqual(forgotten.conversation, first.conversation);
+});
+
 void test("a start whose conversation is gone is refused, never paid for again", async (t) => {
   const { ai, conversations, owner, request } = world(t, [hello], {
     ceilings: { conversations: 1 },
@@ -1415,4 +1450,34 @@ void test("looking up the code an answer names neither cuts the answer nor holds
   const cut = watch(hurried.conversations, hurried.owner, second);
   await cut.ended;
   assert.equal(outcomeOf(cut.records), "done");
+});
+
+void test("a whole answer is not cut by its time limit while the code it names is looked for", async (t) => {
+  const { conversations, owner, repo, request } = world(
+    t,
+    [
+      async function* () {
+        yield says("`src/a.ts:1`");
+      },
+    ],
+    { ceilings: { ms: 40 } },
+  );
+  // Slow to be read, as in a large repository.
+  let reads = 0;
+  const slow = {
+    ...repo,
+    get dir() {
+      reads += 1;
+      for (const end = Date.now() + 60; Date.now() < end;);
+      return repo.dir;
+    },
+  };
+  const started = await conversations.start(
+    request({ prepare: async () => ({ repo: slow, title: "" }) }),
+  );
+  const { records, ended } = watch(conversations, owner, started);
+  await ended;
+  assert.ok(reads > 0);
+  assert.deepEqual(kinds(records), ["text", "places", "end"]);
+  assert.equal(outcomeOf(records), "done");
 });
