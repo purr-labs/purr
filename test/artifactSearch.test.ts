@@ -618,6 +618,51 @@ void test("POST artifacts/search asks GitHub nothing: with no session open, and 
   assert.equal(entry.lastViewerRefreshAttemptAt, undefined);
 });
 
+void test("typing in a code mode and previewing its results ask GitHub nothing, with a stale viewer", async (t) => {
+  const s = await start(t, []);
+  await read(await fetch(`${s.pr}/session`));
+  await s.gh.idle();
+  const entry = s.sessions.peekEntry(s.ref);
+  assert.ok(entry);
+  const file = `path=file.txt&rev=${s.head.oid}`;
+  const reads: [string, RequestInit?][] = [
+    ["search?q=line&mode=diff"],
+    ["search?q=line&mode=repo"],
+    [`lines?${file}&from=1&to=2`],
+    [`highlight?${file}`],
+    [
+      "highlight/bulk",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sides: [{ path: "file.txt", rev: s.head.oid }] }),
+      },
+    ],
+    [`repo/octo/smoke/lines?${file}&from=1&to=2`],
+    [`repo/octo/smoke/highlight?${file}`],
+  ];
+  entry.viewerStale = true;
+  for (const [route, init] of reads) {
+    delete entry.lastViewerRefreshAttemptAt;
+    const before = s.gh.requests().length;
+    await read(await fetch(`${s.pr}/${route}`, init));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await s.gh.idle();
+    assert.equal(s.gh.requests().length, before, route);
+    assert.equal(entry.lastViewerRefreshAttemptAt, undefined, route);
+  }
+  // Every check still holds, and the next read of the PR's own data refreshes the viewer.
+  for (const bad of ["path=file.txt&rev=nope", `path=../x&rev=${s.head.oid}`]) {
+    const res = await fetch(`${s.pr}/lines?${bad}&from=1&to=2`);
+    assert.equal(res.status, 400, await res.text());
+  }
+  const elsewhere = await fetch(`${s.pr}/repo/octo/other/lines?${file}&from=1&to=2`);
+  assert.equal(elsewhere.status, 400, await elsewhere.text());
+  await read(await fetch(`${s.pr}/session`));
+  assert.notEqual(entry.lastViewerRefreshAttemptAt, undefined);
+  await s.gh.idle();
+});
+
 void test("a slow regex leaves the server answering; both routes say it ran out of time", async (t) => {
   quickDeadline(t, 1_500);
   const fine = wire({ body: "aaa" });

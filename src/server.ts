@@ -3409,6 +3409,12 @@ interface ChangeRouteEntry {
    * resolving one; one with none is refused (`BindingGoneError`).
    */
   readonly scopedRead?: true;
+  /**
+   * Opening the session for it starts no refresh of a stale viewer state, which asks GitHub: it
+   * is a read made as a query is typed or its results are gone through. The next other read of
+   * the PR starts one, as does the poller.
+   */
+  readonly quiet?: true;
   /** Admitted under a lease of the PR's identity once its body is read, though no PR write. */
   readonly lease?: true;
   /** Answered whatever identity the request resolves, from ownership records alone. */
@@ -10297,6 +10303,7 @@ export const startServer = async ({
   const repoRoute: ChangeRouteEntry = {
     match: matching(REPO_TAIL),
     scopedRead: true,
+    quiet: true,
     // A local change's repository is the one its id names. A GitHub PR's is where its session
     // opened, which a renamed or transferred repository moved it to: checked once it is open.
     validate: (id, params) => {
@@ -11119,29 +11126,38 @@ export const startServer = async ({
     // splices in around a review thread whose placed line the context setting
     // (or `-w`) left out of the rendered hunks. Same validation as blame's:
     // a PR rev (or `<oid>^`), a PR path, a bounded 1-based range.
-    "GET lines": changeRoute(async (entry, url): Promise<BlobLinesPayload> => {
-      const path = await requireKnownPath(entry, url.searchParams.get("path"));
-      const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
-      const { from, to } = requireLineRange(
-        url.searchParams.get("from"),
-        url.searchParams.get("to"),
-      );
-      return linesOrRefuse(review.blobLinesFor(entry.session, { rev, path, from, to }));
-    }),
+    "GET lines": {
+      quiet: true,
+      ...changeRoute(async (entry, url): Promise<BlobLinesPayload> => {
+        const path = await requireKnownPath(entry, url.searchParams.get("path"));
+        const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
+        const { from, to } = requireLineRange(
+          url.searchParams.get("from"),
+          url.searchParams.get("to"),
+        );
+        return linesOrRefuse(review.blobLinesFor(entry.session, { rev, path, from, to }));
+      }),
+    },
 
     // One blob's syntax highlighting, whole-file and per line (see
     // src/highlightService.ts). Accepts any revision the repository resolves
     // and any repo-relative path, like `GET blob`. Generated, binary,
     // unsupported and oversized files answer `lines: null`.
-    "GET highlight": changeRoute((entry, url): Promise<HighlightPayload> =>
-      highlightOneSide(entry.session.dir, url, entry.session),
-    ),
+    "GET highlight": {
+      quiet: true,
+      ...changeRoute((entry, url): Promise<HighlightPayload> =>
+        highlightOneSide(entry.session.dir, url, entry.session),
+      ),
+    },
 
     // Many sides in one request (the idle prefetch's batch), validated as the
     // GET validates one.
-    "POST highlight/bulk": changeRoute((entry, _url, body): Promise<HighlightBulkPayload> =>
-      highlightBulkSides(entry.session.dir, body, entry.session),
-    ),
+    "POST highlight/bulk": {
+      quiet: true,
+      ...changeRoute((entry, _url, body): Promise<HighlightBulkPayload> =>
+        highlightBulkSides(entry.session.dir, body, entry.session),
+      ),
+    },
 
     // Markdown code fences highlighted through the worker pool.
     "POST highlight/snippets": {
@@ -11293,8 +11309,9 @@ export const startServer = async ({
       return diff;
     }),
 
-    "GET search": changeRoute(
-      async ({ session }, url, body, scopes, opts): Promise<SearchResponse> => {
+    "GET search": {
+      quiet: true,
+      ...changeRoute(async ({ session }, url, body, scopes, opts): Promise<SearchResponse> => {
         const response = await diffSearch.runSearch(
           diffSearch.searchSourcesFor(
             session,
@@ -11306,8 +11323,8 @@ export const startServer = async ({
         );
         rememberSearchBlobs(session.dir, response);
         return response;
-      },
-    ),
+      }),
+    },
 
     "POST reviewed": {
       write: true,
@@ -13661,9 +13678,11 @@ export const startServer = async ({
       seedFingerprints(ref, entry.session);
       startCarryOver(ref, entry.session);
       poller.touch(ref, statusBaseline(entry.session));
-      triggerViewerRefresh(ref, entry, ctxOf(entry.session).account, (r, e) =>
-        refreshViewerStateForEntry(r, e),
-      );
+      if (!route.quiet) {
+        triggerViewerRefresh(ref, entry, ctxOf(entry.session).account, (r, e) =>
+          refreshViewerStateForEntry(r, e),
+        );
+      }
       return entry;
     };
     const checkRawIncarnation = (): void => {
