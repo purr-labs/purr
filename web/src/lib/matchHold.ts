@@ -1,5 +1,6 @@
 // Keeps what a find went to where the reader sees it, while content around it still arrives
-// (images, diagrams, highlighting), until the reader's next input in the pane.
+// (images, diagrams, highlighting), until the reader's next input in the pane or `release`. A
+// place without a match is held the same, past the end of its mark: content can take longer.
 //
 // Not the browser's scroll anchoring: WebKit has none, Chrome's does nothing at the very top of a
 // scroller, and both lose their place when the text is rendered again. It is off meanwhile, so no
