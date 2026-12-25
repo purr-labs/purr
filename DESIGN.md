@@ -181,7 +181,7 @@ purr uses a fixed-viewport, non-scrolling outer desktop frame (`100vh`, `overflo
 
 1. **Left Navigator (`260px` default, `col-resize`):** Split vertically between an upper `Scopes + Commits` rail and a lower `Files` source list, separated by a fixed compact filter bar and pinned bottom search foot.
 2. **Center Diff Dock (`flex: 1`, `min-width: 0`):** Sticky `37px` file/jump bar and `28px` hunk headers above plain (`≤ 5,000` lines) or `IntersectionObserver`-chunked (`> 800` lines) diff tables isolated with `contain: layout paint`.
-3. **Right Inspector (optional, `col-resize`):** Houses Conversation, Review Inbox, and Notes tabs, with the sticky Merge Box anchored at the bottom of the Conversation scroller.
+3. **Right Inspector (optional, `col-resize`):** Houses Conversation, Review Inbox, Notes, and (once AI is set up) Explain tabs, with the sticky Merge Box anchored at the bottom of the Conversation scroller.
 
 Spacing follows a tight 2px-base ladder (`2px`, `4px`, `6px`, `8px`, `12px`, `16px`). Continuous pane and split-diff resize gestures update CSS custom properties on `requestAnimationFrame` and commit React state only on `pointerup`.
 

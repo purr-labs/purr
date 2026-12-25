@@ -1189,7 +1189,7 @@ export async function* apiNdjson<T extends { kind: string }>(
     if (!drained) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
-  if (!ended) throw new StreamEndedError("the history stopped before it finished");
+  if (!ended) throw new StreamEndedError("the connection closed before the end");
 }
 
 /** A JSON-bodied request with an explicit method (POST, PATCH, DELETE…). */

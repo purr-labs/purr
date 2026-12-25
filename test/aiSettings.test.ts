@@ -325,6 +325,7 @@ void test("an agent held to purr's tools can be chosen as it is, any other once 
   const { settings, open } = setUp(t);
   await settings.update({ provider: "claude-code" });
   assert.equal((await settings.payload()).provider, "claude-code");
+  assert.deepEqual(settings.chosen(), { id: "claude-code", name: "Claude Code" });
   assert.equal((await settings.provider())?.name, "Claude Code");
 
   const { command, restricted, confirmed, checkedWith } = await agentOf(settings, "antigravity");
@@ -389,6 +390,7 @@ void test("an agent that is not confirmed is never started, chosen or not", asyn
   );
   assert.equal(await settings.provider(), null);
   assert.equal((await settings.payload()).provider, null);
+  assert.equal(settings.chosen(), null);
   assert.equal(existsSync(ran), false);
   // Changing something else is no reason to refuse.
   await settings.update({ models: { openai: "gpt-7" } });
@@ -437,4 +439,20 @@ void test("trying an agent starts it and asks it", async (t) => {
     ok: false,
     message: "Custom agent is not signed in. Sign in to it in a terminal.",
   });
+});
+
+void test("who answers is told without looking for programs", async (t) => {
+  let looked = 0;
+  const settings = createAiSettings({
+    dir: tmpDir(t, "purr-ai-chosen-"),
+    keychain: null,
+    path: async () => {
+      looked += 1;
+      return "";
+    },
+  });
+  assert.equal(settings.chosen(), null);
+  await settings.setKey("openai", "sk-proj-0123456789012345");
+  assert.deepEqual(settings.chosen(), { id: "openai", name: "OpenAI" });
+  assert.equal(looked, 0);
 });

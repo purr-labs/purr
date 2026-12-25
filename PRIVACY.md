@@ -73,6 +73,21 @@ names. Commit messages. Your email address. Your GitHub token. Your username on
 a GitHub Enterprise server or a managed account. Your GitHub user ID. Which
 purr commands you run. Nothing about the code you review.
 
+## Questions you ask AI
+
+purr can answer questions about code with an AI provider, but only once you
+choose one in Settings → AI. Until then it contacts none. When you ask, the
+provider you chose receives the lines you ask about with the change around
+them, the pull request's title, your questions, and whatever files the model
+reads from that repository to answer. purr sends this from your computer
+straight to the provider, or gives it to the agent you have installed. None of
+it reaches us, and it is not part of the usage data above.
+
+What the provider does with it is up to your agreement with them, including how
+long they keep it. An agent you have installed may also keep the conversation in
+its own history. purr limits most agents to its own tools, which read only that
+repository. Settings → AI says when it cannot, and asks you first.
+
 ## About your IP address
 
 purr's storage never records an IP address, and the endpoint's code never

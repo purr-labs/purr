@@ -1,0 +1,203 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { queryClient } from "../queryClient.ts";
+import {
+  fakeAiServer,
+  makeAiSettings,
+  openedByPurr,
+  type FakeAiServer,
+} from "../test/aiFixtures.ts";
+import { renderWithData, resetUi } from "../test/fixtures.tsx";
+import { SettingsAi } from "./SettingsAi.tsx";
+
+let server: FakeAiServer;
+
+beforeEach(() => {
+  queryClient.clear();
+  resetUi();
+  openedByPurr();
+  server = fakeAiServer();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+/** The settings with one provider changed. */
+const having = (id: string, over: object, provider: "claude-code" | "anthropic" | null = null) => {
+  const settings = makeAiSettings({ provider });
+  return {
+    ...settings,
+    providers: settings.providers.map((one) => (one.id === id ? { ...one, ...over } : one)),
+  };
+};
+
+const open = async (name: string): Promise<HTMLElement> => {
+  renderWithData(<SettingsAi />, { client: queryClient });
+  const row = await screen.findByRole("button", { name: new RegExp(`^${name}`) });
+  fireEvent.click(row);
+  return row.closest<HTMLElement>("[role=listitem]")!;
+};
+
+const button = (name: string): HTMLButtonElement => screen.getByRole("button", { name });
+
+describe("Settings → AI", () => {
+  it("asks for nothing on a page purr did not open, and says how to open one", () => {
+    localStorage.clear();
+    renderWithData(<SettingsAi />);
+    expect(screen.getByText(/open purr from the app, or at the link/)).toBeTruthy();
+    expect(server.asked).toEqual([]);
+  });
+
+  it("comes into view when Settings was opened for it, and only then", () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    renderWithData(<SettingsAi />).unmount();
+    expect(scrolled).not.toHaveBeenCalled();
+    resetUi({ settingsSection: "ai" });
+    renderWithData(<SettingsAi />);
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    scrolled.mockRestore();
+  });
+
+  it("says of each whether it can be used", async () => {
+    server.settings = having("anthropic", { keySet: true }, "claude-code");
+    renderWithData(<SettingsAi />, { client: queryClient });
+    const list = await screen.findByRole("list", { name: "Who answers" });
+    const rows = within(list).getAllByRole("listitem");
+    const said = Object.fromEntries(
+      rows.map((row) => [...row.querySelectorAll("[data-size]")].map((part) => part.textContent)),
+    );
+    expect(said).toMatchObject({
+      "claude-code": "In use",
+      codex: "Not found",
+      antigravity: "Installed",
+      custom: "",
+      anthropic: "Key saved",
+      openai: "Needs an API key",
+    });
+  });
+
+  it("chooses an agent purr can hold with one press", async () => {
+    const row = await open("claude-code");
+    expect(row.textContent).toContain("only its own tools");
+    server.settings = makeAiSettings({ provider: "claude-code" });
+    fireEvent.click(button("Use claude-code"));
+    fireEvent.click(await screen.findByRole("button", { name: "Turn off" }));
+    await waitFor(() =>
+      expect(server.of("PUT", "settings").map(({ body }) => body)).toEqual([
+        { provider: "claude-code" },
+        { provider: null },
+      ]),
+    );
+  });
+
+  it("an edited command is shown whole, with what it could do, before it is allowed", async () => {
+    const row = await open("claude-code");
+    fireEvent.change(screen.getByLabelText("Command that starts it"), {
+      target: { value: " my-claude --all " },
+    });
+    expect(row.textContent).toContain("purr cannot limit what this command does");
+    expect(row.querySelector("[data-ai-command]")?.textContent).toBe("my-claude --all");
+    // What is tested is what is saved.
+    expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
+    fireEvent.click(button("Allow this command and use it"));
+    await waitFor(() =>
+      expect(server.of("PUT", "settings")[0]?.body).toEqual({
+        provider: "claude-code",
+        agents: { "claude-code": { command: " my-claude --all ", confirmed: "my-claude --all" } },
+      }),
+    );
+  });
+
+  it("one purr cannot hold is not used, or tested, before its command is allowed", async () => {
+    await open("antigravity");
+    expect(screen.queryByRole("button", { name: "Use antigravity" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
+    expect(button("Allow this command and use it").disabled).toBe(false);
+  });
+
+  it("one's own command can be put back to purr's", async () => {
+    server.settings = having("claude-code", { command: "mine", restricted: false });
+    await open("claude-code");
+    server.settings = makeAiSettings();
+    fireEvent.click(button("Back to purr's own command"));
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>("Command that starts it").value).toBe(
+        "claude-code acp",
+      ),
+    );
+    expect(server.of("PUT", "settings")[0]?.body).toEqual({
+      agents: { "claude-code": { command: "" } },
+    });
+  });
+
+  it("a custom agent needs a command first", async () => {
+    await open("custom");
+    expect(button("Allow this command and use it").disabled).toBe(true);
+  });
+
+  it("sends a key once, and keeps it nowhere on the page", async () => {
+    const row = await open("anthropic");
+    const field = screen.getByLabelText<HTMLInputElement>("API key");
+    expect(field.type).toBe("password");
+    expect(row.textContent).toContain("keychain");
+    fireEvent.change(field, { target: { value: "sk-secret" } });
+    server.settings = having("anthropic", { keySet: true }, "anthropic");
+    fireEvent.click(button("Save key"));
+    await screen.findByLabelText("Replace the API key");
+    expect(server.of("PUT", "key").map(({ body }) => body)).toEqual([
+      { provider: "anthropic", key: "sk-secret" },
+    ]);
+    await waitFor(() => expect(field.value).toBe(""));
+    const kept = (): string =>
+      [queryClient.getQueryCache().getAll(), queryClient.getMutationCache().getAll()]
+        .flatMap((all) => all.map(({ state }) => JSON.stringify(state)))
+        .join("");
+    await waitFor(() => expect(kept().includes("sk-secret")).toBe(false));
+  });
+
+  it("a key that was refused can be tried again, and says why", async () => {
+    await open("anthropic");
+    const field = screen.getByLabelText<HTMLInputElement>("API key");
+    fireEvent.change(field, { target: { value: "nope" } });
+    server.next("key", () => Response.json({ error: "Not a key." }, { status: 400 }));
+    fireEvent.click(button("Save key"));
+    expect((await screen.findByRole("alert")).textContent).toBe("Not a key.");
+    expect(field.value).toBe("nope");
+  });
+
+  it("says where a key is kept when there is no keychain", async () => {
+    server.settings = makeAiSettings({ keyStorage: "file" });
+    const row = await open("openai");
+    expect(row.textContent).toContain("a file only your account can read");
+  });
+
+  it("removes a key, and saves another model", async () => {
+    server.settings = having("anthropic", { keySet: true });
+    await open("anthropic");
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "anthropic-2" } });
+    fireEvent.click(button("Save model"));
+    await waitFor(() =>
+      expect(server.of("PUT", "settings")[0]?.body).toEqual({
+        models: { anthropic: "anthropic-2" },
+      }),
+    );
+    await waitFor(() => expect(button("Remove key").disabled).toBe(false));
+    fireEvent.click(button("Remove key"));
+    await waitFor(() =>
+      expect(server.of("DELETE", "key")[0]?.body).toEqual({ provider: "anthropic" }),
+    );
+  });
+
+  it("tests the one asked about, and says what went wrong", async () => {
+    await open("claude-code");
+    fireEvent.click(button("Test"));
+    await screen.findByText("It answered.");
+    server.next("test", () => Response.json({ ok: false, message: "Run `claude` first." }));
+    fireEvent.click(button("Test"));
+    expect((await screen.findByRole("alert")).textContent).toBe("Run `claude` first.");
+    expect(server.of("POST", "test")[0]?.body).toEqual({ provider: "claude-code" });
+  });
+});

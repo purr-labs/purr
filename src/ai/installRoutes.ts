@@ -1,7 +1,7 @@
 // The AI routes about no change: this computer's settings, which say who answers. They reach no
 // account and no host.
 
-import type { AiSettingsPayload, AiTestResult } from "@purr/api-types";
+import type { AiChosenPayload, AiSettingsPayload, AiTestResult } from "@purr/api-types";
 import type { RouteHandler } from "../http.ts";
 import { AiRefusedError } from "./refusal.ts";
 import { keyBodyOf, providerBodyOf, settingsBodyOf, vendorBodyOf } from "./routes.ts";
@@ -23,6 +23,10 @@ export const createAiInstallRoutes = ({
     return settings;
   };
   return {
+    "GET /api/ai/provider": async (): Promise<AiChosenPayload> => ({
+      provider: aiSettings().chosen(),
+    }),
+
     "GET /api/ai/settings": async (): Promise<AiSettingsPayload> => await aiSettings().payload(),
 
     "PUT /api/ai/settings": async (_url, body): Promise<AiSettingsPayload> => {
