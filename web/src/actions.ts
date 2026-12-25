@@ -286,7 +286,7 @@ import { conversationFind } from "./lib/conversationFind.ts";
 import type { DiscussionRow } from "./lib/discussionSearch.ts";
 import { FULL_CONTEXT } from "./lib/diff.ts";
 import { claimDraftFocus } from "./lib/draftFocus.ts";
-import { commitContent } from "./lib/rowRevs.ts";
+import { rowsRead } from "./lib/rowRevs.ts";
 import { overviewItem, overviewRows } from "./lib/overviewRows.ts";
 import {
   activatePanel,
@@ -5289,11 +5289,9 @@ const unfinishedNoteScope = (
       // As the jump shows it.
       diffQuery(pr, session.snapshotId ?? "unbound", scope, path, FULL_CONTEXT, hideWhitespace),
     );
-    const file = files.find((candidate) => candidate.path === path);
+    const file = files.find((candidate) => candidate.displayPath === path);
     if (!file) return false;
-    const blob = side === "LEFT" ? file.oldBlob : file.newBlob;
-    const rows = { ...revs, leftCommit: file.leftCommit ?? null };
-    return content === blob || content === commitContent(side, rows);
+    return rowsRead({ side, content }, file, { ...revs, leftCommit: file.leftCommit ?? null });
   };
   return (async () => {
     for (const scope of new Set([openScope, "head"].filter(holds))) {
@@ -5335,11 +5333,19 @@ const jumpToUnfinishedNote = (
         folderMode: "single-file",
         split: options.split,
         afterSelect: () => {
-          useUi.setState({
-            noteForm: { path, side, line, content },
+          useUi.setState(({ noteForm: open }) => ({
+            // One the reader has open already stays as it is.
+            noteForm:
+              open !== null &&
+              open.side === side &&
+              open.line === line &&
+              open.content === content &&
+              (open.path ?? path) === path
+                ? open
+                : { path, side, line, content, awaitsRows: true },
             composer: null,
             lineSelection: null,
-          });
+          }));
           focus.opened();
         },
       };

@@ -1362,6 +1362,114 @@ describe("going to a note still being typed", () => {
     },
   );
 
+  it.each([
+    ["split", true],
+    ["unified", true],
+    ["split", false],
+    ["unified", false],
+  ] as const)(
+    "isn't shown beside another revision's rows while its own load (%s view, idle: %s)",
+    async (view, idle) => {
+      useUi.setState({ view });
+      showNotes([[place({ content: THEN }), "retry earlier"]]);
+      const [file] = DIFF.files;
+      const [hunk] = file!.hunks;
+      queryClient.removeQueries({
+        queryKey: diffKey(fixtureRef, "unbound", "c1", PATH, FULL_CONTEXT, true),
+      });
+      await waitFor(() => expect(screen.getAllByText("three").length).toBeGreaterThan(0));
+      await go("retry earlier");
+      await settle();
+      expect(useUi.getState().scope).toBe("c1");
+      expect(screen.getAllByText("three").length).toBeGreaterThan(0);
+      expect(nameField()).toBeNull();
+      searchKeepsFocus();
+      if (!idle) fireEvent.keyDown(input(), { key: "x" });
+      act(() => {
+        queryClient.setQueryData(diffKey(fixtureRef, "unbound", "c1", PATH, FULL_CONTEXT, true), {
+          ...DIFF,
+          files: [
+            {
+              ...file,
+              oldBlob: "blob-base",
+              newBlob: THEN,
+              hunks: [
+                {
+                  ...hunk,
+                  lines: hunk!.lines.map((line) =>
+                    line.text === "three" ? { ...line, text: "third" } : line,
+                  ),
+                },
+              ],
+            },
+          ],
+        });
+      });
+      await waitFor(() => expect(nameField()?.value).toBe("retry earlier"));
+      expect(screen.queryByText("three")).toBeNull();
+      expect(screen.getAllByText("third").length).toBeGreaterThan(0);
+      await settle();
+      expect(document.activeElement).toBe(idle ? nameField() : input());
+    },
+  );
+
+  it("finds a line of a deleted file, which has no path on the right", async () => {
+    showNotes([[place({ path: GONE, side: "LEFT", content: "blob-gone" }), "retry deleted"]]);
+    const [file] = DIFF.files;
+    act(() => {
+      queryClient.setQueryData(
+        sessionKey(fixtureRef),
+        makeSession({ headFiles: [makeFile(PATH), makeFile(GONE, { status: "removed" })] }),
+      );
+      for (const context of [3, FULL_CONTEXT]) {
+        queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", GONE, context, true), {
+          ...DIFF,
+          files: [
+            {
+              ...file,
+              oldPath: GONE,
+              path: null,
+              displayPath: GONE,
+              status: "removed",
+              additions: 0,
+              deletions: 3,
+              oldBlob: "blob-gone",
+              newBlob: null,
+              hunks: [
+                {
+                  header: "",
+                  oldStart: 1,
+                  newStart: 0,
+                  lines: ["un", "deux", "trois"].map((text, index) => ({
+                    type: "del",
+                    oldNumber: index + 1,
+                    newNumber: null,
+                    text,
+                  })),
+                },
+              ],
+            },
+          ],
+        });
+      }
+    });
+    await go("retry deleted");
+    await waitFor(() => expect(nameField()?.value).toBe("retry deleted"));
+    expect(useUi.getState()).toMatchObject({ path: GONE, flashLine: "LEFT:3", toast: null });
+    await waitFor(() => expect(document.activeElement).toBe(nameField()));
+  });
+
+  it("gives the focus to a form opened by hand on its line once it has closed", async () => {
+    showNotes([[place(), "retry typed"]]);
+    await go("retry typed");
+    await waitFor(() => expect(document.activeElement).toBe(nameField()));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(nameField()).toBeNull());
+    act(() => openNoteForm("RIGHT", 3));
+    await waitFor(() => expect(nameField()).not.toBeNull());
+    expect(document.activeElement).toBe(nameField());
+  });
+
   it.each(["save", "dismiss"])("loses its row on %s", async (how) => {
     showNotes([[place(), "retry typed"]]);
     vi.stubGlobal(

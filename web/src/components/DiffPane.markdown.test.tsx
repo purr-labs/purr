@@ -1217,6 +1217,27 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     }
   });
 
+  it.each(["unified", "split"] as const)(
+    "shows a note form that awaits its rows only once they read its text (%s)",
+    async (view) => {
+      seedMdBlobs();
+      renderMdPane();
+      act(() => setView(view));
+      const form = (): HTMLElement | null => document.querySelector("[data-note-form]");
+      const ask = (content: string): void =>
+        act(() =>
+          useUi.setState({
+            noteForm: { path: MD_PATH, side: "RIGHT", line: 3, content, awaitsRows: true },
+          }),
+        );
+      await waitFor(() => expect(document.querySelector("[data-md-rendered]")).not.toBeNull());
+      ask("blob-earlier");
+      expect(form()).toBeNull();
+      ask("blob-head");
+      expect(form()).not.toBeNull();
+    },
+  );
+
   describe("where a file opens", () => {
     const ROW_PX = 28;
     const PANE_PX = 600;

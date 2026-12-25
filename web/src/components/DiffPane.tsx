@@ -821,7 +821,7 @@ import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSourc
 import { useRepoFileBlame } from "../queries/blame.ts";
 import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
 import type { ReadScope } from "../lib/prRef.ts";
-import { commitContent, RowRevsContext } from "../lib/rowRevs.ts";
+import { commitContent, rowsRead, RowRevsContext } from "../lib/rowRevs.ts";
 import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
@@ -1128,6 +1128,7 @@ import {
   setCommitActiveSurface,
   setHideWhitespace,
   closeNoteForm,
+  selectNoteForm,
   dragLineSelection,
   editDraftKey,
   effectiveContext,
@@ -4888,6 +4889,30 @@ const NoteFormRow = ({
   </PlaceRow>
 );
 
+/** Shows a note form asked for before its file had loaded, once this file's rows are its own. */
+const AwaitedNoteForm = (): null => {
+  const path = useContext(FilePathContext);
+  const file = useContext(DiffFileContext);
+  const revs = useContext(RowRevsContext);
+  const panelId = useContext(PanelIdContext);
+  const isCommit = useContext(DiffSurfaceContext).kind === "commit";
+  const arrived = useUi(({ noteForm, panels }) => {
+    if (isCommit || file === null || !noteForm?.awaitsRows) return false;
+    if (panelId !== undefined && panels.active !== panelId) return false;
+    const { side, content } = noteForm;
+    return (
+      noteForm.path === path && content !== undefined && rowsRead({ side, content }, file, revs)
+    );
+  });
+  useLayoutEffect(() => {
+    if (!arrived) return;
+    useUi.setState(({ noteForm }) =>
+      noteForm ? { noteForm: { ...noteForm, awaitsRows: false } } : {},
+    );
+  }, [arrived]);
+  return null;
+};
+
 /** The inline "new note" form, opened from the gutter's note button or the `l` shortcut. */
 const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const contextPath = useContext(FilePathContext);
@@ -6066,8 +6091,8 @@ const UnifiedRow = memo(function UnifiedRow({
     return anchored ? target : null;
   });
   const noteFormTarget = useUi((state) => {
-    if (isCommit || state.noteForm === null) return null;
-    const nf = state.noteForm;
+    const nf = selectNoteForm(state);
+    if (isCommit || nf === null) return null;
     const panelMatches = nf.panelId
       ? nf.panelId === pane
       : (panelId ? state.panels.active === panelId : true) &&
@@ -7061,8 +7086,8 @@ const SplitRow = memo(function SplitRow({
     return composerInPair(target, left, right);
   });
   const noteFormTarget = useUi((state) => {
-    if (isCommit || state.noteForm === null) return null;
-    const nf = state.noteForm;
+    const nf = selectNoteForm(state);
+    if (isCommit || nf === null) return null;
     const panelMatches = nf.panelId
       ? nf.panelId === pane
       : (panelId ? state.panels.active === panelId : true) &&
@@ -8986,6 +9011,7 @@ const DiffFileContent = ({
               <DiffFileContext.Provider value={shown}>
                 <RowRevsContext.Provider value={rowIdentity}>
                   <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
+                  <AwaitedNoteForm />
                   <MoveUI.MoveContext.Provider value={moveContextValue}>
                     {banner}
                     {blameNote}
@@ -12353,6 +12379,7 @@ export {
   cssEscape,
   DependencyItemsContext,
   diffCellMarksKey,
+  AwaitedNoteForm,
   DiffFileContext,
   DraftCard,
   DraftPlacementsContext,
