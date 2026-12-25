@@ -791,7 +791,8 @@ export interface UiState extends PrSnapshot {
   /**
    * The artifact a Conversation card row asked the Artifacts tab to open, with the PR it was asked
    * on (a panel for another PR ignores and clears it); the tab consumes it once its list answers,
-   * then clears it. A search result names the version that matched by its `fingerprint`.
+   * then clears it. A search result names the version that matched by its `fingerprint`; where in it
+   * is `artifactFind`'s to hold (lib/artifactFind.ts).
    */
   artifactsOpenRequest: { locator: string; key: string; fingerprint?: string } | null;
   /** What the review drawer was opened on, until it closes; null opens it at its top. */

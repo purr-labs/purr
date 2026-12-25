@@ -4,10 +4,10 @@ import { css, cva } from "styled-system/css";
 import { closedDetailsAround, type MatchRanges } from "../lib/paneFind.ts";
 
 // The marks on found text, the current match's outline, and that of a place gone to that shows no
-// match, drawn over text whose DOM must not change. Not CSS custom highlights: macOS WebKit (the desktop app) mispaints them. The layer is
-// a zero-height sibling right after the searched root in the same scroller, so the boxes scroll
-// with the text and a watcher of the root's DOM never sees them. Positions are written to the
-// boxes, never held in React state.
+// match, drawn over text whose DOM must not change. Not CSS custom highlights: macOS WebKit (the
+// desktop app) mispaints them. The layer is a zero-height sibling right after the searched root in
+// the same scroller, so the boxes scroll with the text and a watcher of the root's DOM never sees
+// them. Positions are written to the boxes, never held in React state.
 
 const layerClass = css({
   position: "relative",
@@ -248,8 +248,8 @@ const createMarks = (
 };
 
 /**
- * The marks on found text. Render it right after `root`, inside the
- * same scroller. With no ranges it renders and watches nothing.
+ * The marks on found text. Render it right after `root`, inside the same scroller. With no
+ * ranges it renders and watches nothing.
  */
 export const MatchOverlay = ({
   root,

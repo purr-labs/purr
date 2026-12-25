@@ -282,6 +282,7 @@ import {
 import { clearFlashTimer, jump, type JumpDestination } from "./reviewNavigation.ts";
 import { cancelNav, currentNav, navMutate } from "./navTransaction.ts";
 import { activePanelId, pinCurrentPlace } from "./navRegistry.ts";
+import { artifactFind, artifactPlaceOf } from "./lib/artifactFind.ts";
 import { conversationFind } from "./lib/conversationFind.ts";
 import type { DiscussionRow } from "./lib/discussionSearch.ts";
 import { FULL_CONTEXT } from "./lib/diff.ts";
@@ -6358,8 +6359,13 @@ export const openDiscussionResult = (
       openReviewDrawer("review-body");
       return;
     case "artifact":
-      cancelNav();
       openArtifact(target.key, target.fingerprint);
+      artifactFind.reveal({
+        locator: pr.locator,
+        id: target.fingerprint,
+        to: artifactPlaceOf(target),
+        spec,
+      });
       return;
   }
 };

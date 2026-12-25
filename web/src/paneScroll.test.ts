@@ -62,6 +62,18 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     writes: 1,
     scrolls: "the artifact reader's own scroller, putting the Markdown view back where it was",
   },
+  "components/artifacts/ArtifactReader.tsx": {
+    writes: 1,
+    scrolls: "the artifact reader's own scroller, by the height of the find bar over it",
+  },
+  "components/artifacts/useArtifactFind.tsx": {
+    writes: 1,
+    scrolls: "the artifact reader's own scroller, to show the current match",
+  },
+  "lib/matchHold.ts": {
+    writes: 1,
+    scrolls: "the artifact reader's own scroller, holding a match while content above it arrives",
+  },
   "components/RabbitHole.tsx": {
     writes: 2,
     scrolls: "the Rabbit Hole explorer's own tree list and code preview scrollers",

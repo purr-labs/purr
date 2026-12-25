@@ -1,13 +1,16 @@
-// The open artifact (spec §5.2, §5.4): who added it and when on one line above the scroller, then
-// one card: its version and relation to the displayed commit with Copy contents and a ⋯ menu,
-// the notices (missing evidence, View latest version (B5), a newer push), the content's own
-// toolbar, and the content. The server decides every relation and version; the reader words them.
+// The open artifact (spec §5.2, §5.4): who added it and when on one line above the scroller, with
+// the find bar a search result opened under it, then one card: its version and relation to the
+// displayed commit with Copy contents and a ⋯ menu, the notices (missing evidence, View latest
+// version (B5), a newer push), the content's own toolbar, and the content. The server decides
+// every relation and version; the reader words them.
 
 import {
   memo,
   useCallback,
+  useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -33,12 +36,15 @@ import {
   type OpenArtifact,
   type ShownVersion,
 } from "../../lib/artifacts.ts";
+import { artifactFind } from "../../lib/artifactFind.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
+import { onScrollInput } from "../../lib/paneFind.ts";
 import { sessionHasCommit } from "../../lib/scope.ts";
 import { useArtifactContent, useArtifactListsFetching } from "../../queries/artifacts.ts";
 import { useSessionFlag } from "../../queries/session.ts";
 import { toast, useUi } from "../../store.ts";
+import { PaneFindBar } from "../PaneFindBar.tsx";
 import { LoadingLine } from "../Spinner.tsx";
 import { ArtifactByline } from "./ArtifactList.tsx";
 import { ArtifactHtml } from "./ArtifactHtml.tsx";
@@ -60,13 +66,13 @@ const readerRecipe = sva({
     "content",
   ],
   base: {
-    // The byline above, fixed, and the scroller under it taking the rest of the panel's height.
+    // The byline above, fixed, the find bar while it is open, and the scroller under them taking the
+    // rest of the panel's height.
     reader: {
       flex: "[1 1 0]",
       minHeight: "[0]",
       display: "flex",
       flexDirection: "column",
-      gap: "2",
     },
     // One line at a fixed height, whatever it holds (a bot badge included), so switching
     // artifacts never moves the card below it.
@@ -74,6 +80,9 @@ const readerRecipe = sva({
       flex: "none",
       height: "[18px]",
       lineHeight: "[18px]",
+      // The room between it and what follows.
+      boxSizing: "content-box",
+      paddingBottom: "2",
       paddingInline: "4",
       fontSize: "small",
       color: "text.muted",
@@ -85,6 +94,8 @@ const readerRecipe = sva({
       flex: "[1 1 0]",
       minHeight: "[0]",
       overflowY: "auto",
+      // It takes the focus only as the find bar closes, so that its keys scroll.
+      outline: "[none]",
       paddingInline: "4",
       paddingBottom: "4",
     },
@@ -234,6 +245,7 @@ const ContentBody = memo(function ContentBody({
   onReload,
   toolbarSlot,
   scrollerRef,
+  fromSearch,
 }: {
   data: ContentAnswer;
   webUrl: string | null;
@@ -245,6 +257,8 @@ const ContentBody = memo(function ContentBody({
   /** The card's slot for a Markdown artifact's toolbar row, above the body. */
   toolbarSlot: HTMLElement | null;
   scrollerRef: RefObject<HTMLElement | null>;
+  /** A search result opened this version. */
+  fromSearch: boolean;
 }): ReactNode {
   if (data.format === "unsupported") {
     return <GithubNotice text="This kind of artifact can't be shown here" webUrl={webUrl} />;
@@ -257,6 +271,7 @@ const ContentBody = memo(function ContentBody({
       <ArtifactMarkdown
         key={data.fingerprint}
         body={data.body}
+        fingerprint={data.fingerprint}
         size={size}
         incarnation={incarnationOf(data)}
         toolbarSlot={toolbarSlot}
@@ -274,9 +289,12 @@ const ContentBody = memo(function ContentBody({
       key={data.fingerprint}
       name={title}
       source={data.source ?? ""}
+      fingerprint={data.fingerprint}
+      fromSearch={fromSearch}
       previewToken={data.previewToken}
       onClose={onClose}
       onReload={onReload}
+      scrollerRef={scrollerRef}
     />
   );
 });
@@ -418,6 +436,38 @@ const ReaderBody = ({
     data === undefined &&
     error instanceof ApiError &&
     error.code === ARTIFACT_VERSION_GONE_CODE;
+  useEffect(() => {
+    if (pinnedGone) artifactFind.leave();
+  }, [pinnedGone]);
+  // A result waits for its content: the reader scrolling meanwhile stays where they are.
+  const awaited = useSyncExternalStore(
+    artifactFind.subscribe,
+    () => artifactFind.getSnapshot().destination !== null,
+  );
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!awaited || !scroller) return undefined;
+    const listening = new AbortController();
+    onScrollInput(scroller, artifactFind.cancelReveal, listening.signal);
+    return () => listening.abort();
+  }, [awaited, scrollerRef]);
+  // The bar moves the text by its height. The reader's line stays where it is, except at the very
+  // top, where the bar would then cover what they read.
+  const barHeight = useRef(0);
+  const onBarHeight = useCallback(
+    (height: number): void => {
+      const change = height - barHeight.current;
+      barHeight.current = height;
+      const scroller = scrollerRef.current;
+      if (scroller && scroller.scrollTop > 0) scroller.scrollTop += change;
+    },
+    [scrollerRef],
+  );
+  const closeFind = useCallback((): void => {
+    artifactFind.close();
+    // So the keys that scroll the artifact work.
+    scrollerRef.current?.focus({ preventScroll: true });
+  }, [scrollerRef]);
   const viewLatest = (
     <Button variant="ghost" size="sm" onClick={() => onShowNewest(row)}>
       View latest version
@@ -440,6 +490,7 @@ const ReaderBody = ({
         onReload={query.refetch}
         toolbarSlot={toolbarSlot}
         scrollerRef={scrollerRef}
+        fromSearch={which === "pinned"}
       />
     );
   } else if (pinnedGone) {
@@ -470,7 +521,18 @@ const ReaderBody = ({
       <div className={classes.byline}>
         <ArtifactByline version={version} strongLogin />
       </div>
-      <section ref={scrollerRef} aria-label="Open artifact" className={classes.scroller}>
+      <PaneFindBar
+        find={artifactFind}
+        label="Find in artifact"
+        onClose={closeFind}
+        onHeight={onBarHeight}
+      />
+      <section
+        ref={scrollerRef}
+        aria-label="Open artifact"
+        tabIndex={-1}
+        className={classes.scroller}
+      >
         <div className={classes.card} data-artifact-card="">
           {/* Not a heading: the title's heading is the switcher's. */}
           <div className={classes.head}>
@@ -566,6 +628,10 @@ export const ArtifactReader = ({
   const { row } = open;
   const version = useShownVersion(open.key, open.version);
   const scrollerRef = useRef<HTMLElement>(null);
+  const deleted = row === undefined;
+  useEffect(() => {
+    if (deleted) artifactFind.leave();
+  }, [deleted]);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
     event.preventDefault();
