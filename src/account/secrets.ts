@@ -78,23 +78,42 @@ export const defaultIsServiceUnavailable = (err: unknown): boolean => {
   );
 };
 
+/** The plaintext file's credentials; null when it is there and holds none anyone could read. */
+function parseFallback(raw: string): Record<string, string> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const strings = Object.entries(parsed).filter(
+    (entry): entry is [string, string] => typeof entry[1] === "string",
+  );
+  return Object.fromEntries(strings);
+}
+
 function loadFallback(path: string): Record<string, string> {
   try {
-    const raw = readFileSync(path, "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      const result: Record<string, string> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === "string") {
-          result[k] = v;
-        }
-      }
-      return result;
-    }
-    return {};
+    return parseFallback(readFileSync(path, "utf8")) ?? {};
   } catch {
     return {};
   }
+}
+
+/**
+ * As `loadFallback`, before a change: a file that is there but cannot be read holds credentials
+ * the change would drop, or fail to delete, so it is an error.
+ */
+function loadFallbackToChange(path: string, op: "write" | "delete"): Record<string, string> | null {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (err) {
+    if (err instanceof Error && "code" in err && err.code === "ENOENT") return {};
+    throw new SecretStoreError(`Secret store ${op} failed: credentials.json could not be read`);
+  }
+  return parseFallback(raw);
 }
 
 function saveFallback(path: string, data: Record<string, string>): void {
@@ -140,12 +159,16 @@ export const createSecretStore = (deps: {
       return data[n] ?? null;
     },
     async set(n: string, v: string): Promise<void> {
-      const data = loadFallback(deps.fallbackPath);
+      // One that is not JSON signs nobody in, and refusing to replace it would keep it so.
+      const data = loadFallbackToChange(deps.fallbackPath, "write") ?? {};
       data[n] = v;
       saveFallback(deps.fallbackPath, data);
     },
     async delete(n: string): Promise<void> {
-      const data = loadFallback(deps.fallbackPath);
+      const data = loadFallbackToChange(deps.fallbackPath, "delete");
+      if (data === null) {
+        throw new SecretStoreError("Secret store delete failed: credentials.json is not JSON");
+      }
       if (n in data) {
         delete data[n];
         saveFallback(deps.fallbackPath, data);

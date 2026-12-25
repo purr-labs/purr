@@ -374,7 +374,10 @@ for (const vendor of ["anthropic", "openai"] as const) {
         assert.ok(held >= file.length && held < file.length + 1500, String(held));
       between(during);
       assert.ok(session.held() > during, "the last round counts once it is over");
-      await ask(session, "Again?");
+      const before = session.held();
+      for await (const event of session.turn({ prompt: "Again?", signal })) {
+        if (event.kind === "text") assert.equal(session.held(), before, "a question adds nothing");
+      }
       between(session.held());
     });
 

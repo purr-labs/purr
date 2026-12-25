@@ -149,10 +149,13 @@ const SAME_AS: Readonly<Record<string, string>> = {
   undefined: "lost",
 };
 
-/** How long `message` is without what the conversation counts itself (`ProviderSession.held`). */
-const heldFor = (message: ModelMessage): number => {
-  const shown = message.role !== "tool" && typeof message.content === "string";
-  return JSON.stringify(shown ? { ...message, content: "" } : message).length;
+/**
+ * How long `message` is without what the conversation counts itself (`ProviderSession.held`). A
+ * question adds nothing, so a turn starts with the whole room it was given.
+ */
+const heldFor = ({ role, content, ...besides }: ModelMessage): number => {
+  const shown = role !== "tool" && typeof content === "string";
+  return JSON.stringify(shown ? besides : { ...besides, content }).length - "{}".length;
 };
 
 const openSession = (

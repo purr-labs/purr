@@ -188,6 +188,32 @@ void test("a key half removed is not used, and goes with the next change", async
   assert.match(readFileSync(join(dir, "ai.json"), "utf8"), /"leftover": \[\]/);
 });
 
+void test("a key file that cannot be read is neither emptied nor taken for empty", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { dir, settings } = setUp(t, { keychain: null });
+  await settings.setKey("anthropic", KEY);
+  await settings.setKey("openai", "sk-proj-0123456789012345");
+  const file = join(dir, "credentials.json");
+  const away = `${file}.away`;
+  // A directory in its place: there, and read by nobody, root included.
+  nodeFs.renameSync(file, away);
+  nodeFs.mkdirSync(file);
+  await assert.rejects(settings.setKey("openai", "sk-proj-another-0123456789"));
+  await assert.rejects(settings.removeKey("anthropic"));
+  nodeFs.rmdirSync(file);
+  nodeFs.renameSync(away, file);
+  assert.match(readFileSync(file, "utf8"), /first.*\n.*sk-proj-0123/);
+  await settings.removeKey("anthropic");
+  assert.doesNotMatch(readFileSync(file, "utf8"), /first/);
+  assert.ok(settings.payload().providers[1]?.keySet);
+
+  // Not JSON: a removal cannot tell what is in it, a new key replaces it.
+  writeFileSync(file, "{");
+  await assert.rejects(settings.removeKey("openai"), refusedAs("ai-keychain"));
+  await settings.setKey("anthropic", OTHER);
+  assert.match(readFileSync(file, "utf8"), /other/);
+});
+
 void test("a key replaced while its provider was being made is not sent", async (t) => {
   t.mock.method(console, "error", () => {});
   const { settings, open, requests } = setUp(t, { rounds: [{ text: "OK" }] });
