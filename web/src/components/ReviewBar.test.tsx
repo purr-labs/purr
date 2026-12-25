@@ -1280,10 +1280,12 @@ describe("ReviewBar", () => {
       /**
        * Types "first ", pastes `files`, closes the drawer, goes to the other PR and comes back.
        * The server answers each save as `answers` says, in turn: at once unless it is a promise.
+       * The first `landed` files settle before the drawer closes.
        */
       const leaveAndReturn = async (
         files = 1,
         answers: readonly ("ok" | "refused" | Promise<void>)[] = [],
+        landed = 0,
       ) => {
         const uploads = startUploads(0);
         const settle = Array.from({ length: files }, () => Promise.withResolvers<string>());
@@ -1313,6 +1315,9 @@ describe("ReviewBar", () => {
         );
         typeAtEnd("first ");
         for (const _ of settle) pastePngIntoBody();
+        for (const { resolve } of settle.slice(0, landed)) {
+          await act(async () => resolve("https://x.test/a.png"));
+        }
         act(() => useUi.setState({ drawerOpen: false }));
         await go(other);
         await go(fixtureRef);
@@ -1337,6 +1342,15 @@ describe("ReviewBar", () => {
           expect(isInflight(reviewBodyUploadKey(fixtureRef))).toBe(false);
           expect(isInflight(reviewBodyKey(fixtureRef))).toBe(false);
         });
+
+      it("keeps newer text when one of two files had settled before leaving", async () => {
+        const { saved, land } = await leaveAndReturn(2, ["refused"], 1);
+        await write(`${bodyComposer().value} second`);
+        await land(1);
+        await idle();
+        expect(kept() ?? saved.at(-1)).toMatch(/ second$/);
+        expect(saved.join()).not.toContain("Uploading");
+      });
 
       it("leaves newer text that was saved, and says the link is left out", async () => {
         const { saved, land } = await leaveAndReturn();
@@ -1400,13 +1414,34 @@ describe("ReviewBar", () => {
         expect(saved).toEqual([text]);
       });
 
-      it("leaves text being typed, not handed over yet", async () => {
+      it("saves the text it left while newer is being typed, which its blur then saves", async () => {
         const { saved, land } = await leaveAndReturn();
         type("second");
         await land();
         await idle();
-        expect(saved).toEqual([]);
         expect(bodyComposer().value).toBe("second");
+        await act(async () => void fireEvent.blur(bodyComposer()));
+        await idle();
+        expect(saved).toEqual([`first ${link}`, "second"]);
+      });
+
+      it("saves the text it left when typing was closed with Escape, unsaved", async () => {
+        const { saved, land } = await leaveAndReturn();
+        type("second");
+        fireEvent.keyDown(bodyComposer(), { key: "Escape" });
+        expect(useUi.getState().drawerOpen).toBe(false);
+        await land();
+        await idle();
+        expect(saved).toEqual([`first ${link}`]);
+      });
+
+      it("saves the text it left when typing was undone", async () => {
+        const { saved, land } = await leaveAndReturn();
+        type("second");
+        await write("so far so good");
+        await land();
+        await idle();
+        expect(saved).toEqual([`first ${link}`]);
       });
 
       it("saves the text it left when the box was only looked at", async () => {
@@ -1785,6 +1820,36 @@ describe("ReviewBar", () => {
       act(() => useUi.setState({ drawerOpen: true }));
       expect(bodyComposer().value).toBe("newly typed analysis");
       expect(writes).toEqual([]);
+    });
+
+    it("keeps the body for its own user when another user wrote in the PR's next sheet", async () => {
+      const other = { ...fixtureRef, locator: "L2", number: 77 };
+      resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
+      uninstall = installPrScope();
+      let current = answer("A");
+      queryClient.setQueryData(actingKey(fixtureRef), current);
+      queryClient.setQueryData(actingKey(other), current);
+      const pending = Promise.withResolvers<string>();
+      vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
+      const writes = bodyServer(() => current);
+      const review = makeReview({ pending: { id: "review-A", body: "previously saved" } });
+      renderWithData(withReview(review), { client: queryClient });
+      await typePasteAndClose("newly typed analysis");
+      act(() => openTab(other));
+      current = answer("B");
+      await switchTo("B");
+      act(() => openTab(fixtureRef));
+      act(() => useUi.setState({ drawerOpen: true }));
+      bodyComposer().value = "from B";
+      fireEvent.blur(bodyComposer());
+      await waitFor(() => expect(writes).toEqual([{ body: "from B", revision: "rev-B" }]));
+      await act(async () => {
+        pending.reject(new ApiError("The tab account changed", 409, "account-changed"));
+      });
+      await waitFor(() =>
+        expect(useUi.getState().drafts[reviewBodyDraftKey("A")]).toBe("newly typed analysis"),
+      );
+      expect(writes).toHaveLength(1);
     });
   });
 
