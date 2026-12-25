@@ -449,7 +449,7 @@ export const createAiConversations = (options: {
       conversation.results += 1;
       const id = `${type}-${String(conversation.results)}`;
       const saved = emit(conversation, turn, { kind: "result", id, type, version, data });
-      return saved ? answered(`Saved as ${id}.`) : OVER;
+      return saved ? { ...answered(`Saved as ${id}.`), data } : OVER;
     };
     return {
       ...tool,

@@ -90,11 +90,11 @@ export const serveTools = async (tools: readonly Tool[]): Promise<ToolServer> =>
 
   let host = "";
   const http = createServer((req, res) => {
-    if (!isSecret(req.headers.authorization, `Bearer ${token}`)) {
-      res.writeHead(401).end();
-    } else if (req.headers.origin !== undefined || req.headers.host !== host) {
+    if (req.headers.origin !== undefined || req.headers.host !== host) {
       // A page in a browser, or a name that was made to lead here: an agent is neither.
       res.writeHead(403).end();
+    } else if (!isSecret(req.headers.authorization, `Bearer ${token}`)) {
+      res.writeHead(401).end();
     } else if (req.url !== PATH) {
       res.writeHead(404).end();
     } else if (req.method !== "POST") {

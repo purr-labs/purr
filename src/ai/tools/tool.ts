@@ -9,7 +9,7 @@ export const TOOL_SERVER_NAME = "purr";
 export interface ToolAnswer {
   text: string;
   refused: boolean;
-  /** For the transcript instead of the model: what a result's tool checked (`ResultType`). */
+  /** Not for the model: what a result's tool checked and the conversation saved (`ResultType`). */
   data?: unknown;
 }
 

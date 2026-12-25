@@ -353,7 +353,7 @@ void test("another command needs its own confirmation, whoever is chosen", async
   const mine = await agentOf(settings, "codex");
   assert.equal(mine.command, "mine --x");
   assert.equal(mine.defaultCommand, own);
-  assert.deepEqual([mine.restricted, mine.confirmed], [false, true]);
+  assert.deepEqual([mine.restricted, mine.confirmed, mine.checkedWith], [false, true, null]);
   await assert.rejects(settings.update({ agents: { codex: { command: "mine --y" } } }), /Confirm/);
   // purr's own again.
   await settings.update({ agents: { codex: { command: "" } } });

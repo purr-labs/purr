@@ -178,11 +178,32 @@ void test("an agent is asked nothing unless its session is in the mode that is h
   assert.equal(textOf(await ask(held.session, "Hi?")), "Answer 1");
   for (const options of [
     { start: "held", mode: "purr-only" },
+    { start: "half-held", mode: "held" },
     { start: "ready", mode: "held" },
   ] as const) {
     const { session } = open(t, options);
     await assert.rejects(ask(session, "Hi?"), failsWith(/could not limit Fake to purr's own/));
   }
+});
+
+void test("an agent that leaves the mode that is held is ended, asked or not", async (t) => {
+  for (const does of ["change-mode", "change-option"]) {
+    const { session, started } = open(t, { start: "held", mode: "held" });
+    assert.equal(textOf(await ask(session, `Stay. [${does} held]`)), "Changing.");
+    const { pid } = await about(session);
+    assert.equal(started(), 1);
+    await assert.rejects(ask(session, `Go. [${does} build]`), failsWith(/could not limit Fake/));
+    assert.equal(isRunning(pid), false);
+  }
+  const { session, started } = open(t, { start: "held", mode: "held" });
+  const { pid } = await about(session);
+  await ask(session, "Go later. [change-later build]");
+  await until(() => !isRunning(pid), "it ended between turns");
+  await about(session);
+  assert.equal(started(), 2);
+  // One that is not held may do as it likes.
+  const free = open(t);
+  assert.equal(textOf(await ask(free.session, "Go. [change-mode build]")), "Changing.");
 });
 
 void test("what an agent asks for once its turn is stopped is cancelled, not answered", async (t) => {
@@ -325,12 +346,13 @@ void test("one started again is told the end of an answer too long to tell whole
 });
 
 void test("one started again is told what it had saved for the reader", async (t) => {
-  const tool = readTool(async () => answered("Saved as step-1."));
+  // What was saved, which need not be what the model sent.
+  const tool = readTool(async () => ({ ...answered("Saved as step-1."), data: { path: "b" } }));
   const { session } = open(t, { tool: { ...tool, isResult: true } });
   await ask(session, "Save it. [tool read_file]");
   await assert.rejects(ask(session, "Hi? [die]"), ProviderError);
   const { prompts } = await about(session);
-  assert.match(prompts[0] ?? "", /\[Saved as step-1\. \{"path":"a"\}\]/);
+  assert.match(prompts[0] ?? "", /\[Saved as step-1\. \{"path":"b"\}\]/);
 });
 
 void test("what an agent had started ends with it, also between turns", async (t) => {

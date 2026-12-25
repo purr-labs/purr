@@ -24,6 +24,8 @@ export type FakeStart =
   | "slow-tools"
   /** Its session is in the mode `held`. */
   | "held"
+  /** It says both that it is in the mode `held` and that it is in another. */
+  | "half-held"
   | "other-protocol"
   | "no-tools"
   | "no-http"
@@ -75,10 +77,11 @@ const main = (start: FakeStart): void => {
       if (start !== "no-tools") connecting = connect();
       // oxlint-disable-next-line no-underscore-dangle -- the protocol's own name
       writeFileSync("session.json", JSON.stringify(params._meta ?? null));
-      if (start !== "held") return { sessionId: "one" };
+      if (start !== "held" && start !== "half-held") return { sessionId: "one" };
       const option = { id: "agent", name: "Agent", category: "mode", type: "select" } as const;
       return {
         sessionId: "one",
+        ...(start === "held" ? {} : { modes: { currentModeId: "build", availableModes: [] } }),
         configOptions: [
           { ...option, currentValue: "held", options: [{ value: "held", name: "Held" }] },
         ],
@@ -163,6 +166,29 @@ const main = (start: FakeStart): void => {
           await cancelled.promise;
           await say("too late");
           return { stopReason: "cancelled" };
+        case "change-mode":
+        case "change-option": {
+          const option = { id: "agent", name: "Agent", category: "mode", type: "select" } as const;
+          const change = (): Promise<void> =>
+            send(
+              does === "change-mode"
+                ? { sessionUpdate: "current_mode_update", currentModeId: detail }
+                : {
+                    sessionUpdate: "config_option_update",
+                    configOptions: [{ ...option, currentValue: detail, options: [] }],
+                  },
+            );
+          await say("Changing.");
+          await change();
+          await sleep(50);
+          break;
+        }
+        case "change-later":
+          setTimeout(() => {
+            void send({ sessionUpdate: "current_mode_update", currentModeId: detail });
+          }, 50);
+          await say("Changing later.");
+          break;
         case "ask-late": {
           await say("Waiting");
           await cancelled.promise;
