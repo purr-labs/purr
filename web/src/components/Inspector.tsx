@@ -13,6 +13,7 @@ import { prKey } from "../queries/keys.ts";
 import { useCapability } from "../queries/session.ts";
 import { dismissDiscoveryHint, setInspectorTab, useUi, type InspectorTab } from "../store.ts";
 import { ArtifactsPanel } from "./artifacts/ArtifactsPanel.tsx";
+import { ConversationFindButton } from "./ConversationFindBar.tsx";
 import { ConversationPane, conversationAriaLabel } from "./ConversationPane.tsx";
 import { InboxPanel } from "./InboxPanel.tsx";
 import { NotesPanel } from "./NotesPanel.tsx";
@@ -23,7 +24,7 @@ const LazyRabbitHoleInspectorPanel = lazy(() =>
 );
 
 const inspectorRecipe = sva({
-  slots: ["insp", "icontabs", "tab", "badge", "badgeQuiet", "rabbitDot"],
+  slots: ["insp", "strip", "icontabs", "stripAction", "tab", "badge", "badgeQuiet", "rabbitDot"],
   base: {
     insp: {
       flex: "none",
@@ -37,17 +38,27 @@ const inspectorRecipe = sva({
       background: "bg.sunken",
       outline: "[none]",
     },
-    icontabs: {
+    strip: {
+      position: "relative",
       display: "flex",
       alignItems: "center",
       justifyContent: "center",
-      gap: "1",
       height: "[30px]",
       flex: "none",
       borderBottomWidth: "1px",
       borderBottomStyle: "solid",
       borderBottomColor: "hairline",
       background: "bg.sunken",
+    },
+    icontabs: {
+      display: "flex",
+      alignItems: "center",
+      gap: "1",
+    },
+    // Out of the row, so the tabs stay centred and still as it comes and goes.
+    stripAction: {
+      position: "absolute",
+      right: "3",
     },
     tab: {
       width: "[30px]",
@@ -229,82 +240,89 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
       ref={paneRef}
       style={width !== undefined ? { width: `${width}px` } : undefined}
     >
-      <div className={inspectorClasses.icontabs} role="tablist" aria-label="Inspector tabs">
-        <Tooltip content={withShortcut("Conversation", "pr.toggleConversation")}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "convo"}
-            aria-label={conversationAriaLabel(conversationCount)}
-            className={inspectorClasses.tab}
-            onClick={() => setInspectorTab("convo")}
-          >
-            <CommentDiscussionIcon />
-            {conversationCount > 0 && (
-              <span className={cx(inspectorClasses.badge, inspectorClasses.badgeQuiet)}>
-                {conversationCount}
-              </span>
-            )}
-          </button>
-        </Tooltip>
-        <Tooltip content={withShortcut("Review inbox", "pr.toggleInbox")}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "inbox"}
-            aria-label={`Review inbox${unresolvedCount > 0 ? `, ${unresolvedCount} unresolved` : ""}${draftCount > 0 ? `, ${draftCount} draft${draftCount === 1 ? "" : "s"}` : ""}`}
-            className={inspectorClasses.tab}
-            onClick={() => setInspectorTab("inbox")}
-          >
-            <InboxIcon />
-            {unresolvedCount > 0 ? (
-              <span className={inspectorClasses.badge}>{unresolvedCount}</span>
-            ) : (
-              draftCount > 0 && (
+      <div className={inspectorClasses.strip}>
+        <div className={inspectorClasses.icontabs} role="tablist" aria-label="Inspector tabs">
+          <Tooltip content={withShortcut("Conversation", "pr.toggleConversation")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "convo"}
+              aria-label={conversationAriaLabel(conversationCount)}
+              className={inspectorClasses.tab}
+              onClick={() => setInspectorTab("convo")}
+            >
+              <CommentDiscussionIcon />
+              {conversationCount > 0 && (
                 <span className={cx(inspectorClasses.badge, inspectorClasses.badgeQuiet)}>
-                  {draftCount}
+                  {conversationCount}
                 </span>
-              )
-            )}
-          </button>
-        </Tooltip>
-        <Tooltip content="Notes — your line notes across every commit and file">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "notes"}
-            aria-label={`Notes${notesCount > 0 ? `, ${notesCount} note${notesCount === 1 ? "" : "s"}` : ""}`}
-            className={inspectorClasses.tab}
-            onClick={() => setInspectorTab("notes")}
-          >
-            <NoteIcon />
-            {notesCount > 0 && (
-              <span className={cx(inspectorClasses.badge, inspectorClasses.badgeQuiet)}>
-                {notesCount}
-              </span>
-            )}
-          </button>
-        </Tooltip>
-        <Tooltip content={withShortcut("Value flow — trace symbol flow", "pr.rabbitHole")}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "rabbit"}
-            aria-label="Value flow"
-            className={inspectorClasses.tab}
-            onClick={() => setInspectorTab("rabbit")}
-          >
-            <Route size={16} aria-hidden="true" />
-            {hasRabbitHole && (
-              <span
-                className={inspectorClasses.rabbitDot}
-                data-rabbit-active-dot=""
-                aria-hidden="true"
-              />
-            )}
-          </button>
-        </Tooltip>
-        {artifactsOffered && <ArtifactsTab selected={activeTab === "artifacts"} />}
+              )}
+            </button>
+          </Tooltip>
+          <Tooltip content={withShortcut("Review inbox", "pr.toggleInbox")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "inbox"}
+              aria-label={`Review inbox${unresolvedCount > 0 ? `, ${unresolvedCount} unresolved` : ""}${draftCount > 0 ? `, ${draftCount} draft${draftCount === 1 ? "" : "s"}` : ""}`}
+              className={inspectorClasses.tab}
+              onClick={() => setInspectorTab("inbox")}
+            >
+              <InboxIcon />
+              {unresolvedCount > 0 ? (
+                <span className={inspectorClasses.badge}>{unresolvedCount}</span>
+              ) : (
+                draftCount > 0 && (
+                  <span className={cx(inspectorClasses.badge, inspectorClasses.badgeQuiet)}>
+                    {draftCount}
+                  </span>
+                )
+              )}
+            </button>
+          </Tooltip>
+          <Tooltip content="Notes — your line notes across every commit and file">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "notes"}
+              aria-label={`Notes${notesCount > 0 ? `, ${notesCount} note${notesCount === 1 ? "" : "s"}` : ""}`}
+              className={inspectorClasses.tab}
+              onClick={() => setInspectorTab("notes")}
+            >
+              <NoteIcon />
+              {notesCount > 0 && (
+                <span className={cx(inspectorClasses.badge, inspectorClasses.badgeQuiet)}>
+                  {notesCount}
+                </span>
+              )}
+            </button>
+          </Tooltip>
+          <Tooltip content={withShortcut("Value flow — trace symbol flow", "pr.rabbitHole")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "rabbit"}
+              aria-label="Value flow"
+              className={inspectorClasses.tab}
+              onClick={() => setInspectorTab("rabbit")}
+            >
+              <Route size={16} aria-hidden="true" />
+              {hasRabbitHole && (
+                <span
+                  className={inspectorClasses.rabbitDot}
+                  data-rabbit-active-dot=""
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          </Tooltip>
+          {artifactsOffered && <ArtifactsTab selected={activeTab === "artifacts"} />}
+        </div>
+        {activeTab === "convo" && (
+          <div className={inspectorClasses.stripAction}>
+            <ConversationFindButton />
+          </div>
+        )}
       </div>
 
       {showInboxHint && (

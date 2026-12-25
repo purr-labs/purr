@@ -227,6 +227,15 @@ export interface ReleaseHighlight {
 
 export const RELEASES: readonly ReleaseHighlight[] = [
   {
+    id: "release-conversation-find",
+    version: "0.9.0",
+    date: "Dec 2026",
+    title: "Find in the conversation",
+    description:
+      "Search the description, comments and timeline from the find button at the top of the Conversation pane, and step through the matches. Collapsed parts are searched too.",
+    shortcutIds: ["global.commands"],
+  },
+  {
     id: "release-pr-artifacts",
     version: "0.8.0",
     date: "Dec 2026",

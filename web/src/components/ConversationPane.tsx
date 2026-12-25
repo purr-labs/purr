@@ -37,9 +37,11 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { cx, sva } from "styled-system/css";
 import { button } from "styled-system/recipes";
 import type {
@@ -74,7 +76,9 @@ import {
 import { UserHoverTrigger } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+import { ConversationFindBar, ConversationFindButton } from "./ConversationFindBar.tsx";
 import { CommentDiscussionIcon } from "./icons.tsx";
+import { MatchOverlay } from "./MatchOverlay.tsx";
 import { MergeBox } from "./MergeBox.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
 import { ActingAs } from "./ActingAs.tsx";
@@ -92,13 +96,21 @@ import { conversationDraftKey, toast, toggleConversation, useUi } from "../store
 import { withShortcut } from "../lib/shortcuts.ts";
 import { sessionHasCommit } from "../lib/scope.ts";
 import { createBlockHeights } from "../lib/blockHeights.ts";
+import { conversationFind, FIND_EXPAND_EVENT } from "../lib/conversationFind.ts";
 import { useWidthHold } from "../lib/widthHold.ts";
-import { createPlaceKeeper, PlaceDiv, PlaceKeeperContext } from "../lib/placeKeeper.ts";
+import {
+  createPlaceKeeper,
+  PlaceDiv,
+  PlaceKeeperContext,
+  usePlaceBlock,
+} from "../lib/placeKeeper.ts";
 
 const conversationRecipe = sva({
   slots: [
     "pane",
     "head",
+    "headRow",
+    "headActions",
     "overview",
     "hrWrap",
     "hr",
@@ -148,16 +160,23 @@ const conversationRecipe = sva({
       position: "sticky",
       top: "0",
       zIndex: "local",
+      background: "bg.sunken",
+    },
+    headRow: {
+      borderBottomWidth: "1px",
+      borderBottomStyle: "solid",
+      borderBottomColor: "border",
       display: "flex",
       alignItems: "center",
       justifyContent: "space-between",
       gap: "4",
       paddingBlock: "4",
       paddingInline: "5.5",
-      borderBottomWidth: "1px",
-      borderBottomStyle: "solid",
-      borderBottomColor: "border",
-      background: "bg.sunken",
+    },
+    headActions: {
+      display: "flex",
+      alignItems: "center",
+      gap: "2",
     },
     overview: {
       maxWidth: "none",
@@ -298,6 +317,9 @@ const conversationRecipe = sva({
       display: "flex",
       flexDirection: "column",
       gap: "1",
+      "&[hidden]": {
+        display: "none",
+      },
     },
     timelineCommitRow: {
       display: "flex",
@@ -387,9 +409,6 @@ const conversationRecipe = sva({
           background: "transparent",
           minHeight: "[0]",
         },
-        head: {
-          display: "none",
-        },
         overview: {
           flex: "[1 0 auto]",
         },
@@ -432,7 +451,7 @@ const ConversationComment = ({
     <div className={convoClasses.commentCardWrap}>
       <div data-comment-card="" className={convoClasses.commentCard}>
         <header className={convoClasses.commentHeader}>
-          <span className={convoClasses.authorMeta}>
+          <span data-find-parts="" className={convoClasses.authorMeta}>
             {comment.author ? (
               <UserHoverTrigger
                 login={comment.author}
@@ -639,7 +658,7 @@ const TimelineRow = ({
   children?: ReactNode;
 }): ReactNode => (
   <div data-timeline-event="" className={convoClasses.timelineEvent}>
-    <div data-timeline-summary="" className={convoClasses.timelineSummary}>
+    <div data-timeline-summary="" data-find-parts="" className={convoClasses.timelineSummary}>
       <span className={convoClasses.timelineGlyph} aria-hidden="true">
         {glyph}
       </span>
@@ -850,9 +869,9 @@ const TimelineCommitRow = ({
   // row saying why.
   const linkOut = !inPr && repoUrl !== null;
   const label = (
-    <>
+    <span data-find-text="">
       <code>{commit.short}</code> {commit.messageHeadline}
-    </>
+    </span>
   );
   const control = linkOut ? (
     <a
@@ -874,7 +893,7 @@ const TimelineCommitRow = ({
     </button>
   );
   return (
-    <li className={convoClasses.timelineCommitRow}>
+    <li data-find-parts="" className={convoClasses.timelineCommitRow}>
       {/* The app's own tooltip, never a native `title` (see README): hover-intent
           delayed, styled, and — for the disabled button — hoverable at all, which
           a disabled control's own events are not. */}
@@ -900,6 +919,21 @@ const TimelineCommitsPushed = ({
   event: TimelineEventPayload & { type: "commits_pushed" };
 }): ReactNode => {
   const [expanded, setExpanded] = useState(false);
+  // Find counts a collapsed run's commits, so while its bar is open they are in the page, hidden.
+  const findOpen = useSyncExternalStore(
+    conversationFind.subscribe,
+    () => conversationFind.getSnapshot().open,
+  );
+  const collapsed = findOpen && !expanded;
+  const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    const list = listRef.current;
+    if (!collapsed || !list) return undefined;
+    // At once: find scrolls to the match as soon as the event returns.
+    const expand = (): void => flushSync(() => setExpanded(true));
+    list.addEventListener(FIND_EXPAND_EVENT, expand);
+    return () => list.removeEventListener(FIND_EXPAND_EVENT, expand);
+  }, [collapsed]);
   const count = event.commits.length;
   return (
     <TimelineRow
@@ -918,8 +952,13 @@ const TimelineCommitsPushed = ({
         </>
       }
     >
-      {expanded && (
-        <ul className={convoClasses.timelineCommitList}>
+      {(expanded || collapsed) && (
+        <ul
+          ref={listRef}
+          className={convoClasses.timelineCommitList}
+          hidden={collapsed}
+          data-find-collapsed={collapsed ? "" : undefined}
+        >
           {event.commits.map((commit) => (
             <TimelineCommitRow key={commit.oid} commit={commit} />
           ))}
@@ -1415,55 +1454,86 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
   );
 };
 
+/** The find bar's marks on its matches, beside the text they sit on. */
+const ConversationMatches = ({ root }: { root: RefObject<Element | null> }): ReactNode => {
+  const ranges = useSyncExternalStore(conversationFind.subscribe, conversationFind.ranges);
+  return <MatchOverlay root={root} ranges={ranges} />;
+};
+
 /**
  * The conversation document itself. Named `Overview` since the days it was a
  * scope rendered inside every diff panel; `ConversationPane` below is the
  * pane that hosts it.
  */
-const Overview = ({ overviewClass }: { overviewClass: string }): ReactNode => {
+const Overview = ({
+  overviewClass,
+  reveal,
+}: {
+  overviewClass: string;
+  /** Scrolls the pane to a find match. */
+  reveal: (range: Range) => void;
+}): ReactNode => {
   const session = useSession().data;
   const review = useReview().data;
   const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // The document is the keeper's root block, as the diff pane's DocumentRoot: a part
+  // arriving, leaving or replaced above the reader is a change under a block the keeper
+  // knows, not a new baseline or an unplaced departure.
+  const documentRef = useRef<HTMLDivElement>(null);
+  usePlaceBlock(documentRef, { kind: "block" });
+  const hasDocument = session !== undefined;
+  useEffect(() => {
+    const root = documentRef.current;
+    return hasDocument && root ? conversationFind.attach(root, reveal) : undefined;
+  }, [hasDocument, reveal]);
   if (!session) return null;
   const quoteReply = (body: string): void => {
     insertMarkdownQuote(replyTextareaRef.current, conversationDraftKey(), body);
   };
   return (
-    // The document is the keeper's root block, as the diff pane's DocumentRoot: a part
-    // arriving, leaving or replaced above the reader is a change under a block the keeper
-    // knows, not a new baseline or an unplaced departure.
-    <PlaceDiv data-overview="" className={overviewClass}>
-      <PlaceDiv data-conversation-block="">
-        <PrDescription onQuoteReply={quoteReply} />
-      </PlaceDiv>
-      <PlaceDiv data-conversation-block="">
-        <ArtifactsSummaryCard />
-      </PlaceDiv>
-      <div className={convoClasses.hrWrap}>
-        <hr className={convoClasses.hr} />
-      </div>
-      {review?.timelineError && (
-        <PlaceDiv data-conversation-block="">
-          <div className={convoClasses.reviewError} role="alert">
-            Couldn't load the timeline — {review.timelineError}
-          </div>
+    <>
+      <div ref={documentRef} data-overview="" className={overviewClass}>
+        <PlaceDiv data-conversation-block="" data-conversation-item="description">
+          <PrDescription onQuoteReply={quoteReply} />
         </PlaceDiv>
-      )}
-      {overviewRows(review?.conversation ?? [], review?.timeline ?? []).map((row) =>
-        row.kind === "comment" ? (
-          <PlaceDiv key={row.comment.id} data-conversation-block="">
-            <ConversationComment comment={row.comment} onQuoteReply={quoteReply} />
+        <PlaceDiv data-conversation-block="">
+          <ArtifactsSummaryCard />
+        </PlaceDiv>
+        <div className={convoClasses.hrWrap}>
+          <hr className={convoClasses.hr} />
+        </div>
+        {review?.timelineError && (
+          <PlaceDiv data-conversation-block="">
+            <div className={convoClasses.reviewError} role="alert">
+              Couldn't load the timeline — {review.timelineError}
+            </div>
           </PlaceDiv>
-        ) : (
-          <PlaceDiv key={row.event.id} data-conversation-block="">
-            <TimelineEvent event={row.event} onQuoteReply={quoteReply} />
-          </PlaceDiv>
-        ),
-      )}
-      <PlaceDiv data-conversation-block="">
-        <ConversationReply textareaOutRef={replyTextareaRef} />
-      </PlaceDiv>
-    </PlaceDiv>
+        )}
+        {overviewRows(review?.conversation ?? [], review?.timeline ?? []).map((row) =>
+          row.kind === "comment" ? (
+            <PlaceDiv
+              key={row.comment.id}
+              data-conversation-block=""
+              data-conversation-item={`comment:${row.comment.id}`}
+            >
+              <ConversationComment comment={row.comment} onQuoteReply={quoteReply} />
+            </PlaceDiv>
+          ) : (
+            <PlaceDiv
+              key={row.event.id}
+              data-conversation-block=""
+              data-conversation-item={`event:${row.event.id}`}
+            >
+              <TimelineEvent event={row.event} onQuoteReply={quoteReply} />
+            </PlaceDiv>
+          ),
+        )}
+        <PlaceDiv data-conversation-block="">
+          <ConversationReply textareaOutRef={replyTextareaRef} />
+        </PlaceDiv>
+      </div>
+      <ConversationMatches root={documentRef} />
+    </>
   );
 };
 
@@ -1487,6 +1557,26 @@ const scrollMemory = new Map<string, number>();
  */
 const anchorsNatively = (): boolean =>
   typeof CSS !== "undefined" && CSS.supports("overflow-anchor", "auto");
+
+/** How far to scroll so that `from`–`to` shows between `start` and `end`: 0 if it does, else to its middle. */
+const scrollToShow = (from: number, to: number, start: number, end: number): number => {
+  if (from >= start && to <= end) return 0;
+  // Too long to fit: its beginning.
+  return from - start - Math.max(0, (end - start - (to - from)) / 2);
+};
+
+/** Scrolls the tables and code blocks around `range`, inside `pane`, sideways until it shows. */
+const showSideways = (range: Range, pane: Element): void => {
+  let element = range.startContainer.parentElement;
+  for (; element && element !== pane; element = element.parentElement) {
+    if (element.scrollWidth <= element.clientWidth) continue;
+    if (!/auto|scroll/.test(getComputedStyle(element).overflowX)) continue;
+    const { left, right } = range.getBoundingClientRect();
+    const start = element.getBoundingClientRect().left + element.clientLeft;
+    const by = scrollToShow(left, right, start, start + element.clientWidth);
+    if (by !== 0) element.scrollLeft += by;
+  }
+};
 
 /**
  * The Conversation pane: a PR-level column to the right of the dock, its own
@@ -1541,6 +1631,54 @@ export const ConversationPane = ({
     own.current = node;
     if (paneRef) paneRef.current = node;
   };
+  const headRef = useRef<HTMLDivElement>(null);
+  const revealMatch = useCallback(
+    (range: Range): void => {
+      const pane = own.current;
+      const head = headRef.current;
+      if (!pane || !head || range.getClientRects().length === 0) return;
+      showSideways(range, pane);
+      const { top, bottom } = range.getBoundingClientRect();
+      const end =
+        pane.querySelector("[data-merge-box]")?.getBoundingClientRect().top ??
+        pane.getBoundingClientRect().top + pane.clientTop + pane.clientHeight;
+      const by = scrollToShow(top, bottom, head.getBoundingClientRect().bottom, end);
+      if (by === 0) return;
+      hold.release();
+      placeKeeper.scrollPaneBy(by);
+    },
+    [hold, placeKeeper],
+  );
+  // The find bar takes room above the whole conversation. The reader's line stays where it is,
+  // except at the very top, where the bar would then cover what they read.
+  const findBarHeight = useRef(0);
+  const onFindBarHeight = useCallback(
+    (height: number): void => {
+      const change = height - findBarHeight.current;
+      findBarHeight.current = height;
+      if (!own.current) return;
+      // The text moves and no scroll says so: the line held for a resize is no longer in its place.
+      if (own.current.scrollTop === 0) hold.navigate();
+      else if (!anchorsNatively()) placeKeeper.scrollPaneBy(change);
+    },
+    [hold, placeKeeper],
+  );
+  const closeFind = useCallback((): void => {
+    conversationFind.close();
+    // So the keys that scroll the conversation go on working.
+    own.current?.focus({ preventScroll: true });
+  }, []);
+  // The bar is one PR's, and gone with the pane. Told by the store rather than by an effect on
+  // the PR: the bar has then left the header by the time the next PR's place is restored.
+  useEffect(() => {
+    const unsubscribe = useUi.subscribe((state, previous) => {
+      if (state.pr?.locator !== previous.pr?.locator) conversationFind.close();
+    });
+    return () => {
+      unsubscribe();
+      conversationFind.close();
+    };
+  }, []);
   useEffect(() => {
     // Through the keeper, so the restore is a move it has seen, not a drift.
     placeKeeper.scrollPaneTo(scrollMemory.get(key) ?? 0);
@@ -1555,23 +1693,33 @@ export const ConversationPane = ({
       ref={attach}
       style={width === undefined ? undefined : { width: `${width}px` }}
       onScroll={(event) => {
-        scrollMemory.set(key, event.currentTarget.scrollTop);
+        // Without the find bar, which is closed when this place is restored.
+        scrollMemory.set(key, Math.max(0, event.currentTarget.scrollTop - findBarHeight.current));
         hold.onScroll();
       }}
     >
-      <div data-conversation-head="" className={paneClasses.head}>
-        <strong>Conversation</strong>
-        <Tooltip content={withShortcut("Hide the conversation", "pr.toggleConversation")}>
-          <IconButton
-            variant="ghost"
-            icon={CLOSE_ICON}
-            aria-label="Hide the conversation"
-            onClick={toggleConversation}
-          />
-        </Tooltip>
+      <div ref={headRef} data-conversation-head="" className={paneClasses.head}>
+        {/* In the Inspector, its tab strip stands in for this row. */}
+        {!inInspector && (
+          <div className={paneClasses.headRow}>
+            <strong>Conversation</strong>
+            <div className={paneClasses.headActions}>
+              <ConversationFindButton />
+              <Tooltip content={withShortcut("Hide the conversation", "pr.toggleConversation")}>
+                <IconButton
+                  variant="ghost"
+                  icon={CLOSE_ICON}
+                  aria-label="Hide the conversation"
+                  onClick={toggleConversation}
+                />
+              </Tooltip>
+            </div>
+          </div>
+        )}
+        <ConversationFindBar onClose={closeFind} onHeight={onFindBarHeight} />
       </div>
       <PlaceKeeperContext.Provider value={placeKeeper}>
-        <Overview overviewClass={paneClasses.overview} />
+        <Overview overviewClass={paneClasses.overview} reveal={revealMatch} />
       </PlaceKeeperContext.Provider>
       {/* The merge box is a STICKY footer inside the scroller, not a sibling of
           it: GitHub puts it at the end of this timeline on purpose (you read

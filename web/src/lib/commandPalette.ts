@@ -1,3 +1,5 @@
+import { flushSync } from "react-dom";
+
 import {
   cycleContext,
   moveCommit,
@@ -40,6 +42,7 @@ import {
   triggerRabbitHoleFromActiveCode,
   useUi,
 } from "../store.ts";
+import { conversationFind } from "./conversationFind.ts";
 import { findController } from "./findController.ts";
 import { selectionQuery } from "./findKeys.ts";
 import { activeFindPanelId } from "./findSources.ts";
@@ -113,6 +116,13 @@ const activeTabWriting = (): boolean => {
 const openActiveIdentityMenu = (): void => {
   const { pr } = useUi.getState();
   if (pr !== null) setIdentityMenuOpenFor(prKey(pr));
+};
+
+/** Shows the Conversation tab, then opens its find bar. */
+const openConversationFind = (): void => {
+  // The tab's focus on the pane has to land before the bar takes it.
+  flushSync(() => setInspectorTab("convo"));
+  conversationFind.open();
 };
 
 export const STANDALONE_COMMANDS = [
@@ -193,6 +203,15 @@ export const STANDALONE_COMMANDS = [
           ? "Open a pull request first"
           : "Wait for this PR's writes to finish",
     run: openActiveIdentityMenu,
+  },
+  {
+    id: "conversation.find",
+    section: "Global",
+    order: 71,
+    title: "Find in conversation",
+    keywords: ["find", "search", "conversation", "description", "comments", "timeline"],
+    scope: "pr",
+    run: openConversationFind,
   },
   {
     id: "pr.openArtifacts",

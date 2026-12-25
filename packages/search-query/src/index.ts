@@ -13,6 +13,9 @@ import { RegExpParser, type AST } from "@eslint-community/regexpp";
 /** A query wrapped like `/this/` or `/this/i` is a regex; anything else is a substring. */
 const REGEX_WRAP = /^\/(.*)\/(i?)$/s;
 
+/** The longest query search and find take, in UTF-16 code units. */
+export const MAX_QUERY_LENGTH = 200;
+
 export interface MatchSpan {
   start: number;
   end: number;

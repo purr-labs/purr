@@ -77,6 +77,10 @@
   --occurrence-bg: color-mix(in srgb, var(--yellow) 19%, var(--bg));
   --find-match-bg: color-mix(in srgb, var(--accent) 19%, var(--bg));
   --find-current-bg: color-mix(in srgb, var(--accent) 33%, var(--bg));
+  /* --find-match-bg's accent as a tint over text (MatchOverlay). It dims the text with its
+     background, so it is as strong as every theme's text can take at 4.5:1. */
+  --find-match-tint-strength: 10%;
+  --find-match-tint: color-mix(in srgb, var(--accent) var(--find-match-tint-strength), transparent);
   --chrome: color-mix(in srgb, var(--bg-sunken) 55%, var(--bg-raised));
   --toolbar-h: 44px;
   --toolbar-pad-start: var(--space-5);

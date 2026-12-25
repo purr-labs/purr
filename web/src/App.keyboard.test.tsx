@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, configure, fireEvent, screen, waitFor } from "@testing-library/react";
 import { resetUi, fixtureRef, makeComment, makeReview, makeThread } from "./test/fixtures.tsx";
 import { bootApp } from "./test/appHarness.tsx";
 import { COMMIT_MAIN_PANEL_ID, registerFindSurface } from "./lib/findSources.ts";
-import { useUi } from "./store.ts";
+import { buildShortcutGateSnapshot, setInspectorTab, useUi } from "./store.ts";
 import { reviewKey, symbolsKey } from "./queries.ts";
 import { findController, disposeFindController } from "./lib/findController.ts";
+import { PALETTE_COMMANDS } from "./lib/commandPalette.ts";
+import { conversationFind } from "./lib/conversationFind.ts";
 
 describe("App find keyboard bindings", () => {
   beforeEach(() => {
@@ -286,6 +288,100 @@ const seedChangedSymbols = (c: QueryClient): void => {
     formattingOnlyRuns: [],
   });
 };
+
+describe("Find in the conversation, beside the code's", () => {
+  const command = PALETTE_COMMANDS.find(({ id }) => id === "conversation.find")!;
+  const input = (): HTMLElement => screen.getByRole("textbox", { name: "Find in conversation" });
+  const codeFindOpen = (): boolean =>
+    findController(useUi.getState().panels.active).getSnapshot().open;
+
+  beforeEach(() => {
+    disposeFindController("main");
+    resetUi({ pr: null, booted: false, activeCommit: null });
+  });
+
+  it.each([false, true])(
+    "its command shows the Conversation tab, then the bar with the focus (StrictMode: %s)",
+    async (strict) => {
+      configure({ reactStrictMode: strict });
+      try {
+        await bootApp();
+        act(() => setInspectorTab("inbox"));
+        expect(document.querySelector("[data-conversation-pane]")).toBeNull();
+        expect(command.title).toBe("Find in conversation");
+        act(() => void command.run());
+        expect(useUi.getState().inspector).toEqual({ open: true, tab: "convo" });
+        expect(document.activeElement).toBe(input());
+      } finally {
+        configure({ reactStrictMode: false });
+      }
+    },
+  );
+
+  it("its command opens a closed Inspector", async () => {
+    await bootApp();
+    act(() =>
+      useUi.setState({ inspector: { open: false, tab: "convo" }, conversationOpen: false }),
+    );
+    expect(document.querySelector("[data-conversation-pane]")).toBeNull();
+    act(() => void command.run());
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "convo" });
+    expect(document.activeElement).toBe(input());
+  });
+
+  it("its button sits beside the Inspector's tabs while the Conversation is shown", async () => {
+    await bootApp();
+    act(() => setInspectorTab("inbox"));
+    expect(screen.queryByRole("button", { name: "Find in conversation" })).toBeNull();
+    act(() => setInspectorTab("convo"));
+    const button = screen.getByRole("button", { name: "Find in conversation" });
+    fireEvent.mouseEnter(button);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Find in conversation");
+    fireEvent.click(button);
+    expect(document.activeElement).toBe(input());
+    act(() => setInspectorTab("notes"));
+    expect(conversationFind.getSnapshot().open).toBe(false);
+  });
+
+  it("its command needs a PR on screen", async () => {
+    await bootApp();
+    const gate = buildShortcutGateSnapshot(useUi.getState(), { prReady: true, signedOut: false });
+    expect(command.available(gate)).toBe(true);
+    expect(command.available({ ...gate, inCommitTab: true })).toBe(false);
+  });
+
+  it("⌘F finds in the code, from the conversation and from its find bar too", async () => {
+    await bootApp();
+    act(() => setInspectorTab("convo"));
+    const pane = document.querySelector<HTMLElement>("[data-conversation-pane]")!;
+    act(() => pane.focus());
+    fireEvent.keyDown(pane, { key: "f", metaKey: true });
+    expect(codeFindOpen()).toBe(true);
+    expect(conversationFind.getSnapshot().open).toBe(false);
+
+    act(() => findController(useUi.getState().panels.active).close());
+    act(() => void command.run());
+    fireEvent.keyDown(input(), { key: "f", metaKey: true });
+    expect(codeFindOpen()).toBe(true);
+    // Only opening: the code's next match is not this bar's.
+    const next = vi.spyOn(findController(useUi.getState().panels.active), "next");
+    fireEvent.keyDown(input(), { key: "g", metaKey: true });
+    expect(next).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Find in pane" }));
+  });
+
+  it("Escape in its bar leaves the Inspector and the code find bar open", async () => {
+    await bootApp();
+    act(() => void command.run());
+    fireEvent.keyDown(document.body, { key: "f", metaKey: true });
+    expect(codeFindOpen()).toBe(true);
+    act(() => input().focus());
+    fireEvent.keyDown(input(), { key: "Escape" });
+    expect(conversationFind.getSnapshot().open).toBe(false);
+    expect(codeFindOpen()).toBe(true);
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "convo" });
+  });
+});
 
 describe("App changed-symbols shortcut (⇧⌘O)", () => {
   beforeEach(() => {
