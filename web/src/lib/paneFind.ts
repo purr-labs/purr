@@ -301,6 +301,8 @@ export interface PaneFind<To> {
 interface Reveal<To> {
   readonly request: RevealRequest<To>;
   readonly tx: NavTx;
+  /** Opening the bar changed the text, which is read once more: once, so that it always ends. */
+  readonly again?: true;
 }
 
 const NO_RANGES: MatchRanges = { all: [], current: null };
@@ -643,12 +645,16 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
 
   /** Carries out the reveal. `found` answers its spec, or is null without one or when that failed. */
   const land = (
-    { request: { to, spec }, tx }: Reveal<To>,
+    going: Reveal<To>,
     read: readonly DisplayedBlock[],
     found: TextMatches | null,
     here: FindHost<To>,
   ): void => {
     revealing = null;
+    const {
+      request: { to, spec },
+      tx,
+    } = going;
     const landing = here.locate(to, read, spec && found);
     const at = found && landing ? indexOfMatch(found, landing.match) : -1;
     const others = options.opensOnOthers && found?.spans.some((spans) => spans.length > 0);
@@ -657,6 +663,12 @@ export const createPaneFind = <To>(options: PaneFindOptions): PaneFind<To> => {
       flushSync(() =>
         publish({ open: true, query: spec, timedOut: false, failed: false, destination: null }),
       );
+      // Rendering it can replace the text: what was found in the old one has no place any more.
+      if (!going.again && (host !== here || changesPending())) {
+        revealing = { ...going, again: true };
+        onDomChange();
+        return;
+      }
       awaited = at === -1 ? "stay" : "go";
       origin = landing.origin;
       show(spec, read, found, here, at);
