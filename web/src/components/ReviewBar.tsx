@@ -57,6 +57,7 @@ import {
   clearDrafts,
   recordDraftOwner,
   saveDraft,
+  saveDraftFor,
   selectDescribedPr,
   toast,
   useUi,
@@ -608,8 +609,14 @@ const PendingCommentRow = ({
   );
 };
 
-/** The review bar submits a pending review: absent where the PR's provider has none. */
-export const ReviewBar = (): ReactNode => (useCapability("batchedReview") ? <ReviewSheet /> : null);
+/**
+ * The review bar submits a pending review: absent where the PR's provider has none. Each PR has
+ * its own: its editors hold their text themselves, and draft keys repeat between PRs.
+ */
+export const ReviewBar = (): ReactNode => {
+  const locator = useUi((state) => state.pr?.locator);
+  return useCapability("batchedReview") ? <ReviewSheet key={locator} /> : null;
+};
 
 const ReviewSheet = (): ReactNode => {
   const open = useUi((state) => state.drawerOpen);
@@ -683,6 +690,23 @@ const ReviewSheet = (): ReactNode => {
       if (origin.pr) void setReviewBody(value, origin.pr, origin.binding ?? undefined);
     },
   });
+  // Leaving the PR with the drawer open ends the overall comment's box without a blur: text no
+  // blur has handed over yet is kept as the unsaved body of the PR it was typed in.
+  const handedOver = useRef<string | null>(null);
+  const keepBody = (): void => {
+    const box = mention.textareaRef.current;
+    if (!box || pr === null || box.value === (handedOver.current ?? box.defaultValue)) return;
+    if (attach.uploading) attach.noteValue(box.value);
+    else saveDraftFor(pr, reviewBodyDraftKey(actingIdentityKey), box.value);
+  };
+  useLayoutEffect(() => {
+    if (open) handedOver.current = null;
+  }, [open]);
+  const keepBodyRef = useRef(keepBody);
+  useLayoutEffect(() => {
+    keepBodyRef.current = keepBody;
+  });
+  useLayoutEffect(() => () => keepBodyRef.current(), []);
   const resolvedDrafts = useMemo(
     () => resolveDrafts(drafts, review ?? undefined, session ?? undefined, scope, draftMeta),
     [drafts, draftMeta, review, session, scope],
@@ -894,6 +918,7 @@ const ReviewSheet = (): ReactNode => {
             attach.noteValue(value);
             return;
           }
+          handedOver.current = value;
           // `change`-event semantics: only post when the value differs from
           // the saved body. Back to the saved body, an unsaved one is moot.
           if (value !== savedPendingBody) {

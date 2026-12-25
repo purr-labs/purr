@@ -22,8 +22,8 @@ import {
 import { queryClient } from "../queryClient.ts";
 import { reviewKey, sessionKey } from "../queries.ts";
 import { authKey } from "../queries/keys.ts";
-import { adoptPrDetails, conversationDraftKey, lineDraftKey, useUi } from "../store.ts";
-import { editDraftKey } from "../lib/drafts.ts";
+import { adoptPrDetails, conversationDraftKey, lineDraftKey, openTab, useUi } from "../store.ts";
+import { editDraftKey, reviewBodyDraftKey } from "../lib/drafts.ts";
 import * as actions from "../actions.ts";
 import { ReviewBar, reviewBarRecipe } from "./ReviewBar.tsx";
 import { ReviewContext } from "../queries/review.ts";
@@ -1150,6 +1150,65 @@ describe("ReviewBar", () => {
       for (const call of setBody.mock.calls) {
         expect(call[0]).not.toContain("Uploading");
       }
+    });
+  });
+
+  describe("across PRs, open in both", () => {
+    const other = { ...fixtureRef, locator: "L2", number: 77 };
+    const line = lineDraftKey("src/a.ts", "RIGHT", 3);
+    /** Both PRs' data cached and their drawers open, as going between them by link finds them. */
+    const openBoth = (): void => {
+      resetUi({
+        pr: fixtureRef,
+        drawerOpen: true,
+        routeSettled: true,
+        drafts: { [line]: "for the first" },
+      });
+      for (const ref of [fixtureRef, other]) {
+        queryClient.setQueryData(sessionKey(ref), makeSession());
+        queryClient.setQueryData(reviewKey(ref), makeReview());
+      }
+      stubReviewFetch();
+      renderWithData(<ReviewBar />, { client: queryClient, review: makeReview() });
+      act(() => openTab(other));
+      act(() => useUi.setState({ drawerOpen: true, drafts: { [line]: "for the second" } }));
+    };
+
+    it("never shows one PR's draft editor in the other", async () => {
+      openBoth();
+      fireEvent.click(await screen.findByRole("button", { name: /^Edit draft/ }));
+      const editor = await screen.findByDisplayValue<HTMLTextAreaElement>("for the second");
+      editor.value = "for the second, typed on";
+      act(() => openTab(fixtureRef));
+      await waitFor(() => expect(screen.getByText("for the first")).toBeTruthy());
+      expect(screen.queryByDisplayValue(/for the second/)).toBeNull();
+      expect(useUi.getState().drafts[line]).toBe("for the first");
+      expect(useUi.getState().stash[other.locator]?.drafts[line]).toBe("for the second, typed on");
+    });
+
+    it("keeps an overall comment typed in one PR out of the other, and has it on return", async () => {
+      openBoth();
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
+      await waitFor(() => expect(bodyComposer()).toBeTruthy());
+      bodyComposer().value = "about the second";
+      act(() => openTab(fixtureRef));
+      await waitFor(() => expect(bodyComposer().value).toBe(""));
+      fireEvent.blur(bodyComposer());
+      expect(setBody).not.toHaveBeenCalled();
+      expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBeUndefined();
+      act(() => openTab(other));
+      await waitFor(() => expect(bodyComposer().value).toBe("about the second"));
+    });
+
+    it("keeps no unsaved copy of an overall comment its blur already saved", async () => {
+      openBoth();
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
+      await waitFor(() => expect(bodyComposer()).toBeTruthy());
+      bodyComposer().value = "about the second";
+      fireEvent.blur(bodyComposer());
+      expect(setBody).toHaveBeenCalledWith("about the second", expect.objectContaining(other));
+      act(() => openTab(fixtureRef));
+      expect(useUi.getState().stash[other.locator]?.drafts).toEqual({ [line]: "for the second" });
     });
   });
 
