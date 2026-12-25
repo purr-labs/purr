@@ -97,7 +97,9 @@ import { withShortcut } from "../lib/shortcuts.ts";
 import { sessionHasCommit } from "../lib/scope.ts";
 import { createBlockHeights } from "../lib/blockHeights.ts";
 import { focusEditor } from "../lib/editorFocus.ts";
-import { conversationFind, FIND_EXPAND_EVENT } from "../lib/conversationFind.ts";
+import { conversationFind } from "../lib/conversationFind.ts";
+import { FIND_EXPAND_EVENT } from "../lib/paneFind.ts";
+import { scrollToShow, showSideways } from "../lib/revealRange.ts";
 import { overviewItem, overviewRows } from "../lib/overviewRows.ts";
 import { useWidthHold } from "../lib/widthHold.ts";
 import {
@@ -1551,26 +1553,6 @@ const scrollMemory = new Map<string, number>();
  */
 const anchorsNatively = (): boolean =>
   typeof CSS !== "undefined" && CSS.supports("overflow-anchor", "auto");
-
-/** How far to scroll so that `from`–`to` shows between `start` and `end`: 0 if it does, else to its middle. */
-const scrollToShow = (from: number, to: number, start: number, end: number): number => {
-  if (from >= start && to <= end) return 0;
-  // Too long to fit: its beginning.
-  return from - start - Math.max(0, (end - start - (to - from)) / 2);
-};
-
-/** Scrolls the tables and code blocks around `range`, inside `pane`, sideways until it shows. */
-const showSideways = (range: Range, pane: Element): void => {
-  let element = range.startContainer.parentElement;
-  for (; element && element !== pane; element = element.parentElement) {
-    if (element.scrollWidth <= element.clientWidth) continue;
-    if (!/auto|scroll/.test(getComputedStyle(element).overflowX)) continue;
-    const { left, right } = range.getBoundingClientRect();
-    const start = element.getBoundingClientRect().left + element.clientLeft;
-    const by = scrollToShow(left, right, start, start + element.clientWidth);
-    if (by !== 0) element.scrollLeft += by;
-  }
-};
 
 /**
  * The Conversation pane: a PR-level column to the right of the dock, its own

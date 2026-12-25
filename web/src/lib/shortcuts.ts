@@ -1530,7 +1530,7 @@ export type FindShortcutCommand = "open" | "next" | "prev";
 /**
  * Resolves `⌘F`, `⌘G`, and `⇧⌘G` for the active diff panel.
  * Allowed inside `[data-find-bar]`'s own input (so `⌘F` refocuses and `⌘G` steps), `⌘F` also
- * inside the conversation's find input (it finds in the code wherever it is pressed),
+ * inside a prose pane's find input (it finds in the code wherever it is pressed),
  * blocked when typing in any other input or when any overlay/modal is open.
  */
 export const resolveFindCommand = (
@@ -1548,17 +1548,13 @@ export const resolveFindCommand = (
     return null;
   }
   const htmlTarget = target instanceof HTMLElement ? target : null;
-  const inConversationFind = Boolean(htmlTarget?.closest("[data-conversation-find]"));
-  if (
-    isTypingTarget(htmlTarget) &&
-    !htmlTarget?.closest("[data-find-bar]") &&
-    !inConversationFind
-  ) {
+  const inPaneFind = Boolean(htmlTarget?.closest("[data-pane-find]"));
+  if (isTypingTarget(htmlTarget) && !htmlTarget?.closest("[data-find-bar]") && !inPaneFind) {
     return null;
   }
 
   if (matchesShortcut(event, "pr.findOpen")) return "open";
-  if (!barOpen || inConversationFind) return null;
+  if (!barOpen || inPaneFind) return null;
   if (matchesShortcut(event, "pr.findNext")) return "next";
   if (matchesShortcut(event, "pr.findPrev")) return "prev";
   return null;
