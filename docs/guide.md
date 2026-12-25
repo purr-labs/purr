@@ -423,7 +423,9 @@ with the merge box at the foot of it.
   header.
 - Add a note to any line, with a name and optional body (`l`); the Notes panel
   jumps back to it from any commit, file, or tab. Notes are blob-keyed like
-  reviewed state, so they survive rebases until the file itself changes.
+  reviewed state, so they survive rebases until the file itself changes. One
+  written while the file changes is saved on the version you opened it on, and
+  stays in Notes.
 - Marking a file reviewed pushes GitHub's native Viewed checkbox automatically
   whenever the head-level verdict changes — no manual sync step in the UI.
   Rapid marks debounce into one batch, and each batch is dispatched only after

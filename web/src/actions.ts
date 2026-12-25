@@ -318,7 +318,6 @@ import {
   clearArtifactsOpenKey,
   clearDrafts,
   clearLineSelection,
-  closeNoteForm,
   closeSinceNotice,
   conversationDraftKey,
   dismissToastFor,
@@ -4754,7 +4753,6 @@ export const createNote = (
           return notes;
         });
         if (saved) target?.onSaved?.();
-        if (isActive(pr)) closeNoteForm();
       } catch (error) {
         toast(`Note failed: ${message(error)}`);
       }
