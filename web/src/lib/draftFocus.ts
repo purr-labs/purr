@@ -17,7 +17,7 @@ const MOUNT_MS = 30_000;
 
 interface Claim {
   readonly key: string;
-  /** The PR and its composers as the jump left them; null until it opened the draft's place. */
+  /** The PR and its open editors as the jump left them; null until it opened the draft's place. */
   opened: string | null;
   /** Aborted once nothing is owed: the reader has moved on, the editor has it, or time is up. */
   readonly owed: AbortController;
@@ -25,15 +25,21 @@ interface Claim {
 
 let claim: Claim | null = null;
 
-const placeOf = ({ pr, composer, fileComposerPath, replyTo }: UiState): string =>
-  JSON.stringify([pr?.locator, composer && composerDraftKey(composer), fileComposerPath, replyTo]);
+const placeOf = ({ pr, composer, fileComposerPath, replyTo, noteForm }: UiState): string =>
+  JSON.stringify([
+    pr?.locator,
+    composer && composerDraftKey(composer),
+    fileComposerPath,
+    replyTo,
+    noteForm && [noteForm.path, noteForm.side, noteForm.line],
+  ]);
 
 const drop = (mine: Claim): void => {
   mine.owed.abort();
   if (claim === mine) claim = null;
 };
 
-// Another PR, or a composer opened or closed since, is the reader's.
+// Another PR, or an editor opened or closed since, is the reader's.
 useUi.subscribe((state) => {
   if (claim && claim.opened !== null && placeOf(state) !== claim.opened) drop(claim);
 });

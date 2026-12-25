@@ -73,7 +73,13 @@ import { useCommentLinkContext, useConsumerSession } from "../queries.ts";
 import { useWebUrl } from "../queries/auth.ts";
 import type { DraftPlacements, PlacedLineDraft } from "../lib/drafts.ts";
 import { inSelection } from "../lib/lineSelection.ts";
-import { composerDraftKey, focusOn, useUi, type RenderedDiffViewMode } from "../store.ts";
+import {
+  composerDraftKey,
+  focusOn,
+  selectNoteForm,
+  useUi,
+  type RenderedDiffViewMode,
+} from "../store.ts";
 import { useTheme } from "../theme.ts";
 import { css, cva } from "styled-system/css";
 import { Badge, Button, Notice, Segmented, Toggle } from "@/ui";
@@ -90,6 +96,7 @@ import {
   ComposerRow,
   DependencyItemsContext,
   diffCellMarksKey,
+  AwaitedNoteForm,
   DiffFileContext,
   DiffTableWithMarks,
   DraftPlacementsContext,
@@ -1540,15 +1547,15 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
   const openComposerKey = composer ? composerDraftKey(composer) : null;
 
   const noteFormTarget = useUi((state) => {
+    const nf = selectNoteForm(state);
     if (
       (panelId ? state.panels.active !== panelId : false) ||
       (state.dir !== null &&
         (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path) ||
-      state.noteForm?.path !== path
+      nf?.path !== path
     ) {
       return null;
     }
-    const nf = state.noteForm;
     return ownerBySourceKey.get(`${nf.side}:${nf.line}`) === line.id ? nf : null;
   });
 
@@ -2508,15 +2515,15 @@ const RenderedSplitRow = memo(function RenderedSplitRow({
   });
 
   const noteFormTarget = useUi((state) => {
+    const nf = selectNoteForm(state);
     if (
       (panelId ? state.panels.active !== panelId : false) ||
       (state.dir !== null &&
         (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path) ||
-      state.noteForm?.path !== path
+      nf?.path !== path
     ) {
       return null;
     }
-    const nf = state.noteForm;
     if (
       nf.side === "LEFT" &&
       left !== null &&
@@ -3575,6 +3582,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
       <TableScrollStoreContext.Provider value={tableScrollStore}>
         <PlacementsProvider file={fullPlacementFile} revs={revs}>
           <DiffFileContext.Provider value={file}>
+            <AwaitedNoteForm />
             <BlockImagesContext.Provider value={mintedModel.images}>
               {banner}
               {modeChangedNote}

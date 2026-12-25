@@ -220,6 +220,8 @@ export interface NoteFormTarget {
    * kept for.
    */
   content?: string;
+  /** It was asked for before its rows had loaded: it shows once the rows read `content`. */
+  awaitsRows?: boolean;
 }
 
 /**
@@ -3795,6 +3797,10 @@ export const openNoteForm = (
       composer: null,
     };
   });
+
+/** The note form as the rows show it: none while it awaits its own. */
+export const selectNoteForm = ({ noteForm }: Pick<UiState, "noteForm">): NoteFormTarget | null =>
+  noteForm?.awaitsRows ? null : noteForm;
 
 export const closeNoteForm = (): void => useUi.setState({ noteForm: null });
 

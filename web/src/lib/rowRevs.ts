@@ -6,7 +6,7 @@
 // file's diff body for what renders in its rows, and by the pane's hover
 // strip for what it portals into them. Null outside any rows.
 import { createContext } from "react";
-import type { Side } from "@purr/api-types";
+import type { DiffFile, Side } from "@purr/api-types";
 
 /** A file's rows' identity, from the one diff response they came from. */
 export interface RowRevs {
@@ -22,5 +22,14 @@ export const commitContent = (side: Side, revs: RowRevs | null): string => {
   const commit = side === "LEFT" ? (revs?.leftCommit ?? revs?.left) : revs?.right;
   return `commit:${commit ?? ""}`;
 };
+
+/** Whether a side of the rows reads `content`, by the blob the diff names for it or its commit. */
+export const rowsRead = (
+  { side, content }: { readonly side: Side; readonly content: string },
+  file: Pick<DiffFile, "oldBlob" | "newBlob">,
+  revs: RowRevs | null,
+): boolean =>
+  content === (side === "LEFT" ? file.oldBlob : file.newBlob) ||
+  content === commitContent(side, revs);
 
 export const RowRevsContext = createContext<RowRevs | null>(null);
