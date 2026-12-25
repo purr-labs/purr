@@ -92,6 +92,22 @@ describe("resizing a docked pane", () => {
     expect(events).toEqual(["hold at 300px", "extend at 300px"]);
   });
 
+  it.each(["pointerup", "pointercancel"])(
+    "is back at the height it started from when a %s comes before that frame",
+    (type) => {
+      const value = handle().getAttribute("aria-valuenow");
+      fireEvent.pointerDown(handle(), { clientY: 500, pointerId: 1 });
+      move(460);
+      paint();
+      expect(height()).toBe("340px");
+      move(500);
+      fireEvent(document, new PointerEvent(type, { pointerId: 1, clientY: 500 }));
+      expect(onHeight).toHaveBeenCalledWith(300);
+      expect(height()).toBe("300px");
+      expect(handle().getAttribute("aria-valuenow")).toBe(value);
+    },
+  );
+
   it("holds the diff before a key or a double click changes the height", () => {
     fireEvent.keyDown(handle(), { key: "ArrowUp" });
     expect(height()).toBe("316px");

@@ -74,11 +74,7 @@ export const DockPane = ({
     axis: "row",
     direction: "reverse",
     stored: height,
-    persist: (value) => {
-      // A release can commit a height no frame has written yet.
-      hold.current?.extend();
-      onHeight(Math.round(value));
-    },
+    persist: (value) => onHeight(Math.round(value)),
     defaultValue: defaultHeight,
     min: minHeight,
     max: Math.max(minHeight + 40, viewportHeight - VIEWPORT_RESERVE),
