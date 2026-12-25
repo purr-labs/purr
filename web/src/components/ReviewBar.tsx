@@ -26,6 +26,7 @@ import {
   discardReview,
   jumpToDraft,
   jumpToPendingComment,
+  overallCommentOf,
   setReviewBody,
   submitReview,
   updateComment,
@@ -397,6 +398,9 @@ const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
+const LINK_LEFT_OUT_TOAST =
+  "The overall comment was changed while its attachment uploaded, so the attachment's link couldn't be added.";
+
 const close = (): void => useUi.setState({ drawerOpen: false });
 
 /** Marks an offline-outbox comment awaiting sync in the pending list. */
@@ -685,14 +689,16 @@ const ReviewSheet = (): ReactNode => {
 
   // The attachments this sheet is uploading. The registry holds them for the PR: going to another
   // and back ends this sheet, and the next one must still wait for them.
-  const uploads = useRef({ out: 0, release: () => {} });
+  const uploads = useRef({ out: 0, owner: actingIdentityKey, release: () => {} });
+  /** Set once this sheet has ended: the overall comment its PR showed then. */
+  const ended = useRef<{ readonly shown: string | undefined } | null>(null);
   const uploadOut = useInflight(pr ? reviewBodyUploadKey(pr) : null);
   const trackUploads = (files: Iterable<File>): void => {
     const accepted = Array.from(files).filter((file) => attachmentRejection(file) === null).length;
     if (accepted === 0 || pr === null) return;
     if (uploads.current.out === 0) {
       const { promise, resolve } = Promise.withResolvers<void>();
-      uploads.current = { out: 0, release: resolve };
+      uploads.current = { out: 0, owner: actingIdentityKey, release: resolve };
       void runQueued(reviewBodyUploadKey(pr), () => promise);
     }
     uploads.current.out += accepted;
@@ -707,10 +713,23 @@ const ReviewSheet = (): ReactNode => {
   const attach = useAttachmentPaste(mention.textareaRef, {
     onSettled: (value, origin) => {
       uploads.current.out -= 1;
+      const { out, owner, release } = uploads.current;
       try {
-        if (origin.pr) void setReviewBody(value, origin.pr, origin.binding ?? undefined);
+        if (!origin.pr) return;
+        if (ended.current) {
+          // Until the last one, the text holds another's placeholder.
+          if (out > 0) return;
+          // Text written since in the PR's next sheet is newer than this one's.
+          const before = ended.current.shown;
+          const now = overallCommentOf(origin.pr, owner);
+          if (before !== undefined && now !== undefined && now.trim() !== before.trim()) {
+            toast(LINK_LEFT_OUT_TOAST);
+            return;
+          }
+        }
+        void setReviewBody(value, origin.pr, origin.binding ?? undefined);
       } finally {
-        if (uploads.current.out === 0) uploads.current.release();
+        if (out === 0) release();
       }
     },
   });
@@ -751,7 +770,15 @@ const ReviewSheet = (): ReactNode => {
   useLayoutEffect(() => {
     keepBodyRef.current = keepBody;
   });
-  useLayoutEffect(() => () => keepBodyRef.current(), []);
+  useLayoutEffect(() => {
+    ended.current = null;
+    return () => {
+      keepBodyRef.current();
+      const { out, owner } = uploads.current;
+      ended.current = { shown: out > 0 && pr ? overallCommentOf(pr, owner) : undefined };
+    };
+    // One sheet is one PR's (`ReviewBar` keys it).
+  }, [pr?.locator]);
   const resolvedDrafts = useMemo(
     () => resolveDrafts(drafts, review ?? undefined, session ?? undefined, scope, draftMeta),
     [drafts, draftMeta, review, session, scope],

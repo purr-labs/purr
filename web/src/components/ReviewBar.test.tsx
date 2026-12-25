@@ -26,6 +26,7 @@ import { adoptPrDetails, conversationDraftKey, lineDraftKey, openTab, useUi } fr
 import { editDraftKey, reviewBodyDraftKey } from "../lib/drafts.ts";
 import * as actions from "../actions.ts";
 import { ReviewBar, reviewBarRecipe } from "./ReviewBar.tsx";
+import { isInflight, reviewBodyKey, reviewBodyUploadKey } from "../lib/inflight.ts";
 import { ReviewContext } from "../queries/review.ts";
 import {
   ActivePrActingContext,
@@ -1266,6 +1267,121 @@ describe("ReviewBar", () => {
       expect(actionsDisabled()).toEqual([true, true]);
       await land(1);
       await waitFor(() => expect(actionsDisabled()).toEqual([false, false]));
+    });
+
+    describe("and written in since", () => {
+      const link = "![s.png](https://x.test/a.png)";
+      const LEFT_OUT = /attachment's link couldn't be added/;
+      const typeAtEnd = (text: string): void => {
+        bodyComposer().value = text;
+        bodyComposer().selectionStart = text.length;
+        bodyComposer().selectionEnd = text.length;
+      };
+      /**
+       * Types "first ", pastes `files`, closes the drawer, goes to the other PR and comes back.
+       * The server answers each save as `answers` says, in turn: at once unless it is a promise.
+       */
+      const leaveAndReturn = async (
+        files = 1,
+        answers: readonly ("ok" | "refused" | Promise<void>)[] = [],
+      ) => {
+        const uploads = startUploads(0);
+        const settle = Array.from({ length: files }, () => Promise.withResolvers<string>());
+        for (const { promise } of settle) {
+          vi.mocked(actions.uploadAttachment).mockReturnValueOnce(promise);
+        }
+        vi.mocked(actions.setReviewBody).mockRestore();
+        const saved: string[] = [];
+        let shown = "so far so good";
+        const review = () =>
+          makeReview({ ...pendingReview(), pending: { id: "PRR_1", body: shown } });
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (url: string, init?: RequestInit) => {
+            const headers = { "content-type": "application/json" };
+            if (url.includes("/review/body") && typeof init?.body === "string") {
+              const { body } = JSON.parse(init.body);
+              const outcome = answers[saved.length] ?? "ok";
+              saved.push(body);
+              if (outcome === "refused")
+                return new Response(JSON.stringify({ error: "no" }), { status: 400, headers });
+              if (outcome !== "ok") await outcome;
+              shown = body;
+            }
+            return new Response(JSON.stringify(review()), { headers });
+          }),
+        );
+        typeAtEnd("first ");
+        for (const _ of settle) pastePngIntoBody();
+        act(() => useUi.setState({ drawerOpen: false }));
+        await go(other);
+        await go(fixtureRef);
+        return {
+          ...uploads,
+          saved,
+          land: (index = 0) => act(async () => settle[index]!.resolve("https://x.test/a.png")),
+        };
+      };
+      const write = async (text: string): Promise<void> => {
+        typeAtEnd(text);
+        await act(async () => void fireEvent.blur(bodyComposer()));
+        act(() => useUi.setState({ drawerOpen: false }));
+      };
+      const kept = (): string | undefined => useUi.getState().drafts[reviewBodyDraftKey(null)];
+      const idle = (): Promise<void> =>
+        waitFor(() => {
+          expect(isInflight(reviewBodyUploadKey(fixtureRef))).toBe(false);
+          expect(isInflight(reviewBodyKey(fixtureRef))).toBe(false);
+        });
+
+      it("leaves newer text that was saved, and says the link is left out", async () => {
+        const { saved, land } = await leaveAndReturn();
+        await write("second");
+        await waitFor(() => expect(isInflight(reviewBodyKey(fixtureRef))).toBe(false));
+        await land();
+        await idle();
+        expect(saved).toEqual(["second"]);
+        expect(useUi.getState().toast?.message).toMatch(LEFT_OUT);
+        act(() => useUi.setState({ drawerOpen: true }));
+        expect(bodyComposer().value).toBe("second");
+      });
+
+      it("leaves newer text whose save is still out", async () => {
+        const out = Promise.withResolvers<void>();
+        const { saved, land } = await leaveAndReturn(1, [out.promise]);
+        await write("second");
+        await land();
+        expect(useUi.getState().toast?.message).toMatch(LEFT_OUT);
+        await act(async () => out.resolve());
+        await idle();
+        expect(saved).toEqual(["second"]);
+      });
+
+      it("leaves newer text whose save failed, kept as the unsaved copy", async () => {
+        const { saved, land } = await leaveAndReturn(1, ["refused"]);
+        await write("second");
+        await waitFor(() => expect(kept()).toBe("second"));
+        await land();
+        await idle();
+        expect(saved).toEqual(["second"]);
+        expect(kept()).toBe("second");
+        expect(useUi.getState().toast?.message).toMatch(LEFT_OUT);
+      });
+
+      it.each([1, 2])(
+        "saves the text it left, once, when there is none (files: %s)",
+        async (files) => {
+          const { saved, land } = await leaveAndReturn(files);
+          for (let index = 0; index < files; index += 1) {
+            expect(saved).toEqual([]);
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await land(index);
+          }
+          await idle();
+          expect(saved).toEqual([`first ${link.repeat(files)}`]);
+          expect(useUi.getState().toast).toBeNull();
+        },
+      );
     });
 
     it("holds nothing for a refused file", () => {

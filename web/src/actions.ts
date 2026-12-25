@@ -308,6 +308,7 @@ import {
   resolveDraftScopePath,
   restoreMountedDraftDom,
   reviewBodyDraftKey,
+  shownReviewBody,
   type DraftEntry,
   type DraftMeta,
   type LineDraftEntry,
@@ -6762,6 +6763,21 @@ export const retryThreadPlacement = (): Promise<void> => {
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: the latest body save per PR writer
 const latestBodySave = new Map<string, { body: string; promise: Promise<void> }>();
 
+const bodySaveKey = (pr: PrLocated, draftKey: string): string => `${pr.locator}\0${draftKey}`;
+
+/**
+ * `owner`'s overall comment on `pr` as last written: the text being saved, else what the drawer
+ * shows them (`shownReviewBody`). Undefined where it isn't known: another user acts, or the
+ * review isn't loaded.
+ */
+export const overallCommentOf = (pr: PrLocated, owner: string | null): string | undefined => {
+  const key = reviewBodyDraftKey(owner);
+  const written = latestBodySave.get(bodySaveKey(pr, key))?.body ?? draftOf(pr, key);
+  if (written !== undefined) return written;
+  const review = (actingOf(pr)?.identityKey ?? null) === owner ? getReviewFor(pr) : undefined;
+  return review && (shownReviewBody({}, owner, review)?.text ?? "");
+};
+
 /**
  * Saves the pending review's overall body (creating the review if needed).
  *
@@ -6791,7 +6807,7 @@ export const setReviewBody = (
   // settles: who it is saved as, the binding it is sent under, the unsaved copy it owns.
   const writer = binding === undefined ? (actingOf(pr)?.identityKey ?? null) : binding.identityKey;
   const draftKey = reviewBodyDraftKey(writer);
-  const saveKey = `${pr.locator}\0${draftKey}`;
+  const saveKey = bodySaveKey(pr, draftKey);
   const latest = latestBodySave.get(saveKey);
   if (latest?.body === body) return latest.promise;
   const gesture = binding ?? beginWriteGesture(pr);
