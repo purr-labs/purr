@@ -4,7 +4,15 @@
 import { randomUUID } from "node:crypto";
 
 import type { AiVendor } from "@purr/api-types";
-import { chat, EventType, maxIterations, type ModelMessage, type TokenUsage } from "@tanstack/ai";
+import {
+  chat,
+  combineStrategies,
+  EventType,
+  maxIterations,
+  untilFinishReason,
+  type ModelMessage,
+  type TokenUsage,
+} from "@tanstack/ai";
 import { createAnthropicChat } from "@tanstack/ai-anthropic";
 import { createOpenaiChat, OPENAI_CHAT_MODELS } from "@tanstack/ai-openai";
 
@@ -52,9 +60,13 @@ const MAX_ROUNDS = 120;
 
 /**
  * `send` for `vendor`'s requests: to its own address alone, with `key`, whatever the SDK and its
- * environment made of either, and never on to where an answer points (AGENTS.md §6).
+ * environment made of either, and never on to where an answer points (AGENTS.md §6). Asks `stands`
+ * before each: a key replaced or removed since the last one is not sent again.
  */
-export const pinnedTo = (vendor: AiVendor, key: string, send: Send): typeof fetch => {
+export const pinnedTo = (
+  { vendor, key, stands }: Pick<ApiProviderOptions, "vendor" | "key" | "stands">,
+  send: Send,
+): typeof fetch => {
   const { url, authorize } = ENDPOINTS[vendor];
   const allowed = new URL(url);
   const pinned: Send = async (input, init) => {
@@ -72,14 +84,16 @@ export const pinnedTo = (vendor: AiVendor, key: string, send: Send): typeof fetc
       if (value !== null) headers.set(name, value);
     }
     authorize(headers, key);
+    if (!stands()) throw new Error("the API key is no longer in use");
     return send(asked, { ...init, headers, redirect: "error" });
   };
   return Object.assign(pinned, { preconnect: () => {} });
 };
 
-const adapterOf = (vendor: AiVendor, model: string, key: string, send: Send) => {
+const adapterOf = (options: ApiProviderOptions) => {
+  const { vendor, model, key, fetch: send = fetch } = options;
   const shared = {
-    fetch: pinnedTo(vendor, key, send),
+    fetch: pinnedTo(options, send),
     // A failed request is the reader's to repeat: it may have been paid for.
     maxRetries: 0,
     // Their logs hold what is sent.
@@ -114,6 +128,7 @@ const failureOf = (name: string, model: string, code: string): ProviderError => 
     max_tokens: `The answer from ${name} was cut off at its longest length.`,
     refusal: `The model at ${name} declined to answer this.`,
     rounds: `The model at ${name} kept asking for more without answering, so it was stopped.`,
+    removed: `The API key for ${name} was replaced or removed.`,
     lost: `The connection to ${name} was lost. Try again.`,
   };
   const known = messages[code];
@@ -134,13 +149,27 @@ const SAME_AS: Readonly<Record<string, string>> = {
   undefined: "lost",
 };
 
+/** How long `message` is without what the conversation counts itself (`ProviderSession.held`). */
+const heldFor = (message: ModelMessage): number => {
+  const shown = message.role !== "tool" && typeof message.content === "string";
+  return JSON.stringify(shown ? { ...message, content: "" } : message).length;
+};
+
 const openSession = (
-  { vendor, name, model, key, fetch: send = fetch }: ApiProviderOptions,
+  options: ApiProviderOptions,
   { instructions, tools }: Parameters<AiProvider["open"]>[0],
 ): ProviderSession => {
-  const adapter = adapterOf(vendor, model, key, send);
+  const { vendor, name, model, stands } = options;
+  const adapter = adapterOf(options);
   const threadId = randomUUID();
   let history: ModelMessage[] = [];
+  let held = 0;
+  /** How many messages `held` has counted: they only ever get more. */
+  let counted = 0;
+  const count = (messages: readonly ModelMessage[]): void => {
+    for (const message of messages.slice(counted)) held += heldFor(message);
+    counted = Math.max(counted, messages.length);
+  };
 
   async function* turn({
     prompt,
@@ -186,13 +215,18 @@ const openSession = (
               store: false,
               ...(knownToOpenai(model) ? {} : { include: ["reasoning.encrypted_content"] }),
             },
-      agentLoopStrategy: maxIterations(MAX_ROUNDS),
+      // A round cut off at its longest would be cut off again.
+      agentLoopStrategy: combineStrategies([
+        maxIterations(MAX_ROUNDS),
+        untilFinishReason(["length"]),
+      ]),
       // Each tool checks its input and says what is wrong with it.
       repairToolInput: false,
       abortController,
       debug: false,
       middleware: [
         {
+          onIteration: (ctx) => count(ctx.messages),
           onFinish: (ctx, info) => {
             messages = ctx.messages;
             finish = info.finishReason;
@@ -213,14 +247,15 @@ const openSession = (
           partial = "";
           if (said) yield { kind: "text", text: "\n\n" };
         } else if (chunk.type === EventType.TEXT_MESSAGE_CONTENT) {
-          partial += chunk.delta;
           said = true;
           yield { kind: "text", text: chunk.delta };
+          // A text that takes the turn past a limit stops it, and is not shown.
+          if (!signal.aborted) partial += chunk.delta;
         } else if (chunk.type === EventType.TOOL_CALL_RESULT) {
           partial = "";
         } else if (chunk.type === EventType.RUN_ERROR) {
           const code = chunk.code ?? "undefined";
-          failure = failureOf(name, model, SAME_AS[code] ?? code);
+          failure = failureOf(name, model, stands() ? (SAME_AS[code] ?? code) : "removed");
         }
         if ("usage" in chunk && chunk.usage && !Array.isArray(chunk.usage)) {
           yield usageOf(chunk.usage);
@@ -230,6 +265,7 @@ const openSession = (
       signal.removeEventListener("abort", abort);
       history = [...messages];
       if (partial !== "") history.push({ role: "assistant", content: partial });
+      count(history);
     }
     if (signal.aborted) return;
     if (failure !== null) throw failure;
@@ -238,7 +274,7 @@ const openSession = (
     if (finish !== "stop") throw failureOf(name, model, "rounds");
   }
 
-  return { turn, close: async () => {} };
+  return { turn, held: () => held, close: async () => {} };
 };
 
 export interface ApiProviderOptions {

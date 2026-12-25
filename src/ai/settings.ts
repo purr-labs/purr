@@ -1,7 +1,12 @@
 // Who answers in purr: the provider the user chose, its model, and the API keys. The keys are in a
 // credential store of their own; `ai.json` beside it holds everything else, with a random id for
-// each key saved. So whether a key is there is known without asking the keychain, and a provider
-// made with a key stands for as long as the id does, whichever purr replaces or removes it.
+// each key saved, the name it is stored under. So whether a key is there is known without asking
+// the keychain, and a provider made with a key stands for as long as the id does, whichever purr
+// replaces or removes it.
+//
+// What `ai.json` says is what counts: a key is stored before its id is written there, and removed
+// after. An id is in `leftover` whenever its key may be stored with nobody using it, so a purr that
+// ends between the two leaves nothing that a later one does not remove.
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
@@ -16,10 +21,11 @@ import {
   type BunSecrets,
 } from "../account/secrets.ts";
 import { stateDir } from "../hostStorage.ts";
-import { createJsonFileStore } from "../jsonFileStore.ts";
+import { createJsonFileStore, type JsonFileSystem } from "../jsonFileStore.ts";
 import { BadRequest } from "../scope.ts";
 import { tryProvider, type AiProvider } from "./providers/provider.ts";
 import { AiRefusedError } from "./refusal.ts";
+import { traceOf } from "./trace.ts";
 
 export interface AiSettings {
   payload(): AiSettingsPayload;
@@ -56,11 +62,19 @@ const savedSettings = z.object({
   models: perVendor,
   /** The id of each key saved. */
   keys: perVendor,
+  /** Ids of keys that nobody uses and that may still be stored. */
+  leftover: z.array(z.string()).catch([]),
 });
 
 type Saved = z.infer<typeof savedSettings>;
 
-const nothingSaved = (): Saved => ({ version: VERSION, provider: null, models: {}, keys: {} });
+const nothingSaved = (): Saved => ({
+  version: VERSION,
+  provider: null,
+  models: {},
+  keys: {},
+  leftover: [],
+});
 
 /** The file's settings, or `newer` when a later purr wrote them. */
 const decode = (raw: unknown): Saved | "newer" => {
@@ -75,7 +89,13 @@ const keyProblem = (vendor: AiVendor, key: string): string | null => {
   if (key.startsWith("sk-ant-oat")) {
     return "This is a Claude subscription's token, not an API key.";
   }
-  if (vendor !== "anthropic" && key.startsWith("sk-ant-")) return "This is an Anthropic key.";
+  // Each vendor would otherwise be sent the other's key. Every key of Anthropic's says so; OpenAI's
+  // are the other ones that start this way.
+  const anthropics = key.startsWith("sk-ant-");
+  if (vendor === "openai" && anthropics) return "This is an Anthropic key.";
+  if (vendor === "anthropic" && key.startsWith("sk-") && !anthropics) {
+    return "This is not an Anthropic key: it may be OpenAI's.";
+  }
   if (!/^[\x21-\x7e]{16,500}$/.test(key)) return "This is not an API key.";
   return null;
 };
@@ -88,10 +108,16 @@ export const createAiSettings = (
     keychain?: BunSecrets | null;
     /** For tests: how providers send their requests. */
     fetch?: typeof fetch;
+    /** For tests: how `ai.json` is read and written. */
+    fs?: JsonFileSystem;
   } = {},
 ): AiSettings => {
   const dir = options.dir ?? join(stateDir(), "ai");
-  const file = createJsonFileStore(join(dir, "ai.json"), { decode, empty: nothingSaved });
+  const file = createJsonFileStore(join(dir, "ai.json"), {
+    decode,
+    empty: nothingSaved,
+    ...(options.fs ? { fs: options.fs } : {}),
+  });
   const secrets = createSecretStore({
     secrets: options.keychain === undefined ? systemKeychain() : options.keychain,
     fallbackPath: join(dir, "credentials.json"),
@@ -120,22 +146,30 @@ export const createAiSettings = (
     }
   };
 
-  /** Saves what `change` makes of the settings, with no other purr changing them meanwhile. */
-  const write = (change: (current: Saved) => Promise<Saved> | Saved): Promise<void> =>
-    withKeys(() =>
-      secrets.exclusive(async () => {
-        const read = file.read();
-        if (read.kind === "unreadable") throw new Error("the AI settings could not be read");
-        if (read.data === "newer") throw new AiRefusedError("ai-settings-newer");
-        file.set(await change(read.data));
-      }),
-    );
+  /** Runs `use` with no other purr changing the settings or the keys meanwhile. */
+  const locked = <T>(use: () => Promise<T>): Promise<T> => withKeys(() => secrets.exclusive(use));
+
+  /** The settings to change, inside `locked`. */
+  const current = (): Saved => {
+    const read = file.read();
+    if (read.kind === "unreadable") throw new Error("the AI settings could not be read");
+    if (read.data === "newer") throw new AiRefusedError("ai-settings-newer");
+    return read.data;
+  };
+
+  /** Removes the keys nobody uses from the store, inside `locked`. */
+  const clean = async (): Promise<void> => {
+    const settings = current();
+    if (settings.leftover.length === 0) return;
+    for (const id of settings.leftover) await secrets.delete(id);
+    file.set({ ...settings, leftover: [] });
+  };
 
   const providerOf = async (vendor: AiVendor): Promise<AiProvider | null> => {
     const settings = saved();
     const id = settings.keys[vendor];
     if (id === undefined) return null;
-    const key = await withKeys(() => secrets.get(vendor));
+    const key = await withKeys(() => secrets.get(id));
     if (key === null) return null;
     // Loaded with the first question: whoever never asks one does not wait for it.
     const { apiProvider } = await import("./providers/api.ts");
@@ -167,37 +201,53 @@ export const createAiSettings = (
       for (const model of Object.values(models)) {
         if (!/^[\w.:@/-]{0,100}$/.test(model)) throw new BadRequest("This is not a model's name.");
       }
-      await write((current) => {
-        if (provider && current.keys[provider] === undefined) {
+      await locked(async () => {
+        const settings = current();
+        if (provider && settings.keys[provider] === undefined) {
           throw new BadRequest(`Save an API key for ${API_PROVIDERS[provider].name} first.`);
         }
-        const named = Object.entries({ ...current.models, ...models });
-        return {
-          ...current,
-          provider: provider === undefined ? current.provider : provider,
+        const named = Object.entries({ ...settings.models, ...models });
+        file.set({
+          ...settings,
+          provider: provider === undefined ? settings.provider : provider,
           models: Object.fromEntries(named.filter(([, model]) => model !== "")),
-        };
+        });
       });
     },
     setKey: async (vendor, typed) => {
       const key = typed.trim();
       const problem = keyProblem(vendor, key);
       if (problem !== null) throw new BadRequest(problem);
-      await write(async (current) => {
-        await secrets.set(vendor, key);
-        return {
-          ...current,
-          provider: current.provider ?? vendor,
-          keys: { ...current.keys, [vendor]: randomUUID() },
-        };
+      const id = randomUUID();
+      await locked(async () => {
+        const settings = current();
+        file.set({ ...settings, leftover: [...settings.leftover, id] });
+        await secrets.set(id, key);
+        const replaced = settings.keys[vendor];
+        file.set({
+          ...settings,
+          provider: settings.provider ?? vendor,
+          keys: { ...settings.keys, [vendor]: id },
+          leftover: [...settings.leftover, ...(replaced === undefined ? [] : [replaced])],
+        });
+      });
+      // The new key is in use by now, so failing to remove the old one is no failure to save it:
+      // the next change of a key tries again.
+      await locked(clean).catch((error: unknown) => {
+        console.error("purr: removing an unused API key failed:", traceOf(error));
       });
     },
     removeKey: (vendor) =>
-      write(async (current) => {
-        await secrets.delete(vendor);
-        const { [vendor]: _removed, ...keys } = current.keys;
-        const provider = current.provider === vendor ? null : current.provider;
-        return { ...current, provider, keys };
+      locked(async () => {
+        const settings = current();
+        const { [vendor]: removed, ...keys } = settings.keys;
+        file.set({
+          ...settings,
+          provider: settings.provider === vendor ? null : settings.provider,
+          keys,
+          leftover: [...settings.leftover, ...(removed === undefined ? [] : [removed])],
+        });
+        await clean();
       }),
     provider: async () => {
       const { provider } = saved();

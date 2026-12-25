@@ -32,14 +32,13 @@ export const createAiInstallRoutes = ({
 
     "PUT /api/ai/key": async (_url, body): Promise<AiSettingsPayload> => {
       const { provider, key } = keyBodyOf(body);
-      await aiSettings().setKey(provider, key);
-      sweep();
+      await aiSettings().setKey(provider, key).finally(sweep);
       return aiSettings().payload();
     },
 
     "DELETE /api/ai/key": async (_url, body): Promise<AiSettingsPayload> => {
-      await aiSettings().removeKey(providerBodyOf(body).provider);
-      sweep();
+      // Also when the keychain kept the key: it is not used any more.
+      await aiSettings().removeKey(providerBodyOf(body).provider).finally(sweep);
       return aiSettings().payload();
     },
 
