@@ -57,6 +57,7 @@ import {
   EMPTY_DRAFT_META,
   fileDraftKey,
   flushActiveDrafts,
+  composerDraftKey,
   lineDraftKey,
   replyDraftKey,
   type DraftMeta,
@@ -64,6 +65,7 @@ import {
 import { isLegacyPrParam, isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 import type { InboxFilter } from "./lib/inbox.ts";
 import { panelLayoutOf } from "./lib/layoutStorage.ts";
+import { holdPanes } from "./lib/paneHolds.ts";
 
 import {
   hadPriorGlobalWithoutReleases,
@@ -133,6 +135,15 @@ import {
   type CollapseOverrides,
   type CommentsMode,
 } from "./lib/threadCollapse.ts";
+import {
+  dropSearches,
+  searchFromView,
+  searchTabKey,
+  selectSearch,
+  selectSearchOpen,
+  type SearchTab,
+  type SearchTabs,
+} from "./lib/searchTabs.ts";
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
 import { nextSymbolFoldState, nextSymbolViewState } from "./lib/symbolExpand.ts";
 import { EMPTY_VISITS, type Place, type VisitList } from "./lib/visitList.ts";
@@ -175,12 +186,33 @@ export interface ComposerTarget {
   panelId?: string;
 }
 
+/** Text typed in a note form: its label and its details (a comment has no label). */
+export interface UnfinishedNote {
+  readonly name: string;
+  readonly body: string;
+}
+
+/** A row by what it reads, not by its revision. */
+export interface UnfinishedPlace {
+  readonly path: string;
+  readonly side: Side;
+  readonly line: number;
+  /** The file's blob, or `commit:<sha>` where it is unknown. */
+  readonly content: string;
+}
+
 /** The line an inline "new note" form is open on — single-line, unlike comments. */
 export interface NoteFormTarget {
   side: Side;
   line: number;
   path?: string | null;
   panelId?: string;
+  /**
+   * What its row reads (`UnfinishedPlace.content`), recorded when it first renders: a push that
+   * refetches the file while the form is open changes neither its text nor the row the text is
+   * kept for.
+   */
+  content?: string;
 }
 
 /**
@@ -271,6 +303,11 @@ export interface PrSnapshot {
   drafts: Readonly<Record<string, string>>;
   /** Companion blob/scope metadata keyed identically to `drafts`. */
   draftMeta: Readonly<Record<string, DraftMeta>>;
+  /**
+   * Text typed in a note form, or in the trace's comment on a changed ancestor, and neither
+   * saved nor dismissed, by `unfinishedNoteKey`. For this run only, not persisted.
+   */
+  unfinishedNotes: Readonly<Record<string, UnfinishedNote>>;
   /** An in-progress gutter line-range selection (multi-line comments). */
   lineSelection: LineSelection | null;
   /** The line an open "new note" inline form belongs to, if any. */
@@ -437,6 +474,7 @@ export const freshSnapshot = (): PrSnapshot => {
     replyTo: null,
     drafts: {},
     draftMeta: EMPTY_DRAFT_META,
+    unfinishedNotes: {},
     lineSelection: null,
     noteForm: null,
     flashLine: null,
@@ -478,6 +516,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   replyTo: state.replyTo,
   drafts: state.drafts,
   draftMeta: state.draftMeta,
+  unfinishedNotes: state.unfinishedNotes,
   lineSelection: state.lineSelection,
   noteForm: state.noteForm,
   // Deliberately NOT `state.flashLine`: it's a one-shot animation cue, not
@@ -621,8 +660,6 @@ export interface UiState extends PrSnapshot {
   find: Record<string, FindPanelState>;
   /** Settled selection occurrence highlight across code panes, or null when inactive. */
   occurrence: OccurrenceState | null;
-  /** One-shot search-sheet prefill consumed on the open edge. */
-  searchPrefill: { query: string; path: string | null } | null;
   /** The open PR — the app's top-level route key. Null shows the landing. */
   pr: PrTab | null;
   /** Image currently displayed in the in-app lightbox modal, or null when closed. */
@@ -748,8 +785,10 @@ export interface UiState extends PrSnapshot {
   artifactsOpenRequest: { locator: string; key: string } | null;
   /** The Notes panel — global like the PR selector, not per-tab UI state. */
   notesPanelOpen: boolean;
-  /** The diff-search panel — global like the Notes panel, not per-tab UI state. */
-  searchPanelOpen: boolean;
+  /** Each tab's search, by `searchTabKey`; a tab has none before its first open. Session-only. */
+  searches: SearchTabs;
+  /** Bumped by each request to open search, so an open panel takes focus; switching tabs doesn't. */
+  searchFocusNonce: number;
   /** Whether the sessions dropdown is open — transient, global like the PR selector. */
   sessionsMenuOpen: boolean;
   /**
@@ -774,7 +813,7 @@ export interface UiState extends PrSnapshot {
    * same mechanism as `pendingConfirmation`, for the same reason.
    */
   pendingIdentityQuestion: PendingIdentityQuestion | null;
-  /** The search panel's scope; persisted (see `setSearchMode`), query itself is not. */
+  /** The search panel's last picked mode; persisted (see `setSearchMode`), queries are not. */
   searchMode: SearchMode;
   /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
   searchCtx: number;
@@ -900,6 +939,8 @@ export interface UiState extends PrSnapshot {
   moveComparisonOpen: MoveComparisonShown | null;
   rabbitHoleHistory: readonly RabbitHoleSeed[];
   rabbitHolePlacement: RabbitHolePlacement;
+  /** Height in pixels of the docked search panel. */
+  searchDockHeight: number;
   rabbitHoleDockHeight: number;
   rabbitHolePeekWidth: number;
   rabbitHolePeekHeight: number;
@@ -1226,10 +1267,10 @@ export const useUi = create<UiState>(() => ({
   conversationReplyFocusRequest: false,
   artifactsOpenRequest: null,
   notesPanelOpen: false,
-  searchPanelOpen: false,
+  searches: {},
+  searchFocusNonce: 0,
   find: {},
   occurrence: null,
-  searchPrefill: null,
   sessionsMenuOpen: false,
   identityMenuOpenFor: null,
   sinceNotice: null,
@@ -1279,6 +1320,7 @@ export const useUi = create<UiState>(() => ({
   rabbitHoleHistory: [],
   rabbitHolePlacement: saved.rabbitHolePlacement ?? "dock",
   rabbitHoleDockHeight: saved.rabbitHoleDockHeight ?? 280,
+  searchDockHeight: saved.searchDockHeight ?? 360,
   rabbitHolePeekWidth: saved.rabbitHolePeekWidth ?? 820,
   rabbitHolePeekHeight: saved.rabbitHolePeekHeight ?? 440,
   rabbitHoleDirection: "down",
@@ -1621,6 +1663,7 @@ const closeTabsInternal = (
     cleanPanelMemory(key);
   }
   const tabRouteVia = nextRouteVia ?? state.tabRouteVia;
+  const searches = dropSearches(state.searches, closeKeys);
 
   const nextTabGroups: TabGroupRecord[] = [];
   for (const g of state.tabGroups) {
@@ -1641,6 +1684,7 @@ const closeTabsInternal = (
       identities,
       tabActing,
       tabRouteVia,
+      searches,
       tabGroups: nextTabGroups,
       lastReviewRef,
     };
@@ -1655,6 +1699,7 @@ const closeTabsInternal = (
       identities,
       tabActing,
       tabRouteVia,
+      searches,
       tabGroups: nextTabGroups,
       pr: null,
       lastReviewRef: null,
@@ -1675,6 +1720,7 @@ const closeTabsInternal = (
     identities,
     tabActing,
     tabRouteVia,
+    searches,
     tabGroups: nextTabGroups,
     pr: next,
     lastReviewRef: next,
@@ -2744,7 +2790,14 @@ export const adoptPanelLayout = (panels: PanelLayout): void => {
 };
 
 /** Opens the whole-file comment composer for `path` (closing the line composer, if any). */
-export { conversationDraftKey, editDraftKey, fileDraftKey, lineDraftKey, replyDraftKey };
+export {
+  composerDraftKey,
+  conversationDraftKey,
+  editDraftKey,
+  fileDraftKey,
+  lineDraftKey,
+  replyDraftKey,
+};
 
 /**
  * Records unsent composer text (blur, unmount) with exact whitespace; blank text drops the entry
@@ -2823,6 +2876,68 @@ export const saveDraftFor = (pr: PrLocated, key: string, text: string, meta?: Dr
   });
   if (persistedPatch !== null) persistPr(pr, persistedPatch);
 };
+
+/**
+ * The key unfinished text is kept under. `on`: the row it was typed at. `postsTo`: for a
+ * comment, the changed ancestor it will be posted on.
+ */
+export const unfinishedNoteKey = (
+  target:
+    | { kind: "note"; on: UnfinishedPlace }
+    | { kind: "comment"; on: UnfinishedPlace; postsTo: UnfinishedPlace },
+): string => {
+  const place = (at: UnfinishedPlace): unknown[] => [at.path, at.side, at.line, at.content];
+  return JSON.stringify(
+    target.kind === "note"
+      ? [target.kind, place(target.on)]
+      : [target.kind, place(target.on), place(target.postsTo)],
+  );
+};
+
+/** Changes `pr`'s own unfinished notes, whether its tab is the active one or stashed. */
+const patchUnfinishedNotes = (
+  pr: PrLocated,
+  change: (notes: PrSnapshot["unfinishedNotes"]) => PrSnapshot["unfinishedNotes"],
+): void =>
+  useUi.setState((state) => {
+    if (state.pr && sameKey(state.pr, pr)) {
+      const unfinishedNotes = change(state.unfinishedNotes);
+      return unfinishedNotes === state.unfinishedNotes ? state : { unfinishedNotes };
+    }
+    const snapshot = state.stash[pr.locator];
+    if (!snapshot) return state;
+    const unfinishedNotes = change(snapshot.unfinishedNotes);
+    return unfinishedNotes === snapshot.unfinishedNotes
+      ? state
+      : { stash: { ...state.stash, [pr.locator]: { ...snapshot, unfinishedNotes } } };
+  });
+
+const withoutNote = (
+  notes: PrSnapshot["unfinishedNotes"],
+  key: string,
+): PrSnapshot["unfinishedNotes"] => {
+  if (!(key in notes)) return notes;
+  const next = { ...notes };
+  delete next[key];
+  return next;
+};
+
+/** Keeps `value` for `pr`; an empty one drops the entry. */
+export const saveUnfinishedNote = (pr: PrLocated, key: string, value: UnfinishedNote): void =>
+  patchUnfinishedNotes(pr, (notes) =>
+    value.name === "" && value.body === "" ? withoutNote(notes, key) : { ...notes, [key]: value },
+  );
+
+/**
+ * Drops it from `pr`'s own tab, active or not. With `sent`, only if the text is still what was
+ * sent.
+ */
+export const dropUnfinishedNote = (pr: PrLocated, key: string, sent?: UnfinishedNote): void =>
+  patchUnfinishedNotes(pr, (notes) => {
+    const kept = notes[key];
+    if (sent !== undefined && (kept?.name !== sent.name || kept.body !== sent.body)) return notes;
+    return withoutNote(notes, key);
+  });
 
 /** Drops multiple draft keys in one batch (e.g. orphan pruning after a comment/review delete). */
 export const clearDrafts = (keys: readonly string[]): void => {
@@ -3122,7 +3237,7 @@ export const clearArtifactsOpenKey = (): void => {
  * Sets the active tab on the Inspector and ensures it is open.
  */
 export const setInspectorTab = (tab: InspectorTab): void => {
-  useUi.setState((state) => {
+  setDockState((state) => {
     const nextInspector: InspectorState = { open: true, tab };
     const adoptActiveRabbitHole =
       tab === "rabbit" && state.rabbitHole !== null && state.rabbitHolePlacement !== "inspector";
@@ -3473,7 +3588,6 @@ export const buildShortcutGateSnapshot = (
     activeModal:
       options.activeModalOverride !== undefined ? options.activeModalOverride : ui.activeModal,
     drawerOpen: ui.drawerOpen,
-    searchPanelOpen: ui.searchPanelOpen,
     lightboxOpen: ui.lightboxImage !== null,
     sessionsMenuOpen: ui.sessionsMenuOpen,
     prReady: options.prReady,
@@ -3573,6 +3687,7 @@ export const openLineComposer = (
   line: number,
   targetPath?: string,
   panelId?: string,
+  draftKey?: string,
 ): void =>
   useUi.setState((state) => {
     const path = targetPath ?? state.path;
@@ -3582,6 +3697,7 @@ export const openLineComposer = (
         side,
         line,
         ...(panelId ? { panelId } : {}),
+        ...(draftKey ? { draftKey } : {}),
       },
       noteForm: null,
     };
@@ -3826,8 +3942,42 @@ export const setGroupByDirectory = (groupByDirectory: boolean): void => {
   persistGlobal({ groupByDirectory });
 };
 
+/** Whether an open trace belongs in the slot below the diff. */
+export const traceDocked = (s: UiState): boolean =>
+  s.rabbitHole !== null &&
+  effectiveRabbitHolePlacement(s.rabbitHolePlacement, s.pr !== null, s.activeCommit !== null) ===
+    "dock";
+
+/** What the slot below the diff shows. The only place that decides. */
+export const dockOccupant = (s: UiState): "search" | "rabbit" | null =>
+  selectSearchOpen(s) ? "search" : traceDocked(s) ? "rabbit" : null;
+
+/**
+ * Makes a change that may open, close or swap what is docked below the diff. When it does, the
+ * diff's height is about to change, so its panes are told to hold the reader's place first.
+ */
+const setDockState = (change: (state: UiState) => Partial<UiState>): void => {
+  const state = useUi.getState();
+  const patch = change(state);
+  if (dockOccupant({ ...state, ...patch }) !== dockOccupant(state)) holdPanes();
+  useUi.setState(patch);
+};
+
+/** `state`'s searches with the active tab's changed; the same ones when it has no search yet. */
+const patchSearch = (state: UiState, patch: Partial<SearchTab>): SearchTabs => {
+  const key = searchTabKey(state);
+  const search = selectSearch(state);
+  return key === null || search === null
+    ? state.searches
+    : { ...state.searches, [key]: { ...search, ...patch } };
+};
+
+/** The reader picks a mode: it is remembered, and replaces the one a prefill asked for. */
 export const setSearchMode = (searchMode: SearchMode): void => {
-  useUi.setState({ searchMode });
+  useUi.setState((state) => ({
+    searchMode,
+    searches: patchSearch(state, { modeOverride: null }),
+  }));
   persistGlobal({ searchMode });
 };
 
@@ -3873,27 +4023,59 @@ export const setOccurrence = (next: OccurrenceState | null): void => {
   useUi.setState({ occurrence: next });
 };
 
-export const openSearchSheet = (prefill: { query: string; path: string | null }): void => {
-  persistGlobal({ searchMode: "context" });
-  useUi.setState({
-    searchMode: "context",
-    searchPrefill: prefill,
-    searchPanelOpen: true,
+/**
+ * Opens the active tab's search, or refocuses it when open. A `prefill` replaces its query, path
+ * and mode, and searches the revision the view shows; without one, a reopened search is as it was.
+ */
+export const openSearch = (prefill?: {
+  query: string;
+  path: string | null;
+  mode: SearchMode;
+}): void => {
+  setDockState((state) => {
+    const key = searchTabKey(state);
+    if (key === null) return state;
+    const searchFocusNonce = state.searchFocusNonce + 1;
+    const search = selectSearch(state);
+    if (prefill === undefined && search?.open) return { searchFocusNonce };
+    const next: SearchTab = {
+      ...(search ?? searchFromView(state)),
+      open: true,
+      ...(prefill && {
+        query: prefill.query,
+        path: prefill.path,
+        modeOverride: prefill.mode,
+        scope: state.scope,
+        selected: null,
+      }),
+    };
+    return { searchFocusNonce, searches: { ...state.searches, [key]: next } };
   });
 };
+
+export const closeSearch = (): void =>
+  setDockState((state) =>
+    selectSearchOpen(state) ? { searches: patchSearch(state, { open: false }) } : state,
+  );
+
+export const toggleSearch = (): void => {
+  if (selectSearchOpen(useUi.getState())) closeSearch();
+  else openSearch();
+};
+
+/** Changes the active tab's search; does nothing before its first open. */
+export const updateSearch = (patch: Partial<Omit<SearchTab, "open">>): void =>
+  useUi.setState((state) => ({ searches: patchSearch(state, patch) }));
+
+export const openSearchSheet = (prefill: { query: string; path: string | null }): void =>
+  openSearch({ ...prefill, mode: "context" });
 
 /**
  * Opens the whole-tree search panel pre-filled with `/\bname\b/` (escaped)
  * across all files in the current scope ("Find uses", spec §4).
  */
-export const openFindUses = (name: string): void => {
-  persistGlobal({ searchMode: "repo" });
-  useUi.setState({
-    searchMode: "repo",
-    searchPrefill: { query: findUsesQuery(name), path: null },
-    searchPanelOpen: true,
-  });
-};
+export const openFindUses = (name: string): void =>
+  openSearch({ query: findUsesQuery(name), path: null, mode: "repo" });
 
 export const findCurrentStart = (
   state: UiState,
@@ -4194,33 +4376,57 @@ export const toggleSymbolFold = (
   });
 };
 
+/** Opens a trace. In the bottom dock it takes the slot from this tab's search, which keeps its query. */
 export const openRabbitHole = (seed: RabbitHoleSeed): void => {
-  useUi.setState((state) => {
-    const openInInspector =
-      state.rabbitHolePlacement === "inspector" && state.pr !== null && state.activeCommit === null;
-    if (!openInInspector) {
-      return {
-        rabbitHole: seed,
-        rabbitHoleHistory: [],
-      };
-    }
+  setDockState((state) => {
+    const placement = effectiveRabbitHolePlacement(
+      state.rabbitHolePlacement,
+      state.pr !== null,
+      state.activeCommit !== null,
+    );
     return {
       rabbitHole: seed,
       rabbitHoleHistory: [],
-      inspector: { open: true, tab: "rabbit" },
-      conversationOpen: false,
-      inboxOpen: false,
-      notesPanelOpen: false,
+      ...(placement === "dock" ? { searches: patchSearch(state, { open: false }) } : {}),
+      ...(placement === "inspector"
+        ? {
+            inspector: { open: true, tab: "rabbit" },
+            conversationOpen: false,
+            inboxOpen: false,
+            notesPanelOpen: false,
+          }
+        : {}),
     };
   });
 };
 
+/** The shared line composer and note form, closed where they are open on the trace's own rows. */
+const withoutTraceForms = (
+  state: Pick<UiState, "composer" | "noteForm">,
+): Partial<Pick<UiState, "composer" | "noteForm">> => ({
+  ...(state.composer?.panelId === "rabbit-hole" ? { composer: null } : {}),
+  ...(state.noteForm?.panelId === "rabbit-hole" ? { noteForm: null } : {}),
+});
+
+/** Says that the comment open on the trace's rows, about to close, stays a draft. */
+export const sayTraceCommentKept = (): void => {
+  const { composer, drafts } = useUi.getState();
+  if (composer?.panelId !== "rabbit-hole" || drafts[composerDraftKey(composer)] === undefined) {
+    return;
+  }
+  toast(`Unfinished comment on ${composer.path ?? ""}:${composer.line} kept in your unsent drafts`);
+};
+
+/** Closes the forms open on the trace's rows, their text kept: its rows are about to change. */
+export const closeTraceForms = (): void => {
+  flushActiveDrafts();
+  sayTraceCommentKept();
+  useUi.setState(withoutTraceForms);
+};
+
 export const closeRabbitHole = (): void => {
-  useUi.setState((state) => {
-    const clearSliceForms = {
-      ...(state.composer?.panelId === "rabbit-hole" ? { composer: null } : {}),
-      ...(state.noteForm?.panelId === "rabbit-hole" ? { noteForm: null } : {}),
-    };
+  setDockState((state) => {
+    const clearSliceForms = withoutTraceForms(state);
     if (state.inspector.open && state.inspector.tab === "rabbit") {
       return {
         rabbitHole: null,
@@ -4274,7 +4480,13 @@ export const effectiveRabbitHolePlacement = (
 
 export const setRabbitHolePlacement = (placement: RabbitHolePlacement): void => {
   persistGlobal({ rabbitHolePlacement: placement });
-  useUi.setState((state) => {
+  setDockState((state) => {
+    const docked =
+      effectiveRabbitHolePlacement(placement, state.pr !== null, state.activeCommit !== null) ===
+      "dock";
+    // An open trace that docks takes the bottom slot from this tab's search.
+    const searches =
+      state.rabbitHole !== null && docked ? patchSearch(state, { open: false }) : state.searches;
     if (
       state.rabbitHole !== null &&
       placement === "inspector" &&
@@ -4291,6 +4503,7 @@ export const setRabbitHolePlacement = (placement: RabbitHolePlacement): void => 
     }
     if (placement !== "inspector" && state.inspector.open && state.inspector.tab === "rabbit") {
       return {
+        searches,
         rabbitHolePlacement: placement,
         inspector: { open: false, tab: "convo" },
         conversationOpen: false,
@@ -4298,13 +4511,18 @@ export const setRabbitHolePlacement = (placement: RabbitHolePlacement): void => 
         notesPanelOpen: false,
       };
     }
-    return { rabbitHolePlacement: placement };
+    return { searches, rabbitHolePlacement: placement };
   });
 };
 
 export const setRabbitHoleDockHeight = (height: number): void => {
   useUi.setState({ rabbitHoleDockHeight: height });
   persistGlobal({ rabbitHoleDockHeight: height });
+};
+
+export const setSearchDockHeight = (height: number): void => {
+  useUi.setState({ searchDockHeight: height });
+  persistGlobal({ searchDockHeight: height });
 };
 
 export const setRabbitHolePeekSize = (width: number, height: number): void => {

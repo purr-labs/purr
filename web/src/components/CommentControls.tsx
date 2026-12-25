@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Copy, ExternalLink, Link2, MoreHorizontal, Quote, Trash2 } from "lucide-react";
 import type { ReviewThreadPayload, SessionPayload } from "@purr/api-types";
 import { cx, sva } from "styled-system/css";
 
 import { jumpToChangesSince, jumpToOriginalCommit, jumpToThread } from "../actions.ts";
 import { copyToClipboard } from "../lib/clipboard.ts";
-import { pushDismissible } from "../lib/dismissStack.ts";
+import { useDismissible } from "../lib/dismissStack.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
 import {
   deleteCommentKey,
@@ -169,15 +169,8 @@ export const CommentControls = ({
   const saving = useInflight(editCommentKey(id));
   const deleting = useInflight(deleteCommentKey(id));
 
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    return pushDismissible(() => setMenuOpen(false));
-  }, [menuOpen]);
-
-  useEffect(() => {
-    if (!confirmingDelete) return undefined;
-    return pushDismissible(() => setConfirmingDelete(false));
-  }, [confirmingDelete]);
+  useDismissible(menuOpen, () => setMenuOpen(false));
+  useDismissible(confirmingDelete, () => setConfirmingDelete(false));
 
   const canEdit = Boolean(viewerCanUpdate && onEdit);
   const canDelete = Boolean(viewerCanDelete && onDelete);

@@ -512,7 +512,7 @@ export const handleScopeBaselineChanged = (data: string): boolean => {
     setTimeout(() => {
       s.sinceCoalesceTimers.delete(key);
       // Search may have read this scope with no range view of its own (a
-      // revision chosen only in the search sheet), so it is refreshed for
+      // revision chosen only in the search panel), so it is refreshed for
       // every baseline move of the PR.
       void queryClient.invalidateQueries({ queryKey: searchPrefix(ref) });
       const target = parseScope(scope);

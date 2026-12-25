@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import { pushDismissible } from "./dismissStack.ts";
+import { useDockCovered } from "./dockCovered.ts";
 import { SURFACE_SELECTOR } from "../ui/surface.ts";
 
 /** Kept between a tooltip and the viewport edge when clamping it
@@ -498,7 +499,9 @@ const CLOSED_STATE: { open: boolean; position: TooltipPosition | null } = {
 export const useTooltipController = (
   options: UseTooltipOptions = {},
 ): { open: boolean; position: TooltipPosition | null; ctrl: TooltipController } => {
-  const { hoverDelayMs = 400, suppressed = false, placement = "below", besideOf } = options;
+  const { hoverDelayMs = 400, placement = "below", besideOf } = options;
+  const covered = useDockCovered();
+  const suppressed = covered || (options.suppressed ?? false);
   const [state, setState] = useState(CLOSED_STATE);
   const { open, position } = state;
 

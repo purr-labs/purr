@@ -6,12 +6,15 @@ import { expandAncestors, moveFile, selectFile, undoLastReview } from "../action
 import { goBack, goForward } from "../reviewNavigation.ts";
 import { flushUiState, readPr, resetUiState } from "../lib/uiState.ts";
 import { queryClient } from "../queryClient.ts";
+import { runLineComment } from "../lib/commandPalette.ts";
 import { diffKey, marksKey, movesKey, notesKey, reviewKey } from "../queries.ts";
+import { lineMapKey } from "../queries/keys.ts";
 import {
   conversationDraftKey,
   editDraftKey,
   fileDraftKey,
   lineDraftKey,
+  openNoteForm,
   replyDraftKey,
   useUi,
 } from "../store.ts";
@@ -22,6 +25,7 @@ import {
   emptyReview,
   fixtureRef,
   makeComment,
+  makeCommit,
   makeFile,
   makeReview,
   makeSession,
@@ -30,7 +34,7 @@ import {
   resetUi,
   seedSession,
 } from "../test/fixtures.tsx";
-import { DiffPane } from "./DiffPane.tsx";
+import { DiffPane, openComposer } from "./DiffPane.tsx";
 import { FileList } from "./FilePane.tsx";
 import { InboxPanel } from "./InboxPanel.tsx";
 import { ReviewBar } from "./ReviewBar.tsx";
@@ -887,5 +891,257 @@ describe("draft surface editors in the review bar name the identity", () => {
     const dialog = openDraftEditors();
     openAllEditors(dialog);
     expect(within(dialog).queryByText(/^as @/)).toBeNull();
+  });
+});
+
+describe("text typed on one revision of a file and opened on another", () => {
+  beforeEach(() => {
+    queryClient.clear();
+    resetUiState();
+    resetUi({ scope: "head", path: "src/widget.ts", view: "unified" });
+  });
+  afterEach(() => queryClient.clear());
+
+  describe("a row whose drafts come from two revisions", () => {
+    const path = "src/widget.ts";
+    const headMeta = {
+      scope: "head",
+      oldPath: path,
+      revs: { left: "base-sha", right: "head-sha", leftCommit: null },
+    };
+    const commitMeta = {
+      scope: "c1oid",
+      oldPath: path,
+      revs: { left: "parentoid", right: "c1oid", leftCommit: null },
+    };
+    const box = (): HTMLTextAreaElement =>
+      document.querySelector<HTMLTextAreaElement>(".comment-row.composer textarea")!;
+    /** The commit's diff, on screen; head's line 7 is its line 8. */
+    const renderCommit = (state: Parameters<typeof resetUi>[0]): void => {
+      seedPrWorkspace();
+      seedSession(
+        queryClient,
+        fixtureRef,
+        makeSession({
+          headFiles: [makeFile(path, { blob: "blob-head" })],
+          commits: [makeCommit({ oid: "c1oid", files: [makeFile(path, { blob: "blob-c1" })] })],
+        }),
+      );
+      queryClient.setQueryData(diffKey(fixtureRef, "unbound", "c1oid", path, 3, false), {
+        ...makeDiffPayload(path),
+        revs: { left: "parentoid", right: "c1oid" },
+      });
+      queryClient.setQueryData(
+        lineMapKey(fixtureRef, "unbound", { rev: "head-sha", path }, { rev: "c1oid", path }),
+        { status: "mapped", hunks: [{ fromStart: 1, fromCount: 0, toStart: 2, toCount: 1 }] },
+      );
+      resetUi({ scope: "c1oid", path, ...state });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <DiffPane />
+        </QueryClientProvider>,
+      );
+    };
+
+    it.each([
+      [
+        "its card",
+        () => void fireEvent.click(screen.getByRole("button", { name: /Continue draft on/ })),
+      ],
+      ["the comment shortcut", () => runLineComment()],
+    ])("keeps a draft of another line anchored where it was, opened from %s", (_name, open) => {
+      const key = lineDraftKey(path, "RIGHT", 7);
+      renderCommit({
+        focusLine: "RIGHT:8",
+        drafts: { [key]: "Why two?" },
+        draftMeta: { [key]: headMeta },
+      });
+      act(open);
+      expect(useUi.getState().composer).toMatchObject({ line: 8, draftKey: key });
+      expect(box().value).toBe("Why two?");
+      act(() => box().focus());
+      fireEvent.blur(box());
+      expect(useUi.getState().draftMeta).toEqual({ [key]: headMeta });
+      act(() => box().focus());
+      box().value = "Why two, not three?";
+      fireEvent.blur(box());
+      expect(useUi.getState().drafts).toEqual({ [key]: "Why two, not three?" });
+      expect(useUi.getState().draftMeta).toEqual({ [key]: headMeta });
+    });
+
+    it("opens the row's own draft before one placed there from another revision", () => {
+      const moved = lineDraftKey(path, "RIGHT", 7);
+      const own = lineDraftKey(path, "RIGHT", 8);
+      renderCommit({
+        focusLine: "RIGHT:8",
+        drafts: { [moved]: "On head's line 7", [own]: "On this line 8" },
+        draftMeta: { [moved]: headMeta, [own]: commitMeta },
+      });
+      act(() => runLineComment());
+      expect(box().value).toBe("On this line 8");
+    });
+
+    it("opens the row's own draft, not another revision's of the same number", () => {
+      const other = lineDraftKey(path, "RIGHT", 8);
+      const own = `line|${path}|RIGHT:08`;
+      renderCommit({
+        focusLine: "RIGHT:8",
+        drafts: { [other]: "On head's line 8", [own]: "On this line 8" },
+        draftMeta: { [other]: headMeta, [own]: commitMeta },
+      });
+      act(() => runLineComment());
+      expect(box().value).toBe("On this line 8");
+      act(() => useUi.setState({ composer: null }));
+      act(() => openComposer("RIGHT", 8, path));
+      expect(box().value).toBe("On this line 8");
+    });
+  });
+
+  it("keeps an open note form's text when its file's blob changes, for the row it was typed on", async () => {
+    seedPrWorkspace();
+    const show = (newBlob: string): void => {
+      const diff = makeDiffPayload("src/widget.ts");
+      queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, false), {
+        ...diff,
+        files: diff.files.map((file) => ({
+          ...file,
+          newBlob,
+          hunks: file.hunks.map((hunk) => ({
+            ...hunk,
+            lines: hunk.lines.map((line) => ({ ...line, text: `${line.text} // ${newBlob}` })),
+          })),
+        })),
+      });
+    };
+    show("blob-1");
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DiffPane />
+      </QueryClientProvider>,
+    );
+    const name = (): HTMLInputElement => screen.getByPlaceholderText("Name (required)");
+    act(() => openNoteForm("RIGHT", 8));
+    fireEvent.change(name(), { target: { value: "half typed" } });
+    act(() => show("blob-2"));
+    await waitFor(() =>
+      expect(document.querySelector(".diff-table")!.textContent).toContain("blob-2"),
+    );
+    expect(name().value).toBe("half typed");
+    fireEvent.change(name(), { target: { value: "half typed, and more" } });
+    expect(name().value).toBe("half typed, and more");
+
+    // Kept for the row it was typed on: the same line of the new blob opens empty.
+    act(() => useUi.setState({ noteForm: null }));
+    act(() => openNoteForm("RIGHT", 8));
+    expect(name().value).toBe("");
+    act(() => useUi.setState({ noteForm: null }));
+    act(() => show("blob-1"));
+    await waitFor(() =>
+      expect(document.querySelector(".diff-table")!.textContent).toContain("blob-1"),
+    );
+    act(() => openNoteForm("RIGHT", 8));
+    expect(name().value).toBe("half typed, and more");
+  });
+
+  describe("Add note", () => {
+    const path = "src/widget.ts";
+    /** Line 8 as it reads at `head`; `blob` null when the diff doesn't name one. */
+    const show = (blob: string | null, head: string): void => {
+      const diff = makeDiffPayload(path);
+      queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, false), {
+        ...diff,
+        revs: { left: "base-sha", right: head },
+        files: diff.files.map((file) => ({
+          ...file,
+          ...(blob === null ? {} : { newBlob: blob }),
+          hunks: file.hunks.map((hunk) => ({
+            ...hunk,
+            lines: hunk.lines.map((line) => ({ ...line, text: `${line.text} // ${blob} ${head}` })),
+          })),
+        })),
+      });
+    };
+    const seedHead = (blob: string, head: string): void =>
+      void seedSession(
+        queryClient,
+        fixtureRef,
+        makeSession({ head, headFiles: [makeFile(path, { blob })] }),
+      );
+    const swapped = (text: string): Promise<void> =>
+      waitFor(() =>
+        expect(document.querySelector(".diff-table")!.textContent).toContain(`// ${text}`),
+      );
+    const name = (): HTMLInputElement => screen.getByPlaceholderText("Name (required)");
+    const add = (): HTMLButtonElement => screen.getByRole("button", { name: "Add note" });
+    const typeNote = (blob: string | null): void => {
+      seedPrWorkspace();
+      seedHead("blob-1", "head-sha");
+      show(blob, "head-sha");
+      render(
+        <QueryClientProvider client={queryClient}>
+          <DiffPane />
+        </QueryClientProvider>,
+      );
+      act(() => openNoteForm("RIGHT", 8));
+      fireEvent.change(name(), { target: { value: "half typed" } });
+    };
+    let posts: unknown[];
+
+    beforeEach(() => {
+      posts = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (!url.includes("/notes") || typeof init?.body !== "string") {
+            return new Response("{}", { status: 404 });
+          }
+          posts.push(JSON.parse(init.body));
+          return new Response(JSON.stringify(emptyNotes), {
+            headers: { "content-type": "application/json" },
+          });
+        }),
+      );
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    const saved = { blobSha: "blob-1", line: 8, side: "RIGHT", name: "half typed" };
+
+    it.each([
+      ["its blob is unchanged", "blob-1", "blob-1", "head-sha"],
+      ["its file has another blob since", "blob-1", "blob-2", "head-2"],
+      ["its blob is unknown and its revision unchanged", null, null, "head-sha"],
+    ])("saves on the content the form was opened on when %s", async (_name, opened, now, head) => {
+      typeNote(opened);
+      if (now !== opened) {
+        act(() => {
+          seedHead("blob-2", head);
+          show(now, head);
+        });
+        await swapped(`${now} ${head}`);
+      }
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.click(add());
+      await waitFor(() => expect(useUi.getState().noteForm).toBeNull());
+      expect(posts).toEqual([saved]);
+      expect(useUi.getState().unfinishedNotes).toEqual({});
+    });
+
+    it.each([
+      ["the rows are at another revision", true],
+      ["only the session is, its rows not refetched yet", false],
+    ])("saves nothing when the blob was unknown and %s", async (_name, rowsToo) => {
+      typeNote(null);
+      act(() => {
+        seedHead("blob-2", "head-2");
+        if (rowsToo) show("blob-2", "head-2");
+      });
+      if (rowsToo) await swapped("blob-2 head-2");
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("This file changed while you were writing");
+      expect(add().disabled).toBe(true);
+      await act(async () => void fireEvent.keyDown(name(), { key: "Enter" }));
+      expect(posts).toEqual([]);
+      expect(name().value).toBe("half typed");
+    });
   });
 });

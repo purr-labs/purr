@@ -5384,6 +5384,46 @@ describe("mutation failure surfacing", () => {
     });
   });
 
+  it.each([
+    ["the post", "head", "head-sha"],
+    ["finding its line at head", "c1oid", "c1oid"],
+  ])(
+    "Show reopens the draft that failed at %s, not another on its line",
+    async (_n, scope, right) => {
+      const draftKey = "line|src/widget.ts|RIGHT:03";
+      saveDraft(lineDraftKey("src/widget.ts", "RIGHT", 3), "another revision's text");
+      saveDraft(draftKey, "the text that failed");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: false,
+          status: 400,
+          json: () => Promise.resolve({ error: "connection refused" }),
+        }),
+      );
+      const outcome = await addCommentAt(
+        null,
+        {
+          path: "src/widget.ts",
+          side: "RIGHT",
+          line: 3,
+          revs: { left: "base-sha", right, leftCommit: null },
+          draftKey,
+        },
+        "the text that failed",
+        "single",
+        scope,
+      );
+      expect(outcome.posted).toBe(false);
+      const action = useUi.getState().toast?.action;
+      expect(action).toMatchObject({ label: "Show", key: draftKey });
+      action?.run();
+      await vi.waitFor(() =>
+        expect(useUi.getState().composer).toMatchObject({ line: 3, draftKey }),
+      );
+    },
+  );
+
   it("failure toast has a 'Show' action that reopens the composer at the right anchor with the draft (incl. after switching to another file/PR)", async () => {
     saveDraft(lineDraftKey("src/widget.ts", "RIGHT", 3), "saved line draft text");
     vi.stubGlobal(

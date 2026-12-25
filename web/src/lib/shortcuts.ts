@@ -343,7 +343,8 @@ export const SHORTCUTS = {
     chords: [{ key: "s" }],
     help: {
       section: "Global",
-      description: "search the PR diff or the repo",
+      description:
+        "search the PR diff or the repo in a panel below the diff — arrow keys preview, Enter opens",
       order: 80,
     },
   },
@@ -1425,7 +1426,6 @@ export interface ShortcutGateSnapshot {
   readonly signedOut?: boolean;
   readonly activeModal: unknown;
   readonly drawerOpen: boolean;
-  readonly searchPanelOpen: boolean;
   readonly lightboxOpen: boolean;
   readonly sessionsMenuOpen?: boolean;
   readonly prReady: boolean;
@@ -1435,12 +1435,12 @@ export interface ShortcutGateSnapshot {
 }
 
 /**
- * True when a modal/sheet outside `activeModal` (`ReviewBar`, `SearchPanel`,
- * `ImageLightbox`, `MoveComparison`, `UsageNoticeDialog`) is open — blocking
+ * True when a modal/sheet outside `activeModal` (`ReviewBar`, `ImageLightbox`,
+ * `MoveComparison`, `UsageNoticeDialog`) is open — blocking
  * `toggleExclusiveModal` (`⌘K`, `⌘,`, `?`) so dialogs never stack.
  */
 export const hasNonExclusiveModal = (state: ShortcutGateSnapshot): boolean =>
-  state.drawerOpen || state.searchPanelOpen || state.lightboxOpen || hasOpenExternalModal();
+  state.drawerOpen || state.lightboxOpen || hasOpenExternalModal();
 
 /**
  * True when any interactive overlay (modal, sheet, popover, menu, `SessionsMenu`,
@@ -1463,6 +1463,8 @@ export const canRunShortcutScope = (
 ): boolean => {
   const target = event.target instanceof HTMLElement ? event.target : null;
   const typing = isTypingTarget(target);
+  // The search panel is no modal, but the keys pressed in it aren't the diff's.
+  const inSearch = Boolean(target?.closest("[data-search-panel]"));
 
   switch (scope) {
     case "anywhere":
@@ -1473,17 +1475,17 @@ export const canRunShortcutScope = (
       return true;
 
     case "prOrCommit": {
-      if (state.signedOut || typing || hasBlockingOverlay(state)) return false;
+      if (state.signedOut || typing || inSearch || hasBlockingOverlay(state)) return false;
       return state.inCommitTab || state.prReady;
     }
 
     case "pr": {
-      if (state.signedOut || typing || hasBlockingOverlay(state)) return false;
+      if (state.signedOut || typing || inSearch || hasBlockingOverlay(state)) return false;
       return state.prReady && !state.inCommitTab;
     }
 
     case "code": {
-      if (state.signedOut || typing || hasBlockingOverlay(state)) return false;
+      if (state.signedOut || typing || inSearch || hasBlockingOverlay(state)) return false;
       return (
         state.inCommitTab ||
         (state.prReady && (state.activePanelKind === "diff" || state.activePanelKind === "blob"))
@@ -1496,7 +1498,7 @@ export const canRunShortcutScope = (
     }
 
     case "diffOrCommit": {
-      if (state.signedOut || typing || hasBlockingOverlay(state)) return false;
+      if (state.signedOut || typing || inSearch || hasBlockingOverlay(state)) return false;
       if (state.inCommitTab) return state.activePanelKind !== "blob";
       return state.prReady && state.activePanelKind === "diff";
     }
@@ -1519,7 +1521,7 @@ export const canRunShortcutScope = (
     }
 
     default:
-      return !state.signedOut && !typing && !hasBlockingOverlay(state);
+      return !state.signedOut && !typing && !inSearch && !hasBlockingOverlay(state);
   }
 };
 

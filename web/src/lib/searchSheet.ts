@@ -151,11 +151,11 @@ export const noMatchesText = (axes: string, timedOut = false): string =>
     ? `No matches before ${TIMED_OUT_NOTE} · ${axes} · ${TIMED_OUT_HINT}`
     : `No matches · ${axes}`;
 
-/** What the sheet shows below the crumbs: exactly one of these at a time. */
+/** What the panel shows below the crumbs: exactly one of these at a time. */
 export type SearchStatus = "idle" | "unsearchable" | "searching" | "failed" | "empty" | "results";
 
 /**
- * One answer for the sheet's state. `stale` is TanStack's placeholder data: an earlier
+ * One answer for the panel's state. `stale` is TanStack's placeholder data: an earlier
  * key's answer kept on screen while the current key loads. It counts as searching, so
  * nothing acts on it.
  */

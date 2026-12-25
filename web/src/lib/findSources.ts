@@ -14,54 +14,35 @@ import { cellText, findSegments, type FindFile } from "./find.ts";
 import { fileInScope } from "./files.ts";
 import { isGated } from "./largeDiff.ts";
 import { COMMIT_MAIN_PANEL_ID, reviewModel, type RenderedFindModel } from "./reviewModels.ts";
+import {
+  getFindSurface,
+  notifyFindSurface,
+  registerFindSurface,
+  type RegisteredFindSurface,
+} from "./findSurfaces.ts";
 import { sectionOrder } from "./sectionOrder.ts";
 
 export { COMMIT_MAIN_PANEL_ID };
 
-export interface RegisteredFindSurface {
-  readonly docId: () => string | null;
-  readonly activePath: () => string | null;
-  readonly anchorKey?: () => { section: string; key: string } | null;
-  readonly canSearchWholeFile?: () => boolean;
-  readonly readSources: (state: UiState) => FindSources;
-  readonly searchWholeFile?: (query: string, path: string | null) => void;
-}
-const surfaces = new Map<string, RegisteredFindSurface>();
-const listeners = new Set<() => void>();
-export const notifyFindSurface = (_panelId: string): void => {
-  listeners.forEach((listener) => listener());
-};
-export const subscribeFindSurfaces = (listener: () => void): (() => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
-export const getFindSurface = (panelId: string): RegisteredFindSurface | undefined =>
-  surfaces.get(panelId);
-export const registerFindSurface = (
-  panelId: string,
-  surface: RegisteredFindSurface,
-): (() => void) => {
-  surfaces.set(panelId, surface);
-  notifyFindSurface(panelId);
-  return () => {
-    if (surfaces.get(panelId) !== surface) return;
-    surfaces.delete(panelId);
-    notifyFindSurface(panelId);
-  };
-};
+export {
+  getFindSurface,
+  notifyFindSurface,
+  registerFindSurface,
+  subscribeFindSurfaces,
+  type RegisteredFindSurface,
+} from "./findSurfaces.ts";
+
 export const activeFindPanelId = (state: UiState): string | null => {
-  if (state.activeModal !== null || state.searchPanelOpen) return null;
+  if (state.activeModal !== null) return null;
   if (state.activeCommit !== null) {
     if (
       state.commitActiveSurface === "blob" &&
       state.commitBlobPanelId &&
-      surfaces.has(state.commitBlobPanelId)
+      getFindSurface(state.commitBlobPanelId)
     ) {
       return state.commitBlobPanelId;
     }
-    return surfaces.has(COMMIT_MAIN_PANEL_ID) ? COMMIT_MAIN_PANEL_ID : null;
+    return getFindSurface(COMMIT_MAIN_PANEL_ID) ? COMMIT_MAIN_PANEL_ID : null;
   }
   return state.pr !== null ? state.panels.active || "main" : null;
 };

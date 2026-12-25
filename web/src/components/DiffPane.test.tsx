@@ -5202,7 +5202,11 @@ describe("adding comments on inactive left split panes in multiple split panes",
 
     expect(useUi.getState().panels.active).toBe("p1");
     expect(useUi.getState().path).toBe("src/widget.ts");
-    expect(useUi.getState().noteForm).toEqual({ side: "RIGHT", line: 7 });
+    expect(useUi.getState().noteForm).toEqual({
+      side: "RIGHT",
+      line: 7,
+      content: expect.any(String),
+    });
     expect(document.querySelector("[data-note-form]")).toBeTruthy();
   });
 

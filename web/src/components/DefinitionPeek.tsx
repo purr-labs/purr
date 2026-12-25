@@ -1053,7 +1053,6 @@ export const DefinitionPeekCard = ({
         hasNonExclusiveModal({
           activeModal: ui.activeModal,
           drawerOpen: ui.drawerOpen,
-          searchPanelOpen: ui.searchPanelOpen,
           lightboxOpen: ui.lightboxImage !== null,
           prReady: true,
           hasPr: ui.pr !== null,
@@ -1990,7 +1989,6 @@ export const useDefinitionPeek = (
       !canRunShortcutScope("code", event, {
         activeModal: ui.activeModal,
         drawerOpen: ui.drawerOpen,
-        searchPanelOpen: ui.searchPanelOpen,
         lightboxOpen: ui.lightboxImage !== null,
         sessionsMenuOpen: ui.sessionsMenuOpen,
         prReady: true,

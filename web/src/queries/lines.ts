@@ -2,20 +2,23 @@ import { prApiPath } from "@purr/api-types";
 import { useCallback, useContext, useMemo } from "react";
 import {
   useQueries,
+  useQuery,
   type DefaultError,
   type NotifyOnChangeProps,
+  type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { BlobLinesPayload, PrLocated } from "@purr/api-types";
+import type { BlobLinesPayload, PrLocated, SearchResponse, SearchResult } from "@purr/api-types";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { blobLinesDisabledKey, blobLinesKey, repoBlobLinesKey } from "./keys.ts";
 import { scopedRepoApi } from "./repoRead.ts";
-import { useSnapshotId } from "./session.ts";
+import { useSessionRepo, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
-import { type ReadScope } from "../lib/prRef.ts";
+import { prReadScope, type ReadScope } from "../lib/prRef.ts";
 import { commitTabScope } from "../lib/readScope.tsx";
+import { resultSource } from "../lib/searchResults.ts";
 
 export interface BlobLinesRequest {
   rev: string;
@@ -154,5 +157,53 @@ export const useBlobLines = (
       ({ rev, path, from, to }: BlobLinesRequest) =>
         lookupRecord[`${rev}\0${path}\0${from}\0${to}`] ?? LINES_LOADING,
     [lookupRecord],
+  );
+};
+
+/**
+ * Lines around a result, at the searched revision and the path of the result's side. In a commit
+ * tab: always the repository's route, in the commit's read scope. In a PR: the repository's for a
+ * whole-tree result outside the diff, which the PR's route refuses, else the PR's.
+ */
+export const useResultLines = (
+  result: SearchResult | null,
+  revs: SearchResponse["revs"] | null,
+  radius: number,
+): BlobLinesState => {
+  const activeCommit = useUi((state) => state.activeCommit);
+  const pr = useUi((state) => state.pr);
+  const snapshotId = useSnapshotId(pr, SNAPSHOT_DISABLED_OPTIONS);
+  const prRepo = useSessionRepo(pr);
+
+  const options = useMemo(() => {
+    if (result === null || revs === null) return blobLinesDisabledQueryOptions;
+    const { rev, path } = resultSource(result, revs);
+    const from = Math.max(1, result.line - radius);
+    const to = result.line + radius;
+    const repoLines = (scope: ReadScope, repoPath: string) => ({
+      ...repoBlobLinesQuery(scope, repoPath, rev, path, from, to),
+      notifyOnChangeProps: LINES_NOTIFY_PROPS,
+    });
+    if (activeCommit !== null)
+      return repoLines(commitTabScope(activeCommit), activeCommit.repoPath);
+    if (pr === null) return blobLinesDisabledQueryOptions;
+    if (result.kind === "repo" && result.inDiff !== true) {
+      return prRepo === undefined
+        ? blobLinesDisabledQueryOptions
+        : repoLines(prReadScope(pr), prRepo);
+    }
+    if (snapshotId === undefined) return blobLinesDisabledQueryOptions;
+    return {
+      ...blobLinesQuery(pr, snapshotId, rev, path, from, to),
+      notifyOnChangeProps: LINES_NOTIFY_PROPS,
+    };
+  }, [result, revs, radius, activeCommit, pr, prRepo, snapshotId]);
+
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const { data, isError } = useQuery(options as UseQueryOptions<BlobLinesPayload>);
+  return useMemo(
+    () =>
+      data ? { status: "loaded", payload: data } : isError ? { status: "failed" } : LINES_LOADING,
+    [data, isError],
   );
 };

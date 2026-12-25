@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -9,6 +10,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type Ref,
 } from "react";
 import { createPortal } from "react-dom";
 import type {
@@ -79,6 +81,7 @@ import {
 import { addComment, batchSetMarks, createNote, jumpToDefinition } from "../actions.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
+import { useDockCovered } from "../lib/dockCovered.ts";
 import { fileInScope } from "../lib/files.ts";
 import type { Segment } from "../lib/intraline.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
@@ -88,7 +91,7 @@ import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
 import { scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
 import { isIdentifierTerm, occurrenceSlotKey } from "../lib/selectionOccurrences.ts";
 import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
-import { usePaneResize } from "../lib/usePaneResize.ts";
+import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
 import { prKey, SessionContext, useConsumerSession, useSnapshotId } from "../queries.ts";
 import { useWebUrl } from "../queries/auth.ts";
 import { useDiff } from "../queries/diff.ts";
@@ -102,9 +105,9 @@ import {
 } from "../queries/rabbitHole.ts";
 import {
   closeRabbitHole,
+  closeTraceForms,
   effectiveContext,
   effectiveRabbitHolePlacement,
-  openLineComposer,
   openNoteForm,
   popRabbitHoleHistory,
   reRootRabbitHole,
@@ -114,13 +117,22 @@ import {
   setRabbitHoleFilter,
   setRabbitHolePeekSize,
   setRabbitHolePlacement,
+  toast,
+  unfinishedNoteKey,
   useUi,
   type RabbitHoleAnchorRect,
   type RabbitHoleSeed,
+  type UnfinishedPlace,
 } from "../store.ts";
 import { isInsideSurface } from "../ui/surface.ts";
 import { PrStatusBadge, useCandidateFileLines } from "./DefinitionPeek.tsx";
-import { DiffRowsSlice, type DiffRowsSliceProps, type SliceTokenSpan } from "./DiffPane.tsx";
+import {
+  DiffRowsSlice,
+  type DiffRowsSliceHandle,
+  type DiffRowsSliceProps,
+  type SliceTokenSpan,
+} from "./DiffPane.tsx";
+import { DockPane } from "./DockPane.tsx";
 import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
 
 const DEFAULT_SPLIT_RATIO = 0.44;
@@ -128,7 +140,6 @@ const MIN_SPLIT_RATIO = 0.16;
 const MAX_SPLIT_RATIO = 0.84;
 const DEFAULT_DOCK_HEIGHT = 280;
 const MIN_DOCK_HEIGHT = 180;
-const DOCK_VIEWPORT_RESERVE = 120;
 const PREVIEW_MAX_LINES = 40;
 const PEEK_DEFAULT_WIDTH = 820;
 const PEEK_DEFAULT_HEIGHT = 440;
@@ -1000,30 +1011,6 @@ const popoverLayerClass = css({
   zIndex: "popoverLayer",
 });
 
-const dockShellClass = css({
-  flexShrink: "0",
-  display: "flex",
-  flexDirection: "column",
-  height: "[var(--rabbit-dock-height, 280px)]",
-  minHeight: "[180px]",
-  maxHeight: "[calc(100vh - 120px)]",
-  background: "bg",
-  borderTopWidth: "1px",
-  borderTopStyle: "solid",
-  borderTopColor: "hairline",
-  position: "relative",
-});
-
-const dockResizeHandleClass = css({
-  height: "[5px]",
-  flexShrink: "0",
-  cursor: "row-resize",
-  background: "transparent",
-  "&:hover, &:active": {
-    background: "[color-mix(in srgb, {colors.accent} 28%, transparent)]",
-  },
-});
-
 const peekShellClass = css({
   position: "fixed",
   zIndex: "popoverLayer",
@@ -1692,6 +1679,25 @@ const buildGithubPermalink = (
   );
 };
 
+/** A form of the preview's own, open at a row. */
+interface OpenForm {
+  readonly kind: "note" | "comment";
+  readonly place: string;
+  readonly hasText: () => boolean;
+}
+
+/** A row of the trace, for the text typed at it (`unfinishedNoteKey`). */
+const unfinishedPlace = (
+  seed: RabbitHoleSeed,
+  scope: RabbitHolePayload,
+  app: RabbitHoleAppearance,
+): UnfinishedPlace => ({
+  path: scope.path,
+  side: scope.side,
+  line: app.line,
+  content: scope.blob ?? `commit:${seed.commit}`,
+});
+
 type UntouchedFormState = { kind: "untouched-comment" } | { kind: "blob-note" } | null;
 
 interface RabbitHolePreviewProps {
@@ -1703,7 +1709,10 @@ interface RabbitHolePreviewProps {
   isRootAppearance: boolean;
   composerMode: UntouchedFormState;
   onSetComposerMode: (mode: UntouchedFormState) => void;
-  onDiffSliceChange: (active: boolean) => void;
+  /** The diff excerpt's handle, null while the preview shows no diff rows. */
+  sliceRef: Ref<DiffRowsSliceHandle>;
+  /** Asked when the trace moves to another revision: the open form's place, if its text is kept. */
+  onOpenForm: (form: OpenForm | null) => void;
   onReRoot: (scope: RabbitHolePayload, app: RabbitHoleAppearance) => void;
   onJump: (scope: RabbitHolePayload, app: RabbitHoleAppearance, split: boolean) => void;
 }
@@ -1717,7 +1726,8 @@ const RabbitHolePreview = ({
   isRootAppearance,
   composerMode,
   onSetComposerMode,
-  onDiffSliceChange,
+  sliceRef,
+  onOpenForm,
   onReRoot,
   onJump,
 }: RabbitHolePreviewProps): ReactNode => {
@@ -1774,11 +1784,6 @@ const RabbitHolePreview = ({
   );
 
   const useDiffSliceMode = Boolean(scope.fileInDiff && diffFile && diffData && hasOverlappingHunks);
-
-  useEffect(() => {
-    onDiffSliceChange(useDiffSliceMode);
-    return () => onDiffSliceChange(false);
-  }, [useDiffSliceMode, onDiffSliceChange]);
 
   const previewScopeOptions = useMemo<ReadonlyArray<SegmentedOption<PreviewScopeMode>>>(() => {
     const enc = scope.enclosingSymbol;
@@ -1877,14 +1882,30 @@ const RabbitHolePreview = ({
     [useDiffSliceMode, htmlLines, plainLines, app.line, windowStart, windowEnd, maxLines],
   );
 
+  // Covered by search the preview writes no scroll, and showing again moves it only if what it
+  // shows changed meanwhile.
+  const covered = useDockCovered();
+  const landing = JSON.stringify([
+    scope.path,
+    scope.side,
+    app.key,
+    app.line,
+    snippetRows?.length ?? null,
+    useDiffSliceMode,
+    view,
+    previewScope,
+  ]);
+  const landedRef = useRef<string | null>(null);
   useEffect(() => {
     const root = previewRootRef.current;
-    if (!root) return undefined;
+    if (!root || covered || landedRef.current === landing) return undefined;
+    landedRef.current = null;
     const selector = useDiffSliceMode ? '[data-slice-focus="true"]' : '[data-preview-focus="true"]';
     const scrollNow = (): boolean => {
       const targetRow = root.querySelector<HTMLElement>(selector);
       if (!targetRow) return false;
       targetRow.scrollIntoView?.({ block: "center" });
+      landedRef.current = landing;
       return true;
     };
     if (scrollNow()) return undefined;
@@ -1892,16 +1913,7 @@ const RabbitHolePreview = ({
       scrollNow();
     });
     return () => cancelAnimationFrame(frameId);
-  }, [
-    scope.path,
-    scope.side,
-    app.key,
-    app.line,
-    snippetRows?.length,
-    useDiffSliceMode,
-    view,
-    previewScope,
-  ]);
+  }, [landing, useDiffSliceMode, covered]);
 
   // Changed ancestors along active trail (nearest to root) for untouched-file comments.
   const changedAncestors = useMemo(() => {
@@ -1912,39 +1924,43 @@ const RabbitHolePreview = ({
     return matching.toReversed();
   }, [trail]);
 
-  const [selectedAncestorIdx, setSelectedAncestorIdx] = useState(0);
-  const [noteName, setNoteName] = useState("");
-  const [noteBody, setNoteBody] = useState("");
-  const [ancestorCommentBody, setAncestorCommentBody] = useState("");
-
   const previewTargetKey = `${scope.path}\0${app.key}`;
   const [prevPreviewKey, setPrevPreviewKey] = useState(previewTargetKey);
   if (prevPreviewKey !== previewTargetKey) {
     setPrevPreviewKey(previewTargetKey);
-    setSelectedAncestorIdx(0);
-    setNoteName("");
-    setNoteBody("");
     setExtraAbove(0);
     setExtraBelow(0);
   }
 
-  useDismissible(composerMode !== null, () => onSetComposerMode(null));
-
-  const handleFormKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLElement>): void => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onSetComposerMode(null);
-      }
-    },
-    [onSetComposerMode],
-  );
-
   const repoPath = seed.repoPath || pr?.repoPath || session?.repo || "";
   const sha = seed.commit || session?.head || "";
 
-  const chosenAncestor = changedAncestors[selectedAncestorIdx] ?? changedAncestors[0] ?? null;
+  const formOn = unfinishedPlace(seed, scope, app);
+  const note = useUnfinishedNote(unfinishedNoteKey({ kind: "note", on: formOn }));
+  const { name: noteName, body: noteBody } = note.value;
+
+  // Each ancestor keeps its own text, and the comment opens on the first that has some, else the
+  // nearest. From then on it stays on the one it is being written for, while the trace has it.
+  const ancestorKeys = changedAncestors.map((step) =>
+    unfinishedNoteKey({
+      kind: "comment",
+      on: formOn,
+      postsTo: unfinishedPlace(seed, step.scope, step.app),
+    }),
+  );
+  const commentTarget = composerMode?.kind === "untouched-comment" ? previewTargetKey : null;
+  const [chosen, setChosen] = useState<{ target: string; key: string } | null>(null);
+  if (commentTarget === null) {
+    if (chosen !== null) setChosen(null);
+  } else if (chosen?.target !== commentTarget || !ancestorKeys.includes(chosen.key)) {
+    const kept = useUi.getState().unfinishedNotes;
+    const key = ancestorKeys.find((candidate) => candidate in kept) ?? ancestorKeys[0];
+    if (key !== undefined) setChosen({ target: commentTarget, key });
+    else if (chosen !== null) setChosen(null);
+  }
+  const chosenIdx = chosen ? ancestorKeys.indexOf(chosen.key) : -1;
+  const chosenAncestor = changedAncestors[chosenIdx] ?? null;
+  const comment = useUnfinishedNote(chosen?.key ?? "");
 
   const buildDefaultAncestorDraft = useCallback(
     (ancestorStep: TrailStep | null): string => {
@@ -1963,17 +1979,44 @@ const RabbitHolePreview = ({
     [webUrl, repoPath, sha, scope, app, trail],
   );
 
-  // The template is written when the composer opens or its target changes, never when only
-  // the link builder does: a draft typed before the web origin was known survives it.
-  const draftTarget =
-    composerMode?.kind === "untouched-comment"
-      ? `${previewTargetKey}\0${chosenAncestor ? `${chosenAncestor.scope.scopeKey}\0${chosenAncestor.app.key}` : ""}`
-      : null;
-  const [draftedFor, setDraftedFor] = useState<string | null>(null);
-  if (draftedFor !== draftTarget) {
-    setDraftedFor(draftTarget);
-    if (draftTarget !== null) setAncestorCommentBody(buildDefaultAncestorDraft(chosenAncestor));
-  }
+  // Text cleared by hand isn't kept, and the template doesn't come back under the caret.
+  const [cleared, setCleared] = useState<{ key: string; text: string } | null>(null);
+  if (chosen === null && cleared !== null) setCleared(null);
+  const commentTemplate = buildDefaultAncestorDraft(chosenAncestor);
+  const commentBody =
+    comment.value.body ||
+    (cleared !== null && cleared.key === chosen?.key ? cleared.text : commentTemplate);
+  const handleCommentChange = (body: string): void => {
+    if (!chosen) return;
+    const blank = body.trim() === "";
+    setCleared(blank ? { key: chosen.key, text: body } : null);
+    if (blank || body === commentTemplate) comment.drop();
+    else comment.save({ name: "", body });
+  };
+
+  const closeForm = (): void => onSetComposerMode(null);
+  const dismissForm = (): void => {
+    if (composerMode?.kind === "blob-note") note.drop();
+    else comment.drop();
+    closeForm();
+  };
+  useDismissible(composerMode !== null, dismissForm);
+  const handleFormKeyDown = (event: ReactKeyboardEvent<HTMLElement>): void => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    dismissForm();
+  };
+
+  const formKind =
+    composerMode === null ? null : composerMode.kind === "blob-note" ? "note" : "comment";
+  const formHasText = formKind === "comment" ? comment.hasText : note.hasText;
+  const formPlace = `${scope.path}:${app.line}`;
+  useEffect(() => {
+    if (formKind === null) return undefined;
+    onOpenForm({ kind: formKind, place: formPlace, hasText: formHasText });
+    return () => onOpenForm(null);
+  }, [formKind, formPlace, formHasText, onOpenForm]);
 
   const handleSubmitNote = (): void => {
     const trimmedName = noteName.trim() || scope.binding.displayName;
@@ -1982,23 +2025,23 @@ const RabbitHolePreview = ({
       path: scope.path,
       blobSha: scope.blob ?? undefined,
       scope: seed.scope,
+      onSaved: note.dropSent(),
     });
-    setNoteName("");
-    setNoteBody("");
-    onSetComposerMode(null);
+    closeForm();
   };
 
   const handleSubmitAncestorComment = (): void => {
     if (!chosenAncestor) return;
-    const trimmed = ancestorCommentBody.trim();
+    const trimmed = commentBody.trim();
     if (!trimmed) return;
     void addComment({
       path: chosenAncestor.scope.path,
       side: chosenAncestor.scope.side,
       line: chosenAncestor.app.line,
       body: trimmed,
+      onSaved: comment.dropSent(),
     });
-    onSetComposerMode(null);
+    closeForm();
   };
 
   const sliceProps: DiffRowsSliceProps | null =
@@ -2106,19 +2149,19 @@ const RabbitHolePreview = ({
               aria-label="Note label"
               placeholder={`Label for ${shortPath(scope.path)}:${app.line}…`}
               value={noteName}
-              onChange={(event) => setNoteName(event.target.value)}
+              onChange={(event) => note.save({ name: event.target.value, body: noteBody })}
             />
             <TextInput
               size="sm"
               aria-label="Note details"
               placeholder="Optional note…"
               value={noteBody}
-              onChange={(event) => setNoteBody(event.target.value)}
+              onChange={(event) => note.save({ name: noteName, body: event.target.value })}
             />
             <Button type="submit" variant="primary" size="sm">
               Save note
             </Button>
-            <Button type="button" variant="ghost" size="sm" onClick={() => onSetComposerMode(null)}>
+            <Button type="button" variant="ghost" size="sm" onClick={dismissForm}>
               Cancel
             </Button>
           </div>
@@ -2144,7 +2187,7 @@ const RabbitHolePreview = ({
             >
               Save private note on {shortPath(scope.path)}:{app.line}
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => onSetComposerMode(null)}>
+            <Button variant="ghost" size="sm" onClick={dismissForm}>
               Cancel
             </Button>
           </div>
@@ -2157,12 +2200,10 @@ const RabbitHolePreview = ({
                   <select
                     aria-label="Changed PR ancestor"
                     className={ancestorSelectClass}
-                    value={String(selectedAncestorIdx)}
+                    value={String(chosenIdx)}
                     onChange={(event) => {
-                      const nextIdx = Number(event.target.value);
-                      setSelectedAncestorIdx(nextIdx);
-                      const nextAnc = changedAncestors[nextIdx] ?? null;
-                      setAncestorCommentBody(buildDefaultAncestorDraft(nextAnc));
+                      const key = ancestorKeys[Number(event.target.value)];
+                      if (key !== undefined) setChosen({ target: previewTargetKey, key });
                     }}
                   >
                     {changedAncestors.map((step, idx) => (
@@ -2182,14 +2223,14 @@ const RabbitHolePreview = ({
                 className={composerTextareaClass}
                 autoFocus
                 aria-label="Comment on changed PR ancestor"
-                value={ancestorCommentBody}
-                onChange={(event) => setAncestorCommentBody(event.target.value)}
+                value={commentBody}
+                onChange={(event) => handleCommentChange(event.target.value)}
               />
               <div className={composerRowClass}>
                 <Button
                   variant="primary"
                   size="sm"
-                  disabled={!ancestorCommentBody.trim()}
+                  disabled={!commentBody.trim()}
                   onClick={handleSubmitAncestorComment}
                 >
                   Comment on {shortPath(chosenAncestor.scope.path)}:{chosenAncestor.app.line}
@@ -2228,7 +2269,7 @@ const RabbitHolePreview = ({
           </button>
         )}
         {sliceProps ? (
-          <DiffRowsSlice {...sliceProps} />
+          <DiffRowsSlice ref={sliceRef} {...sliceProps} />
         ) : snippetRows ? (
           <div className={explorerClasses.previewCode}>
             {snippetRows.map((row) => {
@@ -2682,7 +2723,22 @@ const RabbitHoleExplorerBody = ({
   const splitDragCleanupRef = useRef<(() => void) | null>(null);
   const preWaveRowIdsRef = useRef<ReadonlySet<string> | null>(null);
   const branchPayloadsRef = useRef<Map<string, RabbitHolePayload>>(new Map());
-  const activeDiffSliceRef = useRef(false);
+  const sliceRef = useRef<DiffRowsSliceHandle | null>(null);
+
+  // Another revision: its rows are other rows, so the forms open on the old ones close, and say
+  // that their text is kept. Nothing reopens by itself.
+  const openFormRef = useRef<OpenForm | null>(null);
+  const handleOpenForm = useCallback((form: OpenForm | null): void => {
+    openFormRef.current = form;
+  }, []);
+  const formsIdentityRef = useRef(seedIdentity);
+  useLayoutEffect(() => {
+    if (formsIdentityRef.current === seedIdentity) return;
+    formsIdentityRef.current = seedIdentity;
+    closeTraceForms();
+    const form = openFormRef.current;
+    if (form?.hasText()) toast(`Unfinished ${form.kind} kept on ${form.place}`);
+  }, [seedIdentity]);
 
   useEffect(() => () => splitDragCleanupRef.current?.(), []);
 
@@ -3170,10 +3226,6 @@ const RabbitHoleExplorerBody = ({
     setComposerMode(null);
   }, []);
 
-  const handleDiffSliceChange = useCallback((active: boolean): void => {
-    activeDiffSliceRef.current = active;
-  }, []);
-
   const handlePrefetchEdges = useCallback(
     (item: AppearanceTreeItem): void => {
       for (const edge of item.activeEdges) {
@@ -3271,14 +3323,29 @@ const RabbitHoleExplorerBody = ({
     [seed],
   );
 
-  const selectRowAndScroll = useCallback((rowId: string): void => {
-    setSelectedRowId(rowId);
-    setComposerMode(null);
-    const list = treeListRef.current;
-    if (!list) return;
-    const el = list.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(rowId)}"]`);
-    el?.scrollIntoView?.({ block: "nearest" });
+  // Covered by search the list writes no scroll: the row waits until the trace shows again.
+  const covered = useDockCovered();
+  const rowToShowRef = useRef<string | null>(null);
+  const showRow = useCallback((rowId: string): void => {
+    treeListRef.current
+      ?.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(rowId)}"]`)
+      ?.scrollIntoView?.({ block: "nearest" });
   }, []);
+  useEffect(() => {
+    if (covered || rowToShowRef.current === null) return;
+    showRow(rowToShowRef.current);
+    rowToShowRef.current = null;
+  }, [covered, showRow]);
+
+  const selectRowAndScroll = useCallback(
+    (rowId: string): void => {
+      setSelectedRowId(rowId);
+      setComposerMode(null);
+      if (covered) rowToShowRef.current = rowId;
+      else showRow(rowId);
+    },
+    [covered, showRow],
+  );
 
   const handleLoadMore = useCallback(
     (scopeInstanceId: string, cap: RabbitHoleTruncationCap, appRowId: string | null): void => {
@@ -3506,9 +3573,9 @@ const RabbitHoleExplorerBody = ({
         event.preventDefault();
         event.stopPropagation();
         if (!current || !canReview) return;
-        if (activeDiffSliceRef.current) {
+        if (sliceRef.current) {
           setComposerMode(null);
-          openLineComposer(current.scope.side, current.app.line, current.scope.path, "rabbit-hole");
+          sliceRef.current.openComposer(current.scope.side, current.app.line);
         } else {
           setComposerMode({ kind: "untouched-comment" });
         }
@@ -3518,7 +3585,7 @@ const RabbitHoleExplorerBody = ({
         event.preventDefault();
         event.stopPropagation();
         if (!current || !canReview) return;
-        if (activeDiffSliceRef.current) {
+        if (sliceRef.current) {
           setComposerMode(null);
           openNoteForm(current.scope.side, current.app.line, current.scope.path, "rabbit-hole");
         } else {
@@ -4096,7 +4163,8 @@ const RabbitHoleExplorerBody = ({
             isRootAppearance={activeRow.rowId === initialRootRowId}
             composerMode={composerMode}
             onSetComposerMode={setComposerMode}
-            onDiffSliceChange={handleDiffSliceChange}
+            sliceRef={sliceRef}
+            onOpenForm={handleOpenForm}
             onReRoot={handleReRoot}
             onJump={handleJump}
           />
@@ -4169,64 +4237,27 @@ export const RabbitHoleExplorer = ({
 export const RabbitHoleDock = (): ReactNode => {
   const rabbitHole = useUi((state) => state.rabbitHole);
   const placement = useUi((state) => state.rabbitHolePlacement);
-  const storedHeight = useUi((state) => state.rabbitHoleDockHeight);
+  const height = useUi((state) => state.rabbitHoleDockHeight);
   const hasPr = useUi((state) => state.pr !== null);
   const inCommitTab = useUi((state) => state.activeCommit !== null);
-  const effective = effectiveRabbitHolePlacement(placement, hasPr, inCommitTab);
-  const open = rabbitHole !== null && effective === "dock";
-
-  const [viewportHeight, setViewportHeight] = useState<number>(() =>
-    typeof window !== "undefined" ? window.innerHeight || 900 : 900,
-  );
-  useEffect(() => {
-    if (typeof window === "undefined") return undefined;
-    const onResize = (): void => {
-      setViewportHeight(window.innerHeight || 900);
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-
-  const maxDockHeight = Math.max(MIN_DOCK_HEIGHT + 40, viewportHeight - DOCK_VIEWPORT_RESERVE);
-  const dockRef = useRef<HTMLDivElement | null>(null);
-  const resize = usePaneResize({
-    axis: "row",
-    direction: "reverse",
-    stored: storedHeight,
-    persist: (value) => setRabbitHoleDockHeight(Math.round(value)),
-    defaultValue: DEFAULT_DOCK_HEIGHT,
-    min: MIN_DOCK_HEIGHT,
-    max: maxDockHeight,
-    targetRef: dockRef,
-    fromPointer: (clientY, rect) => rect.bottom - clientY,
-    onLive: (value) => {
-      dockRef.current?.style.setProperty("--rabbit-dock-height", `${Math.round(value)}px`);
-    },
-  });
-
-  if (!open) return null;
-
-  const dockStyle = {
-    "--rabbit-dock-height": `${Math.round(resize.value)}px`,
-  } as CSSProperties;
-
+  if (
+    rabbitHole === null ||
+    effectiveRabbitHolePlacement(placement, hasPr, inCommitTab) !== "dock"
+  ) {
+    return null;
+  }
   return (
-    <section
-      ref={dockRef}
+    <DockPane
       aria-label="Value flow dock"
       data-rabbit-dock=""
-      className={dockShellClass}
-      style={dockStyle}
+      resizeLabel="Resize value flow dock"
+      height={height}
+      onHeight={setRabbitHoleDockHeight}
+      defaultHeight={DEFAULT_DOCK_HEIGHT}
+      minHeight={MIN_DOCK_HEIGHT}
     >
-      <div
-        data-rabbit-dock-resize=""
-        className={dockResizeHandleClass}
-        aria-label="Resize value flow dock"
-        title="Drag to resize (double-click to reset)"
-        {...resize.handleProps}
-      />
       <RabbitHoleExplorer placement="dock" />
-    </section>
+    </DockPane>
   );
 };
 

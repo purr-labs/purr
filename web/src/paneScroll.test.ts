@@ -35,7 +35,7 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     scrolls: "registered code surfaces, for an explicit find landing",
   },
   "lib/placeKeeper.ts": { writes: 5, scrolls: "the diff pane: the one owner" },
-  "lib/useReaderPlace.ts": { writes: 4, scrolls: "the diff pane, in a reader-place session" },
+  "lib/useReaderPlace.ts": { writes: 5, scrolls: "the diff pane, in a reader-place session" },
   "components/MoveComparison.tsx": {
     writes: 1,
     scrolls: "the move comparison's own body (its anchor restore); on the pane, through the keeper",
@@ -65,6 +65,14 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
   "components/RabbitHole.tsx": {
     writes: 2,
     scrolls: "the Rabbit Hole explorer's own tree list and code preview scrollers",
+  },
+  "components/SearchPanel.tsx": {
+    writes: 3,
+    scrolls: "the search results' own list, to keep the selected row visible",
+  },
+  "components/SearchCodePreview.tsx": {
+    writes: 1,
+    scrolls: "the search preview's own code scroller, to centre the match",
   },
 };
 

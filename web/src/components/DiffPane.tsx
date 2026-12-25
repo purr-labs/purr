@@ -24,14 +24,17 @@ import {
   useDeferredValue,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type Ref,
   type RefObject,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -817,6 +820,7 @@ import { useRepoFileBlame } from "../queries/blame.ts";
 import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
 import type { ReadScope } from "../lib/prRef.ts";
 import { RowRevsContext } from "../lib/rowRevs.ts";
+import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
   effectiveCoverage,
@@ -970,7 +974,9 @@ import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { displayPrefsChange, displayPrefsKey, useDisplayPrefs } from "../lib/displayPrefs.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
-import { LAYOUT_CORRECTION_MS, useReaderPlace, type ReaderPlace } from "../lib/useReaderPlace.ts";
+import { registerPaneHold } from "../lib/paneHolds.ts";
+import { LAYOUT_CORRECTION_MS } from "../lib/readerPlace.ts";
+import { useReaderPlace, type ReaderPlace } from "../lib/useReaderPlace.ts";
 import { noteSplitStrip, registerFindPane } from "../lib/findGeometry.ts";
 import { findController, peekFindController, useFindSelector } from "../lib/findController.ts";
 import { docIdOf } from "../lib/findEnv.ts";
@@ -1098,6 +1104,7 @@ import {
   fileDraftForScopePath,
   lineDraftShortAnchor,
   lineDraftsForScopePath,
+  freeLineDraftKey,
   NO_DRAFT_PLACEMENTS,
   placeLineDrafts,
   registerDraftInstance,
@@ -1124,9 +1131,10 @@ import {
   effectiveContext,
   fileDraftKey,
   focusOn,
-  lineDraftKey,
+  composerDraftKey,
   loadLargeDiff,
   openFileComposer,
+  openLineComposer,
   openNoteForm,
   pruneThreadCollapse,
   registerEditing,
@@ -1141,6 +1149,7 @@ import {
   setSvgMode,
   setThreadCollapsed,
   toast,
+  unfinishedNoteKey,
   unregisterEditing,
   useUi,
   type ComposerTarget,
@@ -2272,16 +2281,7 @@ export const SplitCommentRow = ({
    * its cell between the halves draws the arrows crossing there. */
   laneBoundary?: number;
 }): ReactNode => {
-  const openKey = composer
-    ? (composer.draftKey ??
-      lineDraftKey(
-        composer.path,
-        composer.side,
-        composer.line,
-        composer.startLine,
-        composer.startSide,
-      ))
-    : null;
+  const openKey = composer ? composerDraftKey(composer) : null;
   const visibleLeftDrafts = openKey
     ? leftDrafts.filter((d) => d.draft.key !== openKey)
     : leftDrafts;
@@ -2611,6 +2611,28 @@ export const useEditing = (commentId: string): [boolean, (editing: boolean) => v
 
 const DraftPlacementsContext = createContext<DraftPlacements>(NO_DRAFT_PLACEMENTS);
 
+/**
+ * The draft a composer opened on a row writes to: the one placed on that row, whatever line it
+ * was typed at. When the row's own key holds a draft of another revision's text, one that isn't
+ * placed here (or not known to be), a new key, so neither overwrites the other.
+ */
+const draftKeyOnRow = (
+  target: Pick<ComposerTarget, "path" | "side" | "line" | "startLine" | "startSide">,
+  placements: DraftPlacements | undefined,
+  drafts: Readonly<Record<string, string>>,
+): { draftKey?: string } => {
+  const own = composerDraftKey(target);
+  const here = placements?.groups.get(`${target.side}:${target.line}`) ?? EMPTY_PLACED_DRAFTS;
+  if (here.some((item) => item.draft.key === own)) return {};
+  const startSide = target.startSide === target.side ? undefined : target.startSide;
+  const placed = here.find(
+    (item) => (item.startLine ?? undefined) === target.startLine && item.startSide === startSide,
+  );
+  if (placed) return { draftKey: placed.draft.key };
+  const free = freeLineDraftKey(own, drafts);
+  return free === own ? {} : { draftKey: free };
+};
+
 const DraftCard = ({
   draftKey,
   label,
@@ -2809,10 +2831,12 @@ export const Composer = ({
   const submitRefusal = reviewOffered ? reviewRefusal : singleRefusal;
   /** Why the last submit didn't post — shown where the text is, until the next try. */
   const [failure, setFailure] = useState<string | null>(null);
-  const draftKey =
-    target.draftKey ??
-    lineDraftKey(target.path, target.side, target.line, target.startLine, target.startSide);
-  const draftMeta = useMemo(
+  const draftKey = composerDraftKey(target);
+  // A saved draft's metadata says where its KEY's line is numbered, which need not be this row
+  // (a draft placed here from another revision): the text is saved, the metadata kept. The post
+  // still goes to this box's own target.
+  const savedMeta = useMemo(() => useUi.getState().draftMeta[draftKey], [draftKey]);
+  const rowMeta = useMemo(
     (): DraftMeta => ({
       scope,
       oldPath: effectiveOldPath,
@@ -2821,7 +2845,10 @@ export const Composer = ({
     }),
     [scope, effectiveOldPath, anchored.rightStartLine, anchored.revs],
   );
-  const draft = useComposerDraft(draftKey, mention.textareaRef, { meta: draftMeta, pinVisit });
+  const draft = useComposerDraft(draftKey, mention.textareaRef, {
+    meta: savedMeta ?? rowMeta,
+    pinVisit,
+  });
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
   draft.bindUpload(attach);
   // An in-flight image upload blocks submission too: the body still holds the
@@ -3753,16 +3780,7 @@ const UnplacedDraftsBlock = ({
     openComposerTarget && !shownPresent.has(`${openComposerTarget.side}:${openComposerTarget.line}`)
       ? openComposerTarget
       : null;
-  const openKey = openComposerTarget
-    ? (openComposerTarget.draftKey ??
-      lineDraftKey(
-        openComposerTarget.path,
-        openComposerTarget.side,
-        openComposerTarget.line,
-        openComposerTarget.startLine,
-        openComposerTarget.startSide,
-      ))
-    : null;
+  const openKey = openComposerTarget ? composerDraftKey(openComposerTarget) : null;
   const visibleUnplaced = useMemo(
     () => (openKey ? unplaced.filter((u) => u.draft.key !== openKey) : unplaced),
     [unplaced, openKey],
@@ -4846,8 +4864,6 @@ const NoteFormRow = ({
 
 /** The inline "new note" form, opened from the gutter's note button or the `l` shortcut. */
 const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
-  const name = useRef<HTMLInputElement>(null);
-  const note = useRef<HTMLInputElement>(null);
   const contextPath = useContext(FilePathContext);
   const sliceScope = useContext(SliceScopeContext);
   const diffFile = useContext(DiffFileContext);
@@ -4855,6 +4871,54 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const targetPath = target.path ?? contextPath ?? uiPath;
   const targetBlob =
     target.side === "LEFT" ? (diffFile?.oldBlob ?? undefined) : (diffFile?.newBlob ?? undefined);
+  const rowRevs = useContext(RowRevsContext);
+  const rowCommit =
+    target.side === "LEFT" ? (rowRevs?.leftCommit ?? rowRevs?.left) : rowRevs?.right;
+  const rowContent = `commit:${rowCommit ?? ""}`;
+  const content = target.content ?? targetBlob ?? rowContent;
+  // The note goes on the content the form was opened on, also once the row reads another: it is
+  // then listed like any note of an earlier revision. Opened with the blob unknown, it can only be
+  // saved while its rows, and the session its blob is looked up in, are still at that revision.
+  const session = useConsumerSession();
+  const activeScope = useUi((state) => state.scope);
+  const noteBlob = content.startsWith("commit:") ? targetBlob : content;
+  const fileChanged =
+    content.startsWith("commit:") &&
+    (content !== rowContent ||
+      (noteBlob === undefined &&
+        rowRevs !== null &&
+        session !== undefined &&
+        scopeRevs(session, sliceScope ?? activeScope).head !== rowRevs.right));
+  const { side, line } = target;
+  useEffect(() => {
+    useUi.setState(({ noteForm: open }) =>
+      open !== null &&
+      open.content === undefined &&
+      open.side === side &&
+      open.line === line &&
+      (open.path ?? targetPath) === targetPath
+        ? { noteForm: { ...open, content } }
+        : {},
+    );
+  }, [side, line, targetPath, content]);
+  const unfinished = useUnfinishedNote(
+    unfinishedNoteKey({
+      kind: "note",
+      on: { path: targetPath ?? "", side: target.side, line: target.line, content },
+    }),
+  );
+  const { name, body } = unfinished.value;
+  // The trace moved to another revision with this form open (`closeTraceForms`, a scope switch):
+  // say that the text is kept, once, also when that closing ran before this effect.
+  const { hasText } = unfinished;
+  useEffect(() => {
+    if (target.panelId !== "rabbit-hole" || useUi.getState().noteForm === null) return undefined;
+    return () => {
+      const state = useUi.getState();
+      if (state.noteForm !== null || state.composer !== null || state.rabbitHole === null) return;
+      if (hasText()) toast(`Unfinished note kept on ${targetPath ?? ""}:${target.line}`);
+    };
+  }, [target, targetPath, hasText]);
   // The form stays open until the note is created (`createNote` closes it on
   // success), so the Add button is the pending surface — and Enter in either
   // input rides the same key, no keyboard-specific guard needed.
@@ -4862,25 +4926,30 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const busy = useInflight(
     pr ? createNoteKey(pr, target.side, target.line) + (targetPath ? `:${targetPath}` : "") : null,
   );
+  const dismiss = (): void => {
+    unfinished.drop();
+    closeNoteForm();
+  };
   const save = (): void => {
-    const text = name.current?.value.trim() ?? "";
+    const text = name.trim();
     if (!text) {
       closeNoteForm();
       return;
     }
-    void createNote(
-      target.side,
-      target.line,
-      text,
-      note.current?.value.trim() || undefined,
-      targetPath !== null || sliceScope !== undefined || targetBlob !== undefined
-        ? {
-            path: targetPath,
-            ...(targetBlob !== undefined ? { blobSha: targetBlob } : {}),
-            ...(sliceScope !== undefined ? { scope: sliceScope } : {}),
-          }
-        : undefined,
-    );
+    if (fileChanged) return;
+    void createNote(target.side, target.line, text, body.trim() || undefined, {
+      path: targetPath,
+      ...(noteBlob !== undefined ? { blobSha: noteBlob } : {}),
+      ...(sliceScope !== undefined ? { scope: sliceScope } : {}),
+      onSaved: unfinished.dropSent(),
+    });
+  };
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if (event.key !== "Enter" && event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Enter") save();
+    else dismiss();
   };
   return (
     <div
@@ -4897,38 +4966,31 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
         {...NO_AUTOCORRECT}
         placeholder="Name (required)"
         autoFocus
-        ref={name}
+        value={name}
+        onChange={(event) => unfinished.save({ name: event.target.value, body })}
         maxLength={50}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            event.stopPropagation();
-            save();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            closeNoteForm();
-          }
-        }}
+        onKeyDown={onKeyDown}
       />
       <input
         placeholder="Note (optional)"
-        ref={note}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            event.stopPropagation();
-            save();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            closeNoteForm();
-          }
-        }}
+        value={body}
+        onChange={(event) => unfinished.save({ name, body: event.target.value })}
+        onKeyDown={onKeyDown}
       />
+      {fileChanged && (
+        <div className={composerErrorClass} role="alert">
+          This file changed while you were writing, so the note can't be added to this line. Copy
+          your text before you cancel.
+        </div>
+      )}
       <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
-        <Button onClick={closeNoteForm}>Cancel</Button>
-        <Button variant="primary" disabled={busy} aria-busy={busy || undefined} onClick={save}>
+        <Button onClick={dismiss}>Cancel</Button>
+        <Button
+          variant="primary"
+          disabled={busy || fileChanged}
+          aria-busy={busy || undefined}
+          onClick={save}
+        >
           <ButtonProgress busy={busy} idleLabel="Add note" busyLabel="Adding…" />
         </Button>
       </HStack>
@@ -5959,16 +6021,7 @@ const UnifiedRow = memo(function UnifiedRow({
     leftLineDrafts && rightLineDrafts
       ? [...leftLineDrafts, ...rightLineDrafts]
       : (leftLineDrafts ?? rightLineDrafts ?? EMPTY_PLACED_DRAFTS);
-  const openComposerKey = composer
-    ? (composer.draftKey ??
-      lineDraftKey(
-        composer.path,
-        composer.side,
-        composer.line,
-        composer.startLine,
-        composer.startSide,
-      ))
-    : null;
+  const openComposerKey = composer ? composerDraftKey(composer) : null;
   const lineNotes = [
     ...(leftAnchor === null ? [] : notesAt(noteGroups, "LEFT", leftAnchor)),
     ...(rightAnchor === null ? [] : notesAt(noteGroups, "RIGHT", rightAnchor)),
@@ -10045,9 +10098,16 @@ export const DiffTableWithMarks = ({
         : undefined,
     [symbolMeta.splicedSymbols],
   );
+  // Read when a composer opens, so a saved draft doesn't publish the table again.
+  const draftPlacements = useContext(DraftPlacementsContext);
+  const placedDraftsRef = useRef(draftPlacements);
+  useLayoutEffect(() => {
+    placedDraftsRef.current = draftPlacements;
+  }, [draftPlacements]);
   useEffect(
     () =>
       publishReviewModel(panelId, {
+        placedDrafts: () => placedDraftsRef.current,
         path: tablePath,
         scope,
         revs: revs ?? undefined,
@@ -10238,7 +10298,6 @@ const DiffViewport = ({
         !canRunShortcutScope("diffOrCommit", event, {
           activeModal: ui.activeModal,
           drawerOpen: ui.drawerOpen,
-          searchPanelOpen: ui.searchPanelOpen,
           lightboxOpen: ui.lightboxImage !== null,
           sessionsMenuOpen: ui.sessionsMenuOpen,
           prReady: ui.activeCommit === null,
@@ -10334,6 +10393,7 @@ const DiffViewport = ({
     () => publishReaderAnchor(pane, () => reader.placeRef.current?.anchors[0] ?? null),
     [pane, reader],
   );
+  useEffect(() => registerPaneHold(pane, reader), [pane, reader]);
 
   useEffect(
     () =>
@@ -11800,16 +11860,23 @@ const buildComposerTarget = (
       : null;
   const model =
     path !== null ? (reviewModel(activePanelId, path) ?? reviewModel(undefined, path)) : undefined;
-  if (model?.commentTarget) {
-    const selStart = activeSelection
-      ? Math.min(activeSelection.anchor, activeSelection.head)
-      : line;
-    const selEnd = activeSelection ? Math.max(activeSelection.anchor, activeSelection.head) : line;
-    return { path: path ?? "", ...model.commentTarget(side, selStart, selEnd) };
-  }
-  return activeSelection
-    ? { path: path ?? "", ...selectionAnchor(activeSelection) }
-    : { path: path ?? "", side, line };
+  const placed = (): Omit<ComposerTarget, "path"> => {
+    if (model?.commentTarget) {
+      const selStart = activeSelection
+        ? Math.min(activeSelection.anchor, activeSelection.head)
+        : line;
+      const selEnd = activeSelection
+        ? Math.max(activeSelection.anchor, activeSelection.head)
+        : line;
+      return model.commentTarget(side, selStart, selEnd);
+    }
+    return activeSelection ? selectionAnchor(activeSelection) : { side, line };
+  };
+  const target: ComposerTarget = { path: path ?? "", ...placed() };
+  return {
+    ...target,
+    ...draftKeyOnRow(target, model?.placedDrafts?.(), useUi.getState().drafts),
+  };
 };
 
 const hunkHeaderSuffix = (header: string): string => {
@@ -11978,6 +12045,13 @@ export interface DiffRowsSliceProps {
   wrap?: boolean;
   /** Dedicated panel ID (defaults to `"rabbit-hole"`) for isolated `ReviewModel` registration. */
   panelId?: string;
+  /** Null while the excerpt has no rows to draw. */
+  ref?: Ref<DiffRowsSliceHandle | null>;
+}
+
+export interface DiffRowsSliceHandle {
+  /** Opens the line composer on a row, with the saved draft placed there, if any. */
+  readonly openComposer: (side: Side, line: number) => void;
 }
 
 const DiffRowsSliceTable = ({
@@ -12071,6 +12145,7 @@ export const DiffRowsSlice = ({
   view: viewProp,
   wrap: wrapProp,
   panelId = "rabbit-hole",
+  ref,
 }: DiffRowsSliceProps): ReactNode => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pr = useUi((state) => state.pr);
@@ -12103,6 +12178,24 @@ export const DiffRowsSlice = ({
     }),
     [revs.left, revs.right, slicedFile.leftCommit],
   );
+  const hasRows = slicedFile.hunks.length > 0;
+  useImperativeHandle<DiffRowsSliceHandle | null, DiffRowsSliceHandle | null>(
+    ref,
+    () =>
+      hasRows
+        ? {
+            openComposer: (side, line) => {
+              const { draftKey } = draftKeyOnRow(
+                { path, side, line },
+                reviewModel(panelId, path)?.placedDrafts?.(),
+                useUi.getState().drafts,
+              );
+              openLineComposer(side, line, path, panelId, draftKey);
+            },
+          }
+        : null,
+    [hasRows, path, panelId],
+  );
   const focusKey = `${focusSide}:${focusLine}`;
   const sliceFocusValue = useMemo<SliceFocusValue>(
     () => ({
@@ -12113,7 +12206,7 @@ export const DiffRowsSlice = ({
     [focusKey, activeSpan, peerSpansByKey],
   );
 
-  if (slicedFile.hunks.length === 0) return null;
+  if (!hasRows) return null;
 
   return (
     <SessionContext.Provider value={sessionContextValue}>
