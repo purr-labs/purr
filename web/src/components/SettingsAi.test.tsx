@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { AiSettingsChange } from "../queries/ai.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   fakeAiServer,
@@ -42,6 +43,17 @@ const open = async (name: string): Promise<HTMLElement> => {
   fireEvent.click(row);
   return row.closest<HTMLElement>("[role=listitem]")!;
 };
+
+/** What the page's mutations could still say of the keys they were given. */
+const keysKept = (): string[] =>
+  queryClient
+    .getMutationCache()
+    .getAll()
+    .flatMap(({ state }) => {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the only mutations here
+      const change = state.variables as AiSettingsChange;
+      return change.kind === "key" ? [change.take()] : [];
+    });
 
 const button = (name: string): HTMLButtonElement => screen.getByRole("button", { name });
 
@@ -177,8 +189,7 @@ describe("Settings → AI", () => {
     fireEvent.click(button("Save key"));
     await waitFor(() => expect(field.value).toBe(""));
     expect(button("Save key").disabled).toBe(false);
-    const kept = queryClient.getMutationCache().getAll();
-    expect(JSON.stringify(kept.map(({ state }) => state))).not.toContain("sk-secret");
+    expect(keysKept()).toEqual([""]);
     // Nor is the answer followed anew for it.
     expect(server.of("GET", "/stream")).toHaveLength(1);
   });
@@ -207,10 +218,41 @@ describe("Settings → AI", () => {
     fireEvent.click(button("Save key"));
     await screen.findByRole("alert");
     expect(field.value).toBe("");
-    const kept = queryClient.getMutationCache().getAll();
-    expect(JSON.stringify(kept.map(({ state }) => state))).not.toContain("sk-secret");
+    expect(keysKept()).toEqual([""]);
     // And what is saved is shown.
     await screen.findByLabelText("Replace the API key");
+  });
+
+  it("a key on its way is kept nowhere, though its form is gone before the answer", async () => {
+    const row = await open("anthropic");
+    const answer = Promise.withResolvers<Response>();
+    server.next("key", () => answer.promise);
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-secret" } });
+    fireEvent.click(button("Save key"));
+    await waitFor(() => expect(server.of("PUT", "key")).toHaveLength(1));
+    fireEvent.click(within(row).getByRole("button", { name: /^anthropic/ }));
+    expect(screen.queryByLabelText("API key")).toBeNull();
+    expect(keysKept()).toEqual([""]);
+    await act(async () => answer.resolve(Response.json(having("anthropic", { keySet: true }))));
+    await waitFor(() => expect(row.textContent).toContain("Key saved"));
+  });
+
+  it("the key saved is the one that was submitted, however long it waits its turn", async () => {
+    server.settings = having("openai", { keySet: true });
+    const row = await open("openai");
+    const first = Promise.withResolvers<Response>();
+    server.next("key", () => first.promise);
+    fireEvent.click(within(row).getByRole("button", { name: "Remove key" }));
+    fireEvent.click(screen.getByRole("button", { name: /^anthropic/ }));
+    const field = screen.getByLabelText<HTMLInputElement>("API key");
+    fireEvent.change(field, { target: { value: "sk-first" } });
+    fireEvent.click(within(field.form!).getByRole("button", { name: "Save key" }));
+    await waitFor(() => expect(field.readOnly).toBe(true));
+    fireEvent.change(field, { target: { value: "sk-second" } });
+    expect(server.of("PUT", "key")).toEqual([]);
+    await act(async () => first.resolve(Response.json(server.settings)));
+    await waitFor(() => expect(server.of("PUT", "key")).toHaveLength(1));
+    expect(server.of("PUT", "key")[0]?.body).toEqual({ provider: "anthropic", key: "sk-first" });
   });
 
   it.each([

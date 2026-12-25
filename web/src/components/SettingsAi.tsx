@@ -13,7 +13,13 @@ import type {
 
 import { Button, Flex, ListRow, Spacer, Stack, Text, TextInput } from "@/ui";
 import { pageSecret } from "../lib/pageSecret.ts";
-import { isRefused, useAiSettings, useChangeAiSettings, useTestAiProvider } from "../queries/ai.ts";
+import {
+  isRefused,
+  takenOnce,
+  useAiSettings,
+  useChangeAiSettings,
+  useTestAiProvider,
+} from "../queries/ai.ts";
 import { useUi } from "../store.ts";
 import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
 
@@ -227,13 +233,10 @@ const ApiDetail = ({
   const saveKey = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     const form = event.currentTarget;
-    const read = (): string => {
-      const key = new FormData(form).get("key");
-      return typeof key === "string" ? key : "";
-    };
-    if (read().trim() === "") return;
+    const key = new FormData(form).get("key");
+    if (typeof key !== "string" || key.trim() === "") return;
     change.mutate(
-      { kind: "key", provider: id, read },
+      { kind: "key", provider: id, take: takenOnce(key) },
       {
         // One that was refused can be corrected. Any other may be saved by now, so it goes.
         onSettled: (_, error) => {
@@ -261,6 +264,8 @@ const ApiDetail = ({
             noAutocorrect
             autoComplete="off"
             required
+            // What is typed meanwhile would go with the key that was sent.
+            readOnly={change.isPending}
           />
           <Button
             type="submit"
