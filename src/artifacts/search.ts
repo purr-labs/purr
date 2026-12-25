@@ -157,6 +157,7 @@ export const searchArtifacts = async (
         matches.push({
           ...version,
           line: at + 1,
+          span,
           excerpt: excerptAround(lines[at] ?? "", span),
           context: contextOf(lines, at, span),
         });

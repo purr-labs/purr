@@ -28,7 +28,7 @@ const placeOn = (source: string, line: number, query: string | SearchQuerySpec):
   const text = splitLines(source)[line - 1]!;
   const [span] = matchSpans(parseSearchQuery(query), text, 1);
   if (!span) throw new Error(`nothing on line ${line}`);
-  return { line, text, ...span };
+  return { line, ...span };
 };
 
 /**
