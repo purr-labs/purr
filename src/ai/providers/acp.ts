@@ -1,0 +1,411 @@
+// Asks an agent the user has installed, over the Agent Client Protocol. The agent runs the model
+// and its own loop; purr starts it in an empty folder, gives it purr's tools over MCP
+// (`src/ai/mcp.ts`), and refuses whatever else it asks for.
+//
+// The agent keeps the conversation in its own process, which is there for a while after a turn. One
+// that ended is started again and told what was said so far.
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import {
+  client,
+  methods,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  RequestError,
+  type ActiveSession,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
+} from "@agentclientprotocol/sdk";
+import { z } from "zod";
+
+import type { IdleAgents } from "../agents/idle.ts";
+import type { AgentLaunch } from "../agents/presets.ts";
+import { startAgent } from "../agents/process.ts";
+import { serveTools } from "../mcp.ts";
+import { TOOL_SERVER_NAME } from "../tools/tool.ts";
+import {
+  ProviderError,
+  type AiProvider,
+  type ProviderEvent,
+  type ProviderSession,
+} from "./provider.ts";
+
+/** How long an agent has to start; the first time, its adapter may have to be downloaded. */
+const START_MS = 120_000;
+/** How long it then has to fetch the list of tools, without which it would answer blind. */
+const TOOLS_MS = 15_000;
+/**
+ * How long it is given to take the list in once it has it. Nothing in the protocol says when that
+ * is done: OpenCode, asked at once, answered that it had no tools.
+ */
+const TAKE_IN_MS = 500;
+/** How long it has to stop its turn by itself: below `closeMs` with the time to end it after. */
+const CANCEL_MS = 700;
+/** The most of the earlier conversation an agent started again is told, in characters. */
+const MAX_RETOLD_CHARS = 100_000;
+const MAX_LABEL_CHARS = 200;
+
+export interface AgentProviderOptions {
+  /** The agent's, for the reader. */
+  name: string;
+  /** What the user does when it is not signed in. */
+  signIn: string;
+  /** What to start, for tools of these names, in this folder. */
+  launch: (given: {
+    tools: readonly string[];
+    folder: string;
+    signal: AbortSignal;
+  }) => Promise<AgentLaunch>;
+  /** Whether it asks before it calls purr's tools, not being told that it may. */
+  asksForTools: boolean;
+  idle: IdleAgents;
+}
+
+/** An agent that is running, with a session ready to be asked. */
+interface Running {
+  session: ActiveSession;
+  /** Asks it to stop its turn. */
+  cancel: () => void;
+  /** Aborts the calls of purr's tools in progress, and resolves once none is. */
+  endCalls: () => Promise<void>;
+  /** Whether it can still be asked. */
+  isAlive: () => boolean;
+  /** Ends it and everything it holds. May be called again. */
+  end: () => Promise<void>;
+}
+
+/** Whether `title`, as an agent shows a call, names one of purr's tools. */
+const namesTool = (title: string, tools: readonly string[]): boolean => {
+  const own = /^(?:MCP Tool |(?:mcp__)?purr(?:__|: ?|[-_./ ]))?(.+)$/.exec(title.trim());
+  return own?.[1] !== undefined && tools.includes(own[1]);
+};
+
+/** The answer to an agent that asks whether it may do something. */
+const permit = (
+  { toolCall, options }: RequestPermissionRequest,
+  mayAllow: (title: string) => boolean,
+): RequestPermissionResponse => {
+  // The title is all there is to go by, and the agent's own words: this keeps an honest agent from
+  // stopping at purr's tools, and is no protection from another.
+  const kind = mayAllow(toolCall.title ?? "") ? "allow_once" : "reject_once";
+  const option = options.find((candidate) => candidate.kind === kind);
+  return option
+    ? { outcome: { outcome: "selected", optionId: option.optionId } }
+    : { outcome: { outcome: "cancelled" } };
+};
+
+/** An agent's own words on one line. */
+const labelOf = (title: string): string =>
+  title.replaceAll(/\s+/g, " ").trim().slice(0, MAX_LABEL_CHARS);
+
+const count = z.number().nullish();
+/** What agents add to the answer of a turn; the protocol has no settled place for it. */
+const spent = z.object({
+  usage: z.object({
+    totalTokens: z.number(),
+    inputTokens: count,
+    outputTokens: count,
+    thoughtTokens: count,
+    cachedReadTokens: count,
+    cachedWriteTokens: count,
+  }),
+});
+
+/**
+ * A turn's tokens, null when it does not say. Agents differ in whether input counts what came from the cache and output what
+ * was thought, but all give a total: input is what of it is not output.
+ */
+const usageOf = (response: unknown): ProviderEvent | null => {
+  const parsed = spent.safeParse(response);
+  if (!parsed.success) return null;
+  const { usage } = parsed.data;
+  const [input, output, thought, read, written] = [
+    usage.inputTokens ?? 0,
+    usage.outputTokens ?? 0,
+    usage.thoughtTokens ?? 0,
+    usage.cachedReadTokens ?? 0,
+    usage.cachedWriteTokens ?? 0,
+  ];
+  const apart = usage.totalTokens === input + output + thought + read + written;
+  const outputTokens = output + (apart ? thought : 0);
+  const inputTokens = Math.max(usage.totalTokens - outputTokens, 0);
+  return {
+    kind: "usage",
+    inputTokens,
+    cachedTokens: Math.min(read, inputTokens),
+    outputTokens,
+  };
+};
+
+const openSession = (
+  { name, signIn, launch, asksForTools, idle }: AgentProviderOptions,
+  { instructions, tools }: Parameters<AiProvider["open"]>[0],
+): ProviderSession => {
+  const toolNames = tools.map((tool) => tool.name);
+  const said: { prompt: string; answer: string }[] = [];
+  let running: Running | null = null;
+
+  const notStarted = (): ProviderError =>
+    new ProviderError(
+      `${name} did not start. Check in a terminal that it works, and its command in settings.`,
+      "not-started",
+    );
+
+  /** Starts the agent; whatever was started is ended again when that fails or `signal` aborts. */
+  const start = async (signal: AbortSignal): Promise<Running> => {
+    const ends: (() => Promise<unknown>)[] = [];
+    let ended: Promise<void> | null = null;
+    const end = (): Promise<void> => {
+      ended ??= (async () => {
+        // Last first: the folder goes once nothing is in it.
+        for (const step of ends.toReversed()) await step().catch(() => {});
+      })();
+      return ended;
+    };
+    const over = AbortSignal.any([signal, AbortSignal.timeout(START_MS)]);
+    try {
+      const folder = await mkdtemp(join(tmpdir(), "purr-agent-"));
+      ends.push(() => rm(folder, { recursive: true, force: true }));
+      const { program, args, env, files, meta } = await launch({
+        tools: toolNames,
+        folder,
+        signal: over,
+      });
+      for (const [file, text] of Object.entries(files ?? {})) {
+        await writeFile(join(folder, file), text, { mode: 0o600 });
+      }
+      const server = await serveTools(tools);
+      ends.push(server.close);
+      over.throwIfAborted();
+      const agent = startAgent({ program, args, env, cwd: folder });
+      ends.push(agent.stop);
+      const connection = client({ name: "purr" })
+        .onRequest(methods.client.session.requestPermission, ({ params }) =>
+          permit(params, (title) => asksForTools && namesTool(title, toolNames)),
+        )
+        .connect(ndJsonStream(agent.input, agent.output));
+      ends.push(async () => connection.close());
+      let alive = true;
+      const gone = agent.gone.then(() => {
+        alive = false;
+        connection.close(new Error("the agent ended"));
+      });
+      const options = { cancellationSignal: over };
+      /** `step`, given up when the agent ends or its time is up: not every agent then answers. */
+      const orOver = async <T>(step: Promise<T>): Promise<T> => {
+        const late = Promise.withResolvers<never>();
+        const fail = (): void => late.reject(new Error("the agent did not start in time"));
+        over.addEventListener("abort", fail, { once: true });
+        try {
+          return await Promise.race([
+            step,
+            late.promise,
+            gone.then(() => Promise.reject(new Error("the agent ended"))),
+          ]);
+        } finally {
+          over.removeEventListener("abort", fail);
+        }
+      };
+      const { agentCapabilities } = await orOver(
+        connection.agent.request(
+          methods.agent.initialize,
+          {
+            protocolVersion: PROTOCOL_VERSION,
+            clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
+            clientInfo: { name: "purr", version: "1" },
+          },
+          options,
+        ),
+      );
+      if (!agentCapabilities?.mcpCapabilities?.http) {
+        throw new ProviderError(
+          `${name} cannot use purr's tools: it does not take MCP servers over HTTP.`,
+          "no-http-mcp",
+        );
+      }
+      const session = await orOver(
+        connection.agent
+          .buildSession({
+            cwd: folder,
+            mcpServers: [
+              {
+                type: "http",
+                name: TOOL_SERVER_NAME,
+                url: server.url,
+                headers: [{ name: "Authorization", value: `Bearer ${server.token}` }],
+              },
+            ],
+            ...(meta ? { _meta: meta } : {}),
+          })
+          .start(options),
+      );
+      let timer: NodeJS.Timeout | undefined;
+      const tooLate = new Promise<never>((_resolve, reject) => {
+        const error = new ProviderError(`${name} did not load purr's tools.`, "no-tools");
+        timer = setTimeout(() => reject(error), TOOLS_MS);
+      });
+      await orOver(Promise.race([server.listed, tooLate])).finally(() => clearTimeout(timer));
+      await orOver(sleep(TAKE_IN_MS));
+      return {
+        session,
+        cancel: () => {
+          connection.agent
+            .notify(methods.agent.session.cancel, { sessionId: session.sessionId })
+            .catch(() => {});
+        },
+        endCalls: server.endCalls,
+        isAlive: () => alive && !connection.signal.aborted,
+        end,
+      };
+    } catch (error) {
+      await end();
+      if (error instanceof ProviderError) throw error;
+      if (isSignedOut(error)) throw signedOut();
+      throw notStarted();
+    }
+  };
+
+  const isSignedOut = (error: unknown): boolean =>
+    error instanceof RequestError && error.code === RequestError.authRequired().code;
+
+  const signedOut = (): ProviderError =>
+    new ProviderError(`${name} is not signed in. ${signIn}`, "signed-out");
+
+  /** The first question to an agent just started, with what was said to the one before it. */
+  const opening = (prompt: string): string => {
+    if (said.length === 0) return `${instructions}\n\n${prompt}`;
+    const parts: string[] = [];
+    let room = MAX_RETOLD_CHARS;
+    for (const { prompt: asked, answer } of said.toReversed()) {
+      const part = `Question:\n${asked}\n\nYour answer:\n${answer}`;
+      room -= part.length;
+      if (room < 0) break;
+      parts.unshift(part);
+    }
+    const cut = parts.length < said.length ? "\n\n(The beginning is left out.)" : "";
+    return `${instructions}\n\nThe conversation so far:${cut}\n\n${parts.join("\n\n")}\n\nThe question now:\n${prompt}`;
+  };
+
+  const failureOf = (reason: string): ProviderError => {
+    const messages: Record<string, string> = {
+      max_tokens: `The answer from ${name} was cut off at its longest length.`,
+      max_turn_requests: `${name} kept asking for more without answering, so it stopped.`,
+      refusal: `${name} declined to answer this.`,
+      cancelled: `${name} stopped before it had answered.`,
+    };
+    return new ProviderError(messages[reason] ?? `${name} stopped without an answer.`, reason);
+  };
+
+  const endRunning = async (): Promise<void> => {
+    const agent = running;
+    running = null;
+    if (agent === null) return;
+    idle.take(agent);
+    await agent.end();
+  };
+
+  async function* turn({
+    prompt,
+    signal,
+  }: Parameters<ProviderSession["turn"]>[0]): AsyncGenerator<ProviderEvent> {
+    if (signal.aborted) return;
+    if (running?.isAlive() === false) await endRunning();
+    if (running !== null) idle.take(running);
+    let question = prompt;
+    let agent = running;
+    if (agent === null) {
+      question = opening(prompt);
+      try {
+        agent = await start(signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        throw error;
+      }
+      running = agent;
+      if (signal.aborted) {
+        await endRunning();
+        return;
+      }
+    }
+    const current = agent;
+    const turnSaid = { prompt, answer: "" };
+    said.push(turnSaid);
+    let killing: NodeJS.Timeout | undefined;
+    const stop = (): void => {
+      current.cancel();
+      // One that does not let go in time is ended, and with it the wait below.
+      killing = setTimeout(() => void current.end(), CANCEL_MS);
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    /** The agent's own calls that are shown, by their id. */
+    const shown = new Map<string, string>();
+    let paused = false;
+    try {
+      // Its answer, or why there is none, also comes with the last update.
+      current.session.prompt(question).catch(() => {});
+      for (;;) {
+        const message = await current.session.nextUpdate();
+        if (message.kind === "stop") {
+          if (signal.aborted) return;
+          const usage = usageOf(message.response);
+          if (usage !== null) yield usage;
+          if (message.stopReason !== "end_turn") throw failureOf(message.stopReason);
+          return;
+        }
+        if (signal.aborted) continue;
+        const { update } = message;
+        if (update.sessionUpdate === "agent_message_chunk") {
+          if (update.content.type !== "text" || update.content.text === "") continue;
+          const text = (paused ? "\n\n" : "") + update.content.text;
+          paused = false;
+          yield { kind: "text", text };
+          // A text that takes the turn past a limit stops it, and is not shown.
+          if (!signal.aborted) turnSaid.answer += text;
+        } else if (
+          update.sessionUpdate === "tool_call" ||
+          update.sessionUpdate === "tool_call_update"
+        ) {
+          paused = turnSaid.answer !== "";
+          const title = update.title ?? shown.get(update.toolCallId);
+          // purr shows the calls of its own tools itself, as they reach it.
+          if (title === undefined || namesTool(title, toolNames)) continue;
+          shown.set(update.toolCallId, title);
+          const { status } = update;
+          yield {
+            kind: "activity",
+            id: `agent-${update.toolCallId}`,
+            tool: "agent",
+            label: labelOf(title),
+            state: status === "completed" ? "done" : status === "failed" ? "failed" : "running",
+          };
+        }
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof ProviderError) throw error;
+      if (isSignedOut(error)) throw signedOut();
+      throw current.isAlive()
+        ? new ProviderError(`${name} could not answer. Try again.`, "agent-error")
+        : new ProviderError(`${name} ended before it had answered.`, "agent-ended");
+    } finally {
+      clearTimeout(killing);
+      signal.removeEventListener("abort", stop);
+      await current.endCalls();
+      if (current.isAlive()) idle.keep(current, () => void endRunning());
+      else await endRunning();
+    }
+  }
+
+  // What was said is the conversation's own; the rest is in the agent's process.
+  return { turn, held: () => 0, close: endRunning };
+};
+
+export const agentProvider = (options: AgentProviderOptions): AiProvider => ({
+  name: options.name,
+  // It was confirmed as it was started; only the user signing out of it ends that.
+  stands: () => true,
+  open: (opening) => openSession(options, opening),
+});

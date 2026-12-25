@@ -2,6 +2,9 @@
 // provider's tool use). Its input comes from a model, so nothing runs before it is validated.
 import { z } from "zod";
 
+/** The name agents know purr's tools by, which they put in front of each one's own. */
+export const TOOL_SERVER_NAME = "purr";
+
 /** What a call answers the model. `refused`: it asked for something wrong, and `text` says what. */
 export interface ToolAnswer {
   text: string;

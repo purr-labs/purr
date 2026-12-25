@@ -73,7 +73,7 @@ export const fakeAi = (...scripts: Script[]): FakeAi => {
 export const settingsFor = (ai: FakeAi): AiSettings => {
   const fixed = async (): Promise<never> => Promise.reject(new Error("fixed settings"));
   return {
-    payload: () => ({ provider: null, providers: [], keyStorage: "file" }),
+    payload: async () => ({ provider: null, providers: [], keyStorage: "file" }),
     update: fixed,
     setKey: fixed,
     removeKey: fixed,

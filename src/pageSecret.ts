@@ -15,8 +15,8 @@ export const createPageSecret = (): string => randomBytes(32).toString("base64ur
 
 const digest = (text: string): Buffer => createHash("sha256").update(text).digest();
 
-/** Whether `sent`, a request's header, is `secret`. */
-export const isPageSecret = (sent: string | string[] | undefined, secret: string): boolean =>
+/** Whether `sent`, a request's header, is `secret`, in a time that tells nothing of it. */
+export const isSecret = (sent: string | string[] | undefined, secret: string): boolean =>
   typeof sent === "string" && timingSafeEqual(digest(sent), digest(secret));
 
 /** The address that opens the page at `address` with `secret`. */
