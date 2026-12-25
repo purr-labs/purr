@@ -1,9 +1,10 @@
 // What purr needs of whoever runs the model, an agent the user has installed or an API: one
 // session a conversation, asked one turn at a time. Everything else about a conversation (its
 // transcript, limits, followers, lifetime) is purr's own and the same for all of them.
-import type { AiPart } from "@purr/api-types";
+import type { AiPart, AiTestResult } from "@purr/api-types";
 
 import type { Tool } from "../tools/tool.ts";
+import { traceOf } from "../trace.ts";
 
 /**
  * What a provider reports while a turn runs. purr reports its own tools' calls itself; an
@@ -40,14 +41,40 @@ export interface ProviderSession {
 export interface AiProvider {
   /** Who answers, for the reader. */
   name: string;
+  /** Whether it may still be asked: its key can be removed, or its settings changed for good. */
+  stands: () => boolean;
   /** Starts nothing that costs money: the first turn does. */
   open(options: { instructions: string; tools: readonly Tool[] }): ProviderSession;
 }
 
 /** A failure whose message is purr's own words for the reader. Any other is only logged. */
 export class ProviderError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
+  /** For the log, which gets no message: a word such as the provider's own code for it. */
+  readonly code: string;
+  constructor(message: string, code: string) {
+    super(message);
     this.name = "ProviderError";
+    this.code = code;
   }
 }
+
+/** How long a provider being tried has to answer. */
+const TRY_MS = 60_000;
+
+/** Whether `provider` answers: asks it one short question, in a session of its own. */
+export const tryProvider = async (provider: AiProvider): Promise<AiTestResult> => {
+  const session = provider.open({ instructions: "Answer with the one word OK.", tools: [] });
+  const signal = AbortSignal.timeout(TRY_MS);
+  try {
+    for await (const event of session.turn({ prompt: "Are you there?", signal })) void event;
+    return signal.aborted
+      ? { ok: false, message: `${provider.name} did not answer in a minute.` }
+      : { ok: true };
+  } catch (error) {
+    console.error("purr: trying an AI provider failed:", traceOf(error));
+    const known = error instanceof ProviderError;
+    return { ok: false, message: known ? error.message : "Something went wrong while asking." };
+  } finally {
+    await session.close();
+  }
+};

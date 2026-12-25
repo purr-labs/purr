@@ -97,12 +97,22 @@ const MISSING_LICENSE_OVERRIDES: Readonly<Record<string, string>> = {
   "khroma@2.1.0": "MIT",
 };
 
+// Upstream packages that name their license but ship no license file: its text as the package's
+// own repository has it (`scripts/licenses/`). Pinned like the identifiers above.
+const MISSING_LICENSE_TEXTS: Readonly<Record<string, string>> = {
+  // https://github.com/cfworker/cfworker/blob/main/LICENSE.md
+  "@cfworker/json-schema@4.2.0": "cfworker-json-schema-4.2.0.txt",
+};
+
 export const applyMissingLicenseOverrides = (entries: LicenseEntry[]): LicenseEntry[] =>
   entries.map((entry) => {
-    if (entry.identifier) return entry;
-    const override = MISSING_LICENSE_OVERRIDES[`${entry.name}@${entry.version}`];
-    if (!override) return entry;
-    return { ...entry, identifier: override };
+    const pinned = `${entry.name}@${entry.version}`;
+    const file = MISSING_LICENSE_TEXTS[pinned];
+    const identifier = entry.identifier ?? MISSING_LICENSE_OVERRIDES[pinned];
+    const text =
+      entry.text ??
+      (file && readFileSync(new URL(`./licenses/${file}`, import.meta.url), "utf8").trim());
+    return { ...entry, ...(identifier ? { identifier } : {}), ...(text ? { text } : {}) };
   });
 
 export function checkJsLicenses(entries: LicenseEntry[]): void {

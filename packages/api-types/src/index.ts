@@ -5644,8 +5644,8 @@ export type AiPart =
     }
   /** Data the feature declared a type for, checked by the server; `id` is the conversation's. */
   | { kind: "result"; id: string; type: string; version: number; data: unknown }
-  /** The turn's tokens so far. */
-  | { kind: "usage"; inputTokens: number; outputTokens: number }
+  /** The turn's tokens so far; `cachedTokens` are those of the input read again for less. */
+  | { kind: "usage"; inputTokens: number; cachedTokens: number; outputTokens: number }
   | { kind: "error"; message: string };
 
 /**
@@ -5731,7 +5731,53 @@ export interface AiStarted {
   turn: string;
 }
 
-/** Why a request about a conversation was refused. */
+/** Who can answer over an API, with the user's own key. */
+export type AiVendor = "anthropic" | "openai";
+
+/** One provider in Settings → AI. */
+export interface AiProviderInfo {
+  id: AiVendor;
+  name: string;
+  /** Whether a key is saved. The key itself never comes back. */
+  keySet: boolean;
+  /** The model it is asked for. */
+  model: string;
+  /** Models to suggest, purr's own choice first; any other name may be typed. */
+  models: string[];
+}
+
+/** `GET /api/ai/settings`, and what every change to them answers. */
+export interface AiSettingsPayload {
+  /** Who answers conversations started from now on; null when AI is not set up. */
+  provider: AiVendor | null;
+  providers: AiProviderInfo[];
+  /** Where keys are kept: `file` is one only the user can read, where there is no keychain. */
+  keyStorage: "keychain" | "file";
+}
+
+/** `PUT /api/ai/settings`: what it leaves out stays. */
+export interface AiSettingsBody {
+  /** One whose key is saved, or nobody. */
+  provider?: AiVendor | null;
+  /** A model for each provider named; empty for purr's own choice. */
+  models?: Partial<Record<AiVendor, string>>;
+}
+
+/** `PUT /api/ai/key`. The first one saved also chooses its provider. */
+export interface AiKeyBody {
+  provider: AiVendor;
+  key: string;
+}
+
+/** `DELETE /api/ai/key` and `POST /api/ai/test`. */
+export interface AiProviderBody {
+  provider: AiVendor;
+}
+
+/** `POST /api/ai/test`: whether the provider answered a short question. */
+export type AiTestResult = { ok: true } | { ok: false; message: string };
+
+/** Why a request about a conversation, or about who answers, was refused. */
 export type AiRefusalCode =
   /** The page is not one this purr opened: it named no page secret, or an old one. */
   | "ai-unknown-page"
@@ -5753,7 +5799,11 @@ export type AiRefusalCode =
   /** The start id was used for something else. */
   | "ai-start-reused"
   /** `?after=` is past the turn's last record: read the conversation again. */
-  | "ai-unknown-position";
+  | "ai-unknown-position"
+  /** The system's keychain did not let purr read or save a key. */
+  | "ai-keychain"
+  /** A newer purr wrote the AI settings: this one leaves them alone. */
+  | "ai-settings-newer";
 
 /**
  * Generic-dispatch routes that require a matching snapshotId when sent,

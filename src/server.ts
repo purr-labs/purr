@@ -101,9 +101,16 @@ import { planCarryOver, strandedRevisions, type CarryOverEnv } from "./carryOver
 import { computeChecksRollup } from "./checks.ts";
 import { createAiConversations, type ConversationOwner } from "./ai/conversations.ts";
 import type { Feature } from "./ai/features/feature.ts";
-import type { AiProvider } from "./ai/providers/provider.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
-import { replyBodyOf, startBodyOf, streamTurn } from "./ai/routes.ts";
+import {
+  keyBodyOf,
+  providerBodyOf,
+  replyBodyOf,
+  settingsBodyOf,
+  startBodyOf,
+  streamTurn,
+} from "./ai/routes.ts";
+import type { AiSettings } from "./ai/settings.ts";
 import { createPageSecret, isPageSecret, openInBrowser, pageLink } from "./pageSecret.ts";
 import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
 import { resolveSince, parseSinceScope } from "./range.ts";
@@ -472,7 +479,9 @@ import type {
   WriteRefusalCode,
   ArtifactsPayload,
   ArtifactContentPayload,
+  AiSettingsPayload,
   AiStarted,
+  AiTestResult,
 } from "@purr/api-types";
 import {
   ChangeRefusedError,
@@ -3087,10 +3096,8 @@ export interface StartServerOptions {
    * clones through gh exactly as before.
    */
   cloneRemoteUrl?: (repo: string) => string;
-  /**
-   * The AI features offered, and who answers them (null: nobody is set up). Defaults to none.
-   */
-  ai?: { features: readonly Feature[]; provider: () => AiProvider | null };
+  /** The AI features offered, and the settings that say who answers them. Defaults to no AI. */
+  ai?: { features: readonly Feature[]; settings: AiSettings };
   /**
    * Whether to use the on-disk session cache for instant startup without
    * network blocking. Defaults to true.
@@ -5664,7 +5671,7 @@ export const startServer = async ({
   reachRefresh = true,
   jsonFs,
   capabilities: capabilitySource = providerCapabilities,
-  ai = { features: [], provider: () => null },
+  ai,
   showLink,
 }: StartServerOptions): Promise<PurrServer> => {
   const account = explicitAccount ?? unadmittedRootGithub.account;
@@ -5761,13 +5768,20 @@ export const startServer = async ({
     }
   };
   const pageSecret = createPageSecret();
-  const conversations = createAiConversations(ai);
+  const conversations = createAiConversations({
+    features: ai?.features ?? [],
+    provider: async () => (await ai?.settings.provider()) ?? null,
+  });
   storage?.attachConversations(() => conversations.dirs());
   /**
-   * Ends the AI conversations whose change was let go or moved to another account, once what is
-   * moving it is done. They would find out by themselves at the model's next word or request.
+   * Ends the AI conversations whose change was let go or moved to another account, or whose key
+   * was replaced or removed, once what is changing that is done. They would find out by themselves at the model's next word or request.
    */
   const sweepConversations = (): void => queueMicrotask(() => conversations.sweep());
+  const aiSettings = (): AiSettings => {
+    if (!ai) throw new AiRefusedError("ai-not-set-up");
+    return ai.settings;
+  };
   const bindings = createSessionBindings(
     identities,
     {
@@ -14947,6 +14961,30 @@ export const startServer = async ({
       if (!ok) throw new Error("failed to record usage notice disclosure");
       return usagePayloadNow();
     },
+
+    "GET /api/ai/settings": async (): Promise<AiSettingsPayload> => aiSettings().payload(),
+
+    "PUT /api/ai/settings": async (_url, body): Promise<AiSettingsPayload> => {
+      await aiSettings().update(settingsBodyOf(body));
+      return aiSettings().payload();
+    },
+
+    "PUT /api/ai/key": async (_url, body): Promise<AiSettingsPayload> => {
+      const { provider, key } = keyBodyOf(body);
+      await aiSettings().setKey(provider, key);
+      sweepConversations();
+      return aiSettings().payload();
+    },
+
+    "DELETE /api/ai/key": async (_url, body): Promise<AiSettingsPayload> => {
+      await aiSettings().removeKey(providerBodyOf(body).provider);
+      sweepConversations();
+      return aiSettings().payload();
+    },
+
+    /** Asks the provider a short question, which its vendor charges like any other. */
+    "POST /api/ai/test": async (_url, body): Promise<AiTestResult> =>
+      await aiSettings().test(providerBodyOf(body).provider),
 
     "POST /api/storage/import": async (): Promise<{ copied: string[]; kept: string[] }> => {
       const host = account.host().host;

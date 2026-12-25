@@ -374,7 +374,7 @@ void test("a reload reads the whole conversation at once, and following from the
     async function* () {
       yield says("a");
       yield says("b");
-      yield { kind: "usage", inputTokens: 10, outputTokens: 2 };
+      yield { kind: "usage", inputTokens: 10, cachedTokens: 4, outputTokens: 2 };
       yield says("c");
       await more.promise;
       yield says("d");
@@ -401,7 +401,7 @@ void test("a reload reads the whole conversation at once, and following from the
         // Text that came in pieces is one record, under its last piece's number.
         records: [
           { seq: 2, kind: "text", text: "ab" },
-          { seq: 3, kind: "usage", inputTokens: 10, outputTokens: 2 },
+          { seq: 3, kind: "usage", inputTokens: 10, cachedTokens: 4, outputTokens: 2 },
           { seq: 4, kind: "text", text: "c" },
         ],
       },
@@ -607,7 +607,7 @@ void test("a provider that fails ends the turn with a message, and only its own 
   const { conversations, owner, request } = world(t, [
     async function* () {
       yield says("Well");
-      throw new ProviderError("The key was refused.");
+      throw new ProviderError("The key was refused.", "401");
     },
     // oxlint-disable-next-line require-yield -- fails before it says anything
     async function* () {
@@ -835,7 +835,7 @@ void test("nothing is said to a follower whose owner went, not even how the turn
       async function* () {
         yield says("Hello");
         await go.promise;
-        if (failing) throw new ProviderError("The key was refused.");
+        if (failing) throw new ProviderError("The key was refused.", "401");
       },
     ]);
     const watched = watch(conversations, owner, await conversations.start(request()));
@@ -1261,4 +1261,50 @@ void test("a call its caller gave up on fails alone; the turn goes on", async (t
   await ended;
   assert.deepEqual(kinds(records), ["activity", "activity", "text", "end"]);
   assert.equal(outcomeOf(records), "done");
+});
+
+void test("a turn ends once it used its tokens, those read again from a cache counting a tenth", async (t) => {
+  const usage = (inputTokens: number, cachedTokens: number, outputTokens: number) =>
+    ({ kind: "usage", inputTokens, cachedTokens, outputTokens }) as const;
+  const { conversations, owner, request } = world(
+    t,
+    [
+      async function* ({ signal }) {
+        yield usage(1000, 900, 10);
+        yield usage(9000, 8500, 10);
+        yield says("Hello");
+        yield usage(9900, 9000, 101);
+        await aborted(signal);
+      },
+    ],
+    { ceilings: { tokens: 1900 } },
+  );
+  const { records, ended } = watch(conversations, owner, await conversations.start(request()));
+  await ended;
+  assert.deepEqual(kinds(records), ["usage", "usage", "text", "usage", "error", "end"]);
+  assert.equal(outcomeOf(records), "limit");
+});
+
+void test("a provider that no longer stands takes its conversations with it", async (t) => {
+  const { ai, conversations, owner, request } = world(t, [talksUntilStopped, hello]);
+  const { conversation, turn } = await conversations.start(request());
+  const running = watch(conversations, owner, { conversation, turn });
+  ai.standing = false;
+  conversations.sweep();
+  assert.equal(await running.ended, "cut");
+  assert.throws(() => conversations.read(owner, conversation), refusal("ai-conversation-gone"));
+  await until(() => ai.closed === 1, "its session closed");
+
+  // One that went while the start was prepared is never asked.
+  ai.standing = true;
+  const asked = ai.prompts.length;
+  const { prepare } = request();
+  const late = request({
+    prepare: async () => {
+      ai.standing = false;
+      return await prepare();
+    },
+  });
+  await assert.rejects(conversations.start(late), refusal("ai-conversation-gone"));
+  assert.equal(ai.prompts.length, asked);
 });

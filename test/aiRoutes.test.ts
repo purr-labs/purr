@@ -13,11 +13,13 @@ import {
   SERVED_IDENTITY_HEADER,
   type AiConversation,
   type AiConversationsPayload,
+  type AiSettingsPayload,
   type AiStarted,
   type AiTurnRecord,
   type SessionPayload,
 } from "@purr/api-types";
 
+import { createAiSettings } from "../src/ai/settings.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
 import { pageSecretOf, startServer } from "../src/server.ts";
@@ -28,10 +30,12 @@ import {
   fakeAi,
   outlineFeature,
   says,
+  settingsFor,
   type FakeAi,
   type Script,
 } from "./helpers/fakeAi.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeModelApi, type FakeRound } from "./helpers/fakeModelApi.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import {
   createLocalProvider,
@@ -85,7 +89,7 @@ const newStart = (): string => `start-${String(++starts).padStart(8, "0")}`;
 
 const aiOf = (ai: FakeAi) => ({
   features: [askFeature(), outlineFeature()],
-  provider: () => ai.provider,
+  settings: settingsFor(ai),
 });
 
 /** A page showing a change at `path`: what it knows of the change, and what it sends. */
@@ -446,4 +450,89 @@ void test("a local change's conversation needs no account, and goes with its own
   await owners.release(LOCATOR);
   await eventually(() => ai.closed === 1, "the model let go");
   assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
+});
+
+/** The AI settings over HTTP, with a keychain of the test's own and a fake vendor. */
+const settingsServer = async (t: TestContext, rounds: FakeRound[]) => {
+  const api = fakeModelApi("anthropic", rounds);
+  const dir = join(tmpDir(t, "purr-ai-keys-"), "ai");
+  const settings = createAiSettings({ dir, keychain: null, fetch: api.fetch });
+  const ai = { features: [askFeature()], settings };
+  const s = await startWith(t, "purr-ai-settings-", {}, { ai });
+  const page = await pageOf(s.pr, s.server);
+  const send = (method: string, path: string, body?: unknown): Promise<Response> =>
+    fetch(new URL(`/api/ai/${path}`, s.pr), {
+      method,
+      headers: page.headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  return { api, page, send };
+};
+
+void test("setting up a key: from nobody to an answer, and the key is never seen again", async (t) => {
+  const key = "sk-ant-api03-0123456789abcdef";
+  const logged = [
+    t.mock.method(console, "error", () => {}),
+    t.mock.method(console, "warn", () => {}),
+    t.mock.method(console, "log", () => {}),
+  ];
+  const { api, page, send } = await settingsServer(t, [
+    { text: "OK" },
+    { text: "It adds." },
+    { fails: { status: 401, error: { type: "authentication_error", message: `bad ${key}` } } },
+    { text: "Two", hangs: true },
+  ]);
+  const said: string[] = [];
+  const told = async <T>(response: Response): Promise<T> => {
+    said.push(await response.clone().text());
+    return await ok<T>(response);
+  };
+  const before = await told<AiSettingsPayload>(await send("GET", "settings"));
+  assert.equal(before.provider, null);
+  await refusedAs(await page.send("POST", page.at, page.asking()), 409, "ai-not-set-up");
+
+  const saved = await told<AiSettingsPayload>(
+    await send("PUT", "key", { provider: "anthropic", key }),
+  );
+  assert.equal(saved.provider, "anthropic");
+  assert.deepEqual(await told(await send("POST", "test", { provider: "anthropic" })), { ok: true });
+  const started = await page.start();
+  const records = await recordsOf(await page.stream(started));
+  assert.equal(text(records), "It adds.");
+  const failed = await recordsOf(await page.stream(await page.start()));
+  const end = failed.at(-1);
+  assert.equal(end?.kind === "end" && end.outcome, "failed");
+  said.push(JSON.stringify([records, failed]));
+
+  // Removing it ends every conversation it answered, one in the middle of an answer included.
+  const streaming = await page.stream(await page.start());
+  await eventually(() => api.requests.length === 4, "the last question sent");
+  const removed = await told<AiSettingsPayload>(
+    await send("DELETE", "key", { provider: "anthropic" }),
+  );
+  assert.equal(removed.provider, null);
+  await assert.rejects(streaming.text());
+  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
+  await refusedAs(await page.send("POST", page.at, page.asking()), 409, "ai-not-set-up");
+
+  const log = logged.flatMap(({ mock }) => mock.calls.map((call) => String(call.arguments)));
+  assert.doesNotMatch([...said, ...log].join("\n"), /sk-ant/);
+});
+
+void test("a wrong settings request is refused without repeating what it sent", async (t) => {
+  const { send } = await settingsServer(t, []);
+  for (const [method, path, body] of [
+    ["PUT", "key", { provider: "anthropic", key: "sk-ant-oat01-0123456789abcdef" }],
+    ["PUT", "key", { provider: "sk-ant-0123456789abcdef", key: "x" }],
+    ["PUT", "key", { provider: "anthropic", key: 7, "sk-ant-0123": 1 }],
+    ["PUT", "settings", { provider: "anthropic" }],
+    ["PUT", "settings", { models: { someone: "x" } }],
+    ["DELETE", "key", {}],
+    ["POST", "test", {}],
+  ] as const) {
+    const response = await send(method, path, body);
+    const answer = await response.text();
+    assert.equal(response.status, 400, answer);
+    assert.doesNotMatch(answer, /0123456789/);
+  }
 });
