@@ -88,6 +88,10 @@ export const newUploadId = (): string => {
 export const uploadingPlaceholder = (name: string, id: string): string =>
   `![Uploading ${name}…](#${id})`;
 
+/** `text` without the placeholders of uploads still out. */
+export const withoutPlaceholders = (text: string): string =>
+  text.replaceAll(/!\[Uploading [^\n]*?…\]\(#purr-upload-\d+\)/g, "");
+
 /**
  * The final markdown: an image for image types, a plain link for documents
  * (a PDF or zip as `![…]()` renders broken both in purr and on GitHub).

@@ -918,6 +918,11 @@ export const focusMountedDraft = (key: string, prTab: string | null, within: str
     instance.focus(within),
   );
 
+/** Has every mounted editor of `(prTab, key)` store the text it holds. */
+export const flushMountedDraft = (key: string, prTab: string | null): void => {
+  for (const instance of activeInstances.get(instanceSlotKey(prTab, key)) ?? []) instance.flush();
+};
+
 /** Writes `text` back into any mounted textarea for `(prTab, key)` (e.g. Undo after Discard). */
 export const restoreMountedDraftDom = (key: string, text: string, prTab?: string | null): void => {
   if (prTab !== undefined) {

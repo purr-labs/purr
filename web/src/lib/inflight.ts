@@ -243,6 +243,9 @@ export const conversationCommentKey = (ref: PrTab): string => `conversationComme
 
 export const reviewBodyKey = (ref: PrTab): string => `reviewBody:${ref.locator}`;
 
+/** The attachments still uploading into a PR's overall review comment, whichever drawer began them. */
+export const reviewBodyUploadKey = (ref: PrTab): string => `reviewBodyUpload:${ref.locator}`;
+
 export const submitKey = (ref: PrTab): string => `submit:${ref.locator}`;
 
 export const discardKey = (ref: PrTab): string => `discard:${ref.locator}`;

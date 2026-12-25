@@ -439,6 +439,35 @@ describe("review writes carry operation ids", () => {
     expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBe("corrected, and more");
   });
 
+  it("a body save that fails keeps newer text stored since", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => failed(422, { error: "refused" })),
+    );
+    const saving = setReviewBody("first");
+    saveDraftFor(fixtureRef, reviewBodyDraftKey(null), "first, and more");
+    await saving;
+    expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBe("first, and more");
+  });
+
+  it("a body save that fails after one that landed keeps its text", async () => {
+    let posts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.includes("/review/body")) {
+          posts += 1;
+          if (posts === 2) return failed(422, { error: "refused" });
+        }
+        return ok(emptyReview);
+      }),
+    );
+    saveDraftFor(fixtureRef, reviewBodyDraftKey(null), "restored");
+    await Promise.all([setReviewBody("first"), setReviewBody("second")]);
+    expect(posts).toBe(2);
+    expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBe("second");
+  });
+
   it("a body save queued behind another is sent only as the account it was asked under", async () => {
     await setAccountRevision("before");
     let release!: () => void;

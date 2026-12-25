@@ -6736,7 +6736,8 @@ export const retryThreadPlacement = (): Promise<void> => {
 /**
  * The latest review-body save asked for each PR writer (`<pr>\0<draft key>`), until it settles:
  * the same text asked again shares its request, whose outcome is that text's; a failed save keeps
- * its text as the writer's unsaved body only while it is still the latest asked.
+ * its text as the writer's unsaved body only while it is still the latest asked, and no newer text
+ * was stored.
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: the latest body save per PR writer
 const latestBodySave = new Map<string, { body: string; promise: Promise<void> }>();
@@ -6794,7 +6795,12 @@ export const setReviewBody = (
       );
       forgetSentDraft(pr, draftKey, body, unsavedWhenAsked);
     } catch (error) {
-      if (latestBodySave.get(saveKey)?.body === body) saveDraftFor(pr, draftKey, body);
+      // As above: text stored since is newer. None stored is no text to protect.
+      const stored = draftOf(pr, draftKey);
+      const untouched = stored === undefined || stored === unsavedWhenAsked;
+      if (untouched && latestBodySave.get(saveKey)?.body === body) {
+        saveDraftFor(pr, draftKey, body);
+      }
       failureToast("Saving the review body failed", error);
     }
   });
