@@ -1674,6 +1674,12 @@ export const SCENARIOS = [
       const page = (body) => evaluate(`(async () => { ${HELPERS}\n${body}\n})()`);
       await page(String.raw`
         await until(() => pane());
+        // An earlier scenario may leave the Inspector open: a narrower pane wraps lines taller than
+        // the room the cases below leave them.
+        if (document.querySelector("aside[data-inspector]")) {
+          for (let i = 0; i < 2 && document.querySelector("aside[data-inspector]"); i++) { document.getElementById("insp-toggle").click(); await wait(300); }
+          await until(() => !document.querySelector("aside[data-inspector]"));
+        }
         await loadAllInView();
         await setContext("3 lines");
         await until(() => rows() > 0);
