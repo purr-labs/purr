@@ -18,6 +18,7 @@ import {
   type ArtifactSummary,
 } from "@purr/api-types";
 
+import { escapeHtml } from "@purr/highlight";
 import { openDiscussionResult } from "../../actions.ts";
 import { artifactFind } from "../../lib/artifactFind.ts";
 import { ARTIFACT_MARKDOWN_PREVIEW_CHARS } from "../../lib/artifacts.ts";
@@ -361,6 +362,36 @@ describe("an HTML artifact opened from a result", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Preview" }));
     expect(bar()).toBeNull();
     expect(document.querySelector("iframe")!.src).not.toContain("retry");
+  });
+
+  it("goes to its match again once its highlighting is known, and leaves the text as it is", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: RequestInfo | URL) =>
+        urlOf(url).endsWith("/highlight/snippets")
+          ? Promise.resolve(
+              Response.json({
+                snippets: [{ status: "ok", lines: splitLines(PAGE).map((l) => escapeHtml(l)) }],
+              }),
+            )
+          : new Promise<Response>(() => {}),
+      ),
+    );
+    show({ html1: PAGE, one: "retry" });
+    const highlighted = (): Element | null =>
+      document.querySelector("[data-artifact-source][data-highlighted]");
+    open("html1", 4);
+    await waitFor(() => expect(highlighted()).toBeTruthy());
+    open("one", 1);
+    await waitFor(() => expect(bar()?.textContent).toContain("1 of 1"));
+    open("html1", 4);
+    await waitFor(() => expect(highlighted()).toBeTruthy());
+    const line = highlighted()!.querySelector("code")!.firstChild;
+    await waitFor(() => expect(bar()?.textContent).toContain("2 of 3"));
+    await settle();
+    expect(reader().scrollTop).toBeGreaterThan(0);
+    expect(landedOn()).toBe("<p>[retry]");
+    expect(highlighted()!.querySelector("code")!.firstChild).toBe(line);
   });
 
   it("opens in Source also when the reader scrolled before it arrived, and follows the setting once opened another way", async () => {

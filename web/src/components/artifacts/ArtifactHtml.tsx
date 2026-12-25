@@ -199,8 +199,9 @@ const HtmlSource = ({
     source.length <= MAX_HIGHLIGHT_SNIPPET_CHARS ? "html" : null,
     source,
   );
+  // One object per text: React writes the text again for a new one, equal or not.
   const html = useMemo(
-    () => (lines === null ? null : lines.map((line) => sanitizeHtml(line)).join("\n")),
+    () => (lines === null ? null : { __html: lines.map((line) => sanitizeHtml(line)).join("\n") }),
     [lines],
   );
   if (!hasText(source)) return <EmptyState compact>This artifact is empty.</EmptyState>;
@@ -214,7 +215,7 @@ const HtmlSource = ({
         ) : (
           <pre data-artifact-source="" data-highlighted="" className={sourceClass}>
             {/* Server-highlighted role spans, sanitized; the highlighter escapes the author's text. */}
-            <code dangerouslySetInnerHTML={{ __html: html }} />
+            <code dangerouslySetInnerHTML={html} />
           </pre>
         )}
       </div>
