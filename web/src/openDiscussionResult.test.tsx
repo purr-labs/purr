@@ -1629,7 +1629,14 @@ describe("asking for no more than opening the view by hand", () => {
     ["a note", { kind: "note", note }, () => jumpToNote(note)],
     [
       "a cached artifact",
-      { kind: "artifact", key: "art1", fingerprint: "f2", line: 1, context },
+      {
+        kind: "artifact",
+        key: "art1",
+        fingerprint: "f2",
+        line: 1,
+        span: { start: 0, end: 5 },
+        context,
+      },
       () => setInspectorTab("artifacts"),
     ],
   ];
@@ -1675,6 +1682,7 @@ describe("going to an artifact", () => {
           key: "art1",
           fingerprint: "f2",
           line: 1,
+          span: { start: 0, end: 5 },
           context: { from: 1, lines: ["retry"], match: { start: 0, end: 5, partial: false } },
         }),
         { text: "retry", matchCase: false, wholeWord: false, regex: false },
@@ -1694,6 +1702,7 @@ describe("going to an artifact", () => {
       key: "art1",
       fingerprint: "f2",
       line: 1,
+      span: { start: 0, end: 5 },
       context: { from: 1, lines: ["retry"], match: { start: 0, end: 5, partial: false } },
     };
     const plain = { text: "retry", matchCase: false, wholeWord: false, regex: false };

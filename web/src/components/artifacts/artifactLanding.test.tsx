@@ -85,6 +85,27 @@ const show = (held: Record<string, string>, late: readonly string[] = []): void 
   }));
 };
 
+/** Matches a regex in this thread: jsdom has no workers. */
+const stubWorker = (): void => {
+  vi.stubGlobal(
+    "Worker",
+    class extends EventTarget {
+      postMessage({ query, texts }: { query: SearchQuerySpec; texts: string[] }): void {
+        queueMicrotask(() => {
+          const parsed = parseSearchQuery(query);
+          texts.forEach((text, index) =>
+            this.dispatchEvent(
+              new MessageEvent("message", { data: { index, spans: matchSpans(parsed, text) } }),
+            ),
+          );
+          this.dispatchEvent(new MessageEvent("message", { data: { done: true } }));
+        });
+      }
+      terminate(): void {}
+    },
+  );
+};
+
 /** Opens the result on line `line` of `key`, as search answers it. */
 const open = (key: string, line: number, query: string | SearchQuerySpec = "retry"): void => {
   const spec = typeof query === "string" ? plainQuery(query) : query;
@@ -108,6 +129,7 @@ const open = (key: string, line: number, query: string | SearchQuerySpec = "retr
             key,
             fingerprint: fingerprintOf(key),
             line,
+            span: span!,
             context: { from: line, lines: [text], match },
           },
           author: null,
@@ -239,23 +261,7 @@ describe("a Markdown artifact opened from a result", () => {
   });
 
   it("goes to a regex's match, read line by line as search reads it", async () => {
-    vi.stubGlobal(
-      "Worker",
-      class extends EventTarget {
-        postMessage({ query, texts }: { query: SearchQuerySpec; texts: string[] }): void {
-          queueMicrotask(() => {
-            const parsed = parseSearchQuery(query);
-            texts.forEach((text, index) =>
-              this.dispatchEvent(
-                new MessageEvent("message", { data: { index, spans: matchSpans(parsed, text) } }),
-              ),
-            );
-            this.dispatchEvent(new MessageEvent("message", { data: { done: true } }));
-          });
-        }
-        terminate(): void {}
-      },
-    );
+    stubWorker();
     show({ two: "say one\nretry two\n\n```\nretry(1)\nretry(2)\n```" });
     const spec = { ...plainQuery("^retry.*$"), regex: true };
     open("two", 2, spec);
@@ -264,6 +270,18 @@ describe("a Markdown artifact opened from a result", () => {
     open("two", 6, spec);
     await waitFor(() => expect(bar()?.textContent).toContain("3 of 3"));
     expect(landedOn()).toBe("[retry(2)]");
+  });
+
+  it("goes to where the match is in a line longer than its excerpt, past the prefix", async () => {
+    stubWorker();
+    show({ two: "a".repeat(ARTIFACT_MARKDOWN_PREVIEW_CHARS + 6_000) });
+    open("two", 1, { ...plainQuery("a$"), regex: true });
+    await waitFor(() => expect(bar()?.textContent).toContain("1 of 1"));
+    expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
+    expect(artifactFind.ranges().current).toMatchObject({
+      startOffset: ARTIFACT_MARKDOWN_PREVIEW_CHARS + 5_999,
+      endOffset: ARTIFACT_MARKDOWN_PREVIEW_CHARS + 6_000,
+    });
   });
 
   it("outlines the block of a match that isn't displayed, for a moment, beside the others' marks", async () => {

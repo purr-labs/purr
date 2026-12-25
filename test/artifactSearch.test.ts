@@ -136,6 +136,7 @@ void test("Markdown and HTML source match by line, in the order asked, with cont
       {
         ...versionOf(html),
         line: 2,
+        span: { start: 9, end: 16 },
         excerpt: { text: "<a href='line 10'>x</a>", start: 9, end: 16, partial: false },
         context: {
           from: 1,
@@ -146,6 +147,7 @@ void test("Markdown and HTML source match by line, in the order asked, with cont
       {
         ...versionOf(md),
         line: 10,
+        span: { start: 0, end: 7 },
         excerpt: { text: "line 10", start: 0, end: 7, partial: false },
         context: {
           from: 4,
@@ -257,6 +259,8 @@ void test("a 1 MB line's excerpt and context stay within their limits", async (t
     [400, 400, 400],
   );
   assert.equal(lines[match.line - from]?.slice(at.start, at.end), "needle");
+  // The excerpts are cut; the span is the whole line's.
+  assert.deepEqual(match.span, { start: 500_000, end: 500_006 });
 });
 
 void test("a cancelled plain-text search stops", async (t) => {
