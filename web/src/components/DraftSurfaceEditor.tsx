@@ -151,7 +151,6 @@ const ReplySurfaceDraftEditor = ({
   const thread = review?.threads.find((t) => t.id === entry.threadId);
   const draft = useComposerDraft(entry.key, mention.textareaRef);
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
-  draft.bindUpload(attach);
   const busy = useInflight(replyKey(entry.threadId)) || attach.uploading;
   // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
   const writable = useUi(selectDescribedPr) !== null;
@@ -265,7 +264,6 @@ const EditSurfaceDraftEditor = ({
     baseline: target?.body,
   });
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
-  draft.bindUpload(attach);
   const busy = useInflight(editCommentKey(entry.commentId)) || attach.uploading;
   // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
   const writable = useUi(selectDescribedPr) !== null;
@@ -372,7 +370,6 @@ const ConversationSurfaceDraftEditor = ({
   const pr = useUi((state) => state.pr);
   const draft = useComposerDraft(entry.key, mention.textareaRef);
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
-  draft.bindUpload(attach);
   const busy = useInflight(pr ? conversationCommentKey(pr) : null) || attach.uploading;
   // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
   const writable = useUi(selectDescribedPr) !== null;

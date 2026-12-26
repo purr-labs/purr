@@ -852,7 +852,12 @@ import { useMentionHovercards, UserHoverTrigger } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { RenderedMarkdown } from "./RenderedMarkdown.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
-import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
+import { replacePlaceholder, uploadsMoved, type UploadSwap } from "../lib/attachments.ts";
+import {
+  swapInTextarea,
+  useAttachmentPaste,
+  type AttachmentOrigin,
+} from "../lib/useAttachmentPaste.ts";
 import { ApiError, DiscardedResponseError, isSnapshotChangedError } from "../api.ts";
 import {
   SNAPSHOT_CHANGED_NOTICE,
@@ -1110,6 +1115,7 @@ import {
   type LineDraftEntry,
   type PlacedLineDraft,
   type UnplacedLineDraft,
+  swapMountedUploads,
 } from "../lib/drafts.ts";
 import { captureDraftPlace, pinVisitedPlace } from "../navRegistry.ts";
 import { sameDocument, type Place } from "../lib/visitList.ts";
@@ -1148,6 +1154,7 @@ import {
   type RenderedDiffViewMode,
   type RevealRequest,
   type UiState,
+  draftOf,
 } from "../store.ts";
 
 /* ------------------------------------------------- comment primitives
@@ -1554,7 +1561,6 @@ export const CommentEditor = ({
     baseline: initial,
   });
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
-  draft.bindUpload(attach);
   const save = (): void => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     draft.submitting(body);
@@ -1874,7 +1880,6 @@ const ReplyBox = ({
     pinVisit: true,
   });
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
-  draft.bindUpload(attach);
   // The box stays open until the reply succeeds (a failure keeps the text), so
   // it is on screen for the whole request — the button carries the pending
   // state. An in-flight image upload blocks it too: the body still holds the
@@ -2394,8 +2399,7 @@ export const useComposerDraft = (
 ): {
   initial: string;
   onBlur: () => void;
-  onSettled: (value: string) => void;
-  bindUpload: (upload: { uploading: boolean; noteValue: (value: string) => void }) => void;
+  onSettled: (value: string, origin: AttachmentOrigin, swap: UploadSwap) => void;
   submitting: (body: string) => void;
   /**
    * Its post went up and the action cleared the draft it sent: a composer that stays open saves
@@ -2420,7 +2424,6 @@ export const useComposerDraft = (
   const baselineRef = useRef(options?.baseline);
   baselineRef.current = options?.baseline;
   const pinVisit = Boolean(options?.pinVisit);
-  const uploadRef = useRef<{ uploading: boolean; noteValue: (value: string) => void } | null>(null);
   const done = useRef(false);
   const prTab = prRef.current ? prRef.current.locator : null;
 
@@ -2429,6 +2432,9 @@ export const useComposerDraft = (
       draftPlaceRef.current = captureDraftPlace(key);
     }
   }, [key, pinVisit]);
+
+  const storedText = (): string | undefined =>
+    prRef.current ? draftOf(prRef.current, key) : useUi.getState().drafts[key];
 
   const normalizeValue = (raw: string): string => {
     if (raw.trim().length === 0) return "";
@@ -2454,10 +2460,6 @@ export const useComposerDraft = (
     // leave the saved draft as it is rather than overwrite it with "".
     const textarea = textareaRef.current;
     if (done.current || !textarea) return;
-    if (uploadRef.current?.uploading) {
-      uploadRef.current.noteValue(textarea.value);
-      return;
-    }
     const activePr = useUi.getState().pr;
     if (pinVisit && prRef.current && activePr && activePr.locator === prTab) {
       const livePlace = captureDraftPlace(key);
@@ -2471,7 +2473,9 @@ export const useComposerDraft = (
   const saveRef = useRef(save);
   saveRef.current = save;
 
-  useEffect(() => {
+  // In the layout phase: rows that change around a composer mount another in its place, and that one
+  // must find here what was typed in this.
+  useLayoutEffect(() => {
     const handlers: DraftInstanceHandlers = {
       isFocused: () =>
         typeof document !== "undefined" &&
@@ -2512,7 +2516,17 @@ export const useComposerDraft = (
           textarea.value = text;
           mountedValueRef.current = text;
           textarea.dispatchEvent(new Event("input", { bubbles: true }));
+          uploadsMoved();
         }
+      },
+      swapUpload: (swap: UploadSwap) => {
+        // What a cancel goes back to as well: nothing would replace it there any more.
+        for (const ref of [initialRef, mountedValueRef]) {
+          ref.current =
+            replacePlaceholder(ref.current, swap.placeholder, swap.replacement)?.value ??
+            ref.current;
+        }
+        if (textareaRef.current) swapInTextarea(textareaRef.current, swap);
       },
     };
     instanceRef.current = handlers;
@@ -2532,6 +2546,20 @@ export const useComposerDraft = (
       }
     };
   }, [prTab, key]);
+
+  // `initialRef` was read as this rendered, before the box it replaces was saved. The textarea is
+  // here a render later (`useMentionAutocomplete` keeps it in state), so this waits for it.
+  const attachedRef = useRef(false);
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (attachedRef.current || !textarea) return;
+    attachedRef.current = true;
+    const saved = storedText() ?? "";
+    if (saved === initialRef.current || textarea.value !== mountedValueRef.current) return;
+    // What a cancel goes back to as well. Cleared in that box, it is clear in this one.
+    initialRef.current = saved;
+    instanceRef.current?.restoreDom(saved || (baselineRef.current ?? ""));
+  });
 
   const finish = (): void => {
     done.current = true;
@@ -2565,12 +2593,20 @@ export const useComposerDraft = (
       done.current = false;
       save();
     },
-    onSettled: (value: string) => {
-      if (done.current) return;
-      saveText(value);
-    },
-    bindUpload: (upload) => {
-      uploadRef.current = upload;
+    onSettled: (value, _origin, swap) => {
+      if (textareaRef.current?.isConnected) {
+        if (done.current) return;
+        saveText(value);
+      } else {
+        // This box is gone, its text saved with the placeholder: the draft may say more by now.
+        const next = replacePlaceholder(storedText() ?? "", swap.placeholder, swap.replacement);
+        if (next) {
+          const text = normalizeValue(next.value);
+          if (prRef.current) saveDraftFor(prRef.current, key, text);
+          else saveDraft(key, text);
+        }
+      }
+      swapMountedUploads(prTab, key, swap);
     },
     submitting: (body: string) => {
       done.current = false;
@@ -2823,7 +2859,6 @@ export const Composer = ({
   );
   const draft = useComposerDraft(draftKey, mention.textareaRef, { meta: draftMeta, pinVisit });
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
-  draft.bindUpload(attach);
   // An in-flight image upload blocks submission too: the body still holds the
   // upload's `![Uploading …]()` placeholder until it settles.
   const busy = posting || attach.uploading;
@@ -3055,7 +3090,6 @@ export const FileComposer = ({
     pinVisit,
   });
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
-  draft.bindUpload(attach);
   // An in-flight upload blocks submission: the body still holds its placeholder.
   const busy = posting || attach.uploading;
   // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.

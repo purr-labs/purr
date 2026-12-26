@@ -2,6 +2,7 @@ import {
   useCallback,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent,
   type DragEvent,
   type RefObject,
@@ -14,12 +15,17 @@ import { toast, useUi } from "../store.ts";
 import {
   attachmentMarkdown,
   attachmentRejection,
+  awaitsUpload,
   filesFromTransfer,
   insertAtCursor,
   newUploadId,
   replacePlaceholder,
   sanitizeAttachmentName,
+  subscribeUploads,
+  uploadEnded,
   uploadingPlaceholder,
+  uploadStarted,
+  type UploadSwap,
 } from "./attachments.ts";
 
 import type { PrRefPayload } from "@purr/api-types";
@@ -45,7 +51,8 @@ export interface UseAttachmentPasteResult {
     onDragOver: (event: DragEvent<HTMLTextAreaElement>) => void;
   };
   /**
-   * True while at least one upload is in flight. Every composer MUST disable
+   * True while at least one upload is in flight, begun here or in a textarea this one took the
+   * place of (its placeholder came with the draft). Every composer MUST disable
    * its submit on this: posting mid-upload sends the literal
    * `![Uploading …]()` placeholder to GitHub and then discards the real URL
    * into an unmounting textarea, leaving an asset that cannot be deleted.
@@ -92,8 +99,23 @@ export interface UseAttachmentPasteOptions {
    * closing the drawer mid-upload unmounted the textarea, the swap found no
    * node, and the body was never written at all.
    */
-  onSettled?: (value: string, origin: AttachmentOrigin) => void;
+  onSettled?: (value: string, origin: AttachmentOrigin, swap: UploadSwap) => void;
 }
+
+/** Applies `swap` to `node`'s text where it stands, the caret kept. */
+export const swapInTextarea = (
+  node: HTMLTextAreaElement,
+  { placeholder, replacement }: UploadSwap,
+): void => {
+  const next = replacePlaceholder(node.value, placeholder, replacement);
+  if (!next) return;
+  // Capture the caret BEFORE writing `value` — assigning `.value` moves the caret to the end of
+  // the text, so reading it afterwards only ever reports that end position.
+  const before = { start: node.selectionStart, end: node.selectionEnd };
+  node.value = next.value;
+  node.selectionStart = caretAfterReplacement(before.start, next);
+  node.selectionEnd = caretAfterReplacement(before.end, next);
+};
 
 /**
  * Where a settled upload was pasted or dropped: the tab's PR then and the binding its paste
@@ -121,6 +143,10 @@ export const useAttachmentPaste = (
    * is the whole point: see `onSettled`.
    */
   const lastValue = useRef("");
+  const awaiting = useSyncExternalStore(subscribeUploads, () =>
+    awaitsUpload(textareaRef.current?.value ?? ""),
+  );
+  const uploading = inFlight > 0 || awaiting;
 
   const bump = useCallback((delta: number) => {
     pending.current += delta;
@@ -149,16 +175,10 @@ export const useAttachmentPaste = (
       // on a blur save it skipped for this upload.
       const value = next?.value ?? base;
       lastValue.current = value;
-      if (node && next) {
-        // Capture the caret BEFORE writing `value` — assigning `.value` moves
-        // the caret to the end of the text, so reading it afterwards only ever
-        // reports that end position.
-        const before = { start: node.selectionStart, end: node.selectionEnd };
-        node.value = value;
-        node.selectionStart = caretAfterReplacement(before.start, next);
-        node.selectionEnd = caretAfterReplacement(before.end, next);
-      }
-      onSettled?.(value, origin);
+      const swap = { placeholder, replacement };
+      if (node) swapInTextarea(node, swap);
+      onSettled?.(value, origin, swap);
+      uploadEnded(placeholder);
     },
     [onSettled, textareaRef],
   );
@@ -195,6 +215,7 @@ export const useAttachmentPaste = (
         lastValue.current = inserted.value;
         node.focus();
         bump(1);
+        uploadStarted(placeholder);
         void (async () => {
           try {
             // Serialized through a shared queue: a 20-file drop would
@@ -253,10 +274,10 @@ export const useAttachmentPaste = (
     [handleFiles],
   );
 
-  if (!offered) return { handlers: NO_ATTACHMENT_HANDLERS, uploading: inFlight > 0, noteValue };
+  if (!offered) return { handlers: NO_ATTACHMENT_HANDLERS, uploading, noteValue };
   return {
     handlers: { onPaste, onDrop, onDragOver },
-    uploading: inFlight > 0,
+    uploading,
     noteValue,
     attachFiles,
   };

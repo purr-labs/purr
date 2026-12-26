@@ -1,5 +1,6 @@
 import type { ReviewPayload, Side } from "@purr/api-types";
 
+import { withoutDeadUploads, type UploadSwap } from "./attachments.ts";
 import { fileMapInScope } from "./files.ts";
 import { scopeRevs, type SessionWithRanges } from "./scope.ts";
 import {
@@ -248,9 +249,11 @@ export const asDrafts = (value: unknown): Readonly<Record<string, string>> | und
   for (const [key, raw] of Object.entries(value)) {
     if (count >= MAX_PERSISTED_DRAFTS) break;
     if (typeof raw !== "string") continue;
-    if (raw.trim().length === 0) continue;
+    // An upload a reload ended would leave its placeholder to be posted.
+    const text = withoutDeadUploads(raw);
+    if (text.trim().length === 0) continue;
     if (parseDraftKey(key) === null) continue;
-    out[key] = raw;
+    out[key] = text;
     count += 1;
   }
   return out;
@@ -804,6 +807,8 @@ export interface DraftInstanceHandlers {
   /** Clears the textarea; given `sent`, only while it holds that text (or nothing). */
   readonly clearDom: (sent?: string) => void;
   readonly restoreDom: (text: string) => void;
+  /** An upload whose placeholder came here with the draft has ended. */
+  readonly swapUpload: (swap: UploadSwap) => void;
 }
 
 const instanceSlotKey = (prTab: string | null, draftKey: string): string =>
@@ -864,6 +869,13 @@ export const clearMountedDraftDom = (key: string, prTab?: string | null, sent?: 
     if (slot.endsWith(suffix)) {
       for (const instance of set) instance.clearDom(sent);
     }
+  }
+};
+
+/** Applies `swap` in every textarea mounted for `(prTab, key)`, to what each holds. */
+export const swapMountedUploads = (prTab: string | null, key: string, swap: UploadSwap): void => {
+  for (const instance of activeInstances.get(instanceSlotKey(prTab, key)) ?? []) {
+    instance.swapUpload(swap);
   }
 };
 
