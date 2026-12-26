@@ -85,8 +85,10 @@ const setup = (overrides: Partial<{ inSession: () => boolean; heights: BlockHeig
   const timers: (() => void)[] = [];
   const heights = overrides.heights ?? createBlockHeights();
   const recycler = createChunkRecycler({
+    onMounted: () => {},
     inSession: overrides.inSession ?? (() => false),
     place: { current: null },
+    placeHere: () => null,
     heights,
     schedule: (callback) => frames.push(callback),
     later: (callback) => timers.push(callback),

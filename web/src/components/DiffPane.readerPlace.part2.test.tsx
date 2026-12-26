@@ -168,10 +168,10 @@ const settle = async (ms = 100): Promise<void> => {
 const topOf = (selector: string): number =>
   document.querySelector(selector)!.getBoundingClientRect().top;
 
-/** A selector for the first row whose top is in view. */
+/** The first row below the hunk header, which sticks to the pane's top: 20px, as every row here. */
 const firstRowInView = (): string => {
   for (const tr of document.querySelectorAll<HTMLElement>("tr[data-right-key]")) {
-    if (tr.getBoundingClientRect().top >= 0) return `tr[data-right-key="${tr.dataset.rightKey}"]`;
+    if (tr.getBoundingClientRect().top >= 20) return `tr[data-right-key="${tr.dataset.rightKey}"]`;
   }
   throw new Error("no row in view");
 };

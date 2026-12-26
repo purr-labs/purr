@@ -244,6 +244,35 @@ describe("n / p", () => {
     }
   });
 
+  it("n from the end of a file, all under the headers, goes on from there, not from the first file", async () => {
+    seed(
+      [fileView("a.ts", 1), fileView("b.ts", 2, { reviewed: true }), fileView("c.ts", 1)],
+      "b.ts",
+    );
+    cacheDiff("a.ts", [1]);
+    cacheDiff("b.ts", [5, 9]);
+    cacheDiff("c.ts", [7]);
+    setMarks({ "b.ts": [5, 9] });
+    const unregister = registerPane(paneKey(activePanelId())!, {
+      capture: () => ({
+        focusLine: null,
+        focusedOffsetTop: null,
+        focusedSectionPath: null,
+        focusedInView: false,
+        visibleSectionPath: "c.ts",
+        sectionOffsetTop: 30,
+        anchors: [],
+        covered: { key: "RIGHT:9", sectionPath: "b.ts", offsetTop: 10 },
+      }),
+    });
+    try {
+      await navigateUnreviewed(1);
+      expect(useUi.getState()).toMatchObject({ path: "c.ts", focusLine: "RIGHT:7" });
+    } finally {
+      unregister();
+    }
+  });
+
   it("treats a lineless file as a file stop from server flag even with non-zero churn", async () => {
     seed(
       [fileView("a.ts", 1, { reviewed: true }), fileView("b.ts", 10, { lineless: true })],

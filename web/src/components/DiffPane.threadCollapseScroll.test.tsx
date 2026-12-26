@@ -144,7 +144,8 @@ const installLayoutModel = (): void => {
     if (row) return new DOMRect(0, rowDocTop(row) - scrollTop, 800, rowHeight(row));
     const section = this.closest("[data-section-path]");
     if (section) {
-      return new DOMRect(0, sectionDocTop(section) - scrollTop, 800, sectionHeight(section));
+      const height = this === section ? sectionHeight(section) : SECTION_HEADER;
+      return new DOMRect(0, sectionDocTop(section) - scrollTop, 800, height);
     }
     return new DOMRect(0, -scrollTop, 800, ROWS * CODE_ROW);
   });
@@ -240,25 +241,25 @@ describe(
     it("holds the card the reader is inside at its exact offset while it still reaches the viewport", async () => {
       renderPane([threadAt("T10", 10)], null);
       await vi.waitFor(() => expect(document.querySelector("[data-thread-id]")).toBeTruthy());
-      // The card's top 10px above the viewport: the collapsed card (30px) still
-      // reaches in, so the offset is held exactly.
-      scrollTo(docTopOf('[data-thread-id="T10"]') + 10);
-      expect(topOf('[data-thread-id="T10"]')).toBe(-10);
+      // The card's top 5px above the viewport: the collapsed card (30px) still
+      // reaches out from under the hunk header (20px), so the offset is held exactly.
+      scrollTo(docTopOf('[data-thread-id="T10"]') + 5);
+      expect(topOf('[data-thread-id="T10"]')).toBe(-5);
       act(() => setCommentsMode("collapsed"));
       await settle();
-      expect(topOf('[data-thread-id="T10"]')).toBe(-10);
+      expect(topOf('[data-thread-id="T10"]')).toBe(-5);
     });
 
-    it("puts the card at the viewport top when holding its offset would leave its summary above it", async () => {
+    it("puts the card right below the hunk header when holding its offset would leave its summary above it", async () => {
       renderPane([threadAt("T10", 10)], null);
       await vi.waitFor(() => expect(document.querySelector("[data-thread-id]")).toBeTruthy());
       // 120px into the expanded card; collapsed it is 30px tall, so held at -120
-      // it would be entirely above the viewport.
+      // it would be entirely above the viewport. The top 20px are the hunk header's.
       scrollTo(docTopOf('[data-thread-id="T10"]') + 120);
       expect(topOf('[data-thread-id="T10"]')).toBe(-120);
       act(() => setCommentsMode("collapsed"));
       await settle();
-      expect(topOf('[data-thread-id="T10"]')).toBe(0);
+      expect(topOf('[data-thread-id="T10"]')).toBe(CODE_ROW);
     });
 
     it("a thread card first in view is held instead of the code row below it", async () => {
@@ -347,7 +348,8 @@ describe(
 
       // The reader moves on without a wheel, touch or pointer gesture (the
       // keyboard, say): only a scroll event says so.
-      scrollTo(docTopOf(rowIn(FILE_B, "RIGHT:40")));
+      // Row 40 is the first whole one below the file's header and the hunk's.
+      scrollTo(docTopOf(rowIn(FILE_B, "RIGHT:40")) - SECTION_HEADER - CODE_ROW);
       const before = topOf(rowIn(FILE_B, "RIGHT:40"));
       act(() => setCommentsMode("open"));
       await settle();

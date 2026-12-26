@@ -322,11 +322,16 @@ describe("RowModelHold: a session only when the code-row model changes", () => {
 
   it("opens no session on the first rows, on a re-render, or on an equal model; one on a change", () => {
     let sessions = 0;
+    const lookedAt: number[] = [];
     const reader = {
       hold: () => {},
       extend: () => {},
       rowsChanged: () => {
         sessions += 1;
+      },
+      holdNearest: (_path: string, model: readonly DiffHunk[]) => {
+        lookedAt.push(model[0]!.lines.length);
+        return null;
       },
     };
     const holding = (
@@ -334,7 +339,7 @@ describe("RowModelHold: a session only when the code-row model changes", () => {
       document = "head src/widget.ts",
     ): ReactElement => (
       <ReaderPlaceContext.Provider value={reader}>
-        <RowModelHold document={document} hunks={model} />
+        <RowModelHold document={document} path="src/widget.ts" hunks={model} onHeld={() => {}} />
       </ReaderPlaceContext.Provider>
     );
     const view = render(holding(hunks(129)));
@@ -349,5 +354,7 @@ describe("RowModelHold: a session only when the code-row model changes", () => {
     // Another file (or scope) in the same body is navigation, not a row change.
     view.rerender(holding(hunks(140), "head src/other.ts"));
     expect(sessions).toBe(1);
+    // Rows that are new to the reader, however they came, may lack those they were on.
+    expect(lookedAt).toEqual([100, 106, 111]);
   });
 });

@@ -24,7 +24,7 @@
 import type { BlockHeights } from "./blockHeights.ts";
 import type { ChunkRanges } from "./largeDiff.ts";
 import type { CapturedContext } from "./panels.ts";
-import { holdsReaderAnchor, isPinned } from "./pin.ts";
+import { holdsReaderAnchor, isPinned, placeNamesRow } from "./pin.ts";
 
 /** How often parked (pinned) unmount requests are re-checked while any are parked (ms). */
 export const RECHECK_MS = 500;
@@ -53,6 +53,13 @@ export interface ChunkRecycler {
   heightOf: (id: string, layout: string) => number | undefined;
   requestUnmount: (element: Element, request: UnmountRequest) => void;
   cancel: (element: Element) => void;
+  /**
+   * Whether the reader's place in this document is on one of these rows, so a chunk new to it
+   * starts out mounted: alignment can only aim at a row that is in the document.
+   */
+  holdsPlace: (path: string, ranges: ChunkRanges) => boolean;
+  /** A chunk's rows took its placeholder's place. */
+  mounted: () => void;
 }
 
 /** Outside a diff pane nothing recycles: chunks stay mounted once mounted. */
@@ -60,19 +67,26 @@ export const NO_RECYCLING: ChunkRecycler = {
   heightOf: () => undefined,
   requestUnmount: () => {},
   cancel: () => {},
+  holdsPlace: () => false,
+  mounted: () => {},
 };
 
 export const createChunkRecycler = ({
   inSession,
   place,
+  placeHere,
   heights,
+  onMounted,
   schedule = (callback) => requestAnimationFrame(callback),
   later = (callback, ms) => setTimeout(callback, ms),
 }: {
   inSession: () => boolean;
   place: { readonly current: CapturedContext | null };
+  /** That place, but null while the document being drawn is not the one it was read in. */
+  placeHere: () => CapturedContext | null;
   /** The pane's height registry (`lib/blockHeights.ts`), shared with the place keeper and `FolderDiff`. */
   heights: BlockHeights;
+  onMounted: () => void;
   schedule?: (callback: () => void) => unknown;
   /** A low-frequency timer for re-checking parked requests. */
   later?: (callback: () => void, ms: number) => unknown;
@@ -130,5 +144,7 @@ export const createChunkRecycler = ({
     cancel: (element) => {
       pending.delete(element);
     },
+    holdsPlace: (path, ranges) => placeNamesRow(path, ranges, placeHere()),
+    mounted: onMounted,
   };
 };

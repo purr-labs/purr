@@ -7,7 +7,7 @@
 
 import { cssEscape } from "./cssEscape.ts";
 import { keyInRanges, type ChunkRanges } from "./largeDiff.ts";
-import type { CapturedContext } from "./panels.ts";
+import { placeRows, type CapturedContext } from "./panels.ts";
 
 export const isPinned = (element: Element): boolean => {
   const doc = element.ownerDocument;
@@ -15,6 +15,27 @@ export const isPinned = (element: Element): boolean => {
   if (focused !== null && focused !== doc.body && element.contains(focused)) return true;
   return element.querySelector("[data-pin]") !== null;
 };
+
+/**
+ * Whether the reader's place names a row of `path` within `ranges`: the line it is focused on, or
+ * one of the rows that were on screen. Lines repeat in every file of a folder, so an anchor counts
+ * only in its own section.
+ */
+export const placeNamesRow = (
+  path: string,
+  ranges: ChunkRanges,
+  place: CapturedContext | null,
+): boolean => {
+  if (!place) return false;
+  if (inFile(place.focusedSectionPath, path) && keyInRanges(place.focusLine, ranges)) return true;
+  return placeRows(place).some(
+    (anchor) => inFile(anchor.sectionPath, path) && keyInRanges(anchor.key, ranges),
+  );
+};
+
+/** A place read in a document with no sections names no file: it is the pane's one file. */
+const inFile = (sectionPath: string | null | undefined, path: string): boolean =>
+  sectionPath === null || sectionPath === undefined || sectionPath === path;
 
 /**
  * The reader-place machine's own anchors — the line it is focused on, the
@@ -31,19 +52,10 @@ export const holdsReaderAnchor = (
   place: CapturedContext | null,
 ): boolean => {
   if (!place) return false;
-  const inThisFile = (sectionPath: string | null | undefined): boolean =>
-    sectionPath === null || sectionPath === undefined || sectionPath === path;
-  if (inThisFile(place.focusedSectionPath) && keyInRanges(place.focusLine, ranges)) return true;
-  if (
-    place.anchors.some(
-      (anchor) => inThisFile(anchor.sectionPath) && keyInRanges(anchor.key, ranges),
-    )
-  ) {
-    return true;
-  }
+  if (placeNamesRow(path, ranges, place)) return true;
   if (
     place.thread &&
-    inThisFile(place.thread.sectionPath) &&
+    inFile(place.thread.sectionPath, path) &&
     element.querySelector(`[data-thread-id="${cssEscape(place.thread.id)}"]`) !== null
   ) {
     return true;

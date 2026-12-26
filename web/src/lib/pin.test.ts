@@ -104,6 +104,12 @@ const place = (partial: Partial<CapturedContext>): CapturedContext => ({
 });
 
 describe("holdsReaderAnchor", () => {
+  it("holds the row under the headers while no row is on screen", () => {
+    const covered = { key: "RIGHT:160", sectionPath: "a.ts", offsetTop: 0 };
+    expect(holdsReaderAnchor(el("<div></div>"), "a.ts", ranges, place({ covered }))).toBe(true);
+    expect(holdsReaderAnchor(el("<div></div>"), "b.ts", ranges, place({ covered }))).toBe(false);
+  });
+
   it("holds nothing with no captured place", () => {
     expect(holdsReaderAnchor(el("<div></div>"), "a.ts", ranges, null)).toBe(false);
   });

@@ -30,6 +30,7 @@ import { FULL_CONTEXT, whitespaceMarks } from "./lib/diff.ts";
 import { isGated } from "./lib/largeDiff.ts";
 import { isInflight, refreshKey } from "./lib/inflight.ts";
 import { effectiveCoverage, hunkTargets } from "./lib/reviewProgress.ts";
+import { placeRows } from "./lib/panels.ts";
 import { nextTarget, type NavFile, type NavResult, type Position } from "./lib/reviewNav.ts";
 import { activePanelId, capturePlace, paneApi, paneKey, recordVisit } from "./navRegistry.ts";
 import {
@@ -196,7 +197,7 @@ const startPosition = (captured?: Place | null): Position => {
         inclusive: false,
       };
     }
-    const first = context.anchors[0];
+    const first = placeRows(context)[0];
     if (first) {
       return {
         kind: "row",
@@ -790,7 +791,7 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
   const anchor = place.anchor;
   const pinKey =
     anchor.kind === "thread"
-      ? (place.context.anchors[0]?.key ?? place.context.focusLine)
+      ? (placeRows(place.context)[0]?.key ?? place.context.focusLine)
       : anchor.key;
   const { id, outcome: restored } = openRequest(tx, "restore");
   navMutate(() =>

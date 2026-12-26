@@ -39,6 +39,7 @@ const NEEDS_FULL_WORKER = [
   "src/mermaidFrame/runtime.real.test.ts",
   "src/mermaidFrame/build.test.ts",
   "src/lib/mermaidFrame.browser.test.ts",
+  "src/lib/readerPlace.browser.test.ts",
 ];
 
 /**

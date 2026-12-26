@@ -223,6 +223,44 @@ describe("useReaderPlace", () => {
     }
   });
 
+  describe("rows that mount where a jump was captured over placeholders", () => {
+    const jumped = () => {
+      const pane = document.createElement("div");
+      document.body.append(pane);
+      const hook = renderReaderPlace({ container: { current: pane } });
+      act(() => hook.result.current.onScroll(400));
+      expect(hook.result.current.placeRef.current?.anchors).toEqual([]);
+      pane.innerHTML = `<table><tbody><tr data-right-key="RIGHT:7"><td>7</td></tr></tbody></table>`;
+      return hook.result.current;
+    };
+    const frame = () =>
+      act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+
+    it("are the reader's place from the next frame", async () => {
+      const reader = jumped();
+      act(() => reader.rowsMounted());
+      await frame();
+      expect(reader.placeRef.current?.anchors.map(({ key }) => key)).toEqual(["RIGHT:7"]);
+    });
+
+    it("are not, while a correction holds the place", async () => {
+      const reader = jumped();
+      act(() => {
+        reader.rowsMounted();
+        reader.hold(4000);
+      });
+      await frame();
+      expect(reader.placeRef.current?.anchors).toEqual([]);
+    });
+  });
+
+  it("rows mounting before any place was read read none", async () => {
+    const { result } = renderReaderPlace({ hasContent: false });
+    act(() => result.current.rowsMounted());
+    await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(result.current.placeRef.current).toBeNull();
+  });
+
   it("release calls off a restore it ends, with its navigation (no gesture)", () => {
     const onGesture = vi.fn();
     const memoryKey = `mem-${Math.random()}`;
