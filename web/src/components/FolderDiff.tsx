@@ -853,8 +853,10 @@ const FolderDiffSections = memo(function FolderDiffSections({
       suppressScroll.current = false;
       return;
     }
-    const pane = panelId ?? "main";
     const ui = useUi.getState();
+    // A form was opened on its line just pressed: the reader is there.
+    if (ui.lineSelection?.path === activePath) return;
+    const pane = panelId ?? "main";
     // A Back/Forward restore or navigation reveal positions this panel itself.
     if (
       ui.restoreIntent?.panelId === pane ||

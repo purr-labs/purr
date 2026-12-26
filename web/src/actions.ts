@@ -278,7 +278,7 @@ import {
   type WriteBounds,
 } from "./lib/reviewProgress.ts";
 import { clearFlashTimer, jump, type JumpDestination } from "./reviewNavigation.ts";
-import { currentNav, navMutate } from "./navTransaction.ts";
+import { currentNav, navMutate, readerChose } from "./navTransaction.ts";
 import { pinCurrentPlace } from "./navRegistry.ts";
 import {
   activatePanel,
@@ -287,6 +287,7 @@ import {
   setActiveLocation,
   setLocation,
   type PanelLayout,
+  placeRowIn,
 } from "./lib/panels.ts";
 import {
   clearMountedDraftDom,
@@ -1005,6 +1006,23 @@ export const selectFile = (path: string | null): void => {
   if (path !== null && dir !== null && underDir(path, dir)) setActivePanelLocation(path, dir);
   else setActivePanelPath(path);
   if (path) expandAncestors(path);
+};
+
+/**
+ * The reader picks `path` in the file list. A folder's document always goes to the file's start:
+ * its path may not change (picked again after scrolling away, or a line of it was pressed), and
+ * the document scrolls by itself only on a change.
+ */
+export const pickFile = (path: string): void => {
+  const { dir } = useUi.getState();
+  if (dir === null || !underDir(path, dir)) {
+    readerChose();
+    selectFile(path);
+    return;
+  }
+  void jump(() => ({ kind: "diff", path, target: { kind: "file-start" }, loadGated: false }), {
+    record: false,
+  });
 };
 
 /** Opens `path` in a new split panel beside the active one (middle/ctrl+click). */
@@ -1892,9 +1910,8 @@ export const openFolderView = (dir: string): void => {
 
   let targetFocusLine = current === path ? focusLine : null;
   if (!targetFocusLine && saved && path) {
-    const match = saved.anchors.find((a) => a.sectionPath === path);
-    if (match) targetFocusLine = match.key;
-    else if (current === path && saved.focusLine) targetFocusLine = saved.focusLine;
+    targetFocusLine = placeRowIn(saved, path, null);
+    if (targetFocusLine === null && current === path) targetFocusLine = saved.focusLine;
   }
 
   setActivePanelLocation(path, dir);
@@ -1914,9 +1931,8 @@ export const closeFolderView = (): void => {
 
   let targetFocusLine = focusLine;
   if (!targetFocusLine && saved && path) {
-    const match = saved.anchors.find((a) => a.sectionPath === path);
-    if (match) targetFocusLine = match.key;
-    else if (saved.anchors.length > 0) targetFocusLine = saved.anchors[0]!.key;
+    // None when they were reading another file: this one opens where it was last read.
+    targetFocusLine = placeRowIn(saved, path, null);
   }
 
   if (dir !== null) setActivePanelPath(path);

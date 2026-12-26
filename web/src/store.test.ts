@@ -589,6 +589,30 @@ describe("gutter line selection scoping", () => {
     expect(second).not.toBe(first);
   });
 
+  it("a line pressed in another file of the folder leaves an open form where it is", () => {
+    const { active } = useUi.getState().panels;
+    resetUi({ path: "src/a.ts", dir: "src" });
+    const noteForm = { path: "src/a.ts", side: "RIGHT", line: 2 } as const;
+    useUi.setState({
+      panels: { active, panels: [{ id: active, path: "src/a.ts", dir: "src" }] },
+      noteForm,
+    });
+    beginLineSelection("src/b.ts", "RIGHT", 5, false, active);
+    expect(useUi.getState()).toMatchObject({
+      panels: { panels: [{ path: "src/a.ts", dir: "src" }] },
+      noteForm,
+    });
+  });
+
+  it("a split of the panel's file does not focus a line pressed in another file", () => {
+    const { active } = useUi.getState().panels;
+    resetUi({ path: "src/a.ts", dir: "src" });
+    useUi.setState({ panels: { active, panels: [{ id: active, path: "src/a.ts", dir: "src" }] } });
+    beginLineSelection("src/b.ts", "RIGHT", 5, false, active);
+    openSplitPanel("src/a.ts");
+    expect(useUi.getState()).toMatchObject({ path: "src/a.ts", focusLine: null });
+  });
+
   it("shift-extends from the focused line only within the same file", () => {
     useUi.setState({ focusLine: "RIGHT:2" });
     beginLineSelection("a.ts", "RIGHT", 5, true);

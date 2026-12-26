@@ -125,6 +125,17 @@ export const cancelNav = (): void => {
 };
 
 /**
+ * The reader chose what to look at. Where that changes nothing on screen (the file already open),
+ * the view subscription below sees no change, and a command still on its way would take them off it.
+ * Its cursor may name a target the pane never came to, so the next press starts from their place.
+ */
+export const readerChose = (): void => {
+  if (!current) return;
+  cancelNav();
+  if (useUi.getState().navCursor !== null) useUi.setState({ navCursor: null });
+};
+
+/**
  * Opens `tx`'s one request of `kind`: its `id` goes on the store's reveal or
  * restore request, and the pane or section that carries it out answers with
  * `ackRequest(id, ok)`. Opened before the caller changes anything. A request

@@ -565,7 +565,8 @@ const useExpandedMermaidGroupKeys = (
           state.composer.path === path)
           ? state.composer
           : null;
-      const nf = isActivePane && isTargetPath ? state.noteForm : null;
+      const nf =
+        isActivePane && isTargetPath && state.noteForm?.path === path ? state.noteForm : null;
       const restorePinKey =
         isActivePane &&
         !isCommit &&
@@ -1552,7 +1553,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
       (panelId ? state.panels.active !== panelId : false) ||
       (state.dir !== null &&
         (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path) ||
-      state.noteForm === null
+      state.noteForm?.path !== path
     ) {
       return null;
     }
@@ -2520,7 +2521,7 @@ const RenderedSplitRow = memo(function RenderedSplitRow({
       (panelId ? state.panels.active !== panelId : false) ||
       (state.dir !== null &&
         (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path) ||
-      state.noteForm === null
+      state.noteForm?.path !== path
     ) {
       return null;
     }
