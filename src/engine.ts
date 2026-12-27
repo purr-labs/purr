@@ -619,8 +619,8 @@ export const asReviewerRequestBody = (body: unknown): ReviewerRequestBody => {
  * format-validated against GitHub's own username charset (`isValidLogin`) so
  * a malformed login 400s here rather than surfacing as an opaque gh failure.
  * Validation runs before any offline check the route itself adds — the
- * standard 400-before-503 ordering (see the error-mapping comment on the
- * server's catch-all): a bad login is wrong whether or not GitHub is
+ * standard 400-before-503 ordering (see the error mapping's own comment,
+ * `answerFailure`): a bad login is wrong whether or not GitHub is
  * reachable, and reporting "you're offline" for it sends the user chasing
  * the wrong problem.
  */
@@ -791,7 +791,7 @@ const storedReview = (
 /**
  * The offline review payload: the last-known threads (or nothing) with the
  * PR's outbox merged in as `local` comments, flagged `offline` so the UI can
- * say so instead of presenting stale data as fresh. `signedIn` is the server's
+ * say so instead of presenting stale data as fresh. `signedIn` is the host's
  * set of signed-in owners (`IdentityContexts.signedIn`).
  */
 export const offlineReviewPayload = (
@@ -859,7 +859,7 @@ export const reviewPayload = async (
     /** The reader's own recent discards (see `recordPendingDiscard`). */
     pendingDiscards: Map<ChangeKey, number>;
     mergeOutbox?: boolean;
-    /** The server's signed-in owners (see `offlineReviewPayload`). */
+    /** The host's signed-in owners (see `offlineReviewPayload`). */
     signedIn: SignedInSet;
     /** What the PR's provider supports. */
     capabilities: ProviderCapabilities;
@@ -1166,12 +1166,12 @@ export interface EngineOptions {
   /**
    * Test hook: the file system the default `fileIdentityChoices` and `fileIdentityReach` stores
    * use. The single-identity guards (`test/routingSingleIdentity.test.ts`,
-   * `test/reachSingleIdentity.test.ts`) watch file access through it, so every store the server
+   * `test/reachSingleIdentity.test.ts`) watch file access through it, so every store the engine
    * builds must take it; one that reads the file through `node:fs` directly would go unseen.
    */
   jsonFs?: JsonFileSystem;
   /**
-   * Test hook: where the server looks its host's column up. Defaults to the providers' own
+   * Test hook: where the engine looks its host's column up. Defaults to the providers' own
    * columns (`providerCapabilities`); only tests pass another source.
    */
   capabilities?: CapabilitySource;
@@ -1238,7 +1238,7 @@ const asGhBody = (body: unknown): { ghAccount?: string } => {
 
 /**
  * The user id a body's identity key names on `host` (`userIdOfKey`), or a 400: the wire names an
- * identity only by its key, and the server keeps it by user id.
+ * identity only by its key, and the engine keeps it by user id.
  */
 const userIdOfBodyKey = (value: unknown, host: string): string => {
   if (typeof value !== "string" || value === "") {
@@ -1432,7 +1432,7 @@ export const statusBaseline = (session: GitHubSession): PrStatus => ({
  * `lifecycle` still carries whatever `gh` reports for the header tooltip
  * (§5.4's known F16 gap already covers that "current baseRefName" caveat).
  */
-/** The key a server's last-announced completed-run fingerprint is stored under, per PR and commit. */
+/** The key an engine's last-announced completed-run fingerprint is stored under, per PR and commit. */
 const fingerprintKey = (ref: PrRef, commit: string): string => `${legacyKey(ref)}@${commit}`;
 
 /** Deletes the keys `owns` selects from a per-PR controller map or set. */
@@ -1443,7 +1443,7 @@ const deleteKeys = (
   for (const key of keyed.keys()) if (owns(key)) keyed.delete(key);
 };
 
-/** A running server's session bindings, as tests drive them. */
+/** An engine's session bindings, as tests drive them. */
 export interface SessionIdentitiesHook {
   identityOf(ref: PrRef): SessionIdentity | undefined;
   /** The binding and its record alone (no per-PR reset): reproduces a race's outcome. */
@@ -1467,7 +1467,7 @@ export interface SessionIdentitiesHook {
   boundDepsOf(ref: PrRef): BoundDeps;
 }
 
-/** A running server's per-PR controller state, keyed by `legacyKey` (or `legacyKey@commit`), as tests inspect it. */
+/** An engine's per-PR controller state, keyed by `legacyKey` (or `legacyKey@commit`), as tests inspect it. */
 export interface ServerControllersHook {
   boundedAckTokens: Map<string, string>;
   lastCompletedFingerprints: Map<string, string>;
@@ -1876,7 +1876,7 @@ export interface RefreshViewerStateDeps {
   github: GitHub;
   baseChangeDeps?: BaseChangeDeps;
   scopeDeps?: ScopeDeps;
-  /** The server's "you" set, as every `ReviewDeps` carries it. */
+  /** The host's "you" set, as every `ReviewDeps` carries it. */
   youLogins: review.ReviewDeps["youLogins"];
   /** What the PR's provider supports, as every `ReviewDeps` carries it. */
   capabilities: ProviderCapabilities;
@@ -2393,7 +2393,7 @@ export const createEngine = async (
   });
   /**
    * The context a session belongs to: its account's, else the default (hand-built test
-   * sessions carry an account of their own; sessions the server builds always carry a context's).
+   * sessions carry an account of their own; sessions the engine builds always carry a context's).
    */
   const ctxOf = (session: GitHubSession): IdentityContext =>
     identities.forAccount(session.account) ?? identities.default;
@@ -2528,7 +2528,7 @@ export const createEngine = async (
 
   /**
    * Attaches `attach` to every pinned context, those built already and those built later;
-   * what it returns runs when the context retires or the server closes. (The default
+   * what it returns runs when the context retires or the engine closes. (The default
    * context's attachments are made where they always were.)
    */
   const eachPinnedContext = (attach: (ctx: IdentityContext) => () => void): void => {
