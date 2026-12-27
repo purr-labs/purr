@@ -25,6 +25,7 @@ import {
   requestSignal,
   sendJson,
   sendUntrustedBytes,
+  type RouteHandler,
 } from "./http.ts";
 import {
   OutcomeUnknownError,
@@ -53,6 +54,15 @@ import {
   asThreadReplyBody,
   asUndoBody,
 } from "./writeBodies.ts";
+import { createHostRegistry, describeChangeOn, type HostAnswers } from "./hostAnswers.ts";
+import {
+  asUiStatePatch,
+  CHANGE_INPUTS,
+  createInstallRoutes,
+  joinRoutes,
+  rejectedKeys,
+  StorageDisabledError,
+} from "./installRoutes.ts";
 import { createLocalChanges } from "./localChanges.ts";
 import {
   forgetOlderReviewPaging,
@@ -62,12 +72,7 @@ import {
 import { relationContext } from "./changeArtifacts.ts";
 import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
-import {
-  GITHUB_PROVIDER,
-  legacyKey,
-  legacyKeyAsGivenOfSlug,
-  refFromLegacyKey,
-} from "./providers/github/prKeys.ts";
+import { GITHUB_PROVIDER, legacyKey, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
 import { identityKey, userIdOfKey } from "./providers/github/identityKeys.ts";
 import { isDeepStrictEqual } from "node:util";
 import { NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
@@ -98,14 +103,11 @@ import {
   type RouteSnapshot,
 } from "./changeRoutes.ts";
 import {
-  requireBoolean,
   isRecord,
   NotFound,
   requireKnownRev,
-  requireNumber,
   requireRepoPath,
   requireString,
-  requireStringArray,
   scopeFor,
   splitOwnerRepo,
 } from "./routeReads.ts";
@@ -118,15 +120,12 @@ import { fileURLToPath } from "node:url";
 
 import {
   assetEntry,
-  canonicalPrRef,
   canonicalWebOrigin,
   isPlainHttps,
   isUrlShaped,
   isValidLogin,
-  parseGithubLink,
 } from "@purr/github-refs";
 import { camoEligibleHref, createCamoResolver, type CamoResolver } from "./camo.ts";
-import { mermaidFrameHeaders } from "@purr/mermaid-frame";
 import { createMermaidFrameDocument } from "./mermaidFrameRoute.ts";
 
 import * as git from "./git.ts";
@@ -312,13 +311,6 @@ import { createMergedBrowser, extractBrowseTarget, pickAllBrowseIdentity } from 
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
 import {
-  locatedPrText,
-  parsePrText,
-  prTextSubject,
-  resolvePrText,
-  wiredPrText,
-} from "./prResolve.ts";
-import {
   actingWithKeys,
   authWithKeys,
   browseWithKeys,
@@ -329,7 +321,6 @@ import {
   wireIdentities,
   githubWireRef,
   githubWireRefs,
-  type AskedPr,
 } from "./providers/github/wireKeys.ts";
 import * as diffSearch from "./diffSearch.ts";
 import { createPoller, defaultIntervalMs, type PrStatus, type QueueObservation } from "./poller.ts";
@@ -341,13 +332,7 @@ import {
   type MergeStarter,
 } from "./mergeOps.ts";
 import { createMergeOpReconciler, type MergeOpReconciler } from "./mergeOpReconciler.ts";
-import type { StorageJanitor, GcOptions } from "./storage.ts";
-import {
-  HISTORY_POLICIES,
-  effectiveHistoryPolicy,
-  isHistoryPolicy,
-  loadPolicy,
-} from "./storage.ts";
+import { effectiveHistoryPolicy, type StorageJanitor } from "./storage.ts";
 import type { Deepener } from "./deepen.ts";
 import { LaneBusyError } from "./fetchQueue.ts";
 import * as sessionCache from "./sessionCache.ts";
@@ -389,7 +374,7 @@ import {
   type ChangeRefusal,
   type Resolution,
   providerLabel,
-  resolveClassified,
+  servedWithoutAccount,
   wireRef,
   wireRefOrNull,
   type WireRef,
@@ -430,16 +415,10 @@ import {
 import { createInsightService, type InsightService } from "./dependencies/insight.ts";
 import { createOutbound } from "./dependencies/fetch.ts";
 import { createTtlCache } from "./dependencies/cache.ts";
-import {
-  currentWhitespaceMode,
-  isWhitespaceMode,
-  loadWhitespaceMode,
-  setWhitespaceMode,
-} from "./whitespaceMode.ts";
+import { currentWhitespaceMode, loadWhitespaceMode } from "./whitespaceMode.ts";
 import { ArtifactsUnavailableError, ArtifactVersionGoneError } from "./artifacts/errors.ts";
 import { createArtifactService } from "./artifacts/service.ts";
-import { PERMISSIONS_POLICY } from "./artifacts/frame.ts";
-import { accountIdentities, getUsagePayload, recordDisclosure, setOptOut } from "./usage.ts";
+import { accountIdentities } from "./usage.ts";
 import {
   type ArtifactSearchPayload,
   type AttachmentPayload,
@@ -462,21 +441,13 @@ import {
   type EnableAutoMergeResultPayload,
   type RebaseStackResultPayload,
   type UpdateBranchResultPayload,
-  type GcResult,
   type MarkBatchRequest,
   type MarkBatchResponse,
   type MentionablePayload,
   type MentionableUser,
   type MergeErrorPayload,
   type MergeResultPayload,
-  type OpenPrResult,
   type SearchPrsPayload,
-  type PrResolveBody,
-  type PrResolveResult,
-  type PresenceBody,
-  type PrActivityPayload,
-  type PrIdentitiesPayload,
-  type PrIdentity,
   type PrChecksPayload,
   type PrStatusPayload,
   type RecentPrsPayload,
@@ -485,17 +456,10 @@ import {
   type ReviewedResult,
   type UndoResult,
   type SessionPayload,
-  type StoragePayload,
-  type StoragePolicy,
-  type UsagePayload,
   type SubmitResult,
   type SyncStatusPayload,
-  type UiStateGlobalResult,
-  type UiStatePayload,
   type UiStatePrResult,
-  type UiStateSessionResult,
   type UserProfilePayload,
-  type WhitespaceModePayload,
   type DraftBody,
   type StateBody,
   type DescriptionPatchResult,
@@ -513,7 +477,6 @@ import {
   SNAPSHOT_SPECIAL_ROUTES,
   isHeaderSafeId,
   isIdentityTone,
-  isThemePref,
   parsePrApiPath,
   PROVIDER_UNREACHABLE_CODE,
   ARTIFACTS_UNAVAILABLE_CODE,
@@ -877,36 +840,6 @@ export const asLoginBody = (body: unknown): LoginBody => {
   const login = requireString(body.login, "login");
   if (!isValidLogin(login)) throw new BadRequest("login must be a valid GitHub username");
   return { login };
-};
-
-/**
- * A durable-UI-state patch body. Validation (shape, key names, size caps) lives
- * in src/uiState.ts so it is testable without HTTP; this maps its refusal to the
- * same 400 every other malformed body gets.
- */
-const asUiStatePatch = (body: unknown): uiStateStore.PatchCheck & { ok: true } => {
-  const checked = uiStateStore.validatePatch(body);
-  // Only a FATAL problem 400s — a non-object body, or one over the whole-patch
-  // caps. Individual bad keys ride along in `checked.rejected` and are reported
-  // to the client without costing their siblings (see `validatePatch`).
-  if (!checked.ok) throw new BadRequest(checked.error);
-  return checked;
-};
-
-const asWhitespaceModeBody = (body: unknown): WhitespaceModePayload => {
-  if (!isRecord(body) || !isWhitespaceMode(body.mode)) {
-    throw new BadRequest('mode must be "shown" or "hidden"');
-  }
-  return { mode: body.mode };
-};
-
-/** The `rejected` map for a response, omitted entirely when nothing was refused. */
-const rejectedKeys = (
-  ...maps: readonly Record<string, string>[]
-): { rejected?: Record<string, string> } => {
-  const rejected: Record<string, string> = {};
-  for (const map of maps) for (const [key, reason] of Object.entries(map)) rejected[key] = reason;
-  return Object.keys(rejected).length === 0 ? {} : { rejected };
 };
 
 /**
@@ -1514,58 +1447,6 @@ const profileAnswer = (
     ? { status: 404, body: { error: `no such user: ${login}` } }
     : { status: 200, body: profile };
 
-/** The most distinct keys ONE strip-wide `?prs=` request will serve —
- * `GET /api/activity` and `GET /api/prs/identity` share it, since they share
- * the parser and the same "the strip is user-driven, but nothing stops a
- * hand-edited query string" reasoning (see the activity route's own doc). The
- * client caps its restored strip at `MAX_RESTORED_TABS` (50), so a real strip
- * never reaches this. */
-export const MAX_PR_KEYS = 64;
-
-/**
- * The `?prs=<locator,locator,…>` convention both strip-wide routes take
- * (`GET /api/activity`, `GET /api/prs/identity`): each entry is a tab's locator, so a response
- * entry is keyed by the locator that was sent, with no parsing on the client.
- *
- * Deduplicated in request order and capped at `MAX_PR_KEYS`: entries past the cap are DROPPED
- * rather than 400'd (a hand-edited or buggy query string should still get an answer for the
- * strip's worth of tabs). Which change each locator names is the dispatcher's. A `,` never
- * appears in a locator, so it separates them.
- */
-export const splitPrKeys = (raw: string | null): string[] => {
-  if (!raw) return [];
-  const seen = new Set<string>();
-  for (const rawKey of raw.split(",")) {
-    const key = rawKey.trim();
-    if (!key || seen.has(key)) continue;
-    if (seen.size >= MAX_PR_KEYS) break;
-    seen.add(key);
-  }
-  return [...seen];
-};
-
-/**
- * `?refs=`: PR references as text names them (`owner/repo#n`, comma-separated), each a PR on the
- * served host. Text from a PR body is the client's to find but the server's to read: the answer
- * is keyed by the reference as sent. One that names no PR is skipped.
- */
-export const parseTextRefs = (raw: string | null): AskedPr[] => {
-  if (!raw) return [];
-  const parsed: AskedPr[] = [];
-  const seen = new Set<string>();
-  for (const rawRef of raw.split(",")) {
-    const value = rawRef.trim();
-    if (!value || seen.has(value)) continue;
-    seen.add(value);
-    if (seen.size > MAX_PR_KEYS) break;
-    const named = refFromLegacyKey(value);
-    // The PR as GitHub is asked for it: one canonical spelling, whatever case the text used.
-    const ref = named && canonicalPrRef(named);
-    if (ref) parsed.push({ locator: value, ref });
-  }
-  return parsed;
-};
-
 /**
  * `PUT /api/ui-state/pr/<locator>` (one encoded segment): durable UI state for one PR, the bucket
  * keyed by its locator. Matched on its own rather than through `parsePrPath`, because every
@@ -1855,19 +1736,6 @@ export interface StartServerOptions {
 }
 
 /**
- * `signal` is aborted when the client disconnects before its response is sent —
- * a cancelled fetch, a closed tab, an unmounted component. Handlers that queue
- * work on the user's behalf use it to drop that work; the rest ignore it.
- */
-type RouteHandler = (
-  url: URL,
-  body: unknown,
-  signal: AbortSignal,
-  req: IncomingMessage,
-  res: ServerResponse,
-) => unknown;
-
-/**
  * What one change request's admission leaves for the rest of the request: the GitHub PR it
  * named, the identity it resolved, its scoped read's guard and its write's operation and ledger
  * admission, which its error answer and its end read.
@@ -1895,49 +1763,6 @@ const githubRouteChange = (entry: SessionEntry, ref: PrRef, host: ChangeHost): R
   host,
 });
 
-/**
- * PR-scoped routes bound to a specific session snapshot (matrix §2).
- * Only bound when the request carries `snapshot=<id>`.
- */
-interface OpenBody {
-  ref: string;
-}
-
-/**
- * `PUT /api/presence`'s body: a window id, its update counter, its PR keys, and, once the window
- * has a choice, each tab's identity (`acting`: keys among `prs`, header-safe user ids).
- */
-export const asPresenceBody = (body: unknown): PresenceBody => {
-  if (!isRecord(body)) throw new BadRequest("expected { window, seq, prs }");
-  const { window, seq, prs, acting } = body;
-  if (typeof window !== "string" || window === "" || window.length > 100) {
-    throw new BadRequest("window must be a non-empty string of at most 100 characters");
-  }
-  if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0) {
-    throw new BadRequest("seq must be a non-negative integer");
-  }
-  if (
-    !Array.isArray(prs) ||
-    prs.length > 200 ||
-    !prs.every((pr): pr is string => typeof pr === "string" && pr.length <= 300)
-  ) {
-    throw new BadRequest("prs must be at most 200 strings");
-  }
-  if (acting === undefined) return { window, seq, prs };
-  if (!isRecord(acting) || Array.isArray(acting)) {
-    throw new BadRequest("acting must be an object of PR locators to identity keys");
-  }
-  const entries = Object.entries(acting);
-  const shown = new Set(prs);
-  const valid = entries.filter(
-    (entry): entry is [string, string] => shown.has(entry[0]) && isHeaderSafeId(entry[1]),
-  );
-  if (entries.length > 200 || valid.length !== entries.length) {
-    throw new BadRequest("acting must map at most 200 locators of prs to identity keys");
-  }
-  return { window, seq, prs, acting: Object.fromEntries(valid) };
-};
-
 /** `PUT …/acting`'s body: the identity the tab chose, and how far to remember it. */
 const asActingBody = (body: unknown, host: string): ByUserId<PrActingBody> => {
   if (!isRecord(body)) throw new BadRequest("expected { identityKey, remember? }");
@@ -1959,18 +1784,6 @@ const asForgetRememberedBody = (body: unknown, host: string): ByUserId<PrForgetR
     throw new BadRequest('scope must be "repo" or "owner"');
   }
   return { scope, userId };
-};
-
-const asOpenBody = (body: unknown): OpenBody => {
-  if (!isRecord(body)) throw new BadRequest("expected an object body");
-  return { ref: requireString(body.ref, "ref") };
-};
-
-/** `POST /api/prs/resolve`'s body: `{ text }`, at most 4096 characters. */
-const asResolveBody = (body: unknown): PrResolveBody => {
-  if (!isRecord(body) || typeof body.text !== "string") throw new BadRequest("expected { text }");
-  if (body.text.length > 4096) throw new BadRequest("text must be at most 4096 characters");
-  return { text: body.text };
 };
 
 /** `POST /api/asset-urls`: content images judged for no change, with no account. */
@@ -2049,84 +1862,6 @@ const asTokenBody = (body: unknown): { token: string } => {
   }
   return { token: body.token };
 };
-
-/** `idleDays`/`maxBytes` of `0` are the deliberate "never"/"unlimited" sentinels — never negative. */
-const requireNonNegativeInteger = (value: unknown, field: string): number => {
-  const number = requireNumber(value, field);
-  if (!Number.isInteger(number) || number < 0) {
-    throw new BadRequest(`${field} must be a non-negative integer`);
-  }
-  return number;
-};
-
-/**
- * `history` is OPTIONAL on the wire and validated against the four literals:
- * a client that only means to change a threshold (or one written before this
- * field existed) leaves the current value alone rather than resetting it to a
- * default it never asked for.
- */
-const asStoragePolicyBody = (body: unknown, current: StoragePolicy): StoragePolicy => {
-  if (!isRecord(body)) throw new BadRequest("expected an object body");
-  if (body.history !== undefined && !isHistoryPolicy(body.history)) {
-    throw new BadRequest(`history must be one of ${HISTORY_POLICIES.join(", ")}`);
-  }
-  return {
-    idleDays: requireNonNegativeInteger(body.idleDays, "idleDays"),
-    maxBytes: requireNonNegativeInteger(body.maxBytes, "maxBytes"),
-    history: body.history === undefined ? current.history : body.history,
-  };
-};
-
-interface GcBody {
-  dryRun: boolean;
-  idleDays?: number;
-  maxBytes?: number;
-  all?: boolean;
-  repos?: string[];
-}
-
-/**
- * `dryRun` is REQUIRED, not defaulted: a missing body (an empty POST) used
- * to fall back to `dryRun ?? false` — a bare `POST /api/storage/gc` with no
- * body silently ran a REAL apply. Forcing every caller to say which one
- * they meant makes that impossible; `SettingsStorage.tsx` and `purr gc`'s
- * HTTP-shaped calls (there are none today, but any future one) must send
- * `{ dryRun: true }` or `{ dryRun: false }` explicitly.
- */
-const asGcBody = (body: unknown): GcBody => {
-  if (!isRecord(body)) throw new BadRequest("expected an object body");
-  const result: GcBody = { dryRun: requireBoolean(body.dryRun, "dryRun") };
-  if (body.idleDays !== undefined) {
-    result.idleDays = requireNonNegativeInteger(body.idleDays, "idleDays");
-  }
-  if (body.maxBytes !== undefined) {
-    result.maxBytes = requireNonNegativeInteger(body.maxBytes, "maxBytes");
-  }
-  if (body.all !== undefined) result.all = requireBoolean(body.all, "all");
-  if (body.repos !== undefined) result.repos = requireStringArray(body.repos, "repos");
-  return result;
-};
-
-const asUsageBody = (body: unknown): { optOut: boolean } => {
-  if (!isRecord(body) || Array.isArray(body)) throw new BadRequest("expected an object body");
-  return { optOut: requireBoolean(body.optOut, "optOut") };
-};
-
-const asUsageNoticeBody = (body: unknown): { optOut?: boolean } => {
-  if (body === undefined || body === null || body === "") return {};
-  if (!isRecord(body) || Array.isArray(body)) throw new BadRequest("expected an object body");
-  if (body.optOut !== undefined) {
-    return { optOut: requireBoolean(body.optOut, "optOut") };
-  }
-  return {};
-};
-
-/** The three storage routes 503 with this when no janitor was wired in (see `StartServerOptions.storage`). */
-class StorageDisabledError extends Error {
-  constructor() {
-    super("storage lifecycle management is disabled for this server");
-  }
-}
 
 /** The two clone routes 503 with this when no `Deepener` was wired in. */
 class DeepenDisabledError extends Error {
@@ -2755,49 +2490,6 @@ const ACCOUNT_FREE = new WeakSet<ServerResponse>();
  */
 const answerWithoutAccount = (res: ServerResponse): void => {
   ACCOUNT_FREE.add(res);
-};
-
-/** A route's own inputs naming changes: what it reads, through its own validation. */
-interface ChangeInputs {
-  /** Whether the inputs are in the body (read before routing, so they are classified too). */
-  body?: true;
-  /** The texts naming changes, from the route's own parsers; throws as the route would. */
-  texts: (url: URL, body: unknown) => string[];
-}
-
-/** `url`'s `param`, when present: one text. */
-const paramOf = (url: URL, param: string): string[] => {
-  const value = url.searchParams.get(param);
-  return value ? [value] : [];
-};
-
-/**
- * The global routes that name changes, and the inputs each reads. A PR route names its change
- * by its path; every other route names none, and is never answered without the account.
- */
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: the change-naming inputs of each route
-const CHANGE_INPUTS: Readonly<Record<string, ChangeInputs>> = {
-  "GET /api/activity": {
-    texts: (url) => [...splitPrKeys(url.searchParams.get("prs")), ...paramOf(url, "active")],
-  },
-  "GET /api/prs/identity": {
-    texts: (url) => [
-      ...splitPrKeys(url.searchParams.get("prs")),
-      ...splitPrKeys(url.searchParams.get("refs")),
-    ],
-  },
-  "POST /api/pr/open": { body: true, texts: (_url, body) => [asOpenBody(body).ref] },
-  "POST /api/prs/resolve": {
-    body: true,
-    texts: (_url, body) => [prTextSubject(asResolveBody(body).text).subject],
-  },
-  "PUT /api/presence": {
-    body: true,
-    texts: (_url, body) => {
-      const { prs, acting } = asPresenceBody(body);
-      return prs.concat(Object.keys(acting ?? {}));
-    },
-  },
 };
 
 /** One stored identity as the auth answer and the tabs' choices show it. */
@@ -3431,9 +3123,6 @@ export const startServer = async ({
   mkdirSync(store.stateDir(), { recursive: true });
   loadWhitespaceMode();
   let mergeService: MergeService;
-  /** What Settings → Privacy shows: the heartbeat's payload, with this account's username. */
-  const usagePayloadNow = (): UsagePayload =>
-    getUsagePayload(process.env, accountIdentities(account));
   const deviceFlow = explicitDeviceFlow ?? createDeviceFlow({ account });
   // Bounded by the viewer verification timeout (`viewerTimeoutMs`, 10 s, in
   // createGitHubContext): requests must not race the initial verification
@@ -3895,20 +3584,9 @@ export const startServer = async ({
     id: ChangeId,
     onGitHub: (ref: PrRef) => Promise<Session | null>,
   ): Promise<Session | null> => (id.kind === "local" ? localChanges.open(id) : onGitHub(id.ref));
-  /**
-   * How `id` is served: whether it needs an account, the capabilities it is served (the one
-   * answer every ref, session payload, route gate and narrowing reads), and its provider's name.
-   * A local change is described by its provider's column (`LocalChanges.describe`); a GitHub PR,
-   * by the host's.
-   */
+  /** How `id` is served, as every ref, session payload and route gate reads it. */
   const describeChange = (id: ChangeId): ChangeDescription =>
-    id.kind === "local"
-      ? localChanges.describe(id)
-      : {
-          needsAccount: kindNeedsAccount(id.kind),
-          capabilities: hostCapabilities(),
-          providerName: GITHUB_PROVIDER_NAME,
-        };
+    describeChangeOn({ hosts, localChanges }, id);
   /** `id`'s ref as the server sends it, carrying how it is served (`describeChange`). */
   const wire = (id: ChangeId): WireRef => wireRef(id, describeChange(id));
   /** `ref`'s checks answer: what its poller last observed, as `checksAnswer` offers it. */
@@ -3922,69 +3600,6 @@ export const startServer = async ({
     scope: serverDisposerScope,
     unresolved: (ledger) => localChanges.needsRecovery(ledger),
   });
-  /**
-   * A local tab's part of a tab batch (`GET /api/activity`, `GET /api/prs/identity`), or undefined
-   * when its change can't be read now: another purr owns it, its provider fails, or its session is
-   * being let go or can't be rebuilt. The batch still answers every other tab. The tab keeps its
-   * saved identity, but shows no activity dot until a later poll answers it; its own requests
-   * name the failure once it is opened. Any other failure (outside a provider's own code, which
-   * `fromProvider` names as the provider's) is a bug: logged, and the tab left out all the same.
-   */
-  const batchPart = async <T>(locator: string, read: () => Promise<T>): Promise<T | undefined> => {
-    try {
-      return await read();
-    } catch (error) {
-      const expected =
-        error instanceof LocalProviderError ||
-        error instanceof OwnedElsewhereError ||
-        error instanceof OwnerBudgetError ||
-        error instanceof LocalSessionStaleError ||
-        error instanceof NotOwnerError;
-      // The locator is the request's: an argument, quoted, never part of the format string.
-      if (!expected) {
-        console.error("purr: %s was left out of a tab batch", JSON.stringify(locator), error);
-      }
-      return undefined;
-    }
-  };
-  /**
-   * `?prs=` dispatched locator by locator, in request order: GitHub's PRs and local changes. A
-   * locator that does not parse is a 400 (a client bug); one this server does not serve (another
-   * host, a change its provider does not find) is left out, as an inaccessible PR is, and so is
-   * one whose provider fails to look it up (`batchPart`).
-   */
-  const dispatchedPrKeys = async (raw: string | null): Promise<{ key: string; id: ChangeId }[]> => {
-    // Classified key by key at once, as locators only (text spellings are `?refs=`'s); only local
-    // providers' lookups are awaited, together.
-    const classified = splitPrKeys(raw).map((key) => ({
-      key,
-      named: changeDispatch.classifyLocator(key),
-    }));
-    const answered = await Promise.all(
-      classified.map(async ({ key, named }) => ({
-        key,
-        resolution: await batchPart(key, async () => resolveClassified(named)),
-      })),
-    );
-    const dispatched: { key: string; id: ChangeId }[] = [];
-    for (const { key, resolution } of answered) {
-      if (resolution === undefined) continue;
-      if ("refused" in resolution) {
-        if (resolution.refused.status === 400) throw new BadRequest("invalid PR locator in prs");
-        continue;
-      }
-      dispatched.push({ key, id: resolution.id });
-    }
-    return dispatched;
-  };
-  /** GitHub's PRs among dispatched keys, as GitHub's registries key them. */
-  const githubKeysOf = (dispatched: readonly { key: string; id: ChangeId }[]): AskedPr[] =>
-    dispatched.flatMap(({ key, id }) =>
-      id.kind === "github" ? [{ locator: key, ref: id.ref }] : [],
-    );
-  /** Whether `text` names a change served without an account (`classifiedNeedsAccount`). */
-  const servedWithoutAccount = (text: string): boolean =>
-    !classifiedNeedsAccount(changeDispatch.classifyLocator(text.trim()));
   const refreshViewerStateForEntry = (ref: PrRef, entry: SessionEntry) => {
     const { ctx, dispatch: ctxDispatch, scopeDeps: ctxScopeDeps } = servedAs(entry.session);
     return refreshViewerState(ref, entry, {
@@ -4959,7 +4574,6 @@ export const startServer = async ({
     scope: serverDisposerScope,
   });
   /** The Mermaid render frame's document, built once from the web build's frame script. */
-  const mermaidFrame = createMermaidFrameDocument(mermaidFrameScript);
   /** The tokens of the asset URLs minted for PRs (`POST …/asset-urls`), this process's own. */
   const assetTokens = createAssetTokens();
   /** Each identity context's camo resolver (`camo.ts`), cached in its scope, built on first use. */
@@ -8411,7 +8025,8 @@ export const startServer = async ({
       withSubjects(withYou(withNeedsAuthorising(authAnswerOfAccounts()))),
     );
 
-  const routes: Record<string, RouteHandler> = {
+  /** The routes one host answers: its boot, sign-in and accounts, its connection and its lists. */
+  const hostRoutes: Readonly<Record<string, RouteHandler>> = {
     "GET /api/boot": async (): Promise<BootPayload> => {
       const p = startPendingResolution();
       if (p) await p;
@@ -8724,158 +8339,12 @@ export const startServer = async ({
       }
     },
 
-    /** The Mermaid render frame's document, under its own policy (`@purr/mermaid-frame`). */
-    "GET /api/mermaid-frame": async (_url, _body, _signal, _req, res): Promise<void> => {
-      const frame = await mermaidFrame();
-      if (frame === null) {
-        const hint = 'the diagram renderer isn\'t built: run "bun run build:web"\n';
-        res.writeHead(503, {
-          "content-type": "text/plain; charset=utf-8",
-          "content-length": String(Buffer.byteLength(hint)),
-          "x-content-type-options": "nosniff",
-        });
-        res.end(hint);
-        return;
-      }
-      res.writeHead(200, {
-        "content-type": "text/html; charset=utf-8",
-        ...mermaidFrameHeaders(frame.csp, PERMISSIONS_POLICY),
-      });
-      res.end(frame.html);
-    },
-
     "GET /api/connectivity": (): ConnectivityPayload => {
       return {
         ...connectivity.snapshot(),
         outboxCount: outbox.outboxCount(hostStateDir(), identities.signedIn),
         lastSync: dispatch.getLastSync(),
       };
-    },
-
-    /**
-     * Server-Sent Events stream for push notifications (e.g. progressive move detection).
-     */
-    "GET /api/events": (url, _body, _signal, req, res): void => {
-      // A window names itself, so its stream holds the leases on the PRs it
-      // shows (`PUT /api/presence`) for as long as it is open, and a minute
-      // after (review-revision spec §2.5).
-      const window = url.searchParams.get("window");
-      const disconnect =
-        window && window.length <= 100 && !eventBroker.isClosed
-          ? owners.connect(window)
-          : undefined;
-      eventBroker.handleConnection(req, res, disconnect);
-    },
-
-    /** The PRs a window shows a tab for: the PRs it leases (spec §2.5). */
-    "PUT /api/presence": async (_url, body): Promise<{ ok: true }> => {
-      const presence = asPresenceBody(body);
-      const { window, seq } = presence;
-      // The wire names changes by locator and identities by key; ownership leases a change under
-      // its `changeKey`, and hints keep GitHub's own PR keys (`legacyKey`) and user ids. A locator
-      // this purr does not serve, or a key that names no identity here, is none of this purr's.
-      const resolved = await Promise.all(
-        presence.prs.map(async (value) => {
-          const resolution = await changeDispatch.resolveLocator(value);
-          return { value, id: "id" in resolution ? resolution.id : null };
-        }),
-      );
-      const idOf = new Map<string, ChangeId>();
-      for (const { value, id } of resolved) if (id) idOf.set(value, id);
-      const prs = [...new Set([...idOf.values()].map(changeKey))];
-      // Only GitHub's PRs have identities: a local change's hint is dropped.
-      const githubHints = Object.entries(presence.acting ?? {}).flatMap(([value, key]) => {
-        const id = idOf.get(value);
-        return id?.kind === "github" ? [[id, key] as const] : [];
-      });
-      const accepted = owners.lease(window, seq, prs);
-      // Its tab identities replace the window's hints only with a lease accepted (an older
-      // update changes nothing). With one stored identity they are ignored (spec §12) and the
-      // window's hints are cleared, as when `acting` is absent (its gate closed). A hint counts
-      // only while the identity it names is live and can act; it never builds a context. Only
-      // GitHub's PRs have identities: a local change's hint is dropped. An update naming no
-      // identity clears the hints with nothing to weigh, so the account is not read; one whose
-      // identities all name registered local changes says nothing of GitHub, so the window's
-      // hints stand.
-      const actingKeys = Object.keys(presence.acting ?? {});
-      if (accepted && actingKeys.length === 0) bindings.noteRemembered(window, new Map());
-      else if (accepted && !actingKeys.every(servedWithoutAccount)) {
-        const host = account.host().host;
-        const hinted = new Map(
-          githubHints.flatMap(([id, key]) => {
-            const named = userIdOfKey(key, host);
-            return "userId" in named ? [[legacyKey(id.ref), named.userId] as const] : [];
-          }),
-        );
-        bindings.noteRemembered(window, census().severalStored ? hinted : new Map());
-      }
-      // Any presence update: bindings no window shows, with no session and no flight, go,
-      // memory only (S4-05). A lease that lapsed without an update is caught here too.
-      bindings.evictIdle();
-      return { ok: true };
-    },
-
-    /**
-     * Durable UI state, read ONCE at web-app boot (before the store
-     * initialises, so the app never paints defaults and then snaps) and
-     * patched by the two PUTs below. See src/uiState.ts.
-     */
-    "GET /api/ui-state": (): UiStatePayload => {
-      const instance = uiStateStore.instanceKey(shell);
-      return uiStateStore.buckets(uiStateStore.load(instance), instance);
-    },
-
-    "GET /api/whitespace-mode": (): WhitespaceModePayload => ({ mode: currentWhitespaceMode() }),
-
-    "PUT /api/whitespace-mode": async (_url, body): Promise<WhitespaceModePayload> => {
-      const { mode } = asWhitespaceModeBody(body);
-      const before = currentWhitespaceMode();
-      await setWhitespaceMode(mode);
-      const after = currentWhitespaceMode();
-      if (before !== after) {
-        for (const ref of sessions.openRefs()) {
-          const session = sessions.peek?.(ref);
-          if (!session) continue;
-          pushViewedForModeFlip(session, before, after)
-            .then((flips) => pushImplicitViewed(session, ref, flips, true))
-            .catch((e) => {
-              console.error(
-                `purr: pushViewedForModeFlip failed: ${e instanceof Error ? e.message : String(e)}`,
-              );
-            });
-        }
-      }
-      return { mode: after };
-    },
-
-    "PUT /api/ui-state/global": (_url, body): UiStateGlobalResult => {
-      const state = uiStateStore.load(uiStateStore.instanceKey(shell));
-      const checked = asUiStatePatch(body);
-      const result = uiStateStore.patchGlobal(state, checked.patch);
-      uiStateStore.save(state);
-      if (
-        "theme" in checked.patch &&
-        !("theme" in result.rejected) &&
-        isThemePref(result.bucket.theme)
-      ) {
-        onThemeChange?.(result.bucket.theme);
-      }
-      return { global: result.bucket, ...rejectedKeys(checked.rejected, result.rejected) };
-    },
-
-    /**
-     * THIS instance's session — the open-tab strip. Scoped server-side by working
-     * directory, or one fixed key for the desktop app (see `instanceKey`), so
-     * two purr instances running at once keep their own strips instead of
-     * overwriting each other's, while still sharing the display prefs in `global`.
-     */
-    "PUT /api/ui-state/session": (_url, body): UiStateSessionResult => {
-      const instance = uiStateStore.instanceKey(shell);
-      const state = uiStateStore.load(instance);
-      const checked = asUiStatePatch(body);
-      const result = uiStateStore.patchSession(state, instance, checked.patch);
-      uiStateStore.save(state);
-      return { session: result.bucket, ...rejectedKeys(checked.rejected, result.rejected) };
     },
 
     // Shares the searcher's 30s cache (see `cachedRecents`): the finder opens by
@@ -8996,216 +8465,232 @@ export const startServer = async ({
       const viewer = await viewerLogin();
       return browseWithKeys(account.host().host, { rows, total, cursor, viewer, remote });
     },
+  };
 
-    /**
-     * The tab indicator's aggregated feed: one request for every open tab
-     * instead of one per tab, keyed by each tab's own `owner/repo#number`
-     * string (the same `prTabKey` the web client already computes for
-     * `?prs=<key,key,…>`). See `Poller.activity`'s doc for what reading this
-     * costs: it keeps an already-tracked key hot, exactly like any other
-     * PR-scoped request's `touch` would, but spends no `gh` call of its own
-     * and never seeds a ref that isn't tracked yet — a key that doesn't
-     * parse as `owner/repo#number` is a 400 (a client bug), but a
-     * well-formed key the poller has simply never observed answers with the
-     * same empty snapshot an untracked ref gets from `checks()`, not an
-     * error: the tab's own session queries are what actually start tracking.
-     * Capped and deduplicated at `MAX_PR_KEYS` by the shared `parsePrKeys`:
-     * the tab strip is user-driven, but nothing stops a hand-edited `?prs=`
-     * (or a client bug) from repeating a key or asking for far more than any
-     * real tab strip would ever hold — the cap keeps one request bounded, and
-     * deduping means a repeated key costs one `poller.activity()` call, not N.
-     */
-    "GET /api/activity": async (url): Promise<Record<string, PrActivityPayload>> => {
-      // `prs` and `active` are dispatched apart: GitHub's poller watches only GitHub's PRs, and
-      // a local change answers from its own session.
-      const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
-      poller.noteOpen(githubKeysOf(prs).map(({ ref }) => ref));
-      if (url.searchParams.has("active")) {
-        const rawActive = url.searchParams.get("active")?.trim();
-        // A local change whose provider fails is no GitHub PR either.
-        const active = rawActive
-          ? ((await batchPart(rawActive, () => changeDispatch.resolveLocator(rawActive))) ?? null)
-          : null;
-        if (rawActive && active !== null && "refused" in active && active.refused.status === 400) {
-          throw new BadRequest("invalid active PR locator");
+  /**
+   * Answers the routes of one host whose path names a user or a repository: a profile, a clone's
+   * history, a read of a repository. False, with nothing sent, for any other path or method.
+   */
+  const serveHostPattern = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    body: unknown,
+  ): Promise<boolean> => {
+    const userMatch = req.method === "GET" ? USER_PATH.exec(url.pathname) : null;
+    if (userMatch?.[1]) {
+      const login = loginOfSegment(userMatch[1]);
+      const { status, body: profile } = profileAnswer(login, await userProfile(login));
+      sendJson(res, status, profile);
+      return true;
+    }
+    const cloneMatch =
+      req.method === "GET" || req.method === "POST" ? CLONE_PATH.exec(url.pathname) : null;
+    if (cloneMatch?.[1] && cloneMatch[2]) {
+      const [, owner, name, deepenTail] = cloneMatch;
+      if (!isValidRepoSegment(owner) || !isValidRepoSegment(name)) {
+        throw new BadRequest(`invalid repo: ${owner}/${name}`);
+      }
+      // `GET` reads, `POST …/deepen` and `POST …/cancel` act.
+      const action = cloneAction(deepenTail);
+      if ((req.method === "POST") !== (action !== null)) return false;
+      if (!deepen) throw new DeepenDisabledError();
+      const ref = { owner: owner.toLowerCase(), repo: name.toLowerCase(), number: 0 };
+      const dir = cloneDirFor({ host: account.host().host, owner: ref.owner, repo: ref.repo });
+      const repo = `${ref.owner}/${ref.repo}`;
+      // 404, never a clone: the cache dir either exists or this repo has
+      // never been opened on this machine, and a poll must not create it.
+      if (!existsSync(dir)) {
+        sendJson(res, 404, {
+          error: `no cached clone for ${repo}`,
+          code: "clone_missing",
+        });
+        return true;
+      }
+      // `existsSync` was not enough. A cache SLOT can be a symlink to the
+      // user's own clone — a supported layout the janitor explicitly refuses
+      // to delete for exactly this reason — and `POST …/deepen` on one would
+      // have run a fetch job inside somebody's working repository. Both verbs
+      // are gated: purr never reports on, and never touches, a directory it
+      // did not create.
+      if (!isManagedCloneDir(dir)) {
+        sendJson(res, 409, {
+          error: `${repo}'s cache slot is not a clone purr created — purr never downloads history into a directory it does not own`,
+          code: "clone_unmanaged",
+        });
+        return true;
+      }
+      if (action === "cancel") {
+        sendJson(res, 200, await deepen.cancel(dir, repo));
+        return true;
+      }
+      sendJson(
+        res,
+        200,
+        action === "deepen"
+          ? await deepen.ensure(dir, repo, {
+              consented: true,
+              github: deepenClientOf(ref.owner, ref.repo),
+            })
+          : await deepen.state(dir, repo),
+      );
+      return true;
+    }
+    const reposMatch =
+      req.method === "GET" || req.method === "POST" ? REPOS_PATH.exec(url.pathname) : null;
+    if (reposMatch?.[1] && reposMatch[2] && reposMatch[3]) {
+      const [, ownerRaw, repoRaw, tail] = reposMatch;
+      if (!isValidRepoSegment(ownerRaw) || !isValidRepoSegment(repoRaw)) {
+        throw new BadRequest(`invalid repo: ${ownerRaw}/${repoRaw}`);
+      }
+      const owner = ownerRaw.toLowerCase();
+      const repo = repoRaw.toLowerCase();
+      // The clone as selected: a ready session's, the cache slot, the working directory or a
+      // saved path.
+      const select = async (): Promise<string | null> => {
+        let selected: string | null = null;
+        const matchingRefs = sessions
+          .openRefs()
+          .filter((r) => r.owner === owner && r.repo === repo);
+        for (const candidate of matchingRefs) {
+          const ready = sessions.peek(candidate);
+          if (ready) {
+            selected = ready.dir;
+            break;
+          }
         }
-        // A local change (or one not served here) is no GitHub PR the poller hurries.
-        poller.noteActivity(
-          active && "id" in active && active.id.kind === "github" ? active.id.ref : null,
-        );
-      } else {
-        poller.noteActivity(undefined);
-      }
-      const entries = await Promise.all(
-        prs.map(async ({ key, id }) => {
-          const activity: PrActivityPayload | undefined =
-            id.kind === "github"
-              ? {
-                  ...wireActivity(account.host().host, id.ref, poller.activity(id.ref)),
-                  ref: wire(id),
+        if (!selected) {
+          const cacheDir = cloneDirFor({ host: account.host().host, owner, repo });
+          if (existsSync(cacheDir)) {
+            selected = cacheDir;
+          } else if (matchingRefs[0]) {
+            const entry = await sessions.open(
+              matchingRefs[0],
+              boundDepsOf(await bindings.resolve(matchingRefs[0])),
+            );
+            selected = entry.session.dir;
+          } else {
+            const cwd = process.cwd();
+            if (
+              (await git.insideRepo()) &&
+              (await git.remoteRepoOf(cwd, account.host().host))?.toLowerCase() ===
+                `${owner}/${repo}`
+            ) {
+              selected = cwd;
+            } else {
+              for (const saved of store.listSessions(account.host().host)) {
+                if (
+                  saved.repo.toLowerCase() === `${owner}/${repo}` &&
+                  saved.repoPath &&
+                  existsSync(saved.repoPath)
+                ) {
+                  selected = saved.repoPath;
+                  break;
                 }
-              : await batchPart(key, () => localChanges.activity(id));
-          return activity === undefined ? null : ([key, activity] as const);
-        }),
-      );
-      return Object.fromEntries(entries.filter((entry) => entry !== null));
-    },
+              }
+            }
+          }
+        }
+        return selected;
+      };
+      await serveRepoRead(res, url, req.method, body, {
+        owner,
+        repo,
+        tail,
+        select,
+        change: changeOnHost({ owner, repo, number: 0 }),
+        producer: repoProducerSessionFor,
+        // A global read downloads with a reader of the repository's open PRs.
+        ensureHistory: historyDownload(`${owner}/${repo}`, () => deepenClientOf(owner, repo)),
+        rawCache: IMMUTABLE_BYTES_CACHE,
+      });
+      return true;
+    }
+    return false;
+  };
 
-    /**
-     * Every named tab's at-a-glance identity — title, author, state,
-     * branches — in ONE budget-gated GraphQL call (design
-     * `2026-09-03-tab-identity-design.md` §3). The tab strip's boot batch:
-     * without it, a restored tab that was never activated this launch has no
-     * way to learn its own title short of building its session, which is
-     * three `gh` subprocesses and (cold) a bare clone.
-     *
-     * Deliberately NOT a PR-scoped route (`parsePrPath`), so it never reaches
-     * `openTracked`: no session, no clone, no `poller.touch`. Same `?prs=`
-     * parser, dedupe and cap as `GET /api/activity` above. Never throws for a
-     * remote failure — the strip must paint whatever purr already has, so an
-     * offline/rate-limited/refused call answers 200 with saved titles and a
-     * `remote.status` that says why (`src/prIdentity.ts`).
-     */
-    "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> => {
-      // GitHub answers GitHub's PRs (and text references) in one batch; a local change answers from its provider.
-      const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
-      const asked = [...githubKeysOf(prs), ...parseTextRefs(url.searchParams.get("refs"))];
-      const locals = await Promise.all(
-        prs.map(async ({ key, id }) =>
-          id.kind === "local"
-            ? ([key, await batchPart(key, () => localChanges.identity(id))] as const)
-            : null,
-        ),
+  /** What the install's routes ask of the host: its own PRs and accounts, and no more. */
+  const answers: HostAnswers = {
+    host: account.host().host,
+    openTarget: () => ({
+      origin: account.host().web,
+      currentRepo: () => unadmittedRootGithub.currentRepoOrNull(),
+      resolveArgument: (argument) =>
+        resolveLaunchTarget(unadmittedRootGithub, argument, {
+          origin: account.host().web,
+          capabilities: hostCapabilities(),
+        }),
+    }),
+    describe: ({ kind }) => ({
+      needsAccount: kindNeedsAccount(kind),
+      capabilities: hostCapabilities(),
+      providerName: GITHUB_PROVIDER_NAME,
+    }),
+    noteOpen: (refs) => poller.noteOpen(refs),
+    activity: (asked, active) => {
+      poller.noteActivity(active);
+      return Object.fromEntries(
+        asked.map(({ locator, ref }) => [
+          locator,
+          wireActivity(account.host().host, ref, poller.activity(ref)),
+        ]),
       );
-      const localIdentities: Record<string, PrIdentity> = {};
-      for (const entry of locals) if (entry?.[1]) localIdentities[entry[0]] = entry[1];
-      if (asked.length === 0) {
-        // Local changes only: nothing of GitHub's is read.
-        return { identities: localIdentities, remote: { status: "ok", remaining: null } };
-      }
+    },
+    identity: async (asked) => {
       // One read per PR, however many spellings name it: each spelling gets its answer.
       const refs = new Map<string, PrRef>();
       for (const { ref } of asked) if (!refs.has(legacyKey(ref))) refs.set(legacyKey(ref), ref);
       poller.noteOpen([...refs.values()]);
-      const answered = wireIdentities(
-        account.host().host,
-        asked,
-        await prIdentities([...refs.values()]),
-      );
-      const byKey: Record<string, PrIdentity> = { ...answered.identities, ...localIdentities };
-      for (const { key, id } of prs) {
-        if (id.kind === "local") continue;
-        const identity = answered.identities[key];
-        if (identity) byKey[key] = { ...identity, ref: wire(id) };
+      return wireIdentities(account.host().host, asked, await prIdentities([...refs.values()]));
+    },
+    presence: (window, hints) => {
+      if (hints !== null) {
+        // With one stored identity they are ignored (spec §12) and the window's hints are
+        // cleared, as when it named none (its gate closed), for which the account is not read. A
+        // hint counts only while the identity it names is live and can act; it never builds a
+        // context. The bindings keep them by GitHub's own PR keys (`legacyKey`) and user ids.
+        const counted = hints.length > 0 && census().severalStored ? hints : [];
+        const hinted = counted.flatMap(({ ref, identityKey: key }) => {
+          const named = userIdOfKey(key, account.host().host);
+          return "userId" in named ? [[legacyKey(ref), named.userId] as const] : [];
+        });
+        bindings.noteRemembered(window, new Map(hinted));
       }
-      return { ...answered, identities: byKey };
+      // Any presence update: bindings no window shows, with no session and no flight, go,
+      // memory only (S4-05). A lease that lapsed without an update is caught here too.
+      bindings.evictIdle();
     },
-
-    /**
-     * Resolves free text to a canonical PR ref — parse only, NO session
-     * build. The session builds when the client's own `GET …/session`
-     * arrives (`openTracked`), off this response's critical path: a cold
-     * auto-clone takes tens of seconds and used to hold the selector (and
-     * its response) hostage for all of it. A build failure surfaces on that
-     * GET, which is exactly what the client's session-error escape watches.
-     */
-    "POST /api/pr/open": async (_url, body): Promise<OpenPrResult> => {
-      const { ref: text } = asOpenBody(body);
-      const located = await locatedPrText(text.trim(), (locator) =>
-        changeDispatch.resolveLocator(locator),
-      );
-      if (located !== undefined && "refused" in located) {
-        throw new ChangeRefusedError(located.refused);
+    whitespaceModeChanged: (before, after) => {
+      for (const ref of sessions.openRefs()) {
+        const session = sessions.peek?.(ref);
+        if (!session) continue;
+        pushViewedForModeFlip(session, before, after)
+          .then((flips) => pushImplicitViewed(session, ref, flips, true))
+          .catch((e) => {
+            console.error(
+              `purr: pushViewedForModeFlip failed: ${e instanceof Error ? e.message : String(e)}`,
+            );
+          });
       }
-      if (located !== undefined) return { ref: wire(located.id) };
-      // Bare numbers scope to gh's resolved base repo (upstream in a fork). A URL opens only when
-      // it is on the configured host's web origin, and an `/issues/N` link opens as PR N: GitHub
-      // serves a PR at its issue URL too, and a comment link the reader clicks is one the server
-      // confirmed a PR. Of the refusals, only a bare number's is named: "cannot parse: 42" sent
-      // users chasing the wrong problem.
-      const origin = account.host().web;
-      const issue = parseGithubLink(text.trim(), origin);
-      const read =
-        issue?.kind === "issue"
-          ? { ref: { owner: issue.owner, repo: issue.repo, number: issue.number } }
-          : await parsePrText(text, {
-              origin,
-              currentRepo: () => unadmittedRootGithub.currentRepoOrNull(),
-            });
-      if (read === undefined || !("ref" in read)) {
-        throw new BadRequest(
-          read?.refusal === "needs-repo" ? read.reason : `cannot parse PR reference: ${text}`,
-        );
-      }
-      const wired = wiredPrText(wireOrNull, account.host().host, read.ref);
-      if (!("ref" in wired)) throw new BadRequest(wired.reason);
-      return { ref: wired.ref };
     },
-
-    /**
-     * Text naming a PR (pasted text, a PR URL, a legacy `#pr=owner/repo/N` hash, a command-line
-     * argument) to a ref with its locator, or why none (`src/prResolve.ts`). Parse only, like
-     * `POST /api/pr/open`: no session is built.
-     */
-    "POST /api/prs/resolve": async (_url, body): Promise<PrResolveResult> => {
-      const { text } = asResolveBody(body);
-      return resolvePrText(text, {
-        host: () => account.host().host,
-        origin: () => account.host().web,
-        currentRepo: () => unadmittedRootGithub.currentRepoOrNull(),
-        resolveArgument: (argument) =>
-          resolveLaunchTarget(unadmittedRootGithub, argument, {
-            origin: account.host().web,
-            capabilities: hostCapabilities(),
-          }),
-        resolveLocator: (locator) => changeDispatch.resolveLocator(locator),
-        wire: wireOrNull,
-      });
-    },
-
-    /** Settings → Storage's data source (design §5), and `purr list`'s cache line. */
-    "GET /api/storage": async (): Promise<StoragePayload> => {
-      if (!storage) throw new StorageDisabledError();
-      return await storage.payload();
-    },
-
-    "PUT /api/storage/policy": async (_url, body): Promise<StoragePolicy> => {
-      if (!storage) throw new StorageDisabledError();
-      return storage.setPolicy(asStoragePolicyBody(body, loadPolicy()));
-    },
-
-    /**
-     * `dryRun` runs the SAME plan the real gc would, without touching the
-     * filesystem — Settings' "Clean up now" calls this first and shows the
-     * plan before calling again without it (design §3/§5).
-     */
-    "POST /api/storage/gc": async (_url, body): Promise<GcResult> => {
-      if (!storage) throw new StorageDisabledError();
-      const gcOptions: GcOptions = asGcBody(body);
-      return storage.gc(gcOptions);
-    },
-
-    /** Usage telemetry state and prospective payload (Settings → Privacy, first-run dialog). */
-    "GET /api/usage": async (): Promise<UsagePayload> => usagePayloadNow(),
-
-    "PUT /api/usage": async (_url, body): Promise<UsagePayload> => {
-      const { optOut } = asUsageBody(body);
-      const res = await setOptOut(optOut, process.env);
-      if (!res) throw new Error("failed to update usage settings");
-      return usagePayloadNow();
-    },
-
-    /**
-     * Records disclosure on dialog dismissal. With { optOut: true } ("Don't send"),
-     * both records disclosure and opts out in one call.
-     */
-    "POST /api/usage/notice": async (_url, body): Promise<UsagePayload> => {
-      const options = asUsageNoticeBody(body);
-      const ok = await recordDisclosure("gui", process.env, true, options);
-      if (!ok) throw new Error("failed to record usage notice disclosure");
-      return usagePayloadNow();
-    },
+    usageAccounts: () => accountIdentities(account),
   };
+  const hosts = createHostRegistry([answers]);
+  /** Every route that names no change in its path, by who answers it: the install, or one host. */
+  const routes = joinRoutes(
+    createInstallRoutes({
+      hosts,
+      dispatch: changeDispatch,
+      localChanges,
+      owners,
+      events: eventBroker,
+      storage,
+      mermaidFrame: createMermaidFrameDocument(mermaidFrameScript),
+      shell,
+      onThemeChange,
+    }),
+    hostRoutes,
+  );
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // A PR route answers as its bound identity (spec §8.3); everything else as the default.
@@ -9292,7 +8777,9 @@ export const startServer = async ({
     if (pathNamed !== null) localOnly = [!classifiedNeedsAccount(pathNamed)];
     else if (inputs && !(earlyBody && "error" in earlyBody)) {
       try {
-        localOnly = inputs.texts(url, earlyBody?.body).map(servedWithoutAccount);
+        localOnly = inputs
+          .texts(url, earlyBody?.body)
+          .map((text) => servedWithoutAccount(changeDispatch, text));
       } catch {
         localOnly = [];
       }
@@ -9300,7 +8787,7 @@ export const startServer = async ({
       // A UI-state bucket write names its change in the path, though no session serves it.
       try {
         const named = uiStatePrLocator(req.method, url.pathname);
-        if (named !== null) localOnly = [servedWithoutAccount(named)];
+        if (named !== null) localOnly = [servedWithoutAccount(changeDispatch, named)];
       } catch {
         localOnly = [];
       }
@@ -9406,7 +8893,7 @@ export const startServer = async ({
       if (earlyBody && "error" in earlyBody) throw earlyBody.error;
       if (earlyBody) body = earlyBody.body;
       else if (hasBody) body = await readBody(req);
-      const route = routes[`${req.method} ${url.pathname}`];
+      const route = routes.get(`${req.method} ${url.pathname}`);
       if (route) {
         const isAuthRoute = url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/");
         try {
@@ -9461,60 +8948,7 @@ export const startServer = async ({
         res.end(req.method === "HEAD" ? undefined : "not found");
         return;
       }
-      const userMatch = req.method === "GET" ? USER_PATH.exec(url.pathname) : null;
-      if (userMatch?.[1]) {
-        const login = loginOfSegment(userMatch[1]);
-        const { status, body: profile } = profileAnswer(login, await userProfile(login));
-        return sendJson(res, status, profile);
-      }
-      const cloneMatch =
-        req.method === "GET" || req.method === "POST" ? CLONE_PATH.exec(url.pathname) : null;
-      if (cloneMatch?.[1] && cloneMatch[2]) {
-        const [, owner, name, deepenTail] = cloneMatch;
-        if (!isValidRepoSegment(owner) || !isValidRepoSegment(name)) {
-          throw new BadRequest(`invalid repo: ${owner}/${name}`);
-        }
-        // `GET` reads, `POST …/deepen` and `POST …/cancel` act.
-        const action = cloneAction(deepenTail);
-        if ((req.method === "POST") !== (action !== null)) {
-          return await serveStatic(res, url.pathname, shell, shellPlatform);
-        }
-        if (!deepen) throw new DeepenDisabledError();
-        const ref = { owner: owner.toLowerCase(), repo: name.toLowerCase(), number: 0 };
-        const dir = cloneDirFor({ host: account.host().host, owner: ref.owner, repo: ref.repo });
-        const repo = `${ref.owner}/${ref.repo}`;
-        // 404, never a clone: the cache dir either exists or this repo has
-        // never been opened on this machine, and a poll must not create it.
-        if (!existsSync(dir)) {
-          return sendJson(res, 404, {
-            error: `no cached clone for ${repo}`,
-            code: "clone_missing",
-          });
-        }
-        // `existsSync` was not enough. A cache SLOT can be a symlink to the
-        // user's own clone — a supported layout the janitor explicitly refuses
-        // to delete for exactly this reason — and `POST …/deepen` on one would
-        // have run a fetch job inside somebody's working repository. Both verbs
-        // are gated: purr never reports on, and never touches, a directory it
-        // did not create.
-        if (!isManagedCloneDir(dir)) {
-          return sendJson(res, 409, {
-            error: `${repo}'s cache slot is not a clone purr created — purr never downloads history into a directory it does not own`,
-            code: "clone_unmanaged",
-          });
-        }
-        if (action === "cancel") return sendJson(res, 200, await deepen.cancel(dir, repo));
-        return sendJson(
-          res,
-          200,
-          action === "deepen"
-            ? await deepen.ensure(dir, repo, {
-                consented: true,
-                github: deepenClientOf(ref.owner, ref.repo),
-              })
-            : await deepen.state(dir, repo),
-        );
-      }
+      if (await serveHostPattern(req, res, url, body)) return;
       if (req.method === "PUT" && RETIRED_UI_STATE_PR_PATH.test(url.pathname)) {
         return sendJson(res, clientOutdatedRefusal.status, {
           error: clientOutdatedRefusal.error,
@@ -9536,75 +8970,6 @@ export const startServer = async ({
           ...rejectedKeys(checked.rejected, result.rejected),
         };
         return sendJson(res, 200, payload);
-      }
-      const reposMatch =
-        req.method === "GET" || req.method === "POST" ? REPOS_PATH.exec(url.pathname) : null;
-      if (reposMatch?.[1] && reposMatch[2] && reposMatch[3]) {
-        const [, ownerRaw, repoRaw, tail] = reposMatch;
-        if (!isValidRepoSegment(ownerRaw) || !isValidRepoSegment(repoRaw)) {
-          throw new BadRequest(`invalid repo: ${ownerRaw}/${repoRaw}`);
-        }
-        const owner = ownerRaw.toLowerCase();
-        const repo = repoRaw.toLowerCase();
-        // The clone as selected: a ready session's, the cache slot, the working directory or a
-        // saved path.
-        const select = async (): Promise<string | null> => {
-          let selected: string | null = null;
-          const matchingRefs = sessions
-            .openRefs()
-            .filter((r) => r.owner === owner && r.repo === repo);
-          for (const candidate of matchingRefs) {
-            const ready = sessions.peek(candidate);
-            if (ready) {
-              selected = ready.dir;
-              break;
-            }
-          }
-          if (!selected) {
-            const cacheDir = cloneDirFor({ host: account.host().host, owner, repo });
-            if (existsSync(cacheDir)) {
-              selected = cacheDir;
-            } else if (matchingRefs[0]) {
-              const entry = await sessions.open(
-                matchingRefs[0],
-                boundDepsOf(await bindings.resolve(matchingRefs[0])),
-              );
-              selected = entry.session.dir;
-            } else {
-              const cwd = process.cwd();
-              if (
-                (await git.insideRepo()) &&
-                (await git.remoteRepoOf(cwd, account.host().host))?.toLowerCase() ===
-                  `${owner}/${repo}`
-              ) {
-                selected = cwd;
-              } else {
-                for (const saved of store.listSessions(account.host().host)) {
-                  if (
-                    saved.repo.toLowerCase() === `${owner}/${repo}` &&
-                    saved.repoPath &&
-                    existsSync(saved.repoPath)
-                  ) {
-                    selected = saved.repoPath;
-                    break;
-                  }
-                }
-              }
-            }
-          }
-          return selected;
-        };
-        return await serveRepoRead(res, url, req.method, body, {
-          owner,
-          repo,
-          tail,
-          select,
-          change: changeOnHost({ owner, repo, number: 0 }),
-          producer: repoProducerSessionFor,
-          // A global read downloads with a reader of the repository's open PRs.
-          ensureHistory: historyDownload(`${owner}/${repo}`, () => deepenClientOf(owner, repo)),
-          rawCache: IMMUTABLE_BYTES_CACHE,
-        });
       }
       return await serveStatic(res, url.pathname, shell, shellPlatform);
     } catch (failed) {

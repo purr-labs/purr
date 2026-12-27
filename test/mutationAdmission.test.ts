@@ -272,7 +272,7 @@ void test("source-scan discipline: mutation handlers do not reference unadmitted
   const prRoutesStart = serverTs.indexOf("const githubHandlers: GitHubHandlers = {");
   assert.ok(prRoutesStart !== -1, "the change route handler tables must exist");
   const prRoutesEnd = serverTs.indexOf(
-    "const routes: Record<string, RouteHandler> = {",
+    "const hostRoutes: Readonly<Record<string, RouteHandler>> = {",
     prRoutesStart,
   );
   assert.ok(prRoutesEnd !== -1, "routes table must exist");

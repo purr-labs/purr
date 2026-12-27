@@ -1,0 +1,77 @@
+// What the routes this install answers ask of the hosts it serves. A request that names nothing,
+// or changes of several hosts, is answered above them (`installRoutes.ts`): each host answers for
+// its own part, through this one interface, and never sees another's.
+
+import type { PrActivityPayload, PrIdentitiesPayload, WhitespaceMode } from "@purr/api-types";
+import type { PrRef } from "@purr/github-refs";
+import type { UsageIdentity } from "@purr/usage-wire";
+import type { PrTextHost } from "./prResolve.ts";
+import type { ChangeDescription, ChangeId, GitHubChangeId } from "./providers/dispatch.ts";
+import type { LocalChanges } from "./localChanges.ts";
+import type { AskedPr } from "./providers/github/wireKeys.ts";
+
+/** The identity a window's tab shows a PR as, as the window names it. */
+export interface TabHint {
+  readonly ref: PrRef;
+  readonly identityKey: string;
+}
+
+/** One host, as far as the routes of the install ask it: only of its own PRs and accounts. */
+export interface HostAnswers extends PrTextHost {
+  /** How the host serves its PR `id`. */
+  describe(id: GitHubChangeId): ChangeDescription;
+  /** The tab strip shows `refs`, and none of the host's other PRs. */
+  noteOpen(refs: PrRef[]): void;
+  /**
+   * The activity of each PR `asked`, by its locator, as last observed: nothing is asked of the
+   * host for it. `active` is the PR the reader looks at, null when it is none of this host's,
+   * undefined when the request does not say.
+   */
+  activity(
+    asked: readonly AskedPr[],
+    active: PrRef | null | undefined,
+  ): Record<string, PrActivityPayload>;
+  /** The tab identities of the PRs `asked`, keyed as each was asked for. */
+  identity(asked: readonly AskedPr[]): Promise<PrIdentitiesPayload>;
+  /**
+   * After a presence update of `window`: its tabs' identities on this host become `hints` (one
+   * that names no identity here counts for nothing), or stay as they are when `hints` is null.
+   * Either way what no window shows any more is let go.
+   */
+  presence(window: string, hints: readonly TabHint[] | null): void;
+  /** The whitespace mode went from `before` to `after`: the host's open PRs follow. */
+  whitespaceModeChanged(before: WhitespaceMode, after: WhitespaceMode): void;
+  /** The host's accounts, as the usage report names them. */
+  usageAccounts(): UsageIdentity[];
+}
+
+/** The hosts this install serves. None is "the first" or a default. */
+export interface HostRegistry {
+  /** The host named `host`: of a change the dispatcher resolved, so one that is served. */
+  get(host: string): HostAnswers;
+  all(): readonly HostAnswers[];
+  /** The only host, for what names none; undefined when there are several. */
+  only(): HostAnswers | undefined;
+}
+
+export const createHostRegistry = (hosts: readonly HostAnswers[]): HostRegistry => ({
+  get: (host) => {
+    const named = hosts.find((answers) => answers.host === host);
+    if (named === undefined) throw new Error(`no host ${host} is served`);
+    return named;
+  },
+  all: () => hosts,
+  only: () => (hosts.length === 1 ? hosts[0] : undefined),
+});
+
+/**
+ * How `id` is served: whether it needs an account, the capabilities it is served (the one
+ * answer every ref, session payload, route gate and narrowing reads), and its provider's name.
+ * A local change is described by its provider's column (`LocalChanges.describe`); a PR, by its
+ * host.
+ */
+export const describeChangeOn = (
+  { hosts, localChanges }: { hosts: HostRegistry; localChanges: Pick<LocalChanges, "describe"> },
+  id: ChangeId,
+): ChangeDescription =>
+  id.kind === "local" ? localChanges.describe(id) : hosts.get(id.host).describe(id);

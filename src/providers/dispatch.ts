@@ -367,6 +367,12 @@ export const classifiedNeedsAccount = (classified: AccountClassified): boolean =
 export const resolveClassified = (classified: Classified): Resolution | Promise<Resolution> =>
   "lookup" in classified ? classified.lookup() : classified;
 
+/** Whether `text` names a change served without an account (`classifiedNeedsAccount`). */
+export const servedWithoutAccount = (
+  dispatch: Pick<ChangeDispatch, "classifyLocator">,
+  text: string,
+): boolean => !classifiedNeedsAccount(dispatch.classifyLocator(text.trim()));
+
 export interface ChangeDispatch {
   /**
    * `locator` as `resolveLocator` decides it, with nothing awaited: GitHub's and refused

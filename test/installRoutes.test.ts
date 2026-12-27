@@ -1,0 +1,557 @@
+// The routes the install answers, over two hosts made here: which host each is asked for, what it
+// is told, and how their answers become one. Both hosts have an `octo/smoke#1`. With one host,
+// `hostlessRoutes.test.ts` and each route's own tests pin the answers over HTTP.
+
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
+import type {
+  PrActivityPayload,
+  PrIdentitiesPayload,
+  PrIdentity,
+  RemoteSearchState,
+} from "@purr/api-types";
+import { createHostRegistry, type HostAnswers } from "../src/hostAnswers.ts";
+import { createInstallRoutes, joinRoutes, type InstallDeps } from "../src/installRoutes.ts";
+import { providerCapabilities } from "../src/providers/capabilities.ts";
+import {
+  changeKey,
+  ChangeRefusedError,
+  createChangeDispatch,
+  githubChangeRef,
+  type ChangeDispatch,
+  type LocalProviders,
+} from "../src/providers/dispatch.ts";
+import { BadRequest } from "../src/scope.ts";
+import { loadWhitespaceMode } from "../src/whitespaceMode.ts";
+import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
+import { withEnv } from "./helpers/env.ts";
+import { LOCAL_TEST_COLUMN, TEST_PROVIDER } from "./helpers/localProvider.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+
+const DOTCOM = "github.com";
+const GHE = "ghe.example.com";
+const SMOKE = { owner: "octo", repo: "smoke", number: 1 };
+const ON_DOTCOM = builtLocator(DOTCOM, SMOKE);
+const ON_GHE = builtLocator(GHE, SMOKE);
+const LOCAL = `${TEST_PROVIDER}:local:alone#1`;
+
+const AS_OF = "2026-12-27T09:00:00.000Z";
+const OK: RemoteSearchState = { status: "ok", remaining: 4000 };
+
+const titled = (title: string): PrIdentity => ({
+  title,
+  author: "alice",
+  state: "OPEN",
+  isDraft: false,
+  headRefName: "feature",
+  baseRefName: "main",
+  asOf: AS_OF,
+});
+
+const withHead = (headOid: string): PrActivityPayload => ({
+  updatedAt: AS_OF,
+  headOid,
+  checksOverall: "none",
+  events: [],
+});
+
+/** One provider of one change, `LOCAL`, that is never opened. */
+const PROVIDERS: LocalProviders = new Map([
+  [
+    TEST_PROVIDER,
+    {
+      capabilities: LOCAL_TEST_COLUMN,
+      lookup: async (_name: string, number: number) =>
+        number === 1
+          ? {
+              display: { owner: "local", repo: "alone" },
+              open: async () => assert.fail("the local change was opened"),
+            }
+          : null,
+    },
+  ],
+]);
+
+/** What a hand-made host was told, in order: the function, then what it was given. */
+type Told = [asked: string, ...given: unknown[]];
+
+/** A host named `host`, writing down what it is told; `over` replaces what it answers. */
+const handMade = (host: string, told: Told[], over: Partial<HostAnswers> = {}): HostAnswers => ({
+  host,
+  openTarget: () => ({
+    origin: `https://${host}`,
+    currentRepo: async () => "octo/smoke",
+    resolveArgument: async () => ({ ...SMOKE, number: 9 }),
+  }),
+  describe: () => ({
+    needsAccount: true,
+    capabilities: providerCapabilities(host),
+    providerName: host,
+  }),
+  noteOpen: (refs) => told.push([`${host} noteOpen`, refs]),
+  activity: (asked, active) => {
+    told.push([`${host} activity`, asked.map(({ locator }) => locator), active]);
+    return Object.fromEntries(asked.map(({ locator }) => [locator, withHead(`head on ${host}`)]));
+  },
+  identity: async (asked) => {
+    told.push([`${host} identity`, asked.map(({ locator }) => locator)]);
+    return {
+      identities: Object.fromEntries(asked.map(({ locator }) => [locator, titled(`on ${host}`)])),
+      remote: OK,
+      nextAttemptAt: null,
+    };
+  },
+  presence: (window, hints) => told.push([`${host} presence`, window, hints]),
+  whitespaceModeChanged: (before, after) => told.push([`${host} whitespace`, before, after]),
+  usageAccounts: () => [{ provider: "github", host, handle: null, company: null }],
+  ...over,
+});
+
+/** The dispatcher of a server of `hosts`: a locator goes to the one it names. */
+const dispatchOver = (
+  hosts: readonly string[],
+): Pick<ChangeDispatch, "classifyLocator" | "resolveLocator"> => {
+  const each = hosts.map((host) =>
+    createChangeDispatch({
+      providers: PROVIDERS,
+      host: () => host,
+      origin: () => `https://${host}`,
+    }),
+  );
+  const of = (locator: string): ChangeDispatch => {
+    const served = each.find((dispatch) => {
+      const named = dispatch.classifyLocator(locator);
+      return !("refused" in named) || named.refused.code !== "unserved-host";
+    });
+    return served ?? each[0]!;
+  };
+  return {
+    classifyLocator: (locator) => of(locator).classifyLocator(locator),
+    resolveLocator: (locator) => of(locator).resolveLocator(locator),
+  };
+};
+
+interface Setup {
+  /** What each host answers in place of `handMade`'s, by its name, in the order it is served. */
+  hosts?: Readonly<Record<string, Partial<HostAnswers>>>;
+  deps?: Partial<InstallDeps>;
+}
+
+/** The install's routes over hand-made hosts, both by default; `ask` runs one of them. */
+const install = (t: TestContext, { hosts = { [DOTCOM]: {}, [GHE]: {} }, deps }: Setup = {}) => {
+  withEnv(t, {
+    PURR_STATE_DIR: tmpDir(t, "purr-install-routes-state-"),
+    PURR_CACHE_DIR: tmpDir(t, "purr-install-routes-cache-"),
+  });
+  const told: Told[] = [];
+  const leases: unknown[] = [];
+  const routes = createInstallRoutes({
+    hosts: createHostRegistry(
+      Object.entries(hosts).map(([host, over]) => handMade(host, told, over)),
+    ),
+    dispatch: dispatchOver(Object.keys(hosts)),
+    localChanges: {
+      describe: () => ({
+        needsAccount: false,
+        capabilities: LOCAL_TEST_COLUMN,
+        providerName: TEST_PROVIDER,
+      }),
+      activity: async () => withHead("local head"),
+      identity: async () => titled("local"),
+    },
+    owners: {
+      connect: () => () => {},
+      lease: (...update) => {
+        leases.push(update);
+        return true;
+      },
+    },
+    events: { isClosed: false, handleConnection: () => {} },
+    storage: undefined,
+    mermaidFrame: async () => null,
+    shell: undefined,
+    onThemeChange: undefined,
+    ...deps,
+  });
+  const ask = async (
+    route: string,
+    { query = {}, body = {} }: { query?: Record<string, string>; body?: unknown } = {},
+  ): Promise<unknown> => {
+    const handler = routes[route];
+    assert.ok(handler, `no route ${route}`);
+    const url = new URL(`http://localhost${route.slice(route.indexOf(" ") + 1)}`);
+    for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
+    const req = new IncomingMessage(new Socket());
+    return await handler(url, body, new AbortController().signal, req, new ServerResponse(req));
+  };
+  return { ask, told, leases };
+};
+
+const badRequest = (message: RegExp) => (error: unknown) =>
+  error instanceof BadRequest && message.test(error.message);
+
+void test("a registry answers by name, all of them, and the only one when there is one", () => {
+  const [dotcom, ghe] = [handMade(DOTCOM, []), handMade(GHE, [])];
+  const both = createHostRegistry([dotcom, ghe]);
+  assert.equal(both.get(GHE), ghe);
+  assert.deepEqual(both.all(), [dotcom, ghe]);
+  assert.equal(both.only(), undefined, "no host stands for several");
+  assert.throws(() => both.get("elsewhere.example"), /no host elsewhere\.example is served/);
+  assert.equal(createHostRegistry([ghe]).only(), ghe);
+});
+
+void test("a route both the install and a host answer is refused by name", () => {
+  const answer = () => ({});
+  assert.throws(
+    () => joinRoutes({ "GET /api/a": answer, "GET /api/b": answer }, { "GET /api/b": answer }),
+    /GET \/api\/b is both an install route and a host route/,
+  );
+  const joined = joinRoutes({ "GET /api/a": answer }, { "GET /api/b": answer });
+  assert.deepEqual([...joined.keys()], ["GET /api/a", "GET /api/b"]);
+});
+
+void test("activity: each host is told and asked of its own PRs, and a local change of neither", async (t) => {
+  const { ask, told } = install(t);
+  const answered = await ask("GET /api/activity", {
+    query: { prs: [ON_GHE, LOCAL, ON_DOTCOM].join(","), active: ON_GHE },
+  });
+  assert.deepEqual(told, [
+    [`${DOTCOM} noteOpen`, [SMOKE]],
+    [`${GHE} noteOpen`, [SMOKE]],
+    [`${DOTCOM} activity`, [ON_DOTCOM], null],
+    [`${GHE} activity`, [ON_GHE], SMOKE],
+  ]);
+  assert.ok(typeof answered === "object" && answered !== null);
+  assert.deepEqual(Object.keys(answered), [ON_GHE, LOCAL, ON_DOTCOM], "in the order asked");
+  const heads = Object.fromEntries(
+    Object.entries(answered).map(([key, entry]) => [
+      key,
+      [entry.headOid, entry.ref?.locator, entry.ref?.providerName],
+    ]),
+  );
+  assert.deepEqual(heads, {
+    [ON_GHE]: [`head on ${GHE}`, ON_GHE, GHE],
+    [LOCAL]: ["local head", undefined, undefined],
+    [ON_DOTCOM]: [`head on ${DOTCOM}`, ON_DOTCOM, DOTCOM],
+  });
+});
+
+void test("activity: a host the request names nothing of is told of an empty strip", async (t) => {
+  for (const { query, active } of [
+    { query: { prs: LOCAL }, active: undefined },
+    { query: { prs: LOCAL, active: LOCAL }, active: null },
+    { query: { prs: LOCAL, active: "" }, active: null },
+  ]) {
+    const { ask, told } = install(t);
+    await ask("GET /api/activity", { query });
+    assert.deepEqual(told, [
+      [`${DOTCOM} noteOpen`, []],
+      [`${GHE} noteOpen`, []],
+      [`${DOTCOM} activity`, [], active],
+      [`${GHE} activity`, [], active],
+    ]);
+  }
+});
+
+void test("activity: an active that is no locator is refused after the strip is noted, before any host hears of it", async (t) => {
+  const { ask, told } = install(t);
+  await assert.rejects(
+    ask("GET /api/activity", { query: { prs: ON_GHE, active: "nonsense" } }),
+    badRequest(/invalid active PR locator/),
+  );
+  assert.deepEqual(told, [
+    [`${DOTCOM} noteOpen`, []],
+    [`${GHE} noteOpen`, [SMOKE]],
+  ]);
+});
+
+const identitiesOf = (payload: unknown): PrIdentitiesPayload => {
+  assert.ok(typeof payload === "object" && payload !== null && "identities" in payload);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the route's own answer
+  return payload as PrIdentitiesPayload;
+};
+
+void test("identity: the same owner, repo and number on two hosts are two answers", async (t) => {
+  const { ask, told } = install(t);
+  const answered = identitiesOf(
+    await ask("GET /api/prs/identity", { query: { prs: [ON_GHE, LOCAL, ON_DOTCOM].join(",") } }),
+  );
+  assert.deepEqual(told, [
+    [`${GHE} identity`, [ON_GHE]],
+    [`${DOTCOM} identity`, [ON_DOTCOM]],
+  ]);
+  const titles = Object.fromEntries(
+    Object.entries(answered.identities).map(([key, { title, ref }]) => [
+      key,
+      [title, ref?.locator, ref?.providerName],
+    ]),
+  );
+  assert.deepEqual(titles, {
+    [ON_GHE]: [`on ${GHE}`, ON_GHE, GHE],
+    [LOCAL]: ["local", undefined, undefined],
+    [ON_DOTCOM]: [`on ${DOTCOM}`, ON_DOTCOM, DOTCOM],
+  });
+});
+
+void test("identity: with no PR of any host, none is read", async (t) => {
+  const { ask, told } = install(t);
+  const answered = identitiesOf(await ask("GET /api/prs/identity", { query: { prs: LOCAL } }));
+  assert.deepEqual(told, []);
+  assert.deepEqual(answered.remote, { status: "ok", remaining: null });
+});
+
+/** A host whose identity batch is answered with `answer`'s fields over an empty one. */
+const saying = (answer: Partial<PrIdentitiesPayload>): Partial<HostAnswers> => ({
+  identity: async () => ({ identities: {}, remote: OK, ...answer }),
+});
+
+void test("identity: remote is the first that is not ok, in the order the request named the hosts", async (t) => {
+  const offline: RemoteSearchState = { status: "offline", remaining: 7 };
+  const limited: RemoteSearchState = { status: "rate-limited", remaining: 0 };
+  const remoteOf = async (dotcom: RemoteSearchState, ghe: RemoteSearchState, prs: string[]) => {
+    const { ask } = install(t, {
+      hosts: { [DOTCOM]: saying({ remote: dotcom }), [GHE]: saying({ remote: ghe }) },
+    });
+    return identitiesOf(await ask("GET /api/prs/identity", { query: { prs: prs.join(",") } }))
+      .remote;
+  };
+  assert.deepEqual(await remoteOf(offline, limited, [ON_DOTCOM, ON_GHE]), offline);
+  assert.deepEqual(await remoteOf(offline, limited, [ON_GHE, ON_DOTCOM]), limited);
+  assert.deepEqual(await remoteOf(OK, limited, [ON_DOTCOM, ON_GHE]), limited);
+  // All ok: the fewest requests left, one that doesn't know its own saying nothing.
+  const low: RemoteSearchState = { status: "ok", remaining: 12 };
+  const unknown: RemoteSearchState = { status: "ok", remaining: null };
+  assert.deepEqual(await remoteOf(OK, low, [ON_DOTCOM, ON_GHE]), low);
+  assert.deepEqual(await remoteOf(low, OK, [ON_DOTCOM, ON_GHE]), low);
+  assert.deepEqual(await remoteOf(unknown, OK, [ON_DOTCOM, ON_GHE]), OK);
+});
+
+void test("identity: what cannot be read is listed of both hosts, and tried again at the earliest", async (t) => {
+  const [early, late] = ["2026-12-27T10:00:00.000Z", "2026-12-27T11:00:00.000Z"];
+  const joined = async (
+    dotcom: Partial<PrIdentitiesPayload>,
+    ghe: Partial<PrIdentitiesPayload>,
+  ): Promise<PrIdentitiesPayload> => {
+    const { ask } = install(t, { hosts: { [DOTCOM]: saying(dotcom), [GHE]: saying(ghe) } });
+    return identitiesOf(
+      await ask("GET /api/prs/identity", { query: { prs: `${ON_DOTCOM},${ON_GHE}` } }),
+    );
+  };
+  assert.deepEqual(
+    await joined(
+      { inaccessible: [ON_DOTCOM], nextAttemptAt: late },
+      { inaccessible: [ON_GHE], nextAttemptAt: early },
+    ),
+    { identities: {}, remote: OK, inaccessible: [ON_DOTCOM, ON_GHE], nextAttemptAt: early },
+  );
+  assert.equal(
+    (await joined({ nextAttemptAt: null }, { nextAttemptAt: late })).nextAttemptAt,
+    late,
+  );
+  assert.equal(
+    (await joined({ nextAttemptAt: null }, { nextAttemptAt: null })).nextAttemptAt,
+    null,
+  );
+  assert.ok(!("nextAttemptAt" in (await joined({ nextAttemptAt: null }, {}))));
+});
+
+void test("identity: a host that fails is its own remote; the request fails only when every one does", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const broken: Partial<HostAnswers> = {
+    identity: async () => {
+      throw new Error("broken");
+    },
+  };
+  const query = { prs: `${ON_DOTCOM},${ON_GHE}` };
+  const one = install(t, { hosts: { [DOTCOM]: broken, [GHE]: {} } });
+  const answered = identitiesOf(await one.ask("GET /api/prs/identity", { query }));
+  assert.deepEqual(Object.keys(answered.identities), [ON_GHE]);
+  assert.deepEqual(answered.remote, { status: "error", remaining: null });
+  assert.equal(logged.mock.callCount(), 1);
+  assert.equal(logged.mock.calls[0]?.arguments[1], DOTCOM);
+
+  const both = install(t, { hosts: { [DOTCOM]: broken, [GHE]: broken } });
+  await assert.rejects(both.ask("GET /api/prs/identity", { query }), /broken/);
+});
+
+void test("identity: a reference without a host goes to the only host, and to none of several", async (t) => {
+  const query = { prs: ON_GHE, refs: "octo/smoke#2" };
+  const alone = install(t, { hosts: { [GHE]: {} } });
+  await alone.ask("GET /api/prs/identity", { query });
+  assert.deepEqual(alone.told, [[`${GHE} identity`, [ON_GHE, "octo/smoke#2"]]]);
+
+  const several = install(t);
+  const answered = identitiesOf(await several.ask("GET /api/prs/identity", { query }));
+  assert.deepEqual(several.told, [[`${GHE} identity`, [ON_GHE]]]);
+  assert.deepEqual(Object.keys(answered.identities), [ON_GHE]);
+});
+
+void test("presence: one lease for every change, and each host its own tabs' identities", async (t) => {
+  const { ask, told, leases } = install(t);
+  const [asOctocat, asHubot] = [
+    builtIdentityKey(DOTCOM, "U_octocat"),
+    builtIdentityKey(GHE, "U_hubot"),
+  ];
+  await ask("PUT /api/presence", {
+    body: {
+      window: "w1",
+      seq: 3,
+      prs: [ON_DOTCOM, LOCAL, ON_GHE],
+      acting: { [ON_DOTCOM]: asOctocat, [ON_GHE]: asHubot, [LOCAL]: asHubot },
+    },
+  });
+  const keys = [
+    changeKey(githubChangeRef(DOTCOM, SMOKE)),
+    LOCAL,
+    changeKey(githubChangeRef(GHE, SMOKE)),
+  ];
+  assert.deepEqual(leases, [["w1", 3, keys]]);
+  assert.deepEqual(told, [
+    [`${DOTCOM} presence`, "w1", [{ ref: SMOKE, identityKey: asOctocat }]],
+    [`${GHE} presence`, "w1", [{ ref: SMOKE, identityKey: asHubot }]],
+  ]);
+});
+
+void test("presence: hints are replaced on every host, or stand on every host", async (t) => {
+  const key = builtIdentityKey(DOTCOM, "U_octocat");
+  const prs = [ON_DOTCOM, ON_GHE, LOCAL];
+  const hintsAfter = async (
+    acting: Record<string, string> | undefined,
+    accepted = true,
+  ): Promise<unknown[]> => {
+    const { ask, told } = install(t, {
+      deps: { owners: { connect: () => () => {}, lease: () => accepted } },
+    });
+    await ask("PUT /api/presence", {
+      body: { window: "w1", seq: 1, prs, ...(acting && { acting }) },
+    });
+    assert.deepEqual(
+      told.map(([asked]) => asked),
+      [`${DOTCOM} presence`, `${GHE} presence`],
+      "each host is told of every update, to let idle bindings go",
+    );
+    return told.map(([, , hints]) => hints);
+  };
+  const hint = { ref: SMOKE, identityKey: key };
+  assert.deepEqual(await hintsAfter({ [ON_DOTCOM]: key }), [[hint], []], "none left on the other");
+  assert.deepEqual(await hintsAfter(undefined), [[], []], "naming none clears them");
+  assert.deepEqual(await hintsAfter({ [LOCAL]: key }), [null, null], "local alone: they stand");
+  assert.deepEqual(await hintsAfter({ [ON_DOTCOM]: key }, false), [null, null], "an older update");
+  assert.deepEqual(await hintsAfter(undefined, false), [null, null], "an older one naming none");
+});
+
+void test("presence: an identity on a PR no host serves still replaces the hints", async (t) => {
+  const { ask, told } = install(t);
+  const elsewhere = builtLocator("elsewhere.example", SMOKE);
+  await ask("PUT /api/presence", {
+    body: {
+      window: "w1",
+      seq: 1,
+      prs: [elsewhere],
+      acting: { [elsewhere]: builtIdentityKey(DOTCOM, "U_octocat") },
+    },
+  });
+  assert.deepEqual(told, [
+    [`${DOTCOM} presence`, "w1", []],
+    [`${GHE} presence`, "w1", []],
+  ]);
+});
+
+const locatorOf = (payload: unknown): unknown =>
+  typeof payload === "object" &&
+  payload !== null &&
+  "ref" in payload &&
+  typeof payload.ref === "object" &&
+  payload.ref !== null &&
+  "locator" in payload.ref
+    ? payload.ref.locator
+    : payload;
+
+/** Text that says which host its PR is on, and the PR it names. */
+const HOSTED: readonly (readonly [text: string, locator: string])[] = [
+  [ON_DOTCOM, ON_DOTCOM],
+  [ON_GHE, ON_GHE],
+  [LOCAL, LOCAL],
+  [`https://${DOTCOM}/octo/smoke/pull/1`, ON_DOTCOM],
+  [` https://${GHE}/octo/smoke/pull/1/files `, ON_GHE],
+];
+/** Text that names a PR on no host in particular. */
+const HOSTLESS = ["octo/smoke#1", "1", "feature/x"];
+const ELSEWHERE = "https://elsewhere.example/octo/smoke/pull/1";
+
+void test("pr/open: a locator and a URL go to their host; other text is refused with several", async (t) => {
+  const { ask } = install(t);
+  for (const [text, locator] of HOSTED) {
+    assert.equal(locatorOf(await ask("POST /api/pr/open", { body: { ref: text } })), locator);
+  }
+  const issue = `https://${GHE}/octo/smoke/issues/1`;
+  assert.equal(locatorOf(await ask("POST /api/pr/open", { body: { ref: issue } })), ON_GHE);
+  for (const text of [...HOSTLESS, ELSEWHERE]) {
+    await assert.rejects(
+      ask("POST /api/pr/open", { body: { ref: text } }),
+      badRequest(/^cannot parse PR reference: /),
+      text,
+    );
+  }
+  await assert.rejects(
+    ask("POST /api/pr/open", { body: { ref: builtLocator("elsewhere.example", SMOKE) } }),
+    ChangeRefusedError,
+  );
+});
+
+void test("prs/resolve: a locator and a URL go to their host; other text is refused with several", async (t) => {
+  const { ask } = install(t);
+  const resolve = (text: string) => ask("POST /api/prs/resolve", { body: { text } });
+  for (const [text, locator] of [...HOSTED, [`#pr=${encodeURIComponent(ON_GHE)}`, ON_GHE]]) {
+    assert.equal(locatorOf(await resolve(text)), locator);
+  }
+  const refusalOf = async (text: string): Promise<unknown> => {
+    const answered = await resolve(text);
+    assert.ok(typeof answered === "object" && answered !== null && "refusal" in answered, text);
+    return answered.refusal;
+  };
+  for (const text of [...HOSTLESS, "#pr=octo/smoke/1"]) {
+    assert.equal(await refusalOf(text), "unresolved", text);
+  }
+  assert.equal(await refusalOf(ELSEWHERE), "not-on-host");
+  assert.equal(await refusalOf("  "), "empty");
+});
+
+void test("text without a host is read on the only one", async (t) => {
+  const { ask } = install(t, { hosts: { [GHE]: {} } });
+  for (const text of ["octo/smoke#1", "1"]) {
+    assert.equal(locatorOf(await ask("POST /api/pr/open", { body: { ref: text } })), ON_GHE);
+    assert.equal(locatorOf(await ask("POST /api/prs/resolve", { body: { text } })), ON_GHE);
+  }
+  assert.equal(
+    locatorOf(await ask("POST /api/prs/resolve", { body: { text: "feature/x" } })),
+    builtLocator(GHE, { ...SMOKE, number: 9 }),
+  );
+});
+
+void test("a changed whitespace mode is told to every host, an unchanged one to none", async (t) => {
+  const { ask, told } = install(t);
+  loadWhitespaceMode();
+  t.after(() => loadWhitespaceMode());
+  await ask("PUT /api/whitespace-mode", { body: { mode: "shown" } });
+  assert.deepEqual(told, []);
+  await ask("PUT /api/whitespace-mode", { body: { mode: "hidden" } });
+  assert.deepEqual(told, [
+    [`${DOTCOM} whitespace`, "shown", "hidden"],
+    [`${GHE} whitespace`, "shown", "hidden"],
+  ]);
+});
+
+void test("the usage report shown holds the accounts of every host", async (t) => {
+  const { ask } = install(t);
+  const shown = await ask("GET /api/usage");
+  assert.ok(typeof shown === "object" && shown !== null && "payload" in shown);
+  const { payload } = shown;
+  assert.ok(typeof payload === "object" && payload !== null && "identities" in payload);
+  assert.deepEqual(payload.identities, [
+    { provider: "github", host: DOTCOM, handle: null, company: null },
+    { provider: "github", host: GHE, handle: null, company: null },
+  ]);
+});

@@ -36,25 +36,30 @@ const resolver = (currentRepo: string | null = "octo/smoke", changes = dispatch)
   /** Every read of the served host or origin. */
   const hostReads: string[] = [];
   const deps: PrResolveDeps = {
-    host: () => {
-      hostReads.push("host");
-      return GHE;
-    },
-    origin: () => {
-      hostReads.push("origin");
-      return ORIGIN;
-    },
-    currentRepo: () => {
-      calls.push("current repo");
-      return Promise.resolve(currentRepo);
-    },
-    resolveArgument: (text) => {
-      calls.push(text);
-      if (text === "feature/x") return Promise.resolve({ owner: "octo", repo: "smoke", number: 9 });
-      if (text === "zero-branch")
-        return Promise.resolve({ owner: "octo", repo: "smoke", number: 0 });
-      return Promise.reject(new Error(`no pull requests found for branch "${text}"`));
-    },
+    hostOf: () => ({
+      get host() {
+        hostReads.push("host");
+        return GHE;
+      },
+      openTarget: () => {
+        hostReads.push("origin");
+        return {
+          origin: ORIGIN,
+          currentRepo: () => {
+            calls.push("current repo");
+            return Promise.resolve(currentRepo);
+          },
+          resolveArgument: (text) => {
+            calls.push(text);
+            if (text === "feature/x")
+              return Promise.resolve({ owner: "octo", repo: "smoke", number: 9 });
+            if (text === "zero-branch")
+              return Promise.resolve({ owner: "octo", repo: "smoke", number: 0 });
+            return Promise.reject(new Error(`no pull requests found for branch "${text}"`));
+          },
+        };
+      },
+    }),
     resolveLocator: (locator) => changes.resolveLocator(locator),
     // As the server's `describeChange` answers: the provider's column, the host's for GitHub.
     wire: (id) =>

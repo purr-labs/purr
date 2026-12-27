@@ -21,6 +21,12 @@ export const NEUTRAL_SOURCES: readonly string[] = [
 export const LOCAL_SOURCES: readonly string[] = ["localChanges.ts"];
 
 /**
+ * The files of `src/` the routes the install answers are written in, whoever hosts the changes a
+ * request names, with the one interface they ask a host through.
+ */
+export const INSTALL_SOURCES: readonly string[] = ["installRoutes.ts", "hostAnswers.ts"];
+
+/**
  * The files of `src/` every provider's route handlers are written with: a request's admission,
  * scopes and body, its write's checks and operation id, its repo reads, and its answer.
  */
@@ -38,7 +44,6 @@ export const SHARED_SOURCES: readonly string[] = [
 
 /** Each file a route is served in, `server.ts` first, with its text. */
 export const serverSources = (): { readonly file: string; readonly source: string }[] =>
-  ["server.ts", ...NEUTRAL_SOURCES, ...LOCAL_SOURCES, ...SHARED_SOURCES].map((file) => ({
-    file,
-    source: readFileSync(join(SRC, file), "utf8"),
-  }));
+  ["server.ts", ...NEUTRAL_SOURCES, ...LOCAL_SOURCES, ...INSTALL_SOURCES, ...SHARED_SOURCES].map(
+    (file) => ({ file, source: readFileSync(join(SRC, file), "utf8") }),
+  );

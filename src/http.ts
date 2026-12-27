@@ -149,3 +149,16 @@ export const requestSignal = (res: ServerResponse): AbortSignal => {
   }
   return controller.signal;
 };
+
+/**
+ * `signal` is aborted when the client disconnects before its response is sent —
+ * a cancelled fetch, a closed tab, an unmounted component. Handlers that queue
+ * work on the user's behalf use it to drop that work; the rest ignore it.
+ */
+export type RouteHandler = (
+  url: URL,
+  body: unknown,
+  signal: AbortSignal,
+  req: IncomingMessage,
+  res: ServerResponse,
+) => unknown;

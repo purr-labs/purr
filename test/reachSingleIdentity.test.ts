@@ -14,7 +14,7 @@ import { join } from "node:path";
 import type { PresenceBody } from "@purr/api-types";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { IDENTITY_REACH_FILE } from "../src/reach.ts";
-import { asPresenceBody } from "../src/server.ts";
+import { asPresenceBody } from "../src/installRoutes.ts";
 import type { FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import type { PurrServer } from "../src/server.ts";

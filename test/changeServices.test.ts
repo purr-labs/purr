@@ -40,6 +40,7 @@ import { BindingGoneError } from "../src/scopedReadGuard.ts";
 import { sandboxProviders, TEST_PROVIDER } from "./helpers/localProvider.ts";
 import { withEnv } from "./helpers/env.ts";
 import {
+  INSTALL_SOURCES,
   LOCAL_SOURCES,
   NEUTRAL_SOURCES,
   serverSources,
@@ -340,31 +341,56 @@ const ofOneHost = (name: string): boolean =>
   HOSTS.includes(name) || name.startsWith("providers/github/");
 
 /**
- * What a module may take of a host's own: these names from this one file, no other name of it.
+ * What a module may take of a host's own: these names from these files, no other name of them.
  * An entry the module no longer takes fails, so the list only names what is used.
  */
-const TAKEN: Readonly<Record<string, { from: string; names: readonly string[]; why: string }>> = {
-  "changeOperations.ts": {
-    from: "githubTransport.ts",
-    names: ["MutationAttempt", "createMutationAttempt", "runWithMutationAttempt"],
-    why: "whether a write's request was sent is the transport's to say; it settles the operation id",
-  },
-  "requestScopes.ts": {
-    from: "github.ts",
-    names: ["GitHub"],
-    why: "a type: the caller hands in the client older reviews are paged with, a local change none",
-  },
+const TAKEN: Readonly<
+  Record<string, readonly { from: string; names: readonly string[]; why: string }[]>
+> = {
+  "changeOperations.ts": [
+    {
+      from: "githubTransport.ts",
+      names: ["MutationAttempt", "createMutationAttempt", "runWithMutationAttempt"],
+      why: "whether a write's request was sent is the transport's to say; it settles the operation id",
+    },
+  ],
+  "requestScopes.ts": [
+    {
+      from: "github.ts",
+      names: ["GitHub"],
+      why: "a type: the caller hands in the client older reviews are paged with, a local change none",
+    },
+  ],
+  "hostAnswers.ts": [
+    {
+      from: "providers/github/wireKeys.ts",
+      names: ["AskedPr"],
+      why: "a type: a PR a host is asked for, with what the request named it by",
+    },
+  ],
+  "installRoutes.ts": [
+    {
+      from: "providers/github/prKeys.ts",
+      names: ["refFromLegacyKey"],
+      why: "`?refs=` names a PR as text does, `owner/repo#n`: the one reader of that form",
+    },
+    {
+      from: "providers/github/wireKeys.ts",
+      names: ["AskedPr"],
+      why: "a type: as in hostAnswers.ts",
+    },
+  ],
 };
 
 /** Asserts that `file` imports nothing of a host's own (`also` included) but what `TAKEN` names. */
 const assertNoHost = (file: string, also: readonly string[] = []): void => {
-  const taken = TAKEN[file];
+  const taken = TAKEN[file] ?? [];
   const imports = [...namesImportedBy(file)].filter(
     ([name]) => ofOneHost(name) || also.includes(name),
   );
   assert.deepEqual(
     imports.map(([name, names]) => ({ from: name, names: [...names].toSorted() })),
-    taken === undefined ? [] : [{ from: taken.from, names: taken.names }],
+    taken.map(({ from, names }) => ({ from, names })),
     file,
   );
 };
@@ -378,6 +404,10 @@ void test("the neutral handlers reach a host through the change alone: no server
 
 void test("a local provider's changes are served with no server, engine, client or account", () => {
   for (const file of [...LOCAL_SOURCES, ...SHARED_SOURCES]) assertNoHost(file);
+});
+
+void test("the install's routes reach a host through what it answers alone: no client, account or session", () => {
+  for (const file of INSTALL_SOURCES) assertNoHost(file);
 });
 
 void test("every module that handles a change's requests is one the source scans read", () => {
@@ -399,7 +429,7 @@ void test("every module that handles a change's requests is one the source scans
 });
 
 void test("nothing the handlers import, types included, leads back to the server", () => {
-  const roots = [...LOCAL_SOURCES, "changeServices.ts"];
+  const roots = [...LOCAL_SOURCES, "changeServices.ts", "installRoutes.ts"];
   const cameFrom = new Map<string, string>(roots.map((file) => [file, ""]));
   const next = [...roots];
   for (let file = next.pop(); file !== undefined; file = next.pop()) {
@@ -411,7 +441,7 @@ void test("nothing the handlers import, types included, leads back to the server
   }
   // Not vacuous: the walk follows types (`changeRoutes.ts` names the client's) and values.
   assert.ok(cameFrom.has("github.ts") && cameFrom.has("git.ts"));
-  for (const file of [...NEUTRAL_SOURCES, ...SHARED_SOURCES])
+  for (const file of [...NEUTRAL_SOURCES, ...INSTALL_SOURCES, ...SHARED_SOURCES])
     assert.ok(cameFrom.has(file), `${file} is not one of its modules`);
   for (const name of ["server.ts", "engine.ts", "launch.ts"]) {
     const path: string[] = [];
