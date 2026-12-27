@@ -13,6 +13,7 @@ import type {
   NameObservation,
   Side,
 } from "@purr/api-types";
+import { changedRowsOf, type ChangedRows } from "./changedRows.ts";
 import { recordReadIncomplete } from "./readCollector.ts";
 import * as git from "./git.ts";
 import { historyGeneration } from "./historyGeneration.ts";
@@ -770,12 +771,12 @@ const compute = async (
     return added;
   };
 
-  /** The lines All changes shows as added to the head file at `path`: null when it does not list the file. */
-  const addedInPr = memoAsync(async (path: string): Promise<ReadonlySet<number> | null> => {
+  /** The changed lines All changes shows of the head file at `path`: null when it does not list the file. */
+  const changedInPr = memoAsync(async (path: string): Promise<ChangedRows | null> => {
     const load = await scopeDiffLoad(session, await scopeRevs(session, "head"), "shown");
     if (!load.cached) complete = false;
     const file = load.files.find((f) => f.path === path && f.status !== "removed");
-    return file ? changedLinesOf(file).add : null;
+    return file ? changedRowsOf(file.hunks) : null;
   });
 
   /**
@@ -783,7 +784,7 @@ const compute = async (
    * look at when a reviewed removal may have come back and nothing says where.
    */
   const unseenIn = memoAsync(async (file: DiffFileInput): Promise<number[]> => {
-    const inPr = file.path ? await addedInPr.get(file.path) : null;
+    const inPr = file.path ? (await changedInPr.get(file.path))?.added : null;
     const lines = file.blob ? await linesOf(file.blob) : null;
     return [...changedLinesOf(file).add].filter(
       (n) => !inPr?.has(n) && !isStructural(lines?.[n - 1] ?? ""),
@@ -1003,6 +1004,16 @@ const compute = async (
     if (!read) return null;
     blobsAtRev.set(rev, read);
   }
+
+  /** The file's blob in the PR's base; null when the base has none, or git did not say. */
+  const blobInBase = async (id: string): Promise<string | null> => {
+    const path = basePathOf(id);
+    if (path === null) return null;
+    const read =
+      blobsAtRev.get(base)?.get(path) ?? (await blobsFor(session, base, [path]))?.get(path);
+    if (read === undefined) complete = false;
+    return read === undefined || read === ABSENT_BLOB ? null : read;
+  };
 
   const entries: ChangedSinceReviewEntry[] = [];
   const outstanding = new Map<string, number>();
@@ -1316,8 +1327,12 @@ const compute = async (
       note(keptLines[it.kind], blob, it.line);
     }
     if (only === undefined && kept.length === 0) continue;
+    const headFile = nowPath.get(id);
+    const baseBlob = await blobInBase(id);
     const runs = await removalRunsOf({
       H,
+      changed: headFile == null ? null : await changedInPr.get(headFile),
+      inBase: async (blob, line) => (baseBlob === null ? null : mapVia(blob, baseBlob, line)),
       lines: [...standing, ...cleared],
       standing: new Set(kept),
       identityOf: (mark) => recordIdentity(inc, mark) ?? id,

@@ -11,6 +11,7 @@ import type {
   RemovalPlacement,
 } from "@purr/api-types";
 
+import type { ChangedRows, RowRef } from "./changedRows.ts";
 import type { Item } from "./changedSinceReview.ts";
 import { mergeIntervals } from "./marks.ts";
 import { isStructural } from "./replacedLines.ts";
@@ -41,6 +42,10 @@ export interface RemovalRun {
 export interface RunsInput {
   /** The file's blob at head. */
   H: string;
+  /** Its changed lines in All changes, or null when All changes does not list it. */
+  changed: ChangedRows | null;
+  /** The line of the PR's base that `line` of `blob` is, or null. */
+  inBase: (blob: string, line: number) => Promise<number | null>;
   /** Every line a review raised, the reviewed ones included. */
   lines: readonly Item[];
   /** The ones among them that stand, each once. */
@@ -58,6 +63,9 @@ export interface RunsInput {
 }
 
 const FIRST_LINE_MAX = 200;
+
+/** How many unchanged lines may lie between an item and the changed line it belongs to. */
+const OWNER_REACH = 3;
 
 const hashOf = (parts: Iterable<string>): string => {
   const hash = createHash("sha256");
@@ -125,13 +133,21 @@ interface Run {
   positions: Position[];
 }
 
+/** Whether All changes shows a line `hunk` put in: without one there is no new line to read. */
+const isReplacedIn = (hunk: LineMapHunk, { changed }: RunsInput): boolean => {
+  for (let n = hunk.toStart; n < hunk.toStart + hunk.toCount; n++) {
+    if (changed?.added.has(n)) return true;
+  }
+  return false;
+};
+
 /** What a line is on its own; null for brackets and blanks, which go with the line beside them. */
 const kindOf = async (p: Position, input: RunsInput): Promise<RemovalKind | null> => {
   if (p.items[0]!.kind === "undone") return p.items[0]!.sure ? "back" : "check";
   const text = await input.textOf(p.blob);
   if (isStructural(text?.[p.line - 1] ?? "")) return null;
   const hunk = await input.lostHunk(p.blob, p.line);
-  if (hunk === null || hunk.toCount === 0) return "removed";
+  if (hunk === null || !isReplacedIn(hunk, input)) return "removed";
   return (await input.isDropped(p.blob, p.line, hunk)) ? "removed" : "rewritten";
 };
 
@@ -157,16 +173,27 @@ const runsOf = async (positions: readonly Position[], input: RunsInput): Promise
     runs.map(async ({ kind, positions: own }) => {
       if (kind !== null) return { kind, positions: own };
       const hunk = await input.lostHunk(own[0]!.blob, own[0]!.line);
-      return { kind: hunk && hunk.toCount > 0 ? "rewritten" : "removed", positions: own };
+      return { kind: hunk && isReplacedIn(hunk, input) ? "rewritten" : "removed", positions: own };
     }),
   );
 };
 
-const headLineOf = async (run: Run, { H, lostHunk }: RunsInput): Promise<number> => {
-  const last = run.positions.at(-1)!;
-  const hunk = H === ABSENT_BLOB ? null : await lostHunk(last.blob, last.line);
-  if (hunk === null) return 1;
-  return hunk.toCount > 0 ? hunk.toStart : hunk.toStart + 1;
+/**
+ * The row a lost run goes above. Followed only to the end of the hunk that lost it: a deleted base
+ * line it stood above comes first; else the hunk's new lines, any of which may have taken its
+ * place, so the first; else the line after the hunk.
+ */
+const rowAbove = async (run: Run, input: RunsInput): Promise<RowRef> => {
+  const { blob, line } = run.positions.at(-1)!;
+  const hunk = input.H === ABSENT_BLOB ? null : await input.lostHunk(blob, line);
+  if (hunk === null) return { side: "RIGHT", line: 1 };
+  if (input.changed && input.changed.deletedBefore.size > 0) {
+    for (let x = line + 1; x < hunk.fromStart + hunk.fromCount; x++) {
+      const old = await input.inBase(blob, x);
+      if (old !== null && input.changed.deletedBefore.has(old)) return { side: "LEFT", line: old };
+    }
+  }
+  return { side: "RIGHT", line: hunk.toCount > 0 ? hunk.toStart : hunk.toStart + 1 };
 };
 
 const placementsOf = async (
@@ -174,14 +201,18 @@ const placementsOf = async (
   left: number,
   input: RunsInput,
 ): Promise<RemovalPlacement[]> => {
-  const placeAt = (line: number): Omit<RemovalPlacement, "look" | "left"> => ({
-    key: `RIGHT:${String(line)}`,
-    above: { side: "RIGHT", line },
-    headLine: line,
-    owner: null,
+  const { changed } = input;
+  const placeAt = (above: RowRef, owner: RowRef | null) => ({
+    key: `${above.side}:${String(above.line)}`,
+    above,
+    headLine:
+      above.side === "RIGHT" ? above.line : (changed?.deletedBefore.get(above.line) ?? above.line),
+    owner,
   });
   if (run.kind === "removed" || run.kind === "rewritten") {
-    return [{ ...placeAt(await headLineOf(run, input)), look: [], left }];
+    const above = await rowAbove(run, input);
+    const owner = input.H === ABSENT_BLOB ? null : (changed?.nearest(above, OWNER_REACH) ?? null);
+    return [{ ...placeAt(above, owner), look: [], left }];
   }
   // Lines of one block that moved share a list: each list once.
   const lists = new Set(run.positions.map((p) => (p.standing ?? p.items[0]!).now));
@@ -190,7 +221,11 @@ const placementsOf = async (
     look.map(async ([start, end]) => {
       let uncovered = 0;
       for (let n = start; n <= end; n++) if (!(await input.isCovered(n))) uncovered++;
-      return { ...placeAt(start), look: [[start, end]], left: uncovered };
+      const above: RowRef = { side: "RIGHT", line: start };
+      const owner = changed?.added.has(start)
+        ? above
+        : (changed?.nearest(above, OWNER_REACH) ?? null);
+      return { ...placeAt(above, owner), look: [[start, end]], left: uncovered };
     }),
   );
 };
