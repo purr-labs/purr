@@ -1,8 +1,11 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { join } from "node:path";
 
 import { remoteRepoOf, remoteUrlFor } from "../src/git.ts";
+import { withEnv } from "./helpers/env.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
+import { recordGitSpawns } from "./helpers/gitSpawnLog.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const cloneOf = (t: TestContext, url: string): string => {
@@ -43,6 +46,12 @@ const cases: [url: string, host: string, expected: string | null][] = [
   ["git@github.com:octo/smoke/", "github.com", "octo/smoke"],
   // An ssh user `parseRepoUrl` does not read: never taken for a repository of the host asked for.
   ["a+b@github.com:octo/smoke.git", "github.com", null],
+  // Over ssh to an absolute path: the host is the one before the colon.
+  ["git@github.com:/octo/smoke.git", "github.com", "octo/smoke"],
+  ["git@evil.example:/srv/github.com/octo/smoke.git", "github.com", null],
+  ["nas:/srv/git/github.com/octo/smoke.git", "github.com", null],
+  ["evil.example:/github.com/octo/smoke", "github.com", null],
+  ["ssh://git@evil.example/github.com/octo/smoke.git", "github.com", null],
   // A local mirror, laid out as host/owner/repo.
   ["/srv/github.com/octo/smoke.git", "github.com", "octo/smoke"],
   ["/srv/github.com/octo/smoke.git/", "github.com", "octo/smoke"],
@@ -100,4 +109,54 @@ void test("the URL a cache clone is made with is its host's, and reads back as i
   const url = remoteUrlFor("octo/smoke", "ghe.example:8443");
   assert.equal(url, "https://ghe.example:8443/octo/smoke.git");
   assert.equal(await remoteRepoOf(cloneOf(t, url), "ghe.example:8443"), "octo/smoke");
+});
+
+const rewrites: [what: string, origin: string, base: string, insteadOf: string][] = [
+  [
+    "a caching mirror in place of github.com",
+    "https://github.com/octo/smoke.git",
+    "https://git-cache.example/github.com/",
+    "https://github.com/",
+  ],
+  [
+    "a mirror that names no host",
+    "https://github.com/octo/smoke.git",
+    "/srv/mirrors/",
+    "https://github.com/",
+  ],
+  ["a prefix that stands for github.com", "gh:octo/smoke", "https://github.com/", "gh:"],
+];
+
+for (const [what, origin, base, insteadOf] of rewrites) {
+  void test(`a git config rewriting URLs keeps a clone's repository: ${what}`, async (t) => {
+    const config = join(tmpDir(t, "purr-rewrite-"), "gitconfig");
+    builderGit("config", "-f", config, `url.${base}.insteadOf`, insteadOf);
+    const dir = cloneOf(t, origin);
+    withEnv(t, { GIT_CONFIG_GLOBAL: config });
+    assert.equal(await remoteRepoOf(dir, "github.com"), "octo/smoke");
+    assert.equal(await remoteRepoOf(dir, "ghe.example"), null);
+  });
+}
+
+void test("of several configured URLs, the first names the repository", async (t) => {
+  const config = join(tmpDir(t, "purr-rewrite-"), "gitconfig");
+  builderGit("config", "-f", config, "url./srv/mirrors/.insteadOf", "https://github.com/");
+  const dir = cloneOf(t, "https://github.com/octo/smoke.git");
+  builderGit(
+    "-C",
+    dir,
+    "config",
+    "--add",
+    "remote.origin.url",
+    "https://github.com/octo/other.git",
+  );
+  withEnv(t, { GIT_CONFIG_GLOBAL: config });
+  assert.equal(await remoteRepoOf(dir, "github.com"), "octo/smoke");
+});
+
+void test("the configured URL is read only when the one git uses names no repository", async (t) => {
+  const dir = cloneOf(t, "https://github.com/octo/smoke.git");
+  const spawned = recordGitSpawns(t);
+  assert.equal(await remoteRepoOf(dir, "github.com"), "octo/smoke");
+  assert.deepEqual(spawned, [`-C ${dir} remote get-url origin`]);
 });

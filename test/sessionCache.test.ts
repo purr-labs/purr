@@ -307,6 +307,40 @@ void test("loadSession runs git where a stored alias really leads, from its firs
   assert.ok(launches[0]?.args.includes("protocol.allow=never"), launches[0]?.args.join(" "));
 });
 
+void test("a session is restored when the reader's git config rewrites github.com to a caching mirror", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  builderGit("init", "-q", cloneDir);
+  builderGit("-C", cloneDir, "remote", "add", "origin", "https://github.com/octo/widget.git");
+  const config = join(cache, "gitconfig");
+  const mirror = "url.https://git-cache.example/github.com/.insteadOf";
+  builderGit("config", "-f", config, mirror, "https://github.com/");
+  withEnv(t, { GIT_CONFIG_GLOBAL: config });
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const session = makeFakeSession("octo/widget", 7, cloneDir);
+  const deps: SessionCacheDeps = {
+    ...sessionCache.defaultSessionCacheOps,
+    cacheDir: () => cache,
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
+  };
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    session.account,
+    deps,
+  );
+  assert.equal(restored.outcome, "restored");
+});
+
 void test("loadSession reads a check stored before checks had a kind as GitHub reported it", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const cloneDir = tmpDir(t, "purr-repo-");

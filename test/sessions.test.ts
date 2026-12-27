@@ -554,6 +554,29 @@ void test("Enterprise round-trip: initCacheClone origin is recognized by remoteR
   assert.deepEqual(deps.cloned, [], "slot must not be re-cloned");
 });
 
+void test("a cache clone is reused when the reader's git config rewrites github.com to a caching mirror", async (t) => {
+  const cache = tmpDir(t, "purr-cache-rewrite-");
+  const config = join(cache, "gitconfig");
+  execFileSync("git", [
+    "config",
+    "-f",
+    config,
+    "url.https://git-cache.example/github.com/.insteadOf",
+    "https://github.com/",
+  ]);
+  withEnv(t, { GIT_CONFIG_GLOBAL: config });
+  const slotDir = join(cache, "repos", "o", "r");
+  mkdirSync(join(cache, "repos", "o"), { recursive: true });
+
+  const { initCacheClone, remoteRepoOf, remoteUrlFor } = await import("../src/git.ts");
+  await initCacheClone("o/r", slotDir, remoteUrlFor("o/r", "github.com"));
+
+  const deps = makeDeps({ exists: existsSync, remoteRepoOf });
+  await cacheCloneAt(slotDir, "o/r", deps);
+  assert.deepEqual(deps.removed, [], "slot must not be removed");
+  assert.deepEqual(deps.cloned, [], "slot must not be re-cloned");
+});
+
 void test("two opens of one repo wait for the cache clone being made, never delete it", async (t) => {
   withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
   const expected = join("/tmp/cache", "repos", "o", "r");

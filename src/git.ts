@@ -976,28 +976,23 @@ export const mergeBasesAll = async (a: string, b: string, dir?: string): Promise
 };
 
 /**
- * The `owner/repo` a clone's `origin` points at on `host`, or null when it is unreadable or
- * another host's.
+ * The `owner/repo` that `remote` (a clone's remote, as git takes it) names on `wanted`, a host as
+ * `normalizeHost` spells it; null when it names none there.
  *
  * A path names a host only by its directories: a local mirror laid out as `<host>/<owner>/<repo>`
  * is that repository, and nothing is fetched from it with a token.
  *
- * A web host is compared as `normalizeHost` spells it. An ssh host may be an alias from the
- * reader's ssh config: only one under the host's own name (`work.github.com`, one of two
- * accounts) is looked up, and ssh must answer the host itself.
+ * An ssh host may be an alias from the reader's ssh config: only one under the host's own name
+ * (`work.github.com`, one of two accounts) is looked up, and ssh must answer the host itself.
  */
-export const remoteRepoOf = async (
-  dir: string,
-  host: string,
-  sshHostOf: (alias: string) => Promise<string> = defaultSshHostOf,
+const repoOnHost = async (
+  remote: string,
+  wanted: string,
+  sshHostOf: (alias: string) => Promise<string>,
 ): Promise<string | null> => {
-  const url = (await gitOrNull(...inDir(dir, ["remote", "get-url", "origin"])))
-    ?.trim()
-    .replace(/\/+$/, "");
-  if (!url) return null;
-  const wanted = normalizeHost(host);
-  // `scheme://…` and ssh's `host:path` are remote; `C:/…` and all else is a path, as is `file:`.
-  if (/^file:/i.test(url) || !/^[^/]+:(?:\/\/|[^/])/.test(url)) {
+  const url = remote.replace(/\/+$/, "");
+  // As git reads it: a colon before the first slash makes it remote, a drive letter's aside.
+  if (/^(?:file:|[a-z]:\/)/i.test(url) || !/^[^/]+:/.test(url)) {
     const [segment, owner, repo] = url
       .replace(/\.git$/, "")
       .split("/")
@@ -1006,7 +1001,8 @@ export const remoteRepoOf = async (
   }
   let overSsh = false;
   const parsed = await parseRepoUrl(
-    url,
+    // ssh's `host:/owner/repo` is `host:owner/repo`, spelled from the root.
+    url.replace(/^([^/]+:)\/(?!\/)/, "$1"),
     async (alias) => {
       overSsh = true;
       return alias.toLowerCase().endsWith(`.${wanted}`) ? sshHostOf(alias) : alias;
@@ -1017,6 +1013,31 @@ export const remoteRepoOf = async (
   // `normalizeHost` folds every `*.github.com`, an alias that leads elsewhere included.
   const actual = overSsh ? parsed.host : normalizeHost(parsed.host);
   return actual === wanted ? `${parsed.owner}/${parsed.repo}` : null;
+};
+
+/**
+ * The `owner/repo` a clone's `origin` points at on `host`, or null when it is unreadable or
+ * another host's.
+ *
+ * The URL git uses names it (the reader's `insteadOf` may expand a prefix such as `gh:`). When
+ * that names none on this host, the URL as configured does: a rewrite to a caching mirror says
+ * how the repository is reached, not which one it is.
+ */
+export const remoteRepoOf = async (
+  dir: string,
+  host: string,
+  sshHostOf: (alias: string) => Promise<string> = defaultSshHostOf,
+): Promise<string | null> => {
+  const effective = (await gitOrNull(...inDir(dir, ["remote", "get-url", "origin"])))?.trim();
+  if (!effective) return null;
+  const wanted = normalizeHost(host);
+  const named = await repoOnHost(effective, wanted, sshHostOf);
+  if (named) return named;
+  // Of several, git fetches from the first.
+  const [configured] = (
+    (await gitOrNull(...inDir(dir, ["config", "--get-all", "remote.origin.url"]))) ?? ""
+  ).split("\n");
+  return configured && configured !== effective ? repoOnHost(configured, wanted, sshHostOf) : null;
 };
 
 /* ------------------------------------------------------- shallow primitives
