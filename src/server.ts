@@ -2493,13 +2493,11 @@ export const reconcilePendingComments = (
  */
 const EMPTY_REVIEW: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
 
-export const outboxStoreFor = (sessionOrHost?: GitHubSession | string): string => {
-  if (typeof sessionOrHost === "string") {
-    return storageRoot("state", sessionOrHost);
-  }
-  const host = sessionOrHost?.account?.host().host ?? "github.com";
-  return storageRoot("state", host);
-};
+export const outboxStoreFor = (sessionOrHost: GitHubSession | string): string =>
+  storageRoot(
+    "state",
+    typeof sessionOrHost === "string" ? sessionOrHost : sessionOrHost.account.host().host,
+  );
 
 /** `session`'s change in the outbox: its file's address, and the entries that are its own. */
 const outboxChangeOf = (session: GitHubSession): outbox.OutboxChange => ({
@@ -8678,7 +8676,8 @@ export const startServer = async ({
   // titles as the offline floor. See src/prIdentity.ts.
   const prIdentities = createPrIdentityProvider({
     poller,
-    saved: (ref) => store.savedIdentity(`${ref.owner}/${ref.repo}`, ref.number),
+    saved: (ref) =>
+      store.savedIdentity(`${ref.owner}/${ref.repo}`, ref.number, account.host().host),
     skips: poller.skips,
   });
 

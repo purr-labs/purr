@@ -94,9 +94,10 @@ const codeFor = (text: string): MergeErrorCode | undefined => {
  * place purr decides what "offline" means, and a merge that never reached GitHub
  * must not be reported as a mergeability verdict about the PR.
  *
- * User-facing error text from child failures follows src/responseErrors.ts.
+ * User-facing error text from child failures follows src/responseErrors.ts. `accountHost` is the
+ * host GitHub answered from: a single sign-on refusal is only believed when it links there.
  */
-export const classifyMergeError = (error: unknown): ClassifiedMergeError => {
+export const classifyMergeError = (error: unknown, accountHost: string): ClassifiedMergeError => {
   if (error instanceof RepositoryMovedError) {
     return {
       code: "repository-moved",
@@ -112,7 +113,7 @@ export const classifyMergeError = (error: unknown): ClassifiedMergeError => {
   if (classifyGitHubError(error) === "network") {
     return {
       code: "offline",
-      message: responseErrorText(error) || "the merge failed",
+      message: responseErrorText(error, accountHost) || "the merge failed",
     };
   }
   if (error instanceof GitHubApiError) {
@@ -130,13 +131,13 @@ export const classifyMergeError = (error: unknown): ClassifiedMergeError => {
     }
     return {
       code: "unknown",
-      message: responseErrorText(error) || "the merge failed",
+      message: responseErrorText(error, accountHost) || "the merge failed",
     };
   }
   const text = errorTextOf(error);
   return {
     code: codeFor(text) ?? "unknown",
-    message: responseErrorText(error) || "the merge failed",
+    message: responseErrorText(error, accountHost) || "the merge failed",
   };
 };
 
@@ -175,9 +176,12 @@ const GRAPHQL_TYPE_CODES: Readonly<Record<string, MergeErrorCode>> = { FORBIDDEN
  * Classifies a failed GraphQL merge mutation (auto-merge, delete-branch)
  * by GitHub's `errors[].type` first, then delegates to classifyMergeError.
  */
-export const classifyGraphqlMergeError = (error: unknown): NormalisedMergeError => {
+export const classifyGraphqlMergeError = (
+  error: unknown,
+  accountHost: string,
+): NormalisedMergeError => {
   if (classifyGitHubError(error) === "network") {
-    return { code: "offline", message: responseErrorText(error) };
+    return { code: "offline", message: responseErrorText(error, accountHost) };
   }
   if (error instanceof GitHubApiError) {
     for (const entry of error.errors) {
@@ -198,5 +202,5 @@ export const classifyGraphqlMergeError = (error: unknown): NormalisedMergeError 
       return { code, message: error.message || "the merge failed" };
     }
   }
-  return classifyMergeError(error);
+  return classifyMergeError(error, accountHost);
 };

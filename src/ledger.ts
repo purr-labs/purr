@@ -105,7 +105,7 @@ export interface Ledger {
   /** How many admitted requests are running. */
   readonly admitted: number;
   /**
-   * Saves the canonical state through `store.save`. `interaction` (default
+   * Saves the canonical state through `LedgerInit.save`. `interaction` (default
    * true) stamps `lastInteractionAt` first. Throws NotOwnerError once
    * closing, ReadOnlyError on a read-only ledger.
    */
@@ -160,8 +160,8 @@ export interface LedgerInit {
   number: number;
   epoch: number;
   state: ReviewState;
-  /** Defaults to `store.save`. */
-  save?: (repo: string, pr: number, state: ReviewState) => void;
+  /** Writes the state to the change's own file. */
+  save: (repo: string, pr: number, state: ReviewState) => void;
   /** Called on each admission (the owner registry's recency). */
   onAdmit?: () => void;
   /** The operation registry's bounds (defaults: `createOperationRegistry`'s). */
@@ -174,7 +174,7 @@ export const createLedger = ({
   number,
   epoch,
   state,
-  save = store.save,
+  save,
   onAdmit,
   operations,
 }: LedgerInit): Ledger => {

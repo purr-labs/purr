@@ -244,33 +244,19 @@ const isViewerFile = (value: unknown): value is CachedViewerFile =>
 
 import { normalizeHost } from "./account/hostProfile.ts";
 
-/** Directory where cached session files live: `<cacheDir>/sessions` (or `<cacheDir>/<host>/sessions`). */
-export const sessionCacheDir = (
-  hostOrDeps?: string | SessionFileOps,
-  explicitDeps?: SessionFileOps,
-): string => {
-  const host = typeof hostOrDeps === "string" ? normalizeHost(hostOrDeps) : "github.com";
-  const deps =
-    typeof hostOrDeps === "object" && hostOrDeps !== null
-      ? hostOrDeps
-      : (explicitDeps ?? defaultFileOps);
+/** Directory where `host`'s cached session files live: `<cacheDir>/sessions` (or `<cacheDir>/<host>/sessions`). */
+export const sessionCacheDir = (host: string, deps: SessionFileOps = defaultFileOps): string => {
+  const norm = normalizeHost(host);
   const base = deps.cacheDir();
-  return host === "github.com" ? join(base, "sessions") : join(base, host, "sessions");
+  return norm === "github.com" ? join(base, "sessions") : join(base, norm, "sessions");
 };
 
 /** Filepath for a given PR's shared session file: `<cacheDir>/sessions/<owner>__<repo>__<number>.json`. */
 export const sessionCacheFile = (
   ref: PrRef,
-  hostOrDeps?: string | SessionFileOps,
-  explicitDeps?: SessionFileOps,
-): string => {
-  const host = typeof hostOrDeps === "string" ? normalizeHost(hostOrDeps) : "github.com";
-  const deps =
-    typeof hostOrDeps === "object" && hostOrDeps !== null
-      ? hostOrDeps
-      : (explicitDeps ?? defaultFileOps);
-  return sharedSessionFile(sessionCacheDir(host, deps), ref);
-};
+  host: string,
+  deps: SessionFileOps = defaultFileOps,
+): string => sharedSessionFile(sessionCacheDir(host, deps), ref);
 
 /**
  * Filepath for one principal's viewer file:
@@ -301,19 +287,6 @@ const viewerFilesOf = (ref: PrRef, host: string, deps: SessionFileOps): string[]
   } catch {
     return [];
   }
-};
-
-const resolveHostAndDeps = (
-  hostOrDeps?: string | SessionFileOps,
-  explicitDeps?: SessionFileOps,
-): { host: string; deps: SessionFileOps } => {
-  if (typeof hostOrDeps === "string") {
-    return { host: normalizeHost(hostOrDeps), deps: explicitDeps ?? defaultFileOps };
-  }
-  if (typeof hostOrDeps === "object" && hostOrDeps !== null) {
-    return { host: "github.com", deps: hostOrDeps };
-  }
-  return { host: "github.com", deps: explicitDeps ?? defaultFileOps };
 };
 
 /** A stored session's shared part, whichever format it was read from. */
@@ -982,10 +955,9 @@ export const saveSession = (
 export const loadReviewPayload = (
   ref: PrRef,
   principal: ReadingPrincipal,
-  hostOrDeps?: string | SessionFileOps,
-  explicitDeps?: SessionFileOps,
+  host: string,
+  deps: SessionFileOps = defaultFileOps,
 ): ReviewPayload | null => {
-  const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
   const read = readStored(ref, host, deps, principal);
   return read.kind === "ok" ? (composeStoredReview(read.stored) ?? null) : null;
 };
@@ -1072,10 +1044,9 @@ export const invalidateReviewPayload = (
 /** Removes a PR's shared file and every viewer file (e.g. when clone was evicted). */
 export const deleteSession = (
   ref: PrRef,
-  hostOrDeps?: string | SessionFileOps,
-  explicitDeps?: SessionFileOps,
+  host: string,
+  deps: SessionFileOps = defaultFileOps,
 ): void => {
-  const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
   for (const file of [sessionCacheFile(ref, host, deps), ...viewerFilesOf(ref, host, deps)]) {
     try {
       if (deps.existsSync(file)) {

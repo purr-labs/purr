@@ -262,7 +262,7 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
     body: { message: "SSO required" },
   });
   assert.equal(
-    JSON.stringify(bodyOf(responseError(ssoErr))),
+    JSON.stringify(bodyOf(responseError(ssoErr, { accountHost: "github.com" }))),
     JSON.stringify({
       error: "Authorize purr for my-org's single sign-on.",
       message: "Authorize purr for my-org's single sign-on.",
@@ -271,6 +271,9 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
       org: "my-org",
     }),
   );
+
+  // Without a host to compare it with, the header's link is not trusted.
+  assert.equal(responseError(ssoErr).code, "forbidden");
 
   // 8. org-restricted
   const orgErr = new GitHubApiError(
@@ -473,7 +476,7 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
     body: { message: "SSO required" },
   });
   assert.equal(
-    JSON.stringify(bodyOf(responseError(ssoNoOrg))),
+    JSON.stringify(bodyOf(responseError(ssoNoOrg, { accountHost: "github.com" }))),
     JSON.stringify({
       error: "Authorize purr for single sign-on.",
       message: "Authorize purr for single sign-on.",

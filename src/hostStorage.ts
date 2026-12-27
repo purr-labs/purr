@@ -48,7 +48,7 @@ export const isDefaultHost = (host: string): boolean => {
 
 export const storageRoot = (
   kind: StorageKind,
-  host: string = "github.com",
+  host: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string => {
   const norm = validateHost(host);

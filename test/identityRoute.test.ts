@@ -14,14 +14,17 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 
 import type { PrActivityPayload, PrIdentitiesPayload } from "@purr/api-types";
 
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { createPoller } from "../src/poller.ts";
 import { createPrIdentityProvider } from "../src/prIdentity.ts";
 import * as connectivity from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { startServer } from "../src/server.ts";
+import { ghIdentity } from "./helpers/accountFakes.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
@@ -121,12 +124,12 @@ const queryOf = (req: FakeRecordedRequest | undefined): string => {
   return "";
 };
 
-/** A tab's locator for `owner/repo#n` on github.com, as the strip sends and the answer keys it. */
-const loc = (key: string): string => `github:github.com:${key}`;
+/** A tab's locator for `owner/repo#n` on `host`, as the strip sends and the answer keys it. */
+const loc = (key: string, host = "github.com"): string => `github:${host}:${key}`;
 
-/** The identity route asked for `keys` (each `owner/repo#n`) by their locators. */
-const url = (base: string, keys: string[]): string =>
-  `${base}/api/prs/identity?prs=${encodeURIComponent(keys.map(loc).join(","))}`;
+/** The identity route asked for `keys` (each `owner/repo#n`) by their locators on `host`. */
+const url = (base: string, keys: string[], host?: string): string =>
+  `${base}/api/prs/identity?prs=${encodeURIComponent(keys.map((key) => loc(key, host)).join(","))}`;
 
 /* --------------------------------------------------------- 22: one call, N refs */
 
@@ -346,6 +349,35 @@ void test("offline answers 'offline' with the saved titles of every previously-o
     undefined,
     "a PR never opened before has no fallback to serve",
   );
+});
+
+void test("an Enterprise tab never shows the saved title of github.com's PR of the same name", async (t) => {
+  const host = "ghe.example.com";
+  const stateDir = useTempStateDir(t);
+  writeSavedState(stateDir, "octo/smoke", 1, "github.com title");
+  const conn = connectivity.createConnectivity();
+  const gh = fakeGitHub(t, {
+    host,
+    defaultDeny: true,
+    connectivity: conn,
+    settings: createInMemorySettingsStore({
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat")],
+    }),
+  });
+  withHealthyBudget(t, gh);
+  gh.respondWhen("PrIdentityFields", { reject: "network" });
+  const base = await startTestServer(t, gh);
+  const savedTitle = async (): Promise<string | undefined> => {
+    const payload = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/smoke#1"], host)));
+    assert.equal(payload.remote.status, "offline");
+    return payload.identities[loc("octo/smoke#1", host)]?.title;
+  };
+
+  assert.equal(await savedTitle(), undefined);
+  writeSavedState(join(stateDir, host), "octo/smoke", 1, "enterprise title");
+  assert.equal(await savedTitle(), "enterprise title");
 });
 
 /* ---------------------------------------------------------- 26: rate limit */

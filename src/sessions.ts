@@ -136,7 +136,7 @@ export { cacheDir } from "./hostStorage.ts";
 /** Where the bare auto-clone of `owner/repo` lives. */
 export const cloneCachePath = (
   { owner, repo }: Pick<PrRef, "owner" | "repo">,
-  host: string = "github.com",
+  host: string,
 ): string => join(storageRoot("repos", host), owner, repo);
 
 /**
@@ -204,15 +204,18 @@ export interface ResolveDeps {
   isEmptyDir?: (dir: string) => boolean;
   rmdir?: (dir: string) => void;
   github?: GitHub;
-  host?: string;
+  /** The host `ref` is on: its cache clone lives under it. */
+  host: string;
   account: CacheAccount;
   scope: DisposerScope;
 }
 
-const defaultResolveDeps: Omit<ResolveDeps, "clone" | "account" | "scope"> = {
+const defaultResolveDeps: Omit<
+  ResolveDeps,
+  "clone" | "savedSessions" | "host" | "account" | "scope"
+> = {
   cwd: () => process.cwd(),
   remoteRepoOf: git.remoteRepoOf,
-  savedSessions: store.listSessions,
   exists: existsSync,
   remove: (dir) => {
     rmSync(dir, { recursive: true, force: true });
@@ -447,6 +450,7 @@ export interface SessionManager {
  */
 export const protectedCacheDirs = (
   manager: SessionManager,
+  host: string,
   /**
    * Dirs with a deepen job in flight (`Deepener.activeDirs()`), unioned in.
    * A parameter rather than an import so this leaf never depends on the job:
@@ -455,7 +459,6 @@ export const protectedCacheDirs = (
    * THIS process's own, which can see its jobs.
    */
   activeDeepenDirs: ReadonlySet<string> = new Set(),
-  host: string = "github.com",
 ): Set<string> =>
   new Set([...manager.openRefs().map((ref) => cloneCachePath(ref, host)), ...activeDeepenDirs]);
 

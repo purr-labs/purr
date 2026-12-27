@@ -45,6 +45,8 @@ import {
   type Change,
   type ChangeOperations,
 } from "../src/providers/operations.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import { ghIdentity } from "./helpers/accountFakes.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { type FakeGitHubChange, serveGitHubChanges } from "./helpers/fakeGitHubChange.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
@@ -1174,6 +1176,29 @@ void test("github: a single comment GitHub refuses while a review is pending is 
     ops.postComment(fixture.commits[1], { path: "b.ts", subjectType: "FILE", body: "x" }),
     ReviewAlreadyPendingError,
   );
+});
+
+void test("github: a merge write refused for single sign-on names the org on the account's own host", async (t) => {
+  const host = "ghe.example";
+  const gh = fakeGitHub(t, {
+    host,
+    settings: createInMemorySettingsStore({
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat")],
+    }),
+  });
+  await gh.account.ready;
+  gh.respondWhen("deleteRef(", {
+    status: 403,
+    headers: { "x-github-sso": `required; url=https://${host}/orgs/my-org/sso` },
+    body: { message: "Resource protected by organization SAML enforcement" },
+  });
+  const ops = githubChangeOperations(gh.github, { repo: "octo/widgets", number: 1 }, ALL_ON);
+  await assert.rejects(ops.deleteBranch("REF_1"), {
+    name: "MergeWriteRefusedError",
+    message: "Authorize purr for my-org's single sign-on.",
+  });
 });
 
 void test("github: a comment joining a review at an earlier commit is checked against where GitHub put it", async (t) => {

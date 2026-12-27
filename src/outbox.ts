@@ -23,7 +23,6 @@ import {
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 
-import { storageRoot, stateDir } from "./hostStorage.ts";
 import { OUTBOX_SUFFIX, outboxFile } from "./prFiles.ts";
 import { isNetworkError } from "./connectivity.ts";
 import type { PrTarget } from "./github.ts";
@@ -266,11 +265,8 @@ export const fromLocalId = (id: string): string => id.slice(LOCAL_ID_PREFIX.leng
 
 // Lowercased like the state file (`prFiles.ts`): GitHub names are case-insensitive and
 // one PR's outbox must never split across case-variant files.
-const fileFor = (
-  repo: string,
-  number: number,
-  store: string = storageRoot("state", "github.com"),
-): string => outboxFile(store, repo, number);
+const fileFor = (repo: string, number: number, store: string): string =>
+  outboxFile(store, repo, number);
 
 /**
  * An outbox file that exists but cannot be read, or is no outbox: a change to it is refused and
@@ -324,11 +320,7 @@ const readOutboxFile = (file: string): Outbox | null => {
  * so it never sinks a review payload, and stays on disk as it is. Never the read behind a change
  * to the outbox: those read through `readOutbox`, which refuses such a file.
  */
-export const loadOutbox = (
-  repo: string,
-  number: number,
-  store: string = stateDir(),
-): Outbox | null => {
+export const loadOutbox = (repo: string, number: number, store: string): Outbox | null => {
   try {
     return readOutbox(repo, number, store);
   } catch {
@@ -340,7 +332,7 @@ export const loadOutbox = (
  * One change's outbox: its entries alone, from the file at its address. Null when it has none.
  * What a session overlays, holds and counts.
  */
-export const outboxOf = (change: OutboxChange, store: string = stateDir()): Outbox | null => {
+export const outboxOf = (change: OutboxChange, store: string): Outbox | null => {
   const file = loadOutbox(change.repo, change.number, store);
   if (!file) return null;
   const own = entriesOf(file, change.changeId);
@@ -351,7 +343,7 @@ export const outboxOf = (change: OutboxChange, store: string = stateDir()): Outb
  * Persists the PR's outbox (removes its file once it has no entries). A write that fails throws
  * `OutboxPersistError`: the change may or may not be on disk.
  */
-export const saveOutbox = (outbox: Outbox, store: string = stateDir()): void => {
+export const saveOutbox = (outbox: Outbox, store: string): void => {
   const path = fileFor(outbox.repo, outbox.number, store);
   try {
     if (outbox.entries.length === 0) {
@@ -386,7 +378,7 @@ export const saveOutbox = (outbox: Outbox, store: string = stateDir()): void => 
  * orphaning that PR's outbox — so `repo`/`number` come from the stored file
  * contents, where they are written verbatim.
  */
-export const listOutboxes = (store: string = stateDir()): Outbox[] => {
+export const listOutboxes = (store: string): Outbox[] => {
   if (!existsSync(store)) return [];
   return readdirSync(store)
     .filter((name) => name.endsWith(OUTBOX_SUFFIX))
@@ -476,7 +468,7 @@ export const addEntry = (
   pullRequestId: string,
   entry: OutboxEntryInput,
   owner: Principal | undefined,
-  store: string = stateDir(),
+  store: string,
 ): OutboxEntry => {
   const outbox = readOutbox(repo, number, store) ?? {
     version: OUTBOX_SCHEMA_VERSION,
@@ -511,7 +503,7 @@ export const addEntry = (
 export const removeEntries = (
   change: OutboxChange,
   entryIds: readonly string[],
-  store: string = stateDir(),
+  store: string,
   currentPrincipal?: Principal | null,
 ): number => {
   const outbox = readOutbox(change.repo, change.number, store);
@@ -542,7 +534,7 @@ export const updateEntryBody = (
   change: OutboxChange,
   entryId: string,
   body: string,
-  store: string = stateDir(),
+  store: string,
   currentPrincipal?: Principal | null,
   base?: string,
 ): boolean => {
@@ -574,7 +566,7 @@ export const adoptEntries = (
   change: OutboxChange,
   entryIds: readonly string[],
   owner: Principal,
-  store: string = stateDir(),
+  store: string,
 ): AdoptOutcome => {
   const outbox = readOutbox(change.repo, change.number, store);
   if (!outbox) return "adopted";
@@ -608,7 +600,7 @@ export const queuedOwnersAt = (
 export const requeueEntries = (
   change: OutboxChange,
   entryIds: readonly string[],
-  store: string = stateDir(),
+  store: string,
   currentPrincipal?: Principal | null,
 ): boolean => {
   const outbox = readOutbox(change.repo, change.number, store);
@@ -633,11 +625,7 @@ export const requeueEntries = (
  * never back to `queued`. Called only on a fresh acquisition of the PR's lock: no live process
  * can be posting them then.
  */
-export const settleAbandonedSending = (
-  repo: string,
-  number: number,
-  store: string = stateDir(),
-): void => {
+export const settleAbandonedSending = (repo: string, number: number, store: string): void => {
   const outbox = readOutbox(repo, number, store);
   if (!outbox?.entries.some((entry) => entry.dispatch === "maybe-sent")) return;
   for (const entry of outbox.entries) {
@@ -1057,7 +1045,7 @@ export const replayOutbox = async (
   outbox: Outbox,
   deps: ReplayDeps,
   currentPrincipal: Principal | null,
-  store: string = stateDir(),
+  store: string,
 ): Promise<ReplayOutcome> => {
   const outcome: ReplayOutcome = { synced: 0, failed: 0, aborted: false };
   let indeterminate = 0;
@@ -1167,11 +1155,11 @@ const canonicalStore = (dir: string): string => {
   }
 };
 
-export const isReplaying = (store: string = stateDir()): boolean =>
-  replayingStores.has(canonicalStore(store));
+export const isReplaying = (store: string): boolean => replayingStores.has(canonicalStore(store));
 
 export interface ReplayAllOptions {
-  stateDir?: string;
+  /** The state directory of the host whose outboxes these are (`storageRoot("state", host)`). */
+  stateDir: string;
   currentPrincipal: Principal | null;
   onSyncResult?: (result: OutboxSyncResult) => void;
   /** Replays only this PR's outbox (a fresh acquisition of its lock). */
@@ -1200,7 +1188,7 @@ export const replayAllOutboxes = async (
   deps: ReplayDeps,
   options: ReplayAllOptions,
 ): Promise<void> => {
-  const store = options.stateDir ?? stateDir();
+  const store = options.stateDir;
   const canonical = canonicalStore(store);
   const principal = principalKey(options.currentPrincipal);
   const running = replayingStores.get(canonical) ?? new Map<string, Promise<void>>();

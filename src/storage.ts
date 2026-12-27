@@ -1075,7 +1075,7 @@ const restrictToConfirmed = (plan: Plan, repos: string[] | undefined): Plan => {
  */
 export interface StorageJanitor {
   /** Called once by `startServer`, right after it builds its own `SessionManager`. */
-  attachSessions: (sessions: SessionManager, host?: string | (() => string)) => void;
+  attachSessions: (sessions: SessionManager, host: string | (() => string)) => void;
   /**
    * Called once by whoever owns both this janitor and the `Deepener` — a
    * getter, not the set, so it is read at plan AND apply time like the
@@ -1139,22 +1139,21 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
     { scope, now },
     (k) => k,
   );
-  let sessions: SessionManager | null = null;
-  let sessionsHost: string | (() => string) | null = null;
+  let attached: { sessions: SessionManager; host: string | (() => string) } | null = null;
   let activeDeepenDirs: (() => ReadonlySet<string>) | null = null;
   let cloneState: ((dir: string, repo: string) => Promise<ClonePayload>) | null = null;
 
   const getProtectedDirs = (): ReadonlySet<string> => {
     const protectedDirs = new Set<string>(activeDeepenDirs?.() ?? new Set());
-    if (sessions) {
+    if (attached) {
+      const { sessions, host } = attached;
       if (sessions.openDirs) {
         for (const dir of sessions.openDirs()) {
           protectedDirs.add(dir);
         }
       }
-      const host =
-        typeof sessionsHost === "function" ? sessionsHost() : (sessionsHost ?? "github.com");
-      for (const dir of protectedCacheDirs(sessions, undefined, host)) {
+      const at = typeof host === "function" ? host() : host;
+      for (const dir of protectedCacheDirs(sessions, at)) {
         protectedDirs.add(dir);
       }
     }
@@ -1299,8 +1298,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
 
   return {
     attachSessions: (manager, host) => {
-      sessions = manager;
-      if (host !== undefined) sessionsHost = host;
+      attached = { sessions: manager, host };
     },
     attachDeepen: (activeDirs) => {
       activeDeepenDirs = activeDirs;
