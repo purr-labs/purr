@@ -423,6 +423,29 @@ void test("a server's hooks name their host when it has several", async (t) => {
   assert.ok(alone.mergeOps && alone.mergeService && alone.mergesInFlight);
 });
 
+void test("an engine that fails to start its background work keeps no other from serving", async (t) => {
+  for (const order of ORDERS) {
+    ownDirectories(t);
+    const logged = t.mock.method(console, "error", () => {});
+    const made = order.map((host) => engineOn(t, host, []));
+    const heard = made.map(({ gh }) => t.mock.method(gh.connectivity, "onTransition").mock);
+    heard[0]?.mockImplementation(() => {
+      throw new Error("no connection to follow");
+    });
+    const engines = made.map(({ options }) => options);
+    const server = await startServerWith({ port: 0, open: false, engines });
+    const close = closing(t, server);
+    assert.ok(server.listening);
+    assert.ok((heard[1]?.callCount() ?? 0) > 0, "the other's work was started");
+    assert.deepEqual(
+      logged.mock.calls.map(({ arguments: [, host] }) => host),
+      [order[0]],
+    );
+    logged.mock.restore();
+    await close();
+  }
+});
+
 void test("closing ends every engine, also after one that fails to", async (t) => {
   for (const order of ORDERS) {
     const { server, close } = await startOn(t, { order });
