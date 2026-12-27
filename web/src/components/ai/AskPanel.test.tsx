@@ -102,7 +102,7 @@ describe("an explanation", () => {
     await screen.findByText("Claude Code · Sonnet 5.6 · High");
   });
 
-  it("shows what is looked at, then finished paragraphs, then all of it with its tokens", async () => {
+  it("shows what is looked at, then the text as it is written, then all of it with its tokens", async () => {
     await asking();
     const read = { kind: "activity", tool: "read_file", label: "src/a.ts" } as const;
     await send({ ...read, id: "1", state: "running" });
@@ -121,7 +121,7 @@ describe("an explanation", () => {
     expect(screen.getByText("Listed the changed files")).toBeTruthy();
     expect(screen.getByText("Listed the changed files in src")).toBeTruthy();
     expect(screen.getByText("Read the diff of src/a.ts")).toBeTruthy();
-    expect(panel()).not.toContain("It is at");
+    expect(screen.getByText("src/wid").tagName).toBe("CODE");
     await send(
       { kind: "text", text: "get.ts:4`, not at `src/gone.ts:9`." },
       { kind: "places", places: [PLACE] },

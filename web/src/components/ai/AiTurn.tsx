@@ -1,6 +1,6 @@
 // One turn of an AI conversation, whatever the feature: the question, what the model looked at and
-// said, in order, and how it ended. While it is being written, only what no longer changes is
-// shown, so nothing already read moves.
+// said, in order, and how it ended. While it is being written only its last block changes, so
+// nothing above it moves.
 import { memo, useDeferredValue, useMemo, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
