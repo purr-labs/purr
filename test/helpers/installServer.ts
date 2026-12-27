@@ -272,6 +272,8 @@ export interface StartInstallServer {
   /** The CLI instance's key (PURR_INSTANCE_KEY); unused by a desktop instance. */
   instanceKey?: string;
   config: ChildConfig;
+  /** A command that runs the server's in turn (`strace …`); `proc` is then that command's. */
+  through?: readonly string[];
   timeoutMs?: number;
 }
 
@@ -298,7 +300,8 @@ export const startInstallServer = (opts: StartInstallServer): Promise<InstallSer
     });
     for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GH_REPO", "NO_COLOR"]) delete env[key];
     if (opts.config.host === "github.com") delete env.GH_HOST;
-    const proc = spawn(process.execPath, [opts.entry ?? CHILD_ENTRY], {
+    const argv = [...(opts.through ?? []), process.execPath, opts.entry ?? CHILD_ENTRY];
+    const proc = spawn(argv[0]!, argv.slice(1), {
       env,
       cwd: opts.cwd ?? opts.home,
       stdio: ["pipe", "pipe", "pipe"],
