@@ -1323,8 +1323,10 @@ void test("only a reviewed order that was undone lists the lines around it", asy
     [["c } c", "} c c", "c } c"], [right(2)]],
     // `send` moved past `a` too: new in the pull request, so its diff has it.
     [["b b b send a", "b b send b a", "b b b a send"], []],
-    // The `c` that moved stood above that `}` when reviewed, too.
-    [["} c } c b b", "} c b } c b", "} c c b } b"], []],
+    // All changes does not show the `c` that moved.
+    [["} c } c b b", "} c b } c b", "} c c b } b"], [right(3)]],
+    // `c` stands above both brackets still, as reviewed.
+    [["send send } c }", "send send c } }", "send c send } }"], []],
     // The pull request's own rewrite is in its diff.
     [["pay log pay", "log pay", "pay log(user)"], []],
     // A blank line ("" between two spaces is one) can end a command.
@@ -1355,15 +1357,15 @@ void test("a base that moved and edited a line back across a reviewed one stands
   assert.deepEqual((await signalOf(s)).entries, []);
 });
 
-void test("a line the base rewrote is asked for from either side, without its neighbours", async (t) => {
+void test("of what the since view shows, only lines no other view does are asked for", async (t) => {
   for (const [base, reviewed, head, expected] of [
     ["log log log a send", "log a log log send", "log log(q) a send log", [right(2)]],
-    ["send a send a", "a send a", "send a(x) send(x) a", [right(2)]],
+    ["send a send a", "a send a", "send a(x) send(x) a", [right(2, 3)]],
     [
       "c(q) b(q) b(q) send() a() send()",
       "send() c(q) b(q) b(q) send() a()",
       "c(q) b(q) b(q) send(x) a(x) send()",
-      [left(1), right(5)],
+      [left(1), right(4, 5)],
     ],
     // Brackets and blank lines alone neither ask for the whole file nor are asked for.
     [" pay(a) send", "pay(a)  send", "pay(a,x)  send", []],
@@ -1424,4 +1426,17 @@ void test("a file with the same contents elsewhere hides nothing", async (t) => 
     (await signalOf(s)).entries.map((e) => [e.path, e.groups.flatMap((g) => g.rows)]),
     [["f", [right(2)]]],
   );
+});
+
+void test("a reviewed change elsewhere in the file does not hide a removal the base undid", async (t) => {
+  const { rows } = await restoredRows(
+    t,
+    [
+      "transfer(); authorize(user); transfer(); help1 help2 help3",
+      "authorize(user); transfer(); help1 help2 help3 currency",
+      "transfer(); authorize(actor); help1 help2 help3 currency",
+    ],
+    "transfer(); authorize(actor); help1 help2 help3",
+  );
+  assert.deepEqual(rows, [right(2)]);
 });

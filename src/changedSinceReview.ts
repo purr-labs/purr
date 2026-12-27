@@ -524,35 +524,6 @@ const countBelow = (xs: readonly number[], x: number): number => {
   return low;
 };
 
-/** Changed lines of a displayed diff with no unchanged line between them. */
-interface ChangeRun {
-  /** The unchanged or earlier new-side line right above the run; 0 at the top. */
-  after: number;
-  removed: string[];
-  added: { line: number; text: string }[];
-}
-
-/** A file's change runs, top to bottom. */
-const changeRuns = (file: DiffFileInput): ChangeRun[] => {
-  const runs: ChangeRun[] = [];
-  for (const hunk of file.hunks) {
-    let last = hunk.newStart - 1;
-    let run: ChangeRun | null = null;
-    for (const { type, newNumber, text } of hunk.lines) {
-      if (type === "add" || type === "del") {
-        if (!run) {
-          run = { after: last, removed: [], added: [] };
-          runs.push(run);
-        }
-        if (type === "del") run.removed.push(text);
-        else if (newNumber !== null) run.added.push({ line: newNumber, text });
-      } else run = null;
-      if (newNumber !== null) last = newNumber;
-    }
-  }
-  return runs;
-};
-
 const note = (seen: Map<string, Set<number>>, blob: string, line: number): void => {
   const lines = seen.get(blob);
   if (lines) lines.add(line);
@@ -788,50 +759,15 @@ const compute = async (
   });
 
   /**
-   * For a head line, the base's lines on one side of it that rewrite lines the
-   * reviewed version had on the other, as the since view shows it: a base that
-   * moved and edited a line restores an order as surely as one that moved it.
-   * Lines the pull request adds are left out, its own diff showing those.
-   *
-   * `unseen` is for a line none of that explains, in a file All changes no
-   * longer lists: every line the since view shows as added. Whether a reviewed
-   * removal came back cannot be told then, and no other view would show it.
+   * The lines the since view shows as added and All changes does not: what to
+   * look at when a reviewed removal may have come back and nothing says where.
    */
-  const rewrittenAcross = memoAsync(async (file: DiffFileInput) => {
+  const unseenIn = memoAsync(async (file: DiffFileInput): Promise<number[]> => {
     const inPr = file.path ? await addedInPr.get(file.path) : null;
-    const runs = changeRuns(file);
-    const across = new Map<number, number[]>();
-    /** The added lines of `to` that lines removed in `from` went into. */
-    const landed = (from: ChangeRun | undefined, to: ChangeRun | undefined): number[] => {
-      if (!from || !to || from.removed.length === 0) return [];
-      const added = to.added.filter(({ line }) => !inPr?.has(line));
-      if (added.length === 0) return [];
-      const texts = added.map(({ text }) => text);
-      const dropped = droppedLines(from.removed, texts);
-      const carried = from.removed.filter((text, i) => !isStructural(text) && !dropped.has(i));
-      if (carried.length === 0) return [];
-      const unrelated = droppedLines(texts, carried, 0);
-      return added
-        .filter(({ text }, i) => !isStructural(text) && !unrelated.has(i))
-        .map(({ line }) => line);
-    };
-    const unseen = inPr
-      ? []
-      : runs.flatMap(({ added }) =>
-          added.filter(({ text }) => !isStructural(text)).map(({ line }) => line),
-        );
-    const acrossLine = (n: number): number[] => {
-      const next = runs.findIndex((run) => run.after >= n);
-      const at = next < 0 ? runs.length : next;
-      let lines = across.get(at);
-      if (!lines) {
-        const [above, below] = [runs[at - 1], runs[at]];
-        lines = [...landed(above, below), ...landed(below, above)];
-        across.set(at, lines);
-      }
-      return lines;
-    };
-    return { acrossLine, unseen };
+    const lines = file.blob ? await linesOf(file.blob) : null;
+    return [...changedLinesOf(file).add].filter(
+      (n) => !inPr?.has(n) && !isStructural(lines?.[n - 1] ?? ""),
+    );
   });
 
   /**
@@ -912,7 +848,7 @@ const compute = async (
     const isShown = (n: number): boolean => (inView ? inView.has(n) : isNew(n));
     const shownCopies = new Map<string, number[]>();
     const swapped = await swappedAround(maps, m, H, inView);
-    const across = inView && right ? await rewrittenAcross.get(right.file) : null;
+    const unseen = inView && right ? await unseenIn.get(right.file) : [];
     return back.map((n) => {
       if (isNew(n) && isShown(n)) return [n];
       const text = lines[n - 1] ?? "";
@@ -933,8 +869,7 @@ const compute = async (
       // Nothing shown: with the reviewed version itself on the view's left, the
       // line was there. With the base's changes on it too, that is not known.
       if (isNew(n) && !exact) return [n];
-      const rewritten = across?.acrossLine(n) ?? [];
-      return rewritten.length > 0 || isStructural(text) ? rewritten : (across?.unseen ?? []);
+      return isStructural(text) ? [] : unseen;
     });
   };
 
