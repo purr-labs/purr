@@ -7,9 +7,8 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
-import { T0, iso, claim, accepted } from "./helpers/mergeOpFixtures.ts";
+import { T0, iso, claim, accepted, storeIn } from "./helpers/mergeOpFixtures.ts";
 import {
-  createMergeOpStore,
   deriveMergeOp,
   isBlockingForAdmission,
   MERGE_OP_EXPIRY_MS,
@@ -19,7 +18,7 @@ import {
 
 const fresh = async (t: import("node:test").TestContext, over = {}) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const store = createMergeOpStore(root);
+  const store = storeIn(root);
   const opId = store.newOpId();
   await store.writeClaim("o/r#1", opId, claim(over));
   return { root, store, opId, one: async () => (await store.list("o/r#1"))[0]! };
@@ -197,7 +196,7 @@ void test("a reader during an interrupted publish never sees the final file", as
   const atHook = new Promise<void>((resolve) => {
     reached = resolve;
   });
-  const store = createMergeOpStore(root, {
+  const store = storeIn(root, {
     beforePublish: async () => {
       reached();
       await paused;
@@ -206,42 +205,42 @@ void test("a reader during an interrupted publish never sees the final file", as
   const opId = store.newOpId();
   const writing = store.writeClaim("o/r#1", opId, claim());
   await atHook;
-  assert.equal(existsSync(join(root, "o__r__1", opId, "claim.json")), false);
-  assert.deepEqual(await createMergeOpStore(root).list("o/r#1"), []);
+  assert.equal(existsSync(join(root, "merge-ops", "o__r__1", opId, "claim.json")), false);
+  assert.deepEqual(await storeIn(root).list("o/r#1"), []);
   release();
   await writing;
-  assert.equal((await createMergeOpStore(root).list("o/r#1")).length, 1);
+  assert.equal((await storeIn(root).list("o/r#1")).length, 1);
 });
 
 void test("observation names never collide across store instances or a reopened store", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const a = createMergeOpStore(root);
+  const a = storeIn(root);
   const opId = a.newOpId();
   await a.writeClaim("o/r#1", opId, claim());
   await a.writeSubmitted("o/r#1", opId, accepted);
   const obs = { kind: "status", status: "pending", details: {}, observedAt: iso(T0) } as const;
   await Promise.all([
     a.writeObservation("o/r#1", opId, obs),
-    createMergeOpStore(root).writeObservation("o/r#1", opId, obs),
-    createMergeOpStore(root).writeObservation("o/r#1", opId, obs),
+    storeIn(root).writeObservation("o/r#1", opId, obs),
+    storeIn(root).writeObservation("o/r#1", opId, obs),
   ]);
   assert.equal((await a.list("o/r#1"))[0]!.observations.length, 3);
 });
 
 void test("a corrupt, malformed or unreadable record fails the read closed", async (t) => {
   const { root, opId } = await fresh(t);
-  writeFileSync(join(root, "o__r__1", opId, "submitted.json"), "{not json");
-  await assert.rejects(createMergeOpStore(root).list("o/r#1"), MergeOpStoreError);
-  const nullDir = join(root, "o__r__3", "cafe");
+  writeFileSync(join(root, "merge-ops", "o__r__1", opId, "submitted.json"), "{not json");
+  await assert.rejects(storeIn(root).list("o/r#1"), MergeOpStoreError);
+  const nullDir = join(root, "merge-ops", "o__r__3", "cafe");
   mkdirSync(nullDir, { recursive: true });
   writeFileSync(join(nullDir, "claim.json"), "null");
-  await assert.rejects(createMergeOpStore(root).list("o/r#3"), MergeOpStoreError);
-  const ackDir = join(root, "o__r__4", "beef");
+  await assert.rejects(storeIn(root).list("o/r#3"), MergeOpStoreError);
+  const ackDir = join(root, "merge-ops", "o__r__4", "beef");
   mkdirSync(ackDir, { recursive: true });
   writeFileSync(join(ackDir, "claim.json"), JSON.stringify(claim()));
   writeFileSync(join(ackDir, "ack.json"), JSON.stringify({ ackedAt: "not-a-date" }));
-  await assert.rejects(createMergeOpStore(root).list("o/r#4"), MergeOpStoreError);
-  const enumDir = join(root, "o__r__5", "f00d");
+  await assert.rejects(storeIn(root).list("o/r#4"), MergeOpStoreError);
+  const enumDir = join(root, "merge-ops", "o__r__5", "f00d");
   mkdirSync(enumDir, { recursive: true });
   writeFileSync(
     join(enumDir, "claim.json"),
@@ -251,8 +250,8 @@ void test("a corrupt, malformed or unreadable record fails the read closed", asy
       }),
     ),
   );
-  await assert.rejects(createMergeOpStore(root).list("o/r#5"), MergeOpStoreError);
-  const dir = join(root, "o__r__2", "deadbeef");
+  await assert.rejects(storeIn(root).list("o/r#5"), MergeOpStoreError);
+  const dir = join(root, "merge-ops", "o__r__2", "deadbeef");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "claim.json"), JSON.stringify(claim()));
   chmodSync(join(dir, "claim.json"), 0o000);
@@ -264,14 +263,14 @@ void test("a corrupt, malformed or unreadable record fails the read closed", asy
       // already removed
     }
   });
-  await assert.rejects(createMergeOpStore(root).list("o/r#2"), MergeOpStoreError);
+  await assert.rejects(storeIn(root).list("o/r#2"), MergeOpStoreError);
 });
 
 void test("publishing twice is EEXIST and leaves no temp files", async (t) => {
   const { root, store, opId } = await fresh(t);
   await assert.rejects(store.writeClaim("o/r#1", opId, claim({ pin: "other" })), /EEXIST/);
   assert.deepEqual(
-    readdirSync(join(root, "o__r__1", opId)).filter((n) => n.includes(".tmp-")),
+    readdirSync(join(root, "merge-ops", "o__r__1", opId)).filter((n) => n.includes(".tmp-")),
     [],
   );
 });
@@ -307,14 +306,14 @@ void test("cleanup removes only acknowledged ops more than ten minutes after the
 
 void test("cleanup deletes only proven merge-op records and never follows symlinks or non-record directories", async (t) => {
   const root = tmpDir(t, "purr-merge-cleanup-safety-");
-  const store = createMergeOpStore(root);
+  const store = storeIn(root);
   const prKey = "o/r#1";
   const opId = store.newOpId();
   await store.writeClaim(prKey, opId, claim());
   await store.ack(prKey, opId);
 
   // 1. Foreign directory with invalid name pattern
-  const base = join(root, "o__r__1");
+  const base = join(root, "merge-ops", "o__r__1");
   const foreignDir = join(base, "not-a-valid-op-id");
   mkdirSync(foreignDir);
   writeFileSync(join(foreignDir, "file.txt"), "keep me");

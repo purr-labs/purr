@@ -1,5 +1,13 @@
 // Fixtures for the merge-operation store and reconciler tests.
 
+import { join } from "node:path";
+
+import { createMergeOpStore, type MergeOpStoreOptions } from "../../src/mergeOps.ts";
+
+/** github.com's store in the state directory `stateDir`. */
+export const storeIn = (stateDir: string, options?: MergeOpStoreOptions) =>
+  createMergeOpStore(join(stateDir, "merge-ops"), options);
+
 export const T0 = Date.parse("2026-10-05T12:00:00Z");
 export const iso = (ms: number): string => new Date(ms).toISOString();
 export const SHA = "a".repeat(40);

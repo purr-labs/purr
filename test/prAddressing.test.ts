@@ -27,7 +27,7 @@ import { createPrOwners } from "../src/prOwners.ts";
 import { openFixture, mergeBody, boxJson } from "./helpers/mergeRouteFixture.ts";
 import { initRepo, commitFile } from "./helpers/prServer.ts";
 import { createMergeOpReconciler } from "../src/mergeOpReconciler.ts";
-import { createMergeOpStore } from "../src/mergeOps.ts";
+import { storeIn } from "./helpers/mergeOpFixtures.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
@@ -572,9 +572,7 @@ void test("merge claim addressing: pre-dispatch resolve failure settles claim as
 
 void test("mergeOpReconciler: resolve failure records not_found observation, missing mergeSet entry records transport without calling GitHub", async (t) => {
   const root = tmpDir(t, "purr-reconciler-resolve-");
-  const storeDir = join(root, "ops");
-  mkdirSync(storeDir, { recursive: true });
-  const store = createMergeOpStore(storeDir);
+  const store = storeIn(root);
 
   const prKey = "octo/smoke#1";
   const opId = store.newOpId();

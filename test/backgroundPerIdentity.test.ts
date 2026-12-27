@@ -6,7 +6,6 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import {
   answerBuildAs,
   asHubot,
@@ -22,6 +21,7 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import { boxJson, mergeBody, MERGE_PUT, MERGE_UUID } from "./helpers/mergeRouteFixture.ts";
 import { http } from "./helpers/asyncMergeHttp.ts";
+import { storeIn } from "./helpers/mergeOpFixtures.ts";
 import { openEvents } from "./helpers/sseClient.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
@@ -30,12 +30,7 @@ import { createPoller, type PrStatus } from "../src/poller.ts";
 import type { Account } from "../src/account/account.ts";
 import { deriveReviewState } from "../src/reviewState.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
-import {
-  createMergeOpStore,
-  deriveMergeOp,
-  MergeOpStoreError,
-  type MergeOpClaim,
-} from "../src/mergeOps.ts";
+import { deriveMergeOp, MergeOpStoreError, type MergeOpClaim } from "../src/mergeOps.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { createAnnotationsCache, type CommitAnnotations } from "../src/annotations.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -250,7 +245,7 @@ void test("a pinned identity change mid-poll is dropped without a poll-failed lo
 
 void test("a pinned identity change mid-observation writes no transport observation", async (t) => {
   const s = await start(t, "purr-bgpi-silent-observe-");
-  const store = createMergeOpStore(join(s.stateDirectory, "merge-ops"));
+  const store = storeIn(s.stateDirectory);
   const opId = await pendingMerge(store, "u-hubot", s.head.oid, { host: "github.com", ...asHubot });
   const gate = s.gh.respondWhenGated(
     "merge-async/u-hubot",
@@ -321,7 +316,7 @@ void test("a default change does not admit a second merge of a PR served by anot
   assert.equal(s.server.mergesInFlight.has(key), false, "the key goes once the merge settles");
 
   // The claim names the identity that started it.
-  const store = createMergeOpStore(join(s.stateDirectory, "merge-ops"));
+  const store = storeIn(s.stateDirectory);
   const claims = (await store.list("octo/smoke#1")).map((files) => files.claim.startedBy);
   assert.deepEqual(claims, [{ host: "github.com", userId: hubot.userId }]);
 });
@@ -380,7 +375,7 @@ void test("a default change emits no poll event for a PR served by another ident
 
 void test("a merge observation reads as the identity that started the merge", async (t) => {
   const s = await start(t, "purr-bgpi-observe-starter-");
-  const store = createMergeOpStore(join(s.stateDirectory, "merge-ops"));
+  const store = storeIn(s.stateDirectory);
   const opId = await pendingMerge(store, "u-start", s.head.oid, { host: "github.com", ...asHubot });
   // The tab moved to octocat after hubot started the merge.
   answerBuildAs(s.gh, 2, s.head.oid, "octocat");
@@ -409,7 +404,7 @@ void test("a merge observation reads as the identity that started the merge", as
 
 void test("a not-found observation by another identity than a stored starter does not mark the merge lost", async (t) => {
   const s = await start(t, "purr-bgpi-observe-not-found-stored-");
-  const store = createMergeOpStore(join(s.stateDirectory, "merge-ops"));
+  const store = storeIn(s.stateDirectory);
   const opId = await pendingMerge(store, "u-gone", s.head.oid, { host: "github.com", ...asHubot });
   answerBuildAs(s.gh, 2, s.head.oid, "octocat");
   await s.hook.rebind(ref2, asOctocat);
@@ -439,7 +434,7 @@ void test("one identity, unverified: the starter's own not-found still counts", 
     },
   });
   assert.equal(s.gh.account.state().kind, "unverified");
-  const store = createMergeOpStore(join(s.stateDirectory, "merge-ops"));
+  const store = storeIn(s.stateDirectory);
   const opId = await pendingMerge(store, "u-own", s.head.oid, {
     host: "github.com",
     userId: "U_octocat",
@@ -458,7 +453,7 @@ void test("one identity, unverified: the starter's own not-found still counts", 
 void test("a merge whose starter has no live context is read as the binding, with no keychain read", async (t) => {
   // After a restart (or from another process): hubot is stored, but nothing built its context.
   const s = await startWith(t, "purr-bgpi-observe-no-context-", { others: [hubot] });
-  const store = createMergeOpStore(join(s.stateDirectory, "merge-ops"));
+  const store = storeIn(s.stateDirectory);
   const opId = await pendingMerge(store, "u-cold", s.head.oid, { host: "github.com", ...asHubot });
   s.gh.respondAlways("merge-async/u-cold", http("404 Not Found", { message: "Not Found" }), {
     as: "octocat",
@@ -474,7 +469,7 @@ void test("a merge whose starter has no live context is read as the binding, wit
 
 void test("a claim with a malformed starter is unreadable, as any malformed record is", async (t) => {
   const s = await start(t, "purr-bgpi-claim-shape-");
-  const store = createMergeOpStore(join(s.stateDirectory, "merge-ops"));
+  const store = storeIn(s.stateDirectory);
   const opId = await pendingMerge(store, "u-shape", s.head.oid, {
     host: "github.com",
     userId: "",
@@ -485,7 +480,7 @@ void test("a claim with a malformed starter is unreadable, as any malformed reco
 
 void test("once the starter is removed a not-found observation counts as today", async (t) => {
   const s = await start(t, "purr-bgpi-observe-not-found-removed-");
-  const store = createMergeOpStore(join(s.stateDirectory, "merge-ops"));
+  const store = storeIn(s.stateDirectory);
   const opId = await pendingMerge(store, "u-lost", s.head.oid, { host: "github.com", ...asHubot });
   answerBuildAs(s.gh, 2, s.head.oid, "octocat");
   await s.hook.rebind(ref2, asOctocat);
@@ -667,7 +662,7 @@ async function switchAway(account: ReturnType<typeof fakeAccount>, login: string
 
 /** A submitted, still pending merge of PR 2 with `uuid`, started by `startedBy`. */
 async function pendingMerge(
-  store: ReturnType<typeof createMergeOpStore>,
+  store: ReturnType<typeof storeIn>,
   uuid: string,
   headOid: string,
   startedBy: MergeOpClaim["startedBy"],

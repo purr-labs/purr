@@ -9,15 +9,13 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { join } from "node:path";
 
 import type { BrowsePayload } from "@purr/api-types";
 
 import { startServer } from "../src/server.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { createMergeOpStore } from "../src/mergeOps.ts";
-import { claim, accepted } from "./helpers/mergeOpFixtures.ts";
+import { claim, accepted, storeIn } from "./helpers/mergeOpFixtures.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -413,7 +411,7 @@ void test("browse: the first page is re-read after an own merge settles", async 
   assert.equal(resCached.rows[0]?.number, 1);
 
   // Simulate an own merge settling
-  const opStore = createMergeOpStore(join(stateDir, "merge-ops"));
+  const opStore = storeIn(stateDir);
   const opId = opStore.newOpId();
   await opStore.writeClaim("faux-org/demo#1", opId, claim());
   await opStore.writeSubmitted("faux-org/demo#1", opId, accepted);

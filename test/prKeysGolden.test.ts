@@ -12,7 +12,7 @@ import { join, relative, resolve } from "node:path";
 import * as state from "../src/state.ts";
 import { sessionCacheFile, sessionViewerFile } from "../src/sessionCache.ts";
 import { loadOutbox, saveOutbox, type Outbox } from "../src/outbox.ts";
-import { createMergeOpStore, refOfPrKey } from "../src/mergeOps.ts";
+import { refOfPrKey } from "../src/mergeOps.ts";
 import { mergeRecentPrs } from "../src/sessions.ts";
 import {
   legacyKey,
@@ -22,6 +22,7 @@ import {
   refFromLegacyKey,
 } from "../src/providers/github/prKeys.ts";
 import * as prFiles from "../src/prFiles.ts";
+import { storeIn } from "./helpers/mergeOpFixtures.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 interface Golden {
@@ -169,8 +170,8 @@ for (const golden of GOLDEN) {
     assert.deepEqual(readdirSync(outboxDir), [golden.outbox]);
 
     const mergeRoot = tmpDir(t, "purr-golden-merge-ops-");
-    await createMergeOpStore(mergeRoot).ack(legacyKeyAsGiven(ref), "0".repeat(32));
-    assert.deepEqual(readdirSync(mergeRoot), [golden.mergeOpDir]);
+    await storeIn(mergeRoot).ack(legacyKeyAsGiven(ref), "0".repeat(32));
+    assert.deepEqual(readdirSync(join(mergeRoot, "merge-ops")), [golden.mergeOpDir]);
   });
 
   void test(`the key owner builds the golden values: ${name}`, (t) => {
@@ -255,8 +256,8 @@ void test("a merge op's key and directory keep a ref's spelling", async (t) => {
   const mixed = { owner: "Octo", repo: "Smoke", number: 7 };
   assert.equal(legacyKeyAsGiven(mixed), "Octo/Smoke#7");
   const mergeRoot = tmpDir(t, "purr-golden-merge-ops-");
-  await createMergeOpStore(mergeRoot).ack(legacyKeyAsGiven(mixed), "0".repeat(32));
-  assert.deepEqual(readdirSync(mergeRoot), ["Octo__Smoke__7"]);
+  await storeIn(mergeRoot).ack(legacyKeyAsGiven(mixed), "0".repeat(32));
+  assert.deepEqual(readdirSync(join(mergeRoot, "merge-ops")), ["Octo__Smoke__7"]);
 });
 
 /* ------------------------------------------------- the recorded installs */
