@@ -4,11 +4,18 @@
 // single-process ownership per PR, these records serve handoff and crash recovery
 // rather than concurrent active owners; GitHub's own 409 remains a fence against
 // duplicate merges. Reads fail closed: only ENOENT is absence.
+//
+// A record belongs to one host (`hostOfClaim`). github.com's live in `<state>/merge-ops`, and
+// so does every host's record from before records named their host; another host's new ones
+// live in `<state>/<host>/merge-ops`. github.com's stay there so that an older purr and this
+// one still see, and refuse, each other's merges.
 
 import { createHash, randomBytes } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, readdir, rename, rm, unlink } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 
+import { normalizeHost } from "./account/hostProfile.ts";
+import { hostStateDir } from "./hostStorage.ts";
 import { mergeOpDir } from "./prFiles.ts";
 import { refFromLegacyKey, type PrKeyRef } from "./providers/github/prKeys.ts";
 
@@ -26,6 +33,8 @@ export const MERGE_OP_EXPIRY_MS = 24 * 60 * 60 * 1000;
 const TEMP_MAX_AGE_MS = 60 * 60 * 1000;
 
 export interface MergeOpClaim {
+  /** The host the merge is on; absent on records from older builds. */
+  host?: string;
   pid: number;
   startedAt: string;
   submitDeadline: string;
@@ -87,6 +96,8 @@ export interface MergeOpFiles {
   layers: MergeOpLayers[];
   ackedAt: string | null;
   fileNames: string[];
+  /** Whether the claim says which host the merge is on (`hostOfClaim`). */
+  hostKnown: boolean;
 }
 export interface MergeOpStore {
   newOpId: () => string;
@@ -119,6 +130,25 @@ export const refOfPrKey = (prKey: string): PrKeyRef => {
 /** The op directory under `root` keeps the key's spelling (`prFiles.mergeOpDir`). */
 const prDir = (root: string, prKey: string): string => mergeOpDir(root, refOfPrKey(prKey));
 
+const hostFrom = (read: () => string | undefined): string | null => {
+  try {
+    const host = read();
+    return host === undefined ? null : normalizeHost(host);
+  } catch {
+    return null; // not a host, or not a URL: it says nothing
+  }
+};
+
+/** Whose record a claim is: a host, or null when nothing says, or when two things disagree. */
+export const hostOfClaim = ({ host, startedBy, prUrl }: MergeOpClaim): string | null => {
+  const [first, ...rest] = [
+    hostFrom(() => host),
+    hostFrom(() => startedBy?.host),
+    hostFrom(() => (prUrl === undefined ? undefined : new URL(prUrl).host)),
+  ].filter((found) => found !== null);
+  return first !== undefined && rest.every((other) => other === first) ? first : null;
+};
+
 const OP_ID_PATTERN = /^[0-9a-f]{32}$/;
 
 /**
@@ -146,15 +176,30 @@ const isProvenOpDir = async (
   }
 };
 
+/** A readable record of another host: neither its files nor its state are this store's. */
+const ANOTHER_HOSTS = "another-hosts";
+const isFiles = (read: MergeOpFiles | typeof ANOTHER_HOSTS | null): read is MergeOpFiles =>
+  read !== null && read !== ANOTHER_HOSTS;
+
+/** The records of `at.host`, and those of unknown host, in the state directory `at.stateDir`. */
 export const createMergeOpStore = (
-  root: string,
+  at: { stateDir: string; host: string },
   options: MergeOpStoreOptions = {},
 ): MergeOpStore => {
+  const storeHost = normalizeHost(at.host);
+  /** Where this host's new records go. */
+  const ownRoot = join(hostStateDir(at.stateDir, storeHost), "merge-ops");
+  /** Where every host's records from before records named their host are. */
+  const sharedRoot = join(at.stateDir, "merge-ops");
+  const roots = ownRoot === sharedRoot ? [sharedRoot] : [ownRoot, sharedRoot];
+  const isAnotherHosts = (claim: MergeOpClaim): boolean => {
+    const host = hostOfClaim(claim);
+    return host !== null && host !== storeHost;
+  };
   // Writer identity: pid plus a random per-instance tag, so two stores in one
   // process, or a reused pid after a restart, never pick the same file name.
   const writer = `${process.pid}-${randomBytes(4).toString("hex")}`;
   let seq = 0;
-  const opDir = (prKey: string, opId: string) => join(prDir(root, prKey), opId);
 
   const publish = async (dir: string, name: string, value: unknown): Promise<void> => {
     await mkdir(dir, { recursive: true });
@@ -207,11 +252,13 @@ export const createMergeOpStore = (
     }
   };
 
+  /** One record, or null while it is being created or removed; `anyHost` reads whoever's it is. */
   const readOp = async (
     prKey: string,
     base: string,
     opId: string,
-  ): Promise<MergeOpFiles | null> => {
+    { anyHost = false } = {},
+  ): Promise<MergeOpFiles | typeof ANOTHER_HOSTS | null> => {
     const dir = join(base, opId);
     const names = (await readDir(dir)).filter((n) => !n.includes(".tmp-")).toSorted();
     if (!names.includes("claim.json")) return null; // being created right now
@@ -219,6 +266,8 @@ export const createMergeOpStore = (
       readJson(join(dir, name), valid);
     const claim = await read("claim.json", isClaim);
     if (claim === null) return null; // removed between listing and reading
+    // Before its other files are read: damage in them is its own host's error.
+    if (!anyHost && isAnotherHosts(claim)) return ANOTHER_HOSTS;
     const many = async <T>(prefix: string, valid: (value: unknown) => value is T): Promise<T[]> => {
       const found: (T | null)[] = await Promise.all(
         names.filter((n) => n.startsWith(prefix)).map((n) => read(n, valid)),
@@ -234,81 +283,124 @@ export const createMergeOpStore = (
       observations: await many("obs-", isObservation),
       layers: await many("layers-", isLayers),
       ackedAt: (await read("ack.json", isAck))?.ackedAt ?? null,
+      hostKnown: hostOfClaim(claim) !== null,
     };
   };
 
-  const list = async (prKey: string): Promise<MergeOpFiles[]> => {
+  /** The PR's records under `root`: this store's, and the op ids of other hosts' readable ones. */
+  const listIn = async (
+    root: string,
+    prKey: string,
+  ): Promise<{ ops: MergeOpFiles[]; anotherHosts: string[] }> => {
     const base = prDir(root, prKey);
     const opIds = (await readDir(base)).filter((name) => !name.startsWith(".trash-"));
-    const ops = await Promise.all(opIds.map((opId) => readOp(prKey, base, opId)));
-    return ops.filter((op): op is MergeOpFiles => op !== null);
+    const read = await Promise.all(opIds.map((opId) => readOp(prKey, base, opId)));
+    return {
+      ops: read.filter(isFiles),
+      anotherHosts: opIds.filter((_, i) => read[i] === ANOTHER_HOSTS),
+    };
+  };
+
+  /**
+   * The directory a write to an operation goes to: where its claim is, looked up each time
+   * because another process may have written it. An operation without a claim is a new one.
+   */
+  const opDir = async (prKey: string, opId: string): Promise<string> => {
+    for (const root of roots) {
+      const dir = join(prDir(root, prKey), opId);
+      // oxlint-disable-next-line no-await-in-loop -- two directories at most, the host's own first
+      const claim = await readJson(join(dir, "claim.json"), isClaim);
+      if (claim === null) continue;
+      if (isAnotherHosts(claim)) {
+        throw new MergeOpStoreError(`merge record ${dir} is not ${storeHost}'s`);
+      }
+      return dir;
+    }
+    return join(prDir(ownRoot, prKey), opId);
   };
 
   const nextName = (prefix: string) => `${prefix}-${writer}-${String(++seq).padStart(6, "0")}.json`;
 
+  const cleanupIn = async (root: string, prKey: string, now: number): Promise<void> => {
+    const canonicalRoot = resolve(root);
+    const base = prDir(root, prKey);
+    const canonicalBase = resolve(base);
+    if (!canonicalBase.startsWith(canonicalRoot + sep)) return;
+    const { ops, anotherHosts } = await listIn(root, prKey);
+    // A dismissed record past its retention goes whoever's it is. One of another host that does
+    // not read whole is left to that host, which reports it.
+    const theirs = await Promise.all(
+      anotherHosts.map((opId) => readOp(prKey, base, opId, { anyHost: true }).catch(() => null)),
+    );
+    const expired = [...ops, ...theirs.filter(isFiles)].filter(
+      (op) => op.ackedAt !== null && now - Date.parse(op.ackedAt) > MERGE_OP_RETENTION_MS,
+    );
+    await Promise.all(
+      expired.map(async ({ opId }) => {
+        if (!(await isProvenOpDir(canonicalRoot, base, opId))) return;
+        const opPath = join(base, opId);
+        const trash = join(base, `.trash-${opId}-${writer}`);
+        const trashPath = resolve(trash);
+        if (!trashPath.startsWith(canonicalRoot + sep)) return;
+        try {
+          await rename(opPath, trash);
+          const trashSt = await lstat(trash);
+          if (trashSt.isDirectory() && !trashSt.isSymbolicLink()) {
+            await rm(trash, { recursive: true, force: true });
+          }
+        } catch {
+          // failed rename or removal ignored
+        }
+      }),
+    );
+    await Promise.all(
+      ops.map(async ({ opId }) => {
+        if (!(await isProvenOpDir(canonicalRoot, base, opId))) return;
+        const opPath = join(base, opId);
+        const temps = (await readDir(opPath).catch(() => [])).filter((n) => n.includes(".tmp-"));
+        await Promise.all(
+          temps.map(async (name) => {
+            const tempPath = join(opPath, name);
+            const info = await lstat(tempPath).catch(() => null);
+            if (
+              info &&
+              !info.isSymbolicLink() &&
+              info.isFile() &&
+              now - info.mtimeMs > TEMP_MAX_AGE_MS
+            )
+              await unlink(tempPath).catch(() => {});
+          }),
+        );
+      }),
+    );
+  };
+
   return {
     newOpId: () => randomBytes(16).toString("hex"),
-    writeClaim: (prKey, opId, claim) => publish(opDir(prKey, opId), "claim.json", claim),
-    writeSubmitted: (prKey, opId, submitted) =>
-      publish(opDir(prKey, opId), "submitted.json", submitted),
-    writeObservation: (prKey, opId, observation) =>
-      publish(opDir(prKey, opId), nextName("obs"), observation),
-    writeLayers: (prKey, opId, layers) => publish(opDir(prKey, opId), nextName("layers"), layers),
+    writeClaim: async (prKey, opId, claim) => {
+      if (isAnotherHosts(claim)) {
+        throw new MergeOpStoreError(`a merge record of ${storeHost} cannot name another host`);
+      }
+      await publish(join(prDir(ownRoot, prKey), opId), "claim.json", claim);
+    },
+    writeSubmitted: async (prKey, opId, submitted) =>
+      publish(await opDir(prKey, opId), "submitted.json", submitted),
+    writeObservation: async (prKey, opId, observation) =>
+      publish(await opDir(prKey, opId), nextName("obs"), observation),
+    writeLayers: async (prKey, opId, layers) =>
+      publish(await opDir(prKey, opId), nextName("layers"), layers),
     ack: async (prKey, opId) => {
+      const dir = await opDir(prKey, opId);
       try {
-        await publish(opDir(prKey, opId), "ack.json", { ackedAt: new Date().toISOString() });
+        await publish(dir, "ack.json", { ackedAt: new Date().toISOString() });
       } catch (error) {
         if (!hasCode(error, "EEXIST")) throw error;
       }
     },
-    list,
+    list: async (prKey) =>
+      (await Promise.all(roots.map((root) => listIn(root, prKey)))).flatMap(({ ops }) => ops),
     cleanup: async (prKey, now) => {
-      const canonicalRoot = resolve(root);
-      const base = prDir(root, prKey);
-      const canonicalBase = resolve(base);
-      if (!canonicalBase.startsWith(canonicalRoot + sep)) return;
-      const expired = (await list(prKey)).filter(
-        (op) => op.ackedAt !== null && now - Date.parse(op.ackedAt) > MERGE_OP_RETENTION_MS,
-      );
-      await Promise.all(
-        expired.map(async (op) => {
-          if (!(await isProvenOpDir(canonicalRoot, base, op.opId))) return;
-          const opPath = join(base, op.opId);
-          const trash = join(base, `.trash-${op.opId}-${writer}`);
-          const trashPath = resolve(trash);
-          if (!trashPath.startsWith(canonicalRoot + sep)) return;
-          try {
-            await rename(opPath, trash);
-            const trashSt = await lstat(trash);
-            if (trashSt.isDirectory() && !trashSt.isSymbolicLink()) {
-              await rm(trash, { recursive: true, force: true });
-            }
-          } catch {
-            // failed rename or removal ignored
-          }
-        }),
-      );
-      const opIds = await readDir(base);
-      await Promise.all(
-        opIds.map(async (opId) => {
-          if (!(await isProvenOpDir(canonicalRoot, base, opId))) return;
-          const opPath = join(base, opId);
-          const temps = (await readDir(opPath).catch(() => [])).filter((n) => n.includes(".tmp-"));
-          await Promise.all(
-            temps.map(async (name) => {
-              const tempPath = join(opPath, name);
-              const info = await lstat(tempPath).catch(() => null);
-              if (
-                info &&
-                !info.isSymbolicLink() &&
-                info.isFile() &&
-                now - info.mtimeMs > TEMP_MAX_AGE_MS
-              )
-                await unlink(tempPath).catch(() => {});
-            }),
-          );
-        }),
-      );
+      await Promise.all(roots.map((root) => cleanupIn(root, prKey, now)));
     },
   };
 };
@@ -346,7 +438,8 @@ const isClaim = (v: unknown): v is MergeOpClaim =>
   typeof v.requested.deleteBranch === "boolean" &&
   (v.startedBy === undefined ||
     (isObject(v.startedBy) && isStr(v.startedBy.host) && isStr(v.startedBy.userId))) &&
-  (v.prUrl === undefined || isStr(v.prUrl));
+  (v.prUrl === undefined || isStr(v.prUrl)) &&
+  (v.host === undefined || isStr(v.host));
 const isSubmitted = (v: unknown): v is MergeOpSubmitted =>
   isObject(v) &&
   oneOf(v.outcome, ["accepted", "already", "rejected", "indeterminate"]) &&

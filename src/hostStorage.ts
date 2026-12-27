@@ -46,6 +46,10 @@ export const isDefaultHost = (host: string): boolean => {
   return norm === "github.com";
 };
 
+/** `host`'s own directory in the state directory `dir`; github.com's is `dir` itself. */
+export const hostStateDir = (dir: string, host: string): string =>
+  isDefaultHost(host) ? dir : join(dir, normalizeHost(host));
+
 export const storageRoot = (
   kind: StorageKind,
   host: string,
@@ -55,7 +59,7 @@ export const storageRoot = (
   const isDefault = norm === "github.com";
   switch (kind) {
     case "state":
-      return isDefault ? stateDir(env) : join(stateDir(env), norm);
+      return hostStateDir(stateDir(env), norm);
     case "cache":
       return isDefault ? cacheDir() : join(cacheDir(), norm);
     case "repos":

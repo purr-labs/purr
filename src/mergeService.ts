@@ -698,6 +698,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       ...(input.commitBody !== undefined && { commitMessage: input.commitBody }),
     };
     await deps.mergeOpStore.writeClaim(opsKey, opId, {
+      host: deps.host,
       pid: process.pid,
       startedAt: new Date(startedAt).toISOString(),
       submitDeadline: new Date(startedAt + submitDeadlineMs).toISOString(),

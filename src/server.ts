@@ -8159,7 +8159,10 @@ export const startServer = async ({
     },
   });
 
-  const mergeOpStore = createMergeOpStore(join(store.stateDir(), "merge-ops"), mergeOpStoreOptions);
+  const mergeOpStore = createMergeOpStore(
+    { stateDir: store.stateDir(), host: account.host().host },
+    mergeOpStoreOptions,
+  );
   /**
    * Who reads a merge's observations: its starter while its context is live and signed in
    * (none is built for it: no background keychain read), else the PR's binding. Read so

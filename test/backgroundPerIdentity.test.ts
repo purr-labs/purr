@@ -470,12 +470,12 @@ void test("a merge whose starter has no live context is read as the binding, wit
 void test("a claim with a malformed starter is unreadable, as any malformed record is", async (t) => {
   const s = await start(t, "purr-bgpi-claim-shape-");
   const store = storeIn(s.stateDirectory);
-  const opId = await pendingMerge(store, "u-shape", s.head.oid, {
-    host: "github.com",
-    userId: "",
-  });
+  // Its claim is written; nothing is added to a record whose claim can't be read.
+  await assert.rejects(
+    pendingMerge(store, "u-shape", s.head.oid, { host: "github.com", userId: "" }),
+    MergeOpStoreError,
+  );
   await assert.rejects(store.list("octo/smoke#2"), MergeOpStoreError);
-  assert.ok(opId);
 });
 
 void test("once the starter is removed a not-found observation counts as today", async (t) => {
