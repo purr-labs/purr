@@ -135,6 +135,16 @@ void test("an acting-only ref stays bound until the next presence update, then i
   assert.deepEqual(s.hook.identityOf(ref), { userId: octocat.userId });
 });
 
+void test("a presence update older than the window's last, refused its lease, still evicts", async (t) => {
+  const s = await startWith(t, "purr-evict-refused-lease-", {});
+  const ref = refOf(7);
+  await show(s, 5, []);
+  await bodyOf<PrActingPayload>(await getActing(s, ref));
+  assert.deepEqual(retained(s).bound, [keyOf(ref)]);
+  await show(s, 4, [ref]);
+  assert.deepEqual(retained(s), { bound: [], served: [] }, "the refused update leases nothing");
+});
+
 void test("a failed open leaves no binding once its tab closes", async (t) => {
   const s = await startWith(t, "purr-evict-failed-open-", {});
   const ref = refOf(9);

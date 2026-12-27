@@ -166,6 +166,15 @@ const startHinting = async (
   return { s, events };
 };
 
+void test("the tab strip's identity batch alone has its PRs watched in the background", async (t) => {
+  const { s } = await startHinting(t, "purr-hints-batch-open-");
+  const poller = pollerOf(s.server);
+  assert.ok(poller);
+  assert.equal(poller.isOpen(ref3), false);
+  await stripTitle(s, 3);
+  assert.equal(poller.isOpen(ref3), true);
+});
+
 void test("a restored tab hinted as live hubot has its identity batch read as hubot", async (t) => {
   const { s, events } = await startHinting(t, "purr-hints-live-");
   await hubotLive(s);
