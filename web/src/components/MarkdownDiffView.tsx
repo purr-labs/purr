@@ -72,7 +72,7 @@ import {
 import { useCommentLinkContext, useConsumerSession } from "../queries.ts";
 import { useWebUrl } from "../queries/auth.ts";
 import type { DraftPlacements, PlacedLineDraft } from "../lib/drafts.ts";
-import { inSelection } from "../lib/lineSelection.ts";
+import { codeSelection, inSelection } from "../lib/lineSelection.ts";
 import {
   composerDraftKey,
   focusOn,
@@ -562,7 +562,8 @@ const useExpandedMermaidGroupKeys = (
       const isTargetPath =
         state.dir === null ||
         (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path;
-      const sel = state.lineSelection?.path === path ? state.lineSelection : null;
+      const selected = codeSelection(state.lineSelection);
+      const sel = selected?.path === path ? selected : null;
       const comp =
         isActivePane &&
         isTargetPath &&
@@ -1560,7 +1561,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
   });
 
   const rowSelected = useUi((state) => {
-    const sel = state.lineSelection;
+    const sel = codeSelection(state.lineSelection);
     if (!sel || sel.path !== path) return false;
     const ownLeft = line.leftOwnRange ?? line.leftRange;
     const ownRight = line.rightOwnRange ?? line.rightRange;

@@ -1007,7 +1007,7 @@ import {
   replyKey,
   useInflight,
 } from "../lib/inflight.ts";
-import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
+import { codeSelection, inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { displayPrefsChange, displayPrefsKey, useDisplayPrefs } from "../lib/displayPrefs.ts";
@@ -6341,7 +6341,7 @@ const UnifiedRow = memo(function UnifiedRow({
         )
       : renderDiffCellHtml(baseHtml, line.text, marksKey);
   const rowSelected = useUi((state) => {
-    const sel = state.lineSelection;
+    const sel = codeSelection(state.lineSelection);
     if (!sel || sel.path !== path) return false;
     if (line.type === "del") {
       return line.oldNumber !== null && inSelection(sel, path, "LEFT", line.oldNumber);

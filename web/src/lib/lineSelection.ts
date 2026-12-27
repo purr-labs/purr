@@ -15,7 +15,16 @@ export interface LineSelection {
   anchor: number;
   /** Where it currently ends (drag position / shift-click). */
   head: number;
+  /**
+   * The id of a removal (`lib/removals.ts`): `anchor` and `head` are then lines of it, and
+   * `side` says nothing. Such a selection is only ever marked reviewed.
+   */
+  removal?: string;
 }
+
+/** `selection` if it is of the diff's own lines, which can take a comment. */
+export const codeSelection = (selection: LineSelection | null): LineSelection | null =>
+  selection?.removal === undefined ? selection : null;
 
 /** Begins a fresh selection at one line of one file. */
 export const startSelection = (path: string, side: Side, line: number): LineSelection => ({
@@ -35,9 +44,20 @@ export const extendSelection = (
   side: Side,
   line: number,
 ): LineSelection =>
-  selection && selection.side === side && selection.path === path
+  selection && selection.removal === undefined && selection.side === side && selection.path === path
     ? { ...selection, head: line }
     : startSelection(path, side, line);
+
+/** `extendSelection` for lines of a removal: one of anything else starts again at `line`. */
+export const extendRemovedSelection = (
+  selection: LineSelection | null,
+  path: string,
+  removal: string,
+  line: number,
+): LineSelection =>
+  selection?.removal === removal
+    ? { ...selection, head: line }
+    : { path, side: "RIGHT", anchor: line, head: line, removal };
 
 /** The selection normalized to an ascending line range. */
 export const selectionBounds = (
@@ -55,7 +75,19 @@ export const inSelection = (
   side: Side,
   line: number,
 ): boolean => {
-  if (!selection || selection.side !== side || selection.path !== path) return false;
+  if (!selection || selection.removal !== undefined) return false;
+  if (selection.side !== side || selection.path !== path) return false;
+  const { start, end } = selectionBounds(selection);
+  return line >= start && line <= end;
+};
+
+/** Whether `line` of a removal falls inside the selection. */
+export const inRemovedSelection = (
+  selection: LineSelection | null,
+  removal: string,
+  line: number,
+): boolean => {
+  if (selection?.removal !== removal) return false;
   const { start, end } = selectionBounds(selection);
   return line >= start && line <= end;
 };

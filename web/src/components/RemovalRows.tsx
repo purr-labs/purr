@@ -24,14 +24,22 @@ import {
   removedLineKey,
   removedLinesText,
   type FileRemovals,
+  type RemovalKey,
   type RemovalRow,
   type ShownSpot,
 } from "../lib/removals.ts";
-import { setSpotReviewed } from "../actions.ts";
+import { setRemovedLinesReviewed, setSpotReviewed } from "../actions.ts";
+import {
+  asHtmlElement,
+  clearGutterClickSuppression,
+  consumeGutterClickSuppression,
+  startRemovalDrag,
+} from "../lib/gutterDrag.ts";
+import { inRemovedSelection } from "../lib/lineSelection.ts";
 import { MoveLaneAcross } from "./MoveLaneCell.tsx";
 import { lineHtml } from "../lib/useBlobHighlight.ts";
 import { useRemovedTexts, useSession } from "../queries.ts";
-import { toggleRemoval, useUi } from "../store.ts";
+import { focusOnRemoval, selectRemovedLine, toggleRemoval, useUi } from "../store.ts";
 
 const NO_ITEMS: readonly RemovalItem[] = [];
 
@@ -167,6 +175,15 @@ const removedSentence = (lines: number): string =>
     ? "1 line you reviewed was removed here"
     : `${lines} lines you reviewed were removed here`;
 
+/** Whether the reader is on the row `key`, in this pane. */
+const useIsFocused = (key: RemovalKey): boolean => {
+  const { panelId } = useContext(RemovalsContext);
+  return useUi(
+    ({ focusLine, panels }) =>
+      focusLine === key && (panelId === undefined || panels.active === panelId),
+  );
+};
+
 const SpotRow = ({
   spot,
   path,
@@ -179,6 +196,7 @@ const SpotRow = ({
   const { open, failed, readAgain, toggled, panelId } = useContext(RemovalsContext);
   const wanted = useUi((state) => state.openRemovals.has(spot.key));
   const isOpen = open.has(spot.key);
+  const isFocused = useIsFocused(spot.key);
   const button = useRef<HTMLButtonElement>(null);
   // Opening cuts the rows into other chunks, so the row the reader pressed is drawn anew.
   useLayoutEffect(() => {
@@ -192,7 +210,11 @@ const SpotRow = ({
   // It starts where the code does.
   const before = code.indexOf("code");
   return (
-    <tr className="removal-spot" data-removal-key={spot.key}>
+    <tr
+      className={`removal-spot${isFocused ? " focus" : ""}`}
+      data-removal-key={spot.key}
+      data-pin={isFocused || undefined}
+    >
       {before > 0 && (
         <td colSpan={before}>
           {/* One near a changed line goes with that line's hunk. */}
@@ -223,6 +245,7 @@ const SpotRow = ({
             onClick={() => {
               // Not every browser focuses a button that is clicked.
               if (document.activeElement === button.current) toggled.current = spot.key;
+              focusOnRemoval(spot.key, path, panelId);
               toggleRemoval(spot.key);
             }}
             onBlur={() => {
@@ -258,19 +281,27 @@ const RemovedLineRow = ({
   path: string;
   columns: RemovalColumns;
 }): ReactNode => {
-  const text = useContext(RemovalsContext).textOf(removal.item);
+  const { textOf, panelId } = useContext(RemovalsContext);
+  const { item } = removal;
+  const text = textOf(item);
+  const key = removedLineKey(item.id, removal.place.key, line);
+  const isFocused = useIsFocused(key);
+  const isSelected = useUi(({ lineSelection }) => inRemovedSelection(lineSelection, item.id, line));
   const split = columns.rest.length > 0;
   const side = split ? "LEFT" : undefined;
-  const reviewed = removal.item.done.some(([start, end]) => start <= line && line <= end)
+  const reviewed = item.done.some(([start, end]) => start <= line && line <= end)
     ? "true"
     : undefined;
   // The row's one ✓ sits in its first number cell.
   const tickAt = columns.code.indexOf("gutter");
   return (
     <tr
-      className={split ? undefined : "del"}
+      className={`${split ? "" : "del"}${isFocused ? " focus" : ""}`}
       data-removed-line=""
-      data-removal-key={removedLineKey(removal.item.id, removal.place.key, line)}
+      data-removal-key={key}
+      data-selected={isSelected || undefined}
+      data-pin={isFocused || undefined}
+      onClick={() => focusOnRemoval(key, path, panelId)}
       data-removal-start={(line === 1 && removal !== spot.removals[0]) || undefined}
       data-reviewed={split ? undefined : reviewed}
     >
@@ -286,6 +317,32 @@ const RemovedLineRow = ({
               className="num del"
               data-side={side}
               data-reviewed={index === tickAt ? reviewed : undefined}
+              // A press selects the line, for the keyboard to mark; a drag marks what it covers.
+              onPointerDown={(event) => {
+                if (event.button !== 0) return;
+                clearGutterClickSuppression();
+                startRemovalDrag(event.pointerId, asHtmlElement(event.currentTarget), {
+                  id: item.id,
+                  count: item.count,
+                  line,
+                  onCommit: (from, to) =>
+                    // A refusal has said why already (`batchSetMarks`).
+                    void setRemovedLinesReviewed(
+                      path,
+                      { fileId: spot.fileId, item },
+                      from,
+                      to,
+                      panelId,
+                    ).catch(() => {}),
+                });
+              }}
+              // No text is selected by it.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (consumeGutterClickSuppression()) return;
+                selectRemovedLine(path, { key, id: item.id, line }, event.shiftKey, panelId);
+              }}
             />
           );
         }

@@ -59,6 +59,7 @@ import type {
   DiffResponse,
   MarkBatchResponse,
   ItemWrite,
+  RemovalItem,
   MarkChange,
   MovedSinceReview,
   WhitespaceMode,
@@ -273,7 +274,18 @@ import {
   settleMergeOperation,
 } from "./lib/mergeOperations.ts";
 import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
-import { ownedSpots, removedLinesText, spotWrites, type ShownSpot } from "./lib/removals.ts";
+import {
+  allSpots,
+  codeKeyOf,
+  NO_REMOVALS,
+  ownedSpots,
+  parseRemovalKey,
+  partWrites,
+  removedLinesText,
+  spotOfKey,
+  spotWrites,
+  type ShownSpot,
+} from "./lib/removals.ts";
 import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
 import {
   NO_COVERAGE,
@@ -5136,6 +5148,22 @@ export const setSpotReviewed = async (
 };
 
 /**
+ * Reviews lines `from` to `to` of a removal in `path`'s displayed table. `item` is the removal as
+ * its rows showed it: the server refuses the write if its lines are others by now.
+ */
+export const setRemovedLinesReviewed = async (
+  path: string,
+  { fileId, item }: { fileId: string; item: RemovalItem },
+  from: number,
+  to: number,
+  panelId?: string,
+): Promise<void> => {
+  flushActiveDrafts();
+  const model = displayedModel(panelId, path);
+  if (model) await writeOn(model, [], partWrites(fileId, item, from, to));
+};
+
+/**
  * Marks one changed-since-review snippet hunk reviewed (spec §5.8): the hunk
  * toggle of the since view, written from wherever the panel is. `since` is the
  * group's scope, `since:<oid>`; `path` is the file as that scope's diff lists it.
@@ -5195,6 +5223,23 @@ export const markRenameReviewed = async (headPath: string): Promise<void> => {
 export const toggleCurrentHunkReviewed = async (): Promise<void> => {
   const { pr, path, focusLine, lineSelection } = useUi.getState();
   if (!pr || !path) return;
+
+  const removals = displayedModel(undefined, path)?.removals ?? NO_REMOVALS;
+  if (lineSelection?.removal !== undefined && lineSelection.path === path) {
+    const { start, end } = selectionBounds(lineSelection);
+    clearLineSelection();
+    for (const { fileId, removals: shown } of allSpots(removals)) {
+      const found = shown.find(({ item }) => item.id === lineSelection.removal);
+      if (found) return setRemovedLinesReviewed(path, { fileId, item: found.item }, start, end);
+    }
+    return;
+  }
+  // One that is gone was reviewed: that is no reason to mark some hunk instead.
+  if (focusLine && parseRemovalKey(focusLine)) {
+    const spot = spotOfKey(removals, focusLine);
+    if (spot) await setSpotReviewed(path, spot);
+    return;
+  }
 
   if (lineSelection && lineSelection.path === path && lineSelection.anchor !== lineSelection.head) {
     await toggleLineMark(path, lineSelection.side, lineSelection.head, false);
@@ -7134,7 +7179,8 @@ export const toggleFocusedHunkSymbol = (): void => {
   if (toggleFocusedRowSymbolFold()) return;
   const state = useUi.getState();
   const { panelId, path } = activeDiffSurfaceTarget();
-  const { focusLine, symbolView } = state;
+  const { symbolView } = state;
+  const focusLine = state.focusLine && codeKeyOf(state.focusLine);
   if ((!state.pr && !state.activeCommit) || !path) return;
 
   const model = displayedModel(panelId, path);

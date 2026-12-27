@@ -44,6 +44,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { toggleCurrentHunkReviewed } from "../actions.ts";
+import { runLineComment, runLineNote } from "../lib/commandPalette.ts";
 import { resetPendingReview } from "../lib/pendingReview.ts";
 import { queryClient } from "../queryClient.ts";
 import { DiffPane } from "./DiffPane.tsx";
@@ -824,5 +825,101 @@ describe("ticking", () => {
     expect(useUi.getState().toast?.message).toBe(
       "Not marked reviewed: these lines changed since they were shown",
     );
+  });
+
+  describe.each(["unified", "split"] as const)("part of a removal in %s view", (view) => {
+    const ten = removal("ten", 10, above(11), { left: 8, done: [[1, 2]] });
+    const gutter = (line: number): HTMLElement =>
+      pane.querySelectorAll("tr[data-removed-line]")[line - 1]!.querySelector("td.num")!;
+    const drag = async (from: number, to: number): Promise<void> => {
+      fireEvent.pointerDown(gutter(from), { button: 0, pointerId: 1 });
+      document.elementFromPoint = () => gutter(to);
+      fireEvent.pointerMove(window, { pointerId: 1 });
+      fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
+      // The browser's click goes to the cell the drag started on.
+      await click(gutter(from));
+    };
+    const selected = (): number[] =>
+      [...pane.querySelectorAll("tr[data-removed-line]")].flatMap((row, index) =>
+        row.hasAttribute("data-selected") ? [index + 1] : [],
+      );
+    const shortcut = async (): Promise<void> => {
+      await act(async () => void toggleCurrentHunkReviewed());
+      await frames(2);
+    };
+
+    beforeEach(async () => {
+      act(() => useUi.setState({ view }));
+      await openHere([ten]);
+      await click(heads()[0]!);
+    });
+    afterEach(() => {
+      Reflect.deleteProperty(document, "elementFromPoint");
+    });
+
+    it("dragging over lines reviews those lines", async () => {
+      await drag(3, 5);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]!.body.changes).toEqual([]);
+      expect(writes[0]!.body.items).toEqual([tick("ten", { done: [[1, 2]], lines: [[3, 5]] })]);
+      expect(heads()[0]!.textContent).toContain("5 lines you reviewed were removed here");
+      expect(selected()).toEqual([]);
+      writes[0]!.answer([{ ...ten, left: 5, done: [[1, 5]] }], 3);
+      await waitFor(() =>
+        expect(useUi.getState().toast).toMatchObject({
+          message: "Marked reviewed, including 3 removed lines",
+          action: { label: "Undo" },
+        }),
+      );
+    });
+
+    it("dragging over reviewed lines sends nothing", async () => {
+      await drag(1, 2);
+      expect(writes).toEqual([]);
+    });
+
+    it("a press that slips within its line selects it", async () => {
+      await drag(4, 4);
+      expect(writes).toEqual([]);
+      expect(selected()).toEqual([4]);
+    });
+
+    it("a press selects a line, one with shift extends to it, and the shortcut reviews them", async () => {
+      await click(gutter(4));
+      expect(selected()).toEqual([4]);
+      fireEvent.click(gutter(6), { shiftKey: true });
+      await frames(2);
+      expect(selected()).toEqual([4, 5, 6]);
+      expect(writes).toEqual([]);
+      await shortcut();
+      expect(writes[0]!.body).toMatchObject({
+        changes: [],
+        items: [tick("ten", { done: [[1, 2]], lines: [[4, 6]] })],
+      });
+      expect(selected()).toEqual([]);
+    });
+
+    it("the shortcut reviews all of it from its folded line, and nothing else once it is gone", async () => {
+      await shortcut();
+      expect(writes[0]!.body).toMatchObject({
+        changes: [],
+        items: [tick("ten", { done: [[1, 2]] })],
+      });
+      expect(heads()).toEqual([]);
+      await shortcut();
+      writes[0]!.answer([], 8);
+      await frames(4);
+      expect(writes).toHaveLength(1);
+    });
+
+    it("takes no comment and no note", async () => {
+      await click(gutter(4));
+      runLineComment();
+      expect(useUi.getState().composer).toBeNull();
+      expect(useUi.getState().toast?.message).toBe("Removed lines can't have comments");
+      runLineNote();
+      expect(useUi.getState().noteForm).toBeNull();
+      expect(useUi.getState().toast?.message).toBe("Removed lines can't have notes");
+    });
   });
 });

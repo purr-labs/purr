@@ -47,6 +47,8 @@ import { conversationFind } from "./conversationFind.ts";
 import { findController } from "./findController.ts";
 import { selectionQuery } from "./findKeys.ts";
 import { activeFindPanelId } from "./findSources.ts";
+import { codeSelection } from "./lineSelection.ts";
+import { parseRemovalKey } from "./removals.ts";
 import {
   formatChord,
   SHORTCUTS,
@@ -283,13 +285,18 @@ interface CommandHandlerEntry {
 }
 
 export const runLineComment = (): void => {
-  const { focusLine, lineSelection, path } = useUi.getState();
+  const { focusLine, path } = useUi.getState();
+  const lineSelection = codeSelection(useUi.getState().lineSelection);
   if (lineSelection && path && lineSelection.path === path) {
     openComposer(lineSelection.side, lineSelection.head);
     return;
   }
   if (!focusLine) {
     toast("Click a line first");
+    return;
+  }
+  if (parseRemovalKey(focusLine)) {
+    toast("Removed lines can't have comments");
     return;
   }
   const [side, line] = focusLine.split(":");
@@ -301,6 +308,10 @@ export const runLineNote = (): void => {
   const { focusLine } = useUi.getState();
   if (!focusLine) {
     toast("Click a line first");
+    return;
+  }
+  if (parseRemovalKey(focusLine)) {
+    toast("Removed lines can't have notes");
     return;
   }
   const [side, line] = focusLine.split(":");

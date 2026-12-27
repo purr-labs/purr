@@ -1376,6 +1376,11 @@ tr.removal-spot td {
   user-select: none;
 }
 
+tr.removal-spot.focus td:last-child {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 tr.removal-spot:hover td {
   background: color-mix(in srgb, var(--yellow) 16%, var(--bg));
 }
@@ -1444,6 +1449,17 @@ table.diff-table.nowrap:not(.split) .removal-spot-line {
   color: var(--text-muted);
   font: var(--fs-small) / 18px var(--font);
   white-space: nowrap;
+}
+
+/* Selected, or under a drag. Split view's other side stays empty. */
+tr[data-removed-line]:is([data-selected], [data-dragged]) td.num.del {
+  background: color-mix(in srgb, var(--line-selection) 55%, var(--bg));
+}
+
+table.diff-table
+  tr[data-removed-line]:is([data-selected], [data-dragged])
+  td:is(.code:not(.empty), [data-move-lane]) {
+  background: color-mix(in srgb, var(--line-selection) 28%, var(--bg));
 }
 
 /* Where one removal ends and the next, taken from the same place, starts; and where lines are

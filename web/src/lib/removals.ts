@@ -42,6 +42,9 @@ export const parseRemovalKey = (key: string): ParsedRemovalKey | null => {
   return line ? { kind: "line", id: line[1]!, at: line[2]!, line: Number(line[3]) } : null;
 };
 
+/** The key of the line of the diff that the row `key` is at: a removal's is the one it goes above. */
+export const codeKeyOf = (key: string): string => parseRemovalKey(key)?.at ?? key;
+
 export interface ShownRemoval {
   item: RemovalItem;
   place: RemovalPlacement;
@@ -167,6 +170,34 @@ export const spotWrites = (spots: readonly ShownSpot[]): ItemWrite[] =>
   spots.flatMap(({ fileId, removals }) =>
     removals.map(({ item: { id, version, done } }) => ({ fileId, id, version, done })),
   );
+
+/**
+ * The write that reviews lines `from` to `to` of `item`, as it is shown: none if they are all
+ * reviewed already.
+ */
+export const partWrites = (
+  fileId: string,
+  { id, version, done }: RemovalItem,
+  from: number,
+  to: number,
+): ItemWrite[] => {
+  const isDone = (line: number): boolean =>
+    done.some(([start, end]) => start <= line && line <= end);
+  for (let line = from; line <= to; line++) {
+    if (!isDone(line)) return [{ fileId, id, version, done, lines: [[from, to]] }];
+  }
+  return [];
+};
+
+/** The spot whose folded row, or one of whose lines, has the key `key`. */
+export const spotOfKey = (placed: FileRemovals, key: string): ShownSpot | undefined => {
+  const parsed = parseRemovalKey(key);
+  return allSpots(placed).find((spot) =>
+    parsed?.kind === "line"
+      ? spot.removals.some(({ item, place }) => item.id === parsed.id && place.key === parsed.at)
+      : spot.key === key,
+  );
+};
 
 /** Lines shown on either side of a removal opened between two hunks. */
 const AROUND = 3;

@@ -108,7 +108,13 @@ import {
   type TourProgress,
   type TourStepId,
 } from "./lib/demoTour.ts";
-import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
+import {
+  extendRemovedSelection,
+  extendSelection,
+  startSelection,
+  type LineSelection,
+} from "./lib/lineSelection.ts";
+import type { RemovalKey } from "./lib/removals.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
 import { applyBranchRules, makeContiguous } from "./lib/branchGroups.ts";
 import { applyTitleRules } from "./lib/titleGroups.ts";
@@ -3159,42 +3165,58 @@ export const clearLineSelection = (): void => {
   useUi.setState((state) => (state.lineSelection ? { lineSelection: null } : state));
 };
 
+/** What puts the reader on the row `key`, a line's or a removal's, of `targetPath` in `panelId`. */
+const focusedOn = (
+  state: UiState,
+  key: string,
+  targetPath?: string,
+  panelId?: string,
+): Partial<UiState> => {
+  if (state.activeCommit !== null) {
+    return { commitActiveSurface: "diff", focusLine: key };
+  }
+
+  const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
+  if (!isDockPanel) return state;
+
+  let panels = state.panels;
+  let path = targetPath ?? state.path;
+  let dir = state.dir;
+
+  if (panelId && state.panels.active !== panelId) {
+    panels = activatePanel(panels, panelId);
+    const panel = panels.panels.find((p) => p.id === panelId);
+    if (panel) {
+      if (targetPath && panel.dir !== null && panel.path !== targetPath) {
+        panels = setLocation(panels, panelId, targetPath, panel.dir);
+      }
+      path = targetPath ?? panel.path;
+      dir = panel.dir;
+    }
+  }
+
+  return { panels, path, dir, focusLine: key };
+};
+
 /** Sets the focused gutter line, shared by click-to-focus and Notes-panel jumps. */
 export const focusOn = (side: Side, line: number, targetPath?: string, panelId?: string): void =>
-  useUi.setState((state) => {
-    if (state.activeCommit !== null) {
-      return {
-        commitActiveSurface: "diff" as const,
-        focusLine: `${side}:${line}`,
-      };
-    }
+  useUi.setState((state) => focusedOn(state, `${side}:${line}`, targetPath, panelId));
 
-    const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
-    if (!isDockPanel) return state;
+/** `focusOn` for a removal's row (`lib/removals.ts`). */
+export const focusOnRemoval = (key: RemovalKey, path: string, panelId?: string): void =>
+  useUi.setState((state) => focusedOn(state, key, path, panelId));
 
-    let panels = state.panels;
-    let path = targetPath ?? state.path;
-    let dir = state.dir;
-
-    if (panelId && state.panels.active !== panelId) {
-      panels = activatePanel(panels, panelId);
-      const panel = panels.panels.find((p) => p.id === panelId);
-      if (panel) {
-        if (targetPath && panel.dir !== null && panel.path !== targetPath) {
-          panels = setLocation(panels, panelId, targetPath, panel.dir);
-        }
-        path = targetPath ?? panel.path;
-        dir = panel.dir;
-      }
-    }
-
-    return {
-      panels,
-      path,
-      dir,
-      focusLine: `${side}:${line}`,
-    };
-  });
+/** Selects `line` of the removal `id`, whose row is `key`, or extends the selection there to it. */
+export const selectRemovedLine = (
+  path: string,
+  { key, id, line }: { key: RemovalKey; id: string; line: number },
+  extend: boolean,
+  panelId?: string,
+): void =>
+  useUi.setState((state) => ({
+    ...focusedOn(state, key, path, panelId),
+    lineSelection: extendRemovedSelection(extend ? state.lineSelection : null, path, id, line),
+  }));
 
 /** Registers an open inline comment editor on `path` (see `editingPaths`). */
 export const registerEditing = (path: string): void => {

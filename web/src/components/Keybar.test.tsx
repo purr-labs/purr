@@ -134,6 +134,23 @@ describe("Keybar", () => {
     }
   });
 
+  it("offers no comment or note on a selection of removed lines", () => {
+    resetUi({
+      pr: fixtureRef,
+      activeCommit: null,
+      activeModal: null,
+      lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 3, head: 6, removal: "r1" },
+      inspector: { open: false, tab: "convo" },
+      showKeybar: true,
+    });
+    renderWithClient(<Keybar />);
+    const bar = getKeybar();
+    expect(bar.querySelector("[data-keybar-context]")?.textContent).toBe("Selection");
+    expect(within(bar).getByText("Mark range")).toBeTruthy();
+    expect(within(bar).queryByText("Comment")).toBeNull();
+    expect(within(bar).queryByText("Note")).toBeNull();
+  });
+
   it("renders Inbox items when Inbox tab is active or [data-inbox-panel] has focus", () => {
     resetUi({
       pr: fixtureRef,

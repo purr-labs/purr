@@ -1073,6 +1073,7 @@ export type KeybarContext =
   | "browse"
   | "diff"
   | "diffSelection"
+  | "removedSelection"
   | "commit"
   | "inbox"
   | "rabbitHole"
@@ -1135,6 +1136,7 @@ export const KEYBAR_ENTRIES: Readonly<Record<KeybarContext, readonly KeybarItemS
     { id: "pr.commentLine", label: "Comment" },
     { id: "pr.noteLine", label: "Note" },
   ],
+  removedSelection: [{ id: "pr.toggleHunkReviewed", label: "Mark range" }],
   commit: [
     { id: "pr.nextFile", pairId: "pr.prevFile", label: "Next file" },
     { id: "pr.toggleView", label: "Split / unified" },

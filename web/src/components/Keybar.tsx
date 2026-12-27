@@ -25,6 +25,7 @@ const CONTEXT_LABELS: Readonly<Record<KeybarContext, string>> = {
   browse: "Dashboard",
   diff: "Diff",
   diffSelection: "Selection",
+  removedSelection: "Selection",
   commit: "Commit",
   inbox: "Inbox",
   rabbitHole: "Value Flow",
@@ -249,9 +250,11 @@ export const Keybar = (): ReactNode => {
             ? "browse"
             : (inspector.open && inspector.tab === "inbox") || inboxFocused
               ? "inbox"
-              : lineSelection !== null
-                ? "diffSelection"
-                : "diff";
+              : lineSelection === null
+                ? "diff"
+                : lineSelection.removal === undefined
+                  ? "diffSelection"
+                  : "removedSelection";
 
   const items = keybarItems(context);
   const helpChord = shortcutText("global.help");

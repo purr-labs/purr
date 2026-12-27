@@ -34,6 +34,7 @@ import type {
 } from "@purr/api-types";
 
 import { toggleFocusedHunkSymbol, toggleView, toggleWrap } from "../actions.ts";
+import { removedLineKey } from "../lib/removals.ts";
 import { resetGestureTrackingForTests, setGestureActiveForTesting } from "../lib/gesture.ts";
 import { scrollMemory } from "../lib/panels.ts";
 import {
@@ -494,6 +495,16 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
 
     await waitFor(() => {
       expect(pane.querySelector('tr[data-right-key="RIGHT:40"]')).toBeNull();
+    });
+
+    // A removed line is in the hunk of the line it goes above.
+    act(() => {
+      useUi.setState({ focusLine: removedLineKey("r1", "RIGHT:46", 2) });
+      toggleFocusedHunkSymbol();
+    });
+    expect(useUi.getState().symbolView[PATH]?.expanded).toEqual([runSym.id]);
+    await waitFor(() => {
+      expect(pane.querySelector('tr[data-right-key="RIGHT:40"]')).toBeTruthy();
     });
   });
 
