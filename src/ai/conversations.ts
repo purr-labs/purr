@@ -92,6 +92,8 @@ export interface AiConversations {
   remove(owner: ConversationOwner, conversation: string): void;
   list(owner: ConversationOwner): AiConversationSummary[];
   read(owner: ConversationOwner, conversation: string): AiConversation;
+  /** Whether one of the owner's conversations reads the change at `rev`, by its full id. */
+  reads(owner: ConversationOwner, rev: string): boolean;
   /**
    * Gives `follower` every record of the turn after `after`, then each new one as it comes, the
    * last being its `end` (given again to one that has it). Answers how to leave.
@@ -729,6 +731,11 @@ export const createAiConversations = (options: {
       remember(key, { asked, by: null, started, joined: false });
       return started;
     },
+    reads: (owner, rev) =>
+      [...conversations.values()].some(
+        ({ owner: own, repo }) =>
+          own.key === owner.key && (repo.before === rev || repo.after === rev),
+      ),
     stop: (owner, id, turn) => stopTurn(findTurn(find(owner, id), turn), "stopped"),
     remove: (owner, id) => drop(find(owner, id)),
     list: (owner) =>

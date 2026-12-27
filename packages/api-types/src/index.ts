@@ -5829,6 +5829,32 @@ export interface AiAskSubject {
   from?: "hunk";
 }
 
+/** `POST ai/places`: finds lines of some version of the change in the view on screen. */
+export interface AiPlacesBody {
+  places: AiAskedPlace[];
+  /**
+   * `exact`: every line is there as it was, or the place is lost. `nearest`: where the lines are
+   * now, an edited one standing for what took its place.
+   */
+  how: "exact" | "nearest";
+  scope?: string;
+  /** When `scope` is of commits the change no longer has, the view is the whole change instead. */
+  orWhole?: true;
+}
+
+/** A place with the versions of the view it was looked for in, or why it was lost. */
+export type AiFollowed =
+  | { place: AiAskedPlace }
+  /** `unknown`: of a version purr does not know here, or that git no longer has. */
+  | { lost: "changed" | "unknown" };
+
+export interface AiPlacesPayload {
+  /** The view they were looked for in. */
+  view: AiView;
+  /** One for each place asked about, in that order. */
+  places: AiFollowed[];
+}
+
 /** The longest question a reader may ask. */
 export const MAX_AI_QUESTION_CHARS = 20_000;
 
@@ -6030,6 +6056,8 @@ export type AiRefusalCode =
   | "ai-conversation-over"
   | "ai-turn-running"
   | "ai-turn-limit"
+  /** The lines asked about are not in this version of the change as they were. */
+  | "ai-lines-moved"
   /** Its answer would have no room left in the turn. */
   | "ai-question-too-long"
   /** Too many turns run at once. */
@@ -6087,6 +6115,7 @@ export const SNAPSHOT_SPECIAL_ROUTES = [
   "GET line-history",
   "GET raw",
   "POST ai/conversations",
+  "POST ai/places",
 ] as const;
 
 /**

@@ -91,6 +91,7 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST ai/conversations/:id/turns", "as above"],
   ["POST ai/conversations/:id/turns/:turn/stop", "as above"],
   ["DELETE ai/conversations/:id", "as above"],
+  ["POST ai/places", "a read whose question does not fit a URL; mutates nothing"],
   ["DELETE acting/remembered", "forgets a locally remembered identity choice; no GitHub state"],
   [
     "POST attachments",

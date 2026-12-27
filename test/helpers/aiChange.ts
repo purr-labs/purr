@@ -3,6 +3,8 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 
+import type { FeatureContext } from "../../src/ai/features/feature.ts";
+import { placesAt } from "../../src/ai/follow.ts";
 import type { RepoSides } from "../../src/ai/tools/repo.ts";
 import { builderGit } from "./fixtureGit.ts";
 import { tmpDir } from "./tmp.ts";
@@ -12,13 +14,16 @@ export const numbered = (count: number, word = "line"): string[] =>
 
 export const file = (lines: readonly string[]): string => `${lines.join("\n")}\n`;
 
-type Files = Record<string, string | null>;
+export type Files = Record<string, string | null>;
 
-/** A repository with two commits: `before`'s files, then `after`'s changes (null removes one). */
-export const changeOf = (t: TestContext, before: Files, after: Files): RepoSides => {
+/** A repository with a commit for each of `versions`, each changing the one before (null removes). */
+export const historyOf = (
+  t: TestContext,
+  versions: readonly Files[],
+): { dir: string; oids: string[] } => {
   const dir = tmpDir(t, "purr-ai-change-");
   builderGit("init", "-q", "-b", "main", dir);
-  const commit = (files: Files): string => {
+  const oids = versions.map((files) => {
     for (const [path, content] of Object.entries(files)) {
       const at = join(dir, path);
       mkdirSync(dirname(at), { recursive: true });
@@ -26,11 +31,29 @@ export const changeOf = (t: TestContext, before: Files, after: Files): RepoSides
       else writeFileSync(at, content);
     }
     builderGit("-C", dir, "add", "-A");
-    builderGit("-C", dir, "commit", "-qm", "change");
+    builderGit("-C", dir, "commit", "--allow-empty", "-qm", "change");
     return builderGit("-C", dir, "rev-parse", "HEAD");
-  };
-  return { dir, before: commit(before), after: commit(after) };
+  });
+  return { dir, oids };
 };
+
+/** A repository with two commits: `before`'s files, then `after`'s changes (null removes one). */
+export const changeOf = (t: TestContext, before: Files, after: Files): RepoSides => {
+  const { dir, oids } = historyOf(t, [before, after]);
+  return { dir, before: oids[0]!, after: oids[1]! };
+};
+
+/** `repo` as a feature is asked about it, by a page that may name both its versions. */
+export const contextOf = (repo: RepoSides, description = ""): FeatureContext => ({
+  repo,
+  title: "Spell numbers",
+  description,
+  follow: async (places) => {
+    const known = [repo.before, repo.after];
+    const isKnown = async (rev: string) => (known.includes(rev) ? rev : null);
+    return await placesAt(repo.dir, places, { left: repo.before, right: repo.after }, isKnown);
+  },
+});
 
 const LONG = numbered(1000);
 

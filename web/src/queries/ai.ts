@@ -24,6 +24,8 @@ import {
   type AiKeyBody,
   type AiOptionsBody,
   type AiOptionsPayload,
+  type AiPlacesBody,
+  type AiPlacesPayload,
   type AiProviderId,
   type AiSettingsBody,
   type AiSettingsPayload,
@@ -62,6 +64,7 @@ import {
   aiConversationsKey,
   aiOptionsKey,
   aiOptionsOfKey,
+  aiPlacesKey,
   aiProviderKey,
   aiSettingsKey,
   aiSettingsWriteKey,
@@ -70,6 +73,7 @@ import {
   isArea,
   prKey,
 } from "./keys.ts";
+import { snapshotApi } from "./snapshot.ts";
 
 /* ---------------------------------------------------------------- settings */
 
@@ -382,6 +386,26 @@ export const useAiTurnRuns = (owner: AiOwner, conversation: string, turn: AiTurn
   });
   return turn.state !== "ended" && !ended;
 };
+
+/** Lines of any version of the change, looked for in the one shown. */
+export const aiPlacesQuery = (
+  { ref, incarnation }: AiOwner,
+  snapshotId: string,
+  asked: AiPlacesBody,
+): QueryDef<AiPlacesPayload, DefaultError, ReturnType<typeof aiPlacesKey>> =>
+  defineQuery({
+    class: "snapshot",
+    account: "viewer",
+    route: "POST ai/places",
+    snapshotId,
+    queryKey: aiPlacesKey(ref, incarnation, snapshotId, asked),
+    queryFn: ({ signal }) =>
+      snapshotApi<AiPlacesPayload>(ref, `${prApiPath(ref)}/ai/places`, snapshotId, {
+        method: "POST",
+        body: JSON.stringify(asked),
+        signal,
+      }),
+  });
 
 /* ------------------------------------------------------------------ writes */
 

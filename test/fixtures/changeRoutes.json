@@ -86,6 +86,12 @@
     "local": true
   },
   {
+    "key": "POST ai/places",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
     "key": "GET ai/conversations/:id",
     "needs": [],
     "github": true,

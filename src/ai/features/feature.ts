@@ -1,6 +1,7 @@
 // An AI feature: what it is asked about, what the model is told, which tools it gets, and the
 // types of the data it answers with. One definition is all the server needs: conversations,
 // providers, routes and streams know no feature by name.
+import type { AiAskedPlace } from "@purr/api-types";
 import { z } from "zod";
 
 import { BadRequest } from "../../scope.ts";
@@ -14,6 +15,11 @@ export interface FeatureContext {
   repo: RepoSides;
   title: string;
   description: string;
+  /**
+   * Places that may be of other versions, as they are in `repo`: refused when a line of one is not
+   * there as it was, so that nothing is ever asked about other lines than the reader saw.
+   */
+  follow: (places: readonly AiAskedPlace[]) => Promise<AiAskedPlace[]>;
 }
 
 /** What a conversation is opened with. */

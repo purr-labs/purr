@@ -9,6 +9,7 @@ import {
   MAX_AI_QUESTION_CHARS,
   type AiKeyBody,
   type AiOptionsBody,
+  type AiPlacesBody,
   type AiReplyBody,
   type AiSettingsBody,
   type AiStartBody,
@@ -21,6 +22,7 @@ import { z } from "zod";
 import { BadRequest } from "../scope.ts";
 import { choiceProblem, providerId } from "./answerer.ts";
 import type { AiConversations, ConversationOwner } from "./conversations.ts";
+import { askedPlaces } from "./places.ts";
 
 const startId = z.string().regex(/^[\w-]{8,100}$/);
 
@@ -49,6 +51,13 @@ const startBody: z.ZodType<AiStartBody> = z.strictObject({
   resolution: z.string(),
   scope: z.string().min(1).optional(),
   answerer: answerer.optional(),
+});
+
+const placesBody: z.ZodType<AiPlacesBody> = z.strictObject({
+  places: askedPlaces,
+  how: z.enum(["exact", "nearest"]),
+  scope: z.string().min(1).optional(),
+  orWhole: z.literal(true).optional(),
 });
 
 const replyBody: z.ZodType<AiReplyBody> = z.strictObject({
@@ -106,6 +115,8 @@ const bodyAs = <Body>(schema: z.ZodType<Body>, body: unknown): Body => {
 };
 
 export const startBodyOf = (body: unknown): AiStartBody => bodyAs(startBody, body);
+
+export const placesBodyOf = (body: unknown): AiPlacesBody => bodyAs(placesBody, body);
 
 export const replyBodyOf = (body: unknown): AiReplyBody => bodyAs(replyBody, body);
 

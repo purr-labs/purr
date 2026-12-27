@@ -3,10 +3,12 @@
 // so each provider's path makes its own handlers of this one table.
 
 import type { ServerResponse } from "node:http";
-import type { AiStarted } from "@purr/api-types";
+import type { AiPlacesPayload, AiStarted } from "@purr/api-types";
+import { parseScope } from "@purr/scope";
 import type { AiConversations, ConversationOwner } from "./ai/conversations.ts";
+import { followPlaces, placesAt, type KnownRev } from "./ai/follow.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
-import { replyBodyOf, startBodyOf, streamTurn } from "./ai/routes.ts";
+import { placesBodyOf, replyBodyOf, startBodyOf, streamTurn } from "./ai/routes.ts";
 import { answerRoute } from "./changeRequests.ts";
 import {
   requireSnapshot,
@@ -17,10 +19,28 @@ import {
   type LocalHandlers,
 } from "./changeRoutes.ts";
 import type { ChangeRef, LocalChangeId } from "./providers/dispatch.ts";
+import { resolveSince } from "./range.ts";
 import type { Session } from "./review.ts";
-import { scopeFor } from "./routeReads.ts";
+import { isSessionRev, prCommitRefsOf, scopeFor } from "./routeReads.ts";
 import { BadRequest } from "./scope.ts";
-import { resolutionOf } from "./scopeResolver.ts";
+import { resolutionOf, resolvedHeadScope, type ResolvedScope } from "./scopeResolver.ts";
+
+/**
+ * Whether scope `raw` is of commits the change no longer has. That is not known while its commits,
+ * or the older reviews that a scope since one names, are still to be read.
+ */
+const hasLeft = (session: Session, raw: string | null): boolean => {
+  const scope = parseScope(raw);
+  if (scope === null || scope.kind === "head" || session.commitsPaging) return false;
+  const { commits } = session.pr;
+  const isGone = (oid: string): boolean => !commits.some((commit) => commit.oid === oid);
+  if (scope.kind === "commit") return isGone(scope.oid);
+  if (scope.kind === "range") return isGone(scope.from) || isGone(scope.to);
+  return (
+    session.reviewCommitsBefore === null &&
+    resolveSince(commits, session.head, scope.oid, session.base, session.reviewCommits) === null
+  );
+};
 
 /** What an AI route is asked of any change. */
 export interface AiRequest {
@@ -68,6 +88,51 @@ export interface ChangeConversations {
 
 export const createChangeConversations = (conversations: AiConversations): ChangeConversations => {
   /**
+   * The versions a page may name in a place: those `session` knows, and those `owner`'s own
+   * conversations read. Git is asked about no other: the clone can hold other pull requests.
+   */
+  const knownRevsOf =
+    (owner: ConversationOwner, session: Session): KnownRev =>
+    async (rev) => {
+      if (conversations.reads(owner, rev)) return rev;
+      if (!(await isSessionRev(session, rev))) return null;
+      if (!rev.endsWith("^")) return rev;
+      const commit = (await prCommitRefsOf(session)).find(({ oid }) => `${oid}^` === rev);
+      return commit?.parents?.[0] ?? null;
+    };
+  /** Finds lines of any version of the change that the page may name in the view it shows. */
+  const followAsked = async (
+    owner: ConversationOwner,
+    { id, url, body, snapshot, host, session: sessionOf }: AiChangeRequest,
+  ): Promise<AiPlacesPayload> => {
+    const { places, how, scope: named = null, orWhole = false } = placesBodyOf(body);
+    if (snapshot === null) throw new BadRequest("missing snapshot");
+    const session = await sessionOf();
+    requireSnapshot(snapshot, () => session.snapshotId);
+    let scope: ResolvedScope | null = null;
+    try {
+      const scopes = await host.prepareScopes(id, session, url, body, "POST ai/places");
+      scope = scopeFor(session, scopes, "body.scope");
+    } catch (error) {
+      if (!orWhole || !(error instanceof BadRequest) || !hasLeft(session, named)) throw error;
+    }
+    const { left, right } = scope ?? resolvedHeadScope(session);
+    return {
+      view: {
+        snapshotId: snapshot,
+        resolution: resolutionOf(scope ?? resolvedHeadScope(session)),
+        scope: scope === null ? null : named,
+      },
+      places: await followPlaces(
+        session.dir,
+        places,
+        { left, right },
+        how,
+        knownRevsOf(owner, session),
+      ),
+    };
+  };
+  /**
    * Starts a conversation on the view the page shows: the snapshot and the resolution it names
    * must be the ones served, unless this very start was already made (`AiStartBody.start`).
    */
@@ -105,6 +170,8 @@ export const createChangeConversations = (conversations: AiConversations): Chang
           repo: { dir: session.dir, before: scope.left, after: scope.right },
           title: session.pr.title,
           description: session.pr.body,
+          follow: async (places) =>
+            await placesAt(session.dir, places, scope, knownRevsOf(owner, session)),
         };
       },
     });
@@ -116,6 +183,8 @@ export const createChangeConversations = (conversations: AiConversations): Chang
         held: (owner) => ({ conversations: conversations.list(owner) }),
       },
       "POST ai/conversations": { change: startConversation },
+      // A read, whose question does not fit a URL.
+      "POST ai/places": { change: followAsked },
       "GET ai/conversations/:id": {
         held: (owner, { params: [, id = ""] }) => conversations.read(owner, id),
       },

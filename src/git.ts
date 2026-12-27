@@ -2657,10 +2657,15 @@ export const firstParentDeltas = async (
 };
 
 /** `git diff`'s arguments for a list of the files `base..head` changes, renames followed. */
-const fileListArgs = (kind: "--name-status" | "--numstat", base: string, head: string): string[] =>
+const fileListArgs = (
+  kind: "--name-status" | "--numstat",
+  base: string,
+  head: string,
+  renames: readonly string[] = ["-M"],
+): string[] =>
   gitArgv({
     pins: COMPARE_PINS,
-    options: ["diff", kind, "-z", "-M", ...NO_DRIVERS, ...COMPARE_OPTIONS],
+    options: ["diff", kind, "-z", ...renames, ...NO_DRIVERS, ...COMPARE_OPTIONS],
     revs: [base, head],
   });
 
@@ -2741,6 +2746,30 @@ export const numstatInRange = async (
 export interface FileChurn extends FileChange {
   lines: { additions: number; deletions: number } | null;
 }
+
+/** The files `base..head` changes, read as `churnInRange` reads them. */
+export const filesWithin = async (
+  base: string,
+  head: string,
+  options: WalkOptions,
+): Promise<FileChange[]> =>
+  parseNameStatus(
+    await walkText(fileListArgs("--name-status", base, head), [base, head], MAX_BUFFER, options),
+  );
+
+/**
+ * Where each file that `base..head` changes is after it. As `filesWithin`, but a file that moved is
+ * found although another has its name by now (`-B`): git then lists both, `modified` under the old
+ * name and `copied` to the new one. It does so for files from 400 bytes on.
+ */
+export const movesWithin = async (
+  base: string,
+  head: string,
+  options: WalkOptions,
+): Promise<FileChange[]> => {
+  const args = fileListArgs("--name-status", base, head, ["-M", "-B"]);
+  return parseNameStatus(await walkText(args, [base, head], MAX_BUFFER, options));
+};
 
 /**
  * The files `base..head` changes and how much, `filesInRange` and `numstatInRange` in one. Stops
@@ -2994,6 +3023,19 @@ export const lineMapBlobs = async (
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
   const text =
     (await gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)))) ?? "";
+  return lineMapFromBlobDiff(text, forcedText);
+};
+
+/** `lineMapBlobs` that rejects when git cannot tell, and fetches nothing (`walkText`). */
+export const lineMapWithin = async (
+  fromBlob: string,
+  toBlob: string,
+  forcedText: boolean,
+  options: WalkOptions,
+): Promise<LineMapPayload> => {
+  if (fromBlob === toBlob) return { status: "same", hunks: [] };
+  const args = lineMapDiffArgs(fromBlob, toBlob, forcedText);
+  const text = await walkText(args, [fromBlob, toBlob], MAX_BUFFER, options);
   return lineMapFromBlobDiff(text, forcedText);
 };
 

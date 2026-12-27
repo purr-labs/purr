@@ -16,7 +16,7 @@ import {
   type ConversationOwner,
   type StartRequest,
 } from "../src/ai/conversations.ts";
-import { defineFeature, type Feature } from "../src/ai/features/feature.ts";
+import { defineFeature, type Feature, type FeatureContext } from "../src/ai/features/feature.ts";
 import { ProviderError, type ProviderEvent } from "../src/ai/providers/provider.ts";
 import { AiRefusedError } from "../src/ai/refusal.ts";
 import { SHUTDOWN_GRACE_MS } from "../src/launch.ts";
@@ -76,6 +76,9 @@ let starts = 0;
 /** A start id no other call used. */
 const newStart = (): string => `start-${String(++starts).padStart(8, "0")}`;
 
+/** For places that are of the conversation's own versions. */
+const follow: FeatureContext["follow"] = async (places) => [...places];
+
 const world = (
   t: TestContext,
   scripts: Script[],
@@ -105,7 +108,7 @@ const world = (
     subject: { path: "src/a.ts", line: 2 },
     // Its own: the same question of the same view would join the one being answered.
     view: { snapshotId: `snapshot-${String(starts)}`, resolution: "resolution", scope: null },
-    prepare: async () => ({ repo, title: "Two is 2", description: "" }),
+    prepare: async () => ({ repo, title: "Two is 2", description: "", follow }),
     ...changes,
   });
   const choose = (answerer: AiAnswerer): void => {
@@ -479,7 +482,7 @@ void test("a start in preparation, or whose conversation is kept, is never forgo
   const slow = request({
     prepare: async () => {
       await ready.promise;
-      return { repo, title: "", description: "" };
+      return { repo, title: "", description: "", follow };
     },
   });
   const pending = conversations.start(slow);
@@ -523,7 +526,7 @@ void test("nothing is sent once the owner went while the start was prepared", as
   const leaving = request({
     prepare: async () => {
       owner.standing = false;
-      return { repo, title: "", description: "" };
+      return { repo, title: "", description: "", follow };
     },
   });
   await assert.rejects(conversations.start(leaving), refusal("ai-conversation-gone"));
@@ -893,7 +896,7 @@ void test("a conversation whose revision is gone says so and ends, its transcrip
   ]);
   const gone = { ...repo, after: "1".repeat(40) };
   const started = await conversations.start(
-    request({ prepare: async () => ({ repo: gone, title: "", description: "" }) }),
+    request({ prepare: async () => ({ repo: gone, title: "", description: "", follow }) }),
   );
   const { records, ended } = watch(conversations, owner, started);
   await ended;
@@ -1454,7 +1457,7 @@ void test("closing ends every turn and waits for the models, but not forever", a
     request({
       prepare: async () => {
         await late.promise;
-        return { repo, title: "", description: "" };
+        return { repo, title: "", description: "", follow };
       },
     }),
   );
@@ -1525,6 +1528,18 @@ void test("a turn ends once it used its tokens, those read again from a cache co
   await ended;
   assert.deepEqual(kinds(records), ["usage", "usage", "text", "usage", "error", "end"]);
   assert.equal(outcomeOf(records), "limit");
+});
+
+void test("the versions an owner's conversations read are known for that owner alone", async (t) => {
+  const { conversations, owner, repo, request } = world(t, [async function* () {}]);
+  const known = (whose = owner) =>
+    [repo.before, repo.after, "1".repeat(40)].map((rev) => conversations.reads(whose, rev));
+  assert.deepEqual(known(), [false, false, false]);
+  const { conversation } = await conversations.start(request());
+  assert.deepEqual(known(), [true, true, false]);
+  assert.deepEqual(known(ownerOf("octo/smoke#2")), [false, false, false]);
+  conversations.remove(owner, conversation);
+  assert.deepEqual(known(), [false, false, false]);
 });
 
 void test("a provider that no longer stands takes its conversations with it", async (t) => {
@@ -1609,7 +1624,7 @@ void test("an answer stays whole when the code it names cannot be looked up", as
   const lost = { ...repo, after: "1".repeat(40) };
   const logged = t.mock.method(console, "error", () => {});
   const started = await conversations.start(
-    request({ prepare: async () => ({ repo: lost, title: "", description: "" }) }),
+    request({ prepare: async () => ({ repo: lost, title: "", description: "", follow }) }),
   );
   const { records, ended } = watch(conversations, owner, started);
   await ended;
@@ -1659,7 +1674,7 @@ void test("a whole answer is not cut by its time limit while the code it names i
     },
   };
   const started = await conversations.start(
-    request({ prepare: async () => ({ repo: slow, title: "", description: "" }) }),
+    request({ prepare: async () => ({ repo: slow, title: "", description: "", follow }) }),
   );
   const { records, ended } = watch(conversations, owner, started);
   await ended;
