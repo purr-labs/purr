@@ -1100,11 +1100,19 @@ describe("Comments bindings", () => {
     expect(useUi.getState().inspector.tab).not.toBe("ask");
     queryClient.setQueryData(aiProviderKey(), CLAUDE);
     queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "snap-1" }));
+    // The rows the line is of, which say what version it is of.
+    const pane = document.createElement("div");
+    pane.dataset.panelId = useUi.getState().panels.active;
+    const rows = document.createElement("table");
+    Object.assign(rows.dataset, { path: "a.ts", revLeft: "base-sha", revRight: "head-sha" });
+    pane.append(rows);
+    document.body.append(pane);
     // Held down it asks once: what repeats is not another press.
     fireEvent.keyDown(document.body, { key: "a", repeat: true });
     expect(useUi.getState().inspector.tab).not.toBe("ask");
     fireEvent.keyDown(document.body, { key: "a" });
     expect(useUi.getState().inspector).toEqual({ open: true, tab: "ask" });
+    pane.remove();
   });
 });
 

@@ -160,6 +160,42 @@ void test("another file that has the old name by now is never followed into", as
   assert.deepEqual(await follow("nearest", right(10)), { path: "c.ts", right: lines(10) });
 });
 
+void test("lines are not followed exactly where two files could have them", async (t) => {
+  // Long enough for git to see a rewrite, and with too much in common for it to be one.
+  const shared = numbered(120, "import");
+  const own = numbered(60, "moved");
+  const { follow } = pushed(t, [
+    { "a.ts": file(["old"]) },
+    { "a.ts": file([...shared, ...own]) },
+    {},
+    { "c.ts": file([...shared, ...own]), "a.ts": file([...shared, ...numbered(60, "other")]) },
+  ]);
+  for (const range of [right(5), right(130)]) {
+    assert.equal(await follow("exact", range), "changed");
+  }
+  assert.deepEqual(await follow("nearest", right(5)), right(5));
+});
+
+void test("a copy of an unchanged file, or of another one, does not make lines doubtful", async (t) => {
+  const { follow } = pushed(t, [
+    { "a.ts": file(["old"]) },
+    { "a.ts": file(LINES), "b.ts": file(numbered(40, "b")), "d.ts": file(numbered(40, "d")) },
+    {},
+    // Of the two that were edited, the other one was copied too.
+    {
+      "copy.ts": file(LINES),
+      "b.ts": file(numbered(41, "b")),
+      "d.ts": file(numbered(41, "d")),
+      "e.ts": file(numbered(40, "d")),
+    },
+  ]);
+  assert.deepEqual(await follow("exact", right(5)), right(5));
+  assert.deepEqual(await follow("exact", { path: "b.ts", right: lines(5) }), {
+    path: "b.ts",
+    right: lines(5),
+  });
+});
+
 void test("the sides went to two files", async (t) => {
   // What the change has of a.ts is in b.ts now, while the base still has a.ts as it was.
   const { follow } = pushed(t, [

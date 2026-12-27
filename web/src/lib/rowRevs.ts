@@ -33,3 +33,25 @@ export const rowsRead = (
   content === commitContent(side, revs);
 
 export const RowRevsContext = createContext<RowRevs | null>(null);
+
+/**
+ * The revs of the rows a panel shows of `path` now, from the table they are in; null when it shows
+ * none. For what is asked from outside the rows: after a push the store and the session are ahead
+ * of the rows on screen, whose line numbers are the ones the reader means.
+ */
+export const shownRevs = (
+  panelId: string,
+  path: string,
+): Pick<RowRevs, "left" | "right"> | null => {
+  const tables = document.querySelectorAll<HTMLTableElement>("[data-panel-id] table[data-path]");
+  for (const table of tables) {
+    const { path: shown, revLeft, revRight } = table.dataset;
+    // An excerpt inside a pane is of a view of its own.
+    const isOwn =
+      table.closest("[data-diff-slice]") === null &&
+      table.closest<HTMLElement>("[data-panel-id]")?.dataset.panelId === panelId;
+    if (shown !== path || !isOwn || revLeft === undefined || revRight === undefined) continue;
+    return { left: revLeft, right: revRight };
+  }
+  return null;
+};

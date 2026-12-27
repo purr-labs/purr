@@ -5884,6 +5884,7 @@ const HunkHead = ({
   const panelId = useContext(PanelIdContext);
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
   const sliceScope = useContext(SliceScopeContext);
+  const rowRevs = useContext(RowRevsContext);
   const aiReady = useAiReady();
 
   const { changed: totalChanged, left } = isCommitSurface
@@ -5953,7 +5954,7 @@ const HunkHead = ({
             >
               {progressLabel(left)}
             </button>
-            {aiReady && (
+            {aiReady && rowRevs && (
               <button
                 type="button"
                 className="hunk-explain"
@@ -5962,7 +5963,8 @@ const HunkHead = ({
                   event.stopPropagation();
                   const lines = changedLinesOf(hunk);
                   if (lines === null) return;
-                  askAbout({ places: [{ path, ...lines }], from: "hunk" }, null, sliceScope);
+                  const revs = { left: rowRevs.left, right: rowRevs.right };
+                  askAbout({ places: [{ path, ...lines, revs }], from: "hunk" }, null, sliceScope);
                 }}
               >
                 Explain

@@ -454,12 +454,14 @@ export const createAiConversations = (options: {
     );
     const preparation = { stands: () => !closed && owner.stands() && stands(), controller };
     preparations.add(preparation);
+    const looking = setInterval(giveUp, ceilings.standingMs);
     const release = owner.hold();
     try {
       const prepared = await Promise.race([gone.promise, prepare(controller.signal)]);
       if (!preparation.stands()) throw new AiRefusedError("ai-conversation-gone");
       return begin(prepared);
     } finally {
+      clearInterval(looking);
       preparations.delete(preparation);
       release();
     }
@@ -650,6 +652,8 @@ export const createAiConversations = (options: {
       async (signal) => {
         provider = answerer && (await options.provider(answerer));
         if (answerer === null || provider === null) throw new AiRefusedError("ai-not-set-up");
+        // Given up meanwhile, it must not open the change again: that may be somebody else's by now.
+        signal.throwIfAborted();
         const context = await request.prepare(signal);
         const opening = await beginFeature({ ...context, signal }, question);
         return { answerer, provider, opening, repo: context.repo };
@@ -733,10 +737,15 @@ export const createAiConversations = (options: {
     return known.started;
   };
 
-  /** Remembers a start that was paid for, or is about to be, or joined one that was. */
+  /**
+   * Remembers a start that was paid for, or is about to be, or joined one that was. Until that is
+   * settled it is never forgotten: its id would be free for another start, which it then replaced.
+   */
   const remember = (key: string, start: Start): void => {
     starts.set(key, start);
-    const gone = [...starts].filter(([, one]) => one.joined || isGone(one.started));
+    const gone = [...starts].filter(
+      ([, { joined: isJoin, started }]) => "conversation" in started && (isJoin || isGone(started)),
+    );
     for (const [oldest] of gone.slice(0, Math.max(0, gone.length - ceilings.starts))) {
       starts.delete(oldest);
     }

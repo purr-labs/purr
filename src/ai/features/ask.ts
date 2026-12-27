@@ -116,13 +116,12 @@ const quote = async (
   /** The lines of `part` there is room for; null when that is none. */
   const quotePart = async (part: Part): Promise<{ text: string; to: number } | null> => {
     const { side, path, from, to } = part;
-    const problem = await placeProblem(repo, { side, path, from, to: from }, signal);
+    const problem = await placeProblem(repo, part, signal);
     if (problem !== null) throw new BadRequest(problem);
     const last = Math.min(to, from + Math.max(1, room.lines) - 1);
     const read = await readFile(repo).call({ side, path, from, to: last }, signal);
     if (read.refused) throw new BadRequest(read.text);
-    const answer = read.text.split("\n");
-    const code = answer.filter((line) => /^\d+\t/.test(line));
+    const code = read.text.split("\n").filter((line) => /^\d+\t/.test(line));
     const shown = room.lines > 0 ? fitting(code, room.code) : [];
     if (shown.length === 0) {
       unquoted.push(`- ${named(part)}`);
@@ -131,11 +130,9 @@ const quote = async (
     room.lines -= shown.length;
     room.code -= sizeOf(shown);
     const end = from + shown.length - 1;
-    // A file that ends before `to` has nothing more to read.
-    const isCut = end < to && (shown.length < code.length || answer.length > code.length);
     const rest =
       end + 1 < to ? `Lines ${String(end + 1)}-${String(to)} are` : `Line ${String(to)} is`;
-    if (isCut) shown.push(`[${rest} not quoted, read them yourself.]`);
+    if (end < to) shown.push(`[${rest} not quoted, read them yourself.]`);
     return { text: `${upperFirst(named(part))}:\n${block("code", shown)}`, to: end };
   };
 
@@ -144,7 +141,8 @@ const quote = async (
     asked: Pick<AiAskedPlace, "left" | "right">,
   ): Promise<string> => {
     const diff = await diffOf(repo, file, signal);
-    if (diff === null) return "What the change does to this file is too long to quote.";
+    if (diff === null)
+      return "What the change does to this file cannot be quoted, read both sides yourself.";
     const near = diff.hunks
       .map((hunk) => changesNear(hunk, asked))
       .filter((texts) => texts.length > 0)

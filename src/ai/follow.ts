@@ -2,6 +2,7 @@
 import type { AiAskedPlace, AiFollowed, AiLines, LineMapHunk } from "@purr/api-types";
 
 import {
+  copiesWithin,
   diffAttrForcesText,
   filesWithin,
   lineMapWithin,
@@ -83,6 +84,7 @@ export const followPlaces = async (
   };
   const filesOf = once((left, right) => filesWithin(left, right, options));
   const movesOf = once((from, until) => movesWithin(from, until, options));
+  const copiesOf = once((from, until) => copiesWithin(from, until, options));
   const fileAt = once(async (rev, path) => {
     const entry = await treeEntryAt(rev, path, options);
     return entry?.kind === "file" ? entry.oid : null;
@@ -94,13 +96,22 @@ export const followPlaces = async (
     return REV.test(rev) ? await isKnown(rev) : null;
   };
 
-  /** What `path` of version `from` is called in version `until`, if it is there. */
-  const nameIn = async (from: string, until: string, path: string): Promise<string> => {
+  /**
+   * What `path` of version `from` is called in version `until`, if it is there. Null when an exact
+   * answer is asked for and there is none: a file of its name and a new one are both like it, so
+   * that either could be the one that was asked about.
+   */
+  const nameIn = async (from: string, until: string, path: string): Promise<string | null> => {
     if (from === until) return path;
-    const moved = (await movesOf(from, until)).find(
-      ({ oldPath, status }) => oldPath === path && (status === "renamed" || status === "copied"),
+    const files = (await movesOf(from, until)).filter(({ oldPath }) => oldPath === path);
+    const moved = files.find(({ status }) => status === "renamed" || status === "copied");
+    if (moved) return moved.path;
+    if (how === "nearest" || files.length === 0) return path;
+    const copies = await copiesOf(from, until);
+    const isDoubtful = copies.some(
+      ({ oldPath, status }) => oldPath === path && status === "copied",
     );
-    return moved?.path ?? path;
+    return isDoubtful ? null : path;
   };
 
   /** Where `lines` of a file are in `until`, and what the file is called there. */
@@ -111,6 +122,7 @@ export const followPlaces = async (
     lines: AiLines,
   ): Promise<Found | null> => {
     const name = await nameIn(from, until, path);
+    if (name === null) return null;
     const [before, now] = [await fileAt(from, path), await fileAt(until, name)];
     if (before === null || now === null) return null;
     const forcedText =

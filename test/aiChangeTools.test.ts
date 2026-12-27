@@ -18,7 +18,7 @@ const use = async (
   const tool = changeTools(repo).find((candidate) => candidate.name === name);
   assert.ok(tool);
   const answer = await tool.call(input, signal);
-  assert.ok(answer.text.length <= MAX_CHARS + 200, String(answer.text.length));
+  assert.ok(answer.text.length <= MAX_CHARS, String(answer.text.length));
   return answer;
 };
 
@@ -109,6 +109,104 @@ void test("a file that took another's old name is the one that name means", asyn
   const files = await textOf(repo, "changed_files", {});
   assert.match(files, /a\.ts/);
   assert.match(await textOf(repo, "read_diff", { path: "a.ts" }), /\+1\tquite another file/);
+});
+
+void test("a file is not mixed with those of a directory that has its name on the other side", async (t) => {
+  const settings = numbered(30, "setting");
+  const repo = changeOf(
+    t,
+    { config: file(settings), "moved.ts": file(settings.with(0, "first")) },
+    {
+      config: null,
+      "moved.ts": null,
+      // As good as `config` too, for who sees only what is under that name.
+      "config/default.ts": file(settings.with(0, "first")),
+      "config/other.ts": file(["const other = 1;"]),
+      "config/logo.bin": "\0",
+    },
+  );
+  const became = await textOf(repo, "read_diff", { path: "config" });
+  assert.match(became, /^@@ -1,30 \+0,0 @@\n-1\tsetting 1\n/);
+  assert.equal(became.split("\n").length, 31);
+  const moved = await textOf(repo, "read_diff", { path: "config/default.ts" });
+  assert.match(
+    moved,
+    /^\[The change renames moved\.ts to config\/default\.ts\.\]\n\[It changes no/,
+  );
+
+  const back = { ...repo, before: repo.after, after: repo.before };
+  const was = await textOf(back, "read_diff", { path: "config" });
+  assert.match(was, /^@@ -0,0 \+1,30 @@\n\+1\tsetting 1\n/);
+  assert.equal(was.split("\n").length, 31);
+  assert.match(
+    await textOf(back, "read_diff", { path: "config/other.ts" }),
+    /-1\tconst other = 1;$/,
+  );
+});
+
+void test("a file renamed into a directory of its old name is shown by itself", async (t) => {
+  const settings = numbered(30, "setting");
+  const repo = changeOf(
+    t,
+    { config: file(settings) },
+    {
+      config: null,
+      "config/index.ts": file(settings.with(4, "changed")),
+      "config/other.ts": file(["const other = 1;"]),
+    },
+  );
+  const diff = await textOf(repo, "read_diff", { path: "config" });
+  assert.match(
+    diff,
+    /^\[The change renames config to config\/index\.ts\.\]\n@@ [^]*\+5\tchanged\n/,
+  );
+  assert.doesNotMatch(diff, /other/);
+});
+
+void test("a rename that git tells otherwise of the two files alone is not shown wrong", async (t) => {
+  // Of the whole change, `config` became b.ts, for a.ts is moved.ts to the letter. Of what is under
+  // that name alone it became a.ts, and b.ts is new.
+  const settings = numbered(40, "setting");
+  const near = settings.with(0, "first");
+  const repo = changeOf(
+    t,
+    { config: file(settings), "moved.ts": file(near) },
+    {
+      config: null,
+      "moved.ts": null,
+      "config/a.ts": file(near),
+      "config/b.ts": file([...settings.slice(0, 30), ...numbered(10, "other")]),
+    },
+  );
+  const files = await textOf(repo, "changed_files", {});
+  assert.match(files, /config → config\/b\.ts/);
+  const { text, refused } = await use(repo, "read_diff", { path: "config/b.ts" });
+  assert.equal(refused, true);
+  assert.match(text, /not to be told from[^]*read_file/);
+});
+
+void test("a file with a line end in its name is listed as any other", async (t) => {
+  const repo = changeOf(t, { "a\nb.ts": "one\n" }, { "a\nb.ts": "two\n", "c.ts": "one\n" });
+  assert.equal(await textOf(repo, "changed_files", {}), "M +1 -1 a\nb.ts\nA +1 -0 c.ts");
+});
+
+void test("what an answer says of itself is within its limit too", async (t) => {
+  // Lines that fill it to the last character, whatever is said after them.
+  const long = `${"d".repeat(199)}/`.repeat(4);
+  const old = `${long}${"o".repeat(180)}.ts`;
+  const renamed = `${long}${"n".repeat(180)}.ts`;
+  const text = numbered(900).map((line) => `${line} ${"x".repeat(1000)}`);
+  const repo = changeOf(
+    t,
+    { [old]: file(text) },
+    { [old]: null, [renamed]: file(text.map((line, index) => (index % 3 ? line : `${line}!`))) },
+  );
+  for (let width = 0; width < 60; width += 7) {
+    const narrow = { path: renamed, from: 1 + width };
+    const part = await textOf(repo, "read_diff", narrow);
+    assert.match(part, /More follows/);
+    assert.equal(part.startsWith("[The change renames"), narrow.from === 1);
+  }
 });
 
 void test("a long diff is cut, and from goes on", async (t) => {

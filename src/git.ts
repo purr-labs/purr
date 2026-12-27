@@ -314,6 +314,8 @@ export interface RawDiffOptions {
   paths?: string[];
   oldPath?: string;
   context?: number;
+  /** False to show a renamed file as one removed and one added. */
+  renames?: boolean;
   dir?: string;
 }
 
@@ -2715,7 +2717,7 @@ const parseNumstat = (raw: string): FileNumstat[] => {
   while (index < tokens.length) {
     const entry = tokens[index];
     if (entry === undefined) break;
-    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/.exec(entry);
+    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(entry);
     if (!match) throw new Error("malformed git numstat output");
     const additions = match[1] === "-" ? 0 : Number(match[1]);
     const deletions = match[2] === "-" ? 0 : Number(match[2]);
@@ -2760,7 +2762,8 @@ export const filesWithin = async (
 /**
  * Where each file that `base..head` changes is after it. As `filesWithin`, but a file that moved is
  * found although another has its name by now (`-B`): git then lists both, `modified` under the old
- * name and `copied` to the new one. It does so for files from 400 bytes on.
+ * name and `copied` to the new one. It does so only where it takes the other for a rewrite, by how
+ * little they share, and never for files under 400 bytes (`copiesWithin` for the rest).
  */
 export const movesWithin = async (
   base: string,
@@ -2768,6 +2771,16 @@ export const movesWithin = async (
   options: WalkOptions,
 ): Promise<FileChange[]> => {
   const args = fileListArgs("--name-status", base, head, ["-M", "-B"]);
+  return parseNameStatus(await walkText(args, [base, head], MAX_BUFFER, options));
+};
+
+/** As `filesWithin`, with each added file that is like one also changed as `copied` from that. */
+export const copiesWithin = async (
+  base: string,
+  head: string,
+  options: WalkOptions,
+): Promise<FileChange[]> => {
+  const args = fileListArgs("--name-status", base, head, ["-C"]);
   return parseNameStatus(await walkText(args, [base, head], MAX_BUFFER, options));
 };
 
@@ -2863,6 +2876,7 @@ export const rawDiffArgs = ({
   paths,
   oldPath,
   context = 3,
+  renames = true,
 }: RawDiffOptions): { args: string[]; rootArgs: string[] | null } => {
   const span = range
     ? [range.exclusiveFrom ? range.from : `${range.from}^`, range.to]
@@ -2873,7 +2887,7 @@ export const rawDiffArgs = ({
   const flags = [
     "diff",
     `--unified=${context}`,
-    "-M",
+    renames ? "-M" : "--no-renames",
     "--no-color",
     "--full-index",
     ...NO_DRIVERS,
@@ -3473,11 +3487,11 @@ const walkText = async (
 
 /** The diff of `base..head`, all of it or of `paths`, read as `walkText` does. */
 export const rawDiffWithin = async (
-  { base, head, paths }: Required<Pick<RawDiffOptions, "base" | "head" | "paths">>,
+  asked: Required<Pick<RawDiffOptions, "base" | "head" | "paths" | "renames">>,
   maxBytes: number,
   options: WalkOptions,
 ): Promise<string> =>
-  await walkText(rawDiffArgs({ base, head, paths }).args, [base, head], maxBytes, options);
+  await walkText(rawDiffArgs(asked).args, [asked.base, asked.head], maxBytes, options);
 
 /** Streams blob `oid` (`streamGit`). */
 const streamBlob = (

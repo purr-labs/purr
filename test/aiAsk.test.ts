@@ -88,6 +88,9 @@ void test("lines that are not there are refused before anything is paid for", as
     [right("none.ts", 1), /No file none\.ts on the after side/],
     [right("gone.ts", 1), /No file gone\.ts on the after side/],
     [right("same.ts", 9), /no line 9/],
+    [right("same.ts", 1, 9), /no line 9/],
+    [right("src/long.ts", 990, 1001), /no line 1001/],
+    [left("gone.ts", 1, 3), /no line 3 on the before side/],
     [right("logo.bin", 1), /binary/],
     [{ ...right("same.ts", 1), left: { from: 9, to: 9 } }, /no line 9 on the before side/],
   ];

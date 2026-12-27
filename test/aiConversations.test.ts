@@ -502,6 +502,37 @@ void test("a start in preparation, or whose conversation is kept, is never forgo
   assert.equal(ai.prompts.length, 3);
 });
 
+for (const fails of [false, true]) {
+  void test(`an id that joined a start in preparation is not forgotten before that ${fails ? "fails" : "begins"}`, async (t) => {
+    const ready = Promise.withResolvers<void>();
+    const { ai, conversations, owner, request } = world(t, [hello], { ceilings: { starts: 1 } });
+    const slow = request();
+    const { prepare, view } = slow;
+    slow.prepare = async (signal) => {
+      await ready.promise;
+      return await prepare(signal);
+    };
+    const joins = [request({ view }), request({ view })];
+    const all = [slow, ...joins].map((one) => conversations.start(one));
+    const settled = Promise.allSettled(all);
+    // Were its id free, this would be paid for, and then lost to the start it had joined.
+    const reused = { ...joins[0]!, subject: { path: "src/a.ts", line: 1 } };
+    await assert.rejects(conversations.start(reused), refusal("ai-start-reused"));
+    if (fails) ready.reject(new Error("offline"));
+    else ready.resolve();
+    const [first] = await settled;
+    assert.deepEqual(
+      (await settled).map(({ status }) => status),
+      Array.from({ length: 3 }, () => (fails ? "rejected" : "fulfilled")),
+    );
+    if (first?.status === "fulfilled") await watch(conversations, owner, first.value).ended;
+    // From here on it is one of those that joined, of which only the latest is remembered.
+    const paid = await conversations.start(reused);
+    assert.deepEqual(await conversations.start(reused), paid);
+    assert.equal(ai.prompts.length, fails ? 1 : 2);
+  });
+}
+
 void test("of the starts whose conversation is gone, the latest are remembered", async (t) => {
   const { ai, conversations, owner, request } = world(t, [hello], { ceilings: { starts: 1 } });
   const asked = [request(), request(), request()];
@@ -737,6 +768,69 @@ const ENDS: Record<string, (all: ReturnType<typeof world>) => void> = {
   },
   "purr quits": ({ conversations }) => void conversations.close(),
 };
+
+for (const [what, end] of Object.entries({
+  "its account changes": ({ owner }: ReturnType<typeof world>) => {
+    owner.standing = false;
+  },
+  "its key is removed": ({ ai }: ReturnType<typeof world>) => {
+    ai.standing = false;
+  },
+})) {
+  void test(`a start is given up when ${what} and nobody says so`, async (t) => {
+    const all = world(t, [hello], { ceilings: { standingMs: 5 } });
+    const reading = Promise.withResolvers<AbortSignal>();
+    const prepare: StartRequest["prepare"] = (signal) => {
+      reading.resolve(signal);
+      return new Promise(() => {});
+    };
+    const refused = assert.rejects(
+      all.conversations.start(all.request({ prepare })),
+      refusal("ai-conversation-gone"),
+    );
+    const signal = await reading.promise;
+    end(all);
+    await refused;
+    assert.equal(signal.aborted, true);
+    assert.equal(all.owner.held, 0);
+  });
+}
+
+void test("a start given up while its provider is looked up reads nothing of the change", async (t) => {
+  const { ai, owner, request } = world(t, []);
+  const looking = Promise.withResolvers<void>();
+  const found = Promise.withResolvers<void>();
+  const conversations = createAiConversations({
+    features: [lineFeature()],
+    answerer: () => by("custom"),
+    provider: async () => {
+      looking.resolve();
+      await found.promise;
+      return ai.provider;
+    },
+  });
+  t.after(() => conversations.close());
+  let prepared = false;
+  const { prepare } = request();
+  const refused = assert.rejects(
+    conversations.start(
+      request({
+        prepare: async (signal) => {
+          prepared = true;
+          return await prepare(signal);
+        },
+      }),
+    ),
+    refusal("ai-conversation-gone"),
+  );
+  await looking.promise;
+  owner.standing = false;
+  conversations.sweep();
+  await refused;
+  found.resolve();
+  await new Promise(setImmediate);
+  assert.equal(prepared, false);
+});
 
 for (const [what, end] of Object.entries(ENDS)) {
   void test(`a follow-up is given up when ${what} while its lines are read`, async (t) => {

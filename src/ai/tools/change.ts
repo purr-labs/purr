@@ -21,21 +21,31 @@ const MAX_DIFF_BYTES = 5 * 1024 * 1024;
 export const filesOf = (repo: RepoSides, signal: AbortSignal) =>
   churnInRange(repo.before, repo.after, { dir: repo.dir, signal });
 
-/** What the change does to one of its files; null when that is too long to read. */
+/**
+ * What the change does to one of its files; null when that is too long to read, or cannot be told
+ * from what it does to others.
+ */
 export const diffOf = async (
   { dir, before: base, after: head }: RepoSides,
   { path, oldPath }: Pick<FileChange, "path" | "oldPath">,
   signal: AbortSignal,
 ): Promise<{ binary: boolean; hunks: DiffHunk[] } | null> => {
-  const paths = [...new Set([oldPath, path])];
+  const isRename = oldPath !== path;
+  const paths = isRename ? [oldPath, path] : [path];
   let raw;
   try {
-    raw = await rawDiffWithin({ base, head, paths }, MAX_DIFF_BYTES, { dir, signal });
+    // Git takes a path for a directory's too. A file that has it on one side only must not be
+    // paired with one of that directory: seen among all files, it was not.
+    const asked = { base, head, paths, renames: isRename };
+    raw = await rawDiffWithin(asked, MAX_DIFF_BYTES, { dir, signal });
   } catch (error) {
     if (error instanceof OutputTooLongError) return null;
     throw error;
   }
-  const files = parseDiff(raw);
+  const files = parseDiff(raw).filter(
+    (file) => file.displayPath === path && (file.oldPath ?? path) === oldPath,
+  );
+  if (files.length === 0) return null;
   return {
     binary: files.some(({ binary }) => binary),
     hunks: files.flatMap(({ hunks }) => hunks),
@@ -118,7 +128,10 @@ const readDiff = (repo: RepoSides): Tool =>
       if (file === undefined) return answered(`The change does not touch ${path}.`);
       const diff = await diffOf(repo, file, signal);
       if (diff === null) {
-        return refused(`The diff of ${path} is too long. Use read_file on both sides instead.`);
+        return refused(
+          `The diff of ${path} is too long, or not to be told from those of other files. ` +
+            "Use read_file on both sides instead.",
+        );
       }
       const notes =
         file.oldPath === file.path ? [] : [`[The change renames ${file.oldPath} to ${file.path}.]`];
@@ -126,10 +139,11 @@ const readDiff = (repo: RepoSides): Tool =>
       const lines = diff.hunks.flatMap((hunk) => [rangeOf(hunk), ...hunk.lines.map(diffLineText)]);
       if (lines.length === 0) return answered([...notes, "[It changes no line of it.]"].join("\n"));
       if (from > lines.length) return answered(`[The diff ends before line ${String(from)}.]`);
-      const shown = fit(lines.slice(from - 1));
+      const head = from === 1 ? notes : [];
+      const shown = fit(lines.slice(from - 1), head.join("\n").length + 1);
       const next = from + shown.length;
       if (next <= lines.length) shown.push(`[More follows. Read on with from: ${String(next)}.]`);
-      return answered([...(from === 1 ? notes : []), ...shown].join("\n"));
+      return answered([...head, ...shown].join("\n"));
     },
   });
 

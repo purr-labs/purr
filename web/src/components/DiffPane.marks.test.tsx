@@ -12,9 +12,11 @@ import { FilePane } from "./FilePane.tsx";
 import { Toolbar } from "./Toolbar.tsx";
 import { useUi } from "../store.ts";
 import { diffKey, marksKey, marksPrefix, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { runExplain } from "../ask.ts";
 import { AiReadyContext } from "../queries/ai.ts";
+import { aiProviderKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
-import { fakeAiServer, openedByPurr } from "../test/aiFixtures.ts";
+import { CLAUDE, fakeAiServer, openedByPurr } from "../test/aiFixtures.ts";
 import {
   emptyChurn,
   emptyNotes,
@@ -585,11 +587,50 @@ describe("DiffPane marks shading & interactions", () => {
       fireEvent.click(button()!);
       await waitFor(() =>
         expect(server.of("POST", "conversations").at(-1)?.body.subject).toEqual({
-          places: [{ path: "src/widget.ts", ...subject }],
+          places: [{ path: "src/widget.ts", ...subject, revs: SAMPLE_DIFF.revs }],
           from: "hunk",
         }),
       );
       cleanup();
+    }
+    localStorage.clear();
+  });
+
+  it("explains the lines on screen, by their own versions, while a push's diff loads", async () => {
+    openedByPurr();
+    const server = fakeAiServer();
+    const answer = fetch;
+    // The diff of the new versions never comes.
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
+      input.includes("/ai/") ? answer(input, init) : new Promise(() => {}),
+    );
+    renderWithMarks(
+      SAMPLE_DIFF,
+      emptyMarks,
+      "unified",
+      makeSession({ snapshotId: "snap-1" }),
+      true,
+    );
+    queryClient.setQueryData(aiProviderKey(), CLAUDE);
+    const pushed = makeSession({ snapshotId: "snap-2", head: "new-head" });
+    act(() => {
+      lastClient!.setQueryData(sessionKey(fixtureRef), pushed);
+      queryClient.setQueryData(sessionKey(fixtureRef), pushed);
+      const panel = { id: "main", path: "src/widget.ts", dir: null };
+      useUi.setState({ focusLine: "RIGHT:3", panels: { panels: [panel], active: "main" } });
+    });
+    await waitFor(() =>
+      expect(
+        lastClient!.getQueryState(diffKey(fixtureRef, "snap-2", "head", "src/widget.ts", 3, true))
+          ?.fetchStatus,
+      ).toBe("fetching"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Explain this hunk" }));
+    act(() => runExplain());
+    await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(2));
+    for (const { path, body } of server.of("POST", "conversations")) {
+      expect(path).toContain("snapshot=snap-2");
+      expect(body.subject).toMatchObject({ places: [{ revs: SAMPLE_DIFF.revs }] });
     }
     localStorage.clear();
   });

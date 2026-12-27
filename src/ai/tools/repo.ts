@@ -70,9 +70,12 @@ const linesAround = z.int().min(0).max(MAX_AROUND).optional();
 
 export const filePath = directoryPath.refine((path) => path !== "", "Give a file's path.");
 
-/** `lines` up to the answer's size limit, and how many of them that is. */
-export const fit = (lines: readonly string[]): string[] => {
-  let size = 0;
+/** Kept free in every answer for what it says of itself, such as where to read on. */
+const NOTICE_CHARS = 200;
+
+/** `lines` up to the answer's size limit, of which `taken` characters go to something else. */
+export const fit = (lines: readonly string[], taken = 0): string[] => {
+  let size = NOTICE_CHARS + taken;
   const end = lines.findIndex((line) => (size += line.length + 1) > MAX_ANSWER_CHARS);
   return end === -1 ? [...lines] : lines.slice(0, end);
 };

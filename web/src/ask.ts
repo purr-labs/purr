@@ -5,7 +5,9 @@ import { getSessionNow } from "./actions.ts";
 import { captureWriteBinding, incarnationOfPr } from "./api.ts";
 import { viewResolutionOf } from "./lib/aiPlaces.ts";
 import { selectionBounds } from "./lib/lineSelection.ts";
+import { shownRevs } from "./lib/rowRevs.ts";
 import { HEAD_SCOPE } from "./lib/scope.ts";
+import { activePanelId } from "./navRegistry.ts";
 import { isAiReady, startAiConversation } from "./queries/ai.ts";
 import { prKey } from "./queries/keys.ts";
 import { isSide, setInspectorTab, toast, useUi } from "./store.ts";
@@ -13,9 +15,16 @@ import { isSide, setInspectorTab, toast, useUi } from "./store.ts";
 /** The feature's id, and its tab's. */
 export const ASK = "ask";
 
-/** Lines of `path` on one side of the diff. */
-const placeOn = (path: string, side: "LEFT" | "RIGHT", lines: AiLines): AiAskedPlace =>
-  side === "LEFT" ? { path, left: lines } : { path, right: lines };
+/** Asks what lines of `path` do, those of the rows on screen, whatever was pushed since. */
+const explainLines = (path: string, side: "LEFT" | "RIGHT", lines: AiLines): void => {
+  const revs = shownRevs(activePanelId(), path);
+  if (revs === null) {
+    toast("Those lines are not shown any more. Select them again");
+    return;
+  }
+  const place: AiAskedPlace = { path, ...(side === "LEFT" ? { left: lines } : { right: lines }) };
+  askAbout({ places: [{ ...place, revs }] });
+};
 
 /** Asks `question`, or what the lines do, about `subject` as `scope` shows it; shows the answer. */
 export const askAbout = (
@@ -52,7 +61,7 @@ export const runExplain = (): void => {
   const { focusLine, lineSelection, path } = useUi.getState();
   if (lineSelection) {
     const { side, start, end } = selectionBounds(lineSelection);
-    askAbout({ places: [placeOn(lineSelection.path, side, { from: start, to: end })] });
+    explainLines(lineSelection.path, side, { from: start, to: end });
     return;
   }
   const [side = "", line] = focusLine?.split(":") ?? [];
@@ -61,5 +70,5 @@ export const runExplain = (): void => {
     return;
   }
   const at = Number(line);
-  askAbout({ places: [placeOn(path, side, { from: at, to: at })] });
+  explainLines(path, side, { from: at, to: at });
 };
