@@ -546,3 +546,57 @@ void test("two hosts share one budget: the oldest idle PR goes, whichever host i
   assert.ok(ghe.get("o/r", 2));
   assert.equal(owners.held().length, 2);
 });
+
+void test("with every PR stuck, an open is refused at once, on either host", async (t) => {
+  withStateDir(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const owners = createPrOwners({ budget: 2, tryLock: fakeLocks().tryLock });
+  const hosts = ["github.com", GHE];
+  for (const host of hosts) {
+    await owners.forHost(host).acquire("o/r", 1);
+    const owner = store.ownerFileFor("o/r", 1, host);
+    rmSync(owner);
+    mkdirSync(owner);
+  }
+  const lines = (): unknown[] => logged.mock.calls.map(({ arguments: [line] }) => line);
+  const failed = ["purr: releasing o/r#1 failed", "purr: releasing o/r#1 failed"];
+  // The first open tries to let both go; the later ones ask nothing of either again.
+  for (const host of [...hosts, ...hosts]) {
+    await assert.rejects(owners.forHost(host).acquire("o/r", 2), OwnerBudgetError);
+    assert.deepEqual(lines(), failed);
+  }
+  assert.deepEqual(owners.held(), ["o/r#1", "o/r#1"]);
+});
+
+void test("opens racing on two hosts at the budget never hold more than it", async (t) => {
+  withStateDir(t);
+  const locks = fakeLocks();
+  let most = 0;
+  const owners = createPrOwners({
+    budget: 2,
+    tryLock: async (path) => {
+      const lock = await locks.tryLock(path);
+      most = Math.max(most, locks.taken.size);
+      return lock;
+    },
+  });
+  const views = [owners.forHost("github.com"), owners.forHost(GHE)];
+  const race = async (number: number) =>
+    await Promise.allSettled(views.map((view) => view.acquire("o/r", number)));
+  const served = (results: readonly PromiseSettledResult<unknown>[]): boolean[] =>
+    results.map(({ status }) => status === "fulfilled");
+
+  assert.deepEqual(served(await race(1)), [true, true]);
+  assert.deepEqual(served(await race(2)), [true, true], "both idle PRs make room");
+  // One of the two is in use now, which leaves one slot: whoever finds none is told so.
+  const inUse = views[0]!.get("o/r", 2)?.admit();
+  assert.ok(inUse);
+  const results = await race(3);
+  assert.ok(served(results).includes(true));
+  for (const result of results) {
+    if (result.status === "rejected") assert.ok(result.reason instanceof OwnerBudgetError);
+  }
+  assert.equal(owners.held().length, 2);
+  assert.equal(most, 2);
+  inUse();
+});
