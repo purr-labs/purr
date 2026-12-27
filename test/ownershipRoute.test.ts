@@ -68,7 +68,13 @@ void test("a request for a PR being released answers owner_changed; once release
   const refused = await fetch(`${server.pr}/session`);
   assert.equal(refused.status, 409);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
-  assert.equal(((await refused.json()) as { code: string }).code, "owner_changed");
+  const answer = (await refused.json()) as { code: string; error: string };
+  assert.equal(answer.code, "owner_changed");
+  assert.equal(
+    answer.error,
+    "this purr process is no longer serving octo/smoke#1; read it again",
+    "a message names the PR without its host",
+  );
   assert.deepEqual(owners.held(), ["octo/smoke#1"], "the release waits for the running request");
   running();
   await releasing;
