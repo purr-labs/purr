@@ -1,6 +1,6 @@
 // Settings → AI: who answers the questions a reader asks about code. Nothing here runs or is
 // looked for until the sheet is open, and nobody has to set any of it up.
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { css } from "styled-system/css";
 import type {
@@ -27,7 +27,6 @@ import {
   useLookAgain,
   useTestAiProvider,
 } from "../queries/ai.ts";
-import { useUi } from "../store.ts";
 import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
 
 const sectionTitleClass = css({
@@ -692,13 +691,8 @@ const SavedQuestions = (): ReactNode => {
 };
 
 export const SettingsAi = (): ReactNode => {
-  const root = useRef<HTMLDivElement>(null);
-  const asked = useUi((state) => state.settingsSection === "ai");
-  useEffect(() => {
-    if (asked) root.current?.scrollIntoView({ block: "start" });
-  }, [asked]);
   return (
-    <div ref={root} className={sectionClass} data-settings-ai="">
+    <div className={sectionClass} data-settings-ai="">
       <Stack gap="4">
         <div role="heading" aria-level={3} className={sectionTitleClass}>
           AI

@@ -1,10 +1,10 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { AiConversation, AiTurn } from "@purr/api-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as actions from "../../actions.ts";
 import { addToQuestion, explain, openQuestion } from "../../ask.ts";
-import { AiReadyContext, rereadAiConversations } from "../../queries/ai.ts";
+import { AiReadyContext, rereadAiConversations, rereadAiPlaces } from "../../queries/ai.ts";
 import { queryClient } from "../../queryClient.ts";
 import { setInspectorTab, useUi } from "../../store.ts";
 import {
@@ -254,6 +254,20 @@ describe("stopping from the list", () => {
     await waitFor(() => expect(said).toHaveBeenCalledTimes(1));
     expect((await row(/^one/)).textContent).toContain("answering");
   });
+});
+
+it("what another feature asked is not a question of this tab", async () => {
+  having({ question: "Mine" }, { feature: "walkthrough", question: "Not mine", isNew: true });
+  renderWithData(
+    <AiReadyContext value={true}>
+      <Inspector />
+    </AiReadyContext>,
+    { client: queryClient, session },
+  );
+  act(() => setInspectorTab("ask"));
+  await screen.findByText("Mine");
+  expect(screen.queryByText("Not mine")).toBeNull();
+  expect(screen.queryByLabelText("Ask AI, new answer")).toBeNull();
 });
 
 describe("a new answer", () => {
@@ -563,6 +577,42 @@ describe("a question about an earlier version", () => {
         open: null,
         drafts: { "": { places: [other], apart: "lines" } },
       });
+    });
+
+    /** Shows one that is what the range shows, until its baseline moves. */
+    const showSame = async (): Promise<void> => {
+      server.view = { snapshotId: "snap-1", resolution: "of-before", scope };
+      having({ ...older, scope });
+      openQuestion("c1");
+      show();
+      const chip = await screen.findByRole("button", { name: "src/widget.ts:3-5" });
+      await waitFor(() => expect(chip.getAttribute("aria-disabled")).toBeNull());
+    };
+
+    it("is known to be one also when that moved while the tab was away", async () => {
+      await showSame();
+      cleanup();
+      server.view = { snapshotId: "snap-1", resolution: "of-now", scope };
+      await rereadAiPlaces(fixtureRef);
+      show();
+      await screen.findByText(new RegExp(`^${OLDER}`));
+    });
+
+    it("is not said to be what the range shows once looking again failed", async () => {
+      await showSame();
+      server.next("places", () => Response.json({ error: "Git said no." }, { status: 400 }));
+      server.view = { snapshotId: "snap-1", resolution: "of-now", scope };
+      await act(async () => rereadAiPlaces(fixtureRef));
+      await screen.findByText(/^Couldn’t check whether this is about the current version/);
+      const chip = screen.getByRole("button", { name: "src/widget.ts:3-5" });
+      expect(chip.getAttribute("aria-disabled")).toBe("true");
+      // Nor does a click take it for that.
+      act(() => void addToQuestion(RETRY, scope, ""));
+      const state = Object.values(useUi.getState().asks)[0]?.[""];
+      expect(state).toMatchObject({ open: null, drafts: { "": { places: [RETRY] } } });
+      act(() => openQuestion("c1"));
+      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+      await screen.findByText(new RegExp(`^${OLDER}`));
     });
 
     it("says when that could not be looked up, and looks again", async () => {

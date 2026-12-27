@@ -14,7 +14,7 @@ import {
 import { EMPTY_DRAFT, NEW_QUESTION } from "../../lib/askDrafts.ts";
 import { flushUiState, restoreUiStateTransport, setUiStateTransport } from "../../lib/uiState.ts";
 import { actingKey, adoptActing, installPrScope } from "../../queries/acting.ts";
-import { AiReadyContext } from "../../queries/ai.ts";
+import { AiReadyContext, rereadAiPlaces } from "../../queries/ai.ts";
 import { queryClient } from "../../queryClient.ts";
 import { closeTab, useUi } from "../../store.ts";
 import {
@@ -310,6 +310,18 @@ describe("after a push", () => {
       expect(button("Ask").disabled).toBe(false);
     },
   );
+
+  it("where lines are is not known any more once looking again failed", async () => {
+    await show();
+    add(RETRY, "Why?");
+    await waitFor(() => expect(button("src/retry.ts:40-52").ariaDisabled).not.toBe("true"));
+    server.next("places", () => Response.json({ error: "Git said no." }, { status: 400 }));
+    await act(async () => rereadAiPlaces(fixtureRef));
+    await screen.findByText(/^Couldn’t look up where these lines are now\. Git said no\./);
+    expect(button("src/retry.ts:40-52").getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(button("Try again"));
+    await waitFor(() => expect(screen.queryByText(/^Couldn’t look up/)).toBeNull());
+  });
 
   it("lines that moved are named where they are now, and asked about as they were picked", async () => {
     const moved = { ...RETRY, right: { from: 43, to: 55 } };

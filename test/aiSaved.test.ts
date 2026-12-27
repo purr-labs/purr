@@ -223,7 +223,7 @@ void test("a purr that died between two files", (t) => {
   const stuck = pathOf(2, ".head.json");
   rmSync(stuck);
   mkdirSync(stuck);
-  assert.throws(() => store.remove(PR, idOf(2)));
+  store.remove(PR, idOf(2));
   assert.equal(store.read(PR, idOf(2)), null);
   rmSync(stuck, { recursive: true });
   // After it removed the conversation, before its head.
@@ -326,6 +326,27 @@ void test("what cannot be deleted is said to be", (t) => {
   } finally {
     chmodSync(folder, 0o700);
   }
+});
+
+void test("a conversation is saved, and deleted, whatever becomes of its head", (t) => {
+  const { store, ids, pathOf } = world(t);
+  const errors = logged(t);
+  store.write(PR, conversationOf(1));
+  const stuck = pathOf(1, ".head.json");
+  rmSync(stuck);
+  mkdirSync(stuck);
+  store.write(PR, conversationOf(1, { usedAt: 9 }));
+  assert.equal(store.read(PR, idOf(1))?.usedAt, 9);
+  assert.match(errors(), /could not write the head/);
+  // One that cannot go does not keep the others, whichever comes first.
+  store.write(PR, conversationOf(2));
+  store.write(PR, conversationOf(3));
+  const folder = join(pathOf(1), "..");
+  const [first = ""] = readdirSync(folder).filter((name) => !name.endsWith(".head.json"));
+  rmSync(join(folder, first));
+  mkdirSync(join(folder, first));
+  assert.throws(() => store.removeAll(PR));
+  assert.deepEqual(ids(), []);
 });
 
 void test("a damaged file goes with all the others", (t) => {

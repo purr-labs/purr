@@ -1,7 +1,7 @@
 // Conversations that outlive the purr they were had in. A second engine on the same folder is purr
 // started again; a copy of the folder is what one that was killed left.
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, readdirSync } from "node:fs";
+import { chmodSync, cpSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -141,27 +141,177 @@ void test("a running answer is saved now and then, and only when something was a
   assert.equal(writes, 4, "as it ends");
 });
 
-void test("a disk that takes nothing does not end an answer, and is logged once", async (t) => {
-  const logged = t.mock.method(console, "error", () => {});
-  let isFull = true;
-  const { askMore, conversations, files, owner, request } = world(t, [hello], {
-    saved: (kept) => ({
-      ...kept,
+/** A store on a disk that is full while `isFull`. */
+const onDisk = (): {
+  isFull: boolean;
+  saved: (files: SavedConversations) => SavedConversations;
+} => {
+  const disk = {
+    isFull: false,
+    saved: (files: SavedConversations): SavedConversations => ({
+      ...files,
       write: (...given) => {
-        if (isFull) throw Object.assign(new Error("secret"), { code: "ENOSPC" });
-        kept.write(...given);
+        if (disk.isFull) throw Object.assign(new Error("secret"), { code: "ENOSPC" });
+        files.write(...given);
       },
     }),
-  });
+  };
+  return disk;
+};
+
+void test("a disk that takes nothing does not end an answer, and is logged once", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const more = Promise.withResolvers<void>();
+  const disk = onDisk();
+  const { askMore, conversations, files, owner, request } = world(
+    t,
+    [
+      async function* () {
+        yield says("a");
+        await more.promise;
+        yield says("b");
+      },
+      hello,
+    ],
+    { saved: disk.saved, ceilings: { savingMs: 10 } },
+  );
   const started = await conversations.start(request());
   const { records, ended } = watch(conversations, owner, started);
+  disk.isFull = true;
+  await until(() => logged.mock.callCount() > 0, "a save that failed");
+  more.resolve();
   await ended;
   assert.equal(outcomeOf(records), "done");
   assert.equal(logged.mock.callCount(), 1);
   assert.doesNotMatch(String(logged.mock.calls[0]?.arguments), /secret/);
-  isFull = false;
+  disk.isFull = false;
   await watch(conversations, owner, await askMore(started.conversation)).ended;
   assert.equal(files.read(owner.saved, started.conversation)?.turns.length, 2);
+});
+
+void test("what cannot be saved is not asked: it could be paid for again after a restart", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const before = await quit(t);
+  const { conversation } = before.started;
+  const disk = onDisk();
+  const { ai, askMore, conversations, files, owner, request } = world(t, [hello, hello, hello], {
+    after: before,
+    saved: disk.saved,
+  });
+  const refused = refusal("ai-not-saved");
+  disk.isFull = true;
+  const start = request();
+  await assert.rejects(conversations.start(start), refused);
+  // A follow-up of one that is in no memory, and then of one that is.
+  const reply = { start: newStart(), text: "And?" };
+  await assert.rejects(askMore(conversation, reply), refused);
+  assert.equal(conversations.list(owner).length, 1);
+  assert.equal(conversations.read(owner, conversation).turns.length, 1);
+  await until(() => ai.closed === 2, "both models let go");
+  disk.isFull = false;
+  const followUp = await askMore(conversation, reply);
+  await watch(conversations, owner, followUp).ended;
+  assert.equal(ai.prompts.length, 1);
+  const { usedAt } = conversations.read(owner, conversation);
+  disk.isFull = true;
+  const another = { start: newStart(), text: "Still?" };
+  await assert.rejects(askMore(conversation, another), refused);
+  const { turns, ...now } = conversations.read(owner, conversation);
+  assert.deepEqual([turns.length, now.last, now.usedAt], [2, "done", usedAt]);
+  assert.equal(ai.prompts.length, 1);
+  // The same ids ask once there is room.
+  disk.isFull = false;
+  await watch(conversations, owner, await askMore(conversation, another)).ended;
+  assert.equal(files.read(owner.saved, conversation)?.turns.length, 3);
+  await watch(conversations, owner, await conversations.start(start)).ended;
+  assert.equal(ai.prompts.length, 3);
+});
+
+void test("a click that joins a question is not taken when that cannot be saved", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const disk = onDisk();
+  const first = world(t, [talksUntilStopped], { saved: disk.saved });
+  const { ai, conversations, request } = first;
+  const asked = request();
+  const started = await conversations.start(asked);
+  const click = request({ view: asked.view });
+  disk.isFull = true;
+  await assert.rejects(conversations.start(click), refusal("ai-not-saved"));
+  disk.isFull = false;
+  assert.deepEqual(await conversations.start(click), started);
+  assert.equal(ai.prompts.length, 1);
+  // It is known by that id also when purr is killed now.
+  const later = world(t, [hello], { after: killed(t, first) });
+  assert.deepEqual(await later.conversations.start(click), started);
+});
+
+void test("a start whose conversation does not open for a while is not told that it is gone", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  t.mock.method(console, "error", () => {});
+  const { ai, conversations, dir, owner, request } = world(t, [hello, hello], {
+    ceilings: { conversations: 1 },
+  });
+  const asked = request();
+  const started = await conversations.start(asked);
+  await watch(conversations, owner, started).ended;
+  // It leaves memory for another, and its head is not written yet.
+  await watch(conversations, owner, await conversations.start(request())).ended;
+  assert.deepEqual(inMemory(conversations, owner).includes(started.conversation), false);
+  const paths = readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .filter((path) => path.includes(started.conversation))
+    .map((path) => join(dir, path));
+  const file = paths.find((path) => !path.endsWith(".head.json"))!;
+  rmSync(paths.find((path) => path.endsWith(".head.json"))!);
+  chmodSync(file, 0);
+  await assert.rejects(conversations.start(asked), /could not read a saved/);
+  chmodSync(file, 0o600);
+  const content = readFileSync(file, "utf8");
+  writeFileSync(file, "damaged");
+  await assert.rejects(conversations.start(asked), /could not read a saved/);
+  writeFileSync(file, content);
+  assert.deepEqual(await conversations.start(asked), started);
+  assert.equal(ai.prompts.length, 2);
+  conversations.remove(owner, started.conversation);
+  await assert.rejects(conversations.start(asked), refusal("ai-conversation-gone"));
+});
+
+void test("of all that are deleted, one that cannot be keeps none of the others", async (t) => {
+  let stuck = "";
+  const { ai, conversations, files, owner, request } = world(
+    t,
+    [talksUntilStopped, talksUntilStopped],
+    {
+      saved: (kept) => {
+        const remove: SavedConversations["remove"] = (by_, id) => {
+          if (id === stuck) throw new Error("in use");
+          kept.remove(by_, id);
+        };
+        return {
+          ...kept,
+          remove,
+          removeAll: (whose) => {
+            for (const { id } of kept.list(whose)) remove(whose, id);
+          },
+        };
+      },
+    },
+  );
+  const first = await conversations.start(request());
+  const second = await conversations.start(request());
+  stuck = first.conversation;
+  assert.throws(() => conversations.removeAll(owner), /in use/);
+  await until(() => ai.closed === 1, "the model of the one that went");
+  await sleep(5);
+  const left = [first.conversation];
+  assert.deepEqual(
+    files.list(owner.saved).map(({ id }) => id),
+    left,
+  );
+  assert.deepEqual(
+    conversations.list(owner).map(({ id }) => id),
+    left,
+  );
+  assert.notEqual(second.conversation, stuck);
 });
 
 void test("another command answers the next question, told what was said to the one before", async (t) => {

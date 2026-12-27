@@ -292,10 +292,11 @@ const NO_CONVERSATIONS = {
 };
 
 /**
- * The conversations of `ref`, the last used last, once its binding is known. Not asked for while
- * there can be none: AI is not set up, and nothing is saved from when it was.
+ * The conversations of `feature` in `ref`, the last used last, once its binding is known. Not
+ * asked for while there can be none: AI is not set up, and nothing is saved from when it was.
  */
 export const useAiConversations = (
+  feature: string,
   ref: PrLocated | null,
   incarnation: string | null | undefined,
 ): UseQueryResult<AiConversationsPayload> => {
@@ -304,20 +305,24 @@ export const useAiConversations = (
   return useQuery({
     ...(ref ? aiConversationsQuery({ ref, incarnation: incarnation ?? null }) : NO_CONVERSATIONS),
     enabled: ref !== null && incarnation !== undefined && canBeAny && pageSecret() !== null,
+    select: ({ conversations }) => ({
+      conversations: conversations.filter((one) => one.feature === feature),
+    }),
   });
 };
 
 /**
- * Whether there is anything to do with AI in `ref`: ask, or read what was asked before. Null
- * while that is not known.
+ * Whether there is anything to do with `feature` in `ref`: ask, or read what was asked before.
+ * Null while that is not known.
  */
 export const useAiOffered = (
+  feature: string,
   ref: PrLocated | null,
   incarnation: string | null | undefined,
 ): boolean | null => {
   const isReady = useAiReady();
   const chosen = useAiProvider().data;
-  const saved = useAiConversations(ref, incarnation).data?.conversations;
+  const saved = useAiConversations(feature, ref, incarnation).data?.conversations;
   if (isReady) return true;
   if (pageSecret() === null) return false;
   if (chosen === undefined) return null;
@@ -487,6 +492,8 @@ export const aiPlacesQuery = (
     account: "viewer",
     route: "POST ai/places",
     snapshotId,
+    // What a range shows can move under one snapshot (`rereadAiPlaces`), also while nobody looks.
+    refetchOnMount: true,
     queryKey: aiPlacesKey(ref, incarnation, snapshotId, resolution, asked),
     queryFn: ({ signal }) =>
       snapshotApi<AiPlacesPayload>(ref, `${prApiPath(ref)}/ai/places`, snapshotId, {
@@ -537,8 +544,9 @@ export const useAiViewState = (owner: AiOwner, view: AiView | null): AiViewRead 
     enabled: isAsked,
   });
   return {
-    state: isAsked ? stateIn(view, data) : state,
-    error: isAsked && data === undefined ? error : null,
+    // What was read before says nothing once it could not be read again.
+    state: isAsked ? stateIn(view, error === null ? data : undefined) : state,
+    error: isAsked ? error : null,
     lookAgain: () => void refetch(),
   };
 };
@@ -552,7 +560,9 @@ export const aiViewStateNow = (
   const state = viewStateOf(session, view);
   if (state !== "unknown" || session.snapshotId === undefined) return state;
   const { queryKey } = aiViewQuery(owner, session.snapshotId, view.scope);
-  return stateIn(view, queryClient.getQueryData(queryKey));
+  const read = queryClient.getQueryState(queryKey);
+  const isCurrent = read?.status === "success" && !read.isInvalidated;
+  return stateIn(view, isCurrent ? read.data : undefined);
 };
 
 /** The view `scope` shows now, for a question about it. */
@@ -614,9 +624,9 @@ export const useFollowedPlaces = (
     })),
     combine: (found) =>
       found.map(({ data, error, refetch }) => ({
-        followed: data?.places[0],
+        followed: error === null ? data?.places[0] : undefined,
         scope: data?.view.scope ?? HEAD_SCOPE,
-        error: data === undefined ? error : null,
+        error,
         lookAgain: () => void refetch(),
       })),
   });

@@ -541,17 +541,21 @@ export const createAiConversations = (options: {
 
   /** False since a file could not be written: that is logged once, not every few seconds. */
   let isSaving = true;
-  /** Writes its file, if that is still this one's to write. An answer goes on when it cannot. */
-  const save = (conversation: ConversationState): void => {
-    if (conversation.gone) return;
+  const isWritten = (owner: ConversationOwner, file: SavedConversation): boolean => {
     try {
-      saved.write(conversation.owner.saved, fileOf(conversation));
-      conversation.changed = false;
+      saved.write(owner.saved, file);
       isSaving = true;
     } catch (error) {
       if (isSaving) console.error("purr: saving an AI conversation failed:", traceOf(error));
       isSaving = false;
     }
+    return isSaving;
+  };
+
+  /** Writes its file, if that is still this one's to write. An answer goes on when it cannot. */
+  const save = (conversation: ConversationState): void => {
+    if (conversation.gone) return;
+    if (isWritten(conversation.owner, fileOf(conversation))) conversation.changed = false;
   };
 
   /** Makes room for a new conversation of `change` among those it may keep. */
@@ -844,7 +848,10 @@ export const createAiConversations = (options: {
     busy.delete(conversation);
   };
 
-  /** Takes the conversation's place for a turn, before anything is awaited, and runs it. */
+  /**
+   * Takes the conversation's place for a turn, before anything is awaited, and runs it. Only once
+   * its file says so: were purr to end while it does not, asking again would pay again.
+   */
   const beginTurn = (
     conversation: Conversation,
     asked: Pick<Turn, "asked" | "question" | "subject" | "prompt"> & { start: string },
@@ -865,12 +872,18 @@ export const createAiConversations = (options: {
       room: heldBy(conversation) + roomFor(about.prompt),
       unwatched: undefined,
     };
+    const usedAt = useTime();
+    const turns = [...conversation.turns, turn];
+    if (!isWritten(conversation.owner, fileOf({ ...conversation, turns, usedAt }))) {
+      // One that was in no memory before is in none now.
+      if (!conversations.has(conversation.id)) track(letGo(conversation.session));
+      throw new AiRefusedError("ai-not-saved");
+    }
     conversation.turns.push(turn);
     conversation.running = turn;
     busy.add(conversation);
-    touch(conversation);
-    // Before it is asked: were purr to end now, asking again must not pay again.
-    save(conversation);
+    touch(conversation, usedAt);
+    conversation.changed = false;
     if (conversation.turns.length === 1) trim(conversation.owner.saved.change);
     conversation.ran = run(conversation, turn);
     track(conversation.ran);
@@ -879,8 +892,8 @@ export const createAiConversations = (options: {
   };
 
   /** Makes it the last used, which is the last in the map. */
-  const touch = (conversation: Conversation): void => {
-    conversation.usedAt = useTime();
+  const touch = (conversation: Conversation, usedAt = useTime()): void => {
+    conversation.usedAt = usedAt;
     conversation.changed = true;
     conversations.delete(conversation.id);
     conversations.set(conversation.id, conversation);
@@ -1190,8 +1203,8 @@ export const createAiConversations = (options: {
     return await whenPrepared({ owner, conversation: null, stands: () => true }, async () => {
       await open();
       return () => {
-        const isThere = saved.list(owner.saved).some(({ id }) => id === answer.conversation);
-        if (isThere) return use(owner, answer);
+        // The page forgets the id of one that is gone, and would pay again for one that is not.
+        if (saved.isThere(owner.saved, answer.conversation)) return use(owner, answer);
         throw new AiRefusedError("ai-conversation-gone");
       };
     });
@@ -1234,7 +1247,7 @@ export const createAiConversations = (options: {
     }
   };
 
-  /** Saves with a turn that `start` joined it, before that is answered; and uses it. */
+  /** Uses the conversation, and saves with its turn that `start` joined that; if not, it did not. */
   const join = (joins: AiStarted, start: string): AiStarted => {
     const conversation = conversations.get(joins.conversation);
     const turn = conversation?.turns.find(({ id }) => id === joins.turn);
@@ -1242,7 +1255,11 @@ export const createAiConversations = (options: {
     touch(conversation);
     if (turn.starts.includes(start) || turn.starts.length > SAVED_JOINS) return joins;
     turn.starts.push(start);
-    save(conversation);
+    if (!isWritten(conversation.owner, fileOf(conversation))) {
+      turn.starts.pop();
+      throw new AiRefusedError("ai-not-saved");
+    }
+    conversation.changed = false;
     return joins;
   };
 
@@ -1311,7 +1328,7 @@ export const createAiConversations = (options: {
     if (conversation !== undefined) touch(conversation);
     else {
       const file = saved.read(owner.saved, id);
-      if (file !== null) saved.write(owner.saved, { ...file, usedAt: useTime() });
+      if (file !== null) isWritten(owner, { ...file, usedAt: useTime() });
     }
     return started;
   };
@@ -1430,14 +1447,27 @@ export const createAiConversations = (options: {
     },
     removeAll: (owner) => {
       mustStand(owner);
-      saved.removeAll(owner.saved);
       giveUp((preparation) => isSameOwner(preparation.owner, owner));
+      const failures: unknown[] = [];
+      const attempt = (remove: () => void): void => {
+        try {
+          remove();
+        } catch (error) {
+          failures.push(error);
+        }
+      };
+      // One by one: one whose file went must not be written again because another's did not.
       for (const conversation of conversations.values()) {
         if (!isSameOwner(conversation.owner, owner)) continue;
-        conversation.changed = false;
-        drop(conversation);
+        attempt(() => {
+          saved.remove(owner.saved, conversation.id);
+          conversation.changed = false;
+          drop(conversation);
+        });
       }
+      attempt(() => saved.removeAll(owner.saved));
       changed(owner.saved.change);
+      if (failures.length > 0) throw failures[0];
     },
     list: (owner) => {
       if (closed || !owner.stands()) return [];

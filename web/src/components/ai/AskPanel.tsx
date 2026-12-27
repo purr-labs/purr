@@ -15,7 +15,7 @@ import type { AiView } from "@purr/api-types";
 
 import { Button, EmptyState, Flex, IconButton, Notice, Text, Tooltip } from "@/ui";
 import { failureToast, refresh } from "../../actions.ts";
-import { explainAgain, openQuestion, useOpenQuestion } from "../../ask.ts";
+import { ASK, explainAgain, openQuestion, useOpenQuestion } from "../../ask.ts";
 import { askedPlacesOf, askSubjectOf } from "../../lib/aiPlaces.ts";
 import type { PrTab } from "../../lib/prRef.ts";
 import { HEAD_SCOPE } from "../../lib/scope.ts";
@@ -147,7 +147,7 @@ const DeleteOne = ({
 
 /** For whoever only asked with a button above a hunk so far, that there is more to ask about. */
 const LinesHint = ({ owner }: { owner: AiOwner }): ReactNode => {
-  const { data } = useAiConversations(owner.ref, owner.incarnation);
+  const { data } = useAiConversations(ASK, owner.ref, owner.incarnation);
   const isAllHunks = data?.conversations.every(
     ({ subject }) => askSubjectOf(subject).from === "hunk",
   );
@@ -301,7 +301,7 @@ const Asked = ({
   scrolled: RefObject<number>;
 }): ReactNode => {
   const provider = useAiProvider();
-  const list = useAiConversations(owner.ref, owner.incarnation);
+  const list = useAiConversations(ASK, owner.ref, owner.incarnation);
   const questions = list.data?.conversations ?? [];
   const isSetUp = provider.data !== undefined && provider.data.provider !== null;
   let body: ReactNode;
@@ -382,7 +382,7 @@ const Questions = ({ owner, pr }: { owner: AiOwner; pr: PrTab }): ReactNode => {
   const open = useOpenQuestion(pr);
   const explaining = useLastAiStart(owner, "explain");
   // Read here for the keyboard, which a row that is deleted may have.
-  useAiConversations(owner.ref, owner.incarnation);
+  useAiConversations(ASK, owner.ref, owner.incarnation);
   const { panel, boxRef, onFocus, onBlur } = useKeptFocus(open);
   const scrolled = useRef(0);
   let body: ReactNode;

@@ -583,9 +583,6 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   navCursor: null,
 });
 
-/** A section Settings can be opened at. */
-export type SettingsSection = "ai";
-
 /** The three modal overlays `UiState.activeModal` can name — see its own doc. */
 export type ModalKind = "selector" | "settings" | "help";
 
@@ -778,8 +775,6 @@ export interface UiState extends PrSnapshot {
   selectorCommandMode: boolean;
   /** Transient initial tab for `Help` when opened via `openHelpTab`. */
   helpInitialTab: HelpTab | null;
-  /** The section Settings opens at; null for its top. */
-  settingsSection: SettingsSection | null;
   /** Review navigation's pending reveal, restore pin and restore (see their types). */
   revealRequest: RevealRequest | null;
   restorePin: RestorePin | null;
@@ -1319,7 +1314,6 @@ export const useUi = create<UiState>(() => ({
   selectorInitialQuery: "",
   selectorCommandMode: false,
   helpInitialTab: null,
-  settingsSection: null,
   revealRequest: null,
   restorePin: null,
   restoreIntent: null,
@@ -1576,7 +1570,6 @@ export const openTab = (
         selectorInitialQuery: "",
         selectorCommandMode: false,
         helpInitialTab: null,
-        settingsSection: null,
         modalOpener: null,
         modalOpenerFallback: null,
         lastReviewRef: mergedPr,
@@ -1632,7 +1625,6 @@ export const openTab = (
       selectorInitialQuery: "",
       selectorCommandMode: false,
       helpInitialTab: null,
-      settingsSection: null,
       modalOpener: null,
       modalOpenerFallback: null,
       find: {},
@@ -3448,7 +3440,6 @@ export const openExclusiveModal = (
     readonly selectorInitialQuery?: string;
     readonly selectorCommandMode?: boolean;
     readonly helpInitialTab?: HelpTab | null;
-    readonly settingsSection?: SettingsSection;
   },
 ): void =>
   useUi.setState((state) => {
@@ -3462,7 +3453,6 @@ export const openExclusiveModal = (
       selectorInitialQuery,
       selectorCommandMode,
       helpInitialTab: which === "help" ? (options?.helpInitialTab ?? null) : null,
-      settingsSection: which === "settings" ? (options?.settingsSection ?? null) : null,
     };
     if (state.activeModal !== null) return modalPatch;
     const opener = document.activeElement;
@@ -3705,7 +3695,6 @@ export const closeActiveModal = (): void =>
       selectorInitialQuery: "",
       selectorCommandMode: false,
       helpInitialTab: null,
-      settingsSection: null,
       modalOpener: null,
       modalOpenerFallback: null,
     };

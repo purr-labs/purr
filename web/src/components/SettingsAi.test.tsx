@@ -72,16 +72,6 @@ describe("Settings → AI", () => {
     expect(server.asked).toEqual([]);
   });
 
-  it("comes into view when Settings was opened for it, and only then", () => {
-    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
-    renderWithData(<SettingsAi />).unmount();
-    expect(scrolled).not.toHaveBeenCalled();
-    resetUi({ settingsSection: "ai" });
-    renderWithData(<SettingsAi />);
-    expect(scrolled).toHaveBeenCalledTimes(1);
-    scrolled.mockRestore();
-  });
-
   it("says of each whether it can be used", async () => {
     server.settings = having("anthropic", { keySet: true }, "claude-code");
     renderWithData(<SettingsAi />, { client: queryClient });

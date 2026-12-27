@@ -6113,6 +6113,8 @@ export type AiRefusalCode =
   | "ai-busy"
   /** The start id was used for something else. */
   | "ai-start-reused"
+  /** It could not be written down first, so it was not asked: it could be paid for twice. */
+  | "ai-not-saved"
   /** `?after=` is past the turn's last record: read the conversation again. */
   | "ai-unknown-position"
   /** The system's keychain did not let purr read or save a key. */

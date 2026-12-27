@@ -3,7 +3,7 @@ import { FileStack, MessageCircleQuestion, Route, X } from "lucide-react";
 import { css, cx, sva } from "styled-system/css";
 
 import { Button, IconButton, Kbd, Text, Tooltip } from "@/ui";
-import { useOpenQuestion } from "../ask.ts";
+import { ASK, useOpenQuestion } from "../ask.ts";
 import { shouldShowInboxQueueHint } from "../lib/discovery.ts";
 import { resolveDrafts } from "../lib/drafts.ts";
 import { inboxProgress } from "../lib/inbox.ts";
@@ -195,7 +195,7 @@ const ArtifactsTab = ({ selected }: { selected: boolean }): ReactNode => {
 
 /** The Ask AI tab. Its dot is an answer that ended and is not what the tab shows. */
 const AskTab = ({ pr, selected }: { pr: PrTab; selected: boolean }): ReactNode => {
-  const questions = useAiConversations(pr, usePrIncarnation(pr)).data?.conversations ?? [];
+  const questions = useAiConversations(ASK, pr, usePrIncarnation(pr)).data?.conversations ?? [];
   const open = useOpenQuestion(pr);
   const hasNew = questions.some(({ id, isNew }) => isNew && !(selected && id === open));
   return (
@@ -224,7 +224,7 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
   const storedTab: InspectorTab = useUi((state) => state.inspector.tab);
   const artifactsOffered = useCapability("artifacts");
   const pr = useUi((state) => state.pr);
-  const aiOffered = useAiOffered(pr, usePrIncarnation(pr));
+  const aiOffered = useAiOffered(ASK, pr, usePrIncarnation(pr));
   // A tab left on Artifacts shows Conversation for a PR whose provider has none, and one left on
   // Ask AI for a PR without a question once AI is off.
   const isGone =

@@ -136,7 +136,7 @@ const showing = async () => {
   server.conversation = makeConversation({ last: null, turns: [turn("running")] });
   const page = renderHook(
     () => ({
-      list: useAiConversations(OWNER.ref, OWNER.incarnation),
+      list: useAiConversations("ask", OWNER.ref, OWNER.incarnation),
       one: useAiConversation(OWNER, "c1"),
     }),
     { wrapper },
@@ -171,7 +171,9 @@ it("an answer that ends while the first list is still on its way is in the list"
   server.conversation = makeConversation({ last: null, turns: [turn("running")] });
   const old = Promise.withResolvers<Response>();
   server.next("conversations", () => old.promise);
-  const page = renderHook(() => useAiConversations(OWNER.ref, OWNER.incarnation), { wrapper });
+  const page = renderHook(() => useAiConversations("ask", OWNER.ref, OWNER.incarnation), {
+    wrapper,
+  });
   await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(1));
   server.conversation = makeConversation({ last: "done", isNew: true, turns: [turn("ended")] });
   act(() => void handleAiChanged(JSON.stringify({ locator: fixtureRef.locator })));
