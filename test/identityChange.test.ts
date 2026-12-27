@@ -563,7 +563,7 @@ void test("the file is rewritten under the new principal only after refreshViewe
     connectivity: defaultConnectivity,
     github: gh.github,
     sessions: mockSessionManager(entry),
-    serverDisposerScope: testScope,
+    disposerScope: testScope,
     useSessionCache: true,
     sessionCacheDeps: deps,
     getReviewPayload: async () => fakeReview,
@@ -682,7 +682,7 @@ void test("a viewer refresh whose read began before an own write's re-read does 
     connectivity: defaultConnectivity,
     github: gh.github,
     sessions: mockSessionManager(entry),
-    serverDisposerScope: testScope,
+    disposerScope: testScope,
     useSessionCache: true,
     sessionCacheDeps: deps,
     // An own write's re-read starts and is adopted while this read is in flight.
@@ -744,7 +744,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: false,
       getReviewPayload: async () => {
         throw new Error("network error fetching payload");
@@ -793,7 +793,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: false,
       getReviewPayload: async () => fakeReview,
     });
@@ -842,7 +842,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: false,
       getReviewPayload: async () => offlinePayload,
     });
@@ -915,7 +915,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: true,
       sessionCacheDeps: deps,
       getReviewPayload: async () => fakeReview,
@@ -960,7 +960,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: true,
       sessionCacheDeps: deps,
       getReviewPayload: async () => {
@@ -996,7 +996,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: true,
       sessionCacheDeps: deps,
       getReviewPayload: async () => fakeReview,
@@ -1081,7 +1081,7 @@ void test("found last review + failing payload read -> outcome 'failed', viewerS
     baseChangeDeps,
     scopeDeps,
     sessions: mockSessionManager(entry),
-    serverDisposerScope: testScope,
+    disposerScope: testScope,
     useSessionCache: false,
     getReviewPayload: async () => {
       payloadRead = true;
@@ -1177,7 +1177,7 @@ void test("refreshViewerState: a generation change between the reads and the pub
     connectivity: defaultConnectivity,
     github: gh.github,
     sessions: mockSessionManager(entry),
-    serverDisposerScope: testScope,
+    disposerScope: testScope,
     useSessionCache: false,
     getReviewPayload: async () => fakeReview,
   });
@@ -1261,7 +1261,7 @@ void test("switch during the viewer read -> 'stale', no unhandled rejection", as
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: false,
       getReviewPayload: async () => {
         throw new Error("unreachable");

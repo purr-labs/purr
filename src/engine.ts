@@ -1880,7 +1880,7 @@ export interface RefreshViewerStateDeps {
   youLogins: review.ReviewDeps["youLogins"];
   /** What the PR's provider supports, as every `ReviewDeps` carries it. */
   capabilities: ProviderCapabilities;
-  serverDisposerScope?: DisposerScope;
+  disposerScope?: DisposerScope;
   useSessionCache?: boolean;
   sessionCacheDeps?: SessionCacheDeps;
   sessions: SessionManager;
@@ -1917,7 +1917,7 @@ export const refreshViewerState = async (
       connectivity: deps.connectivity,
       baseChangeDeps: deps.baseChangeDeps,
       scopeDeps: deps.scopeDeps,
-      scope: deps.serverDisposerScope,
+      scope: deps.disposerScope,
       youLogins: deps.youLogins,
       capabilities: deps.capabilities,
     });
@@ -2010,7 +2010,7 @@ export const refreshViewerState = async (
         baseChangeDeps: deps.baseChangeDeps,
         scopeDeps: deps.scopeDeps,
         account: deps.account,
-        scope: deps.serverDisposerScope,
+        scope: deps.disposerScope,
         youLogins: deps.youLogins,
         capabilities: deps.capabilities,
       });
@@ -2775,7 +2775,7 @@ export const createEngine = async (
       scopeDeps: ctxScopeDeps,
       youLogins,
       capabilities: hostCapabilities(),
-      serverDisposerScope: engineScope,
+      disposerScope: engineScope,
       useSessionCache,
       sessions,
       getReviewPayload,
