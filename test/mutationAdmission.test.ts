@@ -280,7 +280,8 @@ void test("source-scan discipline: mutation handlers do not reference unadmitted
   const prRoutesCode = [
     server.source,
     engineTs.slice(prRoutesStart, prRoutesEnd),
-    ...moved.map(({ source }) => source),
+    // `changeRoutes.ts` names every route, and handles none.
+    ...moved.filter(({ file }) => file !== "changeRoutes.ts").map(({ source }) => source),
   ].join("\n");
 
   // Extract MUTATION_ROUTES handlers from prRoutesCode

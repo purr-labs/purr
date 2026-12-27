@@ -358,7 +358,11 @@ void test("the install's routes reach a host through what it answers alone: no c
   for (const file of INSTALL_SOURCES) assertNoHost(file);
 });
 
-void test("every module that handles a change's requests is one the source scans read", () => {
+/** Whether `file` has a part in answering requests: it handles a change's, or writes an answer. */
+const answersRequests = (file: string): boolean =>
+  handlesChanges(file) || (file.endsWith(".ts") && importsOf(file).includes("http.ts"));
+
+void test("every module that answers requests is one the source scans read", () => {
   const listed = serverSources().map(({ file }) => file);
   // Not vacuous: each module of handlers is known as one by what it imports.
   assert.deepEqual(
@@ -368,7 +372,7 @@ void test("every module that handles a change's requests is one the source scans
   assert.deepEqual(
     listed.flatMap((file) =>
       importsOf(file)
-        .filter((name) => !listed.includes(name) && handlesChanges(name))
+        .filter((name) => !listed.includes(name) && answersRequests(name))
         .map((name) => `${name}, imported by ${file}`),
     ),
     [],

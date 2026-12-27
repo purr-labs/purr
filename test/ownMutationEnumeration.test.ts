@@ -159,8 +159,8 @@ const DELEGATES: ReadonlyMap<string, Delegate> = new Map([
 const routeBodies = (): Map<string, string> => {
   const bodies = new Map<string, string>();
   for (const { file, source } of serverSources()) {
-    // Its route keys name the scopes each route takes, and handle none.
-    if (file === "requestScopes.ts") continue;
+    // Their route keys name each route's scopes, or what it needs, and handle none.
+    if (file === "requestScopes.ts" || file === "changeRoutes.ts") continue;
     // In `engine.ts` a table of handlers is inside `createEngine`.
     const key = /\n( +)"((?:GET|POST|PATCH|DELETE) [^"]+)":/g;
     const keys = [...source.matchAll(key)].filter(

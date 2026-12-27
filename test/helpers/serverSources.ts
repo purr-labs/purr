@@ -1,5 +1,5 @@
-// The source files the server's routes are written in, for the tests that scan them: a handler
-// moved out of `server.ts` is still seen by a scan that reads them all.
+// The source files the server is written in, for the tests that scan them: a handler, or anything
+// else moved out of `server.ts`, is still seen by a scan that reads them all.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -45,7 +45,18 @@ export const SHARED_SOURCES: readonly string[] = [
   "writeBodies.ts",
 ];
 
-/** Each file a route is served in, `server.ts` first and the engine next, with its text. */
+/**
+ * The files of `src/` cut out of `server.ts` that serve no route of their own: the table the
+ * change routes are found in, what a failed request is answered with, and how a session's scopes
+ * are read again once its clone is whole. Code moved here is scanned as it was before.
+ */
+export const SPLIT_SOURCES: readonly string[] = [
+  "changeRoutes.ts",
+  "errorAnswers.ts",
+  "reconcileScopes.ts",
+];
+
+/** Each file the server is written in, `server.ts` first and the engine next, with its text. */
 export const serverSources = (): { readonly file: string; readonly source: string }[] =>
   [
     "server.ts",
@@ -54,4 +65,5 @@ export const serverSources = (): { readonly file: string; readonly source: strin
     ...LOCAL_SOURCES,
     ...INSTALL_SOURCES,
     ...SHARED_SOURCES,
+    ...SPLIT_SOURCES,
   ].map((file) => ({ file, source: readFileSync(join(SRC, file), "utf8") }));
