@@ -873,6 +873,121 @@ describe("useReaderPlace", () => {
       expect(result.current.placeRef.current?.focusLine).toBe("RIGHT:53");
     });
 
+    describe("a push that moves the lines down one, the document as tall as before", () => {
+      /** Every line has the next number. The rows are 20 px each, so nothing resizes. */
+      const pushOn = (result: ReturnType<typeof layOut>["result"]): void =>
+        act(() => {
+          result.current.holdNearest("src/a.ts", { hunks: [], removals: NO_REMOVALS }, (key) => ({
+            key: `RIGHT:${Number(key.split(":")[1]) + 1}`,
+            isSame: true,
+          }));
+          result.current.rowsChanged();
+        });
+
+      it.each([
+        ["shown", 52],
+        ["covered by the dock", 70],
+      ])("holds the lines when the dock opens before its frame, the focus %s", (_name, focus) => {
+        useUi.setState({ focusLine: `RIGHT:${focus}`, activeCommit: null });
+        const { result, view, topOf, dockTo } = layOut(1000);
+        act(() => result.current.hold(LAYOUT_CORRECTION_MS));
+        pushOn(result);
+        dockTo(300);
+        later();
+        expect(topOf(53)).toBe(40);
+        expect(useUi.getState().focusLine).toBe(`RIGHT:${focus + 1}`);
+        dockTo(500);
+        later();
+        expect(view.top).toBe(1020);
+      });
+
+      it.each([
+        ["shown", 52],
+        ["covered by the dock", 70],
+      ])("holds the lines when it comes as the dock opens, the focus %s", (_name, focus) => {
+        useUi.setState({ focusLine: `RIGHT:${focus}`, activeCommit: null });
+        const { result, view, topOf, resizeTo } = layOut(1000);
+        act(() => void result.current.begin(LAYOUT_CORRECTION_MS));
+        pushOn(result);
+        resizeTo(300);
+        later();
+        expect(topOf(53)).toBe(40);
+        expect(useUi.getState().focusLine).toBe(`RIGHT:${focus + 1}`);
+        resizeTo(500);
+        expect(view.top).toBe(1020);
+      });
+
+      it.each([
+        ["shown", 52],
+        ["covered by the dock", 70],
+      ])(
+        "holds the lines when its frame runs before the observer, the focus %s",
+        (_name, focus) => {
+          useUi.setState({ focusLine: `RIGHT:${focus}`, activeCommit: null });
+          const { result, view, topOf, resizeTo, dockTo } = layOut(1000);
+          act(() => void result.current.begin(LAYOUT_CORRECTION_MS));
+          pushOn(result);
+          view.height = 300;
+          frame();
+          resizeTo(300);
+          expect(topOf(53)).toBe(40);
+          later();
+          expect(topOf(53)).toBe(40);
+          dockTo(500);
+          later();
+          expect(view.top).toBe(1020);
+          expect(result.current.placeRef.current?.focusedOffsetTop).toBe((focus - 50) * 20);
+        },
+      );
+
+      it("holds the lines through every move of a drag", () => {
+        const { result, view, topOf, resizeTo } = layOut(1000);
+        const drag = result.current.begin(LAYOUT_CORRECTION_MS);
+        pushOn(result);
+        for (const height of [450, 400, 350, 300]) {
+          drag.extend();
+          resizeTo(height);
+          expect(topOf(53)).toBe(40);
+        }
+        later();
+        expect(view.top).toBe(1020);
+      });
+
+      it("reads no line for a dock that moves on once the lines have settled", () => {
+        const { result, reads, resizeTo } = layOut(1000);
+        const drag = result.current.begin(LAYOUT_CORRECTION_MS);
+        pushOn(result);
+        resizeTo(400);
+        for (let i = 0; i < 3; i++) frame();
+        reads.lines = 0;
+        drag.extend();
+        resizeTo(350);
+        expect(reads.lines).toBe(0);
+      });
+
+      it("holds the lines that mount only after the dock opened", () => {
+        const { result, topOf, dockTo, unmountRows } = layOut(1000);
+        const { mount } = unmountRows(150);
+        pushOn(result);
+        dockTo(300);
+        mount();
+        later();
+        expect(topOf(53)).toBe(40);
+      });
+
+      it("leaves the pane where the reader scrolls before its frame", () => {
+        const { result, view, dockTo } = layOut(1000);
+        act(() => result.current.hold(LAYOUT_CORRECTION_MS));
+        pushOn(result);
+        act(() => result.current.gesture());
+        view.top = 1200;
+        act(() => result.current.onScroll(1200));
+        dockTo(300);
+        later();
+        expect(view.top).toBe(1200);
+      });
+    });
+
     it("gives back what closing took from a document shorter than the pane", () => {
       const { view, dockTo, removeRows } = layOut(150, { height: 300 });
       removeRows(25, 150); // 500 px are left

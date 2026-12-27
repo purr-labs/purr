@@ -31,8 +31,12 @@ export const RESTORE_QUIET_FRAMES = 3;
 const RESTORE_TOLERANCE_PX = 0.5;
 
 export interface PlaceState {
-  /** The open correction session, until when layout changes are aligned to the place. */
-  readonly session: { readonly until: number } | null;
+  /**
+   * The open correction session, until when layout changes are aligned to the place. `withRows`
+   * while changed rows are still to be aligned: the content's height may not say so, and a dock
+   * that changes the pane's height meanwhile stops the frames that would.
+   */
+  readonly session: { readonly until: number; readonly withRows?: true } | null;
   /** The scroll position the pane's own last alignment left: its scroll event is not the reader's. */
   readonly ownScrollTop: number | null;
   /** Whether a place has been captured on this document yet. */
@@ -185,6 +189,8 @@ export type PlaceEvent =
   | { kind: "captured" }
   /** A reconcile frame. */
   | { kind: "tick" }
+  /** The reconcile frames found nothing left to move. */
+  | { kind: "converged" }
   /** A different document (file, scope, PR). */
   | { kind: "navigate" }
   /** A Back/Forward restore begins: the installed place is the saved one. */
@@ -253,21 +259,27 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
     case "hold":
       return none({
         ...state,
-        session: { until: Math.max(state.session?.until ?? 0, now + event.windowMs) },
+        session: {
+          ...state.session,
+          until: Math.max(state.session?.until ?? 0, now + event.windowMs),
+        },
         holdUntil: now + event.windowMs,
         heldTop: state.heldTop ?? event.scrollTop,
       });
     case "intent": {
       const until = Math.max(state.session?.until ?? 0, now + event.windowMs);
       return {
-        state: { ...state, session: { until } },
+        state: { ...state, session: { ...state.session, until } },
         command: state.hasPlace ? "align" : "centre-focus",
       };
     }
     case "extend":
       return none({
         ...state,
-        session: { until: Math.max(state.session?.until ?? 0, now + event.windowMs) },
+        session: {
+          ...state.session,
+          until: Math.max(state.session?.until ?? 0, now + event.windowMs),
+        },
       });
     case "rows-changed": {
       // No place yet: nothing to hold, and no focused line to jump to either.
@@ -277,10 +289,14 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
       // as many rows from below the reader as it adds above. The frame does it, once for however
       // many files' rows changed.
       return {
-        state: { ...state, session: { until } },
+        state: { ...state, session: { until, withRows: true } },
         command: state.session !== null ? "align-next-frame" : "align",
       };
     }
+    case "converged":
+      return none(
+        state.session?.withRows ? { ...state, session: { until: state.session.until } } : state,
+      );
     case "gesture":
     case "release":
       return none({ ...state, session: null, awaitingData: false, ...cancelled(state) });

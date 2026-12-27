@@ -247,7 +247,7 @@ describe("readerPlace", () => {
   it("a row-model change opens a session and aligns, with no focus centring when there is no place", () => {
     const opened = run([[{ kind: "rows-changed", windowMs: 600 }, 1000]], placed);
     expect(opened.commands).toEqual(["align"]);
-    expect(opened.state.session).toEqual({ until: 1600 });
+    expect(opened.state.session).toEqual({ until: 1600, withRows: true });
     const nowhere = run([[{ kind: "rows-changed", windowMs: 600 }, 1000]]);
     expect(nowhere.commands).toEqual(["none"]);
     expect(nowhere.state.session).toBeNull();
@@ -262,7 +262,21 @@ describe("readerPlace", () => {
       placed,
     );
     expect(commands).toEqual(["align", "align-next-frame"]);
-    expect(state.session).toEqual({ until: 1100 });
+    expect(state.session).toEqual({ until: 1100, withRows: true });
+  });
+
+  it("changed rows are awaited through a dock's hold and any later intent, until the frames converge", () => {
+    const { state } = run(
+      [
+        [{ kind: "rows-changed", windowMs: 600 }, 0],
+        [{ kind: "hold", windowMs: 600, scrollTop: 0 }, 100],
+        [{ kind: "extend", windowMs: 600 }, 200],
+        [{ kind: "intent", windowMs: 600 }, 300],
+      ],
+      placed,
+    );
+    expect(state.session).toEqual({ until: 900, withRows: true });
+    expect(step(state, { kind: "converged" }, 400).state.session).toEqual({ until: 900 });
   });
 
   it("the reader's gesture ends a row-model session like any other", () => {

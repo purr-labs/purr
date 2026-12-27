@@ -558,6 +558,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     // still aligned when it resizes the document.
     if (quietFramesRef.current >= RECONCILE_QUIET_FRAMES) {
       stopLoop();
+      dispatchRef.current({ kind: "converged" });
       return;
     }
     if (typeof requestAnimationFrame !== "undefined") {
@@ -635,7 +636,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       const node = container.current;
       const top = stateRef.current.heldTop;
       if (!node || top === null) return;
-      // The loop is for content still settling, which restarts it.
+      // The loop is for content still settling, which restarts it (as changed rows do).
       stopLoop();
       if (node.scrollTop !== top) node.scrollTop = top;
       // Content that changed too may have clamped the pane: that is not the dock's shift.
@@ -675,8 +676,8 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         // An intent always runs the convergence loop. A resize inside a
         // session is aligned right here, in the observer callback (after
         // layout, so its reads are free), and restarts the loop only if
-        // that pass actually had to move.
-        if (event.kind !== "content-resized" || moved >= 1) {
+        // that pass actually had to move, or changed rows may still be mounting.
+        if (event.kind !== "content-resized" || moved >= 1 || state.session?.withRows) {
           runLoop();
         }
       } else if (command === "hold-position") {
@@ -805,10 +806,13 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       const nextViewport = node.clientHeight;
       const viewport = viewportRef.current;
       viewportRef.current = nextViewport;
+      const isResized = viewport !== null && nextViewport !== viewport;
+      const withRows = isResized && inSession() && stateRef.current.session?.withRows === true;
       // Before the content, which is then aligned on what this height shows.
-      if (viewport !== null && nextViewport !== viewport) {
+      if (isResized) {
         // Content shorter than the pane reads as the pane's own height.
         const withContent =
+          withRows ||
           nextWidth !== widthRef.current ||
           Math.max(heightRef.current ?? 0, nextViewport) !== Math.max(nextHeight, viewport);
         dispatchRef.current({ kind: "viewport-resized", withContent });
@@ -826,7 +830,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         return;
       }
       const height = heightRef.current;
-      if (height === nextHeight) return;
+      if (height === nextHeight && !withRows) return;
       heightRef.current = nextHeight;
       // The first measurement is the pane learning its own size.
       if (height !== null) dispatchRef.current({ kind: "content-resized" });
@@ -834,7 +838,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     observer.observe(node);
     for (const child of node.children) observer.observe(child);
     return () => observer.disconnect();
-  }, [container, options.documentKey]);
+  }, [container, options.documentKey, inSession]);
 
   // Scroll keys are gestures. The pane is not focusable, so after a click on
   // its text a key press goes to the document body, not to the pane: listen
