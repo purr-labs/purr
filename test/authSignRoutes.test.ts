@@ -355,7 +355,7 @@ void test("org-restricted error includes approval request URL when oauthClientId
   );
 
   // 1. With client ID -> includes url
-  const respWithId = responseError(error, { oauthClientId: "test_client_123" });
+  const respWithId = responseError(error, { accountHost: null, oauthClientId: "test_client_123" });
   assert.equal(respWithId.status, 403);
   assert.equal(respWithId.code, "org-restricted");
   assert.equal(respWithId.org, "my-org");
@@ -365,7 +365,7 @@ void test("org-restricted error includes approval request URL when oauthClientId
   );
 
   // 2. Without client ID -> omits url
-  const respWithoutId = responseError(error, { oauthClientId: "" });
+  const respWithoutId = responseError(error, { accountHost: null, oauthClientId: "" });
   assert.equal(respWithoutId.url, undefined);
 });
 

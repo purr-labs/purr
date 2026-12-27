@@ -30,6 +30,7 @@ import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { signedInAccount } from "./helpers/signedInAccount.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -949,6 +950,7 @@ for (const reason of ["route", "activation"] as const) {
   void test(`${reason} must skip offline calls, not merely back off after one`, async (t) => {
     let calls = 0;
     const p = createPoller({
+      account: signedInAccount,
       now: () => 1000,
       connectivity: { isOnline: () => false },
       fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
@@ -982,6 +984,7 @@ void test("route ensure batches at most fifty refs per reserved point", async (t
     snapshot: () => ({ remaining: 5000, limit: 5000, resetAt: null, exhaustedUntil: null }),
   };
   const p = createPoller({
+    account: signedInAccount,
     budget,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
     fetchIdentitiesDetailed: async (refs) => {
@@ -1038,6 +1041,7 @@ void test("automatic scheduling refreshes a spread batch every identity interval
   const times: number[] = [];
   const refs = Array.from({ length: 65 }, (_, i) => ({ ...probeRefA, number: i + 1 }));
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
     fetchIdentitiesDetailed: async (batch) => {
@@ -1103,6 +1107,7 @@ void test("scheduled identity fetch cancelled by account reset produces no unhan
 void test("scheduled identity fetch cancelled by poller stop produces no unhandled rejection", async (t) => {
   const entered = Promise.withResolvers<void>();
   const p = createPoller({
+    account: signedInAccount,
     identityIntervalMs: 5,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
     fetchIdentitiesDetailed: () => {
@@ -1122,6 +1127,7 @@ void test("regular open-list heartbeats do not indefinitely postpone the first o
   let clock = 1000;
   let calls = 0;
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
     fetchIdentitiesDetailed: async () => {
@@ -1176,6 +1182,7 @@ void test("route offline backoff re-arms an earlier due timer", async (t) => {
   let online = false;
   let calls = 0;
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     connectivity: { isOnline: () => online },
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
@@ -1201,6 +1208,7 @@ void test("past equal deadlines coalesce and stop clears the remaining timer", a
   let calls = 0;
   const refs = Array.from({ length: 50 }, (_, i) => ({ ...probeRefA, number: i + 1 }));
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
     fetchIdentitiesDetailed: async (batch) => {
@@ -1281,6 +1289,7 @@ void test("identityTier.invalidate forces GET /api/prs/identity to refetch stack
   } | null = null;
 
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "2026-11-22T00:00:00Z" }),
     fetchIdentitiesDetailed: async (batch) => {
@@ -1390,6 +1399,7 @@ void test("GET /api/prs/identity refetches when the status tier observes a newer
   } | null = null;
 
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({
       headOid: "A",
@@ -1462,6 +1472,7 @@ void test("identityTier.invalidate arriving during an in-flight fetch is not swa
   };
 
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "2026-11-22T00:00:00Z" }),
     fetchIdentitiesDetailed: async (batch) => {

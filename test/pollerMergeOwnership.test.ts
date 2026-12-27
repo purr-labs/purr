@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createPoller } from "../src/poller.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { signedInAccount } from "./helpers/signedInAccount.ts";
 
 const ref = { owner: "o", repo: "r", number: 1 };
 const base = { headOid: "A", updatedAt: "t0", prState: "OPEN" as const };
@@ -17,6 +18,7 @@ const merged = (oid: string) => ({
 function setup(t: any) {
   let time = 1000;
   const p = createPoller({
+    account: signedInAccount,
     now: () => time,
     fetchStatus: async () => merged("THEIRS"),
     ownMergeState: async () => ({ opId: "op", settled: true, mergeCommitOid: "OURS" }),
@@ -52,6 +54,7 @@ void describe("poller merge ownership classification and lifecycle resolution", 
       },
     };
     const p = createPoller({
+      account: signedInAccount,
       fetchStatus: async () => mergedStatus,
       ownMergeState: async () => ({ opId: "op", settled: true, mergeCommitOid: "M" }),
       fetchIdentitiesDetailed: async () => ({
@@ -123,6 +126,7 @@ void describe("poller merge ownership classification and lifecycle resolution", 
         },
       };
       const p = createPoller({
+        account: signedInAccount,
         fetchStatus: async () => otherMerged,
         ownMergeState: async () => ({
           opId: "failed-or-different",
@@ -161,6 +165,7 @@ void describe("poller merge ownership classification and lifecycle resolution", 
 
   void it("production failed-operation representation does not suppress external merge", async (t) => {
     const p = createPoller({
+      account: signedInAccount,
       fetchStatus: async () => base,
       ownMergeState: async () => null,
       fetchIdentitiesDetailed: async () => ({
@@ -260,6 +265,7 @@ void describe("poller merge ownership classification and lifecycle resolution", 
 
   void it("pending own identity merge waits for lifecycle after operation settles", async (t) => {
     const p = createPoller({
+      account: signedInAccount,
       fetchStatus: async () => merged("OURS"),
       ownMergeState: async () => ({ opId: "op", settled: false }),
       fetchIdentitiesDetailed: async () => ({
@@ -295,6 +301,7 @@ void describe("poller merge ownership classification and lifecycle resolution", 
   for (const matching of [true, false]) {
     void it(`pending poll with concrete lifecycle release matching=${matching}`, async (t) => {
       const p = createPoller({
+        account: signedInAccount,
         fetchStatus: async () => merged(matching ? "OURS" : "THEIRS"),
         ownMergeState: async () => ({ opId: "op", settled: false }),
       });
@@ -313,6 +320,7 @@ void describe("poller merge ownership classification and lifecycle resolution", 
   for (const matching of [true, false]) {
     void it(`settled poll with concrete lifecycle matching=${matching}`, async (t) => {
       const p = createPoller({
+        account: signedInAccount,
         fetchStatus: async () => merged(matching ? "OURS" : "THEIRS"),
         ownMergeState: async () => ({ opId: "op", settled: true, mergeCommitOid: "OURS" }),
       });
@@ -329,6 +337,7 @@ void describe("poller merge ownership classification and lifecycle resolution", 
   for (const lifecycle of [false, true]) {
     void it(`failed own operation releases external merge; lifecycle=${lifecycle}`, async (t) => {
       const p = createPoller({
+        account: signedInAccount,
         fetchStatus: async () => merged("THEIRS"),
         ownMergeState: async () => ({ opId: "failed", settled: false }),
         fetchIdentitiesDetailed: async () => ({
@@ -367,6 +376,7 @@ void describe("poller merge ownership classification and lifecycle resolution", 
   void it("refresh seed with matching lifecycle must not later publish own merge on timeout", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const p = createPoller({
+      account: signedInAccount,
       fetchStatus: async () => {
         throw new Error("offline after refresh");
       },

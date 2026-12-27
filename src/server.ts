@@ -15312,7 +15312,7 @@ export const startServer = async ({
         curState?.kind === "signed-in"
           ? curState.principal.login
           : (errorAccount?.lastKnownPrincipal()?.login ?? undefined);
-      const accountHost = errorAccount?.host().host;
+      const accountHost = errorAccount?.host().host ?? null;
       const accountSource = curState?.kind === "signed-in" ? curState.source : undefined;
       const samlOwner =
         change.ref && servedCtx

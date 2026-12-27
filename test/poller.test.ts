@@ -26,6 +26,7 @@ import type {
   ReviewStatePayload,
 } from "@purr/api-types";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { signedInAccount } from "./helpers/signedInAccount.ts";
 
 /** An empty, all-`none` review state — these tests only care about
  * checks/review/lifecycle as OPAQUE payloads the poller passes through
@@ -92,7 +93,7 @@ const enableTimers = (t: TestContext): void => {
 
 void test("status() reports untracked as unchanged", (t) => {
   const { fetchStatus } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   assert.deepEqual(poller.status(REF), {
     changed: false,
@@ -105,7 +106,7 @@ void test("status() reports untracked as unchanged", (t) => {
 void test("a poll that only retargets the base reports both changed and baseMoved, not headMoved", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0", baseRefName: "layer-1" });
 
@@ -125,7 +126,7 @@ void test("a poll that only retargets the base reports both changed and baseMove
 void test("a head move AND a base retarget in the same poll both flip status()", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0", baseRefName: "layer-1" });
 
@@ -145,7 +146,7 @@ void test("a head move AND a base retarget in the same poll both flip status()",
 void test("a poll that finds new headRefOid reports both changed and headMoved", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "2026-01-01T00:00:00Z" });
 
@@ -165,7 +166,7 @@ void test("a poll that finds new headRefOid reports both changed and headMoved",
 void test("a poll that only moves updatedAt reports changed but not headMoved", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "2026-01-01T00:00:00Z" });
 
@@ -185,7 +186,12 @@ void test("a poll that only moves updatedAt reports changed but not headMoved", 
 void test("an idle PR (no track() within idleMs) skips the gh call entirely", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 5000 });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus,
+    intervalMs: 1000,
+    idleMs: 5000,
+  });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -207,7 +213,12 @@ void test("an idle PR (no track() within idleMs) skips the gh call entirely", as
 void test("touching (re-track with the same baseline) keeps a PR hot", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 5000 });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus,
+    intervalMs: 1000,
+    idleMs: 5000,
+  });
   t.after(() => poller.stop());
   const baseline = { headOid: "aaa", updatedAt: "t0" };
   poller.track(REF, baseline);
@@ -230,7 +241,7 @@ void test("touching (re-track with the same baseline) keeps a PR hot", async (t)
 void test("track() with a fresh baseline (refresh rebuild) resets any detected drift", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -254,7 +265,7 @@ void test("track() with a fresh baseline (refresh rebuild) resets any detected d
 void test("re-tracking with the SAME baseline never clears drift already detected", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   const baseline = { headOid: "aaa", updatedAt: "t0" };
   poller.track(REF, baseline);
@@ -275,7 +286,7 @@ void test("re-tracking with the SAME baseline never clears drift already detecte
 
 void test("touch() seeds an untracked ref exactly like track()", (t) => {
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   push({ headOid: "aaa", updatedAt: "t0" }); // the first-seen check
   poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
@@ -309,6 +320,7 @@ void test("touch() on a first-seen ref polls at once, and settled() waits for it
   const first = heldFetch();
   const calls: PrRef[] = [];
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: (ref) => {
       calls.push(ref);
       return first.promise;
@@ -339,7 +351,11 @@ void test("touch() on a first-seen ref polls at once, and settled() waits for it
 
 void test("settled() is released by a failed first check", async (t) => {
   const first = heldFetch();
-  const poller = createPoller({ fetchStatus: () => first.promise, log: () => {} });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus: () => first.promise,
+    log: () => {},
+  });
   t.after(() => poller.stop());
   poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
   first.reject(new Error("offline"));
@@ -352,6 +368,7 @@ void test("settled() is released by a later tick when the first check hangs", as
   const first = heldFetch();
   let calls = 0;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: () => {
       calls += 1;
       return calls === 1 ? first.promise : Promise.resolve({ headOid: "bbb", updatedAt: "t1" });
@@ -370,6 +387,7 @@ void test("settled() is released by a later tick when the first check hangs", as
 void test("settled() does not wait on the onPoll hook", async (t) => {
   const hook = heldFetch();
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({ headOid: "bbb", updatedAt: "t1" }),
     onPoll: async () => {
       await hook.promise;
@@ -384,7 +402,11 @@ void test("settled() does not wait on the onPoll hook", async (t) => {
 
 void test("settled() gives up after settleTimeoutMs, leaving the snapshot", async (t) => {
   const first = heldFetch();
-  const poller = createPoller({ fetchStatus: () => first.promise, settleTimeoutMs: 20 });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus: () => first.promise,
+    settleTimeoutMs: 20,
+  });
   t.after(() => poller.stop());
   poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
   await poller.settled(REF);
@@ -399,6 +421,7 @@ void test("a first check that straddles an own mutation never undoes its acknowl
   const after = { ...before, updatedAt: "t1", prState: "MERGED" as const };
   let calls = 0;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: () => {
       calls += 1;
       return calls === 1 ? first.promise : Promise.resolve(after);
@@ -430,7 +453,7 @@ void test("a first check that straddles an own mutation never undoes its acknowl
 
 void test("settled() resolves at once for an untracked ref, and for a track() seed", async (t) => {
   const { fetchStatus, calls } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 60_000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 60_000 });
   t.after(() => poller.stop());
   await poller.settled(REF);
   // `track` seeds off a session just built from GitHub: nothing to re-check.
@@ -442,7 +465,7 @@ void test("settled() resolves at once for an untracked ref, and for a track() se
 void test("touch() on an already-tracked ref NEVER resets, even when its baseline differs", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -462,7 +485,7 @@ void test("touch() on an already-tracked ref NEVER resets, even when its baselin
 
 void test("touch() preserves checks/review acknowledgeOwnUpdate just advanced, unlike track()", (t) => {
   const { fetchStatus } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, {
     headOid: "aaa",
@@ -502,7 +525,12 @@ void test("touch() preserves checks/review acknowledgeOwnUpdate just advanced, u
 void test("touch() only bumps last-access — an idle-then-touched PR still isn't repolled early", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 2000 });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus,
+    intervalMs: 1000,
+    idleMs: 2000,
+  });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -519,7 +547,7 @@ void test("touch() only bumps last-access — an idle-then-touched PR still isn'
 
 void test("acknowledgeOwnUpdate on an unchanged PR keeps status changed:false", (t) => {
   const { fetchStatus } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -540,7 +568,7 @@ void test("acknowledgeOwnUpdate on an unchanged PR keeps status changed:false", 
 
 void test("acknowledgeOwnUpdate is a no-op for an untracked ref", (t) => {
   const { fetchStatus } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   assert.doesNotThrow(() => {
     void poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
@@ -559,7 +587,7 @@ void test("acknowledgeOwnUpdate is a no-op for an untracked ref", (t) => {
 void test("acknowledgeOwnUpdate advances updatedAt but leaves pre-existing headMoved drift intact", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -593,7 +621,7 @@ void test("acknowledgeOwnUpdate advances updatedAt but leaves pre-existing headM
 
 void test("checks() reports an empty rollup and no reviewers for an untracked ref", (t) => {
   const { fetchStatus } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   assert.deepEqual(checksWithoutStamp(poller.checks(REF)), {
     checks: { overall: "none", checks: [] },
@@ -604,7 +632,7 @@ void test("checks() reports an empty rollup and no reviewers for an untracked re
 
 void test("checks() reflects the checks/review a fresh track() baseline seeds", (t) => {
   const { fetchStatus } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   const checks = { overall: "success" as const, checks: [] };
   const review = reviewWith([
@@ -628,7 +656,7 @@ void test("checks() reflects the checks/review a fresh track() baseline seeds", 
 void test("checks() picks up a poll tick's fresher rollup — the SAME poll loop status() reads", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, {
     headOid: "aaa",
@@ -659,7 +687,7 @@ void test("checks() picks up a poll tick's fresher rollup — the SAME poll loop
 
 void test("acknowledgeOwnUpdate's checks/review update the poller's status record immediately", (t) => {
   const { fetchStatus } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
   assert.deepEqual(checksWithoutStamp(poller.checks(REF)), {
@@ -690,7 +718,7 @@ void test("acknowledgeOwnUpdate's checks/review update the poller's status recor
 void test("acknowledgeOwnUpdate preserving checks/review leaves the poller's existing status record untouched", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -723,7 +751,12 @@ void test("a gh failure never throws and status keeps the last known-good value"
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const logs: string[] = [];
-  const poller = createPoller({ fetchStatus, intervalMs: 1000, log: (m) => logs.push(m) });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus,
+    intervalMs: 1000,
+    log: (m) => logs.push(m),
+  });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -744,7 +777,12 @@ void test("a failure streak logs only once, not on every retry", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const logs: string[] = [];
-  const poller = createPoller({ fetchStatus, intervalMs: 1000, log: (m) => logs.push(m) });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus,
+    intervalMs: 1000,
+    log: (m) => logs.push(m),
+  });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -776,7 +814,7 @@ void test("a failure streak logs only once, not on every retry", async (t) => {
 void test("currentHeadOid answers from a fresh observation without a gh call", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   // track() observes the just-built session's status — fresh right now.
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
@@ -790,7 +828,12 @@ void test("currentHeadOid past the poll interval fetches directly and refreshes 
   const { fetchStatus, calls, push } = queuedFetch();
   // idleMs below intervalMs: the interval tick at 1000 finds the PR idle and
   // skips its gh call, so the only fetch below is currentHeadOid's own.
-  const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 500 });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus,
+    intervalMs: 1000,
+    idleMs: 500,
+  });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
   t.mock.timers.tick(1500);
@@ -810,7 +853,12 @@ void test("currentHeadOid past the poll interval fetches directly and refreshes 
 void test("concurrent currentHeadOid calls single-flight one direct fetch", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 500 });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus,
+    intervalMs: 1000,
+    idleMs: 500,
+  });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
   t.mock.timers.tick(1500); // observation now stale (and the tick's poll skipped as idle)
@@ -830,7 +878,7 @@ void test("concurrent currentHeadOid calls single-flight one direct fetch", asyn
 
 void test("currentHeadOid for an untracked ref fetches directly", async (t) => {
   const { fetchStatus, calls, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   push({ headOid: "ccc", updatedAt: "t0" });
   assert.equal(await poller.currentHeadOid(REF), "ccc");
@@ -840,7 +888,7 @@ void test("currentHeadOid for an untracked ref fetches directly", async (t) => {
 void test("stop() clears every interval — no further gh calls after it", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
   poller.stop();
@@ -1098,7 +1146,7 @@ void test("ACTIVITY_EVENT_TTL_MS is exactly 24 hours", () => {
 void test("activity() reports an empty snapshot for an untracked ref, and never tracks it", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   assert.deepEqual(poller.activity(REF), {
     updatedAt: "",
@@ -1115,7 +1163,7 @@ void test("activity() reports an empty snapshot for an untracked ref, and never 
 void test("activity() reflects the poller's current snapshot and an accumulated event", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, {
     headOid: "aaa",
@@ -1159,7 +1207,7 @@ void test("PR_STATUS_FIELDS asks the poll for title, so a rename can reach an op
 void test("activity() carries the polled title, and omits it when the poller has none", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0", title: "Add widgets" });
   assert.equal(poller.activity(REF).title, "Add widgets", "seeded from the session's own title");
@@ -1200,7 +1248,12 @@ void test("a rename alone yields exactly one generic activity event — no new e
 void test("activity() for an already-tracked ref does not keep it hot", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 2000 });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus,
+    intervalMs: 1000,
+    idleMs: 2000,
+  });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -1221,7 +1274,7 @@ void test("activity() for an already-tracked ref does not keep it hot", async (t
 void test("track()'s fresh reseed clears the event log — a refresh is its own acknowledgment", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -1240,7 +1293,7 @@ void test("track()'s fresh reseed clears the event log — a refresh is its own 
 void test("touch() and acknowledgeOwnUpdate never append to the event log", async (t) => {
   enableTimers(t);
   const { fetchStatus } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -1260,7 +1313,12 @@ void test("touch() and acknowledgeOwnUpdate never append to the event log", asyn
 void test("a failed poll never appends an event", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000, log: () => {} });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus,
+    intervalMs: 1000,
+    log: () => {},
+  });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -1344,7 +1402,13 @@ void test("diffStatus: staleness flipping ALONE (same reviewedCommitOid) never f
 void test("activity() prunes events past the 24h TTL on READ too, not just on append", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 2000, log: () => {} });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus,
+    intervalMs: 1000,
+    idleMs: 2000,
+    log: () => {},
+  });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -1437,7 +1501,7 @@ void test("a scheduled poll tick during an own-mutation window diffs typed event
 void test("beginOwnMutation/endOwnMutation are counters: two overlapping mutations both must end before generic activity resumes", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -1465,7 +1529,7 @@ void test("beginOwnMutation/endOwnMutation are counters: two overlapping mutatio
 
 void test("beginOwnMutation/endOwnMutation are no-ops for an untracked ref", (t) => {
   const { fetchStatus } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   assert.doesNotThrow(() => poller.beginOwnMutation(REF));
   assert.doesNotThrow(() => poller.endOwnMutation(REF));
@@ -1476,7 +1540,7 @@ void test("beginOwnMutation/endOwnMutation are no-ops for an untracked ref", (t)
 void test("acknowledgeOwnUpdate leaves events from BEFORE the mutation window untouched", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -1508,7 +1572,7 @@ void test("acknowledgeOwnUpdate leaves events from BEFORE the mutation window un
 void test("ending an own mutation ensures a subsequent unrelated acknowledgeOwnUpdate preserves accumulated events", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: signedInAccount, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
@@ -1603,7 +1667,12 @@ const stateEvents = (poller: ReturnType<typeof createPoller>) =>
 const holdingPoller = (t: TestContext, own: () => Promise<OwnMergeState | null>) => {
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000, ownMergeState: (_ref) => own() });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus,
+    intervalMs: 1000,
+    ownMergeState: (_ref) => own(),
+  });
   t.after(() => poller.stop());
   poller.track(REF, OPEN_STATUS);
   return { poller, push };
@@ -1736,6 +1805,7 @@ const observation = (over: Partial<QueueObservation> = {}): QueueObservation => 
 const queuePoller = (t: TestContext, deps: ReturnType<typeof queueDeps>) => {
   enableTimers(t);
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => STEADY,
     intervalMs: 1000,
     fetchQueueStatus: deps.fetchQueueStatus,
@@ -1814,6 +1884,7 @@ void test("a queue-target lookup that never answers does not stall later queue b
   let batches = 0;
   let lookups = 0;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => STEADY,
     intervalMs: 1000,
     fetchQueueStatus: async () => {
@@ -1962,6 +2033,7 @@ void test("a queue batch that never answers is abandoned at its deadline; the ne
   enableTimers(t);
   let calls = 0;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => STEADY,
     intervalMs: 1000,
     queueBatchTimeoutMs: 1500,
@@ -1992,6 +2064,7 @@ void test("a batch hung across purr's own dequeue does not produce a queue event
   const outOfQueue = observation({ queue: null });
 
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => STEADY,
     intervalMs: 1000,
     fetchQueueStatus: async () => {
@@ -2043,6 +2116,7 @@ void test("an abandoned queue batch is aborted, so hung reads never pile up", as
   enableTimers(t);
   let outstanding = 0;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => STEADY,
     intervalMs: 1000,
     queueBatchTimeoutMs: 1000,
@@ -2076,6 +2150,7 @@ void test("touch() on a first-seen PR reads queue status promptly without waitin
       ]),
   );
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => STEADY,
     intervalMs: 60_000,
     fetchQueueStatus: deps.fetchQueueStatus,
@@ -2112,6 +2187,7 @@ void test("merge-queue status log sanitizes error messages with terminalSafe in 
     console.error = original;
   });
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => STEADY,
     intervalMs: 1000,
     fetchQueueStatus: async () => {
@@ -2134,6 +2210,7 @@ void test("a queue batch failure streak logs only once until a batch succeeds", 
   const logs: string[] = [];
   let shouldFail = true;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => STEADY,
     intervalMs: 1000,
     fetchQueueStatus: async () => {
@@ -2176,6 +2253,7 @@ void test("prompt first-seen read during in-flight batch runs follow-up batch ri
   const inQueue2 = observation({ queue: queueEntry(2) });
 
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => STEADY,
     intervalMs: 10000,
     fetchQueueStatus: async () => {

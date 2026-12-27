@@ -1,4 +1,3 @@
-import { stateDir } from "../src/hostStorage.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -12,6 +11,7 @@ import {
   resetReplayForTests,
 } from "../src/outbox.ts";
 import { onlySignedIn } from "./helpers/accountFakes.ts";
+import { stateDir } from "../src/hostStorage.ts";
 import { startServer } from "../src/server.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";

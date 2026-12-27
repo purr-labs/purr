@@ -70,14 +70,14 @@ export {
 export const createPoller = (deps: PollerDeps): Poller => {
   const acct = deps.account;
   // Each PR's gates are its own serving account's (spec §5): signed out skips it this tick.
-  const resolveAccountOf = deps.accountOf ?? ((): Account | undefined => acct);
+  const resolveAccountOf = deps.accountOf ?? ((): Account => acct);
   /**
    * Each pinned account's change resets the records of the PRs it serves, as the default's
    * does: registered when the account first serves a PR met here, released with the poller.
    */
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: pinned accounts with their scoped reset's release
   const scopedAccounts = new Map<Account, () => void>();
-  const accountOf = (ref: PrRef): Account | null | undefined => {
+  const accountOf = (ref: PrRef): Account | null => {
     const account = resolveAccountOf(ref);
     if (
       account &&
@@ -122,7 +122,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
   const skips = (ref: PrRef): boolean => {
     const account = accountOf(ref);
     if (account === null) return true;
-    if (account?.state().kind !== "signed-out") return false;
+    if (account.state().kind !== "signed-out") return false;
     watchAccount(account);
     return true;
   };
@@ -457,7 +457,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     }
   };
 
-  const unregisterScoped = acct?.registerScoped({
+  const unregisterScoped = acct.registerScoped({
     name: "poller-records",
     // The default's change resets the PRs it owned; another identity's PRs keep their reads,
     // and the default's own captures drop by its generation as well as their epochs.
@@ -467,7 +467,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     },
   });
 
-  const unbindAccountChange = acct?.onChange(() => {
+  const unbindAccountChange = acct.onChange(() => {
     identityTierMgr.rearmSchedule();
   });
 
@@ -899,10 +899,10 @@ export const createPoller = (deps: PollerDeps): Poller => {
 
     stop: () => {
       stopped = true;
-      unregisterScoped?.();
+      unregisterScoped();
       for (const release of scopedAccounts.values()) release();
       scopedAccounts.clear();
-      unbindAccountChange?.();
+      unbindAccountChange();
       for (const unwatch of watchedAccounts.values()) unwatch();
       watchedAccounts.clear();
       cleanupAccountState(new DisposedError("poller disposed"));

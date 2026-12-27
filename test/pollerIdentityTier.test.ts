@@ -10,6 +10,7 @@ import { createGitHubBudget } from "../src/githubBudget.ts";
 import type { PrRef } from "../src/sessions.ts";
 import type { PrIdentity } from "@purr/api-types";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { signedInAccount } from "./helpers/signedInAccount.ts";
 
 const refA: PrRef = { owner: "octo", repo: "purr", number: 1 };
 const refB: PrRef = { owner: "octo", repo: "purr", number: 2 };
@@ -152,6 +153,7 @@ void test("transport: RATE_LIMITED throws RateLimitedError", async (t) => {
 void test("ingestion: currentHeadOid goes through observe; acknowledgeOwnUpdate keeps its patch-and-purge behaviour (Task 5 changes it)", async (t) => {
   let currentTime = 1_000_000;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({
       headOid: "2222222222222222222222222222222222222222",
       updatedAt: "2026-01-01T00:00:00Z",
@@ -185,6 +187,7 @@ void test("ingestion: currentHeadOid goes through observe; acknowledgeOwnUpdate 
 void test("ingestion: a slow older response does not replace a newer record", (t) => {
   let currentTime = 1_000_000;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     now: () => currentTime,
   });
@@ -229,6 +232,7 @@ void test("ingestion: a slow older response does not replace a newer record", (t
 void test("projection: identity newer (head B, CLOSED) than status (head A, OPEN): activity() reports B/CLOSED with checksOverall none and no status-only field from A; checks() still reports the whole status record for A", (t) => {
   let currentTime = 1_000_000;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     now: () => currentTime,
   });
@@ -267,6 +271,7 @@ void test("projection: identity newer (head B, CLOSED) than status (head A, OPEN
 void test("projection: a newer inaccessible identity record: activity() is the empty shape with inaccessible: true", (t) => {
   let currentTime = 1_000_000;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     now: () => currentTime,
   });
@@ -292,6 +297,7 @@ void test("tier: a never-opened open ref gets an identity record from one ensure
   let identityFetchCalls = 0;
 
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     fetchIdentitiesDetailed: async (_refs) => {
       identityFetchCalls++;
@@ -341,6 +347,7 @@ void test("tier: batches of at most 50, one budget point each, spread across the
   }));
 
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     fetchIdentitiesDetailed: async (batch) => {
       batchDispatches.push({
@@ -400,6 +407,7 @@ void test("tier: budget refusal: no call, nextAttemptAt recorded", async (t) => 
   budget.markExhausted("graphql", new Date(currentTime + 45_000).toISOString());
 
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     fetchIdentitiesDetailed: async () => {
       identityCalls++;
@@ -444,6 +452,7 @@ void test("tier: signed-out: no call, nextAttemptAt remains null", async (t) => 
 void test("tier: offline route calls respect the existing attempt deadline", async (t) => {
   let currentTime = 1_000;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     fetchIdentitiesDetailed: async () => ({ byKey: {} }),
     connectivity: { isOnline: () => false },
@@ -467,6 +476,7 @@ void test("tier: offline route calls respect the existing attempt deadline", asy
 void test("tier: NOT_FOUND alias → inaccessible; other alias error keeps the previous record", async (t) => {
   let currentTime = 1_000_000;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     fetchIdentitiesDetailed: async () => ({
       byKey: {
@@ -510,6 +520,7 @@ void test("tier: a slow older response does not replace a newer record (seq)", a
   } = { current: null };
 
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     fetchIdentitiesDetailed: async () =>
       new Promise((resolve) => {
@@ -561,6 +572,7 @@ void test("tier: a slow older response does not replace a newer record (seq)", a
 void test("tier: a cold head B never pairs with a hot record's checks for head A", (t) => {
   let currentTime = 1_000_000;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     now: () => currentTime,
   });
@@ -706,6 +718,7 @@ void test("tier: status paused in onPoll cannot repopulate records after account
 void test("tier: stop prevents pending identity success from resurrecting records", async (t) => {
   const gate = Promise.withResolvers<DetailedIdentitiesResult>();
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     fetchIdentitiesDetailed: () => gate.promise,
   });
@@ -733,6 +746,7 @@ void test("ingestion: late currentHeadOid result cannot poison a later acknowled
   let calls = 0;
   const gate = Promise.withResolvers<PrStatus>();
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     intervalMs: 100_000,
     fetchStatus: async () => (++calls === 1 ? gate.promise : { headOid: "new", updatedAt: "t2" }),
@@ -909,6 +923,7 @@ void test("tier: scheduled batch rechecks connectivity at dispatch", async (t) =
   let online = true;
   let calls = 0;
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     fetchIdentitiesDetailed: async () => {
       calls++;
@@ -973,6 +988,7 @@ void test("tier: rejected old-account head result must not be returned to the ca
 
 void test("tier: stopped tier cannot write offline backoff", async () => {
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     fetchIdentitiesDetailed: async () => ({ byKey: {} }),
     connectivity: { isOnline: () => false },
@@ -988,6 +1004,7 @@ void test("tier: a rejected older status poll must not append its stale event", 
   let calls = 0;
   const oldGate = Promise.withResolvers<PrStatus>();
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     intervalMs: 100_000,
     fetchStatus: async () =>
@@ -1015,6 +1032,7 @@ void test("tier: a same-account superseded poll cannot publish through onPoll", 
   const gate = Promise.withResolvers<PrStatus>();
   const publications: string[] = [];
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     intervalMs: 100_000,
     fetchStatus: async () => (++calls === 1 ? gate.promise : { headOid: "new", updatedAt: "new" }),
@@ -1040,6 +1058,7 @@ void test("tier: paused hook loses publication currency when a newer head observ
   const release = Promise.withResolvers<void>();
   const publications: string[] = [];
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     intervalMs: 100_000,
     fetchStatus: async () => ({ headOid: ++calls === 1 ? "old" : "new", updatedAt: String(calls) }),
@@ -1075,6 +1094,7 @@ for (const outcome of ["ok", "not-found", "error", "rejection"] as const) {
     let clock = 1000;
     const gate = Promise.withResolvers<DetailedIdentitiesResult>();
     const p = createPoller({
+      account: signedInAccount,
       now: () => clock,
       fetchStatus: async () => ({ headOid: "A", updatedAt: "a" }),
       fetchIdentitiesDetailed: () => gate.promise,
@@ -1119,6 +1139,7 @@ void test("tier: identity spacing follows the 5-minute interval", async (t) => {
   }));
 
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baselineStatusA,
     fetchIdentitiesDetailed: async (batch) => {
       batchDispatches.push({ size: batch.length, at: currentTime });
@@ -1197,6 +1218,7 @@ void test("identity observation must retain operation-aware own merge suppressio
     },
   };
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => merged,
     ownMergeState: async () => ({ opId: "op", settled: true, mergeCommitOid: "M" }),
     fetchIdentitiesDetailed: async () => ({
@@ -1235,6 +1257,7 @@ for (const ownCommit of [null, "OUR_DIFFERENT_COMMIT"]) {
       },
     };
     const p = createPoller({
+      account: signedInAccount,
       fetchStatus: async () => otherMerged,
       ownMergeState: async () => ({
         opId: "failed-or-different",

@@ -245,7 +245,7 @@ export interface PollerDeps {
    * The default account: its account-scoped reset (`poller-records`). Also every PR's serving
    * account (gate and currency) when `accountOf` is absent.
    */
-  account?: Account;
+  account: Account;
   /**
    * The account serving `ref` now (spec §5): a PR is skipped for a tick while it is signed
    * out, and null skips it; another identity's state never does. Absent: `account`.
@@ -305,7 +305,7 @@ export interface PollerDeps {
   connectivity?: Pick<Connectivity, "isOnline">;
   /**
    * One batched identity read, as `account`: called once per group of PRs that account serves
-   * (`accountOf`; undefined when no account is configured).
+   * (`accountOf`).
    */
   fetchIdentitiesDetailed?: (
     refs: readonly PrRef[],

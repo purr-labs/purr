@@ -1,4 +1,3 @@
-import { stateDir } from "../src/hostStorage.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -6,7 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 
-import { storageRoot, importLegacy, hasLegacyData } from "../src/hostStorage.ts";
+import { storageRoot, stateDir, importLegacy, hasLegacyData } from "../src/hostStorage.ts";
 import { save as saveState, load as loadState, lockFileFor, ownerFileFor } from "../src/state.ts";
 import { saveOutbox, loadOutbox, addEntry, computeHeldOutbox } from "../src/outbox.ts";
 import { onlySignedIn } from "./helpers/accountFakes.ts";

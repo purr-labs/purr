@@ -10,6 +10,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { PrRef } from "../src/sessions.ts";
 import type { PrIdentity, PrStackSummaryRead } from "@purr/api-types";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { signedInAccount } from "./helpers/signedInAccount.ts";
 
 const refA: PrRef = { owner: "octo", repo: "purr", number: 1 };
 
@@ -39,6 +40,7 @@ const makeIdentity = (
 void test("hot→cold→hot reports a head change once", async (t) => {
   let statusHead = "1111111111111111111111111111111111111111";
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({ ...baselineStatusA, headOid: statusHead }),
   });
   t.after(() => poller.stop());
@@ -76,9 +78,7 @@ void test("hot→cold→hot reports a head change once", async (t) => {
 
 void test("a delayed older status after a newer identity does not report B→A", async (t) => {
   const gate = Promise.withResolvers<PrStatus>();
-  const poller = createPoller({
-    fetchStatus: async () => gate.promise,
-  });
+  const poller = createPoller({ account: signedInAccount, fetchStatus: async () => gate.promise });
   t.after(async () => {
     gate.resolve(baselineStatusA);
     await pendingPoll.catch(() => {});
@@ -118,6 +118,7 @@ void test("a delayed older status after a newer identity does not report B→A",
 void test("the generic activity event is emitted only when no typed event fired across the combined shared/status-only diff", async (t) => {
   let statusToReturn: PrStatus = { ...baselineStatusA };
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => statusToReturn,
   });
   t.after(() => poller.stop());
@@ -163,6 +164,7 @@ void test("joining, leaving and moving within a stack emit stack events", async 
     stack: null, // confirmed not in a stack
   };
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => statusToReturn,
   });
   t.after(() => poller.stop());
@@ -227,6 +229,7 @@ void test("absent stack keys emit nothing", async (t) => {
     stack: undefined, // absent
   };
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => statusToReturn,
   });
   t.after(() => poller.stop());
@@ -299,6 +302,7 @@ void test("status event candidates are revalidated after merge classification yi
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<null>();
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({
       ...baselineStatusA,
       headOid: "B",
@@ -334,6 +338,7 @@ void test("status event candidates are revalidated after merge classification yi
 void test("head fetch reports a new head exactly once after all responses settle", async (t) => {
   let clock = 0;
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({ ...baselineStatusA, headOid: "B", updatedAt: "t1" }),
     now: () => clock,
     intervalMs: 100_000,
@@ -351,7 +356,7 @@ void test("head fetch reports a new head exactly once after all responses settle
 });
 
 void test("identity-only open PR retains its events without a status tracking entry", (t) => {
-  const p = createPoller({ fetchStatus: async () => baselineStatusA });
+  const p = createPoller({ account: signedInAccount, fetchStatus: async () => baselineStatusA });
   t.after(() => p.stop());
   p.noteOpen([refA]);
   p.observe(p.beginObservation(refA), "identity", { kind: "ok", value: makeIdentity("A") });
@@ -394,7 +399,7 @@ void test("status parser stack survives the server poll mapper", async (t) => {
 });
 
 void test("review-only status observation emits typed review event without a checks property", (t) => {
-  const p = createPoller({ fetchStatus: async () => baselineStatusA });
+  const p = createPoller({ account: signedInAccount, fetchStatus: async () => baselineStatusA });
   t.after(() => p.stop());
   p.track(refA, { headOid: "A", updatedAt: "t0" });
   p.observe(p.beginObservation(refA), "status", {
@@ -430,6 +435,7 @@ void test("review-only status observation emits typed review event without a che
 void test("acknowledgement cannot rewind an identity-advanced head baseline", async (t) => {
   let clock = 1000;
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({ ...baselineStatusA, headOid: "B", updatedAt: "t2" }),
   });
@@ -470,7 +476,10 @@ void test("acknowledgement must not label status-A checks with identity head B",
       ],
     },
   };
-  const p = createPoller({ fetchStatus: async () => baseWithFailingCheck });
+  const p = createPoller({
+    account: signedInAccount,
+    fetchStatus: async () => baseWithFailingCheck,
+  });
   t.after(() => p.stop());
   p.track(refA, baseWithFailingCheck);
   p.observe(p.beginObservation(refA), "identity", {
@@ -490,7 +499,7 @@ void test("acknowledgement must not label status-A checks with identity head B",
 });
 
 void test("generic-only acknowledgement suppresses activity event outside a mutation window", (t) => {
-  const p = createPoller({ fetchStatus: async () => baselineStatusA });
+  const p = createPoller({ account: signedInAccount, fetchStatus: async () => baselineStatusA });
   t.after(() => p.stop());
   p.track(refA, baselineStatusA);
   void p.acknowledgeOwnUpdate(p.beginObservation(refA), {
@@ -507,6 +516,7 @@ void test("generic-only acknowledgement suppresses activity event outside a muta
 
 void test("dropping a settled own merge must not create generic activity", async (t) => {
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({
       ...baselineStatusA,
       updatedAt: "t1",

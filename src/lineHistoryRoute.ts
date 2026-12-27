@@ -152,7 +152,7 @@ export const serveLineHistory = async (
     } catch (error) {
       if (gone()) return;
       if (error instanceof BlameConfigError || error instanceof RepoMissingError) throw error;
-      blameFailure = responseErrorText(error);
+      blameFailure = responseErrorText(error, null);
     }
   }
   if (gone()) return;
@@ -262,7 +262,7 @@ export const serveLineHistory = async (
     }
   } catch (error) {
     if (gone()) return;
-    return end("error", params.from, responseErrorText(error));
+    return end("error", params.from, responseErrorText(error, null));
   }
 };
 

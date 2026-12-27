@@ -15,6 +15,7 @@ import { pollObservationFrom } from "../src/providers/github/status.ts";
 import type { GitHubSession } from "../src/review.ts";
 import { createPoller } from "../src/poller.ts";
 import type { PrRef } from "../src/sessions.ts";
+import { signedInAccount } from "./helpers/signedInAccount.ts";
 
 const REF: PrRef = { owner: "o", repo: "r", number: 1 };
 
@@ -92,7 +93,10 @@ void test("statusBaseline seeds the poller's title from the session, and omits i
 });
 
 void test("GET status on a just-opened session (never polled) reports unchanged", (t) => {
-  const poller = createPoller({ fetchStatus: async () => ({ headOid: "x", updatedAt: "x" }) });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus: async () => ({ headOid: "x", updatedAt: "x" }),
+  });
   t.after(() => poller.stop());
   const session = fakeSession("abc123", "2026-01-01T00:00:00Z");
   // What server.ts's dispatch does for every PR-scoped request, including
@@ -107,7 +111,10 @@ void test("GET status on a just-opened session (never polled) reports unchanged"
 });
 
 void test("POST refresh's re-track with the rebuilt session resets the baseline", (t) => {
-  const poller = createPoller({ fetchStatus: async () => ({ headOid: "x", updatedAt: "x" }) });
+  const poller = createPoller({
+    account: signedInAccount,
+    fetchStatus: async () => ({ headOid: "x", updatedAt: "x" }),
+  });
   t.after(() => poller.stop());
   const opened = fakeSession("abc123", "2026-01-01T00:00:00Z");
   poller.track(REF, statusBaseline(opened));
@@ -161,6 +168,7 @@ void test("statusBaseline + pollObservationFrom wire a real retarget through the
 
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => pollObservationFrom(status, PROVIDER_COLUMNS.github),
     intervalMs: 1000,
   });
@@ -220,6 +228,7 @@ void test("an empty baseRefName is omitted, never diffed into a phantom retarget
 
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => pollObservationFrom(status, PROVIDER_COLUMNS.github),
     intervalMs: 1000,
   });

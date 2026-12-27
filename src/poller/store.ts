@@ -57,7 +57,7 @@ export interface ObservationStoreDeps {
    */
   currencyAs: (ref: PrRef, serving: Account | null | undefined) => CurrencyCheck;
   /** The default account: its host names whose reviews are an observation's own. */
-  account?: Account;
+  account: Account;
   /** The account serving a PR: its principal is who an observation's own reviews are. */
   principalAccountOf?: (ref: PrRef) => Account | null | undefined;
   now: () => number;
@@ -129,8 +129,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
   const queueRecords = new Map<string, { observedAt: number; value: QueueObservation }>();
 
   const beginObservation = (ref: PrRef): ObservationHandle => {
-    // A poller made without an account (a test's) counts as github.com's.
-    const nextSeq = nextChecksRevision(githubChangeRef(acct?.host().host ?? "github.com", ref));
+    const nextSeq = nextChecksRevision(githubChangeRef(acct.host().host, ref));
     const serving = deps.principalAccountOf ? deps.principalAccountOf(ref) : acct;
     const currency = deps.currencyAs(ref, serving);
     const curState = serving?.state();
@@ -395,7 +394,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
         value,
         at,
         handle.principal,
-        acct?.host().host,
+        acct.host().host,
       );
     }
 
