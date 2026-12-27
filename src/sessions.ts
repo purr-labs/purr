@@ -3,7 +3,7 @@
 // one open Session per `owner/repo#number`.
 
 import { existsSync, lstatSync, readdirSync, rmdirSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { currentProcessReview, processEpoch } from "./processStamps.ts";
 import { publishCheckAnnotationsUpdated } from "./events.ts";
 import { githubChangeRef } from "./providers/dispatch.ts";
@@ -124,7 +124,8 @@ const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
     ? { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number }
     : null;
 
-import { storageRoot, isManagedCloneDir, isPurrBareClone, repoGitDir } from "./hostStorage.ts";
+import { cloneDirFor, clonePlaces, containsOtherClone } from "./cloneLayout.ts";
+import { isManagedCloneDir, isPurrBareClone, repoGitDir } from "./hostStorage.ts";
 import { refuseDuringCooldown } from "./githubBudget.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
 import { githubRestoredChange } from "./providers/github/operations.ts";
@@ -132,12 +133,6 @@ import { withoutCursor } from "./providers/operations.ts";
 import { narrowSavedReviewPayload } from "./providers/narrow.ts";
 import { legacyKey } from "./providers/github/prKeys.ts";
 export { cacheDir } from "./hostStorage.ts";
-
-/** Where the bare auto-clone of `owner/repo` lives. */
-export const cloneCachePath = (
-  { owner, repo }: Pick<PrRef, "owner" | "repo">,
-  host: string,
-): string => join(storageRoot("repos", host), owner, repo);
 
 /**
  * Saved sessions count, not only open ones: the server restarts independently of
@@ -251,15 +246,15 @@ export const resolveRepoDir = async (ref: PrRef, deps: ResolveDeps): Promise<str
       return saved.repoPath;
     }
   }
-  const dir = cloneCachePath(ref, deps.host);
-  await cacheCloneAt(dir, repo, deps);
-  return dir;
+  const dir = cloneDirFor({ host: deps.host, owner: ref.owner, repo: ref.repo });
+  return await cacheCloneAt(dir, repo, deps);
 };
 
 interface CacheCloneFlight {
   account: CacheAccount;
   generation: number;
-  promise: Promise<void>;
+  /** The directory the clone is in (`cacheCloneAt`). */
+  promise: Promise<string>;
 }
 
 /**
@@ -270,7 +265,12 @@ interface CacheCloneFlight {
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: directory-wide clone in-flight flights
 const cacheClones = new Map<string, CacheCloneFlight>();
 
-export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Promise<void> => {
+/**
+ * Makes sure `repo`'s clone is at `dir` and answers the directory it is in: `dir`, or the
+ * repository's separate place when `dir` holds an unusable clone that cannot be replaced
+ * because another clone is inside it.
+ */
+export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Promise<string> => {
   const account = deps.account;
   const curGen = account.generation();
   const running = cacheClones.get(dir);
@@ -325,15 +325,22 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
           );
         }
         const remote = await deps.remoteRepoOf(repoGitDir(dir), deps.host);
-        if (sameRepo(remote, repo)) return;
+        if (sameRepo(remote, repo)) return dir;
         if (remote === null) {
           throw new UnmanagedCloneError(
             dir,
             `remote origin of ${dir} could not be determined — refusing to overwrite`,
           );
         }
-        // A purr bare clone whose origin is definitely a different GitHub repo; replace it.
+        // A purr bare clone whose origin is definitely a different GitHub repo; replace it,
+        // unless another clone is inside. Asked here, with nothing awaited before the removal.
         destination();
+        if (containsOtherClone(dir)) {
+          const [owner = "", name = ""] = repo.split("/");
+          // Never `dir` again: no clone's place is inside a separate one.
+          const { separate } = clonePlaces({ host: deps.host, owner, repo: name });
+          return await cacheCloneAt(separate, repo, deps);
+        }
         deps.remove(dir);
       }
     }
@@ -350,6 +357,7 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
         `purr: post-clone sweep failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+    return dir;
   })().finally(() => {
     if (cacheClones.get(dir)?.promise === work) {
       cacheClones.delete(dir);
@@ -442,8 +450,8 @@ export interface SessionManager {
 }
 
 /**
- * The cache directories that must never be evicted right now: the clone
- * cache path of every ref `openRefs()` reports, which — per that method's
+ * The cache directories that must never be evicted right now: both places the
+ * clone of every ref `openRefs()` reports can be, which — per that method's
  * own contract — covers a session mid-`gh repo clone` too (single-flighted
  * in `SessionManager.open`), so a clone is protected from the moment its
  * open was REQUESTED, before any bytes land. `sessions.ts#storage.ts §2.4`.
@@ -460,7 +468,12 @@ export const protectedCacheDirs = (
    */
   activeDeepenDirs: ReadonlySet<string> = new Set(),
 ): Set<string> =>
-  new Set([...manager.openRefs().map((ref) => cloneCachePath(ref, host)), ...activeDeepenDirs]);
+  new Set([
+    ...manager
+      .openRefs()
+      .flatMap(({ owner, repo }) => Object.values(clonePlaces({ host, owner, repo }))),
+    ...activeDeepenDirs,
+  ]);
 
 /** Everything `createOpenFn` needs beyond the defaults. */
 export interface OpenFnOptions {

@@ -19,7 +19,8 @@ import { initShallowClone, makeScratchRemote } from "./helpers/scratchRemote.ts"
 import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import { cloneCachePath } from "../src/sessions.ts";
+import { cloneDirFor, clonePlaces } from "../src/cloneLayout.ts";
+import { makeBareSlot } from "./helpers/bareSlot.ts";
 import { isManagedCloneDir } from "../src/hostStorage.ts";
 import type { SessionManager } from "../src/sessions.ts";
 import { createDeepener } from "../src/deepen.ts";
@@ -152,7 +153,7 @@ void test("GET /api/storage/clone reports a real shallow clone, and POST starts 
   const { root } = useTempEnv(t);
   const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 20, prCommits: 3 });
-  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com");
+  const dir = cloneDirFor({ host: "github.com", owner: fixture.owner, repo: fixture.repo });
   mkdirSync(join(dir, ".."), { recursive: true });
   initShallowClone(fixture, dir);
   await fetchPullRequest(
@@ -210,7 +211,7 @@ void test("GET /api/storage reflects a download the instant it starts, whatever 
   const { root } = useTempEnv(t);
   const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 8, prCommits: 2 });
-  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com");
+  const dir = cloneDirFor({ host: "github.com", owner: fixture.owner, repo: fixture.repo });
   mkdirSync(join(dir, ".."), { recursive: true });
   initShallowClone(fixture, dir);
   await fetchPullRequest(
@@ -259,7 +260,7 @@ void test("a dir with a job in flight is protected from eviction, however idle i
   const { root, cacheDir } = useTempEnv(t);
   const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 8, prCommits: 2 });
-  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com");
+  const dir = cloneDirFor({ host: "github.com", owner: fixture.owner, repo: fixture.repo });
   mkdirSync(join(dir, ".."), { recursive: true });
   initShallowClone(fixture, dir);
   // Really shallow, not merely empty: `ensure` starts no job on a clone that
@@ -423,7 +424,7 @@ void test("a symlinked cache slot is refused by both clone verbs — purr never 
   // fetch job inside a working repository purr does not own.
   const own = join(root, "their-clone");
   initShallowClone(fixture, own);
-  const slot = cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com");
+  const slot = cloneDirFor({ host: "github.com", owner: fixture.owner, repo: fixture.repo });
   mkdirSync(join(slot, ".."), { recursive: true });
   symlinkSync(own, slot);
 
@@ -477,7 +478,7 @@ void test("a cache slot that is a git WORKTREE of the user's repo is refused too
   writeFileSync(join(theirs, "f.txt"), "one\n");
   gitIn("add", "-A");
   gitIn("commit", "-qm", "one");
-  const slot = cloneCachePath({ owner, repo }, "github.com");
+  const slot = cloneDirFor({ host: "github.com", owner, repo });
   mkdirSync(join(slot, ".."), { recursive: true });
   gitIn("worktree", "add", "-q", slot, "-b", "purr-slot");
   assert.equal(
@@ -506,11 +507,38 @@ void test("a cache slot that is a git WORKTREE of the user's repo is refused too
   assert.equal(existsSync(join(slot, "f.txt")), true);
 });
 
+void test("a repository's routes look for its clone where an open makes it, not around another server's", async (t) => {
+  useTempEnv(t);
+  // An older purr's clone of `tools/cli` on a server named `corp`: github.com's `corp/tools`
+  // would be the directory around it.
+  makeBareSlot(clonePlaces({ host: "corp", owner: "tools", repo: "cli" }).usual);
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const deepen = createDeepenerScoped({
+    commitsTotal: () => Promise.resolve(null),
+    github: gh.github,
+  });
+  const base = await startTestServer(t, { deepen, gh });
+  const clone = `${base}/api/storage/clone/corp/tools`;
+  const missing = await fetch(clone);
+  assert.equal(missing.status, 404);
+  assert.equal((await json<{ code: string }>(missing)).code, "clone_missing");
+  const read = `${base}/api/repos/corp/tools/definition`;
+  const none = await fetch(read);
+  assert.equal(none.status, 404);
+  assert.match(await none.text(), /no clone found for corp\/tools/);
+
+  const { separate } = clonePlaces({ host: "github.com", owner: "corp", repo: "tools" });
+  mkdirSync(join(separate, ".."), { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", separate]);
+  assert.equal((await fetch(clone)).status, 200);
+  assert.doesNotMatch(await (await fetch(read)).text(), /no clone found/);
+});
+
 void test("POST …/cancel stops a running download and leaves it resumable", async (t) => {
   const { root } = useTempEnv(t);
   const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 20, prCommits: 3 });
-  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com");
+  const dir = cloneDirFor({ host: "github.com", owner: fixture.owner, repo: fixture.repo });
   mkdirSync(join(dir, ".."), { recursive: true });
   initShallowClone(fixture, dir);
   await fetchPullRequest(

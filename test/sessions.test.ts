@@ -14,7 +14,6 @@ import { execFileSync } from "node:child_process";
 import {
   cacheCloneAt,
   cacheDir,
-  cloneCachePath,
   createSessionManager as createManager,
   mergeRecentPrs,
   parsePrRef,
@@ -26,6 +25,7 @@ import {
   type PrRef,
   type ResolveDeps,
 } from "../src/sessions.ts";
+import { cloneDirFor, clonePlaces } from "../src/cloneLayout.ts";
 import { isPurrBareClone } from "../src/hostStorage.ts";
 import { offlineReviewPayload, parsePrPath, startServer } from "../src/server.ts";
 import { createChangeDispatch, githubChangeId } from "../src/providers/dispatch.ts";
@@ -229,10 +229,10 @@ void test("the clone cache follows XDG_CACHE_HOME, defaulting to ~/.cache", (t) 
   assert.equal(cacheDir(), "/tmp/explicit");
 });
 
-void test("cloneCachePath nests bare clones by owner and repo", (t) => {
+void test("cloneDirFor nests bare clones by owner and repo", (t) => {
   withEnv(t, { XDG_CACHE_HOME: "/tmp/xdg-cache", PURR_CACHE_DIR: undefined });
   assert.equal(
-    cloneCachePath({ owner: "faux-org", repo: "demo" }, "github.com"),
+    cloneDirFor({ host: "github.com", owner: "faux-org", repo: "demo" }),
     join("/tmp/xdg-cache", "purr", "repos", "faux-org", "demo"),
   );
 });
@@ -760,12 +760,12 @@ void test("protectedCacheDirs covers a session mid-open, before any bytes land",
   // before `openFn` has run even one microtask: the "opening" state.
   assert.deepEqual(
     protectedCacheDirs(manager, "github.com"),
-    new Set([cloneCachePath(ref, "github.com")]),
+    new Set(Object.values(clonePlaces({ host: "github.com", owner: "o", repo: "r" }))),
   );
   await opening;
   assert.deepEqual(
     protectedCacheDirs(manager, "github.com"),
-    new Set([cloneCachePath(ref, "github.com")]),
+    new Set(Object.values(clonePlaces({ host: "github.com", owner: "o", repo: "r" }))),
     "still protected once open — it's a LIVE session now",
   );
   manager.invalidate(ref);

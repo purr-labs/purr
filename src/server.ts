@@ -220,6 +220,7 @@ import {
   isManagedCloneDir,
   repoGitDir,
 } from "./hostStorage.ts";
+import { cloneDirFor } from "./cloneLayout.ts";
 import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
@@ -227,7 +228,6 @@ import { stateActionsOf } from "./prStateActions.ts";
 import { createScopeDeps } from "./scopeResolver.ts";
 import {
   cacheDir as getCacheDir,
-  cloneCachePath,
   createOpenFn,
   createSessionManager,
   isKnownAttachmentRepo,
@@ -15160,7 +15160,7 @@ export const startServer = async ({
         }
         if (!deepen) throw new DeepenDisabledError();
         const ref = { owner: owner.toLowerCase(), repo: name.toLowerCase(), number: 0 };
-        const dir = cloneCachePath(ref, account.host().host);
+        const dir = cloneDirFor({ host: account.host().host, owner: ref.owner, repo: ref.repo });
         const repo = `${ref.owner}/${ref.repo}`;
         // 404, never a clone: the cache dir either exists or this repo has
         // never been opened on this machine, and a poll must not create it.
@@ -15225,7 +15225,6 @@ export const startServer = async ({
         }
         const owner = ownerRaw.toLowerCase();
         const repo = repoRaw.toLowerCase();
-        const ref = { owner, repo, number: 0 };
         // The clone as selected: a ready session's, the cache slot, the working directory or a
         // saved path.
         const select = async (): Promise<string | null> => {
@@ -15241,7 +15240,7 @@ export const startServer = async ({
             }
           }
           if (!selected) {
-            const cacheDir = cloneCachePath(ref, account.host().host);
+            const cacheDir = cloneDirFor({ host: account.host().host, owner, repo });
             if (existsSync(cacheDir)) {
               selected = cacheDir;
             } else if (matchingRefs[0]) {

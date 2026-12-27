@@ -25,7 +25,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { initShallowClone, makeScratchRemote, scratchGit } from "./helpers/scratchRemote.ts";
 import { fetchPullRequest } from "../src/git.ts";
-import { cloneCachePath } from "../src/sessions.ts";
+import { cloneDirFor } from "../src/cloneLayout.ts";
 
 const BIN = fileURLToPath(new URL("../bin/purr.ts", import.meta.url));
 
@@ -127,7 +127,7 @@ const startPurr = async (t: TestContext, label: string): Promise<PurrProcess> =>
   t.after(() => {
     process.env.PURR_CACHE_DIR = previousCache;
   });
-  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com");
+  const dir = cloneDirFor({ host: "github.com", owner: fixture.owner, repo: fixture.repo });
   mkdirSync(join(dir, ".."), { recursive: true });
   initShallowClone(fixture, dir);
   await fetchPullRequest(

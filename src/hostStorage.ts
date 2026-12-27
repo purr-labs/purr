@@ -71,6 +71,17 @@ export const storageRoot = (
   }
 };
 
+/**
+ * The two directories purr's clones are under (`cloneLayout.ts` says which clone is where):
+ * `repos` with each clone's usual place, and one for the clones that could nest there. No host's
+ * cache directory can have the second name (a host name holds no `_`), and an older purr, which
+ * looks for clones in `repos` alone, never touches it.
+ */
+export const cloneRoots = (): { usual: string; separate: string } => ({
+  usual: join(cacheDir(), "repos"),
+  separate: join(cacheDir(), "_clones"),
+});
+
 export const hasLegacyData = (): boolean => {
   const sDir = stateDir();
   if (existsSync(sDir)) {
@@ -142,9 +153,19 @@ export const isPurrBareClone = (dir: string): boolean => {
   }
 };
 
+/** Whether the canonical `real` is strictly inside the directory `root`, which may not exist. */
+const isInsideRoot = (root: string, real: string): boolean => {
+  try {
+    const rel = relative(realpathSync(root), real);
+    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Whether `dir` is a clone purr itself created — i.e. it resolves to
- * something under `cacheDir()/repos` and matches purr's bare clone shape.
+ * something under one of `cloneRoots()` and matches purr's bare clone shape.
  * A cwd clone, a saved `repoPath`, and a cache slot the user symlinked to their
  * own clone all answer false.
  */
@@ -152,10 +173,8 @@ export const isManagedCloneDir = (dir: string): boolean => {
   try {
     if (lstatSync(dir).isSymbolicLink()) return false;
     const real = realpathSync(dir);
-    const root = realpathSync(join(cacheDir(), "repos"));
-    const rel = relative(root, real);
-    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
-    return isPurrBareClone(real);
+    const { usual, separate } = cloneRoots();
+    return (isInsideRoot(usual, real) || isInsideRoot(separate, real)) && isPurrBareClone(real);
   } catch {
     // Either doesn't exist yet — in which case nothing purr owns is there.
     return false;

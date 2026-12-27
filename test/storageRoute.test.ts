@@ -2,7 +2,7 @@
 // PUT /api/storage/policy, POST /api/storage/gc) against the REAL server
 // (startServer), same scratch-origin shape as checksRoute.test.ts's smoke
 // test — except the PR's clone lives AT its cache path
-// (`sessions.ts#cloneCachePath`), so opening the session protects it for
+// (`cloneLayout.ts#cloneDirFor`), so opening the session protects it for
 // real, the same way `bin/purr.ts`'s server does.
 
 import { test } from "node:test";
@@ -20,7 +20,7 @@ import { writeStateFile } from "./helpers/stateFile.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import { cloneCachePath } from "../src/sessions.ts";
+import { cloneDirFor } from "../src/cloneLayout.ts";
 import { createStorageJanitor, DEFAULT_POLICY } from "../src/storage.ts";
 import type { GcResult, SessionPayload, StoragePayload, StoragePolicy } from "@purr/api-types";
 import { createDisposerScope } from "../src/cache.ts";
@@ -56,7 +56,7 @@ const useTempEnv = (t: TestContext): { root: string; stateDir: string; cacheDir:
 };
 
 /**
- * A real bare-ish scratch clone at EXACTLY `cloneCachePath({owner, repo})`
+ * A real bare-ish scratch clone at EXACTLY `cloneDirFor({host, owner, repo})`
  * — resolveRepoDir's saved-session branch (`repoPath` set below) resolves
  * straight to it, no `gh repo clone` needed, so a session for it is real
  * AND lives where the janitor actually looks. Backdated at the end (dir
@@ -93,7 +93,7 @@ const makeSessionClone = (
   const headOid = git(scratchDir, "rev-parse", "HEAD");
   git(scratchDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
   git(scratchDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
-  const cloneDir = cloneCachePath({ owner, repo }, "github.com");
+  const cloneDir = cloneDirFor({ host: "github.com", owner, repo });
   mkdirSync(join(cloneDir, ".."), { recursive: true });
   execFileSync("git", ["clone", "-q", "--bare", originDir, cloneDir], {
     stdio: ["ignore", "ignore", "ignore"],
@@ -105,7 +105,7 @@ const makeSessionClone = (
 
 /** An idle candidate with no session, no `gh` involved: just a directory with an old FETCH_HEAD and bare repo shape. */
 const makeIdleClone = (cacheDir: string, owner: string, repo: string): string => {
-  const dir = makeBareSlot(cloneCachePath({ owner, repo }, "github.com"));
+  const dir = makeBareSlot(cloneDirFor({ host: "github.com", owner, repo }));
   const fetchHead = join(dir, "FETCH_HEAD");
   writeFileSync(fetchHead, "deadbeef\t\tbranch 'main' of https://github.com/x/y\n");
   const old = daysAgo(90);

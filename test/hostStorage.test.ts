@@ -9,7 +9,7 @@ import { storageRoot, stateDir, importLegacy, hasLegacyData } from "../src/hostS
 import { save as saveState, load as loadState, lockFileFor, ownerFileFor } from "../src/state.ts";
 import { saveOutbox, loadOutbox, addEntry, computeHeldOutbox } from "../src/outbox.ts";
 import { onlySignedIn } from "./helpers/accountFakes.ts";
-import { cloneCachePath } from "../src/sessions.ts";
+import { cloneDirFor } from "../src/cloneLayout.ts";
 import { sessionCacheFile } from "../src/sessionCache.ts";
 import { scanCache, assertEvictable, applyPlan, planEvictionAll } from "../src/storage.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
@@ -106,8 +106,8 @@ void test("opening the same o/r#1 on github.com and on a GHES host (fake account
   );
 
   // 3. Clone dirs
-  const ghClone = cloneCachePath({ owner: "o", repo: "r" }, ghHost);
-  const ghesClone = cloneCachePath({ owner: "o", repo: "r" }, ghesHost);
+  const ghClone = cloneDirFor({ host: ghHost, owner: "o", repo: "r" });
+  const ghesClone = cloneDirFor({ host: ghesHost, owner: "o", repo: "r" });
   assert.equal(ghClone, join(cache, "repos", "o", "r"));
   assert.equal(ghesClone, join(cache, "repos", "ghes.internal", "o", "r"));
 
