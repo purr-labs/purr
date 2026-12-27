@@ -523,6 +523,21 @@ void test("hints stored while two identities could act stop counting once an acc
   assert.equal(s.hook.contextOf(ref3), s.identities.default, "the stored hint kept counting");
 });
 
+void test("a hint sent while one identity is stored is dropped, not kept for when a second one is", async (t) => {
+  const { s } = await startHinting(t, "purr-hints-one-stored-");
+  const { settings } = s.gh.account;
+  const both = settings.get();
+  settings.set(withoutIdentity(both, hubot.userId));
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
+
+  // hubot is stored and live now, and the window has sent nothing since.
+  settings.set(both);
+  const hubotCtx = await hubotLive(s);
+  assert.equal(hubotCtx.account.state().kind, "signed-in");
+  assert.equal(s.hook.contextOf(ref3), s.identities.default);
+  assert.equal(await stripTitle(s, 3), "PR 3 as octocat");
+});
+
 void test("heldBy follows a hint as contextOf does", async (t) => {
   const gh = fakeGitHub(t, { others: [hubot] });
   await gh.account.ready;

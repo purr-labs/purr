@@ -20,7 +20,11 @@ export interface TabHint {
 export interface HostAnswers extends PrTextHost {
   /** How the host serves its PR `id`. */
   describe(id: GitHubChangeId): ChangeDescription;
-  /** The tab strip shows `refs`, and none of the host's other PRs. */
+  /**
+   * A tab strip shows `refs`: each is open from now, or for longer. Nothing is said of the host's
+   * other PRs: another window may show them, and one no request names any more stops being open
+   * after a while.
+   */
   noteOpen(refs: PrRef[]): void;
   /**
    * The activity of each PR `asked`, by its locator, as last observed: nothing is asked of the
@@ -31,7 +35,10 @@ export interface HostAnswers extends PrTextHost {
     asked: readonly AskedPr[],
     active: PrRef | null | undefined,
   ): Record<string, PrActivityPayload>;
-  /** The tab identities of the PRs `asked`, keyed as each was asked for. */
+  /**
+   * The tab identities of the PRs `asked`, keyed as each was asked for. A tab strip asks, so they
+   * are noted as open too (`noteOpen`).
+   */
   identity(asked: readonly AskedPr[]): Promise<PrIdentitiesPayload>;
   /**
    * After a presence update of `window`: its tabs' identities on this host become `hints` (one
