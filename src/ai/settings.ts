@@ -15,8 +15,8 @@ import {
   AI_EFFORTS,
   AI_VENDORS,
   type AiAgentChange,
-  type AiAgentId,
   type AiAnswerer,
+  type AiApiEffort,
   type AiChoice,
   type AiChosenPayload,
   type AiProviderId,
@@ -48,6 +48,7 @@ import {
   type AgentPreset,
 } from "./agents/presets.ts";
 import { programPath } from "./agents/programs.ts";
+import { choiceProblem, isAgent, isProvider, providerId } from "./answerer.ts";
 import { tryProvider, type AiProvider } from "./providers/provider.ts";
 import { AiRefusedError } from "./refusal.ts";
 import { traceOf } from "./trace.ts";
@@ -88,11 +89,9 @@ const API_PROVIDERS: Readonly<Record<AiVendor, { name: string; models: string[] 
 };
 
 /** How much thought a model over an API gives an answer, unless the user says. */
-const API_EFFORT = "medium";
+const API_EFFORT: AiApiEffort = "medium";
 
 const VERSION = 2;
-
-const providerId = z.enum([...AI_VENDORS, ...AI_AGENTS]);
 
 const perVendor = z.partialRecord(z.enum(AI_VENDORS), z.string()).catch({});
 
@@ -145,8 +144,6 @@ const nothingSaved = (): Saved => ({
   agents: {},
 });
 
-const isAgent = (id: AiProviderId): id is AiAgentId => AI_AGENTS.some((agent) => agent === id);
-
 const commandOf = ({ agents }: Saved, { id, command }: AgentPreset): string =>
   agents[id]?.command ?? command;
 
@@ -180,19 +177,6 @@ const decode = (raw: unknown): Saved | "newer" => {
   }
   const later = z.object({ version: z.number().gt(VERSION) }).safeParse(raw);
   return later.success ? "newer" : nothingSaved();
-};
-
-const isProvider = (id: string): id is AiProviderId => providerId.safeParse(id).success;
-
-/** Agents name some of their models with brackets. */
-const isName = (name: string): boolean => /^[\w.:@/[\]-]{1,100}$/.test(name);
-
-/** Why `choice` cannot be one for `id`. */
-const choiceProblem = (id: AiProviderId, { model, effort }: AiChoice): string | null => {
-  if (typeof model === "string" && !isName(model)) return "This is not a model's name.";
-  if (typeof effort !== "string") return null;
-  const known = isAgent(id) ? isName(effort) : AI_EFFORTS.some((one) => one === effort);
-  return known ? null : "This is not an effort it knows.";
 };
 
 /** What is saved of a choice once `change` is made to it. */
@@ -386,11 +370,20 @@ export const createAiSettings = (
 
   const agentOf = async (preset: AgentPreset, command: string): Promise<AiProvider> => {
     const { agentProvider } = await import("./providers/acp.ts");
+    const stands = (): boolean => {
+      const settings = saved();
+      return commandOf(settings, preset) === command && whyNotStart(settings, preset) === null;
+    };
     return agentProvider({
       name: preset.name,
       signIn: preset.signIn,
-      launch: async (given) =>
-        launchOf(preset, command, { ...given, path: await unlessOver(agentPath(), given.signal) }),
+      stands,
+      launch: async ({ mustStand, ...given }) => {
+        const found = await unlessOver(agentPath(), given.signal);
+        // That can take a while, and what comes now runs programs.
+        mustStand();
+        return await launchOf(preset, command, { ...given, path: found });
+      },
       asksForTools: !isRestricted(preset, command),
       slowTools: preset.slowTools ?? false,
       idle,
@@ -402,10 +395,10 @@ export const createAiSettings = (
    * command confirmed. They are read once, so that what starts is what was checked.
    */
   const providerOf = async (
-    { provider, model }: AiAnswerer,
+    { provider, model, effort }: AiAnswerer,
     settings: Saved,
   ): Promise<AiProvider | null> => {
-    if (!isAgent(provider)) return await vendorOf(provider, model ?? "", settings);
+    if (!isAgent(provider)) return await vendorOf(provider, { model, effort }, settings);
     const preset = presetOf(provider);
     if (whyNotStart(settings, preset) !== null) return null;
     return await agentOf(preset, commandOf(settings, preset));
@@ -413,7 +406,7 @@ export const createAiSettings = (
 
   const vendorOf = async (
     vendor: AiVendor,
-    model: string,
+    { model, effort }: Pick<AiAnswerer, "model" | "effort">,
     settings: Saved,
   ): Promise<AiProvider | null> => {
     const id = settings.keys[vendor];
@@ -425,7 +418,8 @@ export const createAiSettings = (
     return apiProvider({
       vendor,
       name: API_PROVIDERS[vendor].name,
-      model,
+      model: model ?? "",
+      effort: AI_EFFORTS.find((one) => one === effort) ?? API_EFFORT,
       key,
       stands: () => saved().keys[vendor] === id,
       ...(options.fetch ? { fetch: options.fetch } : {}),

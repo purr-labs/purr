@@ -52,6 +52,10 @@ const chosenProvider = async (settings: AiSettings): Promise<AiProvider | null> 
   return answerer && (await settings.provider(answerer));
 };
 
+/** What `provider` asks for. */
+const modelOf = (provider: AiProvider | null) =>
+  provider?.open({ instructions: "", tools: [] }).answering().model;
+
 const agentOf = async (settings: AiSettings, id: AiAgentId): Promise<AiAgentInfo> => {
   const { providers } = await settings.payload();
   const found = providers.find((one) => one.kind === "agent" && one.id === id);
@@ -92,10 +96,7 @@ void test("the first key chooses its provider; it is kept out of the file and th
   assert.equal(statSync(join(dir, "ai.json")).mode & 0o777, 0o600);
   // Another purr, or this one started again.
   assert.deepEqual(await apiOf(open()), payload);
-  assert.equal(
-    (await chosenProvider(open()))?.name,
-    `Anthropic (${payload.providers[0]?.models[0]})`,
-  );
+  assert.equal((await chosenProvider(open()))?.name, "Anthropic");
 });
 
 void test("without a keychain the key is in a file only the user can read, and it says so", async (t) => {
@@ -120,8 +121,8 @@ void test("a provider stands until its key is replaced or removed, by any purr",
   assert.equal(first.stands(), false);
   await settings.update({ provider: "anthropic" });
   const second = await chosenProvider(settings);
-  assert.equal(second?.name, "Anthropic (claude-haiku-5-5)");
-  assert.equal(second.stands(), true);
+  assert.equal(modelOf(second), "claude-haiku-5-5");
+  assert.equal(second?.stands(), true);
 
   await open().removeKey("anthropic");
   assert.equal(second.stands(), false);
@@ -326,7 +327,7 @@ void test("a feature's own answerer wins, and an unrelated change keeps it", asy
   const later = open();
   assert.deepEqual(later.answerer("walk"), TERRA);
   assert.equal(later.answerer("ask")?.provider, "anthropic");
-  assert.equal((await later.provider(TERRA))?.name, "OpenAI (gpt-6.1-terra)");
+  assert.equal(modelOf(await later.provider(TERRA)), "gpt-6.1-terra");
   await later.update({ choices: { openai: { model: "gpt-6-luna" } } });
   assert.deepEqual(open().answerer("walk"), TERRA);
 });
@@ -614,18 +615,46 @@ void test("an agent that is not confirmed is never started, chosen or not", asyn
   await settings.update({ choices: { openai: { model: "gpt-7" } } });
 });
 
-void test("a provider starts the command that was confirmed, whatever is set since", async (t) => {
-  const { dir, settings } = setUp(t);
-  const ran = join(dir, "ran");
-  const touching = (name: string): string => `/bin/sh -c "touch ${ran}-${name}"`;
-  const custom = { command: touching("first"), confirmed: touching("first") };
-  await settings.update({ provider: "custom", agents: { custom } });
+void test("a command changed since is not started, while its program is looked for or before", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const dir = join(tmpDir(t, "purr-ai-settings-"), "ai");
+  const path = Promise.withResolvers<string>();
+  const looked = Promise.withResolvers<void>();
+  const open = (): AiSettings =>
+    createAiSettings({
+      dir,
+      keychain: createFakeBunSecrets(),
+      path: async () => {
+        looked.resolve();
+        return await path.promise;
+      },
+    });
+  const settings = open();
+  // Even asking it for its version is running it.
+  const bin = tmpDir(t, "purr-ai-bin-");
+  const ran = join(bin, "ran");
+  writeFileSync(join(bin, "copilot"), `#!/bin/sh\n/bin/touch ${ran}\n`, { mode: 0o755 });
+  await settings.update({ provider: "copilot" });
   const provider = await chosenProvider(settings);
   assert.ok(provider);
+  assert.equal(provider.stands(), true);
+  const tried = tryProvider(provider);
+  await looked.promise;
+  // Another purr sets another one meanwhile.
+  const other = { command: "/bin/true", confirmed: "/bin/true" };
+  await open().update({ agents: { copilot: other } });
+  assert.equal(provider.stands(), false);
+  path.resolve(bin);
+  assert.deepEqual(await tried, {
+    ok: false,
+    message: "The command that starts GitHub Copilot was changed.",
+  });
+  assert.equal(existsSync(ran), false);
+  // Set back, it is the same one again.
+  await settings.update({ agents: { copilot: { command: "" } } });
+  assert.equal(provider.stands(), true);
   await settings.update({ provider: null });
-  await settings.update({ agents: { custom: { command: touching("second") } } });
-  assert.equal((await tryProvider(provider)).ok, false);
-  assert.deepEqual([existsSync(`${ran}-first`), existsSync(`${ran}-second`)], [true, false]);
+  assert.equal(provider.stands(), true, "whoever is chosen, it is the same command");
 });
 
 void test("a stop does not wait for the user's shell to say where programs are", async (t) => {

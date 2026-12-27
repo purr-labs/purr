@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { AiVendor } from "@purr/api-types";
+import type { AiApiEffort, AiVendor } from "@purr/api-types";
 
 import { apiProvider, pinnedTo } from "../src/ai/providers/api.ts";
 import {
@@ -53,13 +53,20 @@ const readTool = (call: (input: unknown, signal: AbortSignal) => Promise<ToolAns
 const open = (
   vendor: AiVendor,
   rounds: FakeRound[],
-  options: { tool?: Tool; fetch?: typeof fetch; model?: string; stands?: () => boolean } = {},
+  options: {
+    tool?: Tool;
+    fetch?: typeof fetch;
+    model?: string;
+    effort?: AiApiEffort;
+    stands?: () => boolean;
+  } = {},
 ): { session: ProviderSession; requests: FakeRequest[] } => {
   const api = fakeModelApi(vendor, rounds);
   const provider = apiProvider({
     vendor,
     name: NAMES[vendor],
     model: options.model ?? MODELS[vendor],
+    effort: options.effort ?? "medium",
     key: KEY,
     stands: options.stands ?? (() => true),
     fetch: options.fetch ?? api.fetch,
@@ -132,6 +139,20 @@ for (const vendor of ["anthropic", "openai"] as const) {
         outputTokens: 20,
       });
       assert.equal(requests.length, 2);
+    });
+
+    void it("asks for the effort chosen, and says what it answers with", async () => {
+      const { session, requests } = open(vendor, [{ text: "Hi." }], { effort: "low" });
+      const model = MODELS[vendor];
+      assert.deepEqual(session.answering(), {
+        model,
+        modelName: model,
+        effort: "low",
+        effortName: "low",
+      });
+      await ask(session, "Hi?");
+      const { output_config, reasoning } = requests[0]?.body ?? {};
+      assert.deepEqual(vendor === "anthropic" ? output_config : reasoning, { effort: "low" });
     });
 
     void it("sends each request on from the one before, reasoning included", async () => {
@@ -234,6 +255,7 @@ for (const vendor of ["anthropic", "openai"] as const) {
         await assert.rejects(ask(session, "Hi?"), (error: unknown) => {
           assert.ok(error instanceof ProviderError);
           assert.match(error.message, expected);
+          if (/no model/.test(error.message)) assert.equal(error.code, "no-model");
           assert.ok(error.message.includes(name), error.message);
           assert.doesNotMatch(error.message, /vendor words|sk-secret/);
           return true;

@@ -25,6 +25,7 @@ import { createPrOwners } from "../src/prOwners.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
 import { pageSecretOf, startServer } from "../src/server.ts";
 import { withEnv } from "./helpers/env.ts";
+import { fakeAgentCommand } from "./helpers/fakeAcpAgent.ts";
 import {
   aborted,
   askFeature,
@@ -170,7 +171,14 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
       id: started.conversation,
       feature: "ask",
       subject: { path: "file.txt", line: 2 },
-      provider: "Fake",
+      answeredBy: {
+        provider: "custom",
+        name: "Fake",
+        model: null,
+        modelName: null,
+        effort: null,
+        effortName: null,
+      },
       snapshotId: page.session.snapshotId,
       resolution: page.session.identities?.head,
       scope: null,
@@ -549,6 +557,51 @@ void test("setting up a key: from nobody to an answer, and the key is never seen
 
   const log = logged.flatMap(({ mock }) => mock.calls.map((call) => String(call.arguments)));
   assert.doesNotMatch([...said, ...log].join("\n"), /sk-ant/);
+});
+
+void test("a start may name who answers, as a provider this purr knows", async (t) => {
+  const { api, page, send } = await settingsServer(t, [{ text: "It adds." }]);
+  const named = (answerer: unknown) => page.send("POST", page.at, page.asking({ answerer }));
+  for (const wrong of [
+    { provider: "someone", model: null, effort: null },
+    { provider: "anthropic", model: "a b", effort: null },
+    { provider: "anthropic", model: null, effort: "huge" },
+    { provider: "anthropic" },
+  ]) {
+    assert.equal((await named(wrong)).status, 400);
+  }
+  const haiku = { provider: "anthropic", model: "claude-haiku-5-5", effort: "low" };
+  await refusedAs(await named(haiku), 409, "ai-not-set-up");
+  await ok(await send("PUT", "key", { provider: "anthropic", key: "sk-ant-api03-0123456789abcd" }));
+  // Somebody else is chosen for whatever names nobody.
+  await ok(await send("PUT", "settings", { provider: "claude-code" }));
+  const started = await ok<AiStarted>(await named(haiku));
+  assert.equal(text(await recordsOf(await page.stream(started))), "It adds.");
+  assert.equal(api.requests[0]?.body.model, "claude-haiku-5-5");
+  const read = await ok<AiConversation>(await page.send("GET", `/${started.conversation}`));
+  assert.deepEqual(read.answeredBy, {
+    provider: "anthropic",
+    name: "Anthropic",
+    model: "claude-haiku-5-5",
+    modelName: "claude-haiku-5-5",
+    effort: "low",
+    effortName: "low",
+  });
+});
+
+void test("a command changed in settings stops the answer of the one before", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { page, send } = await settingsServer(t, []);
+  const set = (command: string) =>
+    send("PUT", "settings", {
+      provider: "custom",
+      agents: { custom: { command, confirmed: command } },
+    });
+  await ok(await set(fakeAgentCommand("silent")));
+  const streaming = await page.stream(await page.start());
+  await ok(await set(fakeAgentCommand()));
+  await assert.rejects(streaming.text());
+  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
 });
 
 void test("who answers is told for no account, refused or not", async (t) => {

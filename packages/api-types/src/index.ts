@@ -5723,10 +5723,24 @@ export type AiTurnRecord = (AiPart | { kind: "end"; outcome: AiOutcome }) & { se
 /** `stopping`: asked to stop, and the model has not let go yet. */
 export type AiTurnState = "running" | "stopping" | "ended";
 
+/**
+ * Who answered a turn, with the names it had then: those of the model and effort are null while
+ * it has not said. `provider` may be one this purr does not know.
+ */
+export interface AiAnsweredBy {
+  provider: string;
+  name: string;
+  model: string | null;
+  modelName: string | null;
+  effort: string | null;
+  effortName: string | null;
+}
+
 export interface AiTurn {
   id: string;
   /** What the reader asked; null for the first turn, which the feature asks. */
   question: string | null;
+  answeredBy: AiAnsweredBy;
   state: AiTurnState;
   /** What it produced up to `lastSeq`, text that came in pieces joined under its last one's `seq`. */
   records: AiTurnRecord[];
@@ -5746,8 +5760,8 @@ export interface AiConversationSummary extends AiView {
   id: string;
   feature: string;
   subject: unknown;
-  /** Who answers, by name. */
-  provider: string;
+  /** Who answers: as its last turn has it. */
+  answeredBy: AiAnsweredBy;
   /** Why it takes no more replies, for the reader; null while it does. */
   over: string | null;
   /** The turn in progress, if any. */
@@ -5779,6 +5793,8 @@ export interface AiStartBody {
   /** The resolution token of the view on screen. */
   resolution: string;
   scope?: string;
+  /** Who answers; without it, whoever is chosen in the settings. */
+  answerer?: AiAnswerer;
 }
 
 /** What `explain` is asked about: some lines of a file, on one side of the change. */
@@ -5825,6 +5841,7 @@ export type AiProviderId = AiVendor | AiAgentId;
 
 /** How much thought a model asked over an API gives an answer. An agent has names of its own. */
 export const AI_EFFORTS = ["low", "medium", "high"] as const;
+export type AiApiEffort = (typeof AI_EFFORTS)[number];
 
 /** Who answers. A model or effort that is null is the provider's own setting. */
 export interface AiAnswerer {

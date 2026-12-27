@@ -7,6 +7,8 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import type {
+  AiAnsweredBy,
+  AiAnswerer,
   AiConversation,
   AiConversationSummary,
   AiOutcome,
@@ -60,6 +62,8 @@ export interface StartRequest {
   feature: string;
   subject: unknown;
   view: AiView;
+  /** Who answers; without it, whoever is chosen for the feature. */
+  answerer?: AiAnswerer | undefined;
   /**
    * The view asked about, checked to be the one the page showed. Its revisions are what the
    * conversation keeps, so a change that moves on after this is no reason to refuse it.
@@ -154,6 +158,7 @@ const REVISION_GONE =
 interface Turn {
   id: string;
   question: string | null;
+  answeredBy: AiAnsweredBy;
   state: AiTurnState;
   /** A record's `seq` is its place here, from 1. */
   records: AiTurnRecord[];
@@ -174,6 +179,8 @@ interface Turn {
 /** What a start id began, or, `joined`, what already ran when it asked the same. */
 interface Start {
   asked: string;
+  /** Who was to answer: the same question to another one is not the same. Null for a reply. */
+  by: string | null;
   started: Promise<AiStarted> | AiStarted;
   joined: boolean;
 }
@@ -186,6 +193,7 @@ interface ConversationState {
   view: AiView;
   repo: RepoSides;
   limits: ConversationLimits;
+  answerer: AiAnswerer;
   provider: AiProvider;
   turns: Turn[];
   /** The turn that has not ended. */
@@ -231,19 +239,28 @@ const nextRecord = (turn: Turn, part: Unnumbered): { record: AiTurnRecord; size:
   return { record, size: JSON.stringify(record).length + 1 };
 };
 
+/** Who answers it, as it says now. */
+const answeredBy = ({ answerer, provider, session }: Conversation): AiAnsweredBy => ({
+  provider: answerer.provider,
+  name: provider.name,
+  ...session.answering(),
+});
+
 const summaryOf = (conversation: Conversation): Omit<AiConversationSummary, "running"> => ({
   id: conversation.id,
   feature: conversation.feature.id,
   subject: conversation.subject,
-  provider: conversation.provider.name,
+  answeredBy: conversation.turns.at(-1)?.answeredBy ?? answeredBy(conversation),
   ...conversation.view,
   over: conversation.over,
 });
 
 export const createAiConversations = (options: {
   features: readonly Feature[];
-  /** Who answers a conversation started now; null when none is set up. */
-  provider: () => Promise<AiProvider | null> | AiProvider | null;
+  /** Who is chosen to answer a feature now; null when nobody is. */
+  answerer: (feature: string) => AiAnswerer | null;
+  /** That one, ready to be asked; null when it cannot be. */
+  provider: (answerer: AiAnswerer) => Promise<AiProvider | null>;
   ceilings?: Partial<ConversationCeilings>;
 }): AiConversations => {
   const ceilings = { ...CEILINGS, ...options.ceilings };
@@ -416,7 +433,10 @@ export const createAiConversations = (options: {
         signal: turn.stopping.signal,
       });
       // Read to its end even once stopped: only that says nothing of the turn runs any more.
-      for await (const event of events) emit(conversation, turn, event);
+      for await (const event of events) {
+        turn.answeredBy = answeredBy(conversation);
+        emit(conversation, turn, event);
+      }
       // The answer is whole: from here on it can no longer take too much time.
       clearTimeout(deadline);
       if (turn.state === "running") await findPlaces(conversation, turn);
@@ -425,6 +445,7 @@ export const createAiConversations = (options: {
     }
     clearTimeout(deadline);
     clearTimeout(turn.unwatched);
+    turn.answeredBy = answeredBy(conversation);
     release();
     // Cuts its followers when its owner went and nothing noticed: they are not told how it ended.
     standing(conversation);
@@ -445,6 +466,7 @@ export const createAiConversations = (options: {
     const turn: Turn = {
       id: randomUUID(),
       question,
+      answeredBy: answeredBy(conversation),
       state: "running",
       records: [],
       followers: new Set(),
@@ -534,12 +556,12 @@ export const createAiConversations = (options: {
     };
   };
 
-  const begin = async (request: StartRequest): Promise<AiStarted> => {
+  const begin = async (request: StartRequest, answerer: AiAnswerer | null): Promise<AiStarted> => {
     const feature = options.features.find(({ id }) => id === request.feature);
     if (feature === undefined) throw new AiRefusedError("ai-unknown-feature");
     const { subject, begin: beginFeature } = feature.read(request.subject);
-    const provider = await options.provider();
-    if (provider === null) throw new AiRefusedError("ai-not-set-up");
+    const provider = answerer && (await options.provider(answerer));
+    if (answerer === null || provider === null) throw new AiRefusedError("ai-not-set-up");
     const prepared = await request.prepare();
     const { instructions, prompt, tools = [] } = await beginFeature(prepared);
     // Nothing is awaited from here until the turn runs.
@@ -563,6 +585,7 @@ export const createAiConversations = (options: {
         tokens: least("tokens"),
         turns: least("turns"),
       },
+      answerer,
       provider,
       turns: [],
       running: null,
@@ -603,14 +626,15 @@ export const createAiConversations = (options: {
 
   /**
    * The same question of the same owner while it is still being answered for the first time: a key
-   * held down, a second click or another window asks nothing new, whatever start id it sends.
+   * held down, a second click or another window asks nothing new, whatever start id it sends. Not
+   * so when somebody else would answer it by now.
    */
   const underWay = (
     owner: ConversationOwner,
-    asked: string,
+    { asked, by }: Pick<Start, "asked" | "by">,
   ): Promise<AiStarted> | AiStarted | null => {
     for (const [key, one] of starts) {
-      if (one.asked !== asked || !key.startsWith(startKey(owner, ""))) continue;
+      if (one.asked !== asked || one.by !== by || !key.startsWith(startKey(owner, ""))) continue;
       if (!("conversation" in one.started)) return one.started;
       const conversation = conversations.get(one.started.conversation);
       if (conversation === undefined || !standing(conversation)) continue;
@@ -650,15 +674,18 @@ export const createAiConversations = (options: {
     start: async (request) => {
       if (closed) throw new AiRefusedError("ai-conversation-gone");
       const key = startKey(request.owner, request.start);
-      const asked = digest([request.feature, request.subject, request.view]);
+      const { feature, subject, view } = request;
+      const asked = digest([feature, subject, view, request.answerer ?? null]);
+      const answerer = request.answerer ?? options.answerer(feature);
+      const by = digest([answerer]);
       const known = begun(key, asked);
-      const running = known === null ? underWay(request.owner, asked) : null;
+      const running = known === null ? underWay(request.owner, { asked, by }) : null;
       const joins = running !== null;
-      const started = known ?? running ?? begin(request);
-      if (known === null) remember(key, { asked, started, joined: joins });
+      const started = known ?? running ?? begin(request, answerer);
+      if (known === null) remember(key, { asked, by, started, joined: joins });
       try {
         const answer = await started;
-        if (known === null) remember(key, { asked, started: answer, joined: joins });
+        if (known === null) remember(key, { asked, by, started: answer, joined: joins });
         // Asked for again, it is what the reader wants to see, whatever was asked in between.
         use(answer);
         return answer;
@@ -682,7 +709,7 @@ export const createAiConversations = (options: {
       }
       makeRoom(text, conversation.limits.chars, conversation);
       const started = beginTurn(conversation, text, text);
-      remember(key, { asked, started, joined: false });
+      remember(key, { asked, by: null, started, joined: false });
       return started;
     },
     stop: (owner, id, turn) => stopTurn(findTurn(find(owner, id), turn), "stopped"),
@@ -701,6 +728,7 @@ export const createAiConversations = (options: {
         turns: conversation.turns.map((turn) => ({
           id: turn.id,
           question: turn.question,
+          answeredBy: turn.answeredBy,
           state: turn.state,
           records: joined(turn.records),
           lastSeq: turn.records.length,

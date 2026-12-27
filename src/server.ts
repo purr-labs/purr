@@ -790,10 +790,8 @@ export const startServerWith = async ({
   const pageSecret = createPageSecret();
   const aiConversations = createAiConversations({
     features: ai?.features ?? [],
-    provider: async () => {
-      const answerer = ai?.settings.answerer() ?? null;
-      return answerer && ((await ai?.settings.provider(answerer)) ?? null);
-    },
+    answerer: (feature) => ai?.settings.answerer(feature) ?? null,
+    provider: async (answerer) => (await ai?.settings.provider(answerer)) ?? null,
   });
   const conversations = createChangeConversations(aiConversations);
   const stopSweeping = owners.onRelease(() => conversations.sweep());

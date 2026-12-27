@@ -30,7 +30,7 @@ export const createAiInstallRoutes = ({
     "GET /api/ai/settings": async (): Promise<AiSettingsPayload> => await aiSettings().payload(),
 
     "PUT /api/ai/settings": async (_url, body): Promise<AiSettingsPayload> => {
-      await aiSettings().update(settingsBodyOf(body));
+      await aiSettings().update(settingsBodyOf(body)).finally(sweep);
       return await aiSettings().payload();
     },
 

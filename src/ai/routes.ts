@@ -18,9 +18,25 @@ import {
 import { z } from "zod";
 
 import { BadRequest } from "../scope.ts";
+import { choiceProblem, providerId } from "./answerer.ts";
 import type { AiConversations, ConversationOwner } from "./conversations.ts";
 
 const startId = z.string().regex(/^[\w-]{8,100}$/);
+
+const vendor = z.enum(AI_VENDORS);
+
+const agent = z.enum(AI_AGENTS);
+
+const answerer = z
+  .strictObject({
+    provider: providerId,
+    model: z.string().nullable(),
+    effort: z.string().nullable(),
+  })
+  .superRefine((named, context) => {
+    const problem = choiceProblem(named.provider, named);
+    if (problem !== null) context.addIssue({ code: "custom", message: problem });
+  });
 
 const startBody: z.ZodType<AiStartBody> = z.strictObject({
   start: startId,
@@ -28,6 +44,7 @@ const startBody: z.ZodType<AiStartBody> = z.strictObject({
   subject: z.unknown(),
   resolution: z.string(),
   scope: z.string().min(1).optional(),
+  answerer: answerer.optional(),
 });
 
 const replyBody: z.ZodType<AiReplyBody> = z.strictObject({
@@ -35,17 +52,11 @@ const replyBody: z.ZodType<AiReplyBody> = z.strictObject({
   text: z.string().trim().min(1).max(MAX_AI_QUESTION_CHARS),
 });
 
-const vendor = z.enum(AI_VENDORS);
-
-const agent = z.enum(AI_AGENTS);
-
-const provider = z.enum([...AI_VENDORS, ...AI_AGENTS]);
-
 const settingsBody = z.strictObject({
-  provider: provider.nullable().optional(),
+  provider: providerId.nullable().optional(),
   choices: z
     .partialRecord(
-      provider,
+      providerId,
       z.strictObject({
         model: z.string().nullable().optional(),
         effort: z.string().nullable().optional(),
@@ -69,7 +80,7 @@ const keyBody: z.ZodType<AiKeyBody> = z.strictObject({ provider: vendor, key: z.
 const vendorBody: z.ZodType<AiVendorBody> = z.strictObject({ provider: vendor });
 
 const providerBody: z.ZodType<AiProviderBody> = z.strictObject({
-  provider,
+  provider: providerId,
   expected: z.string().optional(),
 });
 

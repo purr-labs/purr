@@ -52,11 +52,15 @@ export interface AgentProviderOptions {
   name: string;
   /** What the user does when it is not signed in. */
   signIn: string;
+  /** Whether what `launch` starts is still what the user has set and allowed. */
+  stands: () => boolean;
   /** What to start, for tools of these names, in this folder. */
   launch: (given: {
     tools: readonly string[];
     folder: string;
     signal: AbortSignal;
+    /** Throws once `stands` is false: to call before anything is run. */
+    mustStand: () => void;
   }) => Promise<AgentLaunch>;
   /** Whether it asks before it calls purr's tools, not being told that it may. */
   asksForTools: boolean;
@@ -164,7 +168,7 @@ const usageOf = (response: unknown): ProviderEvent | null => {
 };
 
 const openSession = (
-  { name, signIn, launch, asksForTools, slowTools, idle }: AgentProviderOptions,
+  { name, signIn, stands, launch, asksForTools, slowTools, idle }: AgentProviderOptions,
   { instructions, tools }: Parameters<AiProvider["open"]>[0],
 ): ProviderSession => {
   const toolNames = tools.map((tool) => tool.name);
@@ -192,6 +196,12 @@ const openSession = (
       "not-started",
     );
 
+  /** Asked right before anything is started, or told to the agent: both can take a while to get to. */
+  const mustStand = (): void => {
+    if (stands()) return;
+    throw new ProviderError(`The command that starts ${name} was changed.`, "removed");
+  };
+
   const notHeld = (): ProviderError =>
     new ProviderError(
       `purr could not limit ${name} to purr's own tools, so it stopped it.`,
@@ -215,15 +225,18 @@ const openSession = (
     try {
       const folder = await mkdtemp(join(tmpdir(), "purr-agent-"));
       ends.push(() => rm(folder, { recursive: true, force: true }));
+      mustStand();
       const { program, args, env, meta, mode } = await launch({
         tools: toolNames,
         folder,
         signal: over,
+        mustStand,
       });
       over.throwIfAborted();
       const server = await serveTools(tools.map(remembered));
       ends.push(server.close);
       over.throwIfAborted();
+      mustStand();
       const agent = startAgent({ program, args, env, cwd: folder });
       ends.push(agent.stop);
       let cancelled = false;
@@ -389,7 +402,7 @@ const openSession = (
     signal,
   }: Parameters<ProviderSession["turn"]>[0]): AsyncGenerator<ProviderEvent> {
     if (signal.aborted) return;
-    if (running?.isAlive() === false) await endRunning();
+    if (running?.isAlive() === false || !stands()) await endRunning();
     if (running !== null) idle.take(running);
     let question = prompt;
     let agent = running;
@@ -406,6 +419,10 @@ const openSession = (
         await endRunning();
         return;
       }
+    }
+    if (!stands()) {
+      await endRunning();
+      mustStand();
     }
     const current = agent;
     const turnSaid = { prompt, answer: "" };
@@ -479,12 +496,16 @@ const openSession = (
   }
 
   // What was said is the conversation's own; the rest is in the agent's process.
-  return { turn, held: () => 0, close: endRunning };
+  return {
+    turn,
+    answering: () => ({ model: null, modelName: null, effort: null, effortName: null }),
+    held: () => 0,
+    close: endRunning,
+  };
 };
 
 export const agentProvider = (options: AgentProviderOptions): AiProvider => ({
   name: options.name,
-  // It was confirmed as it was started; only the user signing out of it ends that.
-  stands: () => true,
+  stands: options.stands,
   open: (opening) => openSession(options, opening),
 });

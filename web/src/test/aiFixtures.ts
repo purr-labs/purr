@@ -3,6 +3,7 @@
 import {
   AI_AGENTS,
   AI_VENDORS,
+  type AiAnsweredBy,
   type AiConversation,
   type AiChosenPayload,
   type AiPart,
@@ -48,11 +49,21 @@ export const makeAiSettings = (over: Partial<AiSettingsPayload> = {}): AiSetting
   ...over,
 });
 
+/** Claude Code with a model it chose itself, which it has not named. */
+export const BY_CLAUDE: AiAnsweredBy = {
+  provider: "claude-code",
+  name: "Claude Code",
+  model: null,
+  modelName: null,
+  effort: null,
+  effortName: null,
+};
+
 export const makeConversation = (over: Partial<AiConversation> = {}): AiConversation => ({
   id: "c1",
   feature: "explain",
   subject: { path: "src/widget.ts", side: "RIGHT", from: 3, to: 5 },
-  provider: "Claude Code",
+  answeredBy: BY_CLAUDE,
   over: null,
   snapshotId: "s",
   scope: null,
@@ -132,7 +143,10 @@ export const fakeAiServer = (): FakeAiServer => {
     const id = `t${String(conversation.turns.length + 1)}`;
     server.conversation = {
       ...conversation,
-      turns: [...conversation.turns, { id, question, state: "running", records: [], lastSeq: 0 }],
+      turns: [
+        ...conversation.turns,
+        { id, question, answeredBy: BY_CLAUDE, state: "running", records: [], lastSeq: 0 },
+      ],
     };
     return json({ conversation: conversation.id, turn: id });
   };

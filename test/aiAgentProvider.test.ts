@@ -39,15 +39,22 @@ const open = (
     slowTools?: boolean;
     meta?: Record<string, unknown>;
     mode?: string;
+    stands?: () => boolean;
+    /** Runs while what to start is found out. */
+    launching?: () => void;
+    command?: string;
   } = {},
 ): { session: ProviderSession; started: () => number } => {
   let started = 0;
   const provider = agentProvider({
     name: "Fake",
     signIn: "Run `fake login`.",
+    stands: options.stands ?? (() => true),
     launch: async () => {
       started += 1;
-      const [program = "", ...args] = wordsOf(fakeAgentCommand(options.start)) ?? [];
+      options.launching?.();
+      const command = options.command ?? fakeAgentCommand(options.start);
+      const [program = "", ...args] = wordsOf(command) ?? [];
       return {
         program,
         args: [...args, ...(options.stubborn ? ["stubborn"] : [])],
@@ -122,6 +129,46 @@ void test("an agent answers with purr's tools, and a reply reaches the same one"
   const { prompts } = await about(session);
   assert.deepEqual(prompts, ["Explain code.\n\nWhat is a? [tool read_file]", "Who? [about]"]);
   assert.equal(started(), 1);
+});
+
+void test("an agent whose command was changed is not asked, whenever that was", async (t) => {
+  const removed = {
+    code: "removed",
+    message: "The command that starts Fake was changed.",
+  };
+  const before = open(t, { stands: () => false });
+  await assert.rejects(ask(before.session, "Hi? [die]"), removed);
+  assert.equal(before.started(), 0);
+  // While what to start is found out: nothing is.
+  const ran = join(tmpDir(t, "purr-ai-ran-"), "ran");
+  let allowed = true;
+  const launching = open(t, {
+    command: `/bin/sh -c "touch ${ran}"`,
+    stands: () => allowed,
+    launching: () => {
+      allowed = false;
+    },
+  });
+  await assert.rejects(ask(launching.session, "Hi?"), removed);
+  assert.equal(existsSync(ran), false);
+  // While its session opens, which takes it 300 ms.
+  let since = Infinity;
+  const opening = open(t, {
+    start: "late-tools",
+    stands: () => {
+      since = Math.min(since, performance.now());
+      return performance.now() - since < 150;
+    },
+  });
+  await assert.rejects(ask(opening.session, "Hi? [die]"), removed);
+  assert.equal(opening.started(), 1);
+  // Between two questions.
+  let standing = true;
+  const { session } = open(t, { stands: () => standing });
+  const { pid } = await about(session);
+  standing = false;
+  await assert.rejects(ask(session, "And now?"), removed);
+  await until(() => !isRunning(pid), "it ended");
 });
 
 void test("nothing is asked before the agent has purr's tools", async (t) => {

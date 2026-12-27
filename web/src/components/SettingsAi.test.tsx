@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiSettingsChange } from "../queries/ai.ts";
 import { queryClient } from "../queryClient.ts";
 import {
+  BY_CLAUDE,
   fakeAiServer,
   makeAiSettings,
   makeConversation,
@@ -174,7 +175,16 @@ describe("Settings → AI", () => {
 
   it("does not keep a key for as long as an answer is being written", async () => {
     server.conversation = makeConversation({
-      turns: [{ id: "t1", question: null, state: "running", records: [], lastSeq: 0 }],
+      turns: [
+        {
+          id: "t1",
+          question: null,
+          answeredBy: BY_CLAUDE,
+          state: "running",
+          records: [],
+          lastSeq: 0,
+        },
+      ],
     });
     resetUi({ pr: fixtureRef });
     renderWithData(<ExplainPanel pr={fixtureRef} />, { client: queryClient });
