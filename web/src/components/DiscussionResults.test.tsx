@@ -193,6 +193,7 @@ const matchOf = (overrides: Partial<ArtifactSearchMatch> = {}): ArtifactSearchMa
   key: "art1",
   fingerprint: makeArtifactVersion().fingerprint,
   line: 12,
+  span: { start: 0, end: 5 },
   excerpt: { text: "retry in artifact", start: 0, end: 5, partial: false },
   context: {
     from: 11,

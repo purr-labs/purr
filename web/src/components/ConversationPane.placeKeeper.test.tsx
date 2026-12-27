@@ -256,7 +256,7 @@ describe("ConversationPane and its place keeper", () => {
           }
         },
       );
-      const find = (): Element | null => document.querySelector("[data-conversation-find]");
+      const find = (): Element | null => document.querySelector("[data-pane-find]");
       let width = 400;
       vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);
       vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);

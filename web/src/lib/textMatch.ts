@@ -5,7 +5,6 @@
 // stays on the main thread, so it fires however busy the worker is. One worker per
 // call, ended when the call settles. Plain text matches in linear time and runs inline.
 import {
-  matchSpans,
   parseSearchQuery,
   queryProblem,
   type MatchSpan,
@@ -13,6 +12,7 @@ import {
   type SearchQuerySpec,
 } from "@purr/search-query";
 
+import { matchEach, type MatchLimits } from "./matchEach.ts";
 import type { TextMatchJob, TextMatchReply } from "./textMatchWorker.ts";
 
 /** How long one regex call may match before it answers with what it found. */
@@ -25,6 +25,8 @@ export interface TextMatches {
   /** Each text's matches, by the text's position. Empty for a text not reached in time. */
   readonly spans: readonly (readonly MatchSpan[])[];
   readonly timedOut: boolean;
+  /** Matching stopped at the limit asked for, with more to find. */
+  readonly capped?: true;
 }
 
 const startWorker = (): Worker =>
@@ -69,7 +71,7 @@ const matchInWorker = (
     worker.addEventListener("message", ({ data }: MessageEvent<TextMatchReply>) => {
       if ("done" in data) {
         end();
-        resolve({ spans, timedOut: false });
+        resolve({ spans, timedOut: false, ...(data.capped ? { capped: true } : {}) });
       } else {
         spans[data.index] = data.spans;
       }
@@ -87,20 +89,33 @@ const matchInWorker = (
 /** Whether `matchTexts` answers without a wait: plain text is matched here, a regex in a worker. */
 export const matchedAtOnce = (query: SearchQuery): boolean => query.kind === "substring";
 
-/** Every match in each text, in order. Rejects with the signal's reason, or `TextMatchError` when the worker fails. */
+/** Every match in each text, in order, or as many as `limit`. Rejects with the signal's reason, or `TextMatchError` when the worker fails. */
 export const matchTexts = async (
   query: SearchQuerySpec,
   texts: readonly string[],
-  options: { signal?: AbortSignal; deadlineMs?: number; createWorker?: () => Worker } = {},
+  options: MatchLimits & {
+    signal?: AbortSignal;
+    deadlineMs?: number;
+    createWorker?: () => Worker;
+  } = {},
 ): Promise<TextMatches> => {
-  const { signal, deadlineMs = CLIENT_REGEX_DEADLINE_MS, createWorker = startWorker } = options;
+  const {
+    signal,
+    deadlineMs = CLIENT_REGEX_DEADLINE_MS,
+    createWorker = startWorker,
+    ...limits
+  } = options;
   signal?.throwIfAborted();
   if (query.text === "" || queryProblem(query)) {
     return { spans: texts.map(() => []), timedOut: false };
   }
   const parsed = parseSearchQuery(query);
   if (matchedAtOnce(parsed)) {
-    return { spans: texts.map((text) => matchSpans(parsed, text)), timedOut: false };
+    const spans: (readonly MatchSpan[])[] = texts.map(() => []);
+    const capped = matchEach(parsed, texts, limits, (index, found) => {
+      spans[index] = found;
+    });
+    return { spans, timedOut: false, ...(capped ? { capped } : {}) };
   }
-  return matchInWorker({ query, texts }, signal, deadlineMs, createWorker);
+  return matchInWorker({ query, texts, ...limits }, signal, deadlineMs, createWorker);
 };

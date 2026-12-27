@@ -212,41 +212,47 @@ export const queryProblem = (spec: string | SearchQuerySpec): QueryProblem | nul
 const isWordAt = (text: string, index: number): boolean => /\w/.test(text.charAt(index));
 
 /**
- * The non-overlapping matches of `query` in `text`, in order, at most
- * `limit`. A regex's empty matches (`^`, `\b`, `x*`) mark nothing and are
- * skipped.
+ * Tells `visit` of the non-overlapping matches of `query` in `text`, in order,
+ * until it answers false. A regex's empty matches (`^`, `\b`, `x*`) mark
+ * nothing and are skipped.
  */
+export const visitMatches = (
+  query: SearchQuery,
+  text: string,
+  visit: (span: MatchSpan) => boolean,
+): void => {
+  if (query.kind === "substring") {
+    const needle = query.matchCase ? query.text : query.folded;
+    if (needle === "") return;
+    const haystack = query.matchCase ? text : foldCase(text);
+    let at = haystack.indexOf(needle);
+    while (at !== -1) {
+      const end = at + needle.length;
+      // Of `text`, not `haystack`: folding makes the Kelvin sign a "k".
+      const rejected = query.wholeWord && (isWordAt(text, at - 1) || isWordAt(text, end));
+      if (!rejected && !visit({ start: at, end })) return;
+      at = haystack.indexOf(needle, rejected ? at + 1 : end);
+    }
+    return;
+  }
+  const { regex } = query;
+  regex.lastIndex = 0;
+  for (let found = regex.exec(text); found !== null; found = regex.exec(text)) {
+    if (found[0] === "") {
+      regex.lastIndex = found.index + 1;
+      if (regex.lastIndex > text.length) return;
+    } else if (!visit({ start: found.index, end: found.index + found[0].length })) return;
+  }
+};
+
+/** The matches `visitMatches` tells of, at most `limit`. */
 export const matchSpans = (
   query: SearchQuery,
   text: string,
   limit = Number.POSITIVE_INFINITY,
 ): MatchSpan[] => {
   const spans: MatchSpan[] = [];
-  if (query.kind === "substring") {
-    const needle = query.matchCase ? query.text : query.folded;
-    if (needle === "") return spans;
-    const haystack = query.matchCase ? text : foldCase(text);
-    let at = haystack.indexOf(needle);
-    while (at !== -1 && spans.length < limit) {
-      const end = at + needle.length;
-      // Of `text`, not `haystack`: folding makes the Kelvin sign a "k".
-      const rejected = query.wholeWord && (isWordAt(text, at - 1) || isWordAt(text, end));
-      if (!rejected) spans.push({ start: at, end });
-      at = haystack.indexOf(needle, rejected ? at + 1 : end);
-    }
-    return spans;
-  }
-  const { regex } = query;
-  regex.lastIndex = 0;
-  while (spans.length < limit) {
-    const found = regex.exec(text);
-    if (found === null) break;
-    if (found[0] === "") {
-      regex.lastIndex = found.index + 1;
-      if (regex.lastIndex > text.length) break;
-      continue;
-    }
-    spans.push({ start: found.index, end: found.index + found[0].length });
-  }
+  if (limit <= 0) return spans;
+  visitMatches(query, text, (span) => spans.push(span) < limit);
   return spans;
 };

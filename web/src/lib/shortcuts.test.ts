@@ -301,7 +301,7 @@ describe("shortcut registry & collision infrastructure", () => {
 
     // The conversation's find input lets ⌘F through, and nothing else.
     const conversationBar = document.createElement("div");
-    conversationBar.dataset.conversationFind = "";
+    conversationBar.dataset.paneFind = "";
     const conversationInput = document.createElement("input");
     conversationBar.appendChild(conversationInput);
     expect(resolveFindCommand(fEv, conversationInput, openGate, true)).toBe("open");

@@ -1,7 +1,8 @@
 // A Markdown artifact's body, through the comments' renderer (spec §5.5). A long body has only a
 // prefix parsed and rendered until the reader asks for all of it (§5.4, S7): parse, sanitise and
 // DOM cost stay bounded, and "Show all" is never automatic. A body holding one Before/After image
-// pair offers a Compare beside the Markdown as written (§5.11).
+// pair offers a Compare beside the Markdown as written (§5.11). A search result going to a match
+// in it is the reader asking: it shows the Markdown, and all of it when the match is past the prefix.
 
 import {
   memo,
@@ -16,12 +17,17 @@ import { createPortal } from "react-dom";
 import { css } from "styled-system/css";
 
 import { Button, Segmented, type SegmentedOption } from "@/ui";
+import { artifactFind, spanInSource } from "../../lib/artifactFind.ts";
 import { markdownPrefix } from "../../lib/artifacts.ts";
+import { markdownPlace } from "../../lib/markdownPlace.ts";
 import { formatBytes } from "../../lib/storageFormat.ts";
+import { useCommentRepo } from "../../queries.ts";
+import { useWebUrl } from "../../queries/auth.ts";
 import { useMentionHovercards } from "../Hovercard.tsx";
 import { ImageCompareView } from "../ImageDiffView.tsx";
 import { RenderedMarkdown, type CompareLayout } from "../RenderedMarkdown.tsx";
 import { cardToolbarClass, cardToolbarRowClass } from "./artifactCardStyles.ts";
+import { ArtifactMatches, useArtifactFindHost, useAwaitedPlace } from "./useArtifactFind.tsx";
 
 const actionsClass = css({
   display: "flex",
@@ -71,6 +77,8 @@ function MarkdownViews({
   settled,
   toolbarSlot,
   scrollerRef,
+  blockRef,
+  awaited,
   footer,
 }: {
   block: ReactNode;
@@ -80,6 +88,10 @@ function MarkdownViews({
   settled: boolean;
   toolbarSlot: HTMLElement | null;
   scrollerRef: RefObject<HTMLElement | null>;
+  /** What holds the Markdown: the text find searches. */
+  blockRef: RefObject<HTMLDivElement | null>;
+  /** A search result is about to go to a match in the Markdown. */
+  awaited: boolean;
   /** What follows the Markdown (its Show all), hidden in Compare. */
   footer: ReactNode;
 }): ReactNode {
@@ -93,6 +105,7 @@ function MarkdownViews({
   // dropped (adjusting state while rendering), so a pair that comes back never reopens Compare
   // unasked.
   if (compare === undefined && view === "compare") setView("markdown");
+  if (awaited && view === "compare") setView("markdown");
   if (compare === undefined && compareKept) setCompareKept(false);
   const shown: MarkdownView = compare === undefined ? "markdown" : view;
   // Each view's scroll position, saved as the switch leaves it and put back (before paint) when
@@ -101,7 +114,11 @@ function MarkdownViews({
   const choose = (next: MarkdownView): void => {
     if (next === shown) return;
     tops.current[shown] = scrollerRef.current?.scrollTop ?? null;
-    if (next === "compare") setCompareKept(true);
+    if (next === "compare") {
+      setCompareKept(true);
+      // The find bar is for the Markdown's text.
+      artifactFind.leave();
+    }
     setView(next);
   };
   useLayoutEffect(() => {
@@ -166,7 +183,10 @@ function MarkdownViews({
           />
         </div>
       )}
-      <div hidden={comparing !== undefined}>{block}</div>
+      <div ref={blockRef} hidden={comparing !== undefined}>
+        {block}
+      </div>
+      <ArtifactMatches root={blockRef} />
       {comparing === undefined && footer}
     </>
   );
@@ -179,12 +199,15 @@ function MarkdownViews({
  */
 export const ArtifactMarkdown = memo(function ArtifactMarkdown({
   body,
+  fingerprint,
   size,
   incarnation,
   toolbarSlot,
   scrollerRef,
 }: {
   body: string;
+  /** The version's. */
+  fingerprint: string;
   size: number | null;
   /** The binding incarnation `body` was read under (`ContentIncarnation`). */
   incarnation: string | null;
@@ -198,6 +221,25 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
 }): ReactNode {
   const [showAll, setShowAll] = useState(false);
   const { prefix, truncated } = useMemo(() => markdownPrefix(body), [body]);
+  const awaited = useAwaitedPlace(fingerprint);
+  if (awaited !== null && truncated && !showAll) {
+    if (!prefix.startsWith(body.slice(0, spanInSource(body, awaited).end))) setShowAll(true);
+  }
+  const text = showAll ? body : prefix;
+  const blockRef = useRef<HTMLDivElement>(null);
+  const repo = useCommentRepo();
+  const webUrl = useWebUrl();
+  useArtifactFindHost({
+    rootRef: blockRef,
+    scrollerRef,
+    fingerprint,
+    locate: (place, root, blocks) =>
+      markdownPlace(text, spanInSource(text, place).start, root, blocks, {
+        repo,
+        webUrl,
+        labelVideoLinks: true,
+      }),
+  });
   const { containerRef, hovercard } = useMentionHovercards();
   const layout: CompareLayout = (block, compare, retryImage, found, settled) => (
     <MarkdownViews
@@ -208,6 +250,8 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
       settled={settled}
       toolbarSlot={toolbarSlot}
       scrollerRef={scrollerRef}
+      blockRef={blockRef}
+      awaited={awaited !== null}
       footer={
         truncated &&
         !showAll && (
@@ -225,13 +269,14 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
   return (
     <div className={proseClass} data-artifact-prose="">
       <RenderedMarkdown
-        text={showAll ? body : prefix}
+        text={text}
         incarnation={incarnation}
         // An artifact as GitHub stores it.
         source="published"
         containerRef={containerRef}
         className="comment-body"
         labelVideoLinks
+        sourceBlocks
         withCompare={layout}
       />
       {hovercard}

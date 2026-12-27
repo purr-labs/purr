@@ -16,7 +16,7 @@ import {
 import { css } from "styled-system/css";
 import { querySpecKey, splitLines, type SearchQuerySpec } from "@purr/search-query";
 
-import { closedDetailsAround, displayedBlocks, type MatchRanges } from "../lib/conversationFind.ts";
+import { closedDetailsAround, displayedBlocks, type MatchRanges } from "../lib/paneFind.ts";
 import {
   queueBadges,
   type DiscussionBadge,

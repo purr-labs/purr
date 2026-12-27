@@ -6,6 +6,8 @@
 // included, waits for a click on the parent-owned strip (`frameLinkAction`), which keeps the first
 // link until it is acted on or dismissed; nothing else navigates the frame or purr. A frame that
 // loads again without its document answering for itself navigated itself, and is replaced.
+// A search result opens in Source, the text that was searched, whatever the setting says. What was
+// searched for stays out of the frame: its document may send on whatever it is told.
 
 import {
   useEffect,
@@ -42,6 +44,7 @@ import {
   type ColorScheme,
   type FrameLinkAction,
 } from "../../lib/artifacts.ts";
+import { artifactFind, sourcePlace } from "../../lib/artifactFind.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
 import { sanitizeHtml } from "../../lib/sanitizeHtml.ts";
 import { useSnippetHighlight } from "../../lib/useSnippetHighlight.ts";
@@ -52,6 +55,7 @@ import { setArtifactPreviewByDefault, useUi } from "../../store.ts";
 import { useTheme } from "../../theme.ts";
 import { followCommentLinkTarget } from "../RenderedMarkdown.tsx";
 import { cardToolbarClass, cardToolbarRowClass } from "./artifactCardStyles.ts";
+import { ArtifactMatches, useArtifactFindHost, useAwaitedPlace } from "./useArtifactFind.tsx";
 
 type HtmlView = "source" | "preview";
 
@@ -175,29 +179,48 @@ const sheetBodyClass = css({
 });
 
 /** Source: highlighted within the snippet limit, plain wrapped text above it (spec §5.6). */
-const HtmlSource = ({ source }: { source: string }): ReactNode => {
+const HtmlSource = ({
+  source,
+  fingerprint,
+  scrollerRef,
+}: {
+  source: string;
+  fingerprint: string;
+  scrollerRef: RefObject<HTMLElement | null>;
+}): ReactNode => {
+  const rootRef = useRef<HTMLDivElement>(null);
+  useArtifactFindHost({
+    rootRef,
+    scrollerRef,
+    fingerprint,
+    locate: (place, _root, blocks) => sourcePlace(source, place, blocks),
+  });
   const lines = useSnippetHighlight(
     source.length <= MAX_HIGHLIGHT_SNIPPET_CHARS ? "html" : null,
     source,
   );
+  // One object per text: React writes the text again for a new one, equal or not.
   const html = useMemo(
-    () => (lines === null ? null : lines.map((line) => sanitizeHtml(line)).join("\n")),
+    () => (lines === null ? null : { __html: lines.map((line) => sanitizeHtml(line)).join("\n") }),
     [lines],
   );
   if (!hasText(source)) return <EmptyState compact>This artifact is empty.</EmptyState>;
   return (
-    <div className="comment-body">
-      {html === null ? (
-        <pre data-artifact-source="" className={sourceClass}>
-          <code>{source}</code>
-        </pre>
-      ) : (
-        <pre data-artifact-source="" data-highlighted="" className={sourceClass}>
-          {/* Server-highlighted role spans, sanitized; the highlighter escapes the author's text. */}
-          <code dangerouslySetInnerHTML={{ __html: html }} />
-        </pre>
-      )}
-    </div>
+    <>
+      <div ref={rootRef} className="comment-body">
+        {html === null ? (
+          <pre data-artifact-source="" className={sourceClass}>
+            <code>{source}</code>
+          </pre>
+        ) : (
+          <pre data-artifact-source="" data-highlighted="" className={sourceClass}>
+            {/* Server-highlighted role spans, sanitized; the highlighter escapes the author's text. */}
+            <code dangerouslySetInnerHTML={html} />
+          </pre>
+        )}
+      </div>
+      <ArtifactMatches root={rootRef} />
+    </>
   );
 };
 
@@ -387,12 +410,19 @@ const LinkStrip = ({
 export const ArtifactHtml = ({
   name,
   source,
+  fingerprint,
+  fromSearch,
   previewToken,
   onClose,
   onReload,
+  scrollerRef,
 }: {
   name: string;
   source: string;
+  /** The version's. */
+  fingerprint: string;
+  /** A search result opened it. */
+  fromSearch: boolean;
   previewToken: string;
   /** Closes the reader: a frame's Escape when no expanded preview is open. */
   onClose: () => void;
@@ -401,10 +431,27 @@ export const ArtifactHtml = ({
    * again and answers a token for it. Resolves once the read has settled, saying whether it failed.
    */
   onReload: () => Promise<{ isError: boolean }>;
+  /** The reader's scroller. */
+  scrollerRef: RefObject<HTMLElement | null>;
 }): ReactNode => {
   const previewByDefault = useUi((state) => state.artifactPreviewByDefault);
-  const [view, setView] = useState<HtmlView>(() => (previewByDefault ? "preview" : "source"));
+  const defaultView: HtmlView = previewByDefault ? "preview" : "source";
+  const [view, setView] = useState<HtmlView>(fromSearch ? "source" : defaultView);
   const [expanded, setExpanded] = useState(false);
+  // Opened again another way, it follows the setting again (adjusting state while rendering).
+  const [wasFromSearch, setWasFromSearch] = useState(fromSearch);
+  if (wasFromSearch !== fromSearch) {
+    setWasFromSearch(fromSearch);
+    if (!fromSearch) setView(defaultView);
+  }
+  const awaited = useAwaitedPlace(fingerprint) !== null;
+  if (awaited && view !== "source") setView("source");
+  if (awaited && expanded) setExpanded(false);
+  const chooseView = (next: HtmlView): void => {
+    // The find bar is for Source's text.
+    if (next === "preview") artifactFind.leave();
+    setView(next);
+  };
   const [strip, setStrip] = useState<StripState | null>(null);
   const [preview, setPreview] = useState<{ state: PreviewState; reloads: number }>({
     state: "live",
@@ -514,7 +561,7 @@ export const ArtifactHtml = ({
           <Segmented
             aria-label="HTML view"
             value={view}
-            onValueChange={setView}
+            onValueChange={chooseView}
             options={VIEW_OPTIONS}
           />
           <Spacer />
@@ -563,7 +610,7 @@ export const ArtifactHtml = ({
       {!expanded && stripNode !== null && <div className={paddedClass}>{stripNode}</div>}
       {view === "source" ? (
         <div className={paddedClass}>
-          <HtmlSource source={source} />
+          <HtmlSource source={source} fingerprint={fingerprint} scrollerRef={scrollerRef} />
         </div>
       ) : (
         <div data-frame-box="" className={frameBoxClass}>

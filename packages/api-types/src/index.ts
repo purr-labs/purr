@@ -1,7 +1,7 @@
 // Wire types and runtime schemas shared between purr's local HTTP server (src/server.ts)
 // and the browser UI (web/app.ts).
 import { z } from "zod";
-import type { ArtifactContext, Excerpt, SearchQuerySpec } from "@purr/search-query";
+import type { ArtifactContext, Excerpt, MatchSpan, SearchQuerySpec } from "@purr/search-query";
 import type { UsageReport } from "@purr/usage-wire";
 
 /** User-selectable color-scheme mode (`system` defers to the OS). */
@@ -1503,6 +1503,8 @@ export interface ArtifactSearchMatch {
   readonly key: string;
   readonly fingerprint: string;
   readonly line: number;
+  /** The line's first match, in UTF-16 code units of the whole line: `excerpt` may be cut. */
+  readonly span: MatchSpan;
   readonly excerpt: Excerpt;
   /** Source lines around the match for the preview, each at most 400 characters. */
   readonly context: ArtifactContext;
