@@ -2842,6 +2842,7 @@ export const createEngine = async (
   // the routes and `src/launch.ts#launchWeb`'s later, deferred `storage.sweep()`.
   // The engine and its downloads are one user: a clone being downloaded into is in use too.
   const stopProtectingClones = storage?.addUser({
+    host,
     protectedDirs: () =>
       new Set([
         ...(sessions.openDirs?.() ?? []),

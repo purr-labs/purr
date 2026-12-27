@@ -243,6 +243,7 @@ void test("GET /api/storage reflects a download the instant it starts, whatever 
   t.after(() => deepen.stopAll());
   const storage = createStorageJanitorScoped();
   storage.addUser({
+    host: "github.com",
     protectedDirs: () => deepen.activeDirs(),
     cloneState: (cloneDir, { owner, repo }) => deepen.state(cloneDir, `${owner}/${repo}`),
   });
@@ -439,7 +440,10 @@ void test("a dir with a job in flight is protected from eviction, however idle i
   };
 
   const withoutDeepen = createStorageJanitorScoped();
-  withoutDeepen.addUser({ protectedDirs: () => protectedCacheDirs(noSessions, "github.com") });
+  withoutDeepen.addUser({
+    host: "github.com",
+    protectedDirs: () => protectedCacheDirs(noSessions, "github.com"),
+  });
   assert.deepEqual(
     (await withoutDeepen.gc({ dryRun: true })).evicted.map((item) => item.repo),
     [`${fixture.owner}/${fixture.repo}`],
@@ -447,8 +451,11 @@ void test("a dir with a job in flight is protected from eviction, however idle i
   );
 
   const withDeepen = createStorageJanitorScoped();
-  withDeepen.addUser({ protectedDirs: () => protectedCacheDirs(noSessions, "github.com") });
-  withDeepen.addUser({ protectedDirs: () => deepen.activeDirs() });
+  withDeepen.addUser({
+    host: "github.com",
+    protectedDirs: () => protectedCacheDirs(noSessions, "github.com"),
+  });
+  withDeepen.addUser({ host: "github.com", protectedDirs: () => deepen.activeDirs() });
   const planned = await withDeepen.gc({ dryRun: true });
   assert.deepEqual(planned.evicted, [], "the running job protects it through the janitor too");
   assert.equal(

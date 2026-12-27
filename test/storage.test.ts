@@ -1034,7 +1034,10 @@ void test("createStorageJanitor.gc re-checks protection FRESH at apply time — 
   const sessions = createSessionManager(() => fakeSession(dir, gh));
 
   const storage = createStorageJanitorScoped();
-  storage.addUser({ protectedDirs: () => protectedCacheDirs(sessions, "github.com") });
+  storage.addUser({
+    host: "github.com",
+    protectedDirs: () => protectedCacheDirs(sessions, "github.com"),
+  });
 
   // Nobody has this open yet: the dry-run plan legitimately includes it.
   const dry = await storage.gc({ dryRun: true });
@@ -1076,7 +1079,7 @@ void test("createStorageJanitor protects GHES mid-clone sessions via account hos
   const sessions = createSessionManager(() => openPromise);
 
   const storage = createStorageJanitorScoped();
-  storage.addUser({ protectedDirs: () => protectedCacheDirs(sessions, ghesHost) });
+  storage.addUser({ host: ghesHost, protectedDirs: () => protectedCacheDirs(sessions, ghesHost) });
 
   const inFlightOpen = sessions.open(ref);
 
@@ -1197,7 +1200,10 @@ const makeLeftoverOf = (dir: string): string =>
 const OUTER: CloneId = { host: "github.com", owner: "corp", repo: "tools" };
 const INNER: CloneId = { host: "corp", owner: "tools", repo: "cli" };
 
-const protecting = (...dirs: string[]): StorageUser => ({ protectedDirs: () => new Set(dirs) });
+const protecting = (...dirs: string[]): StorageUser => ({
+  host: "github.com",
+  protectedDirs: () => new Set(dirs),
+});
 const reposOf = (items: { repo: string }[]): string[] => items.map((item) => item.repo);
 
 /** A clone whose download waits for the reader's word, as its user describes it. */
@@ -1231,6 +1237,7 @@ void test("a clone any user protects is kept, at plan time and at delete time", 
   let asked = 0;
   let protectFrom = 0;
   const removeSecond = storage.addUser({
+    host: "github.com",
     protectedDirs: () => {
       asked += 1;
       return new Set(asked >= protectFrom ? [b!] : []);
@@ -1271,6 +1278,7 @@ void test("nothing is deleted when a user cannot say what it uses", async (t) =>
   storage.addUser(protecting());
   let answers = 0;
   storage.addUser({
+    host: "github.com",
     protectedDirs: () => {
       if (answers === 0) throw new Error("engine unavailable");
       answers -= 1;
@@ -1298,6 +1306,7 @@ void test("the inventory is shown when a user cannot say what it uses, and offer
   savePolicy({ idleDays: 30, maxBytes: 0, history: "after-open" });
   const storage = createStorageJanitorScoped();
   const remove = storage.addUser({
+    host: "github.com",
     protectedDirs: () => {
       throw new Error("engine unavailable");
     },
@@ -1320,6 +1329,33 @@ void test("the inventory is shown when a user cannot say what it uses, and offer
   ]);
 });
 
+void test("an inventory shown on a failure names whose it was, and is not kept", async (t) => {
+  const { cache } = useTempDirs(t);
+  makeClone(cache, "o", "a", daysAgo(40));
+  savePolicy({ idleDays: 30, maxBytes: 0, history: "after-open" });
+  const storage = createStorageJanitorScoped();
+  let asked = 0;
+  let failing = true;
+  storage.addUser({
+    host: "ghe.example",
+    protectedDirs: () => {
+      asked += 1;
+      if (failing) throw new Error("engine unavailable");
+      return new Set();
+    },
+  });
+  const errors = captureErrors(t);
+  const evictable = async () => (await storage.payload()).repos.map((row) => row.evictable);
+
+  assert.deepEqual(await evictable(), ["no"]);
+  assert.match(errors.join("\n"), /ghe\.example.*engine unavailable/);
+  failing = false;
+  assert.deepEqual(await evictable(), ["idle"], "the next answer is a new one");
+  const answered = asked;
+  assert.deepEqual(await evictable(), ["idle"]);
+  assert.equal(asked, answered, "a whole answer is kept");
+});
+
 void test("a user that fails to describe a clone costs the others nothing", async (t) => {
   useTempDirs(t);
   const smoke: CloneId = { host: "github.com", owner: "octo", repo: "smoke" };
@@ -1327,12 +1363,14 @@ void test("a user that fails to describe a clone costs the others nothing", asyn
   for (const id of [smoke, enterprise]) makeIdleAt(clonePlaces(id).usual);
   const storage = createStorageJanitorScoped();
   storage.addUser({
+    host: "corp.example",
     protectedDirs: () => new Set(),
     cloneState: () => {
       throw new Error("engine unavailable");
     },
   });
   storage.addUser({
+    host: "ghe.example",
     protectedDirs: () => new Set(),
     cloneState: (_dir, { host, owner, repo }) =>
       host === "ghe.example"
@@ -1351,8 +1389,8 @@ void test("a user that fails to describe a clone costs the others nothing", asyn
       ["ghe.example/octo/smoke", "large"],
     ]),
   );
-  assert.match(errors.join("\n"), /engine unavailable/);
-  assert.match(errors.join("\n"), /no answer/);
+  assert.match(errors.join("\n"), /corp\.example.*engine unavailable/);
+  assert.match(errors.join("\n"), /ghe\.example.*no answer/);
 });
 
 void test("the first user that knows a clone's host answers for its history", async (t) => {
@@ -1363,6 +1401,7 @@ void test("the first user that knows a clone's host answers for its history", as
   const storage = createStorageJanitorScoped();
   const asked: string[] = [];
   const answering = (host: string, percent: number): StorageUser => ({
+    host,
     protectedDirs: () => new Set(),
     cloneState: (dir, id) => {
       if (id.host !== host) return undefined;
@@ -1696,6 +1735,7 @@ void test("a clone that vanished after the inventory was read leaves the answer 
   makeIdleAt(other);
   const storage = createStorageJanitorScoped();
   storage.addUser({
+    host: "github.com",
     protectedDirs: () => new Set(),
     // What a look at a clone that is gone ends in for the deepener.
     cloneState: (dir, { host }) => {

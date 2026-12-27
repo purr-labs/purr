@@ -51,7 +51,7 @@ import { cacheDir, isEmptyDir } from "./sessions.ts";
 import { stateDir, listAllSessions } from "./state.ts";
 import type { SessionSummary } from "./state.ts";
 import { isDefaultHost, isInsideCloneRoot, isPurrBareClone } from "./hostStorage.ts";
-import { createCache, type DisposerScope } from "./cache.ts";
+import { createCache, type Classified, type DisposerScope } from "./cache.ts";
 import { tryLock } from "./prLock.ts";
 import { isStateFileName, OUTBOX_SUFFIX, siblingsOfViewedFile } from "./prFiles.ts";
 import { PROVIDERS_DIR } from "./providers/local/namespace.ts";
@@ -1021,8 +1021,10 @@ const restrictToConfirmed = (plan: Plan, repos: string[] | undefined): Plan => {
   return { evict, keep };
 };
 
-/** Someone in this process who uses clones: an engine's open sessions, or its history downloads. */
+/** Someone in this process who uses clones: a host's engine, by its open sessions and downloads. */
 export interface StorageUser {
+  /** The host, by which a failure of this user is logged. */
+  readonly host: string;
   /** Directories that must not be deleted now. Asked at plan time and again at delete time. */
   protectedDirs(): ReadonlySet<string>;
   /** The history state of a clone of this host; undefined when the clone is not this host's. */
@@ -1040,7 +1042,8 @@ export interface StorageUser {
  * time, never kept. With no user nothing is protected: exactly correct for a `purr gc` CLI
  * invocation, which never has a `SessionManager` at all (§6, "cannot see a running server's
  * open sessions"). A user that throws stops the run, and no clone is deleted: what it uses is
- * then unknown. `payload()` only shows, so it answers all the same, with no clone to delete.
+ * then unknown. `payload()` only shows, so it answers all the same, with no clone to delete,
+ * and that answer is not cached.
  *
  * `payload()` is a 60s single-flight cache so a Settings-modal open and a
  * poll tick a moment later don't each re-`scanCache` the whole tree — of the
@@ -1131,16 +1134,21 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
     new Set([...users].flatMap((user) => [...user.protectedDirs()]));
 
   /**
-   * `getProtectedDirs` for showing what could go, never for deleting: when a user cannot say what
-   * it uses, every clone of `inventory` counts as in use, and the inventory is shown all the same.
+   * `getProtectedDirs` for showing what could go, never for deleting. Null when a user cannot say
+   * what it uses: each that can't is logged.
    */
-  const shownProtectedDirs = (inventory: Inventory): ReadonlySet<string> => {
-    try {
-      return getProtectedDirs();
-    } catch (error) {
-      console.error(`purr: which clones are in use is not known: ${errorMessage(error)}`);
-      return new Set(inventory.repos.map(({ dir }) => dir));
-    }
+  const shownProtectedDirs = (): ReadonlySet<string> | null => {
+    let known = true;
+    const dirs = [...users].flatMap((user) => {
+      try {
+        return [...user.protectedDirs()];
+      } catch (error) {
+        known = false;
+        console.error(`purr: which clones ${user.host} uses is not known: ${errorMessage(error)}`);
+        return [];
+      }
+    });
+    return known ? new Set(dirs) : null;
   };
 
   /**
@@ -1155,16 +1163,24 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
         if (state) return await state;
       } catch (error) {
         if (error instanceof RepoMissingError) return null;
-        console.error(`purr: the history of ${dir} is not known: ${errorMessage(error)}`);
+        console.error(
+          `purr: ${user.host} does not know the history of ${dir}: ${errorMessage(error)}`,
+        );
       }
     }
     return null;
   };
 
-  const buildPayload = (): CachedPayload => {
+  /**
+   * The inventory as it is shown. While which clones are in use is not known, every one counts as
+   * in use, and the answer is a failure's: given, and not kept.
+   */
+  const buildPayload = (): Classified<CachedPayload> => {
     const inventory = scanCache();
     const policy = loadPolicy();
-    const plan = planEviction(inventory, policy, shownProtectedDirs(inventory), now());
+    const known = shownProtectedDirs();
+    const inUse = known ?? new Set(inventory.repos.map(({ dir }) => dir));
+    const plan = planEviction(inventory, policy, inUse, now());
     const evictReason = new Map(plan.evict.map((item) => [item.dir, item.reason]));
     const keepReason = new Map(plan.keep.map((item) => [item.dir, item.reason]));
     const rows: CachedPayload["rows"] = inventory.repos.map((entry) => ({
@@ -1178,7 +1194,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
         evictable: evictReason.get(entry.dir) ?? "no",
       },
     }));
-    return {
+    const value: CachedPayload = {
       base: {
         cacheDir: cacheDir(),
         stateDir: stateDir(),
@@ -1190,6 +1206,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
       },
       rows,
     };
+    return { kind: known === null ? "failure" : "ok", value };
   };
 
   /**
@@ -1223,10 +1240,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
   };
 
   const payload = async (): Promise<StoragePayload> => {
-    const answer = await cache.get("", async () => {
-      const res = buildPayload();
-      return { kind: "ok", value: res };
-    });
+    const answer = await cache.get("", async () => buildPayload());
     return withCloneState(answer.value);
   };
 
