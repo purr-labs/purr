@@ -28,9 +28,9 @@ import {
   asUndoBody,
   BadRequest,
   eventBlockedReason,
-  requireRepoPath,
   startServer,
 } from "../src/server.ts";
+import { requireRepoPath } from "../src/routeReads.ts";
 import { prApiPath } from "@purr/api-types";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import { githubKey } from "./helpers/changeKeys.ts";

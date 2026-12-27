@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { serverSources } from "./helpers/serverSources.ts";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "server.ts");
 
@@ -67,6 +68,7 @@ void test("an offline comment or reply that syncs later re-reads the last review
 });
 
 void test("the routes answer with the review alone: the client learns of a moved last review by event", () => {
-  const source = readFileSync(SERVER, "utf8");
-  assert.doesNotMatch(source, /lastReviewMoved/);
+  for (const { file, source } of serverSources()) {
+    assert.doesNotMatch(source, /lastReviewMoved/, file);
+  }
 });

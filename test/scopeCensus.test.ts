@@ -7,17 +7,18 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { BINDING_INCARNATION_HEADER, type AssetUrlsPayload } from "@purr/api-types";
 import { hubot, startWith } from "./helpers/multiAccountServer.ts";
+import { serverSources } from "./helpers/serverSources.ts";
 
 /**
  * Every global route, as the server declares it: a `"<METHOD> /api/…"` route key, or a
  * `…_PATH` pattern over `/api/…`.
  */
 const declaredGlobalRoutes = (): string[] => {
-  const source = readFileSync(join(import.meta.dirname, "../src/server.ts"), "utf8");
+  const source = serverSources()
+    .map((file) => file.source)
+    .join("\n");
   const keys = [...source.matchAll(/"((?:GET|POST|PUT|PATCH|DELETE) \/api\/[^"]*)"/g)].map(
     (match) => match[1] ?? "",
   );

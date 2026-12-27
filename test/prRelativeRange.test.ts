@@ -12,7 +12,7 @@ import { ensureScopesForRequest, ALL_SCOPE_PARAMS } from "../src/server.ts";
 import { scopesOfRequest } from "../src/server.ts";
 import { rangeView, warmMergeCommits } from "../src/review.ts";
 import { ScopeNotResolvedError, resolvedScope } from "../src/scopeResolver.ts";
-import { requireKnownRev } from "../src/server.ts";
+import { requireKnownRev } from "../src/routeReads.ts";
 
 import * as git from "../src/git.ts";
 import * as marks from "../src/marks.ts";

@@ -6,6 +6,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CommitView, ProviderCapability, WhitespaceMode, WriteReceipt } from "@purr/api-types";
 import type { Account, Lease } from "./account/account.ts";
+import type { RelationContext } from "./artifacts/summaries.ts";
+import type { CacheAccount } from "./cache.ts";
 import type { GitHub } from "./github.ts";
 import type { BindingIncarnation, IdentityContext } from "./identityContexts.ts";
 import type { OperationRegistry } from "./operations.ts";
@@ -15,9 +17,10 @@ import type {
   LocalChangeAddress,
   LocalChangeId,
 } from "./providers/dispatch.ts";
+import type { ChangeOperations } from "./providers/operations.ts";
 import type { LocalSession, Session } from "./review.ts";
 import { BadRequest } from "./scope.ts";
-import type { ResolvedScope } from "./scopeResolver.ts";
+import type { ResolvedScope, ScopeDeps } from "./scopeResolver.ts";
 import type { PrRef, SessionEntry } from "./sessions.ts";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -73,6 +76,49 @@ type PrRouteHandler = (
   },
 ) => unknown;
 
+/** What an artifact route reads a change through, and judges it against. */
+export interface ArtifactRead {
+  /** Its provider's operations. */
+  readonly ops: ChangeOperations;
+  /** The account serving it; none for a change that needs none. */
+  readonly account: CacheAccount | undefined;
+  readonly ctx: RelationContext;
+}
+
+/**
+ * What a neutral handler needs to know about where its change comes from: the one way it reaches
+ * a host. Each provider that serves changes gives its own.
+ */
+export interface ChangeHost {
+  /** What `session`'s since and commit scopes resolve with; none where resolving needs no identity. */
+  scopeDeps(session: Session): ScopeDeps | undefined;
+  /**
+   * What every request on a change needs before its handler reads it (`route` names the scope
+   * parameters it takes): `session` reconciled with its clone, and every scope and revision the
+   * request names resolved.
+   */
+  prepareScopes(
+    change: ChangeRef,
+    session: Session,
+    url: URL,
+    body: unknown,
+    route: string,
+  ): Promise<RequestScopes>;
+  /** Has the history a clone of `session`'s lacks downloaded, when it is read on demand. */
+  ensureHistory(session: Session): void;
+  /**
+   * How `change`'s artifacts are read, and judged with `commit` as C: always the displayed
+   * review's commit (spec §5.2), the scope's or the session's head, never the host's live head,
+   * which is only the upstream head a version can be newer than.
+   */
+  artifactRead(change: RouteChange, commit: string): ArtifactRead;
+  /**
+   * The binding incarnation preview tokens carry (`LOCAL_FRAME_INCARNATION` where changes have no
+   * bindings); throws `BindingGoneError` when `change` has none now.
+   */
+  previewIncarnation(change: ChangeRef): BindingIncarnation["incarnation"];
+}
+
 /** The change a change route serves, as either provider's path opened it. */
 export interface RouteChange {
   /** The change, as events and caches name it. */
@@ -88,13 +134,14 @@ export interface RouteChange {
    * GitHub PR's in its review write lane (`serialized`), which every session of the PR shares.
    */
   write<T>(run: () => T | Promise<T>): Promise<T>;
+  /** The host it is served from, or the provider that needs none. */
+  readonly host: ChangeHost;
 }
 
 /**
  * A route any change is served through, whichever provider serves it: it reads or writes purr's
- * own work on the change's session and clone, or reads through the change's provider operations
- * as its session names them (the artifact routes, `artifactReadOf`), never a provider of its own
- * choosing.
+ * own work on the change's session and clone, or reads through the change's host
+ * (`RouteChange.host`), never a provider of its own choosing.
  */
 export type ChangeHandle = (
   change: RouteChange,

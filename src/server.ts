@@ -15,8 +15,9 @@ import {
   OwnerBudgetError,
   type PrOwners,
 } from "./prOwners.ts";
+import { createChangeServices, MoveComparisonPendingError } from "./changeServices.ts";
+import { noteIdRoute } from "./changeNotes.ts";
 import {
-  ARTIFACT_CONTENT_PATH_END,
   CHANGE_ROUTES,
   changeRouteCensus,
   commentModeOf,
@@ -24,6 +25,8 @@ import {
   requireSnapshot,
   scopedRepoRead,
   SnapshotChangedError,
+  type ArtifactRead,
+  type ChangeHost,
   type ChangeRouteCensus,
   type ChangeRouted,
   type GitHubHandlers,
@@ -33,14 +36,38 @@ import {
   type LocalRequest,
   type LocalServe,
   type LocalWritten,
-  type NeutralHandlers,
   type RequestScopes,
   type RouteChange,
   type RouteSnapshot,
   type ScopeParam,
 } from "./changeRoutes.ts";
+import {
+  blobPayloadAt,
+  isRecord,
+  isWhitespaceHidden,
+  linesOrRefuse,
+  MAX_LINE_NUMBER,
+  NotFound,
+  optionalSide,
+  optionalString,
+  refuseTooLargeForView,
+  requireContext,
+  requireIgnoreRevs,
+  requireKnownPath,
+  requireKnownRev,
+  requireLineRange,
+  requireNumber,
+  requirePositiveInteger,
+  requireRepoPath,
+  requireSide,
+  requireString,
+  requireStringArray,
+  resolveCommit,
+  resolveRev,
+  scopeFor,
+  splitOwnerRepo,
+} from "./routeReads.ts";
 import { formatScope } from "@purr/scope";
-import { changedSymbols, extractChangeBlocks } from "@purr/symbols";
 import {
   dueScopes,
   ensureScope,
@@ -50,15 +77,12 @@ import {
   settleProvisionalAs,
   resolutionOf,
   knownScopeRevs,
-  resolvedScopesOf,
   ensureScopeRevs,
   ensureScopes,
   validateScope,
   type ScopeDeps,
   resolvedScope,
   resolvedHeadScope,
-  identityOf,
-  ScopeNotResolvedError,
   type ResolvedScope,
 } from "./scopeResolver.ts";
 import { createReadCollector, withReadCollector } from "./readCollector.ts";
@@ -87,7 +111,6 @@ import * as git from "./git.ts";
 import { terminalSafe } from "./terminalText.ts";
 import { bodyOf, responseError, type RouteScope } from "./responseErrors.ts";
 import { advanceHistoryGeneration } from "./historyGeneration.ts";
-import { parentEntryOf, parentMapOf, type ParentEntry } from "./parentMap.ts";
 import * as review from "./review.ts";
 import { correspondenceService } from "./correspondenceService.ts";
 import { lineBefore, LineBeforeInputError } from "./lineHistory.ts";
@@ -202,15 +225,11 @@ import { isNetworkError, type Connectivity } from "./connectivity.ts";
 import {
   createCache,
   createDisposerScope,
-  createPartitionedCache,
-  createWeakCache,
   createWeakOwnerMemo,
   DisposedError,
   registerAccountScoped,
-  type Cache,
   type Classified,
   type DisposerScope,
-  type PartitionedCache,
 } from "./cache.ts";
 import type { BaseChangeDeps } from "./baseChange.ts";
 import * as attachments from "./attachments.ts";
@@ -220,7 +239,6 @@ import { createMentionableProvider } from "./mentions.ts";
 import { loadWellKnownBots } from "./wellKnownBots.ts";
 import { createUserProfileProvider } from "./userProfile.ts";
 import { createAssetTokens } from "./assetTokens.ts";
-import { createSignedTokens } from "./signedTokens.ts";
 import { BindingGoneError, guardScopedRead, type ScopedReadGuard } from "./scopedReadGuard.ts";
 import {
   asEnableAutoMergeBody,
@@ -265,14 +283,7 @@ import {
   parseScopeParam,
   type CwdOpenPrs,
 } from "./search.ts";
-import {
-  HEAD_SCOPE,
-  isPrRev,
-  prCommitOf,
-  parseScope,
-  type PrCommitRef,
-  type Scope,
-} from "@purr/scope";
+import { HEAD_SCOPE, prCommitOf, parseScope, type Scope } from "@purr/scope";
 import {
   createPrBrowser,
   parseAuthorsParam,
@@ -305,17 +316,6 @@ import {
   type AskedPr,
 } from "./providers/github/wireKeys.ts";
 import * as diffSearch from "./diffSearch.ts";
-import {
-  findDefinitions,
-  type DefinitionLookupDeps,
-  type DefinitionRequest,
-} from "./definition.ts";
-import {
-  createRabbitHoleFlowCache,
-  traceRabbitHole,
-  type RabbitHoleDeps,
-  type RabbitHoleRequest,
-} from "./rabbitHole.ts";
 import { createPoller, defaultIntervalMs, type PrStatus, type QueueObservation } from "./poller.ts";
 import type { ObservationHandle, PolledChecks } from "./poller/types.ts";
 import {
@@ -345,12 +345,8 @@ import {
   OutlineUnavailableError,
   type HighlightPriority,
 } from "./highlightService.ts";
-import { toWireBlobOutline, type ServerBlobOutline } from "./symbols/extract.ts";
-import {
-  createHighlightSides,
-  UnknownHighlightRevError,
-  type HighlightKnownRevs,
-} from "./highlightSides.ts";
+import type { ServerBlobOutline } from "./symbols/extract.ts";
+import { createHighlightSides } from "./highlightSides.ts";
 import {
   EventBroker,
   publishCheckAnnotationsUpdated,
@@ -367,7 +363,6 @@ import {
   selectAnnotationEvidence,
   type AnnotationsCache,
 } from "./annotations.ts";
-import { scopeCoverage } from "./coverage.ts";
 import type {
   AttachmentPayload,
   AttachmentRequest,
@@ -376,7 +371,6 @@ import type {
   IdentityPayload,
   SignInPayload,
   BlamePayload,
-  DefinitionPayload,
   LineBeforePayload,
   BlobPayload,
   BootPayload,
@@ -386,36 +380,26 @@ import type {
   CheckStatusPayload,
   CommentMode,
   CommitChecksPayload,
-  CommitDetailPayload,
   CommitView,
   NextCommitPayload,
   ConnectivityPayload,
   DeleteBranchResultPayload,
-  DiffResponse,
   DequeueResultPayload,
   DeviceCodeResponsePayload,
   DisableAutoMergeResultPayload,
   EnableAutoMergeResultPayload,
   RebaseStackResultPayload,
   UpdateBranchResultPayload,
-  FileSymbolsPayload,
-  LineRun,
   GcResult,
-  HighlightPayload,
   HistoryPayload,
-  NotesPayload,
   MarkBatchRequest,
   MarkBatchResponse,
   MarkChange,
-  MarksPayload,
   MarkSingleRequest,
-  BlobLinesPayload,
-  LineMapPayload,
   MentionablePayload,
   MentionableUser,
   MergeErrorPayload,
   MergeResultPayload,
-  MoveComparisonResponse,
   MovesResponse,
   OpenPrResult,
   SearchPrsPayload,
@@ -430,14 +414,12 @@ import type {
   ReviewStatePayload,
   PrInfo,
   PrStatusPayload,
-  RangeViewPayload,
   ReactionContent,
   RecentPrsPayload,
   ReviewPayload,
   ReviewedBulkResult,
   ReviewedResult,
   UndoResult,
-  SearchResponse,
   SessionPayload,
   Side,
   StoragePayload,
@@ -451,29 +433,14 @@ import type {
   UiStatePrResult,
   UiStateSessionResult,
   UserProfilePayload,
-  HighlightBulkPayload,
-  HighlightSnippetsBody,
   HighlightSnippetsPayload,
-  DiffBulkPayload,
-  DiffShapePayload,
-  PatchPayload,
-  MovedSinceReviewPayload,
   WhitespaceModePayload,
   WhitespaceMode,
-  DependencyChangesPayload,
-  DependencyChangeItem,
-  DependencyInsightPayload,
-  DependencyScreen,
-  DependencyScreenPayload,
-  DependencyScreenRequestItem,
   DescriptionPatchBody,
   DraftBody,
   StateBody,
   DescriptionPatchResult,
   DescriptionPayload,
-  RabbitHoleDirection,
-  RabbitHolePayload,
-  RabbitHoleReturnContext,
   PrActingBody,
   PrForgetRememberedBody,
   ProviderCapabilities,
@@ -482,9 +449,6 @@ import type {
   OperationStatus,
   WriteReceipt,
   WriteRefusalCode,
-  ArtifactsPayload,
-  ArtifactContentPayload,
-  ArtifactSearchBody,
   ArtifactSearchPayload,
 } from "@purr/api-types";
 import {
@@ -553,13 +517,7 @@ import {
   type ChangeState,
   type HostReviewDecision,
 } from "./providers/operations.ts";
-import { dependencyChanges } from "./dependencies/changes.ts";
-import {
-  createInsightService,
-  validateInsightQuery,
-  type InsightQuery,
-  type InsightService,
-} from "./dependencies/insight.ts";
+import { createInsightService, type InsightService } from "./dependencies/insight.ts";
 import { createOutbound } from "./dependencies/fetch.ts";
 import { createTtlCache } from "./dependencies/cache.ts";
 import {
@@ -568,26 +526,19 @@ import {
   loadWhitespaceMode,
   setWhitespaceMode,
 } from "./whitespaceMode.ts";
-import { movedSinceReview } from "./movedSinceReview.ts";
 import { ArtifactsUnavailableError, ArtifactVersionGoneError } from "./artifacts/errors.ts";
-import { MAX_LISTED_ARTIFACTS } from "./artifacts/load.ts";
-import { loadAndSearchArtifacts, searchArtifacts } from "./artifacts/search.ts";
 import { createArtifactService } from "./artifacts/service.ts";
 import {
   ARTIFACT_FRAME_EXPIRED_HTML,
   ARTIFACT_FRAME_HEADERS,
   PERMISSIONS_POLICY,
   insertFrameHelper,
-  isFrameToken,
+  LOCAL_FRAME_INCARNATION,
   type FrameToken,
 } from "./artifacts/frame.ts";
 import type { RelationContext } from "./artifacts/summaries.ts";
 import { accountIdentities, getUsagePayload, recordDisclosure, setOptOut } from "./usage.ts";
 import {
-  MAX_DIFF_BULK_PATHS,
-  MAX_HIGHLIGHT_BULK_SIDES,
-  MAX_HIGHLIGHT_SNIPPETS,
-  MAX_HIGHLIGHT_SNIPPETS_CHARS,
   BINDING_INCARNATION_HEADER,
   MAX_ASSET_URLS,
   type AssetUrlDisposition,
@@ -749,66 +700,11 @@ const sendJson = <T>(res: ServerResponse, status: number, payload: Settled<T>): 
 
 export { BadRequest };
 
-/** Thrown when a requested resource is not found; mapped to an HTTP 404. */
-class NotFound extends Error {}
-
-/**
- * The PR and repository `GET blob` routes' payload: `path` at `resolved`, or,
- * past `git.MAX_BLOB_VIEW_BYTES`, its size and `tooLarge` with no content.
- */
-const blobPayloadAt = async (
-  dir: string,
-  at: { owner: string; repo: string; rev: string; resolved: string; path: string },
-): Promise<BlobPayload> => {
-  const blob = await git.fileBlobAt(at.resolved, at.path, dir);
-  if (!blob) throw new NotFound(`file not found: ${at.path} at ${at.rev}`);
-  const head = { owner: at.owner, repo: at.repo, rev: at.rev, oid: at.resolved, path: at.path };
-  if (blob.tooLarge) return { ...head, tooLarge: true, size: blob.size };
-  return {
-    ...head,
-    tooLarge: false,
-    content: blob.content,
-    lines: blob.lines,
-    totalLines: blob.totalLines,
-    binary: blob.binary,
-    size: blob.size,
-  };
-};
-
-/**
- * Whole-file blame (`all=true`) reads and blames all of `path`: refused past
- * the file view's limit, by the same size check `GET blob` makes.
- */
-/** A lines read, with a range too large to send (one enormous line) answered as a 400. */
-const linesOrRefuse = async <T>(read: Promise<T>): Promise<T> => {
-  try {
-    return await read;
-  } catch (error) {
-    if (error instanceof git.BlobRangeTooLargeError) throw new BadRequest(error.message);
-    throw error;
-  }
-};
-
-const refuseTooLargeForView = async (rev: string, path: string, dir: string): Promise<void> => {
-  const sized = await git.viewableBlobAt(rev, path, dir);
-  if (sized?.tooLarge) {
-    throw new BadRequest(`${path} is too large to blame whole (${sized.size} bytes)`);
-  }
-};
-
 /** Thrown when an outbox mutation encounters a conflict; mapped to HTTP 409. */
 export class OutboxConflictError extends Error {
   constructor(message = "outbox conflict") {
     super(message);
     this.name = "OutboxConflictError";
-  }
-}
-
-/** Thrown when move comparison detection is still in flight; mapped to HTTP 409 { pending: true }. */
-export class MoveComparisonPendingError extends Error {
-  constructor(message = "detection pending") {
-    super(message);
-    this.name = "MoveComparisonPendingError";
   }
 }
 
@@ -1077,74 +973,8 @@ const readBody = async (req: IncomingMessage): Promise<unknown> => {
   }
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null;
-
-const requireString = (value: unknown, field: string): string => {
-  if (typeof value !== "string") throw new BadRequest(`${field} must be a string`);
-  return value;
-};
-
-/**
- * Validates and normalizes a repo-relative file path from query/request parameters.
- * Strips leading '/' and '.' segments (a git tree lists its paths without either), and rejects
- * empty strings, NUL bytes, and '..' path segments.
- */
-export const requireRepoPath = (raw: unknown, name = "path"): string => {
-  const str = requireString(raw, name);
-  const stripped = str
-    .split("/")
-    .filter((segment) => segment !== ".")
-    .join("/")
-    .replace(/^\/+/, "");
-  if (stripped.length === 0) {
-    throw new BadRequest(`${name} must not be empty`);
-  }
-  if (stripped.includes("\0") || stripped.split("/").includes("..")) {
-    throw new BadRequest(`invalid ${name}: ${stripped}`);
-  }
-  return stripped;
-};
-
-const optionalString = (value: unknown, field: string): string | undefined => {
-  if (value === undefined) return undefined;
-  return requireString(value, field);
-};
-
-const requireNumber = (value: unknown, field: string): number => {
-  if (typeof value !== "number") throw new BadRequest(`${field} must be a number`);
-  return value;
-};
-
-/** Line numbers are positive, finite integers — never NaN, Infinity, or fractional. */
-const requirePositiveInteger = (value: unknown, field: string): number => {
-  const number = requireNumber(value, field);
-  if (!Number.isInteger(number) || number <= 0) {
-    throw new BadRequest(`${field} must be a positive integer`);
-  }
-  return number;
-};
-
 const requireBoolean = (value: unknown, field: string): boolean => {
   if (typeof value !== "boolean") throw new BadRequest(`${field} must be a boolean`);
-  return value;
-};
-
-const requireStringArray = (value: unknown, field: string): string[] => {
-  if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) {
-    throw new BadRequest(`${field} must be an array of strings`);
-  }
-  return value;
-};
-
-const optionalSide = (value: unknown, field: string): Side | undefined => {
-  if (value === undefined) return undefined;
-  if (value !== "LEFT" && value !== "RIGHT") throw new BadRequest(`${field} must be LEFT or RIGHT`);
-  return value;
-};
-
-const requireSide = (value: unknown, field: string): Side => {
-  if (value !== "LEFT" && value !== "RIGHT") throw new BadRequest(`${field} must be LEFT or RIGHT`);
   return value;
 };
 
@@ -1156,172 +986,7 @@ const optionalCommentMode = (value: unknown, field: string): CommentMode | undef
   return value;
 };
 
-/** Note names are trimmed, then bounded to keep chips and the panel readable. */
-const MAX_NOTE_NAME = 50;
-
-const requireNoteName = (value: unknown, field: string): string => {
-  const name = requireString(value, field).trim();
-  if (name.length === 0) throw new BadRequest(`${field} must not be empty`);
-  if (name.length > MAX_NOTE_NAME) {
-    throw new BadRequest(`${field} must be ${MAX_NOTE_NAME} characters or fewer`);
-  }
-  return name;
-};
-
-/** A git blob sha is a 40-character lowercase hex SHA-1 — reject anything else outright. */
-const GIT_BLOB_SHA = /^[0-9a-f]{40}$/;
-
-const requireBlobSha = (value: unknown, field: string): string => {
-  const sha = requireString(value, field);
-  if (!GIT_BLOB_SHA.test(sha)) throw new BadRequest(`${field} must be a 40-character hex sha`);
-  return sha;
-};
-
-/**
- * The `context` of a reviewed diff: at least 1. Git's edit script is the same
- * at every positive context, but `-U0` first trims the common tail, which can
- * move a change (design 2026-12-09 §4.1), so the pane, the review overlay and
- * the move worker would disagree on which line changed.
- */
-const requireContext = (raw: string | null): number => {
-  if (raw === null) return 3;
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 1) {
-    throw new BadRequest("context must be a positive integer");
-  }
-  return value;
-};
-
-/** The `ws` query param: `ws=hide` asks for the hidden view derived from the shown diff. */
-const isWhitespaceHidden = (raw: string | null): boolean => raw === "hide";
-
 export { requireRange, requireSince, requireCommit };
-
-/** The most lines GET .../blame will blame in one request — the gutter
- * affordance only ever asks for one, but a "blame whole file" expand
- * shouldn't be able to spawn `git blame` over an unbounded range. Also the
- * bound on GET .../lines (same `requireLineRange`), which the client mirrors
- * as `MAX_CONTEXT_LINES` (web/src/lib/threadPlacement.ts) so a wider context
- * region is never requested at all — a 400 there would leave a thread with no
- * rows to render under. Keep the two in step. */
-const MAX_BLAME_LINES = 2000;
-
-/**
- * A line number sane enough to ever spawn `git blame -L` with — well past
- * any real file's line count, but far short of `Number.MAX_SAFE_INTEGER`.
- * `requirePositiveInteger` alone doesn't reject something like `"1e21"`:
- * `Number.isInteger(1e21)` is true (large round doubles have no fractional
- * part even once they've lost integer precision), and with `from === to`
- * the span check below never fires either — so an unbounded huge value used
- * to sail through validation and land in `git`'s own argv, where the CLI's
- * usage-message text (not purr's own clean 400) became the error body.
- * Rejecting anything past this bound here, close to the git spawn, is
- * narrower than tightening the shared `requirePositiveInteger` for every
- * other caller of it.
- */
-const MAX_LINE_NUMBER = 10_000_000;
-
-/** The `from`/`to` query params on GET .../blame: an ordered, bounded, 1-based inclusive range. */
-/** The `ignoreRevs` query param on the blame routes: absent or `1` honours
- * `.git-blame-ignore-revs` (GitHub's default), `0` blames plainly. */
-export const requireIgnoreRevs = (raw: string | null): boolean => {
-  if (raw === null || raw === "1") return true;
-  if (raw === "0") return false;
-  throw new BadRequest(`ignoreRevs must be 0 or 1, got: ${raw}`);
-};
-
-export const requireLineRange = (
-  fromRaw: string | null,
-  toRaw: string | null,
-): { from: number; to: number } => {
-  if (fromRaw === null || toRaw === null) throw new BadRequest("from and to are required");
-  const from = requirePositiveInteger(Number(fromRaw), "from");
-  const to = requirePositiveInteger(Number(toRaw), "to");
-  if (from > MAX_LINE_NUMBER || to > MAX_LINE_NUMBER) {
-    throw new BadRequest(`from and to must be ${MAX_LINE_NUMBER} or less`);
-  }
-  if (from > to) throw new BadRequest("from must be less than or equal to to");
-  if (to - from + 1 > MAX_BLAME_LINES) {
-    throw new BadRequest(`from..to must span ${MAX_BLAME_LINES} lines or fewer`);
-  }
-  return { from, to };
-};
-
-/**
- * The `rev` query param on GET .../blame and GET .../history: absent (or
- * `"head"`) defaults to the session's head; otherwise it must name a commit
- * of THIS pull request — its base, one of its commits, or (for blaming a
- * LEFT/pre-image line of a single-commit or range scope) a known commit's
- * `<oid>^` parent form, which the client's `lib/scope.ts#scopeRevs` produces
- * for exactly that case. Never an arbitrary rev, which would let a client
- * blame content this PR's clone happens to have fetched but has no business
- * exposing here.
- */
-const prCommitRefsCacheOf = createWeakOwnerMemo<
-  DisposerScope,
-  Cache<ReadonlyMap<string, ParentEntry>, PrCommitRef[]>
->((scope) =>
-  createWeakCache<ReadonlyMap<string, ParentEntry>, PrCommitRef[]>(
-    {
-      name: "server-pr-commit-refs",
-      invalidation: {
-        on: "never",
-        why: "immutable commit parent relationships",
-      },
-      okTtlMs: Infinity,
-      failureTtlMs: 0,
-    },
-    { scope },
-  ),
-);
-
-/** `rev` as a commit oid, else as any object oid; null when the clone can't resolve it. */
-const resolveRev = (dir: string, rev: string): Promise<string | null> => git.resolveRev(rev, dir);
-/** `rev`'s commit oid in `dir` (a tag peels to its commit), or null when it names no commit. */
-const resolveCommit = async (dir: string, rev: string): Promise<string | null> =>
-  (
-    await git.gitOrNull(
-      ...git.inDir(dir, ["rev-parse", "--verify", "--end-of-options", `${rev}^{commit}`]),
-    )
-  )?.trim() || null;
-
-const asHighlightBulkSides = (body: unknown): { rev: string; path: string }[] => {
-  if (!isRecord(body) || !Array.isArray(body.sides)) {
-    throw new BadRequest("expected { sides: [{ rev, path }] }");
-  }
-  if (body.sides.length > MAX_HIGHLIGHT_BULK_SIDES) {
-    throw new BadRequest(`at most ${MAX_HIGHLIGHT_BULK_SIDES} sides per request`);
-  }
-  return (body.sides as unknown[]).map((side) => {
-    if (!isRecord(side)) throw new BadRequest("each side must be { rev, path }");
-    return {
-      rev: requireString(side.rev, "rev"),
-      path: requireRepoPath(side.path, "path"),
-    };
-  });
-};
-
-export const asHighlightSnippetsBody = (body: unknown): HighlightSnippetsBody => {
-  if (!isRecord(body) || !Array.isArray(body.snippets)) {
-    throw new BadRequest("expected { snippets: [{ language, text }] }");
-  }
-  if (body.snippets.length > MAX_HIGHLIGHT_SNIPPETS) {
-    throw new BadRequest(`at most ${MAX_HIGHLIGHT_SNIPPETS} snippets per request`);
-  }
-  const snippets: { language: string; text: string }[] = [];
-  let totalChars = 0;
-  for (const item of body.snippets as unknown[]) {
-    if (!isRecord(item)) throw new BadRequest("each snippet must be { language, text }");
-    const language = requireString(item.language, "language");
-    const text = requireString(item.text, "text");
-    totalChars += text.length;
-    if (totalChars > MAX_HIGHLIGHT_SNIPPETS_CHARS) {
-      throw new BadRequest(`at most ${MAX_HIGHLIGHT_SNIPPETS_CHARS} characters per request`);
-    }
-    snippets.push({ language, text });
-  }
-  return { snippets };
-};
 
 const requestSignal = (res: ServerResponse): AbortSignal => {
   const controller = new AbortController();
@@ -1333,36 +998,6 @@ const requestSignal = (res: ServerResponse): AbortSignal => {
     });
   }
   return controller.signal;
-};
-
-export const prCommitRefsOf = async (session: Session): Promise<PrCommitRef[]> => {
-  const map = await parentMapOf(session);
-  const scope = review.sessionScopeOf(session);
-  const cache = prCommitRefsCacheOf(scope);
-  const peeked = cache.peek(map);
-  if (peeked) return peeked.value;
-  const refs: PrCommitRef[] = [];
-  for (const commit of session.pr.commits) {
-    refs.push({ oid: commit.oid, parents: (await parentEntryOf(session, commit.oid)).parents });
-  }
-  cache.put(map, { kind: "ok", value: refs });
-  return refs;
-};
-
-export const requireKnownRev = async (session: Session, raw: string | null): Promise<string> => {
-  if (raw === null || raw === "head") return session.head;
-  if (raw === "base") return session.base;
-  // The same rule the client's placement asks of the session (@purr/scope).
-  if (
-    isPrRev(
-      { base: session.base, head: session.head, commits: await prCommitRefsOf(session) },
-      raw,
-      knownScopeRevs(session),
-    )
-  ) {
-    return raw;
-  }
-  throw new BadRequest("rev must be a commit of this pull request");
 };
 
 /**
@@ -1379,20 +1014,6 @@ export const resolveAnchorCommit = async (
   const oid = prCommitOf(await review.commitShapes(session), raw);
   if (oid === null) throw new BadRequest("commit must be one of this pull request's own commits");
   return oid === session.head ? null : oid;
-};
-
-/** The `path` query param on GET .../blame and GET .../history: must name a
- * file this PR actually touched (see `review.isKnownPath`). */
-export const requireKnownPath = async (
-  entry: Pick<SessionEntry, "commitViews"> & { readonly session: Session },
-  raw: string | null,
-): Promise<string> => {
-  const path = requireRepoPath(raw);
-  // Pure path lookup reads no coverage
-  if (!(await review.isKnownPath(entry.session, await entry.commitViews("shown"), path))) {
-    throw new BadRequest(`path is not part of this pull request: ${path}`);
-  }
-  return path;
 };
 
 export interface ReviewedBody {
@@ -1871,43 +1492,6 @@ export const eventBlockedReason = (
     } your own pull request. Leave a comment review instead.`;
   }
   return null;
-};
-
-/** POST .../notes — a new line note. */
-export interface NoteCreateBody {
-  blobSha: string;
-  line: number;
-  side: Side;
-  name: string;
-  note?: string;
-}
-
-export const asNoteCreateBody = (body: unknown): NoteCreateBody => {
-  if (!isRecord(body)) throw new BadRequest("expected an object body");
-  return {
-    blobSha: requireBlobSha(body.blobSha, "blobSha"),
-    line: requirePositiveInteger(body.line, "line"),
-    side: requireSide(body.side, "side"),
-    name: requireNoteName(body.name, "name"),
-    note: optionalString(body.note, "note"),
-  };
-};
-
-/** PATCH .../notes/:id — rename and/or update a note's body. */
-export interface NotePatchBody {
-  name?: string;
-  note?: string;
-}
-
-export const asNotePatchBody = (body: unknown): NotePatchBody => {
-  if (!isRecord(body)) throw new BadRequest("expected an object body");
-  if (body.name === undefined && body.note === undefined) {
-    throw new BadRequest("name or note must be provided");
-  }
-  return {
-    ...(body.name === undefined ? {} : { name: requireNoteName(body.name, "name") }),
-    ...(body.note === undefined ? {} : { note: optionalString(body.note, "note") }),
-  };
 };
 
 const MAX_MARK_CHANGES = 1000;
@@ -2787,12 +2371,6 @@ export const mentionParticipants = async (
 
 /** `/api/user/:login` — the hovercard route shape, not PR-scoped. */
 const USER_PATH = /^\/api\/user\/([^/]+)$/;
-/** A local change's frame tokens' incarnation: it has no binding. */
-const LOCAL_FRAME_INCARNATION = "local";
-/** An artifact's key, as its content route names it. */
-const ARTIFACT_KEY = /^[0-9A-Za-z_-]{1,64}$/;
-/** An artifact version's fingerprint, as the server mints it (`artifactFingerprint`). */
-const ARTIFACT_FINGERPRINT = /^[A-Za-z0-9_-]{22}$/;
 /**
  * A scoped read's bytes (a minted asset, a raw file): never stored, so every reuse asks again and
  * its binding is checked again. Nothing here can tell whether the bytes behind a mutable asset
@@ -3212,6 +2790,42 @@ interface ChangeRequestState {
 }
 
 /**
+ * What an artifact of `session`'s change is judged against, with `commit` as C, where the host's
+ * latest head is `upstreamHead` (null when nothing polls one).
+ */
+const relationContext = (
+  session: Session,
+  commit: string,
+  upstreamHead: string | null,
+): RelationContext => ({
+  commit,
+  displayedHead: resolvedHeadScope(session).right,
+  sessionCommits: session.pr.commits.map((c) => c.oid),
+  commitsComplete: !session.commitsPaging,
+  upstreamHead,
+});
+
+/**
+ * Where a local change comes from: a provider with no account, binding or poller, and a clone that
+ * holds its whole history. Its scopes resolve with no identity (`resolverOf`'s default).
+ */
+const localHost: ChangeHost = {
+  scopeDeps: () => undefined,
+  prepareScopes: async (_change, session, url, body, route) =>
+    await resolveRequestScopes(session, url, body, route),
+  ensureHistory: () => {},
+  artifactRead: ({ session }, commit) => {
+    if (review.isGitHubSession(session)) throw new Error("a GitHub session on a local change");
+    return {
+      ops: session.source.operations,
+      account: undefined,
+      ctx: relationContext(session, commit, null),
+    };
+  },
+  previewIncarnation: () => LOCAL_FRAME_INCARNATION,
+};
+
+/**
  * Local change `id`, served from `session`, as one request's change route reads it: its commit
  * views are built once for the request, however many paths it checks against them. Its writes
  * run through `write`, the change's lane.
@@ -3236,16 +2850,18 @@ const localRouteChange = (
       }
       return built;
     },
+    host: localHost,
   };
 };
 
-/** GitHub's PR `ref`, served from `entry`, as a change route reads it. */
-const githubRouteChange = (entry: SessionEntry, ref: PrRef): RouteChange => ({
+/** GitHub's PR `ref`, served from `entry` by `host`, as a change route reads it. */
+const githubRouteChange = (entry: SessionEntry, ref: PrRef, host: ChangeHost): RouteChange => ({
   id: githubChangeRef(entry.session.account.host().host, ref),
   display: { owner: ref.owner, repo: ref.repo },
   session: entry.session,
   commitViews: (mode) => entry.commitViews(mode),
   write: async (run) => await serialized(entry.session, async () => await run()),
+  host,
 });
 
 /** The first of `needs` that `column` does not offer, if any. */
@@ -3421,50 +3037,6 @@ const asAssetUrlsBody = (body: unknown): AssetUrlsBody => {
   // Anything but exactly "published" is unpublished: never sent to GitHub to render.
   const source: ContentSource = body.source === "published" ? "published" : "unpublished";
   return { incarnation: body.incarnation, urls: body.urls, source };
-};
-
-/** An artifact search's body (`ArtifactSearchBody`), its query validated as code search's is. */
-const asArtifactSearchBody = (
-  body: unknown,
-): { versions: ArtifactSearchBody["versions"]; query: diffSearch.ParsedQuery } => {
-  if (!isRecord(body) || !Array.isArray(body.versions) || !isRecord(body.query)) {
-    throw new BadRequest("expected { versions, query }", "invalid-body");
-  }
-  if (body.versions.length > MAX_LISTED_ARTIFACTS) {
-    throw new BadRequest(`at most ${MAX_LISTED_ARTIFACTS} versions`, "invalid-body");
-  }
-  // Each version once, however often it is named: a repeat would be matched and counted again.
-  // oxlint-disable-next-line purr/no-adhoc-state -- index: one request's versions by name, dropped with it
-  const versions = new Map<string, ArtifactSearchBody["versions"][number]>();
-  for (const version of body.versions as readonly unknown[]) {
-    if (
-      !isRecord(version) ||
-      typeof version.key !== "string" ||
-      !ARTIFACT_KEY.test(version.key) ||
-      typeof version.fingerprint !== "string" ||
-      !ARTIFACT_FINGERPRINT.test(version.fingerprint)
-    ) {
-      throw new BadRequest(
-        "a version is an artifact's key and that version's fingerprint",
-        "invalid-body",
-      );
-    }
-    const { key, fingerprint } = version;
-    versions.set(`${key} ${fingerprint}`, { key, fingerprint });
-  }
-  const { text, matchCase, wholeWord, regex } = body.query;
-  if (
-    typeof text !== "string" ||
-    typeof matchCase !== "boolean" ||
-    typeof wholeWord !== "boolean" ||
-    typeof regex !== "boolean"
-  ) {
-    throw new BadRequest("query must be { text, matchCase, wholeWord, regex }", "invalid-body");
-  }
-  return {
-    versions: [...versions.values()],
-    query: diffSearch.parseQuery({ text, matchCase, wholeWord, regex }),
-  };
 };
 
 /** `{ ghAccount?: string }`; an absent body is `{}`. */
@@ -3866,22 +3438,6 @@ export const requestScopes = async (
 };
 
 /**
- * A route's scope: the resolved `param`, or the head scope when the request
- * didn't name one. Asking for a parameter the route didn't declare is a
- * server bug.
- */
-export const scopeFor = (
-  session: Session,
-  scopes: RequestScopes,
-  param: ScopeParam,
-): ResolvedScope => {
-  if (!scopes.declared.includes(param)) {
-    throw new Error(`scope parameter ${param} was not declared for this route`);
-  }
-  return scopes.resolved[param] ?? resolvedHeadScope(session);
-};
-
-/**
  * A hard ceiling on how many pages one `since:` miss will page back through
  * (design 2026-09-24 §7) — 2,000 reviews deep is far past anything a real PR
  * has, so this only guards against an unbounded loop if GitHub ever answered
@@ -3908,41 +3464,6 @@ let olderReviewsInFlight = new WeakMap<Session, Promise<boolean>>();
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: older review page count index
 let olderReviewPagesFetched = new WeakMap<Session, number>();
-
-type DependenciesResult = {
-  items: DependencyChangeItem[];
-  notes: { path: string | null; message: string }[];
-};
-
-// oxlint-disable-next-line purr/no-adhoc-state -- index: dependencies caches by scope
-const dependenciesCachesByScope = new WeakMap<
-  DisposerScope,
-  PartitionedCache<Session, string, DependenciesResult>
->();
-
-const dependenciesCacheOf = (
-  scope: DisposerScope,
-): PartitionedCache<Session, string, DependenciesResult> => {
-  let cache = dependenciesCachesByScope.get(scope);
-  if (!cache) {
-    cache = createPartitionedCache<Session, string, DependenciesResult>(
-      {
-        name: "dependencies-changes",
-        invalidation: {
-          on: "never",
-          why: "manifest diff between immutable git revisions in session",
-        },
-        okTtlMs: Infinity,
-        failureTtlMs: 0,
-        maxEntries: 32,
-      },
-      { scope },
-      (k) => k,
-    );
-    dependenciesCachesByScope.set(scope, cache);
-  }
-  return cache;
-};
 
 /**
  * Fetches ONE page of older submitted reviews (`github.olderReviewCommits`)
@@ -4089,14 +3610,6 @@ export const ensureScopesForRequest = async (
     scopes.push(scope);
   }
   await ensureScopes(session, scopes, effectiveScopeDeps);
-};
-
-/** Splits `owner/name` on its first `/`. Local git only; never a validation gate. */
-const splitOwnerRepo = (repo: string): { owner: string; name: string } => {
-  const slash = repo.indexOf("/");
-  return slash === -1
-    ? { owner: repo, name: "" }
-    : { owner: repo.slice(0, slash), name: repo.slice(slash + 1) };
 };
 
 /** The event that tells clients a since scope's baseline moved (design 2026-09-24 §5). */
@@ -4317,6 +3830,29 @@ const revParamsOf = (url: URL): string[] =>
     const value = url.searchParams.get(name);
     return value ? [value] : [];
   });
+
+/**
+ * What every change's request on route `route` needs from the since resolver before its handler
+ * reads it from the cache: every scope the request names resolved, and every since R/T it names
+ * directly present again (regenerated or re-fetched after a gc). `deps` and `gh` are the identity
+ * serving it; a local change, which reads as no one, has neither.
+ */
+const resolveRequestScopes = async (
+  session: Session,
+  url: URL,
+  body: unknown,
+  route: string,
+  deps?: ScopeDeps,
+  gh?: GitHub,
+): Promise<RequestScopes> => {
+  const params = routeScopeParams(route);
+  await ensureScopesForRequest(session, url, body, params, deps, gh);
+  await ensureScopeRevs(session, revParamsOf(url), deps);
+  // The changed-since signal maps each group into its since view, which
+  // must be resolved before a handler reads the signal.
+  await ensureSignalScopes(session, deps);
+  return requestScopes(session, url, body, params);
+};
 
 /** Module-level registry exposing session managers for test use without mutating Server objects. */
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: server session test inspection registry
@@ -5672,10 +5208,7 @@ export const startServer = async ({
     });
   /** The scope deps a session's since/commit scopes resolve with: its identity's. */
   const scopeDepsOf = (session: GitHubSession): ScopeDeps => servedAs(session).scopeDeps;
-  /**
-   * The scope deps a read of `session` resolves with: a GitHub change's identity's, or none for a
-   * local change, whose resolver needs no identity (`resolverOf`'s default).
-   */
+  /** The scope deps a read of a GitHub change's `session` resolves with: its identity's. */
   const changeScopeDeps = (session: Session): ScopeDeps | undefined =>
     review.isGitHubSession(session) ? scopeDepsOf(session) : undefined;
   /** What a context supplies to a session bound to it. */
@@ -5773,8 +5306,8 @@ export const startServer = async ({
     if (own) providerDependencyInsight.set(provider, own);
   }
   /** Where `change`'s package facts come from: its provider's own, else the public sources. */
-  const dependencyInsightFor = (change: RouteChange): InsightService =>
-    (change.id.kind === "local" ? providerDependencyInsight.get(change.id.provider) : undefined) ??
+  const dependencyInsightFor = (change: ChangeRef): InsightService =>
+    (change.kind === "local" ? providerDependencyInsight.get(change.provider) : undefined) ??
     dependencyInsight;
   const annotationsCache =
     explicitAnnotationsCache ?? createAnnotationsCache({ account, scope: serverDisposerScope });
@@ -5800,655 +5333,6 @@ export const startServer = async ({
       outlineVersion: OUTLINE_VERSION,
       scope: serverDisposerScope,
     });
-  // oxlint-disable-next-line purr/no-adhoc-state -- controller: shape results already seeded into highlightSides
-  const seededHighlightShapes = new WeakSet<object>();
-  const rememberSessionShapes = (session: Session): void => {
-    const head = review.peekHeadShape(session);
-    if (head && !seededHighlightShapes.has(head)) {
-      seededHighlightShapes.add(head);
-      highlightSides.rememberSpan(session.dir, session.base, session.head, head.files);
-    }
-    const commits = review.peekCommitShapes(session);
-    if (commits && !seededHighlightShapes.has(commits)) {
-      seededHighlightShapes.add(commits);
-      for (const shape of commits) {
-        highlightSides.rememberSpan(session.dir, shape.left, shape.oid, shape.files);
-      }
-    }
-  };
-  const rememberDiffResponses = (
-    dir: string,
-    diffs: readonly DiffResponse[],
-    session?: Session,
-  ): void => {
-    if (session) rememberSessionShapes(session);
-    highlightSides.rememberDiffs(dir, diffs);
-  };
-  const knownHighlightRevs = (session: Session | undefined): HighlightKnownRevs | undefined => {
-    if (!session) return undefined;
-    let scopeRevs: Set<string> | undefined;
-    let resolvedScopes: ResolvedScope[] | undefined;
-    return {
-      head: session.head,
-      base: session.base,
-      has: (oid: string): boolean => {
-        if (session.pr.commits.some((commit) => commit.oid === oid)) return true;
-        scopeRevs ??= knownScopeRevs(session, changeScopeDeps(session));
-        if (scopeRevs.has(oid)) return true;
-        resolvedScopes ??= resolvedScopesOf(session, changeScopeDeps(session));
-        return resolvedScopes.some((r) => r.left === oid || r.right === oid);
-      },
-    };
-  };
-  const highlightOneSide = async (
-    dir: string,
-    url: URL,
-    session?: Session,
-  ): Promise<HighlightPayload> => {
-    const path = requireRepoPath(url.searchParams.get("path"));
-    const rev = requireString(url.searchParams.get("rev"), "rev");
-    const priority: HighlightPriority =
-      url.searchParams.get("priority") === "background" ? "background" : "foreground";
-    if (session) {
-      await ensureScopeRevs(session, [rev], changeScopeDeps(session));
-      rememberSessionShapes(session);
-    }
-    let side: HighlightPayload | null | undefined;
-    try {
-      [side] = await highlightSides.highlight(
-        dir,
-        [{ rev, path }],
-        priority,
-        knownHighlightRevs(session),
-      );
-    } catch (error) {
-      if (error instanceof UnknownHighlightRevError) throw new BadRequest(error.message);
-      throw error;
-    }
-    if (!side) throw new NotFound(`file not found: ${path} at ${rev}`);
-    return side;
-  };
-  const highlightBulkSides = async (
-    dir: string,
-    body: unknown,
-    session?: Session,
-  ): Promise<HighlightBulkPayload> => {
-    const rawSides = asHighlightBulkSides(body);
-    if (session) {
-      await ensureScopeRevs(
-        session,
-        rawSides.map((s) => s.rev),
-        changeScopeDeps(session),
-      );
-      rememberSessionShapes(session);
-    }
-    try {
-      return {
-        sides: await highlightSides.highlight(
-          dir,
-          rawSides,
-          "background",
-          knownHighlightRevs(session),
-        ),
-      };
-    } catch (error) {
-      if (error instanceof UnknownHighlightRevError) throw new BadRequest(error.message);
-      throw error;
-    }
-  };
-  const highlightSnippetsRoute = async (
-    body: unknown,
-    signal?: AbortSignal,
-  ): Promise<HighlightSnippetsPayload> => {
-    const { snippets } = asHighlightSnippetsBody(body);
-    return { snippets: await highlightService.highlightSnippets(snippets, signal) };
-  };
-  // Symbol outlines for definition lookup come from the same validated blob
-  // pipeline as the symbols route: `createHighlightSides.outline` resolves the
-  // rev/path pair against the session's known revs and delegates to
-  // `HighlightService.outline`, whose transient failures reject with
-  // `OutlineUnavailableError` (definition lookup treats that as unavailable).
-  // `session` (when a PR's) names the revs it already knows; without one, the
-  // repo resolves any rev.
-  const outlineForIn =
-    (dir: string, session: Session | undefined): DefinitionLookupDeps["outlineFor"] =>
-    async (commit, path, priority = "background") => {
-      const [outline] = await highlightSides.outline(
-        dir,
-        [{ rev: commit, path }],
-        priority,
-        knownHighlightRevs(session),
-      );
-      return outline ?? null;
-    };
-  /** The validated `path`, `line` and `column` a definition request names. */
-  const definitionPositionOf = (url: URL): { path: string; line: number; column: number } => {
-    const path = requireRepoPath(url.searchParams.get("path"));
-    const lineRaw = url.searchParams.get("line");
-    const colRaw = url.searchParams.get("column");
-    if (lineRaw === null || lineRaw.trim() === "") throw new BadRequest("line is required");
-    if (colRaw === null || colRaw.trim() === "") throw new BadRequest("column is required");
-    const line = requirePositiveInteger(Number(lineRaw), "line");
-    if (line > MAX_LINE_NUMBER) throw new BadRequest(`line must be ${MAX_LINE_NUMBER} or less`);
-    const column = Number(colRaw);
-    if (!Number.isInteger(column) || column < 0 || column > MAX_LINE_NUMBER) {
-      throw new BadRequest("column must be a non-negative integer");
-    }
-    return { path, line, column };
-  };
-  const rabbitHoleFlowCache = createRabbitHoleFlowCache(serverDisposerScope);
-  const parseReturnContextObject = (parsed: unknown, label: string): RabbitHoleReturnContext => {
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new BadRequest(`${label} must be an object`);
-    }
-    const rawPath = "path" in parsed ? parsed.path : undefined;
-    const rawLine = "line" in parsed ? parsed.line : undefined;
-    const rawCol = "column" in parsed ? parsed.column : undefined;
-    const rawCallee = "calleeName" in parsed ? parsed.calleeName : undefined;
-    const rawOuter = "outerSymbol" in parsed ? parsed.outerSymbol : undefined;
-    if (rawOuter !== undefined && typeof rawOuter !== "string") {
-      throw new BadRequest(`${label}.outerSymbol must be a string`);
-    }
-    const retPath = requireRepoPath(typeof rawPath === "string" ? rawPath : null);
-    const retLine = typeof rawLine === "number" ? rawLine : Number.NaN;
-    const retCol = typeof rawCol === "number" ? rawCol : Number.NaN;
-    const retCallee = typeof rawCallee === "string" ? rawCallee.trim() : "";
-    const retOuter = typeof rawOuter === "string" ? rawOuter.trim() : undefined;
-    if (
-      !Number.isInteger(retLine) ||
-      retLine < 1 ||
-      retLine > MAX_LINE_NUMBER ||
-      !Number.isInteger(retCol) ||
-      retCol < 0 ||
-      !retCallee
-    ) {
-      throw new BadRequest(`${label} has invalid line, column, or calleeName`);
-    }
-    const callLine = "callLine" in parsed ? parsed.callLine : undefined;
-    const callColumn = "callColumn" in parsed ? parsed.callColumn : undefined;
-    if (
-      (callLine !== undefined || callColumn !== undefined) &&
-      (typeof callLine !== "number" ||
-        !Number.isInteger(callLine) ||
-        callLine < 1 ||
-        callLine > MAX_LINE_NUMBER ||
-        typeof callColumn !== "number" ||
-        !Number.isInteger(callColumn) ||
-        callColumn < 0)
-    ) {
-      throw new BadRequest(`${label} has invalid callLine or callColumn`);
-    }
-    return {
-      path: retPath,
-      line: retLine,
-      column: retCol,
-      calleeName: retCallee,
-      ...(typeof callLine === "number" && typeof callColumn === "number"
-        ? { callLine, callColumn }
-        : {}),
-      ...(retOuter && retOuter.length > 0 ? { outerSymbol: retOuter } : {}),
-    };
-  };
-  const rabbitHoleParamsOf = (
-    url: URL,
-  ): {
-    path: string;
-    line: number;
-    column: number;
-    direction: RabbitHoleDirection;
-    onlyDirection?: boolean;
-    paramIndex?: number;
-    memberName?: string;
-    elementCarrier?: boolean;
-    transferLabel?: string;
-    returnTo?: RabbitHoleReturnContext;
-    returnStack?: RabbitHoleReturnContext[];
-    includeBelow?: boolean;
-    maxCallsiteFiles?: number;
-    maxCandidates?: number;
-    deepBelow?: boolean;
-  } => {
-    const position = definitionPositionOf(url);
-    const rawDir = url.searchParams.get("direction");
-    let direction: RabbitHoleDirection = "down";
-    if (rawDir !== null && rawDir.trim() !== "") {
-      if (rawDir !== "down" && rawDir !== "up") {
-        throw new BadRequest("direction must be down or up");
-      }
-      direction = rawDir;
-    }
-    const rawParamIndex = url.searchParams.get("paramIndex");
-    let paramIndex: number | undefined;
-    if (rawParamIndex !== null && rawParamIndex.trim() !== "") {
-      const parsed = Number(rawParamIndex);
-      if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_LINE_NUMBER) {
-        throw new BadRequest("paramIndex must be a non-negative integer");
-      }
-      paramIndex = parsed;
-    }
-    const rawMemberName = url.searchParams.get("memberName")?.trim();
-    const memberName = rawMemberName && rawMemberName.length > 0 ? rawMemberName : undefined;
-    const rawElementCarrier = url.searchParams.get("elementCarrier");
-    const elementCarrier =
-      rawElementCarrier === "1" || rawElementCarrier === "true" ? true : undefined;
-    const rawTransferLabel = url.searchParams.get("transferLabel")?.trim();
-    const transferLabel =
-      rawTransferLabel && rawTransferLabel.length > 0 ? rawTransferLabel : undefined;
-
-    let returnTo: RabbitHoleReturnContext | undefined;
-    const rawReturnToJson = url.searchParams.get("returnTo");
-    if (rawReturnToJson !== null && rawReturnToJson.trim() !== "") {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawReturnToJson);
-      } catch {
-        throw new BadRequest("returnTo must be valid JSON");
-      }
-      returnTo = parseReturnContextObject(parsed, "returnTo");
-    }
-
-    let returnStack: RabbitHoleReturnContext[] | undefined;
-    const rawReturnStackJson = url.searchParams.get("returnStack");
-    if (rawReturnStackJson !== null && rawReturnStackJson.trim() !== "") {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawReturnStackJson);
-      } catch {
-        throw new BadRequest("returnStack must be valid JSON");
-      }
-      if (!Array.isArray(parsed)) {
-        throw new BadRequest("returnStack must be an array");
-      }
-      if (parsed.length > 16) {
-        throw new BadRequest("returnStack must have at most 16 items");
-      }
-      if (parsed.length > 0) {
-        returnStack = parsed.map((item, idx) =>
-          parseReturnContextObject(item, `returnStack[${idx}]`),
-        );
-      }
-    }
-
-    const rawMaxCallsiteFiles = url.searchParams.get("maxCallsiteFiles");
-    let maxCallsiteFiles: number | undefined;
-    if (rawMaxCallsiteFiles !== null && rawMaxCallsiteFiles.trim() !== "") {
-      const parsed = Number(rawMaxCallsiteFiles);
-      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 256) {
-        throw new BadRequest("maxCallsiteFiles must be an integer between 1 and 256");
-      }
-      maxCallsiteFiles = parsed;
-    }
-
-    const rawMaxCandidates = url.searchParams.get("maxCandidates");
-    let maxCandidates: number | undefined;
-    if (rawMaxCandidates !== null && rawMaxCandidates.trim() !== "") {
-      const parsed = Number(rawMaxCandidates);
-      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 48) {
-        throw new BadRequest("maxCandidates must be an integer between 1 and 48");
-      }
-      maxCandidates = parsed;
-    }
-
-    const rawIncludeBelow = url.searchParams.get("includeBelow");
-    const includeBelow = rawIncludeBelow === "0" || rawIncludeBelow === "false" ? false : undefined;
-
-    const rawDeepBelow = url.searchParams.get("deepBelow");
-    const deepBelow = rawDeepBelow === "1" || rawDeepBelow === "true" ? true : undefined;
-
-    return {
-      ...position,
-      direction,
-      onlyDirection: url.searchParams.has("direction"),
-      ...(paramIndex !== undefined ? { paramIndex } : {}),
-      ...(memberName !== undefined ? { memberName } : {}),
-      ...(elementCarrier ? { elementCarrier: true } : {}),
-      ...(transferLabel !== undefined ? { transferLabel } : {}),
-      ...(returnTo !== undefined ? { returnTo } : {}),
-      ...(returnStack !== undefined ? { returnStack } : {}),
-      ...(includeBelow !== undefined ? { includeBelow } : {}),
-      ...(maxCallsiteFiles !== undefined ? { maxCallsiteFiles } : {}),
-      ...(maxCandidates !== undefined ? { maxCandidates } : {}),
-      ...(deepBelow ? { deepBelow: true } : {}),
-    };
-  };
-  const runRabbitHoleLookup = (
-    dir: string,
-    session: Session | undefined,
-    request: RabbitHoleRequest,
-    scopeDiffFiles?: RabbitHoleDeps["scopeDiffFiles"],
-  ): Promise<RabbitHolePayload> =>
-    traceRabbitHole(request, {
-      fileText: async (commit, filePath) => {
-        const blob = await git.fileBlobAt(commit, filePath, dir);
-        if (!blob || blob.tooLarge || blob.binary) return null;
-        return blob.content;
-      },
-      fileBlobOid: async (commit, filePath) => {
-        const oid = await git.blobAt(commit, filePath, dir);
-        return oid === store.ABSENT_BLOB ? null : oid;
-      },
-      outlineFor: explicitOutlineFor ?? outlineForIn(dir, session),
-      resolveFor: (commit, filePath, l, c, query) =>
-        highlightSides.resolve(
-          dir,
-          { rev: commit, path: filePath },
-          l,
-          c,
-          knownHighlightRevs(session),
-          query,
-        ),
-      flowFor: (commit, filePath, query) =>
-        highlightSides.flow(
-          dir,
-          { rev: commit, path: filePath },
-          query,
-          knownHighlightRevs(session),
-        ),
-      grepFiles: (commit, name, sig) =>
-        diffSearch.grepFilesWithWord(name, {
-          rev: commit,
-          dir,
-          ...(sig ? { signal: sig } : {}),
-        }),
-      flowCache: rabbitHoleFlowCache,
-      ...(scopeDiffFiles ? { scopeDiffFiles } : {}),
-    });
-  const rabbitHoleRoute = async (
-    session: Session,
-    url: URL,
-    scopes: RequestScopes,
-    signal?: AbortSignal,
-  ): Promise<RabbitHolePayload> => {
-    const params = rabbitHoleParamsOf(url);
-    const rawRev = url.searchParams.get("rev");
-    const rawSide = optionalSide(url.searchParams.get("side") ?? undefined, "side");
-    const resolvedScopeValue = scopeFor(session, scopes, "query.scope");
-
-    let resolvedRev: string;
-    let isLeft = rawSide === "LEFT";
-    let isHistoricOutsidePr = false;
-    if (!rawRev || rawRev === "head") {
-      const targetRev = isLeft ? resolvedScopeValue.left : resolvedScopeValue.right;
-      resolvedRev = (await git.resolveRev(targetRev, session.dir)) ?? targetRev;
-    } else if (rawRev === "base") {
-      isLeft = true;
-      resolvedRev =
-        (await git.resolveRev(resolvedScopeValue.left, session.dir)) ?? resolvedScopeValue.left;
-    } else {
-      await ensureScopeRevs(session, [rawRev], changeScopeDeps(session));
-      const prCommits = await prCommitRefsOf(session);
-      if (
-        isPrRev(
-          { base: session.base, head: session.head, commits: prCommits },
-          rawRev,
-          knownScopeRevs(session),
-        )
-      ) {
-        resolvedRev = (await git.resolveRev(rawRev, session.dir)) ?? rawRev;
-      } else {
-        const historicCommit = await resolveCommit(session.dir, rawRev);
-        if (!historicCommit) throw new BadRequest("rev must be a commit of this pull request");
-        resolvedRev = historicCommit;
-        isHistoricOutsidePr = true;
-      }
-      if (
-        rawSide === undefined &&
-        (rawRev === session.base || rawRev === resolvedScopeValue.left || rawRev.endsWith("^"))
-      ) {
-        isLeft = true;
-      }
-    }
-
-    return runRabbitHoleLookup(
-      session.dir,
-      isHistoricOutsidePr ? undefined : session,
-      { commit: resolvedRev, ...params, isLeft, ...(signal ? { signal } : {}) },
-      isHistoricOutsidePr
-        ? undefined
-        : async () => {
-            const load = await marks.scopeDiffLoad(
-              session,
-              { base: resolvedScopeValue.left, head: resolvedScopeValue.right },
-              "shown",
-            );
-            return load.files;
-          },
-    );
-  };
-  /**
-   * One definition lookup in `dir`, shared by the PR and repo routes: they
-   * differ only in which revs `session` knows and which diff `scopeDiffFiles`
-   * ranks candidates against (none: every candidate is `prStatus: "none"`).
-   */
-  const runDefinitionLookup = (
-    dir: string,
-    session: Session | undefined,
-    request: DefinitionRequest,
-    scopeDiffFiles?: DefinitionLookupDeps["scopeDiffFiles"],
-  ): Promise<DefinitionPayload> =>
-    findDefinitions(request, {
-      fileText: async (commit, filePath) => {
-        const blob = await git.fileBlobAt(commit, filePath, dir);
-        if (!blob || blob.tooLarge || blob.binary) return null;
-        return blob.content;
-      },
-      outlineFor: explicitOutlineFor ?? outlineForIn(dir, session),
-      resolveFor: (commit, filePath, l, c, query) =>
-        highlightSides.resolve(
-          dir,
-          { rev: commit, path: filePath },
-          l,
-          c,
-          knownHighlightRevs(session),
-          query,
-        ),
-      grepFiles: (commit, name, sig) =>
-        diffSearch.grepFilesWithWord(name, {
-          rev: commit,
-          dir,
-          ...(sig ? { signal: sig } : {}),
-        }),
-      ...(scopeDiffFiles ? { scopeDiffFiles } : {}),
-    });
-  const definitionRoute = async (
-    session: Session,
-    url: URL,
-    scopes: RequestScopes,
-    signal?: AbortSignal,
-  ): Promise<DefinitionPayload> => {
-    const position = definitionPositionOf(url);
-    const rawRev = url.searchParams.get("rev");
-    const rawSide = optionalSide(url.searchParams.get("side") ?? undefined, "side");
-    const resolvedScopeValue = scopeFor(session, scopes, "query.scope");
-
-    let resolvedRev: string;
-    let isLeft = rawSide === "LEFT";
-    let isHistoricOutsidePr = false;
-    if (!rawRev || rawRev === "head") {
-      const targetRev = isLeft ? resolvedScopeValue.left : resolvedScopeValue.right;
-      resolvedRev = (await git.resolveRev(targetRev, session.dir)) ?? targetRev;
-    } else if (rawRev === "base") {
-      isLeft = true;
-      resolvedRev =
-        (await git.resolveRev(resolvedScopeValue.left, session.dir)) ?? resolvedScopeValue.left;
-    } else {
-      await ensureScopeRevs(session, [rawRev], changeScopeDeps(session));
-      const prCommits = await prCommitRefsOf(session);
-      if (
-        isPrRev(
-          { base: session.base, head: session.head, commits: prCommits },
-          rawRev,
-          knownScopeRevs(session),
-        )
-      ) {
-        resolvedRev = (await git.resolveRev(rawRev, session.dir)) ?? rawRev;
-      } else {
-        // A pinned blob panel inside a PR can inspect an older blame commit in
-        // `session.dir` (same as `GET blob` and `GET highlight`); reject any
-        // rev that is not a real commit in the clone.
-        const historicCommit = await resolveCommit(session.dir, rawRev);
-        if (!historicCommit) throw new BadRequest("rev must be a commit of this pull request");
-        resolvedRev = historicCommit;
-        isHistoricOutsidePr = true;
-      }
-      if (
-        rawSide === undefined &&
-        (rawRev === session.base || rawRev === resolvedScopeValue.left || rawRev.endsWith("^"))
-      ) {
-        isLeft = true;
-      }
-    }
-
-    return runDefinitionLookup(
-      session.dir,
-      isHistoricOutsidePr ? undefined : session,
-      { commit: resolvedRev, ...position, isLeft, ...(signal ? { signal } : {}) },
-      isHistoricOutsidePr
-        ? undefined
-        : async () => {
-            const load = await marks.scopeDiffLoad(
-              session,
-              { base: resolvedScopeValue.left, head: resolvedScopeValue.right },
-              "shown",
-            );
-            return load.files;
-          },
-    );
-  };
-  /** Seeds the highlight cache with the blob oids a search answered with. */
-  const rememberSearchBlobs = (dir: string, response: SearchResponse): void => {
-    highlightSides.remember(
-      dir,
-      response.results.flatMap((r) => {
-        if (!r.blob) return [];
-        const isLeft = r.kind === "del" || r.side === "LEFT";
-        return [
-          {
-            rev: isLeft ? response.revs.left : response.revs.right,
-            path: isLeft ? (r.oldPath ?? r.path) : r.path,
-            oid: r.blob,
-          },
-        ];
-      }),
-    );
-  };
-  const buildFileSymbolsPayload = async (
-    dir: string,
-    {
-      change,
-      leftRev,
-      rightRev,
-      diffFile,
-      path,
-      whitespaceMode = "shown",
-      knownRevs,
-      onFormattingComplete,
-    }: {
-      /** Whose cached moves are read. */
-      change: ChangeRef;
-      leftRev: string;
-      rightRev: string;
-      diffFile:
-        | {
-            oldPath: string | null;
-            path: string | null;
-            status: DiffResponse["files"][number]["status"];
-            binary: boolean;
-            hunks: DiffResponse["files"][number]["hunks"];
-            oldBlob?: string | null;
-            newBlob?: string | null;
-            blob?: string | null;
-          }
-        | undefined;
-      path: string;
-      whitespaceMode?: WhitespaceMode;
-      knownRevs?: ReturnType<typeof knownHighlightRevs>;
-      onFormattingComplete?: (runs: LineRun[]) => void;
-    },
-  ): Promise<FileSymbolsPayload> => {
-    const oldPath = diffFile ? (diffFile.oldPath ?? diffFile.path ?? path) : path;
-    const newPath = diffFile ? (diffFile.path ?? diffFile.oldPath ?? path) : path;
-    const runs: LineRun[] =
-      diffFile && !diffFile.binary && diffFile.hunks.length > 0
-        ? extractChangeBlocks(diffFile.hunks)
-        : [];
-
-    const warmSides: { rev: string; path: string }[] = [];
-    if (diffFile?.status !== "added" && oldPath && leftRev) {
-      warmSides.push({ rev: leftRev, path: oldPath });
-    }
-    if (diffFile?.status !== "removed" && newPath && rightRev) {
-      warmSides.push({ rev: rightRev, path: newPath });
-    }
-    if (warmSides.length > 0) {
-      void highlightSides.highlight(dir, warmSides, "foreground", knownRevs).catch(() => undefined);
-    }
-
-    const sideOutline = (rev: string, sidePath: string): Promise<ServerBlobOutline | null> =>
-      rev
-        ? highlightSides
-            .outline(dir, [{ rev, path: sidePath }], "background", knownRevs)
-            .then(([out]) => out ?? null)
-            .catch(() => null)
-        : Promise.resolve(null);
-    const [oldOutline, newOutline, formattingOnlyRuns, movesRes] = await Promise.all([
-      sideOutline(leftRev, oldPath),
-      sideOutline(rightRev, newPath),
-      leftRev && rightRev
-        ? highlightSides
-            .formatting(
-              dir,
-              { rev: leftRev, path: oldPath },
-              { rev: rightRev, path: newPath },
-              runs,
-              onFormattingComplete ? "background" : "foreground",
-              knownRevs,
-              onFormattingComplete,
-            )
-            .catch(() => [])
-        : Promise.resolve<LineRun[]>([]),
-      leftRev && rightRev
-        ? moveService.peek(
-            {
-              repoDir: dir,
-              baseRev: leftRev,
-              headRev: rightRev,
-              whitespaceMode,
-              prRef: change,
-            },
-            { allowIncomplete: true },
-          )
-        : Promise.resolve(null),
-    ]);
-    const rows = diffFile ? diffFile.hunks.flatMap((h) => h.lines) : [];
-    const changed =
-      oldOutline === null && newOutline === null
-        ? []
-        : changedSymbols(oldOutline, newOutline, rows, {
-            moves: movesRes?.moves,
-            oldPath: diffFile ? diffFile.oldPath : oldPath,
-            newPath: diffFile ? diffFile.path : newPath,
-            formattingOnlyRuns,
-          });
-    const oldBlob =
-      diffFile?.oldBlob && diffFile.oldBlob !== store.ABSENT_BLOB
-        ? diffFile.oldBlob
-        : (oldOutline?.blob ?? null);
-    const newBlob =
-      diffFile?.newBlob && diffFile.newBlob !== store.ABSENT_BLOB
-        ? diffFile.newBlob
-        : diffFile?.blob && diffFile.blob !== store.ABSENT_BLOB
-          ? diffFile.blob
-          : (newOutline?.blob ?? null);
-    return {
-      oldBlob,
-      newBlob,
-      oldOutline: toWireBlobOutline(oldOutline),
-      newOutline: toWireBlobOutline(newOutline),
-      changed,
-      formattingOnlyRuns,
-    };
-  };
 
   const repoProducerSessions = createCache<string, ProducerSession>(
     {
@@ -6471,84 +5355,6 @@ export const startServer = async ({
     };
     repoProducerSessions.put(dir, { kind: "ok", value: created });
     return created;
-  };
-
-  /**
-   * GET /api/repos/:owner/:repo/definition: a definition lookup at any
-   * revision of the clone, outside a PR. `diffOid` (with `parent`, as the
-   * commit routes take it) ranks candidates against that commit's diff.
-   */
-  const repoDefinitionRoute = async (
-    dir: string,
-    url: URL,
-    signal: AbortSignal,
-  ): Promise<DefinitionPayload> => {
-    const position = definitionPositionOf(url);
-    const rev = requireString(url.searchParams.get("rev"), "rev");
-    const side = optionalSide(url.searchParams.get("side") ?? undefined, "side");
-    // A commit, not any object: the lookup greps and reads files there.
-    const commit = await resolveCommit(dir, rev);
-    if (!commit) throw new BadRequest(`unknown revision: ${rev}`);
-    const diffOid = url.searchParams.get("diffOid");
-    let scopeDiffFiles: DefinitionLookupDeps["scopeDiffFiles"];
-    if (diffOid) {
-      const diffCommit = await resolveCommit(dir, diffOid);
-      if (!diffCommit) throw new BadRequest(`unknown commit: ${diffOid}`);
-      // Validated now: a bad parent is the request's 400, not a lookup failure.
-      const { parent } = await review.commitParentFor(
-        dir,
-        diffCommit,
-        url.searchParams.get("parent"),
-      );
-      scopeDiffFiles = async () =>
-        (await review.commitDiffFor(dir, diffCommit, { ignoreWhitespace: false, parent })).files;
-    }
-    return runDefinitionLookup(
-      dir,
-      undefined,
-      {
-        commit,
-        ...position,
-        isLeft: side === "LEFT" || (side === undefined && rev.endsWith("^")),
-        signal,
-      },
-      scopeDiffFiles,
-    );
-  };
-  const repoRabbitHoleRoute = async (
-    dir: string,
-    url: URL,
-    signal: AbortSignal,
-  ): Promise<RabbitHolePayload> => {
-    const params = rabbitHoleParamsOf(url);
-    const rev = requireString(url.searchParams.get("rev"), "rev");
-    const side = optionalSide(url.searchParams.get("side") ?? undefined, "side");
-    const commit = await resolveCommit(dir, rev);
-    if (!commit) throw new BadRequest(`unknown revision: ${rev}`);
-    const diffOid = url.searchParams.get("diffOid");
-    let scopeDiffFiles: RabbitHoleDeps["scopeDiffFiles"];
-    if (diffOid) {
-      const diffCommit = await resolveCommit(dir, diffOid);
-      if (!diffCommit) throw new BadRequest(`unknown commit: ${diffOid}`);
-      const { parent } = await review.commitParentFor(
-        dir,
-        diffCommit,
-        url.searchParams.get("parent"),
-      );
-      scopeDiffFiles = async () =>
-        (await review.commitDiffFor(dir, diffCommit, { ignoreWhitespace: false, parent })).files;
-    }
-    return runRabbitHoleLookup(
-      dir,
-      undefined,
-      {
-        commit,
-        ...params,
-        isLeft: side === "LEFT" || (side === undefined && rev.endsWith("^")),
-        signal,
-      },
-      scopeDiffFiles,
-    );
   };
 
   const useSessionCache = sessionCacheOption ?? storage !== undefined;
@@ -7010,7 +5816,7 @@ export const startServer = async ({
     // Checked once, before it streams.
     requireSnapshot(snapshot, () => session.snapshotId);
     try {
-      await prepareScopes(id, session, url, body, "GET line-history");
+      await change.host.prepareScopes(id, session, url, body, "GET line-history");
       const known = await requireKnownRev(session, url.searchParams.get("rev"));
       // The walk id hashes the start: one commit, one spelling (`B^` and B's parent's oid).
       const rev = await resolveRev(session.dir, known);
@@ -7023,7 +5829,7 @@ export const startServer = async ({
         if (error instanceof LineHistoryParamError) throw new BadRequest(error.message);
         throw error;
       }
-      ensureHistoryOnDemand(session);
+      change.host.ensureHistory(session);
       return await serveLineHistory(res, session, params, {
         correspond: correspondenceService(),
       });
@@ -7277,10 +6083,9 @@ export const startServer = async ({
   }: PurrEventPayloadMap["scope-baseline-changed"]): void =>
     eventBroker.publishScopeBaselineChanged(changeOnHost({ owner, repo, number }), event);
   /**
-   * What every PR request needs from the since resolver before its handler
-   * reads it from the cache: the session reconciled with its clone, every
-   * since scope the request names resolved, and every since R/T it names
-   * directly present again (regenerated or re-fetched after a gc).
+   * What every GitHub PR request needs before its handler reads it: the session
+   * reconciled with its clone, then what every change's request needs
+   * (`resolveRequestScopes`), resolved as the identity serving it.
    */
   const prepareScopes = async (
     change: ChangeRef,
@@ -7289,8 +6094,7 @@ export const startServer = async ({
     body: unknown,
     route: string,
   ): Promise<RequestScopes> => {
-    // A GitHub change is read as the identity serving it, and its shallow clone's baselines are
-    // reconciled first. A local change's clone holds its whole history, and it reads as no one.
+    // Read as the identity serving it, its shallow clone's baselines reconciled first.
     const served =
       change.kind === "github" && review.isGitHubSession(session) ? servedAs(session) : null;
     const scopeDeps = served?.scopeDeps;
@@ -7305,13 +6109,7 @@ export const startServer = async ({
         );
       }
     }
-    const params = routeScopeParams(route);
-    await ensureScopesForRequest(session, url, body, params, scopeDeps, served?.ctx.github);
-    await ensureScopeRevs(session, revParamsOf(url), scopeDeps);
-    // The changed-since signal maps each group into its since view, which
-    // must be resolved before a handler reads the signal.
-    await ensureSignalScopes(session, scopeDeps);
-    return requestScopes(session, url, body, params);
+    return await resolveRequestScopes(session, url, body, route, scopeDeps, served?.ctx.github);
   };
   const unsubscribeShallowRefresh = deepen?.onComplete((dir) => {
     completedHistories.add(dir);
@@ -8400,59 +7198,30 @@ export const startServer = async ({
   // PR artifacts (spec §5.3): shared caches of successful provider data, loaded as the serving
   // account; the page store is byte-bounded across PRs.
   const artifacts = createArtifactService({ account, scope: serverDisposerScope });
-  /**
-   * What an artifact route reads `change` through, and judges it against: its provider's
-   * operations, the account serving it (none for a local change), and the relation context with
-   * `commit` as C. C is always the displayed review's commit (spec §5.2): the scope's, or the
-   * session's head, never GitHub's live head, which is only the upstream head a version can be
-   * newer than.
-   */
-  const artifactReadOf = (change: RouteChange, commit: string) => {
+  /** What an artifact route reads a GitHub PR through: its operations and the account serving it. */
+  const artifactReadOf = (change: RouteChange, commit: string): ArtifactRead => {
     const { session } = change;
-    const ctx = (upstreamHead: string | null): RelationContext => ({
-      commit,
-      displayedHead: resolvedHeadScope(session).right,
-      sessionCommits: session.pr.commits.map((c) => c.oid),
-      commitsComplete: !session.commitsPaging,
-      upstreamHead,
-    });
-    if (review.isGitHubSession(session) && change.id.kind === "github") {
-      const served = ctxOf(session);
-      return {
-        ops: changeOperationsOf(session, served.github, hostCapabilities()),
-        account: served.account,
-        ctx: ctx(poller.upstreamHead(change.id.ref)),
-      };
+    if (!review.isGitHubSession(session) || change.id.kind !== "github") {
+      throw new Error("a local change on GitHub's host");
     }
-    if (review.isGitHubSession(session)) throw new Error("a GitHub session on a local change");
-    return { ops: session.source.operations, account: undefined, ctx: ctx(null) };
+    const served = ctxOf(session);
+    return {
+      ops: changeOperationsOf(session, served.github, hostCapabilities()),
+      account: served.account,
+      ctx: relationContext(session, commit, poller.upstreamHead(change.id.ref)),
+    };
   };
-  /**
-   * Searches change `id`'s artifacts among the versions the store holds. It takes the change's
-   * key and nothing else, so no session is opened and nothing is asked of GitHub.
-   */
-  const searchHeldArtifacts = async (
-    id: ChangeRef,
-    body: unknown,
-    signal: AbortSignal,
-  ): Promise<ArtifactSearchPayload> => {
-    const { versions, query } = asArtifactSearchBody(body);
-    return await searchArtifacts(artifacts.body, changeKey(id), versions, query, signal);
-  };
-  /** The tokens HTML artifacts' frame URLs carry (`artifact-frame/:token`): purr's, never GitHub's. */
-  const frameTokens = createSignedTokens(isFrameToken);
-  /**
-   * How content read on change `id` mints its preview tokens: bound to the change and the binding
-   * incarnation it is read under (a scoped read's, as it stands; its answer is refused if that
-   * moves before it is delivered). A local change has no binding: its tokens name a constant.
-   */
-  const previewMinter = (id: ChangeRef): ((fingerprint: string, key: string) => string) => {
-    const incarnation =
-      id.kind === "github" ? bindings.incarnationOf(id.ref)?.incarnation : LOCAL_FRAME_INCARNATION;
-    if (incarnation === undefined) throw new BindingGoneError();
-    const change = changeKey(id);
-    return (fingerprint, key) => frameTokens.mint({ change, incarnation, key, fingerprint });
-  };
+  /** The handlers any provider's change is served through, one set for every change. */
+  const services = createChangeServices({
+    moves: moveService,
+    highlight: highlightService,
+    highlightSides,
+    artifacts,
+    insightFor: dependencyInsightFor,
+    outlineFor: explicitOutlineFor,
+    scope: serverDisposerScope,
+  });
+  const { frameTokens, repoRead, rememberSessionShapes } = services;
   /**
    * Answers frame token `named` once its change (`change`, the request's own) and incarnation are
    * checked: the stored version as a sandboxed document, or the expired page once the store no
@@ -8911,6 +7680,20 @@ export const startServer = async ({
       });
   };
 
+  /** Where a GitHub PR comes from: its binding's identity, its poller and its shallow clone. */
+  const githubHost: ChangeHost = {
+    scopeDeps: changeScopeDeps,
+    prepareScopes,
+    ensureHistory: ensureHistoryOnDemand,
+    artifactRead: artifactReadOf,
+    previewIncarnation: (change) => {
+      const incarnation =
+        change.kind === "github" ? bindings.incarnationOf(change.ref)?.incarnation : undefined;
+      if (incarnation === undefined) throw new BindingGoneError();
+      return incarnation;
+    },
+  };
+
   /**
    * The client a deepen of `owner/repo`'s clone fetches through when no one session asked for
    * it: an identity that reads that repo, which is one serving an open session of it, then a
@@ -8974,7 +7757,7 @@ export const startServer = async ({
     } = read;
     // Highlighting snippets the request carries reads no clone.
     if (method === "POST" && tail === "highlight/snippets") {
-      const payload = await highlightSnippetsRoute(body, requestSignal(res));
+      const payload = await repoRead.highlightSnippetsRoute(body, requestSignal(res));
       if (res.headersSent || res.writableEnded) return;
       return sendJson(res, 200, payload);
     }
@@ -9007,23 +7790,23 @@ export const startServer = async ({
 
     if (method === "POST") {
       if (tail === "highlight/bulk") {
-        return sendJson(res, 200, await highlightBulkSides(dir, body));
+        return sendJson(res, 200, await repoRead.highlightBulkSides(dir, body));
       }
       return sendJson(res, 404, { error: `unknown route: ${tail}` });
     }
 
     if (tail === "highlight") {
-      return sendJson(res, 200, await highlightOneSide(dir, url));
+      return sendJson(res, 200, await repoRead.highlightOneSide(dir, url));
     }
 
     if (tail === "definition") {
-      const payload = await repoDefinitionRoute(dir, url, requestSignal(res));
+      const payload = await repoRead.repoDefinitionRoute(dir, url, requestSignal(res));
       if (res.headersSent || res.writableEnded) return;
       return sendJson(res, 200, payload);
     }
 
     if (tail === "rabbit-hole") {
-      const payload = await repoRabbitHoleRoute(dir, url, requestSignal(res));
+      const payload = await repoRead.repoRabbitHoleRoute(dir, url, requestSignal(res));
       if (res.headersSent || res.writableEnded) return;
       return sendJson(res, 200, payload);
     }
@@ -9043,7 +7826,7 @@ export const startServer = async ({
         diffSearch.searchOptionsOf(url.searchParams),
         signal,
       );
-      rememberSearchBlobs(dir, response);
+      repoRead.rememberSearchBlobs(dir, response);
       if (res.headersSent || res.writableEnded) return;
       return sendJson(res, 200, response);
     }
@@ -9288,11 +8071,11 @@ export const startServer = async ({
         ignoreWhitespace,
         parent: url.searchParams.get("parent"),
       });
-      rememberDiffResponses(dir, [diff]);
+      repoRead.rememberDiffResponses(dir, [diff]);
       const diffFile =
         diff.files.find((f) => f.path === path || f.oldPath === path || f.displayPath === path) ??
         diff.files[0];
-      const payload = await buildFileSymbolsPayload(dir, {
+      const payload = await repoRead.buildFileSymbolsPayload(dir, {
         change,
         leftRev: diff.revs.left === git.EMPTY_TREE_SHA ? "" : diff.revs.left,
         rightRev: diff.revs.right,
@@ -9327,7 +8110,7 @@ export const startServer = async ({
         ignoreWhitespace,
         parent: url.searchParams.get("parent"),
       });
-      rememberDiffResponses(dir, [diff]);
+      repoRead.rememberDiffResponses(dir, [diff]);
       return sendJson(res, 200, diff);
     }
 
@@ -9930,73 +8713,6 @@ export const startServer = async ({
     }
   };
 
-  /**
-   * Applies `edit` to a copy of the change's notes and saves it: the notes are the edited ones
-   * only once the save succeeded. One that fails leaves them as they were, so nothing it refused
-   * is served, or saved by a later write.
-   */
-  const saveNotes = (session: Session, edit: (state: store.ReviewState) => void): void => {
-    const { state } = session;
-    const { notes, lastInteractionAt } = state;
-    const staged = structuredClone(notes);
-    edit({ ...state, notes: staged });
-    state.notes = staged;
-    try {
-      review.persist(session);
-    } catch (error) {
-      state.notes = notes;
-      state.lastInteractionAt = lastInteractionAt;
-      throw error;
-    }
-  };
-
-  /** The change's notes, each where it lives now. */
-  const notesOf = async (
-    entry: Pick<RouteChange, "session" | "commitViews">,
-  ): Promise<NotesPayload> => {
-    // Pure path lookup reads no coverage
-    const locate = await review.noteLocator(entry.session, await entry.commitViews("shown"));
-    return { snapshotId: entry.session.snapshotId, notes: locate(entry.session.state.notes) };
-  };
-
-  /**
-   * A note write (`saveNotes`'s `edit`), as the change's writes run, answered with the change's
-   * notes. Where they live is looked up first, inside the write, so writes apply in the order
-   * they entered it: a lookup that fails saves nothing, and once the save succeeds nothing is
-   * left to fail, so a saved note is never answered as a failure that a retry would save again.
-   */
-  const writeNotes = async (
-    entry: Pick<RouteChange, "session" | "commitViews" | "write">,
-    edit: (state: store.ReviewState) => void,
-  ): Promise<NotesPayload> => {
-    const locate = await entry.write(async () => {
-      // Pure path lookup reads no coverage
-      const found = await review.noteLocator(entry.session, await entry.commitViews("shown"));
-      saveNotes(entry.session, edit);
-      return found;
-    });
-    return { snapshotId: entry.session.snapshotId, notes: locate(entry.session.state.notes) };
-  };
-
-  /**
-   * The note `params` name (`NOTE_ID_TAIL`) edited (`PATCH`) or removed (any other method), as
-   * the change's writes run (`entry.write`, which each provider's path gives).
-   */
-  const noteIdRoute = async (
-    method: string | undefined,
-    entry: Pick<RouteChange, "session" | "commitViews" | "write">,
-    params: readonly string[],
-    body: unknown,
-  ): Promise<NotesPayload> => {
-    const id = decodeURIComponent(params[1] ?? "");
-    const patch = method === "PATCH" ? asNotePatchBody(body) : null;
-    return await writeNotes(entry, (state) => {
-      const found =
-        patch !== null ? store.updateNote(state, id, patch) !== null : store.removeNote(state, id);
-      if (!found) throw new BadRequest(`no note with id ${id}`);
-    });
-  };
-
   /** A repo read of the change's own repository, in its session's clone (both methods). */
   const repoRoute: { github: GitHubServe; local: LocalServe } = {
     // Read as the PR's identity. The repository is the one its session opened at: where the PR
@@ -10043,7 +8759,7 @@ export const startServer = async ({
         return sendJson(
           res,
           200,
-          await noteIdRoute(req.method, githubRouteChange(entry, ref), params, body),
+          await noteIdRoute(req.method, githubRouteChange(entry, ref, githubHost), params, body),
         );
       },
     },
@@ -10205,707 +8921,6 @@ export const startServer = async ({
       : { ...committed, receipt: { ...committed.receipt, replacedBy: ref } };
   };
 
-  /** The routes any change is served through, whichever provider serves it. */
-  const neutralHandlers: NeutralHandlers = {
-    "GET diff": async ({ session }, url, body, scopes) => {
-      const diff = await review.diffFor(session, {
-        scope: scopeFor(session, scopes, "query.commit"),
-        path: url.searchParams.get("path")
-          ? requireRepoPath(url.searchParams.get("path"))
-          : undefined,
-        context: requireContext(url.searchParams.get("context")),
-        ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
-      });
-      rememberDiffResponses(session.dir, [diff], session);
-      return diff;
-    },
-
-    "GET patch": async ({ session }, url, body, scopes): Promise<PatchPayload> => {
-      const path = requireRepoPath(url.searchParams.get("path"));
-      return await review.patchFor(session, {
-        scope: scopeFor(session, scopes, "query.commit"),
-        path,
-      });
-    },
-
-    // Every file's change regions and line lengths for a scope: the folder
-    // view's estimate of how tall never-rendered sections render.
-    "GET shape": ({ session }, url, body, scopes): Promise<DiffShapePayload> =>
-      review.shapeFor(session, {
-        scope: scopeFor(session, scopes, "query.commit"),
-        ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
-      }),
-
-    // Many files' diffs in one request (the idle prefetch's batch): for each
-    // path exactly what GET diff?path= answers, from one git diff.
-    "POST diff/bulk": async (entry, url, body, scopes): Promise<DiffBulkPayload> => {
-      if (!isRecord(body)) throw new BadRequest("expected { paths, context }");
-      const paths = requireStringArray(body.paths, "paths").map((p) => requireRepoPath(p, "paths"));
-      if (paths.length > MAX_DIFF_BULK_PATHS) {
-        throw new BadRequest(`at most ${MAX_DIFF_BULK_PATHS} paths per request`);
-      }
-      for (const path of paths) await requireKnownPath(entry, path);
-      if (body.context !== undefined && typeof body.context !== "number") {
-        throw new BadRequest("context must be a non-negative integer");
-      }
-      const context = requireContext(body.context === undefined ? null : String(body.context));
-      const diffs = await review.diffsFor(entry.session, {
-        scope: scopeFor(entry.session, scopes, "body.commit"),
-        paths,
-        context,
-        ignoreWhitespace: body.ws === "hide",
-      });
-      rememberDiffResponses(entry.session.dir, diffs, entry.session);
-      return { diffs };
-    },
-
-    "GET moves": async ({ session, id }, url, body, scopes): Promise<MovesResponse> => {
-      const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
-      const { left: base, right: head } = scopeFor(session, scopes, "query.commit");
-      return await moveService.getMoves({
-        repoDir: session.dir,
-        baseRev: base,
-        headRev: head,
-        whitespaceMode,
-        // The service cannot infer this: it sees a directory, not a pull request. Without
-        // it the published event carries number 0, which no client will ever match.
-        prRef: id,
-        // The client's own spelling: it matches abbreviated since events by it.
-        scopeParam: scopes.raw["query.commit"] ?? "head",
-      });
-    },
-
-    "GET moves/compare": async (
-      { session, id: change },
-      url,
-      body,
-      scopes,
-    ): Promise<MoveComparisonResponse> => {
-      const id = url.searchParams.get("id");
-      const base = url.searchParams.get("base");
-      const head = url.searchParams.get("head");
-      if (!id || !base || !head) {
-        throw new BadRequest("id, base, and head query parameters are required");
-      }
-      const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
-      const { left: baseRev, right: headRev } = scopeFor(session, scopes, "query.commit");
-      return await moveService.getMoveComparison({
-        repoDir: session.dir,
-        baseRev,
-        headRev,
-        id,
-        expectedBase: base,
-        expectedHead: head,
-        whitespaceMode,
-        // The change's own moves, in its cache namespace, published under its own id.
-        prRef: change,
-        scopeParam: scopes.raw["query.commit"] ?? "head",
-      });
-    },
-
-    "GET moves/since-review": ({ session }): Promise<MovedSinceReviewPayload> =>
-      movedSinceReview(session, moveService),
-
-    "GET moves/since-review/compare": async ({ session }, url): Promise<MoveComparisonResponse> => {
-      const id = url.searchParams.get("id");
-      if (!id) {
-        throw new BadRequest("id query parameter is required");
-      }
-      const payload = await movedSinceReview(session, moveService);
-      const witness = payload.moves.find((m) => m.id === id);
-      if (!witness) {
-        throw new NotFound(`witness not found: ${id}`);
-      }
-      const cached = await moveService.peek({
-        repoDir: session.dir,
-        baseRev: witness.reviewedAt,
-        headRev: witness.comparison.head,
-        prRef: review.eventChangeOf(session),
-      });
-      if (!cached) {
-        throw new MoveComparisonPendingError();
-      }
-      const move = cached.moves.find(
-        (m) =>
-          createHash("sha256")
-            .update(`${witness.reviewedAt}\0${witness.comparison.head}\0${m.id}`)
-            .digest("hex") === id,
-      );
-      if (!move) {
-        throw new NotFound(`move not found for witness: ${id}`);
-      }
-      if (
-        move.kind !== "exact" ||
-        move.groupId !== undefined ||
-        move.source.startColumn !== undefined ||
-        move.source.endColumn !== undefined ||
-        move.target.startColumn !== undefined ||
-        move.target.endColumn !== undefined
-      ) {
-        throw new NotFound(`move is no longer eligible: ${id}`);
-      }
-      return await moveService.buildMoveComparison({
-        repoDir: session.dir,
-        baseRev: witness.reviewedAt,
-        headRev: witness.comparison.head,
-        move,
-      });
-    },
-
-    // One route for both multi-commit scopes: `?from=&to=` is the rail's
-    // commit span (`from^..to`), `?since=` the last-review anchor
-    // (`since..head`, exclusive) — same payload, same client-side cache.
-    "GET range": async (entry, url, body, scopes): Promise<RangeViewPayload> => {
-      const mode = currentWhitespaceMode();
-      let currentScopes = scopes;
-      let preparedSession = entry.session;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const resolved =
-          currentScopes.resolved["query.since"] ?? currentScopes.resolved["query.from+to"];
-        if (!resolved) throw new BadRequest("from and to are required");
-        const scope = resolved.scope;
-        await marks.prepareUntilStable(preparedSession, () =>
-          marks.prefetchLineMaps(preparedSession, [resolved], [], mode),
-        );
-        try {
-          const { value, stamp } = await entry.session.ledger.read(async (s) => {
-            const collector = createReadCollector();
-            return withReadCollector(collector, async () => {
-              const r = await resolvedScope(s, scope);
-              const view = await review.rangeView(s, r, mode);
-              const identity = await identityOf(s, scope);
-              return {
-                ...view,
-                identity,
-                complete: !collector.incomplete,
-              };
-            });
-          });
-          return { ...value, stamp };
-        } catch (error) {
-          if (
-            error instanceof ScopeNotResolvedError &&
-            entry.session.ledger.session !== preparedSession
-          ) {
-            preparedSession = entry.session.ledger.session;
-            currentScopes = await prepareScopes(entry.id, preparedSession, url, body, "GET range");
-            continue;
-          }
-          throw error;
-        }
-      }
-      throw new Error("retry limit reached");
-    },
-
-    "GET blame": async (entry, url): Promise<BlamePayload> => {
-      const path = await requireKnownPath(entry, url.searchParams.get("path"));
-      ensureHistoryOnDemand(entry.session);
-      const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
-      const isAll = url.searchParams.get("all") === "true";
-      let from: number;
-      let to: number;
-      if (isAll) {
-        await refuseTooLargeForView(rev, path, entry.session.dir);
-        const fileLines = git.blobLineArray(await git.fileContentAt(rev, path, entry.session.dir));
-        from = 1;
-        to = Math.max(1, fileLines.length);
-      } else {
-        const range = requireLineRange(url.searchParams.get("from"), url.searchParams.get("to"));
-        from = range.from;
-        to = range.to;
-      }
-      const ignoreRevs = requireIgnoreRevs(url.searchParams.get("ignoreRevs"));
-      try {
-        return await review.blameFor(entry.session, { path, rev, from, to, ignoreRevs });
-      } catch (error) {
-        if (error instanceof git.BlameError) throw new BadRequest(error.message);
-        throw error;
-      }
-    },
-
-    // How one blob's line numbers map onto another's — what the client uses
-    // to place a review thread (anchored to a line of a specific blob) onto a
-    // diff whose sides are OTHER blobs (a commit scope, a range, a since
-    // scope, or head for an outdated thread). Both revs are validated like
-    // blame's: a thread's `originalCommit` that a force-push removed from the
-    // PR is rejected here, and the client treats that thread as unplaceable
-    // rather than guessing.
-    "GET linemap": async (entry, url): Promise<LineMapPayload> =>
-      review.lineMapFor(entry.session, {
-        fromRev: await requireKnownRev(entry.session, url.searchParams.get("from")),
-        fromPath: await requireKnownPath(entry, url.searchParams.get("fromPath")),
-        toRev: await requireKnownRev(entry.session, url.searchParams.get("to")),
-        toPath: await requireKnownPath(entry, url.searchParams.get("toPath")),
-      }),
-
-    // A slice of one blob's lines — the synthetic context rows the diff pane
-    // splices in around a review thread whose placed line the context setting
-    // (or `-w`) left out of the rendered hunks. Same validation as blame's:
-    // a PR rev (or `<oid>^`), a PR path, a bounded 1-based range.
-    "GET lines": async (entry, url): Promise<BlobLinesPayload> => {
-      const path = await requireKnownPath(entry, url.searchParams.get("path"));
-      const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
-      const { from, to } = requireLineRange(
-        url.searchParams.get("from"),
-        url.searchParams.get("to"),
-      );
-      return linesOrRefuse(review.blobLinesFor(entry.session, { rev, path, from, to }));
-    },
-
-    // One blob's syntax highlighting, whole-file and per line (see
-    // src/highlightService.ts). Accepts any revision the repository resolves
-    // and any repo-relative path, like `GET blob`. Generated, binary,
-    // unsupported and oversized files answer `lines: null`.
-    "GET highlight": (entry, url): Promise<HighlightPayload> =>
-      highlightOneSide(entry.session.dir, url, entry.session),
-
-    // Many sides in one request (the idle prefetch's batch), validated as the
-    // GET validates one.
-    "POST highlight/bulk": (entry, _url, body): Promise<HighlightBulkPayload> =>
-      highlightBulkSides(entry.session.dir, body, entry.session),
-
-    "GET symbols": async (entry, url, _body, scopes): Promise<FileSymbolsPayload> => {
-      const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
-      const path = requireRepoPath(url.searchParams.get("path"));
-      const resolved = scopeFor(entry.session, scopes, "query.commit");
-      rememberSessionShapes(entry.session);
-      const scopeFiles = await marks
-        .scopeDiffFiles(
-          entry.session,
-          { base: resolved.left, head: resolved.right },
-          whitespaceMode,
-        )
-        .catch(() => []);
-      const diffFile = review.buildRenameLookup(scopeFiles).get(path);
-      if (diffFile) {
-        rememberDiffResponses(
-          entry.session.dir,
-          [
-            {
-              revs: { left: resolved.left, right: resolved.right },
-              files: [diffFile],
-              whitespaceOnly: false,
-            },
-          ],
-          entry.session,
-        );
-      }
-      const scopeParam = scopes.raw["query.commit"] ?? "head";
-      return buildFileSymbolsPayload(entry.session.dir, {
-        change: entry.id,
-        leftRev: resolved.left === git.EMPTY_TREE_SHA ? "" : resolved.left,
-        rightRev: resolved.right,
-        diffFile,
-        path,
-        whitespaceMode,
-        knownRevs: knownHighlightRevs(entry.session),
-        onFormattingComplete: (formattingRuns) => {
-          if (formattingRuns.length === 0) return;
-          publishFormattingUpdated(entry.id, {
-            scope: scopeParam,
-            path,
-          });
-        },
-      });
-    },
-
-    // Definition candidates for the identifier at (commit, path, line, column) (§4).
-    "GET definition": (entry, url, _body, scopes, opts): Promise<DefinitionPayload> =>
-      definitionRoute(entry.session, url, scopes, opts?.signal),
-
-    // Down the Rabbit Hole value-flow trace at (commit, path, line, column).
-    "GET rabbit-hole": (entry, url, _body, scopes, opts): Promise<RabbitHolePayload> =>
-      rabbitHoleRoute(entry.session, url, scopes, opts?.signal),
-
-    "GET history": async (entry, url): Promise<HistoryPayload> => {
-      const path = await requireKnownPath(entry, url.searchParams.get("path"));
-      ensureHistoryOnDemand(entry.session);
-      const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
-      try {
-        return await review.historyFor(entry.session, path, rev);
-      } catch (error) {
-        if (error instanceof git.HistoryError) throw new BadRequest(error.message);
-        throw error;
-      }
-    },
-
-    "GET blob": async (entry, url): Promise<BlobPayload> => {
-      const path = requireRepoPath(url.searchParams.get("path"));
-      const rev = requireString(url.searchParams.get("rev"), "rev");
-      const resolved = await resolveRev(entry.session.dir, rev);
-      if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
-      return blobPayloadAt(entry.session.dir, {
-        owner: entry.display.owner,
-        repo: entry.display.repo,
-        rev,
-        resolved,
-        path,
-      });
-    },
-
-    "GET commit": async (entry, url): Promise<CommitDetailPayload> => {
-      const oid = requireString(url.searchParams.get("oid"), "oid");
-      const resolved = (
-        await git.gitOrNull(
-          ...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${oid}^{commit}`]),
-        )
-      )?.trim();
-      if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-      const detail = await review.commitDetailFor(
-        entry.session.dir,
-        resolved,
-        entry.display.owner,
-        entry.display.repo,
-        url.searchParams.get("parent"),
-      );
-      highlightSides.rememberSpan(entry.session.dir, detail.parent ?? "", detail.oid, detail.files);
-      return detail;
-    },
-
-    "GET commit/next": async (entry, url): Promise<NextCommitPayload> => {
-      const oid = requireString(url.searchParams.get("oid"), "oid");
-      const resolved = (
-        await git.gitOrNull(
-          ...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${oid}^{commit}`]),
-        )
-      )?.trim();
-      if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-      // Toward the PR's head.
-      return { next: await review.commitAfter(entry.session.dir, resolved, entry.session.head) };
-    },
-
-    "GET commit/diff": async (entry, url): Promise<DiffResponse> => {
-      const oid = requireString(url.searchParams.get("oid"), "oid");
-      const resolved = (
-        await git.gitOrNull(
-          ...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${oid}^{commit}`]),
-        )
-      )?.trim();
-      if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-      const path = url.searchParams.get("path")
-        ? requireRepoPath(url.searchParams.get("path"))
-        : undefined;
-      const context = requireContext(url.searchParams.get("context"));
-      const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
-      const diff = await review.commitDiffFor(entry.session.dir, resolved, {
-        path,
-        context,
-        ignoreWhitespace,
-        parent: url.searchParams.get("parent"),
-      });
-      rememberDiffResponses(entry.session.dir, [diff], entry.session);
-      return diff;
-    },
-
-    "GET search": async ({ session }, url, body, scopes, opts): Promise<SearchResponse> => {
-      const response = await diffSearch.runSearch(
-        diffSearch.searchSourcesFor(
-          session,
-          scopeFor(session, scopes, "query.scope"),
-          isWhitespaceHidden(url.searchParams.get("ws")),
-        ),
-        diffSearch.searchOptionsOf(url.searchParams),
-        opts?.signal,
-      );
-      rememberSearchBlobs(session.dir, response);
-      return response;
-    },
-
-    /**
-     * Package manifest and lockfile changes for a scope.
-     */
-    "GET dependencies": async (
-      { session },
-      _url,
-      _body,
-      scopes,
-    ): Promise<DependencyChangesPayload> => {
-      const scope = scopes.raw["query.scope"] ?? "head";
-      const r = scopeFor(session, scopes, "query.scope");
-      const pairKey = `${r.left}..${r.right}`;
-
-      const ownerScope = review.sessionScopeOf(session);
-      const cache = dependenciesCacheOf(ownerScope);
-      const answer = await cache.get(session, pairKey, async () => {
-        const payload = await dependencyChanges({
-          dir: session.dir,
-          left: r.left,
-          right: r.right,
-          conflicted: r.conflicted,
-          scope,
-          view: resolutionOf(r),
-          owner: splitOwnerRepo(session.repo).owner,
-          ownerScope,
-        });
-        return { kind: "ok", value: { items: payload.items, notes: payload.notes } };
-      });
-      const { items, notes } = answer.value;
-      return {
-        scope,
-        view: resolutionOf(r),
-        items,
-        notes,
-      };
-    },
-
-    /**
-     * The scope's artifacts (spec §5.3): C's versions joined with each one's newest. C is the
-     * scope's commit (its `to` for a range; the session's head for `All changes`).
-     */
-    "GET artifacts": async (change, _url, _body, scopes): Promise<ArtifactsPayload> => {
-      const C = scopeFor(change.session, scopes, "query.scope").right;
-      const read = artifactReadOf(change, C);
-      return await artifacts.scoped(read.ops, changeKey(change.id), read.ctx, read.account);
-    },
-
-    /** Discovery: each artifact's newest version, judged against the displayed head. */
-    "GET artifacts/newest": async (change): Promise<ArtifactsPayload> => {
-      const read = artifactReadOf(change, resolvedHeadScope(change.session).right);
-      return await artifacts.newest(read.ops, changeKey(change.id), read.ctx, read.account);
-    },
-
-    /** Reads the PR's newest list again, and searches the versions named as its pages come. */
-    "POST artifacts/load": async (
-      change,
-      _url,
-      body,
-      _scopes,
-      { signal },
-    ): Promise<ArtifactSearchPayload> => {
-      const { versions, query } = asArtifactSearchBody(body);
-      const read = artifactReadOf(change, resolvedHeadScope(change.session).right);
-      const key = changeKey(change.id);
-      return await loadAndSearchArtifacts(
-        (onPage) => artifacts.reload(read.ops, key, onPage, read.account),
-        key,
-        versions,
-        query,
-        signal,
-      );
-    },
-
-    /** One exact version's content, by its fingerprint; a version gone upstream answers 409. */
-    "GET artifacts/:key/content": async (
-      change,
-      url,
-      _body,
-      scopes,
-    ): Promise<ArtifactContentPayload> => {
-      // The tail its `match` admitted ends the path: a change handle is given no captures.
-      const key = ARTIFACT_CONTENT_PATH_END.exec(url.pathname)?.[1];
-      const fingerprint = url.searchParams.get("fingerprint") ?? "";
-      if (key === undefined) throw new BadRequest("not an artifact key");
-      if (!ARTIFACT_FINGERPRINT.test(fingerprint)) {
-        throw new BadRequest("fingerprint must be an artifact version's fingerprint");
-      }
-      const C = scopeFor(change.session, scopes, "query.scope").right;
-      const read = artifactReadOf(change, C);
-      return await artifacts.content(
-        read.ops,
-        changeKey(change.id),
-        read.ctx,
-        key,
-        fingerprint,
-        previewMinter(change.id),
-        read.account,
-      );
-    },
-
-    /**
-     * Package insight data for an added or changed dependency.
-     */
-    "GET dependency-insight": async (change, url): Promise<DependencyInsightPayload> => {
-      const params = url.searchParams;
-      const ecosystem = params.get("ecosystem") ?? "";
-      const name = params.get("name") ?? "";
-      const versionParam = params.get("version");
-      const version = versionParam === "" || versionParam === null ? null : versionParam;
-      const range = params.get("range") ?? "";
-      const freshParam = params.get("fresh");
-      const prevVersionParam = params.get("previousVersion");
-      const previousVersion =
-        prevVersionParam === "" || prevVersionParam === null ? undefined : prevVersionParam;
-      const prevRangeParam = params.get("previousRange");
-      const previousRange =
-        prevRangeParam === "" || prevRangeParam === null ? undefined : prevRangeParam;
-      const pinParam = params.get("pin");
-      const pin = pinParam === "" || pinParam === null ? undefined : pinParam;
-
-      const query: InsightQuery = {
-        ecosystem,
-        name,
-        version,
-        range,
-        ...(freshParam === "1" ? { fresh: true } : {}),
-        ...(previousVersion !== undefined ? { previousVersion } : {}),
-        ...(previousRange !== undefined ? { previousRange } : {}),
-        ...(pin !== undefined ? { pin } : {}),
-      };
-
-      validateInsightQuery(query);
-      return await dependencyInsightFor(change).insight(query);
-    },
-
-    /**
-     * Batch screen lockfile findings.
-     */
-    "POST dependency-screen": async (change, _url, body): Promise<DependencyScreenPayload> => {
-      if (!isRecord(body)) {
-        throw new BadRequest("expected JSON body");
-      }
-      const rawList = Array.isArray(body.items)
-        ? body.items
-        : Array.isArray(body.lookups)
-          ? body.lookups
-          : null;
-      if (!rawList) {
-        throw new BadRequest("expected { items: [{ lookup, previousLookup }] }");
-      }
-      if (rawList.length > 100) {
-        throw new BadRequest("at most 100 items per request");
-      }
-
-      const screens: DependencyScreen[] = Array.from({ length: rawList.length });
-      const validItems: DependencyScreenRequestItem[] = [];
-      const validIndices: number[] = [];
-
-      for (let i = 0; i < rawList.length; i++) {
-        const rawItem = rawList[i];
-        if (!isRecord(rawItem)) {
-          screens[i] = { signals: [], unavailable: ["invalid lookup"] };
-          continue;
-        }
-        let lookupObj: unknown;
-        let prevLookupObj: unknown;
-
-        if (isRecord(rawItem.lookup)) {
-          lookupObj = rawItem.lookup;
-          prevLookupObj = rawItem.previousLookup;
-        } else if (typeof rawItem.name === "string" && typeof rawItem.ecosystem === "string") {
-          lookupObj = rawItem;
-          prevLookupObj = undefined;
-        } else {
-          screens[i] = { signals: [], unavailable: ["invalid lookup"] };
-          continue;
-        }
-
-        if (!isRecord(lookupObj)) {
-          screens[i] = { signals: [], unavailable: ["invalid lookup"] };
-          continue;
-        }
-
-        const query: InsightQuery = {
-          ecosystem: typeof lookupObj.ecosystem === "string" ? lookupObj.ecosystem : "",
-          name: typeof lookupObj.name === "string" ? lookupObj.name : "",
-          version: typeof lookupObj.version === "string" ? lookupObj.version : null,
-          range: typeof lookupObj.range === "string" ? lookupObj.range : "",
-          ...(typeof lookupObj.pin === "string" ? { pin: lookupObj.pin } : {}),
-        };
-
-        let isValid = true;
-        try {
-          validateInsightQuery(query);
-        } catch {
-          isValid = false;
-        }
-
-        let previousLookup: DependencyChangeItem["previousLookup"] = null;
-        if (isValid && prevLookupObj !== undefined && prevLookupObj !== null) {
-          if (!isRecord(prevLookupObj)) {
-            isValid = false;
-          } else {
-            const prevQuery: InsightQuery = {
-              ecosystem: typeof prevLookupObj.ecosystem === "string" ? prevLookupObj.ecosystem : "",
-              name: typeof prevLookupObj.name === "string" ? prevLookupObj.name : "",
-              version: typeof prevLookupObj.version === "string" ? prevLookupObj.version : null,
-              range: typeof prevLookupObj.range === "string" ? prevLookupObj.range : "",
-              ...(typeof prevLookupObj.pin === "string" ? { pin: prevLookupObj.pin } : {}),
-            };
-            try {
-              validateInsightQuery(prevQuery);
-              // oxlint-disable-next-line no-unsafe-type-assertion
-              previousLookup = prevLookupObj as DependencyChangeItem["previousLookup"];
-            } catch {
-              isValid = false;
-            }
-          }
-        }
-
-        if (!isValid) {
-          screens[i] = { signals: [], unavailable: ["invalid lookup"] };
-          continue;
-        }
-
-        validItems.push({
-          // oxlint-disable-next-line no-unsafe-type-assertion
-          lookup: lookupObj as NonNullable<DependencyChangeItem["lookup"]>,
-          previousLookup,
-        });
-        validIndices.push(i);
-      }
-
-      if (validItems.length > 0) {
-        const validScreens = await dependencyInsightFor(change).screen(validItems);
-        for (let j = 0; j < validIndices.length; j++) {
-          screens[validIndices[j]!] = validScreens[j] ?? { signals: [], unavailable: [] };
-        }
-      }
-
-      return { screens };
-    },
-
-    "GET notes": async (entry): Promise<NotesPayload> => await notesOf(entry),
-
-    "POST notes": async (entry, url, body): Promise<NotesPayload> => {
-      const note = asNoteCreateBody(body);
-      return await writeNotes(entry, (state) => store.addNote(state, note));
-    },
-
-    "GET marks": async (entry, url, body, scopes): Promise<MarksPayload> => {
-      const mode = currentWhitespaceMode();
-      let currentScopes = scopes;
-      let preparedSession = entry.session;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const resolved = scopeFor(preparedSession, currentScopes, "query.scope");
-        const scope = resolved.scope;
-        await marks.prepareUntilStable(preparedSession, () =>
-          marks.prefetchLineMaps(preparedSession, [resolved], [], mode),
-        );
-        try {
-          const { value, stamp } = await entry.session.ledger.read(async (s) => {
-            const collector = createReadCollector();
-            return withReadCollector(collector, async () => {
-              const r = await resolvedScope(s, scope);
-              const projected = await marks.projectMarks(s, r, mode);
-              await scopeCoverage(s, r, mode);
-              const identity = await identityOf(s, scope);
-              return {
-                base: r.left,
-                head: r.right,
-                coverage: marks.serializeCoverage(projected),
-                identity,
-                complete: !collector.incomplete,
-                mode,
-              };
-            });
-          });
-          return { ...value, stamp };
-        } catch (error) {
-          if (
-            error instanceof ScopeNotResolvedError &&
-            entry.session.ledger.session !== preparedSession
-          ) {
-            preparedSession = entry.session.ledger.session;
-            currentScopes = await prepareScopes(entry.id, preparedSession, url, body, "GET marks");
-            continue;
-          }
-          throw error;
-        }
-      }
-      throw new Error("retry limit reached");
-    },
-  };
-
   /** The routes a GitHub PR is served through GitHub's own path. */
   const githubHandlers: GitHubHandlers = {
     "GET review/ops/:id": {
@@ -11019,7 +9034,7 @@ export const startServer = async ({
           url,
           body,
           changeOnHost(ref),
-          githubRouteChange(await openSession(), ref),
+          githubRouteChange(await openSession(), ref, githubHost),
           snapshot,
         ),
     },
@@ -11125,7 +9140,7 @@ export const startServer = async ({
         sendJson<ArtifactSearchPayload>(
           res,
           200,
-          await searchHeldArtifacts(changeOnHost(ref), body, requestSignal(res)),
+          await services.searchHeldArtifacts(changeOnHost(ref), body, requestSignal(res)),
         ),
     },
 
@@ -11173,7 +9188,7 @@ export const startServer = async ({
     // Served on GitHub's path with no session: nothing of the PR is read.
     "POST highlight/snippets": {
       direct: async ({ res, body }) => {
-        const payload = await highlightSnippetsRoute(body, requestSignal(res));
+        const payload = await repoRead.highlightSnippetsRoute(body, requestSignal(res));
         if (res.headersSent || res.writableEnded) return;
         return sendJson(res, 200, payload);
       },
@@ -12446,7 +10461,7 @@ export const startServer = async ({
     "POST artifacts/search": {
       serve: {
         unadmitted: async ({ res, id, body }): Promise<ArtifactSearchPayload> =>
-          await searchHeldArtifacts(id, body, requestSignal(res)),
+          await services.searchHeldArtifacts(id, body, requestSignal(res)),
       },
     },
 
@@ -12457,7 +10472,7 @@ export const startServer = async ({
     "POST highlight/snippets": {
       serve: {
         change: (_entry, _url, body, _scopes, opts): Promise<HighlightSnippetsPayload> =>
-          highlightSnippetsRoute(body, opts?.signal),
+          repoRead.highlightSnippetsRoute(body, opts?.signal),
       },
     },
 
@@ -12841,7 +10856,7 @@ export const startServer = async ({
   // route with a neutral handler and a provider's own, or with none, is refused here, before the
   // server listens.
   const routeCensus = changeRouteCensus({
-    neutral: neutralHandlers,
+    neutral: services.handlers,
     github: githubHandlers,
     local: localHandlers,
   });
@@ -12907,7 +10922,7 @@ export const startServer = async ({
         throw new UnsupportedCapabilityError(bodyNeeds.capability);
       }
     }
-    const neutral = routed ? neutralHandlers[routed.key] : undefined;
+    const neutral = routed ? services.handlers[routed.key] : undefined;
     if (id.kind === "local") {
       const serve = neutral ? { change: neutral } : routed && localHandlers[routed.key]?.serve;
       // Not served on a local change: its session tells the client not to offer it.
@@ -13011,7 +11026,7 @@ export const startServer = async ({
                 laneRouteChange(id, session),
                 url,
                 body,
-                await prepareScopes(id, session, url, body, key),
+                await localHost.prepareScopes(id, session, url, body, key),
                 { signal: requestSignal(res) },
               );
       } catch (error) {
@@ -13319,7 +11334,9 @@ export const startServer = async ({
       }
       const signal = requestSignal(res);
       const result = ("change" in serve
-        ? await serve.change(githubRouteChange(entry, ref), url, body, scopes, { signal })
+        ? await serve.change(githubRouteChange(entry, ref, githubHost), url, body, scopes, {
+            signal,
+          })
         : await serve.session(
             entry,
             ref,

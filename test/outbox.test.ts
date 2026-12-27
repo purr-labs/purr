@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { serverSources } from "./helpers/serverSources.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 import {
@@ -577,7 +578,9 @@ void test("a change sees, edits, adopts and discards only its own entries at a s
 });
 
 void test("the server reads and writes the outbox for a change, never by its address alone", () => {
-  const server = readFileSync(join(import.meta.dirname, "../src/server.ts"), "utf8");
+  const server = serverSources()
+    .map(({ source }) => source)
+    .join("\n");
   // The file at an address is read whole only to replay it (who owns it), never for a change.
   for (const call of ["outbox.loadOutbox(", "outbox.saveOutbox(", "outbox.listOutboxes("]) {
     assert.equal(server.includes(call), false, call);

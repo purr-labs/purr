@@ -7,11 +7,10 @@ import {
   ALL_SCOPE_PARAMS,
   ensureScopesForRequest,
   requestScopes,
-  requireKnownRev,
   routeScopeParams,
-  scopeFor,
   scopesOfRequest,
 } from "../src/server.ts";
+import { requireKnownRev, scopeFor } from "../src/routeReads.ts";
 import { entryStateOf, resolvedScope, createScopeDeps } from "../src/scopeResolver.ts";
 import * as review from "../src/review.ts";
 import { withLedger } from "./helpers/ledger.ts";

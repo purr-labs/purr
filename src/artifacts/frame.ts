@@ -13,13 +13,16 @@
 export interface FrameToken {
   /** The change's `changeKey`, as signed: compared with a request's own, never used as one. */
   readonly change: string;
-  /** The binding incarnation the content was read under (a local change has none: a constant). */
+  /** The binding incarnation the content was read under (`LOCAL_FRAME_INCARNATION`: none). */
   readonly incarnation: string;
   /** The artifact's key. */
   readonly key: string;
   /** The exact version's fingerprint. */
   readonly fingerprint: string;
 }
+
+/** A local change's frame tokens' incarnation: it has no binding. */
+export const LOCAL_FRAME_INCARNATION = "local";
 
 export const isFrameToken = (value: unknown): value is FrameToken =>
   typeof value === "object" &&

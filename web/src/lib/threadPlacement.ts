@@ -972,7 +972,7 @@ export const CONTEXT_RADIUS = 3;
 
 /**
  * The most lines one `GET .../lines` request may cover — the server's own
- * bound on the route (`MAX_BLAME_LINES` in src/server.ts, shared with blame),
+ * bound on the route (`MAX_BLAME_LINES` in src/routeReads.ts, shared with blame),
  * mirrored here so a wider region is never REQUESTED: it would 400, and a
  * 400 leaves the thread with no rows at all. A region this wide can only come
  * from a genuinely huge multi-line thread; `contextRegions` drops it, and the

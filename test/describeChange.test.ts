@@ -8,12 +8,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseSync } from "oxc-parser";
-
-const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "server.ts");
+import { serverSources } from "./helpers/serverSources.ts";
 
 interface AstNode {
   type: string;
@@ -45,38 +41,40 @@ const walk = (node: unknown, cb: (n: AstNode) => void): void => {
 const RAW_COLUMN = /(?:\bregistration|\bregistrationOf\([^)]*\)|\boperations|\bops)$/;
 
 void test("only describeChange reads a local provider's own column", () => {
-  const source = readFileSync(SERVER, "utf-8");
-  const parsed = parseSync(SERVER, source, { lang: "ts", sourceType: "module" });
-  assert.equal(parsed.errors.length, 0, "oxc parse errors in server.ts");
   let owner: AstNode | undefined;
-  const reads: AstNode[] = [];
-  walk(parsed.program, (node) => {
-    if (
-      node.type === "VariableDeclarator" &&
-      isAstNode(node.id) &&
-      node.id.name === "describeChange"
-    ) {
-      owner = node;
-    }
-    if (node.type !== "MemberExpression" && node.type !== "StaticMemberExpression") return;
-    const property = node.property;
-    const object = node.object;
-    if (!isAstNode(property) || property.name !== "capabilities" || !isAstNode(object)) return;
-    if (RAW_COLUMN.test(source.slice(object.start, object.end).replace(/\s+/g, ""))) {
-      reads.push(node);
-    }
-  });
+  const reads: { file: string; source: string; start: number; end: number }[] = [];
+  for (const { file, source } of serverSources()) {
+    const parsed = parseSync(file, source, { lang: "ts", sourceType: "module" });
+    assert.equal(parsed.errors.length, 0, `oxc parse errors in ${file}`);
+    walk(parsed.program, (node) => {
+      if (
+        file === "server.ts" &&
+        node.type === "VariableDeclarator" &&
+        isAstNode(node.id) &&
+        node.id.name === "describeChange"
+      ) {
+        owner = node;
+      }
+      if (node.type !== "MemberExpression" && node.type !== "StaticMemberExpression") return;
+      const property = node.property;
+      const object = node.object;
+      if (!isAstNode(property) || property.name !== "capabilities" || !isAstNode(object)) return;
+      if (RAW_COLUMN.test(source.slice(object.start, object.end).replace(/\s+/g, ""))) {
+        reads.push({ file, source, start: node.start, end: node.end });
+      }
+    });
+  }
   assert.ok(owner, "describeChange must exist in server.ts");
+  const { start, end } = owner;
+  const inOwner = (read: (typeof reads)[number]): boolean =>
+    read.file === "server.ts" && read.start >= start && read.end <= end;
   // Not vacuous: it reads the column itself.
-  assert.ok(
-    reads.some((read) => read.start >= owner!.start && read.end <= owner!.end),
-    "describeChange must read the provider's column",
-  );
+  assert.ok(reads.some(inOwner), "describeChange must read the provider's column");
   const outside = reads
-    .filter((read) => read.start < owner!.start || read.end > owner!.end)
+    .filter((read) => !inOwner(read))
     .map((read) => {
-      const line = source.slice(0, read.start).split("\n").length;
-      return `server.ts:${line}: ${source.slice(read.start, read.end)}`;
+      const line = read.source.slice(0, read.start).split("\n").length;
+      return `${read.file}:${line}: ${read.source.slice(read.start, read.end)}`;
     });
   assert.deepEqual(outside, [], "these read a provider's column outside describeChange");
 });

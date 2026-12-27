@@ -61,13 +61,13 @@ const ALLOWED_CURRENT_WHITESPACE_MODE: Record<string, Set<string>> = {
     "fn:undoReviewWriteNow",
     "fn:applyCarryOverNow",
   ]),
+  "src/changeServices.ts": new Set(["route:GET range"]),
+  "src/changeNotes.ts": new Set(["route:GET marks"]),
   "src/server.ts": new Set([
     "route:GET session",
     // A change route's request: its mode, read once at the change route entry.
     "fn:serveChange",
-    "route:GET range",
     "route:POST refresh",
-    "route:GET marks",
     "route:GET /api/whitespace-mode",
     "route:PUT /api/whitespace-mode",
   ]),

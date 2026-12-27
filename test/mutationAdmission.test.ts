@@ -1,13 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { initRepo, commitFile, startPrServer } from "./helpers/prServer.ts";
 import { builtIdentityKey } from "./helpers/builtKeys.ts";
+import { serverSources } from "./helpers/serverSources.ts";
 
 void test("mutation admission: switch source to B, advance TTL, POST reaction with A revision -> 409 and zero remote writes", async (t) => {
   const gh = fakeGitHub(t);
@@ -257,8 +256,10 @@ void test("default-bound responses keep the default revision", async (t) => {
   assert.equal(refused.headers.get("x-purr-account"), gh.account.revision());
 });
 
-void test("source-scan discipline: mutation handlers in server.ts do not reference unadmittedRootGithub", () => {
-  const serverTs = readFileSync(join(import.meta.dirname, "../src/server.ts"), "utf8");
+void test("source-scan discipline: mutation handlers do not reference unadmittedRootGithub", () => {
+  const [server, ...neutral] = serverSources();
+  assert.equal(server?.file, "server.ts");
+  const serverTs = server.source;
 
   // Verify that options.github was renamed to unadmittedRootGithub
   assert.ok(
@@ -267,15 +268,18 @@ void test("source-scan discipline: mutation handlers in server.ts do not referen
   );
 
   // Extract the change routes' handler tables: a route both GitHub and a local change serve is in
-  // GitHub's and again in the local one.
-  const prRoutesStart = serverTs.indexOf("const neutralHandlers: NeutralHandlers = {");
+  // GitHub's and again in the local one. One a neutral handler serves is in the neutral files.
+  const prRoutesStart = serverTs.indexOf("const githubHandlers: GitHubHandlers = {");
   assert.ok(prRoutesStart !== -1, "the change route handler tables must exist");
   const prRoutesEnd = serverTs.indexOf(
     "const routes: Record<string, RouteHandler> = {",
     prRoutesStart,
   );
   assert.ok(prRoutesEnd !== -1, "routes table must exist");
-  const prRoutesCode = serverTs.slice(prRoutesStart, prRoutesEnd);
+  const prRoutesCode = [
+    serverTs.slice(prRoutesStart, prRoutesEnd),
+    ...neutral.map(({ source }) => source),
+  ].join("\n");
 
   // Extract MUTATION_ROUTES handlers from prRoutesCode
   // None of the mutation route bodies may contain unadmittedRootGithub

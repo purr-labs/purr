@@ -508,7 +508,7 @@ void test("npm: servers A and B do not redirect each other's npm work", async (t
 });
 
 // ---------------------------------------------------------------------------
-// 6. dependenciesCache in src/server.ts
+// 6. dependenciesCache in src/changeDependencies.ts
 // ---------------------------------------------------------------------------
 void test("GET /dependencies route hits dependenciesCache on repeat requests", async (t) => {
   const root = initPrRepo(t, "purr-deproute-cache-");

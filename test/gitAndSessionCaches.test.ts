@@ -20,7 +20,7 @@ import { purrGitConfig } from "../src/gitAuth.ts";
 import { cacheCloneAt, createSessionManager, type ResolveDeps } from "../src/sessions.ts";
 import { parentMapOf } from "../src/parentMap.ts";
 import { advanceHistoryGeneration } from "../src/historyGeneration.ts";
-import { prCommitRefsOf } from "../src/server.ts";
+import { prCommitRefsOf } from "../src/routeReads.ts";
 import type { GitHubSession } from "../src/review.ts";
 
 const recordLaunches = (t: TestContext): string[] => {
