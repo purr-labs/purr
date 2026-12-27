@@ -392,6 +392,9 @@ void test("closing stops the polling at once, while an answer is still being wri
   const gh = fakeGitHub(t);
   const asked = Promise.withResolvers<void>();
   const answer = Promise.withResolvers<null>();
+  // Registered before the server's own close, which waits for the answer: a failed assertion is
+  // then reported as itself, not as a close that never ends.
+  t.after(() => answer.resolve(null));
   t.mock.method(gh.github, "currentRepoOrNull", () => {
     asked.resolve();
     return answer.promise;
