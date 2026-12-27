@@ -5,9 +5,6 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { parseSync } from "oxc-parser";
 import type {
   ArtifactContentPayload,
   ArtifactsPayload,
@@ -39,6 +36,7 @@ import * as review from "../src/review.ts";
 import { BindingGoneError } from "../src/scopedReadGuard.ts";
 import { sandboxProviders, TEST_PROVIDER } from "./helpers/localProvider.ts";
 import { withEnv } from "./helpers/env.ts";
+import { importsOf, namesImportedBy, pathTo, reachedFrom } from "./helpers/moduleImports.ts";
 import {
   INSTALL_SOURCES,
   LOCAL_SOURCES,
@@ -250,56 +248,6 @@ void test("an artifact's content is not read under a host that has no binding to
   );
 });
 
-const SRC = join(import.meta.dirname, "../src");
-
-/** The name an import's `specifier` takes from its module; `*` for a namespace. */
-const nameTaken = (specifier: unknown): string => {
-  if (typeof specifier !== "object" || specifier === null) return "*";
-  const taken =
-    "imported" in specifier ? specifier.imported : "local" in specifier ? specifier.local : null;
-  const named = "type" in specifier && specifier.type !== "ImportNamespaceSpecifier";
-  return named && typeof taken === "object" && taken !== null && "name" in taken
-    ? String(taken.name)
-    : "*";
-};
-
-/**
- * The files of `src/` that `file` imports from, as `src/`-relative names, each with the names it
- * takes from there (`*`: any of them): values and types alike, whether by a statement, a
- * re-export, `import()` or a type's `import("…")`.
- */
-const namesImportedBy = (file: string): Map<string, Set<string>> => {
-  const parsed = parseSync(file, readFileSync(join(SRC, file), "utf8"), {
-    lang: "ts",
-    sourceType: "module",
-  });
-  assert.equal(parsed.errors.length, 0, `oxc parse errors in ${file}`);
-  const found = new Map<string, Set<string>>();
-  const walk = (node: unknown): void => {
-    if (typeof node !== "object" || node === null) return;
-    if ("type" in node && "source" in node && /^(Import|Export|TSImport)/.test(String(node.type))) {
-      const { source } = node;
-      if (typeof source === "object" && source !== null && "value" in source) {
-        const name = String(source.value);
-        if (name.startsWith(".")) {
-          const from = relative(SRC, join(SRC, dirname(file), name));
-          const names = found.get(from) ?? new Set<string>();
-          found.set(from, names);
-          const taken =
-            "specifiers" in node && Array.isArray(node.specifiers) ? node.specifiers : [];
-          for (const specifier of taken) names.add(nameTaken(specifier));
-          if (taken.length === 0) names.add("*");
-        }
-      }
-    }
-    for (const inner of Object.values(node)) walk(inner);
-  };
-  walk(parsed.program);
-  return found;
-};
-
-const importsOf = (file: string): string[] => [...namesImportedBy(file).keys()];
-
 /** What a module that handles a change's requests is written with (`changeRoutes.ts`). */
 const HANDLER_TYPES = [
   "ChangeHandle",
@@ -429,25 +377,12 @@ void test("every module that handles a change's requests is one the source scans
 });
 
 void test("nothing the handlers import, types included, leads back to the server", () => {
-  const roots = [...LOCAL_SOURCES, "changeServices.ts", "installRoutes.ts"];
-  const cameFrom = new Map<string, string>(roots.map((file) => [file, ""]));
-  const next = [...roots];
-  for (let file = next.pop(); file !== undefined; file = next.pop()) {
-    for (const name of importsOf(file)) {
-      if (cameFrom.has(name)) continue;
-      cameFrom.set(name, file);
-      if (name.endsWith(".ts")) next.push(name);
-    }
-  }
+  const cameFrom = reachedFrom([...LOCAL_SOURCES, "changeServices.ts", "installRoutes.ts"]);
   // Not vacuous: the walk follows types (`changeRoutes.ts` names the client's) and values.
   assert.ok(cameFrom.has("github.ts") && cameFrom.has("git.ts"));
   for (const file of [...NEUTRAL_SOURCES, ...INSTALL_SOURCES, ...SHARED_SOURCES])
     assert.ok(cameFrom.has(file), `${file} is not one of its modules`);
   for (const name of ["server.ts", "engine.ts", "launch.ts"]) {
-    const path: string[] = [];
-    for (let at = cameFrom.has(name) ? name : ""; at !== ""; at = cameFrom.get(at) ?? "") {
-      path.unshift(at);
-    }
-    assert.deepEqual(path, [], `${name} is imported`);
+    assert.deepEqual(pathTo(cameFrom, name), [], `${name} is imported`);
   }
 });
