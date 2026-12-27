@@ -14,6 +14,7 @@ import type { AiAgentId } from "@purr/api-types";
 import { wordsOf } from "../src/ai/agents/command.ts";
 import {
   AGENT_PRESETS,
+  answerBytesOf,
   isInstalled,
   isRestricted,
   launchOf,
@@ -300,6 +301,23 @@ void test("a command of the user's own counts as unrestricted, and is still held
   assert.ok(mine.meta);
   const agy = await launch(t, "antigravity", path);
   assert.deepEqual(agy.args, ["acp", "--include-default-customizations=false"]);
+});
+
+void test("each agent is answered no more at once than it was seen to show its model", () => {
+  const seen = Object.fromEntries(
+    AGENT_PRESETS.map((one) => [one.id, answerBytesOf(one, one.command)]),
+  );
+  assert.deepEqual(seen, {
+    "claude-code": 20_000,
+    codex: 20_000,
+    copilot: 20_000,
+    opencode: 20_000,
+    antigravity: 10_000,
+    cursor: 10_000,
+    custom: 10_000,
+  });
+  // Another command may show less.
+  for (const one of AGENT_PRESETS) assert.equal(answerBytesOf(one, "mine"), 10_000, one.id);
 });
 
 void test("what is not installed is said by name", async (t) => {

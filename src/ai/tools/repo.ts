@@ -27,8 +27,6 @@ export interface RepoSides {
 const MAX_READ_LINES = 2000;
 /** The most characters of one line `read_file` answers. */
 export const MAX_LINE_CHARS = 2000;
-/** The most characters of lines one answer holds. */
-const MAX_ANSWER_CHARS = 60_000;
 /** The most lines one `grep` answers, those around matches included. */
 const MAX_GREP_LINES = 500;
 /** The most lines `grep` shows on each side of a match. */
@@ -71,16 +69,22 @@ const linesAround = z.int().min(0).max(MAX_AROUND).optional();
 export const filePath = directoryPath.refine((path) => path !== "", "Give a file's path.");
 
 /** Kept free in every answer for what it says of itself, such as where to read on. */
-const NOTICE_CHARS = 200;
+const NOTICE_BYTES = 200;
 
-/** Whether an answer of `size` characters may be given, with what it says of itself. */
-export const hasRoom = (size: number): boolean => size + NOTICE_CHARS <= MAX_ANSWER_CHARS;
+/** Whether `size` bytes leave room for that in an answer of `most`. */
+export const hasRoom = (size: number, most: number): boolean => size + NOTICE_BYTES <= most;
 
-/** `lines` up to the answer's size limit, of which `taken` characters go to something else. */
-export const fit = (lines: readonly string[], taken = 0): string[] => {
+/** The bytes `text` takes as a line of an answer. */
+export const lineBytes = (text: string): number => Buffer.byteLength(text) + 1;
+
+/**
+ * `lines` for an answer of `most` bytes, `taken` of which go to something else. Never none of
+ * them, so that reading on always gets further.
+ */
+export const fit = (lines: readonly string[], most: number, taken = 0): string[] => {
   let size = taken;
-  const end = lines.findIndex((line) => !hasRoom((size += line.length + 1)));
-  return end === -1 ? [...lines] : lines.slice(0, end);
+  const end = lines.findIndex((line) => !hasRoom((size += lineBytes(line)), most));
+  return end === -1 ? [...lines] : lines.slice(0, Math.max(1, end));
 };
 
 export const readFile = (repo: RepoSides): Tool =>
@@ -99,7 +103,7 @@ export const readFile = (repo: RepoSides): Tool =>
       if (from === undefined && to === undefined) return path;
       return `${path}:${String(from ?? 1)}-${to === undefined ? "" : String(to)}`;
     },
-    run: async ({ side: at, path, from = 1, to = Number.MAX_SAFE_INTEGER }, signal) => {
+    run: async ({ side: at, path, from = 1, to = Number.MAX_SAFE_INTEGER }, signal, most) => {
       if (to < from) return refused("`to` is before `from`.");
       const rev = repo[at];
       const options = { dir: repo.dir, signal };
@@ -133,6 +137,7 @@ export const readFile = (repo: RepoSides): Tool =>
             line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}${LINE_CUT}` : line;
           return `${String(from + index)}\t${text}`;
         }),
+        most,
       );
       if (more || shown.length < lines.length) {
         shown.push(`[More lines follow. Read on from line ${String(from + shown.length)}.]`);
@@ -168,7 +173,7 @@ const grep = (repo: RepoSides): Tool =>
       linesAfter: linesAround.describe("Lines to show after each match, like grep -A."),
     }),
     label: ({ pattern }) => pattern,
-    run: async (input, signal) => {
+    run: async (input, signal, most) => {
       const { side: at, pattern, paths, ignoreCase = false } = input;
       const { linesBefore = 0, linesAfter = 0 } = input;
       const rev = repo[at];
@@ -204,7 +209,7 @@ const grep = (repo: RepoSides): Tool =>
         throw error;
       }
       if (lines.length === 0) return answered("No matches.");
-      const shown = fit(lines);
+      const shown = fit(lines, most);
       if (more || shown.length < lines.length) {
         shown.push("[More results follow. Narrow the pattern or the paths.]");
       }
@@ -217,29 +222,42 @@ const listDir = (repo: RepoSides): Tool =>
     name: "list_dir",
     description:
       `List one directory of the repository; a name ending in / is a directory. ` +
-      `Answers up to ${String(MAX_ENTRIES)} entries.`,
+      `Answers up to ${String(MAX_ENTRIES)} entries; use from for the next ones.`,
     input: z.strictObject({
       side,
       path: directoryPath
         .optional()
         .describe("The directory's path from the repository's root, which is the default."),
+      from: z.int().min(1).optional().describe("The first entry to list, from 1."),
     }),
     label: ({ path = "" }) => path,
-    run: async ({ side: at, path = "" }, signal) => {
+    run: async ({ side: at, path = "", from = 1 }, signal, most) => {
       const listed = await listDirectory(repo[at], path, {
         dir: repo.dir,
         maxEntries: MAX_ENTRIES,
+        skip: from - 1,
         signal,
       });
       if (listed === null) return refused(`No directory ${path} on the ${at} side.`);
-      if (listed.entries.length === 0) return answered("[The directory is empty.]");
+      if (listed.entries.length === 0) {
+        return answered(
+          from === 1
+            ? "[The directory is empty.]"
+            : `[The directory ends before entry ${String(from)}.]`,
+        );
+      }
       const shown = fit(
         listed.entries.map(({ name, kind }) => {
           if (kind === "directory") return `${name}/`;
           return kind === "file" ? name : `${name} (${kind})`;
         }),
+        most,
       );
-      if (listed.cut || shown.length < listed.entries.length) shown.push("[More entries follow.]");
+      if (listed.cut || shown.length < listed.entries.length) {
+        shown.push(
+          `[More entries follow. Go on with the same input and from: ${String(from + shown.length)}.]`,
+        );
+      }
       return answered(shown.join("\n"));
     },
   });

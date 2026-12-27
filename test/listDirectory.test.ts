@@ -75,6 +75,11 @@ void test("listDirectory stops at its cap and says so", async (t) => {
   const { dir, rev } = treeRepo(t);
   const two = await listDirectory(rev, "", { dir, maxEntries: 2 });
   assert.deepEqual([two?.entries.length, two?.cut], [2, false]);
+  const all = (await listDirectory(rev, "", { dir, maxEntries: 9 }))?.entries ?? [];
+  const next = await listDirectory(rev, "", { dir, maxEntries: 1, skip: 1 });
+  assert.deepEqual(next, { entries: all.slice(1, 2), cut: all.length > 2 });
+  const past = await listDirectory(rev, "", { dir, maxEntries: 1, skip: all.length });
+  assert.deepEqual(past, { entries: [], cut: false });
   const one = await listDirectory(rev, "", { dir, maxEntries: 1 });
   assert.deepEqual(one, { entries: [{ name: "README.md", kind: "file" }], cut: true });
 });

@@ -11,7 +11,15 @@ import {
   type FileChange,
   type FileChurn,
 } from "../../git.ts";
-import { directoryPath, filePath, fit, LINE_CUT, MAX_LINE_CHARS, type RepoSides } from "./repo.ts";
+import {
+  directoryPath,
+  filePath,
+  fit,
+  LINE_CUT,
+  lineBytes,
+  MAX_LINE_CHARS,
+  type RepoSides,
+} from "./repo.ts";
 import { answered, defineTool, refused, type Tool } from "./tool.ts";
 
 const MAX_FILES = 1000;
@@ -88,14 +96,15 @@ const changedFiles = (repo: RepoSides): Tool =>
     description:
       `List the files the change touches, each with its kind (A added, M modified, D removed, ` +
       `R renamed) and how many lines it adds and removes. ` +
-      `Answers up to ${String(MAX_FILES)} files; use under for those of one directory.`,
+      `Answers up to ${String(MAX_FILES)} files; use under for those of one directory, or from for the next ones.`,
     input: z.strictObject({
       under: directoryPath
         .optional()
         .describe("Only the files in this directory, from the repository's root."),
+      from: z.int().min(1).optional().describe("The first file to list, from 1."),
     }),
     label: ({ under = "" }) => under,
-    run: async ({ under = "" }, signal) => {
+    run: async ({ under = "", from = 1 }, signal, most) => {
       const isUnder = (path: string): boolean =>
         under === "" || path === under || path.startsWith(`${under}/`);
       const files = (await filesOf(repo, signal)).filter(
@@ -104,9 +113,17 @@ const changedFiles = (repo: RepoSides): Tool =>
       if (files.length === 0) {
         return answered(`The change changes nothing${under === "" ? "" : ` under ${under}`}.`);
       }
-      const shown = fit(files.slice(0, MAX_FILES).map(fileLine));
-      const more = files.length - shown.length;
-      if (more > 0) shown.push(`[${String(more)} more files. Use under to list one directory.]`);
+      if (from > files.length) return answered(`[The list ends before file ${String(from)}.]`);
+      const start = from - 1;
+      const shown = fit(files.slice(start, start + MAX_FILES).map(fileLine), most);
+      const next = from + shown.length;
+      const more = files.length - next + 1;
+      if (more > 0) {
+        shown.push(
+          `[${String(more)} more files. Go on with the same input and from: ${String(next)}, ` +
+            "or use under to list one directory.]",
+        );
+      }
       return answered(shown.join("\n"));
     },
   });
@@ -123,7 +140,7 @@ const readDiff = (repo: RepoSides): Tool =>
       from: z.int().min(1).optional().describe("The first line of the diff to show, from 1."),
     }),
     label: ({ path }) => path,
-    run: async ({ path, from = 1 }, signal) => {
+    run: async ({ path, from = 1 }, signal, most) => {
       const files = await filesOf(repo, signal);
       const file =
         files.find((one) => one.path === path) ?? files.find((one) => one.oldPath === path);
@@ -142,7 +159,7 @@ const readDiff = (repo: RepoSides): Tool =>
       if (lines.length === 0) return answered([...notes, "[It changes no line of it.]"].join("\n"));
       if (from > lines.length) return answered(`[The diff ends before line ${String(from)}.]`);
       const head = from === 1 ? notes : [];
-      const shown = fit(lines.slice(from - 1), head.join("\n").length + 1);
+      const shown = fit(lines.slice(from - 1), most, lineBytes(head.join("\n")));
       const next = from + shown.length;
       if (next <= lines.length) shown.push(`[More follows. Read on with from: ${String(next)}.]`);
       return answered([...head, ...shown].join("\n"));

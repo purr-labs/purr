@@ -2,7 +2,7 @@
 // says whose it is. Anyone may have written it, so it can neither end its block nor begin one.
 import { createHash } from "node:crypto";
 
-import { hasRoom, MAX_LINE_CHARS } from "./tools/repo.ts";
+import { hasRoom, lineBytes, MAX_LINE_CHARS } from "./tools/repo.ts";
 import { answered, refused, type ToolAnswer } from "./tools/tool.ts";
 
 /** The blocks purr puts texts in. None of these names, nor of many, opens or closes one in a text. */
@@ -108,7 +108,9 @@ function* piecesOf(blocks: readonly Material[]): Generator<Piece> {
   }
 }
 
-const CHANGED = "What this goes on from has changed since. Read it from the start, without next.";
+const CHANGED =
+  "This does not go on from there: the rest of the input is another, or the text has changed " +
+  "since. Give the same input as before, or read it from the start, without next.";
 
 /** Tells `blocks` from the same ones with anything in them changed. */
 const markOf = (blocks: readonly Material[]): string => {
@@ -118,18 +120,24 @@ const markOf = (blocks: readonly Material[]): string => {
 };
 
 /**
- * The part of `blocks` that fits in one answer, after `before`: the first, or the one `next` is
- * for, which the part before it named. Nothing is kept in between, so whoever asks finds them
- * again, and `next` holds only for the very same texts: in others its place is another one.
+ * The part of `blocks` that fits in one answer of `most` bytes, after `before`: the first, or the
+ * one `next` is for, which the part before it named. Nothing is kept in between, so whoever asks
+ * finds them again, and `next` holds only for the very same texts: in others its place is another
+ * one. A part is never empty, so that going on always gets further.
  */
-export const pageOf = (blocks: readonly Material[], next?: string, before = ""): ToolAnswer => {
+export const pageOf = (
+  blocks: readonly Material[],
+  most: number,
+  next?: string,
+  before = "",
+): ToolAnswer => {
   const [, line = "1", mark = null] = /^(\d{1,9})-([0-9a-f]{12})$/.exec(next ?? "") ?? [];
   if (next !== undefined && mark !== markOf(blocks)) {
     return refused(CHANGED);
   }
   const start = Number(line);
   const shown = before === "" ? [] : [before];
-  let size = before.length + 1;
+  let size = lineBytes(before);
   let number = 0;
   for (const { block, from, to, isFirst, isLast } of piecesOf(blocks)) {
     number += 1;
@@ -141,10 +149,12 @@ export const pageOf = (blocks: readonly Material[], next?: string, before = ""):
       block.text.slice(from, to),
       ...(isLast ? [`</${block.tag}>`] : []),
     ].join("\n");
-    size += text.length + 1;
-    if (!hasRoom(size)) {
+    size += lineBytes(text);
+    if (number > start && !hasRoom(size, most)) {
       if (!isFirst) shown.push(`</${block.tag}>`);
-      shown.push(`[More follows. Go on with next: "${String(number)}-${markOf(blocks)}".]`);
+      shown.push(
+        `[More follows. Go on with the same input and next: "${String(number)}-${markOf(blocks)}".]`,
+      );
       break;
     }
     shown.push(text);

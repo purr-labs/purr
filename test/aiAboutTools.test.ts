@@ -18,10 +18,11 @@ const use = async (
   name: string,
   input: unknown = {},
   signal = new AbortController().signal,
+  most?: number,
 ) => {
   const tool = aboutTools(about, SIDES).find((candidate) => candidate.name === name);
   assert.ok(tool, name);
-  const { text, refused } = await tool.call(input, signal);
+  const { text, refused } = await tool.call(input, signal, most);
   return { text, refused, label: tool.label(input) };
 };
 
@@ -259,6 +260,38 @@ void test("parts of several texts can be read in turn, each of what its first on
   docs.a = "edited";
   assert.equal((await read("a", nextOf(a.text))).refused, true);
   assert.match((await read("a")).text, /\nedited /);
+});
+
+void test("none of them answers more at once than its reader is shown", async () => {
+  const long = Array.from({ length: 1000 }, (_, at) => `語 ${String(at)} ${"語".repeat(20)}`);
+  const text = long.join("\n");
+  const file = { path: "a.ts", oldPath: "a.ts", status: "modified", additions: 1 } as const;
+  const about = aboutOf({
+    remarks: [remark("mona", text)],
+    threads: [thread("src/a.ts", { remarks: [remark("hubot", text)] })],
+    commits: [text],
+    artifacts: [artifact("spec", "Spec", text)],
+    stack: [layer(7, "Below")],
+    stacked: { 7: stacked("Below", { files: [{ ...file, deletions: 0, patch: text }] }) },
+  });
+  for (const [name, input] of [
+    ["read_comments", {}],
+    ["read_review_threads", {}],
+    ["read_commits", {}],
+    ["read_artifact", { key: "spec" }],
+    ["read_stacked_pr", { number: 7, path: "a.ts" }],
+  ] as const) {
+    const seen: string[] = [];
+    let next: string | undefined;
+    do {
+      const asked = { ...input, ...(next === undefined ? {} : { next }) };
+      const { text: part } = await use(about, name, asked, undefined, 10_000);
+      assert.ok(Buffer.byteLength(part) <= 10_000, `${name}: ${String(Buffer.byteLength(part))}`);
+      seen.push(...part.split("\n").filter((line) => line.startsWith("語")));
+      next = /next: "([^"]+)"\.\]$/.exec(part)?.[1];
+    } while (next !== undefined);
+    assert.deepEqual(seen, long, name);
+  }
 });
 
 void test("a later part of what is all gone by then is refused too", async () => {

@@ -14,11 +14,13 @@ const use = async (
   name: "changed_files" | "read_diff",
   input: unknown,
   signal = AbortSignal.timeout(20_000),
+  most = MAX_CHARS,
 ) => {
   const tool = changeTools(repo).find((candidate) => candidate.name === name);
   assert.ok(tool);
-  const answer = await tool.call(input, signal);
-  assert.ok(answer.text.length <= MAX_CHARS, String(answer.text.length));
+  const answer = await tool.call(input, signal, most);
+  const size = Buffer.byteLength(answer.text);
+  assert.ok(size <= most, String(size));
   return answer;
 };
 
@@ -57,7 +59,10 @@ void test("a list of very many files says how to narrow it", async (t) => {
   const many = changeOf(t, { "a.ts": "a\n" }, { ...names(1005, "many"), ...names(3, "few") });
   const all = (await textOf(many, "changed_files", {})).split("\n");
   assert.equal(all.length, 1001);
-  assert.equal(all.at(-1), "[8 more files. Use under to list one directory.]");
+  assert.equal(
+    all.at(-1),
+    "[8 more files. Go on with the same input and from: 1001, or use under to list one directory.]",
+  );
   assert.equal((await textOf(many, "changed_files", { under: "few" })).split("\n").length, 3);
 
   const long = `${"d".repeat(200)}/`.repeat(5);
@@ -65,7 +70,7 @@ void test("a list of very many files says how to narrow it", async (t) => {
   const cut = (await textOf(wide, "changed_files", {})).split("\n");
   assert.equal(
     cut.at(-1),
-    `[${String(101 - cut.length)} more files. Use under to list one directory.]`,
+    `[${String(101 - cut.length)} more files. Go on with the same input and from: ${String(cut.length)}, or use under to list one directory.]`,
   );
 });
 
@@ -207,6 +212,35 @@ void test("what an answer says of itself is within its limit too", async (t) => 
     assert.match(part, /More follows/);
     assert.equal(part.startsWith("[The change renames"), narrow.from === 1);
   }
+});
+
+void test("a reader that is shown less of an answer gets less at once", async (t) => {
+  const names = Array.from({ length: 500 }, (_, at) => `語語語語語-${String(at)}.ts`);
+  const repo = changeOf(
+    t,
+    { "all.ts": "old\n" },
+    {
+      "all.ts": file(Array.from({ length: 500 }, (_, at) => `語 ${"語".repeat(20)} ${String(at)}`)),
+      ...Object.fromEntries(names.map((name) => [name, "x\n"])),
+    },
+  );
+  const listed: string[] = [];
+  let at = 1;
+  for (let more = true; more;) {
+    const page = await textOf(repo, "changed_files", { from: at }, undefined, 10_000);
+    const next = /\n\[(\d+) more files\. Go on with .* from: (\d+), /.exec(page);
+    listed.push(...page.split("\n").filter((line) => /^[AM] /.test(line)));
+    if (next) assert.equal(listed.length + Number(next[1]), 501);
+    more = next !== null;
+    if (next) assert.ok(Number(next[2]) > at);
+    at = Number(next?.[2]);
+  }
+  assert.equal(new Set(listed).size, 501);
+  assert.equal(listed.length, 501);
+  assert.match(await textOf(repo, "changed_files", { from: 502 }), /ends before file 502/);
+  const part = await textOf(repo, "read_diff", { path: "all.ts" }, undefined, 10_000);
+  const from = Number(/Read on with from: (\d+)\.\]$/.exec(part)?.[1]);
+  assert.equal(from, part.split("\n").length);
 });
 
 void test("a long diff is cut, and from goes on", async (t) => {

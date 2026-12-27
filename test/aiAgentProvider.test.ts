@@ -72,6 +72,7 @@ const setUp = (options: OpenOptions) => {
     },
     asksForTools: options.asksForTools ?? false,
     slowTools: options.slowTools ?? false,
+    answerBytes: 20_000,
     idle: options.idle ?? createIdleAgents(),
     model: options.model ?? null,
     effort: options.effort ?? null,

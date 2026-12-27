@@ -7,6 +7,11 @@
 // only with purr's own command. Claude and Copilot are told the tools they have; what Codex and
 // OpenCode would have is asked of them before each start, so that a later version's news are off
 // as well. That is evidence, not a guarantee; it is to be tried again with each purr release.
+//
+// How much of a tool's answer each shows its model was tried on 2026-12-27, with answers of a
+// known size: Antigravity all of 10,000 bytes but not of 10,400, Copilot of 20,300 but not of
+// 21,000, Codex of 36,000 but not of 40,000, Claude of 40,000 but not of 50,000, and OpenCode of
+// 45,000, the longest tried.
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -56,6 +61,8 @@ export interface AgentPreset {
    * tells: asked at once, it answers that it has none.
    */
   slowTools?: true;
+  /** As `AiProvider.answerBytes`; missing for one that was not tried, which gets the least. */
+  answerBytes?: number;
   /** Missing where nothing was found that holds it: the user confirms such a command first. */
   lockdown?: (context: LockdownContext) => Lockdown | Promise<Lockdown>;
 }
@@ -183,6 +190,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
     cli: { program: "claude", oldest: "2.1.358" },
     login: claudeLogin,
     signIn: "Run `claude` in a terminal and sign in.",
+    answerBytes: 20_000,
     lockdown: ({ cli }) => ({
       env: {
         ...(cli === null ? {} : { CLAUDE_CODE_EXECUTABLE: cli }),
@@ -199,6 +207,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
     cli: { program: "codex", oldest: "0.180.0" },
     login: named(/^(CODEX_HOME|CODEX_API_KEY|OPENAI_API_KEY)$/),
     signIn: "Run `codex login` in a terminal.",
+    answerBytes: 20_000,
     lockdown: async (context) => ({
       env: {
         ...(context.cli === null ? {} : { CODEX_PATH: context.cli }),
@@ -214,6 +223,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
     cli: { program: "copilot", oldest: "1.0.116" },
     login: named(/^(COPILOT_GITHUB_TOKEN|COPILOT_HOME)$/),
     signIn: "Run `copilot login` in a terminal.",
+    answerBytes: 20_000,
     lockdown: ({ tools }) => ({
       args: [
         "--disable-builtin-mcps",
@@ -233,6 +243,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
     cli: { program: "opencode", oldest: "2.2.5" },
     login: named(/^OPENCODE_API_KEY$/),
     signIn: "Run `opencode auth login` in a terminal.",
+    answerBytes: 20_000,
     slowTools: true,
     lockdown: openCodeLockdown,
   },
@@ -262,6 +273,15 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
     signIn: "Sign in to it in a terminal.",
   },
 ];
+
+/** What an agent that was not tried is taken to show its model of an answer. */
+const LEAST_ANSWER_BYTES = 10_000;
+
+/** The most bytes of a tool's answer `command` shows its model: only purr's own was tried. */
+export const answerBytesOf = (
+  { command: own, answerBytes = LEAST_ANSWER_BYTES }: AgentPreset,
+  command: string,
+): number => (command === own ? answerBytes : LEAST_ANSWER_BYTES);
 
 export const presetOf = (id: AiAgentId): AgentPreset => {
   const preset = AGENT_PRESETS.find((candidate) => candidate.id === id);

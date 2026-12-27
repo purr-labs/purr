@@ -57,6 +57,11 @@ export interface AiProvider {
   name: string;
   /** Whether it may still be asked: its key can be removed, or its command changed. */
   stands: () => boolean;
+  /**
+   * The most bytes of a tool's answer its model is shown; missing where that is all of it. An
+   * agent puts a longer one in a file and shows its model the first lines, or leaves its middle out.
+   */
+  answerBytes?: number;
   /** Starts nothing that costs money: the first turn does. */
   open(options: {
     instructions: string;

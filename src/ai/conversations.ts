@@ -1088,7 +1088,11 @@ export const createAiConversations = (options: {
         report("running");
         let answer: ToolAnswer;
         try {
-          answer = await tool.call(input, AbortSignal.any([signal, turn.stopping.signal]));
+          answer = await tool.call(
+            input,
+            AbortSignal.any([signal, turn.stopping.signal]),
+            conversation.provider.answerBytes,
+          );
           // The turn, its owner or the caller can have gone while the tool ran, whatever it made
           // of its signal.
           if (!standing(conversation) || turn.state !== "running") return OVER;
