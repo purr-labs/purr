@@ -792,7 +792,7 @@ void test("bounded ack that loses the race is discarded and does not rewind poll
 
 void test("GET merge offers no start action while an operation blocks admission", async (t) => {
   const { pr, headOid, gh } = await openFixture(t);
-  await writeForeignOp(headOid, "accepted");
+  await writeForeignOp(headOid, "accepted", "github.com");
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
   const read = await json<MergeReadPayload>(await fetch(`${pr}/merge`));
   assert.deepEqual(read.box?.startActions, []);
@@ -800,7 +800,7 @@ void test("GET merge offers no start action while an operation blocks admission"
 
 void test("an ack with the current revision acknowledges; a stale revision is a no-op", async (t) => {
   const { pr, headOid } = await openFixture(t);
-  const opId = await writeForeignOp(headOid, "indeterminate");
+  const opId = await writeForeignOp(headOid, "indeterminate", "github.com");
   const stale = await postJson(`${pr}/merge/ack`, { opId, revision: "stale" });
   assert.equal(stale.status, 204);
   let read = await json<MergeReadPayload>(await fetch(`${pr}/merge`));
@@ -826,21 +826,26 @@ void test("a merge refused for one of unknown server names no server to check it
   noSubmission(gh);
 });
 
-void test("dismissing an unknown outcome restores the start actions while its record is retained", async (t) => {
-  const { pr, headOid, gh } = await openFixture(t);
-  const opId = await writeForeignOp(headOid, "indeterminate");
-  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
-  let read = await json<MergeReadPayload>(await fetch(`${pr}/merge`));
-  assert.deepEqual(read.box?.startActions, []);
-  await postJson(`${pr}/merge/ack`, { opId, revision: read.operations[0]!.revision });
-  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
-  read = await json<MergeReadPayload>(await fetch(`${pr}/merge`));
-  assert.deepEqual(
-    read.box?.startActions.map((offer) => offer.action),
-    ["merge"],
-  );
-  assert.equal(read.operations[0]?.acked, true, "the dismissed record is still readable");
-});
+for (const [label, host] of [
+  ["an unknown outcome", "github.com"],
+  ["an unknown outcome of unknown server", undefined],
+] as const) {
+  void test(`dismissing ${label} restores the start actions while its record is retained`, async (t) => {
+    const { pr, headOid, gh } = await openFixture(t);
+    const opId = await writeForeignOp(headOid, "indeterminate", host);
+    gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+    let read = await json<MergeReadPayload>(await fetch(`${pr}/merge`));
+    assert.deepEqual(read.box?.startActions, []);
+    await postJson(`${pr}/merge/ack`, { opId, revision: read.operations[0]!.revision });
+    gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+    read = await json<MergeReadPayload>(await fetch(`${pr}/merge`));
+    assert.deepEqual(
+      read.box?.startActions.map((offer) => offer.action),
+      ["merge"],
+    );
+    assert.equal(read.operations[0]?.acked, true, "the dismissed record is still readable");
+  });
+}
 
 void test("enable-auto: pin checked, refused while another merge runs, merge_when_ready not offered yet", async (t) => {
   const { pr, headOid, gh } = await openFixture(t);

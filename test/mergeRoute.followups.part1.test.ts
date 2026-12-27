@@ -276,7 +276,12 @@ void test("a PUT that gets no answer is an unknown outcome, never re-sent", asyn
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
   const again = await postJson(`${pr}/merge`, mergeBody(headOid));
   assert.equal(again.status, 409);
-  assert.equal((await json<{ code: string }>(again)).code, "outcome_unknown");
+  const refused = await json<{ code: string; error: string }>(again);
+  assert.equal(refused.code, "outcome_unknown");
+  assert.equal(
+    refused.error,
+    "an earlier merge's outcome is unknown — check it on GitHub, then dismiss it",
+  );
   assert.equal(puts(), 1, "an uncertain submission is never re-sent");
 });
 
