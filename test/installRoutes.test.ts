@@ -12,6 +12,8 @@ import type {
   PrIdentity,
   RemoteSearchState,
 } from "@purr/api-types";
+import { accountIdentities, accountsIdentities, type ReportedAccount } from "../src/usage.ts";
+import { hostProfile } from "../src/account/hostProfile.ts";
 import { createHostRegistry, type HostAnswers } from "../src/hostAnswers.ts";
 import { createInstallRoutes, joinRoutes, type InstallDeps } from "../src/installRoutes.ts";
 import { providerCapabilities } from "../src/providers/capabilities.ts";
@@ -597,6 +599,65 @@ void test("a changed whitespace mode is told to every host, an unchanged one to 
   assert.deepEqual(told, [
     [`${DOTCOM} whitespace`, "shown", "hidden"],
     [`${GHE} whitespace`, "shown", "hidden"],
+  ]);
+});
+
+void test("no usage report is shown when no host of several can name its accounts", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const failing = failingAt("usageAccounts");
+  const { ask } = install(t, { hosts: { [DOTCOM]: failing, [GHE]: failing } });
+  await assert.rejects(ask("GET /api/usage"), /broken/);
+  assert.deepEqual(
+    logged.mock.calls.map(({ arguments: [, host] }) => host),
+    [DOTCOM, GHE],
+  );
+});
+
+void test("the usage report shown names what one sent now would, also when an account fails", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let failing: string | null = null;
+  const accountOn = (host: string, logins: readonly string[]): ReportedAccount => ({
+    onChange: () => () => {},
+    state: () => ({ kind: "signed-out", reason: "none" }),
+    host: () => hostProfile(host),
+    identities: () => {
+      if (failing === host) throw new Error("settings unreadable");
+      return logins.map((login) => ({
+        userId: login,
+        login,
+        source: "token",
+        confirmed: true,
+        addedAt: "2026-12-01T00:00:00.000Z",
+        color: "purple",
+      }));
+    },
+    legacyUnrecorded: () => false,
+  });
+  // More than a report may carry, so both must also leave out the same.
+  const many = Array.from({ length: 9 }, (_, at) => `user-${at}`);
+  const accounts = [accountOn(DOTCOM, many), accountOn(GHE, ["mona"])];
+  const { ask } = install(t, {
+    hosts: Object.fromEntries(
+      accounts.map((account) => [
+        account.host().host,
+        { usageAccounts: () => accountIdentities(account) },
+      ]),
+    ),
+  });
+  const named: string[] = [];
+  for (failing of [null, GHE, DOTCOM]) {
+    const shown = await ask("GET /api/usage");
+    assert.ok(typeof shown === "object" && shown !== null && "payload" in shown);
+    const { payload } = shown;
+    assert.ok(typeof payload === "object" && payload !== null && "identities" in payload);
+    const sent = accountsIdentities(accounts);
+    assert.deepEqual(payload.identities, sent);
+    named.push(sent.map(({ host, handle }) => handle ?? host).join(" "));
+  }
+  assert.deepEqual(named, [
+    `user-0 ${GHE} user-1 user-2 user-3 user-4 user-5 user-6`,
+    "user-0 user-1 user-2 user-3 user-4 user-5 user-6 user-7",
+    GHE,
   ]);
 });
 

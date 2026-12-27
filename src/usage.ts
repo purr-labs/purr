@@ -484,11 +484,17 @@ const entryKey = (entry: UsageIdentity): string =>
 
 /**
  * The entries of `lists`, one list per host, as one report carries them:
- * identical entries once, at most MAX_REPORT_IDENTITIES.
+ * identical entries once, at most MAX_REPORT_IDENTITIES. Every list's first
+ * comes before any list's second, so a long list costs no other host its
+ * place.
  */
 export const joinReported = (lists: readonly (readonly UsageIdentity[])[]): UsageIdentity[] => {
   const seen = new Set<string>();
-  const unique = lists.flat().filter((entry) => {
+  const longest = Math.max(0, ...lists.map((list) => list.length));
+  const inTurn = Array.from({ length: longest }, (_, at) =>
+    lists.flatMap((list) => list.slice(at, at + 1)),
+  ).flat();
+  const unique = inTurn.filter((entry) => {
     const key = entryKey(entry);
     if (seen.has(key)) return false;
     seen.add(key);
@@ -541,6 +547,51 @@ export const accountIdentities = (
       : null;
   return reportIdentities(account.host().host, stored, named);
 };
+
+/** What a report reads of an account. */
+export type ReportedAccount = Pick<
+  Account,
+  "onChange" | "state" | "host" | "identities" | "legacyUnrecorded"
+>;
+
+/**
+ * What a report of several `hosts` names, for whoever sends or shows it. Each is `read` by
+ * itself: one that throws is logged under its name and left out, and only when none answers is
+ * that the caller's to deal with. The only host's failure is the caller's.
+ */
+export const readReported = <T>(
+  hosts: readonly T[],
+  read: (host: T) => UsageIdentity[],
+  nameOf: (host: T) => string,
+): UsageIdentity[] => {
+  const [only] = hosts;
+  if (only !== undefined && hosts.length === 1) return read(only);
+  const failures: unknown[] = [];
+  const lists = hosts.flatMap((host) => {
+    try {
+      return [read(host)];
+    } catch (error) {
+      failures.push(error);
+      console.error("purr: %s could not name its accounts", nameOf(host), error);
+      return [];
+    }
+  });
+  if (lists.length === 0) throw failures[0] ?? new Error("no host names an account");
+  return joinReported(lists);
+};
+
+/** `account`'s host for a log line, which must not fail in its turn. */
+const loggedHost = (account: ReportedAccount): string => {
+  try {
+    return account.host().host;
+  } catch {
+    return "a host";
+  }
+};
+
+/** The list a report from every host's account would carry now (`readReported`). */
+export const accountsIdentities = (accounts: readonly ReportedAccount[]): UsageIdentity[] =>
+  readReported(accounts, accountIdentities, loggedHost);
 
 const currentOs = (): UsageReport["os"] => {
   switch (process.platform) {
@@ -663,18 +714,22 @@ export const sameIdentities = (
  * long-lived surface calls this once; it returns the unsubscribe.
  */
 export const reportOnAccountChange = (
-  accounts: readonly Pick<
-    Account,
-    "onChange" | "state" | "host" | "identities" | "legacyUnrecorded"
-  >[],
+  accounts: readonly ReportedAccount[],
   overrides: Partial<HeartbeatDeps> = {},
 ): (() => void) => {
-  const identities = (): UsageIdentity[] => joinReported(accounts.map(accountIdentities));
-  const stops = accounts.map((account) =>
-    account.onChange(() => void heartbeat({ ...overrides, identities })),
-  );
+  const identities = (): UsageIdentity[] => accountsIdentities(accounts);
+  const stops = accounts.map((account) => ({
+    account,
+    stop: account.onChange(() => void heartbeat({ ...overrides, identities })),
+  }));
   return () => {
-    for (const stop of stops) stop();
+    for (const { account, stop } of stops) {
+      try {
+        stop();
+      } catch (error) {
+        console.error("purr: %s's account is still followed", loggedHost(account), error);
+      }
+    }
   };
 };
 

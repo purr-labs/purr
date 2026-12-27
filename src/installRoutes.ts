@@ -76,7 +76,7 @@ import {
   type StorageJanitor,
 } from "./storage.ts";
 import * as uiStateStore from "./uiState.ts";
-import { getUsagePayload, joinReported, recordDisclosure, setOptOut } from "./usage.ts";
+import { getUsagePayload, readReported, recordDisclosure, setOptOut } from "./usage.ts";
 import { currentWhitespaceMode, isWhitespaceMode, setWhitespaceMode } from "./whitespaceMode.ts";
 
 /**
@@ -520,7 +520,11 @@ export const createInstallRoutes = ({
   const usagePayload = (): UsagePayload =>
     getUsagePayload(
       process.env,
-      joinReported(askEach(hosts, "name its accounts", (host) => host.usageAccounts())),
+      readReported(
+        hosts.all(),
+        (host) => host.usageAccounts(),
+        ({ host }) => host,
+      ),
     );
 
   return {

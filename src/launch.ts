@@ -18,12 +18,7 @@ import { HighlightService } from "./highlightService.ts";
 import { startServerWith } from "./server.ts";
 import type { PrRef } from "./sessions.ts";
 import { createStorageJanitor, effectiveHistoryPolicy } from "./storage.ts";
-import {
-  accountIdentities,
-  joinReported,
-  reportOnAccountChange,
-  scheduleHeartbeat,
-} from "./usage.ts";
+import { accountsIdentities, reportOnAccountChange, scheduleHeartbeat } from "./usage.ts";
 import { createDisposerScope } from "./cache.ts";
 
 export interface LaunchWebOptions {
@@ -138,7 +133,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
   // twenty-one. scheduleHeartbeat re-arms to the next due time and is inert
   // when the user has opted out, has not seen the notice, or no endpoint is
   // configured, so this costs nothing in those cases.
-  scheduleHeartbeat({ identities: () => joinReported(accounts.map(accountIdentities)) });
+  scheduleHeartbeat({ identities: () => accountsIdentities(accounts) });
   // And on every sign-in or switch, so a new identity is reported at once.
   const stopReportingChanges = reportOnAccountChange(accounts);
   return {
