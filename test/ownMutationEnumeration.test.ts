@@ -152,7 +152,10 @@ const DELEGATES: ReadonlyMap<string, Delegate> = new Map([
   ["POST merge/update-branch", { helper: "mergeService.updateBranch" }],
   ["POST merge/rebase-stack", { helper: "mergeService.rebaseStack" }],
 ]);
-/** Every route key in `server.ts`, with the source between it and the next key. */
+/**
+ * Every route key in `server.ts`, with the source between it and the next key: for a route in both
+ * GitHub's and the local handler table, both.
+ */
 const routeBodies = (): Map<string, string> => {
   const source = readFileSync(SERVER, "utf-8");
   const keys = [...source.matchAll(/\n {4}"((?:GET|POST|PATCH|DELETE) [^"]+)":/g)];
@@ -160,7 +163,7 @@ const routeBodies = (): Map<string, string> => {
   for (const [index, match] of keys.entries()) {
     const start = match.index;
     const end = index + 1 < keys.length ? keys[index + 1]!.index : source.length;
-    bodies.set(match[1]!, source.slice(start, end));
+    bodies.set(match[1]!, (bodies.get(match[1]!) ?? "") + source.slice(start, end));
   }
   return bodies;
 };

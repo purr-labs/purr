@@ -1,0 +1,626 @@
+[
+  {
+    "key": "GET review/ops/:id",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST recover",
+    "needs": [],
+    "github": false,
+    "local": true
+  },
+  {
+    "key": "POST :provider/:operation",
+    "needs": [],
+    "github": false,
+    "local": true
+  },
+  {
+    "key": "POST asset-urls",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET asset/:token",
+    "needs": [],
+    "github": true,
+    "local": false,
+    "offeredWhen": "account"
+  },
+  {
+    "key": "GET artifact-frame/:token",
+    "needs": ["artifacts"],
+    "github": true,
+    "local": true,
+    "offeredWhen": "account"
+  },
+  {
+    "key": "GET repo/:owner/:repo/*",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST repo/:owner/:repo/*",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET user/:login",
+    "needs": ["people"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "PATCH notes/:id",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "DELETE notes/:id",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET line-history",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET raw",
+    "needs": [],
+    "github": true,
+    "local": false,
+    "offeredWhen": "account"
+  },
+  {
+    "key": "GET acting",
+    "needs": [],
+    "github": true,
+    "local": false,
+    "offeredWhen": "account"
+  },
+  {
+    "key": "PUT acting",
+    "needs": [],
+    "github": true,
+    "local": false,
+    "offeredWhen": "account"
+  },
+  {
+    "key": "DELETE acting/remembered",
+    "needs": [],
+    "github": true,
+    "local": false,
+    "offeredWhen": "account"
+  },
+  {
+    "key": "POST attachments",
+    "needs": ["attachments"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "GET merge",
+    "needs": ["merge"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "GET merge/operations",
+    "needs": ["merge"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST merge/ack",
+    "needs": ["merge"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "GET session",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET commit-checks",
+    "needs": ["commitChecks"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "GET diff",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET patch",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET shape",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST diff/bulk",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET moves",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET moves/compare",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET moves/since-review",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET moves/since-review/compare",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET range",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET blame",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET linemap",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET lines",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET highlight",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST highlight/bulk",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST highlight/snippets",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET symbols",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET definition",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET rabbit-hole",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET history",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET blob",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET commit",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET commit/next",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET commit/diff",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET search",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST reviewed",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST reviewed/bulk",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST review/undo",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET sync-status",
+    "needs": ["reviewedFiles"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "GET review",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST review/comments",
+    "needs": [],
+    "bodyNeeds": "batchedReview",
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "PATCH review/comments",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "DELETE review/comments",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST review/replies",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST review/resolve",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST review/unresolve",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST review/reactions",
+    "needs": ["reactions"],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST review/body",
+    "needs": ["batchedReview"],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST review/submit",
+    "needs": ["batchedReview"],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "DELETE review",
+    "needs": ["batchedReview"],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST review/conversation",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "PATCH review/conversation",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "DELETE review/conversation",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "PATCH review/reviews",
+    "needs": ["reviewEdits"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST outbox/adopt",
+    "needs": [],
+    "github": true,
+    "local": false,
+    "offeredWhen": "connected"
+  },
+  {
+    "key": "POST outbox/discard",
+    "needs": [],
+    "github": true,
+    "local": false,
+    "offeredWhen": "connected"
+  },
+  {
+    "key": "POST outbox/requeue",
+    "needs": [],
+    "github": true,
+    "local": false,
+    "offeredWhen": "connected"
+  },
+  {
+    "key": "GET review/description",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "PATCH review/description",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST refresh",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET status",
+    "needs": [],
+    "github": true,
+    "local": false,
+    "offeredWhen": "polled"
+  },
+  {
+    "key": "GET checks",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET annotations",
+    "needs": ["ciAnnotations"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "GET dependencies",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET artifacts",
+    "needs": ["artifacts"],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET artifacts/newest",
+    "needs": ["artifacts"],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST artifacts/search",
+    "needs": ["artifacts"],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST artifacts/load",
+    "needs": ["artifacts"],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET artifacts/:key/content",
+    "needs": ["artifacts"],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET dependency-insight",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST dependency-screen",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST merge",
+    "needs": ["merge"],
+    "bodyNeeds": "mergeQueue",
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST merge/delete-branch",
+    "needs": ["merge"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST merge/enable-auto",
+    "needs": ["merge", "autoMerge"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST merge/disable-auto",
+    "needs": ["merge", "autoMerge"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST merge/dequeue",
+    "needs": ["merge", "mergeQueue"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST merge/update-branch",
+    "needs": ["merge", "updateFromBase"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST merge/rebase-stack",
+    "needs": ["merge", "nativeStacks"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST review/reviewers/request",
+    "needs": ["reviewRequests"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST review/reviewers",
+    "needs": ["reviewRequests"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "DELETE review/reviewers",
+    "needs": ["reviewRequests"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST review/assignees",
+    "needs": ["assignees"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST review/draft",
+    "needs": ["draftEdits"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "POST review/state",
+    "needs": ["closeReopen"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "DELETE review/assignees",
+    "needs": ["assignees"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "GET mentionable",
+    "needs": ["people"],
+    "github": true,
+    "local": false
+  },
+  {
+    "key": "GET notes",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST notes",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET marks",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST marks/batch",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST marks",
+    "needs": [],
+    "github": true,
+    "local": true
+  }
+]

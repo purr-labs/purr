@@ -1236,7 +1236,7 @@ const sent = (method: string, body: unknown): RequestInit => ({
 });
 
 /**
- * One request to each route GitHub's PRs and local changes share (the `changeRoute` entries), for
+ * One request to each route GitHub's PRs and local changes share (the neutral handlers), for
  * the change whose head is `head` on `base`: each must answer from the change's own session, never
  * as unserved. `check` reads what only that route answers.
  */

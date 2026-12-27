@@ -147,23 +147,18 @@ const findViolations = (
 
         let scopeName = "anonymous";
         if (fnNode) {
-          // A change route's handler is wrapped in `changeRoute(...)`: its route is the call's key.
-          const wrapped =
-            fnNode.parent?.type === "CallExpression" &&
-            isAstNode(fnNode.parent.callee) &&
-            fnNode.parent.callee.type === "Identifier" &&
-            fnNode.parent.callee.name === "changeRoute";
-          const direct = wrapped ? fnNode.parent?.parent : fnNode.parent;
-          // A route table entry's handler sits under its provider's key (`github: { session }`,
-          // `local: { read }`): its route is the entry's key.
-          const provider = direct?.parent?.parent;
-          const entry = provider?.parent?.parent;
+          // A change route's handler sits under how it is served (`{ session }`, or a local
+          // change's `{ serve: { read } }`): its route is the handler table entry's key.
+          const direct = fnNode.parent;
+          const outer = direct?.parent?.parent;
+          const served =
+            outer?.type === "Property" &&
+            isAstNode(outer.key) &&
+            outer.key.type === "Identifier" &&
+            outer.key.name === "serve";
+          const entry = served ? outer.parent?.parent : outer;
           const nested =
             direct?.type === "Property" &&
-            provider?.type === "Property" &&
-            isAstNode(provider.key) &&
-            provider.key.type === "Identifier" &&
-            (provider.key.name === "github" || provider.key.name === "local") &&
             entry?.type === "Property" &&
             isAstNode(entry.key) &&
             entry.key.type === "Literal";

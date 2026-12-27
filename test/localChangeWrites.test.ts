@@ -25,7 +25,8 @@ import {
 import { OperationRefusedError } from "../src/providers/operations.ts";
 import * as reviewModule from "../src/review.ts";
 import { runningOperation } from "../src/operations.ts";
-import { changeRoutesOf, startServer, type OfferedWhen } from "../src/server.ts";
+import type { OfferedWhen } from "../src/changeRoutes.ts";
+import { changeRoutesOf, startServer } from "../src/server.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import {
