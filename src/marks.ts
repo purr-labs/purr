@@ -538,6 +538,7 @@ const updateMarksSync = (
     target,
     identityAt,
     nameId,
+    exact,
   }: {
     oldBlob: string;
     newBlob: string;
@@ -548,6 +549,8 @@ const updateMarksSync = (
     target: RelationTarget;
     identityAt?: string | null;
     nameId?: string | null;
+    /** Writes exact marks (`Mark.exact`). */
+    exact?: true;
   },
   inc: Incarnations,
   lineMapOf: ((from: string, to: string) => LineMapPayload) | null,
@@ -557,9 +560,10 @@ const updateMarksSync = (
   // Match only marks belonging to THIS file target AND this view context.
   // A mark from a different context is a different owner's coverage record;
   // normalizing it into this write would merge checklists that must stay
-  // independent (§4).
+  // independent (§4). An exact mark says less than an ordinary one, so the two never merge.
   const isMatch = (m: Mark): boolean =>
     m.context === context &&
+    m.exact === exact &&
     m.oldBlob === oldBlob &&
     m.newBlob === newBlob &&
     recordRelates(inc, m, target);
@@ -717,6 +721,7 @@ const updateMarksSync = (
         context,
         ...(identityAt ? { identityAt } : {}),
         ...(markNameId ? { nameId: markNameId } : {}),
+        ...(exact ? { exact } : {}),
       });
     }
   }
@@ -751,6 +756,7 @@ const updateMarksSync = (
         context,
         ...(identityAt ? { identityAt } : {}),
         ...(markNameId ? { nameId: markNameId } : {}),
+        ...(exact ? { exact } : {}),
       });
     }
   }

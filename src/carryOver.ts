@@ -50,6 +50,8 @@ export interface CarryPiece {
   /** New-side lines of `newBlob`, each one of the target view's added lines. */
   right: number[];
   nameId?: string;
+  /** The record was exact (`Mark.exact`), and so is what replaces it. */
+  exact?: true;
 }
 
 export interface CarryNamePlan {
@@ -654,6 +656,7 @@ export const planCarryOver = async (
         left,
         right,
         ...(m.nameId ? { nameId: m.nameId } : {}),
+        ...(m.exact ? { exact: m.exact } : {}),
       };
       const pieces = left.length + right.length > 0 ? [piece] : [];
       return { kind: "mark", id: m.id, pieces, acks: [], counted, kept };

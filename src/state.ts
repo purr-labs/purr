@@ -227,7 +227,8 @@ export const isMarkLike = (value: unknown): value is Mark =>
   typeof value.markedAt === "string" &&
   (value.path === undefined || typeof value.path === "string") &&
   (value.identityAt === undefined || typeof value.identityAt === "string") &&
-  (value.nameId === undefined || typeof value.nameId === "string");
+  (value.nameId === undefined || typeof value.nameId === "string") &&
+  (value.exact === undefined || value.exact === true);
 
 /** Structurally validates one `ChangeIdentity`, the nested shape `isFileAckLike` checks `change` against. */
 const isChangeIdentityLike = (value: unknown): value is ChangeIdentity =>

@@ -5390,6 +5390,10 @@ export interface Mark {
   // change. Hidden-only marks are retired: a record carrying it is dropped
   // where records are loaded (src/state.ts `load`), and none is written.
   hiddenOnly?: true;
+  // The removal of exactly these lines of `oldBlob`, as a reviewer ticked them (`ItemWrite`). It
+  // stands for no other line. An ordinary removal is followed through line maps, and also stands
+  // for the identical lines beside it, since a diff may pick any of them.
+  exact?: true;
 }
 
 /**
@@ -5441,6 +5445,19 @@ export interface MarkChange {
   on: boolean;
 }
 
+/** One item of the changed-since signal a write reviews: all of it, one place, or some lines. */
+export interface ItemWrite {
+  /** The `fileId` of the item's entry. */
+  fileId: string;
+  id: string;
+  /** The item's `version` as it was shown. */
+  version: string;
+  /** A placement's `key`: that place's `look` lines. A removal has one place, all its lines. */
+  at?: string;
+  /** 1-based places in a removed item. Not together with `at`. */
+  lines?: [number, number][];
+}
+
 /** The POST .../marks/batch request body. */
 export interface MarkBatchRequest {
   scope?: string;
@@ -5449,6 +5466,8 @@ export interface MarkBatchRequest {
   changes: MarkChange[];
   files?: { path: string; reviewed: boolean }[];
   names?: { path: string }[];
+  /** All changes only. One that is not as it was shown rejects the batch (`stale_revisions`). */
+  items?: ItemWrite[];
   mode: WhitespaceMode;
 }
 

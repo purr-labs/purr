@@ -11,6 +11,7 @@ import type {
   FileRollupResult,
   FileStatus,
   FileViewUpdate,
+  ItemWrite,
   Mark,
   MarkBatchResponse,
   MarkChange,
@@ -48,7 +49,8 @@ import {
   type RelatableRecord,
   type RelationTarget,
 } from "./incarnations.ts";
-import { ensureSignalScopes, removalsOf } from "./changedSinceReview.ts";
+import { ensureSignalScopes, removalsOf, type FileRuns, type Item } from "./changedSinceReview.ts";
+import type { RemovalRun } from "./removalItems.ts";
 import * as marks from "./marks.ts";
 import type { DiffFileInput, ScopeArg, SideChange } from "./marks.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
@@ -105,6 +107,8 @@ export interface ReviewWrite {
   files?: { path: string; reviewed: boolean }[];
   /** Reviewed renames (head scope only). */
   names?: { path: string }[];
+  /** Items of the changed-since signal to review (head scope only), as they were shown. */
+  items?: ItemWrite[];
   /**
    * Default true. A background write (the Viewed import) passes false: it
    * pushes no Undo entry, so it never takes the reviewer's Undo away (though
@@ -354,9 +358,20 @@ const rowsForPaths = async (
 };
 
 /**
+ * What a write's items cleared, and where the first of them is: its file's path, and the row it
+ * goes above when All changes shows one.
+ */
+interface ClearedItems {
+  removedLines: number;
+  /** Head lines reviewed because an item asked for them. */
+  lookedAt: number;
+  place: Pick<TransactionMeta, "location" | "lineBlob"> | null;
+}
+
+/**
  * What the Undo stack says about a write, and where it takes the reviewer
  * back to (spec §7.2): a file check names its file, a bulk check its count,
- * a line gesture how many changed lines it covered or uncovered. The
+ * a line gesture how many changed and removed lines it covered or uncovered. The
  * location is the first file in request order and, for a line gesture, its
  * first changed line, with the blob that line numbers.
  */
@@ -365,6 +380,7 @@ const transactionMeta = (
   scope: Scope,
   diffFiles: DiffFileInput[],
   endpoints: Iterable<Endpoint>,
+  cleared: ClearedItems,
 ): TransactionMeta => {
   const where = formatScope(scope);
   const files = write.files ?? [];
@@ -376,7 +392,7 @@ const transactionMeta = (
       files.length === 1 ? `Marked ${first} ${verb}` : `Marked ${files.length} files ${verb}`;
     return { label, location: { scope: where, path: first } };
   }
-  let lines = 0;
+  let lines = cleared.lookedAt;
   let first: { ep: Endpoint; side: Side; line: number } | null = null;
   for (const ep of endpoints) {
     for (const ch of ep.sideChanges) {
@@ -384,9 +400,17 @@ const transactionMeta = (
       first ??= { ep, side: ch.side, line: ch.start };
     }
   }
-  if (lines > 0) {
+  const { removedLines, place } = cleared;
+  if (lines + removedLines > 0) {
     const verb = write.changes[0]?.on === false ? "unreviewed" : "reviewed";
-    const label = `Marked ${lines} ${lines === 1 ? "line" : "lines"} ${verb}`;
+    const counts = [
+      ...(lines > 0 ? [`${lines} ${lines === 1 ? "line" : "lines"}`] : []),
+      ...(removedLines > 0
+        ? [`${removedLines} removed ${removedLines === 1 ? "line" : "lines"}`]
+        : []),
+    ];
+    const label = `Marked ${counts.join(" and ")} ${verb}`;
+    if (!first && place) return { label, ...place };
     if (!first) return { label, location: { scope: where, path: write.changes[0]?.path ?? "" } };
     return {
       label,
@@ -449,6 +473,10 @@ const staleRevisions = (write: ReviewWrite, revs: { base: string; head: string }
     "stale_revisions",
   );
 
+/** An item that is not as it was shown: the client refreshes, as for any stale write. */
+const staleItem = ({ id }: ItemWrite): BadRequest =>
+  new BadRequest(`item ${id} is no longer as it was shown`, "stale_revisions");
+
 /** How many heads `ReviewState.heads` keeps. */
 export const REVIEW_HEADS_LIMIT = 10;
 
@@ -474,6 +502,14 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
     for (const f of write.files ?? []) writtenPaths.add(f.path);
     for (const c of write.changes ?? []) writtenPaths.add(c.path);
     for (const n of write.names ?? []) writtenPaths.add(n.path);
+    if (write.items && write.items.length > 0) {
+      const inc = await sessionIncarnations(session);
+      const itemFiles = new Set(write.items.map((w) => w.fileId));
+      for (const file of scopeFiles) {
+        const id = fileIncarnation(inc, file, revs);
+        if (id !== null && itemFiles.has(id)) writtenPaths.add(pathOf(file));
+      }
+    }
 
     const context = await viewContextOf(session, scope);
     const planned: Mark[] = [];
@@ -599,6 +635,95 @@ export const applyDecidedReviewWrite = (
 const runs = (lines: number[]): [number, number][] =>
   marks.mergeIntervals(lines.map((n): [number, number] => [n, n]));
 
+/** What a write reviews of one file's items. */
+interface Chosen {
+  /** Lines reviewed as a file check does it. */
+  lines: readonly Item[];
+  /** Removed lines the write names, each reviewed alone (`Mark.exact`). */
+  picked: readonly Item[];
+  /** Head lines of one place of an item. */
+  look: readonly number[];
+}
+
+/** Every line that still stands. */
+const standingOf = (all: readonly RemovalRun[]): Chosen => ({
+  lines: all.flatMap(({ evidence }) =>
+    evidence.flatMap(({ line, standing }) => (standing ? [line] : [])),
+  ),
+  picked: [],
+  look: [],
+});
+
+/** What `wanted` names of `run` and is not reviewed yet. */
+const chosenOf = (run: RemovalRun, wanted: ItemWrite): Chosen => {
+  if (run.evidence[0]!.line.kind === "gone") {
+    const picked = marks
+      .mergeIntervals(wanted.lines ?? [[1, run.item.count]])
+      .flatMap(([start, end]) => run.evidence.slice(start - 1, end))
+      .flatMap(({ line, standing }) => (standing ? [line] : []));
+    return { lines: [], picked, look: [] };
+  }
+  const place = run.item.placements.find((p) => p.key === wanted.at);
+  if (place === undefined) return standingOf([run]);
+  const look = place.look.flatMap(([start, end]) =>
+    Array.from({ length: end - start + 1 }, (_, i) => start + i),
+  );
+  return { lines: [], picked: [], look: place.left > 0 ? look : [] };
+};
+
+/**
+ * The records that review `chosen` (§5.5), written straight from its lines: a removal of a gone
+ * run (the reviewed blob's lines), a covering of an undone run's lines at head.
+ */
+const clearingMarks = (
+  { H, copies }: FileRuns,
+  { lines, picked, look }: Chosen,
+  anchor: Pick<Mark, "markedAt" | "path" | "context" | "identityAt" | "nameId">,
+): { marks: Mark[]; removedLines: number; lookedAt: number } => {
+  const added: Mark[] = [];
+  const undone = new Set(look);
+  const remove = (gone: readonly Item[], exact: boolean): void => {
+    const byBlob = new Map<string, number[]>();
+    for (const it of gone) {
+      const at = byBlob.get(it.mark.newBlob);
+      if (at) at.push(it.line);
+      else byBlob.set(it.mark.newBlob, [it.line]);
+    }
+    for (const [blob, at] of byBlob) {
+      for (const range of runs(at)) {
+        added.push({
+          id: randomUUID(),
+          oldBlob: blob,
+          newBlob: H,
+          oldRange: range,
+          newRange: null,
+          ...anchor,
+          ...(exact ? { exact } : {}),
+        });
+      }
+    }
+  };
+  for (const it of lines) if (it.kind === "undone") for (const n of it.now) undone.add(n);
+  const gone = lines.filter((it) => it.kind === "gone");
+  remove(gone, false);
+  // The signal lists a line several reviews covered once: all of its copies go with it.
+  remove(
+    picked.flatMap((it) => [it, ...(copies.get(it) ?? [])]),
+    true,
+  );
+  for (const range of runs([...undone])) {
+    added.push({
+      id: randomUUID(),
+      oldBlob: H,
+      newBlob: H,
+      oldRange: null,
+      newRange: range,
+      ...anchor,
+    });
+  }
+  return { marks: added, removedLines: gone.length + picked.length, lookedAt: undone.size };
+};
+
 /** A write drafted against one revision of the records, not yet published. */
 interface PreparedWrite {
   /** The revision the draft read: the publish installs it only there. */
@@ -618,7 +743,7 @@ interface PreparedWrite {
   changedPaths: Set<string>;
   /** The rows the answer reports, as they are before the write (spec §2.4 `before`). */
   before: FileViewUpdate[];
-  /** Lines removed since their review that this write's file checks acknowledge. */
+  /** Lines removed since their review that this write reviews. */
   removedLines: number;
   preparedIdentities: Record<string, string>;
 }
@@ -904,6 +1029,55 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       }
     }
 
+    // The items named are looked up as the records stand, before anything is drafted: one that is
+    // not as it was shown rejects the whole write. Reviewed ones are among them, so that an item
+    // the write queued ahead reviewed does not reject what was ticked with it.
+    const wantedItems = write.items ?? [];
+    if (wantedItems.length > 0 && scope.kind !== "head") {
+      throw new BadRequest("items only accepted in head scope");
+    }
+    const itemFiles = new Set(wantedItems.map((w) => w.fileId));
+    if (new Set(wantedItems.map((w) => `${w.fileId}\x1f${w.id}`)).size < wantedItems.length) {
+      throw new BadRequest("a write cannot name an item twice");
+    }
+    for (const { incarnation } of forgotten) {
+      if (incarnation !== null && itemFiles.has(identityAtHead(inc, session.head, incarnation))) {
+        throw new BadRequest("a write cannot both uncheck a file and review its items");
+      }
+    }
+    /** Each named file's items by id, over `records`; an item missing there is not as it was shown. */
+    const itemsOver = async (records: readonly Mark[]) => {
+      const found = await removalsOf(session, records, itemFiles);
+      const byFile = new Map(
+        [...(found ?? [])].map(([id, file]) => [
+          id,
+          { ...file, byId: new Map(file.runs.map((run) => [run.item.id, run] as const)) },
+        ]),
+      );
+      return (wanted: ItemWrite): { file: FileRuns; run: RemovalRun } => {
+        const file = byFile.get(wanted.fileId);
+        const run = file?.byId.get(wanted.id);
+        if (!file || run?.item.version !== wanted.version) throw staleItem(wanted);
+        return { file, run };
+      };
+    };
+    const shown = itemFiles.size > 0 ? await itemsOver(state.marks) : null;
+    for (const wanted of wantedItems) {
+      const { run } = shown!(wanted);
+      if (wanted.lines && wanted.at !== undefined) {
+        throw new BadRequest("an item is named by a place or by lines, not both");
+      }
+      if (wanted.lines && run.evidence[0]!.line.kind !== "gone") {
+        throw new BadRequest("only a removal is reviewed line by line");
+      }
+      const isThere =
+        (wanted.at === undefined || run.item.placements.some((p) => p.key === wanted.at)) &&
+        (wanted.lines ?? []).every(
+          ([start, end]) => start >= 1 && start <= end && end <= run.item.count,
+        );
+      if (!isThere) throw staleItem(wanted);
+    }
+
     const endpoints = new Map<string, Endpoint>();
     for (const ch of lineChanges) {
       const file = findFile(diffFiles, ch.path);
@@ -967,19 +1141,32 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       const kept = draftNames.filter((n) => !relatesToForgotten(n));
       if (kept.length !== draftNames.length) draftNames = kept;
     }
-    // For each item still standing on a checked file once its head lines
-    // are drafted, the record that clears it under §5.5, written straight
-    // from the item: a removal of a gone run (the reviewed blob's lines), a
-    // covering of an undone run's lines at head. Once per incarnation; a
-    // file of unknown identity is not acknowledged (it stays blocked). An
-    // item a record already clears does not stand, so nothing repeats.
+    // Each item still standing on a checked file once its head lines are
+    // drafted is cleared, once per incarnation; a file of unknown identity
+    // is not acknowledged (it stays blocked). An item a record already
+    // clears does not stand, so nothing repeats.
     const ackIds = new Set(
       acknowledging.flatMap((a) => (a.target.incarnation === null ? [] : [a.target.incarnation])),
     );
-    let removedLines = 0;
+    const added: Mark[] = [];
+    const cleared: ClearedItems = { removedLines: 0, lookedAt: 0, place: null };
+    /** Drafts what clears `chosen`; whether there was anything to clear. */
+    const clear = (
+      file: FileRuns,
+      chosen: Chosen,
+      anchor: Parameters<typeof clearingMarks>[2],
+    ): boolean => {
+      const { marks: records, removedLines, lookedAt } = clearingMarks(file, chosen, anchor);
+      for (const m of records) added.push(m);
+      cleared.removedLines += removedLines;
+      cleared.lookedAt += lookedAt;
+      return records.length > 0;
+    };
+    const lineDraft = draft.marks;
+    /** The files a check covered every item of. */
+    const checked = new Set<string>();
     if (ackIds.size > 0) {
       const standing = await removalsOf(session, draft.marks, ackIds);
-      const added: Mark[] = [];
       for (const a of acknowledging) {
         const incarnation = a.target.incarnation;
         const found = incarnation === null ? undefined : standing?.get(incarnation);
@@ -996,46 +1183,46 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
           ...(a.identityAt ? { identityAt: a.identityAt } : {}),
           ...(a.obs ? { nameId: a.obs.id } : {}),
         };
-        const goneByBlob = new Map<string, number[]>();
-        const undone = new Set<number>();
-        const lines = found.runs.flatMap(({ evidence }) =>
-          evidence.flatMap(({ line, standing: stands }) => (stands ? [line] : [])),
-        );
-        for (const it of lines) {
-          if (it.kind === "gone") {
-            const gone = goneByBlob.get(it.mark.newBlob);
-            if (gone) gone.push(it.line);
-            else goneByBlob.set(it.mark.newBlob, [it.line]);
-          } else {
-            for (const n of it.now) undone.add(n);
-          }
-        }
-        for (const [blob, gone] of goneByBlob) {
-          removedLines += gone.length;
-          for (const range of runs(gone)) {
-            added.push({
-              id: randomUUID(),
-              oldBlob: blob,
-              newBlob: found.H,
-              oldRange: range,
-              newRange: null,
-              ...anchor,
-            });
-          }
-        }
-        for (const range of runs([...undone])) {
-          added.push({
-            id: randomUUID(),
-            oldBlob: found.H,
-            newBlob: found.H,
-            oldRange: null,
-            newRange: range,
-            ...anchor,
-          });
-        }
+        clear(found, standingOf(found.runs), anchor);
+        checked.add(incarnation);
       }
-      if (added.length > 0) draft.marks = [...draft.marks, ...added];
     }
+    if (shown) {
+      // The same items once this write's lines are drafted: what those already cleared is done.
+      const find = lineDraft === state.marks ? shown : await itemsOver(lineDraft);
+      const listed = new Map<string, DiffFileInput>();
+      for (const { file, incarnation } of head.files) {
+        if (incarnation === null || !itemFiles.has(incarnation)) continue;
+        // Of a split removal-plus-addition, the row that holds the file as it is now.
+        if (!listed.has(incarnation) || file.status !== "removed") listed.set(incarnation, file);
+      }
+      for (const wanted of wantedItems) {
+        if (checked.has(wanted.fileId)) continue;
+        const { file, run } = find(wanted);
+        const at = listed.get(wanted.fileId);
+        // A file All changes does not list keeps the path and identity it was reviewed under.
+        const { path: reviewedPath, identityAt: reviewedAt } = run.evidence[0]!.line.mark;
+        const identityAt = at ? (await touch(at)).identityAt : reviewedAt;
+        const path = at ? pathOf(at) : reviewedPath;
+        const isCleared = clear(file, chosenOf(run, wanted), {
+          markedAt: revs.head,
+          context,
+          ...(path === undefined ? {} : { path }),
+          ...(identityAt ? { identityAt } : {}),
+          ...(at ? { nameId: getFileObs(at).id } : {}),
+        });
+        if (!isCleared || cleared.place) continue;
+        const { placements } = run.item;
+        const above = (placements.find((p) => p.key === wanted.at) ?? placements[0])?.above;
+        cleared.place = {
+          location: { scope: HEAD_SCOPE, path: path ?? "", ...(at && above ? above : {}) },
+          ...(at && above
+            ? { lineBlob: above.side === "RIGHT" ? file.H : (at.oldBlob ?? store.ABSENT_BLOB) }
+            : {}),
+        };
+      }
+    }
+    if (added.length > 0) draft.marks = [...draft.marks, ...added];
     const priorMarkIds = new Set(priorMarks.map((m) => m.id));
     const priorAckIds = new Set(priorAcks.map((a) => a.id));
     const usedObsIds = new Set<string>();
@@ -1079,11 +1266,11 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
           : prepareTransaction(
               prior,
               drafted,
-              transactionMeta(write, scope, diffFiles, endpoints.values()),
+              transactionMeta(write, scope, diffFiles, endpoints.values(), cleared),
             ),
       changedPaths,
       before,
-      removedLines,
+      removedLines: cleared.removedLines,
       preparedIdentities: await (async () => {
         const map: Record<string, string> = {};
         const writtenScopeKey = marks.scopeKeyOf(scope);
@@ -1626,6 +1813,7 @@ const applyCarryOverNow = async (
           piece.path,
           piece.markedAt,
           piece.nameId ?? "",
+          piece.exact ? "exact" : "",
         ].join("\x1f");
         let group = groups.get(key);
         if (!group) {
@@ -1656,6 +1844,7 @@ const applyCarryOverNow = async (
             target: piece.target,
             identityAt: piece.identityAt,
             nameId: piece.nameId,
+            ...(piece.exact ? { exact: piece.exact } : {}),
           },
           session,
         );
