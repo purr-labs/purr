@@ -779,13 +779,12 @@ const compute = async (
     return added;
   };
 
-  /** The lines All changes shows as added to the file at blob `H`; null when git could not answer. */
-  const addedInPr = memoAsync(async (H: string): Promise<ReadonlySet<number> | null> => {
+  /** The lines All changes shows as added to the head file at `path`: null when it does not list the file. */
+  const addedInPr = memoAsync(async (path: string): Promise<ReadonlySet<number> | null> => {
     const load = await scopeDiffLoad(session, await scopeRevs(session, "head"), "shown");
     if (!load.cached) complete = false;
-    if (scopeDiffFailed(load)) return null;
-    const file = load.files.find((f) => f.blob === H);
-    return file ? changedLinesOf(file).add : new Set();
+    const file = load.files.find((f) => f.path === path && f.status !== "removed");
+    return file ? changedLinesOf(file).add : null;
   });
 
   /**
@@ -793,9 +792,13 @@ const compute = async (
    * reviewed version had on the other, as the since view shows it: a base that
    * moved and edited a line restores an order as surely as one that moved it.
    * Lines the pull request adds are left out, its own diff showing those.
+   *
+   * `unseen` is for a line none of that explains, in a file All changes no
+   * longer lists: every line the since view shows as added. Whether a reviewed
+   * removal came back cannot be told then, and no other view would show it.
    */
   const rewrittenAcross = memoAsync(async (file: DiffFileInput) => {
-    const inPr = await addedInPr.get(file.blob ?? ABSENT_BLOB);
+    const inPr = file.path ? await addedInPr.get(file.path) : null;
     const runs = changeRuns(file);
     const across = new Map<number, number[]>();
     /** The added lines of `to` that lines removed in `from` went into. */
@@ -812,7 +815,12 @@ const compute = async (
         .filter(({ text }, i) => !isStructural(text) && !unrelated.has(i))
         .map(({ line }) => line);
     };
-    return (n: number): number[] => {
+    const unseen = inPr
+      ? []
+      : runs.flatMap(({ added }) =>
+          added.filter(({ text }) => !isStructural(text)).map(({ line }) => line),
+        );
+    const acrossLine = (n: number): number[] => {
       const next = runs.findIndex((run) => run.after >= n);
       const at = next < 0 ? runs.length : next;
       let lines = across.get(at);
@@ -823,6 +831,7 @@ const compute = async (
       }
       return lines;
     };
+    return { acrossLine, unseen };
   });
 
   /**
@@ -923,7 +932,9 @@ const compute = async (
       if (around.length > 0) return around;
       // Nothing shown: with the reviewed version itself on the view's left, the
       // line was there. With the base's changes on it too, that is not known.
-      return isNew(n) && !exact ? [n] : (across?.(n) ?? []);
+      if (isNew(n) && !exact) return [n];
+      const rewritten = across?.acrossLine(n) ?? [];
+      return rewritten.length > 0 || isStructural(text) ? rewritten : (across?.unseen ?? []);
     });
   };
 

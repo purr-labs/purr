@@ -1357,10 +1357,71 @@ void test("a base that moved and edited a line back across a reviewed one stands
 
 void test("a line the base rewrote is asked for from either side, without its neighbours", async (t) => {
   for (const [base, reviewed, head, expected] of [
-    ["log log log a send", "log a log log send", "log log(q) a send log", 2],
-    ["send a send a", "a send a", "send a(x) send(x) a", 2],
+    ["log log log a send", "log a log log send", "log log(q) a send log", [right(2)]],
+    ["send a send a", "a send a", "send a(x) send(x) a", [right(2)]],
+    [
+      "c(q) b(q) b(q) send() a() send()",
+      "send() c(q) b(q) b(q) send() a()",
+      "c(q) b(q) b(q) send(x) a(x) send()",
+      [left(1), right(5)],
+    ],
+    // Brackets and blank lines alone neither ask for the whole file nor are asked for.
+    [" pay(a) send", "pay(a)  send", "pay(a,x)  send", []],
+    ["pay } pay", "} pay pay", "pay pay }", []],
   ] as const) {
     const { rows } = await restoredRows(t, [base, reviewed, head], head);
-    assert.deepEqual(rows, [right(expected)], head);
+    assert.deepEqual(rows, expected, head);
   }
+});
+
+void test("a removal the base may have undone is listed when no other view shows the file", async (t) => {
+  // An argument renamed as well: too little is left to call it the same line.
+  const renamed = "transfer(); authorize(actor);";
+  const { rows } = await restoredRows(
+    t,
+    ["transfer(); authorize(user); transfer();", "authorize(user); transfer();", renamed],
+    renamed,
+  );
+  assert.deepEqual(rows, [right(2)]);
+});
+
+void test("another change in between does not hide a removal the base undid", async (t) => {
+  const pr = setup(t, "purr-csr-between-");
+  const text = (calls: string) =>
+    calls
+      .split(" ")
+      .map((call) => `${call}();\n`)
+      .join("");
+  const base = pr.commit({ f: text("transfer authorize transfer prepare cleanup") }, "base");
+  const a = pr.commit({ f: text("authorize transfer prepare") });
+  const s1 = pr.at([base, a]);
+  await applyReviewWrite(s1, {
+    scope: "head",
+    expectedHead: a,
+    changes: [{ path: "f", side: "LEFT", start: 1, end: 1, on: true }],
+    mode: "shown",
+  });
+  git(pr.root, "checkout", "-q", "--detach", base);
+  const main = pr.commit({ f: "transfer();\naudit();\nprepare();\nauthorize(user);\n" }, "main");
+  const m = git(pr.root, "commit-tree", `${main}^{tree}`, "-p", a, "-p", main, "-m", "merge");
+  const s = await pr.atResolved([main, a, m]);
+  const rows = (await signalOf(s)).entries.flatMap((e) => e.groups.flatMap((g) => g.rows));
+  assert.deepEqual(rows, [right(2), right(4)]);
+});
+
+void test("a file with the same contents elsewhere hides nothing", async (t) => {
+  const pr = setup(t, "purr-csr-same-bytes-");
+  const base = pr.commit({ f: "transfer();\nauthorize();\ntransfer();\n" }, "base");
+  const a = pr.commit({ f: "authorize();\ntransfer();\n" });
+  await pr.check(pr.at([base, a]), "f");
+  git(pr.root, "checkout", "-q", "--detach", base);
+  const after = "transfer();\nauthorize(user);\n";
+  const main = pr.commit({ f: after }, "main");
+  const head = pr.commit({ a_fixture: after });
+  const m = git(pr.root, "commit-tree", `${head}^{tree}`, "-p", a, "-p", main, "-m", "merge");
+  const s = await pr.atResolved([main, a, m]);
+  assert.deepEqual(
+    (await signalOf(s)).entries.map((e) => [e.path, e.groups.flatMap((g) => g.rows)]),
+    [["f", [right(2)]]],
+  );
 });
