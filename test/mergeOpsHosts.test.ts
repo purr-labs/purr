@@ -148,13 +148,36 @@ void test("whose record it is", () => {
     ["a page that is no URL, and a starter", { ...startedOn(GHE), prUrl: "not a url" }, GHE],
     ["a starter on no valid host, and a page", { ...startedOn("a/b"), prUrl: page(GHE) }, GHE],
     ["its own host", { host: GHE }, GHE],
-    ["its own host against its starter's", { host: GHE, ...startedOn(OTHER) }, null],
-    ["its own host against its page's", { host: GHE, prUrl: page(OTHER) }, null],
-    ["all three", { host: GHE, ...startedOn(GHE), prUrl: page(GHE) }, GHE],
+    ["its own host, whatever its starter says", { host: GHE, ...startedOn(OTHER) }, GHE],
+    ["its own host, whatever its page says", { host: GHE, prUrl: page(OTHER) }, GHE],
+    ["no valid host of its own, and a starter", { host: "a/b", ...startedOn(GHE) }, GHE],
+    [
+      "no valid host of its own, and two that differ",
+      { host: "a/b", ...startedOn(GHE), prUrl: page(OTHER) },
+      null,
+    ],
   ];
   for (const [name, fields, host] of cases) {
     assert.equal(hostOfClaim(claim(fields)), host, name);
   }
+});
+
+void test("a server reached on a port keeps its records when its pages name no port", async (t) => {
+  const { stateDir, shared, storeOf } = scratch(t);
+  const onPort = `${GHE}:8443`;
+  const store = storeOf(onPort);
+  const opId = store.newOpId();
+  const fields = { host: onPort, ...startedOn(onPort), prUrl: `https://${GHE}/octo/smoke/pull/1` };
+  await store.writeClaim(PR, opId, claim(fields));
+  assert.deepEqual(readdirSync(join(stateDir, onPort, "merge-ops", STEM)), [opId]);
+  // The same record in the directory both hosts read.
+  put(shared, opIdOf("a"), { "claim.json": claim(fields) });
+
+  assert.deepEqual(
+    Object.fromEntries((await store.list(PR)).map((op) => [op.opId, op.hostKnown])),
+    { [opId]: true, [opIdOf("a")]: true },
+  );
+  assert.deepEqual(await idsOf(storeOf(GHE)), []);
 });
 
 void test("a record of unknown host is every host's, and says so", async (t) => {

@@ -139,14 +139,18 @@ const hostFrom = (read: () => string | undefined): string | null => {
   }
 };
 
-/** Whose record a claim is: a host, or null when nothing says, or when two things disagree. */
+/**
+ * Whose record a claim is: a host, or null when nothing says, or when an old record's two hints
+ * disagree. The claim's own `host` decides alone: purr wrote it, while the page is as the server
+ * gave it, and one reached as `ghe.example:8443` can give pages on `ghe.example`. A record from
+ * before claims named their host has only its starter and its page.
+ */
 export const hostOfClaim = ({ host, startedBy, prUrl }: MergeOpClaim): string | null => {
-  const [first, ...rest] = [
-    hostFrom(() => host),
-    hostFrom(() => startedBy?.host),
-    hostFrom(() => (prUrl === undefined ? undefined : new URL(prUrl).host)),
-  ].filter((found) => found !== null);
-  return first !== undefined && rest.every((other) => other === first) ? first : null;
+  const named = hostFrom(() => host);
+  if (named !== null) return named;
+  const starter = hostFrom(() => startedBy?.host);
+  const page = hostFrom(() => (prUrl === undefined ? undefined : new URL(prUrl).host));
+  return starter === null || page === null || starter === page ? (starter ?? page) : null;
 };
 
 const OP_ID_PATTERN = /^[0-9a-f]{32}$/;
