@@ -43,7 +43,7 @@ const ownDirectories = (t: TestContext): string => {
 };
 
 /** `octo/smoke#1` on a scratch origin, its clone known to the state in `stateDirectory`. */
-const seedPr1 = (t: TestContext, stateDirectory: string): { headOid: string } => {
+const seedPr1 = (t: TestContext, stateDirectory: string): { baseOid: string; headOid: string } => {
   const repoPath = initRepo(t, "purr-lifecycle-repo-");
   const base = commitFile(repoPath, "file.txt", "line1\n", "base");
   const head = commitFile(repoPath, "file.txt", "line1\nline2\n", "head");
@@ -58,7 +58,7 @@ const seedPr1 = (t: TestContext, stateDirectory: string): { headOid: string } =>
     marks: [],
     repoPath,
   });
-  return { headOid: head.oid };
+  return { baseOid: base.oid, headOid: head.oid };
 };
 
 /** A GitHub that answers every read of PR 1, however often it is asked. */
@@ -89,25 +89,64 @@ const heldAccount = () => {
   return { options, asked: asked.promise, settle: () => answer.resolve() };
 };
 
-/** How many repeating timers started from now on are still running, until the test ends. */
-const runningIntervals = (t: TestContext): (() => number) => {
-  const { setInterval: realSet, clearInterval: realClear } = globalThis;
-  const running = new Set<unknown>();
-  const set = (...args: Parameters<typeof setInterval>): ReturnType<typeof setInterval> => {
-    const timer = realSet(...args);
-    running.add(timer);
+/**
+ * The timers started through the globals from now on, until the test ends. `quiet` waits on a
+ * timer of its own, which is not among them.
+ */
+const watchTimers = (t: TestContext) => {
+  const real = {
+    setInterval: globalThis.setInterval,
+    clearInterval: globalThis.clearInterval,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+  };
+  const intervals = new Set<unknown>();
+  const timeouts = new Set<unknown>();
+  let armed: string[] = [];
+  const setInterval = (...args: Parameters<typeof real.setInterval>) => {
+    const timer = real.setInterval(...args);
+    intervals.add(timer);
     return timer;
   };
-  globalThis.setInterval = Object.assign(set, realSet);
-  globalThis.clearInterval = (timer) => {
-    running.delete(timer);
-    realClear(timer);
+  const setTimeout = (...[run, ms, ...args]: Parameters<typeof real.setTimeout>) => {
+    const timer = real.setTimeout(() => {
+      timeouts.delete(timer);
+      run(...args);
+    }, ms);
+    timeouts.add(timer);
+    armed.push(new Error(`a timeout of ${ms} ms`).stack ?? "");
+    return timer;
   };
-  t.after(() => {
-    globalThis.setInterval = realSet;
-    globalThis.clearInterval = realClear;
+  // Either clear ends either kind of timer.
+  const forget = (timer: unknown): void => {
+    intervals.delete(timer);
+    timeouts.delete(timer);
+  };
+  Object.assign(globalThis, {
+    setInterval: Object.assign(setInterval, real.setInterval),
+    setTimeout: Object.assign(setTimeout, real.setTimeout),
+    clearInterval: (timer: Parameters<typeof real.clearInterval>[0]) => {
+      forget(timer);
+      real.clearInterval(timer);
+    },
+    clearTimeout: (timer: Parameters<typeof real.clearTimeout>[0]) => {
+      forget(timer);
+      real.clearTimeout(timer);
+    },
   });
-  return () => running.size;
+  t.after(() => Object.assign(globalThis, real));
+  return {
+    /** Repeating timers still running. */
+    intervals: () => intervals.size,
+    /** Timeouts neither fired nor cleared yet. */
+    timeouts: () => timeouts.size,
+    /** Waits `ms`, and answers where each timeout started meanwhile was started from. */
+    quiet: async (ms: number): Promise<string[]> => {
+      armed = [];
+      await new Promise<void>((resolve) => real.setTimeout(resolve, ms));
+      return armed;
+    },
+  };
 };
 
 const start = async (
@@ -264,10 +303,11 @@ void test("startup work runs once: queued comments, launch target, first poll", 
 void test("closing releases every lock and leaves no timer or stream", async (t) => {
   const stateDirectory = ownDirectories(t);
   const pollMs = 50;
-  withEnv(t, { PURR_POLL_INTERVAL_MS: String(pollMs) });
-  const { headOid } = seedPr1(t, stateDirectory);
+  // A Viewed push waits far longer than the test takes from its mark to the close.
+  withEnv(t, { PURR_POLL_INTERVAL_MS: String(pollMs), PURR_VIEWED_DEBOUNCE_MS: "5000" });
+  const { baseOid, headOid } = seedPr1(t, stateDirectory);
   const gh = githubWithPr1(t, headOid);
-  const intervals = runningIntervals(t);
+  const timers = watchTimers(t);
   const owners = createPrOwners({ host: HOST });
   const eventBroker = new EventBroker({ host: HOST });
   const first = await start(t, gh, { owners, eventBroker });
@@ -278,17 +318,37 @@ void test("closing releases every lock and leaves no timer or stream", async (t)
   await eventually(() => polls() >= 2, "PR 1 polled on its timer", PATIENCE_MS);
   assert.deepEqual(owners.held(), ["octo/smoke#1"]);
   assert.equal(eventBroker.heartbeatCount, 1);
-  assert.ok(intervals() >= 2, "the poll and the stream's heartbeat repeat while it serves");
+  assert.ok(timers.intervals() >= 2, "the poll and the stream's heartbeat repeat while it serves");
+
+  // The file's Viewed mark now waits to be sent to GitHub.
+  const marked = await fetch(`${first.pr}/marks/batch`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+    body: JSON.stringify({
+      mode: "shown",
+      scope: "head",
+      expectedBase: baseOid,
+      expectedHead: headOid,
+      changes: [{ path: "file.txt", side: "RIGHT", start: 2, end: 2, on: true }],
+    }),
+  });
+  assert.equal(marked.status, 200, await marked.clone().text());
 
   await first.close();
+  assert.ok(
+    !gh.requests().some((request) => queryOf(request).includes("markFileAsViewed(")),
+    "a push still waiting goes with the server",
+  );
   assert.deepEqual(owners.held(), []);
   assert.equal(eventBroker.heartbeatCount, 0);
   assert.equal(eventBroker.connectionCount, 0);
-  assert.equal(intervals(), 0, "no repeating timer outlives the server");
+  assert.equal(timers.intervals(), 0, "no repeating timer outlives the server");
   await stream.ended;
   await gh.idle();
   const requestsAtClose = gh.requests().length;
-  await new Promise((resolve) => setTimeout(resolve, 5 * pollMs));
+  const started = await timers.quiet(5 * pollMs);
+  assert.deepEqual(started, [], "a closed server starts no timeout");
+  assert.equal(timers.timeouts(), 0, "and has none left to fire");
   assert.equal(gh.requests().length, requestsAtClose, "a closed server asks GitHub for nothing");
 
   const second = await start(t, githubWithPr1(t, headOid));
