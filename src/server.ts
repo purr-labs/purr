@@ -1,7 +1,13 @@
 import { MIME, isLoopbackHostname, readBody, sendJson, type RouteHandler } from "./http.ts";
 import { createChangeOperations } from "./changeOperations.ts";
 import { accountFreeAssetUrl } from "./assetUrls.ts";
-import { askEach, createHostRegistry, servedHosts, type HostRegistry } from "./hostAnswers.ts";
+import {
+  askEach,
+  askGuarded,
+  createHostRegistry,
+  servedHosts,
+  type HostRegistry,
+} from "./hostAnswers.ts";
 import {
   asUiStatePatch,
   CHANGE_INPUTS,
@@ -599,7 +605,7 @@ const answerWithoutAccount = (res: ServerResponse): void => {
 /**
  * The engines `options` describe, each host's account waited for beside the others'. Where one
  * can't be made the server does not start, as with one alone, and those that could are ended:
- * nothing would serve them.
+ * nothing would serve them. The first failure is the caller's, and any other is logged.
  */
 const createEngines = async (
   options: readonly EngineOptions[],
@@ -607,13 +613,19 @@ const createEngines = async (
 ): Promise<Engine[]> => {
   const made = await Promise.allSettled(options.map((each) => createEngine(each, shared)));
   const engines = made.flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
-  const failed = made.find((one) => one.status === "rejected");
-  if (failed === undefined) return engines;
-  for (const engine of engines) {
-    engine.close();
-    engine.detach();
+  const failures = made.flatMap((one, at) =>
+    one.status === "rejected" ? [{ reason: one.reason, host: engineHost(options[at]!) }] : [],
+  );
+  const [first, ...others] = failures;
+  if (first === undefined) return engines;
+  for (const { host, reason } of others) {
+    console.error("purr: %s could not be served", host, reason);
   }
-  throw failed.reason;
+  for (const engine of engines) {
+    askGuarded(engine.host, "close", () => engine.close());
+    askGuarded(engine.host, "let go of its clones", () => engine.detach());
+  }
+  throw first.reason;
 };
 
 /** A request only one host can answer, and which says none of the several served. */

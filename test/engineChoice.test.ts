@@ -374,6 +374,43 @@ void test("where one engine cannot be made, none is left running", async (t) => 
   }
 });
 
+void test("where engines cannot be made, all that were are ended, and the first reason is given", async (t) => {
+  ownDirectories(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
+  t.after(() => storage.dispose());
+  let users = 0;
+  const addUser = storage.addUser.bind(storage);
+  t.mock.method(storage, "addUser", (...[user]: Parameters<typeof addUser>) => {
+    const remove = addUser(user);
+    users += 1;
+    return () => {
+      users -= 1;
+      remove();
+    };
+  });
+  const [stuck, good] = [engineOn(t, DOTCOM, []), engineOn(t, GHE, [])];
+  const deepen = createDeepener({ github: stuck.gh.github, scope: createDisposerScope() });
+  t.mock.method(deepen, "stopAll", () => {
+    throw new Error("still in use");
+  });
+  const disposed = t.mock.method(good.gh.scope, "dispose").mock;
+  const bad = ["one.example", "two.example"].map((host) => ({
+    ...engineOn(t, host, []).options,
+    identities: good.gh.identities,
+  }));
+  const engines = [{ ...stuck.options, deepen }, bad[0]!, bad[1]!, good.options];
+  await assert.rejects(
+    startServerWith({ port: 0, open: false, storage, engines }),
+    /identity contexts must be built over the server's account/,
+  );
+  assert.equal(users, 0, "none protects a clone any more");
+  assert.ok(disposed.callCount() > 0, "one that fails to end keeps no other open");
+  const lines = logged.mock.calls.map(({ arguments: [, host, error] }) => [host, String(error)]);
+  assert.deepEqual(new Set(lines.map(([host]) => host)), new Set([DOTCOM, "two.example"]));
+  assert.match(lines.find(([host]) => host === DOTCOM)?.[1] ?? "", /still in use/);
+});
+
 void test("a launch opens its change on the host it names, and none when it names none of several", async (t) => {
   const printed = t.mock.method(console, "log", () => {});
   for (const order of ORDERS) {
