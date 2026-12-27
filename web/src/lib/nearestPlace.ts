@@ -4,10 +4,12 @@
 import type { DiffHunk } from "@purr/api-types";
 
 import type { CapturedContext, VisibleAnchor } from "./panels.ts";
+import { parseRemovalKey } from "./removals.ts";
 
 /** The key in `hunks` of the line nearest `key`'s: on its own side while that side has any. */
 const nearestKey = (key: string, hunks: readonly DiffHunk[]): string | null => {
-  const [side, number] = key.split(":");
+  // A removal's row is nearest to the row it goes above.
+  const [side, number] = (parseRemovalKey(key)?.at ?? key).split(":");
   const nearest = { LEFT: { line: 0, away: Infinity }, RIGHT: { line: 0, away: Infinity } };
   for (const { lines } of hunks) {
     for (const { oldNumber, newNumber } of lines) {

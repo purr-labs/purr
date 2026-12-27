@@ -1,0 +1,634 @@
+// Code a later push took away shows in All changes where it was: one folded line a spot, opened
+// in place. The rows are measured by their place in the table, so holding the reader's line is
+// checked as `DiffPane.splice.test.tsx` does.
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactElement, ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type {
+  DiffLine,
+  DiffResponse,
+  RemovalItem,
+  RemovalPlacement,
+  SessionPayload,
+  Side,
+} from "@purr/api-types";
+
+import { resetGestureTrackingForTests, setGestureActiveForTesting } from "../lib/gesture.ts";
+import { scrollMemory } from "../lib/panels.ts";
+import {
+  checkAnnotationsKey,
+  diffKey,
+  fileBlameKey,
+  marksKey,
+  marksPrefix,
+  movesKey,
+  notesKey,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
+import { toggleRemoval, useUi } from "../store.ts";
+import {
+  emptyAnnotations,
+  emptyMarks,
+  emptyNotes,
+  emptyReview,
+  fixtureRef,
+  makeFile,
+  makeSession,
+  resetUi,
+} from "../test/fixtures.tsx";
+import { DiffPane } from "./DiffPane.tsx";
+
+const PATH = "src/widget.ts";
+const ROW = 20;
+const PANE = { width: 800, height: 400 };
+
+const range = (from: number, to: number): DiffLine[] =>
+  Array.from({ length: to - from + 1 }, (_, index) => ({
+    type: "context",
+    oldNumber: from + index,
+    newNumber: from + index,
+    text: `line ${from + index}`,
+  }));
+
+/** Lines 10 to 19 with 15 changed; then 60 to 159 with 100 changed. */
+const DIFF: DiffResponse = {
+  revs: { left: "base-sha", right: "head-sha" },
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: PATH,
+      path: PATH,
+      oldBlob: null,
+      newBlob: null,
+      displayPath: PATH,
+      status: "modified",
+      binary: false,
+      additions: 2,
+      deletions: 2,
+      hunks: [
+        {
+          header: "a()",
+          oldStart: 10,
+          newStart: 10,
+          lines: [
+            ...range(10, 14),
+            { type: "del", oldNumber: 15, newNumber: null, text: "old 15" },
+            { type: "add", oldNumber: null, newNumber: 15, text: "new 15" },
+            ...range(16, 19),
+          ],
+        },
+        {
+          header: "b()",
+          oldStart: 60,
+          newStart: 60,
+          lines: [
+            ...range(60, 99),
+            { type: "del", oldNumber: 100, newNumber: null, text: "old 100" },
+            { type: "add", oldNumber: null, newNumber: 100, text: "new 100" },
+            ...range(101, 159),
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+const above = (
+  line: number,
+  owner: number | null = null,
+  side: Side = "RIGHT",
+): RemovalPlacement => ({
+  key: `${side}:${line}`,
+  above: { side, line },
+  headLine: line,
+  owner: owner === null ? null : { side: "RIGHT", line: owner },
+  look: [],
+  done: [],
+  left: 1,
+});
+
+const removal = (
+  id: string,
+  lines: number,
+  place: RemovalPlacement,
+  over: Partial<RemovalItem> = {},
+): RemovalItem => ({
+  id,
+  version: `${id}-v1`,
+  kind: "removed",
+  count: lines,
+  left: lines,
+  done: [],
+  firstLine: `${id} says 1`,
+  placements: [{ ...place, left: over.left ?? lines }],
+  ...over,
+});
+
+const sessionWith = (items: RemovalItem[]): SessionPayload => {
+  const base = makeSession({ headFiles: [makeFile(PATH, { blob: "blob-at-head" })] });
+  return {
+    ...base,
+    summary: {
+      ...base.summary,
+      changedSinceReview:
+        items.length === 0
+          ? []
+          : [
+              {
+                path: PATH,
+                headPath: PATH,
+                status: "changed",
+                lines: items.reduce((sum, item) => sum + item.left, 0),
+                groups: [],
+                fileId: "base:src/widget.ts",
+                items,
+              },
+            ],
+    },
+  };
+};
+
+const requests: string[] = [];
+/** Answers held until the test lets them go; null answers at once. */
+let held: (() => void)[] | null = null;
+let failText = false;
+let items: RemovalItem[] = [];
+
+const answer = (payload: unknown): Promise<unknown> => {
+  const response = { ok: true, json: () => Promise.resolve(payload) };
+  if (held === null) return Promise.resolve(response);
+  return new Promise((resolve) => held!.push(() => resolve(response)));
+};
+
+const stubFetch = (): void => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string) => {
+      const params = new URL(url, "http://x").searchParams;
+      if (url.includes("/removed-text?")) {
+        requests.push(url);
+        if (failText) {
+          return Promise.resolve({
+            ok: false,
+            status: 404,
+            statusText: "no",
+            text: () => Promise.resolve("no"),
+            json: () => Promise.resolve({ error: "no" }),
+          });
+        }
+        const item = items.find(({ id }) => id === params.get("item"))!;
+        return answer({
+          id: item.id,
+          lines: Array.from({ length: item.count }, (_, i) => `${item.id} says ${i + 1}`),
+          html: null,
+        });
+      }
+      if (url.includes("/lines?")) {
+        const from = Number(params.get("from"));
+        const to = Number(params.get("to"));
+        return answer({
+          rev: params.get("rev") ?? "",
+          path: params.get("path") ?? "",
+          from,
+          to,
+          lines: Array.from({ length: to - from + 1 }, (_, index) => `L${from + index}`),
+        });
+      }
+      return new Promise(() => {});
+    }),
+  );
+};
+
+type Observer = { callback: ResizeObserverCallback; targets: Set<Element>; self: ResizeObserver };
+const observers: Observer[] = [];
+
+const rowsOf = (root: Element): { row: Element; height: number }[] =>
+  [...root.querySelectorAll("tr")].map((row) => {
+    const style = (row as HTMLElement).style.height;
+    return { row, height: style ? Number.parseFloat(style) : ROW };
+  });
+
+const geometry = (element: Element): DOMRect => {
+  if (element.classList.contains("diff")) return new DOMRect(0, 0, PANE.width, PANE.height);
+  const root = element.closest<HTMLElement>(".diff");
+  if (root === null) return new DOMRect(0, 100_000, PANE.width, 0);
+  let top = -root.scrollTop;
+  let first: number | null = null;
+  let height = 0;
+  for (const { row, height: each } of rowsOf(root)) {
+    if (element === row || element.contains(row)) {
+      first ??= top;
+      height += each;
+    }
+    top += each;
+  }
+  return first === null
+    ? new DOMRect(0, 100_000, PANE.width, 0)
+    : new DOMRect(0, first, PANE.width, height);
+};
+
+let pane: HTMLElement;
+let client: QueryClient;
+
+const frame = async (): Promise<void> => {
+  await act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  });
+  act(() => {
+    for (const { callback, targets, self } of observers) {
+      callback(
+        [...targets].map((target): ResizeObserverEntry => {
+          const box = target.isConnected ? geometry(target) : new DOMRect(0, 0, 0, 0);
+          const size = [{ blockSize: box.height, inlineSize: box.width }];
+          return {
+            target,
+            borderBoxSize: size,
+            contentBoxSize: size,
+            devicePixelContentBoxSize: size,
+            contentRect: new DOMRect(0, 0, box.width, box.height),
+          };
+        }),
+        self,
+      );
+    }
+  });
+};
+const frames = async (count: number): Promise<void> => {
+  for (let index = 0; index < count; index++) await frame();
+};
+
+const open = async (shown: RemovalItem[], scope = "head"): Promise<void> => {
+  items = shown;
+  client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  const session = sessionWith(shown);
+  client.setQueryData(sessionKey(fixtureRef), session);
+  client.setQueryData(reviewKey(fixtureRef), emptyReview);
+  client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  client.setQueryData(movesKey(fixtureRef, "unbound", scope), {
+    base: session.base,
+    head: session.head,
+    moves: [],
+    limited: false,
+    skippedFiles: 0,
+    skippedPaths: [],
+  });
+  client.setQueryData(marksKey(fixtureRef, "unbound", scope, "shown"), emptyMarks);
+  client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
+  client.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
+  client.setQueryData(diffKey(fixtureRef, "unbound", scope, PATH, 3, true), DIFF);
+  const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  render(<DiffPane />, { wrapper });
+  pane = document.querySelector<HTMLElement>(".diff")!;
+  Object.defineProperty(pane, "clientHeight", { configurable: true, value: PANE.height });
+  Object.defineProperty(pane, "clientWidth", { configurable: true, value: PANE.width });
+  Object.defineProperty(pane, "scrollHeight", {
+    configurable: true,
+    get: () => rowsOf(pane).reduce((sum, { height }) => sum + height, 0),
+  });
+  await frames(3);
+};
+
+const heads = (): HTMLButtonElement[] =>
+  screen.queryAllByRole<HTMLButtonElement>("button", {
+    name: /you reviewed (was|were) removed here/,
+  });
+const removedLines = (): string[] =>
+  [...pane.querySelectorAll("tr[data-removed-line] td.code:not(.empty)")].map(
+    (cell) => cell.textContent?.replace(/^−/, "") ?? "",
+  );
+const click = async (element: Element): Promise<void> => {
+  fireEvent.click(element);
+  await frames(6);
+};
+const rowAt = (line: number): Element => pane.querySelector(`tr[data-right-key="RIGHT:${line}"]`)!;
+const topOf = (element: Element): number => element.getBoundingClientRect().top;
+const readAt = async (element: Element, offset: number): Promise<void> => {
+  pane.scrollTop += topOf(element) - offset;
+  fireEvent.scroll(pane);
+  await frames(3);
+};
+
+beforeEach(() => {
+  observers.length = 0;
+  requests.length = 0;
+  held = null;
+  failText = false;
+  scrollMemory.clear();
+  resetGestureTrackingForTests();
+  class WatchingObserver implements ResizeObserver {
+    private readonly targets = new Set<Element>();
+    constructor(callback: ResizeObserverCallback) {
+      observers.push({ callback, targets: this.targets, self: this });
+    }
+    observe(target: Element): void {
+      this.targets.add(target);
+    }
+    unobserve(target: Element): void {
+      this.targets.delete(target);
+    }
+    disconnect(): void {
+      this.targets.clear();
+    }
+  }
+  vi.stubGlobal("ResizeObserver", WatchingObserver);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return geometry(this);
+  });
+  vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  stubFetch();
+  resetUi({ scope: "head", path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe.each(["unified", "split"] as const)("removed lines in %s view", (view) => {
+  beforeEach(() => act(() => useUi.setState({ view })));
+
+  it("stand folded where the code was, and say how many are left and how they start", async () => {
+    await open([removal("four", 4, above(14, 15)), removal("one", 1, above(103, 100))]);
+    const [four, one] = heads();
+    expect(four!.textContent).toBe("4 lines you reviewed were removed herefour says 1");
+    expect(one!.textContent).toBe("1 line you reviewed was removed hereone says 1");
+    expect(four!.closest("tr")!.nextElementSibling).toBe(rowAt(14));
+    expect(one!.closest("tr")!.nextElementSibling).toBe(rowAt(103));
+    expect(four!.getAttribute("aria-expanded")).toBe("false");
+    expect(removedLines()).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  it("open to every line, and fold again", async () => {
+    await open([removal("many", 100, above(14, 15))]);
+    await click(heads()[0]!);
+    expect(heads()[0]!.getAttribute("aria-expanded")).toBe("true");
+    expect(removedLines()).toEqual(Array.from({ length: 100 }, (_, i) => `many says ${i + 1}`));
+    // The last one stands right above the row the removal does.
+    const rows = [...pane.querySelectorAll("tr")].map((row): Element => row);
+    expect(rows[rows.indexOf(rowAt(14)) - 1]!.textContent).toContain("many says 100");
+    await click(heads()[0]!);
+    expect(removedLines()).toEqual([]);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("are red rows with no numbers, ticked where they were reviewed", async () => {
+    await open([removal("some", 3, above(14, 15), { left: 2, done: [[2, 2]] })]);
+    expect(heads()[0]!.textContent).toContain("2 lines you reviewed were removed here");
+    await click(heads()[0]!);
+    const rows = [...pane.querySelectorAll<HTMLTableRowElement>("tr[data-removed-line]")];
+    expect(rows.map((row) => row.querySelector("[data-reviewed]") !== null)).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    for (const row of rows) {
+      const numbers = [...row.querySelectorAll("td.num")];
+      expect(numbers.length).toBeGreaterThan(0);
+      expect(numbers.every((cell) => cell.textContent === "")).toBe(true);
+      const span = [...row.cells].reduce((sum, cell) => sum + cell.colSpan, 0);
+      expect(span).toBe([...rowAt(14).querySelectorAll("td")].length);
+    }
+  });
+
+  it("of one spot share a line and open together", async () => {
+    await open([removal("first", 3, above(14, 15)), removal("second", 4, above(14, 15))]);
+    expect(heads()).toHaveLength(1);
+    expect(heads()[0]!.textContent).toBe("7 lines you reviewed were removed herefirst says 1");
+    await click(heads()[0]!);
+    expect(removedLines()).toHaveLength(7);
+    // A thin rule between the two, and none over the first.
+    const starts = [...pane.querySelectorAll("tr[data-removed-line]")].map((row) =>
+      row.hasAttribute("data-removal-start"),
+    );
+    expect(starts).toEqual([false, false, false, true, false, false, false]);
+  });
+});
+
+describe("removed lines", () => {
+  it("open from the keyboard, as any button does", async () => {
+    await open([removal("four", 4, above(14, 15))]);
+    const head = heads()[0]!;
+    head.focus();
+    expect(document.activeElement).toBe(head);
+    // A native button: Enter and Space are its click.
+    expect(head.tagName).toBe("BUTTON");
+    await click(head);
+    expect(removedLines()).toHaveLength(4);
+    expect(document.activeElement).toBe(heads()[0]);
+  });
+
+  it("keep the focus their button had when it is drawn anew, and take none it did not have", async () => {
+    // Opened in a gap, the lines around it come too: other chunks, so another button.
+    const drawnAnew = async (focused: boolean): Promise<Element | null> => {
+      await open([removal("x", 2, above(30))]);
+      const before = heads()[0]!;
+      if (focused) before.focus();
+      await click(before);
+      await waitFor(() => expect(rowAt(29)).toBeTruthy());
+      await frames(4);
+      expect(before.isConnected).toBe(false);
+      return document.activeElement;
+    };
+    expect(await drawnAnew(true)).toBe(heads()[0]);
+    cleanup();
+    act(() => useUi.setState({ openRemovals: new Set() }));
+    expect(await drawnAnew(false)).toBe(document.body);
+  });
+
+  it("do not break a run of lines last changed by one commit", async () => {
+    const session = sessionWith([]);
+    await open([removal("four", 4, above(14, 15))]);
+    act(() => {
+      client.setQueryData(
+        fileBlameKey(fixtureRef, session.snapshotId ?? "unbound", PATH, session.head),
+        {
+          path: PATH,
+          rev: session.head,
+          from: 1,
+          to: 40,
+          history: "full",
+          lines: Array.from({ length: 40 }, (_, i) => ({
+            line: i + 1,
+            oid: "one",
+            short: "one",
+            author: "octo",
+            authorTime: "2026-01-01T00:00:00Z",
+            summary: "a change",
+          })),
+        },
+      );
+      useUi.setState({ blameGutterOpen: true });
+    });
+    await frames(4);
+    const named = (line: number): boolean =>
+      rowAt(line).querySelector(".blame-col-author") !== null;
+    expect(rowAt(14).querySelector("[data-blame-oid]")).toBeTruthy();
+    expect(named(14)).toBe(false);
+  });
+
+  it("stay apart in a gap, and one opened there shows the lines around it, under no heading", async () => {
+    await open([removal("x", 2, above(30)), removal("y", 1, above(40))]);
+    expect(heads()).toHaveLength(2);
+    expect(heads()[0]!.closest("tbody")!.querySelector("[data-hunk-head]")).toBeNull();
+    const hunkHeads = pane.querySelectorAll("[data-hunk-head]").length;
+    await click(heads()[0]!);
+    await waitFor(() => expect(rowAt(29)).toBeTruthy());
+    const order = [...pane.querySelectorAll("tr")]
+      .map(
+        (row) =>
+          row.getAttribute("data-right-key") ??
+          (row.hasAttribute("data-removed-line")
+            ? "removed"
+            : row.querySelector("button[aria-expanded]")
+              ? "head"
+              : ""),
+      )
+      .filter(Boolean);
+    const at = order.indexOf("RIGHT:27");
+    expect(order.slice(at, at + 10)).toEqual([
+      "RIGHT:27",
+      "RIGHT:28",
+      "RIGHT:29",
+      "head",
+      "removed",
+      "removed",
+      "RIGHT:30",
+      "RIGHT:31",
+      "RIGHT:32",
+      "head",
+    ]);
+    expect(pane.querySelectorAll("[data-hunk-head]")).toHaveLength(hunkHeads);
+    expect(pane.textContent).not.toContain("context expanded around a comment");
+    // What says that lines were skipped, where no heading does.
+    const starts = [...pane.querySelectorAll("tbody[data-starts-gap] > tr:first-child")];
+    expect(starts.map((row) => row.getAttribute("data-right-key") ?? "head")).toEqual([
+      "RIGHT:27",
+      "head",
+    ]);
+  });
+
+  it("show in All changes only", async () => {
+    const session = makeSession();
+    const commit = session.commits[0]!.oid;
+    act(() => useUi.setState({ scope: commit }));
+    await open([removal("four", 4, above(14, 15))], commit);
+    expect(rowAt(14)).toBeTruthy();
+    expect(heads()).toEqual([]);
+  });
+
+  it("change nothing in a file that has none", async () => {
+    await open([]);
+    const without = pane.querySelector("table")!.outerHTML;
+    cleanup();
+    await open([removal("back", 1, above(14, 15), { kind: "back" })]);
+    expect(pane.querySelector("table")!.outerHTML).toBe(without);
+    expect(requests).toEqual([]);
+  });
+
+  it("say when they cannot be read, and try again", async () => {
+    failText = true;
+    await open([removal("four", 4, above(14, 15))]);
+    await click(heads()[0]!);
+    const row = (): HTMLElement => heads()[0]!.closest("tr")!;
+    await waitFor(() => expect(row().textContent).toContain("Couldn't read these lines"));
+    expect(removedLines()).toEqual([]);
+    failText = false;
+    await click(within(row()).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(removedLines()).toHaveLength(4));
+    expect(row().textContent).not.toContain("Couldn't read these lines");
+  });
+
+  it("are not found by find in diff", async () => {
+    await open([removal("four", 4, above(14, 15))]);
+    await click(heads()[0]!);
+    act(() => useUi.setState({ find: { main: { open: true, query: "line 1", current: null } } }));
+    await frames(6);
+    expect(rowAt(14).querySelector("mark.find-match")).toBeTruthy();
+    act(() =>
+      useUi.setState({ find: { main: { open: true, query: "four says", current: null } } }),
+    );
+    await frames(6);
+    expect(removedLines()[0]).toBe("four says 1");
+    expect(pane.querySelector("mark.find-match")).toBeNull();
+  });
+
+  it("leave a comment being written on the row below as it was", async () => {
+    await open([removal("four", 4, above(14, 15))]);
+    act(() => useUi.setState({ composer: { path: PATH, side: "RIGHT", line: 14 } }));
+    await frames(2);
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "half a thought" } });
+    act(() => box.focus());
+    // Opened without a click, which would take the focus itself.
+    act(() => toggleRemoval(heads()[0]!.closest("tr")!.dataset.removalKey!));
+    await frames(6);
+    expect(removedLines()).toHaveLength(4);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("half a thought");
+    expect(document.activeElement).toBe(screen.getByRole("textbox"));
+  });
+});
+
+describe("the reader's line", () => {
+  it("holds when a removal above it opens and folds", async () => {
+    await open([removal("many", 100, above(62))]);
+    const key = heads()[0]!.closest("tr")!.dataset.removalKey!;
+    await readAt(rowAt(90), 40);
+    const before = topOf(rowAt(90));
+    for (const lines of [100, 0]) {
+      act(() => toggleRemoval(key));
+      await frames(8);
+      expect(removedLines()).toHaveLength(lines);
+      expect(topOf(rowAt(90)) - before).toBe(0);
+    }
+  });
+
+  it("is the folded line itself when that is what is at the top: its lines open below it", async () => {
+    await open([removal("many", 100, above(90))]);
+    await readAt(heads()[0]!.closest("tr")!, 20);
+    const before = topOf(heads()[0]!.closest("tr")!);
+    await click(heads()[0]!);
+    expect(removedLines()).toHaveLength(100);
+    expect(topOf(heads()[0]!.closest("tr")!) - before).toBe(0);
+  });
+
+  it("holds when a push takes a removal away or adds one", async () => {
+    await open([removal("x", 1, above(62)), removal("y", 1, above(64))]);
+    await readAt(rowAt(90), 40);
+    const before = topOf(rowAt(90));
+    for (const now of [[removal("x", 1, above(62))], [], [removal("z", 1, above(70))]]) {
+      items = now;
+      act(() => void client.setQueryData(sessionKey(fixtureRef), sessionWith(now)));
+      await frames(8);
+      expect(heads()).toHaveLength(now.length);
+      expect(topOf(rowAt(90)) - before).toBe(0);
+    }
+  });
+
+  it("is not moved under a scrolling reader: the lines wait for it to end", async () => {
+    await open([removal("many", 100, above(62))]);
+    const key = heads()[0]!.closest("tr")!.dataset.removalKey!;
+    await readAt(rowAt(90), 40);
+    held = [];
+    act(() => toggleRemoval(key));
+    await frames(2);
+    act(() => setGestureActiveForTesting(true));
+    await act(async () => {
+      for (const go of held ?? []) go();
+      await Promise.resolve();
+    });
+    await frames(4);
+    expect(removedLines()).toEqual([]);
+    act(() => setGestureActiveForTesting(false));
+    await frames(8);
+    expect(removedLines()).toHaveLength(100);
+  });
+});

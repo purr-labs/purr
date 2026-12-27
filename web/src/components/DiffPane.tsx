@@ -911,6 +911,7 @@ import {
   isMermaidFilename,
   isOneSided,
   isSvgFilename,
+  type LinePair,
   type OneSided,
 } from "../lib/diff.ts";
 import { fileInScope } from "../lib/files.ts";
@@ -941,7 +942,31 @@ import {
   largeDiffGate,
   type ChunkRanges,
   type CollapseReason,
+  type HunkChunk,
+  type RowAnchors,
 } from "../lib/largeDiff.ts";
+import {
+  displayAnchors,
+  displayRows,
+  gapRows,
+  linesAround,
+  NO_REMOVALS,
+  placedInPairs,
+  placeRemovals,
+  removalKeyOf,
+  type DisplayRow,
+  type FileRemovals,
+  type PlacedSpots,
+  type RemovalRow,
+} from "../lib/removals.ts";
+import {
+  RemovalsContext,
+  RemovalTableRow,
+  useFileRemovals,
+  useOpenRemovals,
+  useRemovalsView,
+  type RemovalColumns,
+} from "./RemovalRows.tsx";
 import { OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import {
   cachedMonoCharPx,
@@ -950,7 +975,9 @@ import {
   monoCharPx,
   indentColumns,
   splitRowLines,
+  TAB_SIZE,
   unifiedRowLines,
+  wrappedLines,
   type WrapChars,
 } from "../lib/wrapEstimate.ts";
 import { markedLineHtml } from "../lib/pairHighlight.ts";
@@ -1025,6 +1052,7 @@ import {
   type Placement,
   type ThreadPlacements,
   type UnplacedReason,
+  type ContextRegion,
 } from "../lib/threadPlacement.ts";
 import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
 import type { LaneRow } from "../lib/moveLanes.ts";
@@ -3393,10 +3421,35 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
 export type PlacementFile = Pick<DiffFile, "path" | "oldPath" | "displayPath"> &
   Partial<Pick<DiffFile, "hunks" | "binary">> & { present?: ReadonlySet<string> };
 
-const NO_REGIONS: BlobLinesRequest[] = [];
+const NO_REGIONS: RegionRequest[] = [];
+const NO_LINES_AROUND: readonly ContextRegion[] = [];
+
+/** One region of the scope's blob to show; `removal` for the code around removed lines. */
+type RegionRequest = BlobLinesRequest & { removal?: boolean };
+
+/**
+ * `value`, kept as it was while the reader scrolls or drags: rows it adds are a change to the
+ * file's code-row model, which the reader place holds (`RowModelHold`). Rows that land
+ * mid-gesture wait until it ends: nothing is committed under a moving reader, and the session that
+ * holds their place opens once the reader has stopped. A value from another `source` (a new scope)
+ * is not held back. `key` changes whenever `value` does.
+ */
+const useWhenStill = <T,>(value: T, key: string, source: string): T => {
+  const [settled, setSettled] = useState({ key, source, value });
+  useEffect(() => {
+    if (settled.key === key && settled.source === source) return undefined;
+    const adopt = (): void => setSettled({ key, source, value });
+    if (!isGestureActive()) {
+      adopt();
+      return undefined;
+    }
+    return onGestureIdle(adopt);
+  }, [settled.key, settled.source, key, source, value]);
+  return settled.source === source ? settled.value : value;
+};
 
 const useSettledBlobLines = (
-  lineRequests: readonly BlobLinesRequest[],
+  lineRequests: readonly RegionRequest[],
   rightBlob: { rev: string; path: string } | null,
 ): {
   linesFor: ReturnType<typeof useBlobLines>;
@@ -3408,29 +3461,14 @@ const useSettledBlobLines = (
       lineRequests.flatMap((request) => {
         const state = linesFor(request);
         return state.status === "loaded"
-          ? [{ from: state.payload.from, lines: state.payload.lines }]
+          ? [{ from: state.payload.from, lines: state.payload.lines, removal: request.removal }]
           : [];
       }),
     [lineRequests, linesFor],
   );
-  // Spliced rows are a change to the file's code-row model, which the reader
-  // place holds (`RowModelHold`). Rows that land mid-gesture (a scroll, a
-  // drag) wait until it ends: nothing is committed under a moving reader, and
-  // the session that holds their place opens once the reader has stopped. A
-  // splice from another blob (a new scope) is not held back.
   const source = rightBlob ? `${rightBlob.rev}:${rightBlob.path}` : "";
-  const loadedKey = `${source}|${loaded.map((region) => `${region.from}+${region.lines.length}`).join(",")}`;
-  const [settled, setSettled] = useState({ key: loadedKey, source, filled: loaded });
-  useEffect(() => {
-    if (settled.key === loadedKey) return undefined;
-    const adopt = (): void => setSettled({ key: loadedKey, source, filled: loaded });
-    if (!isGestureActive()) {
-      adopt();
-      return undefined;
-    }
-    return onGestureIdle(adopt);
-  }, [settled.key, loadedKey, source, loaded]);
-  const filled = settled.source === source ? settled.filled : loaded;
+  const loadedKey = loaded.map((region) => `${region.from}+${region.lines.length}`).join(",");
+  const filled = useWhenStill(loaded, loadedKey, source);
   return { linesFor, filled };
 };
 
@@ -3448,6 +3486,8 @@ export const useThreadPlacements = <F extends PlacementFile>(
   expand = true,
   sessionProp?: SessionPayload,
   lineDraftEntries: readonly LineDraftEntry[] = EMPTY_LINE_DRAFTS,
+  /** The head lines to show around opened removals (`linesAround`). */
+  aroundRemovals: readonly ContextRegion[] = NO_LINES_AROUND,
 ): {
   placements: ThreadPlacements;
   draftPlacements: DraftPlacements;
@@ -3512,15 +3552,27 @@ export const useThreadPlacements = <F extends PlacementFile>(
       firstDrafts.hidden.length === 0 ? first.hidden : [...first.hidden, ...firstDrafts.hidden],
     [first.hidden, firstDrafts.hidden],
   );
-  const lineRequests = useMemo((): BlobLinesRequest[] => {
-    if (!expandable || !hunks || !rightBlob || hiddenWithDrafts.length === 0) return NO_REGIONS;
-    return contextRegions(hunks, hiddenWithDrafts).map((region) => ({
-      rev: rightBlob.rev,
-      path: rightBlob.path,
-      from: region.from,
-      to: region.to,
-    }));
-  }, [expandable, hunks, rightBlob, hiddenWithDrafts]);
+  const lineRequests = useMemo((): RegionRequest[] => {
+    if (!expandable || !hunks || !rightBlob) return NO_REGIONS;
+    if (hiddenWithDrafts.length === 0 && aroundRemovals.length === 0) return NO_REGIONS;
+    const { rev, path: blobPath } = rightBlob;
+    const request = ({ from, to }: ContextRegion): RegionRequest => ({
+      rev,
+      path: blobPath,
+      from,
+      to,
+    });
+    // A comment's first: a line both want is the comment's, whose hunk says why it is there.
+    const comments = contextRegions(hunks, hiddenWithDrafts).map(request);
+    const isAsked = ({ from, to }: ContextRegion): boolean =>
+      comments.some((comment) => comment.from === from && comment.to === to);
+    return [
+      ...comments,
+      ...aroundRemovals
+        .filter((region) => !isAsked(region))
+        .map((region) => ({ ...request(region), removal: true })),
+    ];
+  }, [expandable, hunks, rightBlob, hiddenWithDrafts, aroundRemovals]);
   const { linesFor, filled } = useSettledBlobLines(lineRequests, rightBlob);
   const shown = useMemo((): F => {
     if (lineRequests.length === 0 || !hunks) return file;
@@ -3705,7 +3757,10 @@ export const RowModelHold = ({
   onHeld: (key: string | null) => void;
 }): null => {
   const reader = useContext(ReaderPlaceContext);
-  const model = useMemo(() => rowModelSignature(hunks), [hunks]);
+  const code = useMemo(() => rowModelSignature(hunks), [hunks]);
+  // The rows removals add among the code's change the model as its own do.
+  const { rows: removals } = useContext(RemovalsContext);
+  const model = removals === "" ? code : `${code}\n${removals}`;
   const shown = useRef<{ document: string; model: string } | null>(null);
   useLayoutEffect(() => {
     const before = shown.current;
@@ -3972,6 +4027,8 @@ const ThreadLanding = ({
   return null;
 };
 
+const NO_HUNKS: readonly DiffHunk[] = [];
+
 const PlacementsProvider = <F extends PlacementFile>({
   file,
   revs,
@@ -4005,6 +4062,34 @@ const PlacementsProvider = <F extends PlacementFile>({
         : lineDraftsForScopePath(drafts, draftMeta, session ?? undefined, activeScope, filePath),
     [isCommit, filePath, drafts, draftMeta, session, activeScope],
   );
+  // Code a later push took away shows among the rows of All changes' own diff only.
+  const removed = useFileRemovals(
+    file.displayPath ?? "",
+    !isCommit &&
+      typeof children === "function" &&
+      expandThreads &&
+      scopeOverride === undefined &&
+      activeScope === "head",
+  );
+  const removedAmong = useMemo(
+    () => placeRemovals(file.hunks ?? [], removed.fileId, removed.items),
+    [file.hunks, removed.fileId, removed.items],
+  );
+  const removals = useOpenRemovals(removedAmong);
+  const readyKeys = useMemo(() => [...removals.ready].toSorted().join("\0"), [removals.ready]);
+  const settledReady = useWhenStill(removals.ready, readyKeys, removed.fileId);
+  // Folding does not wait: only lines that are still wanted show.
+  const openRemovals = useMemo(
+    () =>
+      settledReady === removals.ready
+        ? settledReady
+        : new Set([...settledReady].filter((key) => removals.ready.has(key))),
+    [settledReady, removals.ready],
+  );
+  const aroundRemovals = useMemo(() => {
+    const around = linesAround(removedAmong, openRemovals);
+    return around.length === 0 ? NO_LINES_AROUND : around;
+  }, [removedAmong, openRemovals]);
   const {
     scope,
     placements,
@@ -4023,7 +4108,9 @@ const PlacementsProvider = <F extends PlacementFile>({
     lineDraftEntries,
     scopeOverride,
     expandThreads,
+    aroundRemovals,
   );
+  const removalsView = useRemovalsView(shown.hunks ?? NO_HUNKS, removed, openRemovals, removals);
   // Only the diff's own placements land a jump: not a commit tab's, nor an
   // inbox excerpt's (no expansion), nor a pinned other scope's.
   const landing = useThreadLandingRequest(
@@ -4075,7 +4162,9 @@ const PlacementsProvider = <F extends PlacementFile>({
                     </PlaceBlock>
                   </>
                 )}
-                {typeof children === "function" ? children(shown) : children}
+                <RemovalsContext.Provider value={removalsView}>
+                  {typeof children === "function" ? children(shown) : children}
+                </RemovalsContext.Provider>
               </SymbolMetaContext.Provider>
             </DependencyItemsContext.Provider>
           </AnnotationsContext.Provider>
@@ -6550,6 +6639,7 @@ export const RowChunk = ({
   initiallyMounted,
   targetAnchor,
   head,
+  startsGap,
   render,
 }: {
   path: string;
@@ -6569,6 +6659,8 @@ export const RowChunk = ({
    * sticky header never vanishes when scrolling deep into an expanded hunk.
    */
   head?: ReactNode;
+  /** Its rows follow lines that are not shown, with no `<HunkHead>` to say so. */
+  startsGap?: boolean;
   /** The chunk's real rows — a callback so unmounted chunks never even build elements. */
   render: () => ReactNode;
 }): ReactNode => {
@@ -6736,6 +6828,7 @@ export const RowChunk = ({
     <tbody
       ref={ref}
       className={mounted || mustMount ? undefined : "row-chunk-placeholder"}
+      data-starts-gap={startsGap || undefined}
       data-left-range={
         Number.isFinite(ranges.leftMin) && ranges.leftMin <= ranges.leftMax
           ? `${ranges.leftMin}-${ranges.leftMax}`
@@ -6770,6 +6863,43 @@ export const RowChunk = ({
     </tbody>
   );
 };
+
+const unifiedAnchors = (line: DiffLine): RowAnchors => ({
+  left: line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null,
+  right: line.newNumber,
+});
+
+const splitAnchors = (pair: LinePair): RowAnchors => ({
+  left: pair.left?.oldNumber ?? null,
+  right: pair.right?.newNumber ?? null,
+});
+
+/** A file's rows with its removals among them, in chunks; each hunk's first carries its head. */
+const chunksWithRemovals = <Row,>(
+  hunks: readonly DiffHunk[],
+  rowsByHunk: readonly (readonly Row[])[],
+  anchorsOf: (row: Row) => RowAnchors,
+  placed: FileRemovals,
+  open: ReadonlySet<string>,
+  spotsOf: (hunk: number) => PlacedSpots | undefined,
+): HunkChunk<DisplayRow<Row>>[] => {
+  const chunks = buildChunks<DisplayRow<Row>>(
+    rowsByHunk.map((rows, hunk) => displayRows(rows, spotsOf(hunk), open)),
+    displayAnchors(anchorsOf),
+    placed === NO_REMOVALS ? undefined : { keyOf: removalKeyOf, gaps: gapRows(placed, open) },
+  );
+  for (const chunk of chunks) {
+    const hunk = chunk.gap === null && chunk.hunkOffset === 0 ? hunks[chunk.hunkIndex] : undefined;
+    if (hunk && !hunk.headless) chunk.head = hunk;
+  }
+  return chunks;
+};
+
+/** The visual lines of a removal's row, given how many characters its column wraps at. */
+const removalRowLines = (row: RemovalRow, chars: number | undefined): number =>
+  row.kind === "spot" || chars === undefined
+    ? 1
+    : wrappedLines(row.line === 1 ? row.removal.item.firstLine : "", chars, TAB_SIZE);
 
 const UnifiedRows = memo(function UnifiedRows({
   file,
@@ -6825,20 +6955,23 @@ const UnifiedRows = memo(function UnifiedRows({
     [file],
   );
   const linesByHunk = useMemo(() => file.hunks.map((hunk) => hunk.lines), [file]);
-  const chunks = useMemo(() => {
-    const built = buildChunks(linesByHunk, (line) => ({
-      left: line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null,
-      right: line.newNumber,
-    }));
-    for (const chunk of built) {
-      if (chunk.rows[0] === file.hunks[chunk.hunkIndex]?.lines[0]) {
-        chunk.head = file.hunks[chunk.hunkIndex] ?? null;
-      }
-    }
-    return built;
-  }, [file, linesByHunk]);
+  const { placed, open: openRemovals } = useContext(RemovalsContext);
+  const chunks = useMemo(
+    () =>
+      chunksWithRemovals(file.hunks, linesByHunk, unifiedAnchors, placed, openRemovals, (hunk) =>
+        placed.inHunk.get(hunk),
+      ),
+    [file, linesByHunk, placed, openRemovals],
+  );
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = unifiedColumnLayout(blameGutterOpen, Boolean(oneSided), moveLane).length;
+  const removalColumns = useMemo(
+    (): RemovalColumns => ({
+      code: unifiedColumnLayout(blameGutterOpen, Boolean(oneSided), moveLane),
+      rest: [],
+    }),
+    [blameGutterOpen, oneSided, moveLane],
+  );
+  const totalCols = removalColumns.code.length;
   // Each hunk's first display row: its rows' place in the lane table (`MoveLanesProvider`, below).
   const firstRow = useFirstDisplayRows(linesByHunk);
   const hasFolds = foldsByRightLine.size > 0;
@@ -6899,23 +7032,38 @@ const UnifiedRows = memo(function UnifiedRows({
               key={chunk.key}
               path={path}
               columns={totalCols}
-              estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimateLineLines)}
+              estimate={chunkEstimate(chunk.rows, chunk.head !== null, (shown) =>
+                shown.kind === "code"
+                  ? estimateLineLines(shown.row)
+                  : removalRowLines(shown, wrapChars?.unified),
+              )}
               ranges={chunk.ranges}
               id={chunkId(heightScope, path, chunk.key)}
               layout={blockLayout}
               initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
               targetAnchor={targetAnchor}
+              startsGap={chunk.startRow > 0 && chunk.hunkOffset === 0 && chunk.head === null}
               head={
                 chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
               }
               render={() =>
-                chunk.rows.map((line, lineIndex) =>
-                  row(
-                    line,
-                    chunk.hunkIndex,
-                    lineIndex,
-                    (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + lineIndex,
-                    file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
+                chunk.rows.map((shown) =>
+                  shown.kind === "code" ? (
+                    row(
+                      shown.row,
+                      chunk.hunkIndex,
+                      shown.index,
+                      (firstRow[chunk.hunkIndex] ?? 0) + shown.index,
+                      file.hunks[chunk.hunkIndex]?.lines[shown.index - 1],
+                    )
+                  ) : (
+                    <RemovalTableRow
+                      key={removalKeyOf(shown)}
+                      row={shown}
+                      boundary={(firstRow[chunk.hunkIndex] ?? 0) + shown.index}
+                      path={path}
+                      columns={removalColumns}
+                    />
                   ),
                 )
               }
@@ -7365,18 +7513,19 @@ const SplitRows = memo(function SplitRows({
     () => file.hunks.map((hunk) => hunkLayout(hunk.lines, whitespaceMarks(file)).marks),
     [file],
   );
-  const chunks = useMemo(() => {
-    const built = buildChunks(pairsByHunk, (pair) => ({
-      left: pair.left?.oldNumber ?? null,
-      right: pair.right?.newNumber ?? null,
-    }));
-    for (const chunk of built) {
-      if (chunk.rows[0] === pairsByHunk[chunk.hunkIndex]?.[0]) {
-        chunk.head = file.hunks[chunk.hunkIndex] ?? null;
-      }
-    }
-    return built;
-  }, [file, pairsByHunk]);
+  const { placed, open: openRemovals } = useContext(RemovalsContext);
+  const chunks = useMemo(
+    () =>
+      chunksWithRemovals(file.hunks, pairsByHunk, splitAnchors, placed, openRemovals, (hunk) => {
+        const spots = placed.inHunk.get(hunk);
+        return spots && placedInPairs(file.hunks[hunk]!.lines, pairsByHunk[hunk]!, spots);
+      }),
+    [file, pairsByHunk, placed, openRemovals],
+  );
+  const removalColumns = useMemo((): RemovalColumns => {
+    const { left, lane, right } = splitColumnLayout(blameGutterOpen, moveLane);
+    return { code: left, rest: lane ? ["lane", ...right] : right };
+  }, [blameGutterOpen, moveLane]);
   // Each hunk's first display row: its pairs' place in the lane table (`MoveLanesProvider`, below).
   const firstRow = useFirstDisplayRows(pairsByHunk);
   const hasFolds = foldsByRightLine.size > 0;
@@ -7439,23 +7588,38 @@ const SplitRows = memo(function SplitRows({
               key={chunk.key}
               path={path}
               columns={totalCols}
-              estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimatePairLines)}
+              estimate={chunkEstimate(chunk.rows, chunk.head !== null, (shown) =>
+                shown.kind === "code"
+                  ? estimatePairLines(shown.row)
+                  : removalRowLines(shown, wrapChars?.left),
+              )}
               ranges={chunk.ranges}
               id={chunkId(heightScope, path, chunk.key)}
               layout={blockLayout}
               initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
               targetAnchor={targetAnchor}
+              startsGap={chunk.startRow > 0 && chunk.hunkOffset === 0 && chunk.head === null}
               head={
                 chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
               }
               render={() =>
-                chunk.rows.map((pair, pairIndex) =>
-                  row(
-                    pair,
-                    chunk.hunkIndex,
-                    pairIndex,
-                    (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + pairIndex,
-                    pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1],
+                chunk.rows.map((shown) =>
+                  shown.kind === "code" ? (
+                    row(
+                      shown.row,
+                      chunk.hunkIndex,
+                      shown.index,
+                      (firstRow[chunk.hunkIndex] ?? 0) + shown.index,
+                      pairsByHunk[chunk.hunkIndex]?.[shown.index - 1],
+                    )
+                  ) : (
+                    <RemovalTableRow
+                      key={removalKeyOf(shown)}
+                      row={shown}
+                      boundary={(firstRow[chunk.hunkIndex] ?? 0) + shown.index}
+                      path={path}
+                      columns={removalColumns}
+                    />
                   ),
                 )
               }
@@ -11692,6 +11856,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
   lineDraftEntries: readonly LineDraftEntry[] = EMPTY_LINE_DRAFTS,
   scopeOverride?: string,
   expandThreads = true,
+  aroundRemovals: readonly ContextRegion[] = NO_LINES_AROUND,
 ): {
   scope: string;
   placements: ThreadPlacements;
@@ -11745,7 +11910,15 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
     shownPresent,
     file: threadShown,
     deletedThreadId,
-  } = useThreadPlacements(file, scope, revs, expandThreads, undefined, lineDraftEntries);
+  } = useThreadPlacements(
+    file,
+    scope,
+    revs,
+    expandThreads,
+    undefined,
+    lineDraftEntries,
+    aroundRemovals,
+  );
   const annotationPlacements = useAnnotationPlacements(threadShown, scope, revs);
 
   const unexpandedSymbolMeta = useMemo((): SymbolMetaContextValue => {

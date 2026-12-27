@@ -364,6 +364,12 @@ export interface DiffHunk {
    * rows are the diff's). The hunk head says "context expanded around a comment" for both.
    */
   expanded?: boolean;
+  /**
+   * Client-side only: this synthetic hunk is the code around lines a later
+   * push took away, opened between two hunks. It has no `@@` head row: the
+   * removal's own row is what it stands under.
+   */
+  headless?: boolean;
 }
 
 /** One file's worth of parsed diff, with resolved line numbers. */

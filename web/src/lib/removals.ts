@@ -132,6 +132,45 @@ export const placeRemovals = (
   return { inHunk, inGap };
 };
 
+/** Every spot of the file. */
+export const allSpots = ({ inHunk, inGap }: FileRemovals): ShownSpot[] => [
+  ...[...inHunk.values()].flatMap((rows) => [...rows.values()].flat()),
+  ...[...inGap.values()].flat(),
+];
+
+/** Lines shown on either side of a removal opened between two hunks. */
+const AROUND = 3;
+
+/** The head lines to show around the spots of `open` that stand between hunks. */
+export const linesAround = (
+  { inGap }: FileRemovals,
+  open: ReadonlySet<string>,
+): { from: number; to: number }[] => {
+  const lines = new Set<number>();
+  for (const spots of inGap.values()) {
+    for (const spot of spots) if (open.has(spot.key)) lines.add(spot.removals[0]!.place.headLine);
+  }
+  return [...lines].map((line) => ({ from: Math.max(1, line - AROUND), to: line + AROUND - 1 }));
+};
+
+/** Changes whenever the rows the removals add do: which there are, where, and which are open. */
+export const removalRowsSignature = (
+  { inHunk, inGap }: FileRemovals,
+  open: ReadonlySet<string>,
+): string => {
+  const at = (where: string, rows: PlacedSpots): string[] =>
+    [...rows].flatMap(([row, spots]) =>
+      spots.map(({ key, removals }) => {
+        const lines = open.has(key) ? removals.map(({ item }) => item.count).join("+") : "";
+        return `${where}/${row}=${key}=${lines}`;
+      }),
+    );
+  return [
+    ...[...inHunk].flatMap(([hunk, rows]) => at(String(hunk), rows)),
+    ...at("gap", inGap),
+  ].join("\n");
+};
+
 /** `placed`, by the split pair that shows the row each spot goes above. */
 export const placedInPairs = (
   lines: readonly DiffLine[],
@@ -153,21 +192,27 @@ export const placedInPairs = (
 };
 
 /** A spot's folded row, or one line of a removal in an open spot. */
-export type RemovalRow =
-  | { kind: "spot"; spot: ShownSpot }
-  | { kind: "removed-line"; spot: ShownSpot; removal: ShownRemoval; line: number };
+export type RemovalRow = {
+  spot: ShownSpot;
+  /** The row of the diff it goes above, by its index in its hunk; 0 for one in a gap. */
+  index: number;
+} & ({ kind: "spot" } | { kind: "removed-line"; removal: ShownRemoval; line: number });
 
 /** A table's row: one of the diff's, by its index in its hunk, or a removal's. */
 export type DisplayRow<Row> = { kind: "code"; row: Row; index: number } | RemovalRow;
 
-const spotRows = (spots: readonly ShownSpot[], open: ReadonlySet<string>): RemovalRow[] => {
+const spotRows = (
+  spots: readonly ShownSpot[],
+  open: ReadonlySet<string>,
+  index: number,
+): RemovalRow[] => {
   const rows: RemovalRow[] = [];
   for (const spot of spots) {
-    rows.push({ kind: "spot", spot });
+    rows.push({ kind: "spot", spot, index });
     if (!open.has(spot.key)) continue;
     for (const removal of spot.removals) {
       for (let line = 1; line <= removal.item.count; line++) {
-        rows.push({ kind: "removed-line", spot, removal, line });
+        rows.push({ kind: "removed-line", spot, index, removal, line });
       }
     }
   }
@@ -183,7 +228,7 @@ export const displayRows = <Row>(
   const out: DisplayRow<Row>[] = [];
   const addSpots = (index: number): void => {
     const spots = placed?.get(index);
-    if (spots) for (const row of spotRows(spots, open)) out.push(row);
+    if (spots) for (const row of spotRows(spots, open, index)) out.push(row);
   };
   rows.forEach((row, index) => {
     addSpots(index);
@@ -198,7 +243,7 @@ export const gapRows = (
   { inGap }: FileRemovals,
   open: ReadonlySet<string>,
 ): ReadonlyMap<number, RemovalRow[]> =>
-  new Map([...inGap].map(([gap, spots]) => [gap, spotRows(spots, open)]));
+  new Map([...inGap].map(([gap, spots]) => [gap, spotRows(spots, open, 0)]));
 
 export const removalKeyOf = (row: DisplayRow<unknown>): RemovalKey | null => {
   if (row.kind === "code") return null;

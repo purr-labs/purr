@@ -372,6 +372,11 @@ export interface PrSnapshot {
    */
   loadedLargeDiffs: ReadonlySet<string>;
   /**
+   * The spots of code a later push took away whose lines are shown, by row key
+   * (`lib/removals.ts`). Session UI state per tab: they start folded.
+   */
+  openRemovals: ReadonlySet<string>;
+  /**
    * Per-file symbol expansion and fold state (§3). Session UI state per tab.
    */
   symbolView: Readonly<Record<string, SymbolFileViewState>>;
@@ -504,6 +509,7 @@ export const freshSnapshot = (): PrSnapshot => {
     booted: false,
     collapsedDirs: new Set(),
     loadedLargeDiffs: new Set(),
+    openRemovals: new Set(),
     symbolView: {},
     visits: EMPTY_VISITS,
     navCursor: null,
@@ -550,6 +556,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   booted: state.booted,
   collapsedDirs: state.collapsedDirs,
   loadedLargeDiffs: state.loadedLargeDiffs,
+  openRemovals: state.openRemovals,
   symbolView: state.symbolView,
   visits: state.visits,
   // Not the live cursor: it names a place in this tab's panes as they stood,
@@ -3222,6 +3229,15 @@ export const loadLargeDiff = (path: string): void => {
     const next = new Set(state.loadedLargeDiffs);
     next.add(path);
     return { loadedLargeDiffs: next };
+  });
+};
+
+/** Opens or folds the lines of a spot of removed code (`lib/removals.ts`'s `spotKey`). */
+export const toggleRemoval = (key: string): void => {
+  useUi.setState(({ openRemovals }) => {
+    const next = new Set(openRemovals);
+    if (!next.delete(key)) next.add(key);
+    return { openRemovals: next };
   });
 };
 

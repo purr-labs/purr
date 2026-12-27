@@ -498,7 +498,7 @@ const binarySearchMdTable = (
 };
 
 /**
- * Resolves a `"SIDE:line"` key to its DOM element within `root` (strictly scoped to
+ * Resolves a `"SIDE:line"` key, or a removal's, to its DOM element within `root` (strictly scoped to
  * `[data-section-path="..."]` when `sectionPath` is non-null). Checks exact
  * `data-line-key`/`data-left-key`/`data-right-key` first, then binary-searches
  * rendered markdown rows (`table[data-md-rendered]`) whose `data-left-range` or
@@ -514,6 +514,10 @@ export const queryLineElement = (
     const sec = root.querySelector<HTMLElement>(sectionScope(sectionPath));
     if (!sec) return null;
     searchRoot = sec;
+  }
+  // A removal's key holds its file's path, so any character.
+  if (key.startsWith("REMOVED:")) {
+    return searchRoot.querySelector<HTMLElement>(`[data-removal-key="${cssEscape(key)}"]`);
   }
   const exact = searchRoot.querySelector<HTMLElement>(
     `[data-line-key="${key}"], [data-left-key="${key}"], [data-right-key="${key}"]`,
@@ -610,6 +614,12 @@ export const stickyTopEdge = (
 
 /** How far a row may reach under a header and still count as whole: scrolling rounds to pixels. */
 export const STICKY_TOLERANCE_PX = 1;
+
+/** The key a row is found again by: its line's, or a removal's (`lib/removals.ts`). */
+const rowKeyOf = (row: Element): string | null =>
+  row.getAttribute("data-right-key") ??
+  row.getAttribute("data-left-key") ??
+  row.getAttribute("data-removal-key");
 
 export const captureContextAnchors = (
   containerEl: HTMLElement,
@@ -773,7 +783,7 @@ export const captureContextAnchors = (
   if (!hasRowGeometry) {
     for (let i = 0; i < rowCount && anchors.length < 50; i++) {
       const row = allRows[i]!;
-      const key = row.getAttribute("data-right-key") ?? row.getAttribute("data-left-key");
+      const key = rowKeyOf(row);
       if (!key) continue;
       const sectionPath =
         row.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null;
@@ -822,7 +832,7 @@ export const captureContextAnchors = (
   const lastCovered = (rows: HTMLCollectionOf<HTMLTableRowElement>, end: number): void => {
     for (let i = end - 1; i >= 0; i--) {
       const row = rows[i]!;
-      const key = row.getAttribute("data-right-key") ?? row.getAttribute("data-left-key");
+      const key = rowKeyOf(row);
       if (!key) continue;
       const rect = row.getBoundingClientRect();
       if (rect.bottom <= containerRect.top) return;
@@ -874,7 +884,7 @@ export const captureContextAnchors = (
       }
       if (rect.bottom <= visibleTop) continue;
       const isWhole = rect.top >= visibleTop - STICKY_TOLERANCE_PX;
-      const key = row.getAttribute("data-right-key") ?? row.getAttribute("data-left-key");
+      const key = rowKeyOf(row);
       if (!threadDecided) {
         if (row.classList.contains("comment-row")) {
           const card = firstCardInView(row, visibleTop, containerRect.bottom);

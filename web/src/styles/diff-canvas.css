@@ -1359,6 +1359,89 @@ td.code.symbol-fold-cell .code-body {
   cursor: pointer;
 }
 
+/* ---------- Code a later push took away ---------- */
+
+/* One line for each place in the diff where reviewed lines went. */
+tr.removal-spot td {
+  height: 20px;
+  padding: 0;
+  background: color-mix(in srgb, var(--yellow) 9%, var(--bg));
+  user-select: none;
+}
+
+tr.removal-spot:hover td {
+  background: color-mix(in srgb, var(--yellow) 16%, var(--bg));
+}
+
+.removal-spot-line {
+  display: flex;
+  align-items: center;
+  height: 20px;
+  min-width: 0;
+}
+
+/* Nowrap unified scrolls the table sideways: keep the line in view. */
+table.diff-table.nowrap:not(.split) .removal-spot-line {
+  position: sticky;
+  left: 0;
+  width: fit-content;
+  max-width: calc(var(--diff-pane-width, 100vw) - 131px);
+}
+
+.removal-toggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-3);
+  height: 20px;
+  min-width: 0;
+  padding: 0 var(--space-3);
+  border: none;
+  background: transparent;
+  color: var(--yellow);
+  font: var(--fs-small) / 20px var(--font);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.removal-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.removal-count {
+  flex: none;
+}
+
+.removal-first-line {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  text-overflow: ellipsis;
+}
+
+.removal-failed {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding-right: var(--space-3);
+  color: var(--text-muted);
+  font: var(--fs-small) / 18px var(--font);
+  white-space: nowrap;
+}
+
+/* Where one removal ends and the next, taken from the same place, starts; and where lines are
+   skipped with no hunk header to say so. */
+tr[data-removal-start] td,
+tbody[data-starts-gap] > tr:first-child td {
+  background-image: linear-gradient(var(--border), var(--border));
+  background-repeat: no-repeat;
+  background-size: 100% 1px;
+}
+
 /* ---------- Unsent draft range highlight ---------- */
 
 tr.draft-range td.code,
