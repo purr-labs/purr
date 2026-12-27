@@ -2452,14 +2452,15 @@ export const createEngine = async (
   if (explicitIdentities && explicitIdentities.default.account !== account) {
     throw new Error("identity contexts must be built over the server's account");
   }
-  const serverDisposerScope = createDisposerScope();
+  /** What lives as long as the engine: disposed by its `close`, never by the server's own scope. */
+  const engineScope = createDisposerScope();
   if (unadmittedRootGithub.scope) {
-    serverDisposerScope.add(() => unadmittedRootGithub.scope?.dispose());
+    engineScope.add(() => unadmittedRootGithub.scope?.dispose());
   }
   const identities =
     explicitIdentities ??
     createIdentityContexts({
-      default: { account, github: unadmittedRootGithub, scope: serverDisposerScope },
+      default: { account, github: unadmittedRootGithub, scope: engineScope },
     });
   const openIdentityChoices =
     explicitIdentityChoices ??
@@ -2579,7 +2580,7 @@ export const createEngine = async (
   const ownsPr = (key: string): boolean => hostOwners.holds(refOfPrKey(key));
   const dispatch = getOrCreateAppDispatch(unadmittedRootGithub, connectivity, {
     account,
-    scope: serverDisposerScope,
+    scope: engineScope,
     owns: ownsPr,
   });
   // Shared answers exist once, in the default dispatch's shared part; each identity context
@@ -2595,7 +2596,7 @@ export const createEngine = async (
     // The default context's dispatch is stopped with the engine below; a pinned one also
     // when its context retires.
     if (identityDispatch !== dispatch) {
-      serverDisposerScope.add(() => identityDispatch.stop());
+      engineScope.add(() => identityDispatch.stop());
       ctx.scope.add(() => identityDispatch.stop());
     }
     return {
@@ -2748,10 +2749,10 @@ export const createEngine = async (
       if (ctx === identities.default) return;
       const detach = attach(ctx);
       ctx.scope.add(detach);
-      serverDisposerScope.add(detach);
+      engineScope.add(detach);
     };
     for (const ctx of identities.live()) attachTo(ctx);
-    serverDisposerScope.add(identities.onCreated(attachTo));
+    engineScope.add(identities.onCreated(attachTo));
   };
   /** The open sessions served as `ctx`. */
   const openEntriesOf = (ctx: IdentityContext): { ref: PrRef; entry: SessionEntry }[] =>
@@ -2845,7 +2846,7 @@ export const createEngine = async (
   };
   const hostStateDir = (session?: GitHubSession): string => outboxStoreFor(session ?? host);
   const annotationsCache =
-    explicitAnnotationsCache ?? createAnnotationsCache({ account, scope: serverDisposerScope });
+    explicitAnnotationsCache ?? createAnnotationsCache({ account, scope: engineScope });
 
   const repoProducerSessions = createCache<string, ProducerSession>(
     {
@@ -2855,7 +2856,7 @@ export const createEngine = async (
       failureTtlMs: 0,
       maxEntries: 64,
     },
-    { account, scope: serverDisposerScope, now },
+    { account, scope: engineScope, now },
     (dir) => dir,
   );
   const repoProducerSessionFor = (dir: string): ProducerSession => {
@@ -2864,7 +2865,7 @@ export const createEngine = async (
     const created: ProducerSession = {
       dir,
       pr: { commits: [] },
-      owner: { scope: serverDisposerScope, account },
+      owner: { scope: engineScope, account },
     };
     repoProducerSessions.put(dir, { kind: "ok", value: created });
     return created;
@@ -2888,7 +2889,7 @@ export const createEngine = async (
       ...(storage ? { onCloneComplete: (dir: string) => storage.onCloneComplete(dir) } : {}),
       ...(deepen ? { deepen, historyPolicy: effectiveHistoryPolicy } : {}),
       ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
-      scope: serverDisposerScope,
+      scope: engineScope,
       connectivity,
       capabilities: hostCapabilities(),
     });
@@ -2914,7 +2915,7 @@ export const createEngine = async (
             if (!acct) throw new Error(`a restore of ${legacyKey(ref)} must name its account`);
             return sessionCache.loadSession(ref, ledger, acct, {
               ...sessionCache.defaultSessionCacheDeps,
-              owner: { scope: serverDisposerScope, account: acct },
+              owner: { scope: engineScope, account: acct },
               youLogins,
             });
           },
@@ -2936,7 +2937,7 @@ export const createEngine = async (
     // its caller; these are the parts every identity shares.
     () => ({
       connectivity,
-      scope: serverDisposerScope,
+      scope: engineScope,
       youLogins,
       capabilities: hostCapabilities(),
     }),
@@ -2981,7 +2982,7 @@ export const createEngine = async (
       scopeDeps: ctxScopeDeps,
       youLogins,
       capabilities: hostCapabilities(),
-      serverDisposerScope,
+      serverDisposerScope: engineScope,
       useSessionCache,
       sessions,
       getReviewPayload,
@@ -3154,14 +3155,14 @@ export const createEngine = async (
     }
     for (const { entry } of openEntriesOf(ctx)) carryOverSeen.delete(entry.session);
   };
-  registerAccountScoped(account, serverDisposerScope, {
+  registerAccountScoped(account, engineScope, {
     name: "carry-over",
     reset(): void {
       resetCarryOver(identities.default);
     },
   });
   eachPinnedContext((ctx) =>
-    registerAccountScoped(ctx.account, serverDisposerScope, {
+    registerAccountScoped(ctx.account, engineScope, {
       name: "carry-over",
       reset: () => resetCarryOver(ctx),
     }),
@@ -3363,7 +3364,7 @@ export const createEngine = async (
           connectivity,
           baseChangeDeps: served.baseChangeDeps,
           scopeDeps: servedScopeDeps,
-          scope: serverDisposerScope,
+          scope: engineScope,
           youLogins,
           capabilities: hostCapabilities(),
         },
@@ -3395,7 +3396,7 @@ export const createEngine = async (
           dir: session.dir,
           managed: session.clone?.managed ?? false,
           account: ctxOf(review.asGitHubSession(session)).account,
-          scope: serverDisposerScope,
+          scope: engineScope,
           background: true,
           forceFetch: true,
           stillCurrent,
@@ -3415,7 +3416,7 @@ export const createEngine = async (
   let defaultServing = servingOf(account);
   let defaultConfirmed = account.confirmed();
   let defaultSeveralStored = census().severalStored;
-  registerAccountScoped(account, serverDisposerScope, {
+  registerAccountScoped(account, engineScope, {
     name: "default-migration",
     reset(generation): void {
       const wasServing = defaultServing;
@@ -3681,7 +3682,7 @@ export const createEngine = async (
       }
     },
     account,
-    scope: serverDisposerScope,
+    scope: engineScope,
     now,
     pollTickMs: defaultIntervalMs(),
   });
@@ -3946,7 +3947,7 @@ export const createEngine = async (
   const userProfile = createUserProfileProvider({
     fetch: unadmittedRootGithub.getUserProfile,
     account,
-    scope: serverDisposerScope,
+    scope: engineScope,
   });
   /** The Mermaid render frame's document, built once from the web build's frame script. */
   /** The tokens of the asset URLs minted for PRs (`POST …/asset-urls`), this process's own. */
@@ -4011,7 +4012,7 @@ export const createEngine = async (
       failureTtlMs: VIEWER_LOGIN_BACKOFF_MS,
       maxEntries: 1,
     },
-    { account, scope: serverDisposerScope, now },
+    { account, scope: engineScope, now },
     () => "viewer",
   );
 
@@ -4059,7 +4060,7 @@ export const createEngine = async (
     () => recentPrs(unadmittedRootGithub, hostCapabilities()),
     {
       account,
-      scope: serverDisposerScope,
+      scope: engineScope,
       sessions: () => store.listSessions(unadmittedRootGithub.account.host().host),
       budget: unadmittedRootGithub.budget,
     },
@@ -4068,7 +4069,7 @@ export const createEngine = async (
   const searchPrs = createPrSearcher({
     github: unadmittedRootGithub,
     account,
-    scope: serverDisposerScope,
+    scope: engineScope,
     recents: cachedRecents,
     // The `yours` tier's cache key gains this so a `gh auth switch` mid-run
     // cannot serve one account's open PRs to another (search.ts's own doc).
@@ -4101,7 +4102,7 @@ export const createEngine = async (
   const browsePrs = createPrBrowser({
     github: unadmittedRootGithub,
     account,
-    scope: serverDisposerScope,
+    scope: engineScope,
     remote: (request) => unadmittedRootGithub.searchPrs(request, hostCapabilities()),
     budget: unadmittedRootGithub.budget,
   });
@@ -4158,7 +4159,7 @@ export const createEngine = async (
     alwaysAvailable: () => loadWellKnownBots(hostProfile.web),
     account,
     accountOf: (session) => ctxOf(session).account,
-    scope: serverDisposerScope,
+    scope: engineScope,
   });
   /** What an artifact route reads a GitHub PR through: its operations and the account serving it. */
   const artifactReadOf = (change: RouteChange, commit: string): ArtifactRead => {
@@ -4966,12 +4967,12 @@ export const createEngine = async (
       if (entry.session.commitsPaging === "loading") entry.session.commitsPaging = "failed";
     }
   };
-  registerAccountScoped(account, serverDisposerScope, {
+  registerAccountScoped(account, engineScope, {
     name: "serverControllers",
     reset: () => resetControllers(identities.default),
   });
   eachPinnedContext((ctx) =>
-    registerAccountScoped(ctx.account, serverDisposerScope, {
+    registerAccountScoped(ctx.account, engineScope, {
       name: "serverControllers",
       reset: () => resetControllers(ctx),
     }),
@@ -4986,12 +4987,12 @@ export const createEngine = async (
       if (hold.writer === ctx.account) mergesInFlight.delete(key);
     }
   };
-  registerAccountScoped(account, serverDisposerScope, {
+  registerAccountScoped(account, engineScope, {
     name: "mergesInFlight",
     reset: () => resetMergesInFlight(identities.default),
   });
   eachPinnedContext((ctx) =>
-    registerAccountScoped(ctx.account, serverDisposerScope, {
+    registerAccountScoped(ctx.account, engineScope, {
       name: "mergesInFlight",
       reset: () => resetMergesInFlight(ctx),
     }),
@@ -5121,7 +5122,7 @@ export const createEngine = async (
     }
     return true;
   };
-  serverDisposerScope.add(
+  engineScope.add(
     account.onChange(({ generation }) => {
       const alreadyPublished =
         defaultMigration?.generation === generation ? defaultMigration.keys : undefined;
@@ -5151,7 +5152,7 @@ export const createEngine = async (
         });
     });
   };
-  serverDisposerScope.add(followLoginRename(identities.default));
+  engineScope.add(followLoginRename(identities.default));
   eachPinnedContext(followLoginRename);
   // A pinned identity's account revision moves independently of the default's (keychain retry,
   // sign-in, generation bump); tell every PR tab currently served by it to re-read its acting
@@ -5181,7 +5182,7 @@ export const createEngine = async (
 
   // A removed user's context retires: its sessions lose their viewer slices and leave memory,
   // so their next request answers 409 account-changed.
-  serverDisposerScope.add(
+  engineScope.add(
     identities.onRetired((ctx) => {
       dropViewerSlices(ctx);
       // Its PRs' per-PR controllers too: a context already signed out retires with no
@@ -8232,7 +8233,7 @@ export const createEngine = async (
     if (closed) return;
     closed = true;
     stop();
-    serverDisposerScope.dispose();
+    engineScope.dispose();
     unsubscribeReplay();
     lastCompletedFingerprints.clear();
     rollupRefreshFailing.clear();

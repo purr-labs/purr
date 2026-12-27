@@ -586,8 +586,8 @@ export const startServer = async ({
   providers = new Map(),
   ...engineOptions
 }: StartServerOptions): Promise<PurrServer> => {
-  /** What the process has once is held here; what is one host's, by its engine's own scope. */
-  const serverDisposerScope = createDisposerScope();
+  /** What the server has once lives in this scope; what is one host's, in its engine's own. */
+  const serverScope = createDisposerScope();
   mkdirSync(store.stateDir(), { recursive: true });
   loadWhitespaceMode();
 
@@ -597,12 +597,12 @@ export const startServer = async ({
       outbound: createOutbound({
         fetch: globalThis.fetch,
         now: () => Date.now(),
-        scope: serverDisposerScope,
+        scope: serverScope,
       }),
       cache: createTtlCache({
         now: () => Date.now(),
         dir: join(getCacheDir(), "dependencies"),
-        scope: serverDisposerScope,
+        scope: serverScope,
       }),
       now: () => Date.now(),
     });
@@ -610,7 +610,7 @@ export const startServer = async ({
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: each provider's own insight service, made once
   const providerDependencyInsight = new Map<string, InsightService>();
   for (const [provider, registration] of providers) {
-    const own = registration.dependencyInsight?.(serverDisposerScope);
+    const own = registration.dependencyInsight?.(serverScope);
     if (own) providerDependencyInsight.set(provider, own);
   }
   /** Where `change`'s package facts come from: its provider's own, else the public sources. */
@@ -621,10 +621,9 @@ export const startServer = async ({
   // Publish through THIS server's broker rather than the module-level fan-out, so an
   // event never reaches a different server's clients. Several servers share one process
   // in the test suite, and cross-server bleed there is a debugging tax we have already paid.
-  const highlightService =
-    explicitHighlightService ?? new HighlightService({ scope: serverDisposerScope });
+  const highlightService = explicitHighlightService ?? new HighlightService({ scope: serverScope });
   const highlightSides = createHighlightSides(highlightService, undefined, {
-    scope: serverDisposerScope,
+    scope: serverScope,
   });
   // Move detection's symbol pre-pass reads outlines through the same
   // highlight service, at background priority, with bounded concurrency.
@@ -637,7 +636,7 @@ export const startServer = async ({
       publish: (event, change) => eventBroker.publishMoveIndexUpdated(change, event),
       outlinesFor: outlinesForMoves,
       outlineVersion: OUTLINE_VERSION,
-      scope: serverDisposerScope,
+      scope: serverScope,
     });
   const owners = explicitOwners ?? createPrOwners();
 
@@ -655,12 +654,12 @@ export const startServer = async ({
   /** The operation ids this server's writes are sent under, for GitHub's PRs and local changes. */
   const operations = createChangeOperations({
     owners,
-    scope: serverDisposerScope,
+    scope: serverScope,
     unresolved: (ledger) => localChanges.needsRecovery(ledger),
   });
   // PR artifacts (spec §5.3): shared caches of successful provider data, loaded as the serving
   // account; the page store is byte-bounded across PRs.
-  const artifacts = createArtifactService({ scope: serverDisposerScope });
+  const artifacts = createArtifactService({ scope: serverScope });
   /** The handlers any provider's change is served through, one set for every change. */
   const services = createChangeServices({
     moves: moveService,
@@ -669,7 +668,7 @@ export const startServer = async ({
     artifacts,
     insightFor: dependencyInsightFor,
     outlineFor: explicitOutlineFor,
-    scope: serverDisposerScope,
+    scope: serverScope,
   });
   /** The changes local providers serve, which no account, identity or host takes part in. */
   const localChanges = createLocalChanges({
@@ -679,7 +678,7 @@ export const startServer = async ({
     owners,
     operations,
     events: eventBroker,
-    scope: serverDisposerScope,
+    scope: serverScope,
     now,
   });
 
@@ -1086,7 +1085,7 @@ export const startServer = async ({
   // they were started for (tests close and discard many servers over a run).
   server.on("close", () => {
     engine.close();
-    serverDisposerScope.dispose();
+    serverScope.dispose();
   });
   if (storage) server.on("close", () => storage.dispose());
   server.on("close", () => void moveService.terminate());
