@@ -291,7 +291,7 @@ describe("Settings → AI", () => {
     fireEvent.click(button("Save model"));
     await waitFor(() =>
       expect(server.of("PUT", "settings")[0]?.body).toEqual({
-        models: { anthropic: "anthropic-2" },
+        choices: { anthropic: { model: "anthropic-2" } },
       }),
     );
     await waitFor(() => expect(button("Remove key").disabled).toBe(false));

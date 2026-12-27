@@ -39,11 +39,19 @@ const vendor = z.enum(AI_VENDORS);
 
 const agent = z.enum(AI_AGENTS);
 
-const provider = z.union([vendor, agent]);
+const provider = z.enum([...AI_VENDORS, ...AI_AGENTS]);
 
 const settingsBody = z.strictObject({
   provider: provider.nullable().optional(),
-  models: z.partialRecord(vendor, z.string()).optional(),
+  choices: z
+    .partialRecord(
+      provider,
+      z.strictObject({
+        model: z.string().nullable().optional(),
+        effort: z.string().nullable().optional(),
+      }),
+    )
+    .optional(),
   agents: z
     .partialRecord(
       agent,

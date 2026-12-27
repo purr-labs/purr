@@ -224,7 +224,8 @@ const ApiDetail = ({
   inUse: boolean;
   keyStorage: AiSettingsPayload["keyStorage"];
 }): ReactNode => {
-  const { id, name, keySet, model, models } = info;
+  const { id, name, keySet, models } = info;
+  const model = info.model ?? models[0] ?? "";
   const change = useChangeAiSettings();
   const [draft, setDraft] = useState(model);
   const keyField = useId();
@@ -247,7 +248,10 @@ const ApiDetail = ({
   };
   const saveModel = (event: FormEvent): void => {
     event.preventDefault();
-    change.mutate({ kind: "settings", body: { models: { [id]: draft.trim() } } });
+    change.mutate({
+      kind: "settings",
+      body: { choices: { [id]: { model: draft.trim() || null } } },
+    });
   };
   return (
     <div className={detailClass}>

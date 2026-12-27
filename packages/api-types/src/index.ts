@@ -5823,6 +5823,23 @@ export type AiAgentId = (typeof AI_AGENTS)[number];
 
 export type AiProviderId = AiVendor | AiAgentId;
 
+/** How much thought a model asked over an API gives an answer. An agent has names of its own. */
+export const AI_EFFORTS = ["low", "medium", "high"] as const;
+
+/** Who answers. A model or effort that is null is the provider's own setting. */
+export interface AiAnswerer {
+  provider: AiProviderId;
+  model: string | null;
+  effort: string | null;
+}
+
+/** What is chosen for one provider: null for its own setting, and what is left out stays. */
+export interface AiChoice {
+  /** Another one of an agent's puts its effort back to its own setting, unless that is given. */
+  model?: string | null;
+  effort?: string | null;
+}
+
 /** One provider in Settings → AI that answers over an API. */
 export interface AiApiInfo {
   kind: "api";
@@ -5830,8 +5847,9 @@ export interface AiApiInfo {
   name: string;
   /** Whether a key is saved. The key itself never comes back. */
   keySet: boolean;
-  /** The model it is asked for. */
-  model: string;
+  /** The model and effort chosen for it; null for purr's own choice. */
+  model: string | null;
+  effort: string | null;
   /** Models to suggest, purr's own choice first; any other name may be typed. */
   models: string[];
 }
@@ -5856,6 +5874,9 @@ export interface AiAgentInfo {
   checkedWith: string | null;
   /** Whether the user confirmed this very command. */
   confirmed: boolean;
+  /** The model and effort chosen for it; null for the agent's own setting. */
+  model: string | null;
+  effort: string | null;
 }
 
 export type AiProviderInfo = AiApiInfo | AiAgentInfo;
@@ -5879,8 +5900,8 @@ export interface AiChosenPayload {
 export interface AiSettingsBody {
   /** One that can be asked, with its key saved or its command confirmed, or nobody. */
   provider?: AiProviderId | null;
-  /** A model for each provider named; empty for purr's own choice. */
-  models?: Partial<Record<AiVendor, string>>;
+  /** The model and effort of each provider named, in use or not. */
+  choices?: Partial<Record<AiProviderId, AiChoice>>;
   agents?: Partial<Record<AiAgentId, AiAgentChange>>;
 }
 

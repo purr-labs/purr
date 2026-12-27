@@ -6,9 +6,9 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import type { AiAgentId, AiAgentInfo } from "@purr/api-types";
+import type { AiAgentId, AiAgentInfo, AiAnswerer, AiChoice } from "@purr/api-types";
 
-import { tryProvider } from "../src/ai/providers/provider.ts";
+import { tryProvider, type AiProvider } from "../src/ai/providers/provider.ts";
 import { AiRefusedError } from "../src/ai/refusal.ts";
 import { createAiSettings, type AiSettings } from "../src/ai/settings.ts";
 import type { JsonFileSystem } from "../src/jsonFileStore.ts";
@@ -46,6 +46,12 @@ const apiOf = async (settings: AiSettings) => {
   return { ...payload, providers: payload.providers.filter((one) => one.kind === "api") };
 };
 
+/** Who answers with the settings as they are. */
+const chosenProvider = async (settings: AiSettings): Promise<AiProvider | null> => {
+  const answerer = settings.answerer();
+  return answerer && (await settings.provider(answerer));
+};
+
 const agentOf = async (settings: AiSettings, id: AiAgentId): Promise<AiAgentInfo> => {
   const { providers } = await settings.payload();
   const found = providers.find((one) => one.kind === "agent" && one.id === id);
@@ -67,8 +73,9 @@ void test("nothing is set up, written or asked of the keychain until the user do
       ["openai", false],
     ],
   );
-  for (const { model, models } of payload.providers) assert.equal(model, models[0]);
-  assert.equal(await settings.provider(), null);
+  for (const { model, effort } of payload.providers)
+    assert.deepEqual([model, effort], [null, null]);
+  assert.equal(await chosenProvider(settings), null);
   assert.equal(existsSync(dir), false);
   assert.deepEqual(keychain?.calls, []);
 });
@@ -85,7 +92,10 @@ void test("the first key chooses its provider; it is kept out of the file and th
   assert.equal(statSync(join(dir, "ai.json")).mode & 0o777, 0o600);
   // Another purr, or this one started again.
   assert.deepEqual(await apiOf(open()), payload);
-  assert.equal((await open().provider())?.name, `Anthropic (${payload.providers[0]?.model})`);
+  assert.equal(
+    (await chosenProvider(open()))?.name,
+    `Anthropic (${payload.providers[0]?.models[0]})`,
+  );
 });
 
 void test("without a keychain the key is in a file only the user can read, and it says so", async (t) => {
@@ -93,15 +103,15 @@ void test("without a keychain the key is in a file only the user can read, and i
   await settings.setKey("anthropic", KEY);
   assert.equal((await apiOf(settings)).keyStorage, "file");
   assert.equal(statSync(join(dir, "credentials.json")).mode & 0o777, 0o600);
-  assert.ok(await settings.provider());
+  assert.ok(await chosenProvider(settings));
 });
 
 void test("a provider stands until its key is replaced or removed, by any purr", async (t) => {
   const { settings, open } = setUp(t);
   await settings.setKey("anthropic", KEY);
-  const first = await settings.provider();
+  const first = await chosenProvider(settings);
   assert.equal(first?.stands(), true);
-  await settings.update({ models: { anthropic: "claude-haiku-5-5" } });
+  await settings.update({ choices: { anthropic: { model: "claude-haiku-5-5" } } });
   await settings.setKey("openai", "sk-proj-0123456789012345");
   await settings.update({ provider: "openai" });
   assert.equal(first.stands(), true, "a conversation goes on with who it started with");
@@ -109,14 +119,14 @@ void test("a provider stands until its key is replaced or removed, by any purr",
   await open().setKey("anthropic", OTHER);
   assert.equal(first.stands(), false);
   await settings.update({ provider: "anthropic" });
-  const second = await settings.provider();
+  const second = await chosenProvider(settings);
   assert.equal(second?.name, "Anthropic (claude-haiku-5-5)");
   assert.equal(second.stands(), true);
 
   await open().removeKey("anthropic");
   assert.equal(second.stands(), false);
   assert.equal((await apiOf(settings)).provider, null, "nobody is chosen for the user");
-  assert.equal(await settings.provider(), null);
+  assert.equal(await chosenProvider(settings), null);
 });
 
 void test("a replaced or removed key is gone from the store", async (t) => {
@@ -140,7 +150,11 @@ void test("what cannot be a key, a model or a choice is refused, never repeating
     [() => settings.setKey("anthropic", "short"), /not an API key/],
     [() => settings.setKey("anthropic", "sk-ant-api03 with spaces 0123"), /not an API key/],
     [() => settings.setKey("anthropic", "sk-ant-api03-é0123456789012345"), /not an API key/],
-    [() => settings.update({ models: { openai: "gpt 6\n" } }), /model/],
+    [() => settings.update({ choices: { openai: { model: "gpt 6\n" } } }), /model/],
+    [() => settings.update({ choices: { openai: { model: "a b" } } }), /model/],
+    [() => settings.update({ choices: { copilot: { model: "m".repeat(101) } } }), /model/],
+    [() => settings.update({ choices: { openai: { effort: "huge" } } }), /effort/],
+    [() => settings.update({ choices: { copilot: { effort: "a b" } } }), /effort/],
     [() => settings.update({ provider: "openai" }), /key/],
   ];
   for (const [ask, expected] of cases) {
@@ -174,7 +188,7 @@ void test("a key half saved is not used, and the one before it stands", async (t
     const { dir, open } = setUp(t, { keychain: null });
     const settings = open();
     await settings.setKey("anthropic", KEY);
-    const before = await settings.provider();
+    const before = await chosenProvider(settings);
     const full = createAiSettings({ dir, keychain: null, fs: losing(fails) });
     await assert.rejects(full.setKey("anthropic", OTHER), /ENOSPC/);
     assert.equal(before?.stands(), true);
@@ -191,7 +205,7 @@ void test("a key half removed is not used, and goes with the next change", async
   const { dir, keychain, settings } = setUp(t);
   assert.ok(keychain);
   await settings.setKey("anthropic", KEY);
-  const before = await settings.provider();
+  const before = await chosenProvider(settings);
   // purr started again, with a keychain that lets nothing be changed.
   const refusing = createFakeBunSecrets({ data: keychain.data });
   refusing.failWith = new Error("User interaction is not allowed");
@@ -234,7 +248,7 @@ void test("a key replaced while its provider was being made is not sent", async 
   t.mock.method(console, "error", () => {});
   const { settings, open, requests } = setUp(t, { rounds: [{ text: "OK" }] });
   await settings.setKey("anthropic", KEY);
-  const provider = await settings.provider();
+  const provider = await chosenProvider(settings);
   assert.ok(provider);
   await open().setKey("anthropic", OTHER);
   assert.deepEqual(await tryProvider(provider), {
@@ -254,13 +268,141 @@ void test("where keys are kept is told as it is now, whichever purr changed it",
   assert.equal((await apiOf(settings)).keyStorage, "file");
 });
 
-void test("an empty model goes back to purr's own", async (t) => {
+void test("each provider remembers its own model and effort; null is its own setting", async (t) => {
+  const { settings, open } = setUp(t);
+  await settings.setKey("anthropic", KEY);
+  await settings.update({
+    provider: "copilot",
+    choices: {
+      copilot: { model: "a[1m]", effort: "high" },
+      anthropic: { model: "claude-sonnet-5-6", effort: "low" },
+    },
+  });
+  const copilot = { provider: "copilot", model: "a[1m]", effort: "high" };
+  assert.deepEqual(settings.answerer(), copilot);
+  await settings.update({ provider: "anthropic" });
+  assert.deepEqual(settings.answerer(), {
+    provider: "anthropic",
+    model: "claude-sonnet-5-6",
+    effort: "low",
+  });
+  await settings.update({ provider: "copilot" });
+  assert.deepEqual(open().answerer(), copilot);
+  assert.deepEqual(
+    [(await agentOf(settings, "copilot")).model, (await agentOf(settings, "copilot")).effort],
+    ["a[1m]", "high"],
+  );
+  // What is left out stays.
+  await settings.update({ choices: { copilot: { effort: "low" } } });
+  assert.deepEqual(settings.answerer(), { provider: "copilot", model: "a[1m]", effort: "low" });
+  await settings.update({
+    provider: "anthropic",
+    choices: { anthropic: { model: null, effort: null } },
+  });
+  const { models, model, effort } = (await apiOf(settings)).providers[0] ?? {};
+  assert.deepEqual([model, effort], [null, null]);
+  // An API has no setting of its own: purr says which.
+  assert.deepEqual(settings.answerer(), {
+    provider: "anthropic",
+    model: models?.[0],
+    effort: "medium",
+  });
+});
+
+/** `ai.json` with a feature answered by another than everything else, as a later purr sets it. */
+const walkBy = (dir: string, answerer: AiAnswerer): void => {
+  const file = join(dir, "ai.json");
+  const saved: Record<string, unknown> = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...saved, features: { walk: answerer } }));
+};
+
+const TERRA: AiAnswerer = { provider: "openai", model: "gpt-6.1-terra", effort: "low" };
+
+void test("a feature's own answerer wins, and an unrelated change keeps it", async (t) => {
+  const { dir, settings, open } = setUp(t);
+  await settings.setKey("anthropic", KEY);
+  await settings.setKey("openai", "sk-proj-0123456789012345");
+  walkBy(dir, TERRA);
+  const later = open();
+  assert.deepEqual(later.answerer("walk"), TERRA);
+  assert.equal(later.answerer("ask")?.provider, "anthropic");
+  assert.equal((await later.provider(TERRA))?.name, "OpenAI (gpt-6.1-terra)");
+  await later.update({ choices: { openai: { model: "gpt-6-luna" } } });
+  assert.deepEqual(open().answerer("walk"), TERRA);
+});
+
+void test("a feature whose provider lost its key is not answered by another", async (t) => {
+  const { dir, settings, open } = setUp(t);
+  await settings.setKey("anthropic", KEY);
+  await settings.setKey("openai", "sk-proj-0123456789012345");
+  walkBy(dir, TERRA);
+  await open().removeKey("openai");
+  assert.deepEqual(open().answerer("walk"), TERRA);
+  assert.equal(await open().provider(TERRA), null);
+});
+
+void test("another command forgets the agent's model and effort", async (t) => {
   const { settings } = setUp(t);
-  const own = (await apiOf(settings)).providers[0]?.model;
-  await settings.update({ models: { anthropic: "claude-next" } });
-  assert.equal((await apiOf(settings)).providers[0]?.model, "claude-next");
-  await settings.update({ models: { anthropic: "" } });
-  assert.equal((await apiOf(settings)).providers[0]?.model, own);
+  const chosen = async () => {
+    const { model, effort } = await agentOf(settings, "codex");
+    return [model, effort];
+  };
+  await settings.update({ choices: { codex: { model: "a", effort: "high" } } });
+  const { command } = await agentOf(settings, "codex");
+  await settings.update({ agents: { codex: { confirmed: command } } });
+  assert.deepEqual(await chosen(), ["a", "high"]);
+  await settings.update({ agents: { codex: { command: "mine", confirmed: "mine" } } });
+  assert.deepEqual(await chosen(), [null, null]);
+  await settings.update({ choices: { codex: { model: "b" } } });
+  await settings.update({ agents: { codex: { command: " mine " } } });
+  assert.deepEqual(await chosen(), ["b", null], "the same command as before");
+  await settings.update({ agents: { codex: { command: "" } } });
+  assert.deepEqual(await chosen(), [null, null]);
+});
+
+void test("another model of an agent goes with its own effort, unless one is named", async (t) => {
+  const { settings } = setUp(t);
+  await settings.setKey("openai", "sk-proj-0123456789012345");
+  const after = async (id: "codex" | "openai", choice: AiChoice) => {
+    await settings.update({ provider: id, choices: { [id]: choice } });
+    const { model, effort } = settings.answerer() ?? {};
+    return [model, effort];
+  };
+  assert.deepEqual(await after("codex", { model: "large", effort: "high" }), ["large", "high"]);
+  assert.deepEqual(await after("codex", { model: "large" }), ["large", "high"]);
+  assert.deepEqual(await after("codex", { model: "small" }), ["small", null]);
+  assert.deepEqual(await after("codex", { model: "large", effort: "low" }), ["large", "low"]);
+  assert.deepEqual(await after("codex", { model: null }), [null, null]);
+  // Every model over an API takes the same ones.
+  await after("openai", { model: "gpt-6-luna", effort: "low" });
+  assert.deepEqual(await after("openai", { model: "gpt-6.3-astra" }), ["gpt-6.3-astra", "low"]);
+});
+
+void test("whyNot says what is missing", async (t) => {
+  const { settings } = setUp(t);
+  assert.match(settings.whyNot("anthropic") ?? "", /No API key is saved for Anthropic/);
+  assert.match(settings.whyNot("antigravity") ?? "", /Confirm the command/);
+  assert.match(settings.whyNot("custom") ?? "", /Enter a command/);
+  assert.match(settings.whyNot("custom-2") ?? "", /does not know/);
+  await settings.setKey("anthropic", KEY);
+  assert.equal(settings.whyNot("anthropic"), null);
+  assert.equal(settings.whyNot("codex"), null);
+});
+
+void test("the keys of settings from before this version are removed, and nothing else is kept", async (t) => {
+  const { dir, settings, open } = setUp(t, { keychain: null });
+  await settings.setKey("anthropic", KEY);
+  const file = join(dir, "ai.json");
+  const { keys }: { keys: Record<string, string> } = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(
+    file,
+    JSON.stringify({ version: 1, provider: "anthropic", models: {}, keys, leftover: [] }),
+  );
+  const later = open();
+  assert.equal(later.answerer(), null);
+  assert.equal((await apiOf(later)).providers[0]?.keySet, false);
+  await later.setKey("openai", "sk-proj-0123456789012345");
+  assert.doesNotMatch(filesOf(dir), /sk-ant/);
 });
 
 void test("a keychain that refuses is told as such, changes nothing, and is asked again", async (t) => {
@@ -272,12 +414,12 @@ void test("a keychain that refuses is told as such, changes nothing, and is aske
   const refusing = createFakeBunSecrets({ data: keychain.data });
   const later = createAiSettings({ dir, keychain: refusing });
   refusing.failWith = new Error("User interaction is not allowed");
-  await assert.rejects(later.provider(), refusedAs("ai-keychain"));
+  await assert.rejects(chosenProvider(later), refusedAs("ai-keychain"));
   await assert.rejects(later.setKey("anthropic", OTHER), refusedAs("ai-keychain"));
   assert.equal((await apiOf(later)).provider, "anthropic");
-  const before = await settings.provider();
+  const before = await chosenProvider(settings);
   refusing.failWith = undefined;
-  assert.ok(await later.provider());
+  assert.ok(await chosenProvider(later));
   assert.equal(before?.stands(), true, "the key in use was not replaced");
 });
 
@@ -285,10 +427,10 @@ void test("a newer purr's settings are left alone", async (t) => {
   const { dir, settings } = setUp(t);
   await settings.setKey("anthropic", KEY);
   const file = join(dir, "ai.json");
-  const newer = JSON.stringify({ version: 2, provider: "someone" });
+  const newer = JSON.stringify({ version: 3, provider: "someone" });
   writeFileSync(file, newer);
   assert.equal((await apiOf(settings)).provider, null);
-  assert.equal(await settings.provider(), null);
+  assert.equal(await chosenProvider(settings), null);
   for (const change of [
     () => settings.update({ provider: null }),
     () => settings.setKey("anthropic", OTHER),
@@ -326,7 +468,7 @@ void test("an agent held to purr's tools can be chosen as it is, any other once 
   await settings.update({ provider: "claude-code" });
   assert.equal((await settings.payload()).provider, "claude-code");
   assert.deepEqual(settings.chosen(), { id: "claude-code", name: "Claude Code" });
-  assert.equal((await settings.provider())?.name, "Claude Code");
+  assert.equal((await chosenProvider(settings))?.name, "Claude Code");
 
   const { command, restricted, confirmed, checkedWith } = await agentOf(settings, "antigravity");
   assert.deepEqual([restricted, confirmed, checkedWith], [false, false, null]);
@@ -341,7 +483,7 @@ void test("an agent held to purr's tools can be chosen as it is, any other once 
     provider: "antigravity",
     agents: { antigravity: { confirmed: command } },
   });
-  assert.equal((await open().provider())?.name, "Antigravity");
+  assert.equal((await chosenProvider(open()))?.name, "Antigravity");
 });
 
 void test("another command needs its own confirmation, whoever is chosen", async (t) => {
@@ -419,7 +561,7 @@ void test("a command another purr sets while the one shown is being tested is no
 void test("another model than the one shown is not tested in its place", async (t) => {
   const { settings, requests } = setUp(t, { rounds: [{ text: "OK" }] });
   await settings.setKey("anthropic", KEY);
-  await settings.update({ models: { anthropic: "theirs" } });
+  await settings.update({ choices: { anthropic: { model: "theirs" } } });
   assert.deepEqual(await settings.test("anthropic", "shown"), {
     ok: false,
     message: "The model was changed in another window. Look at it again first.",
@@ -464,12 +606,12 @@ void test("an agent that is not confirmed is never started, chosen or not", asyn
     file,
     JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), provider: "custom" }),
   );
-  assert.equal(await settings.provider(), null);
+  assert.equal(await chosenProvider(settings), null);
   assert.equal((await settings.payload()).provider, null);
   assert.equal(settings.chosen(), null);
   assert.equal(existsSync(ran), false);
   // Changing something else is no reason to refuse.
-  await settings.update({ models: { openai: "gpt-7" } });
+  await settings.update({ choices: { openai: { model: "gpt-7" } } });
 });
 
 void test("a provider starts the command that was confirmed, whatever is set since", async (t) => {
@@ -478,7 +620,7 @@ void test("a provider starts the command that was confirmed, whatever is set sin
   const touching = (name: string): string => `/bin/sh -c "touch ${ran}-${name}"`;
   const custom = { command: touching("first"), confirmed: touching("first") };
   await settings.update({ provider: "custom", agents: { custom } });
-  const provider = await settings.provider();
+  const provider = await chosenProvider(settings);
   assert.ok(provider);
   await settings.update({ provider: null });
   await settings.update({ agents: { custom: { command: touching("second") } } });
@@ -493,7 +635,7 @@ void test("a stop does not wait for the user's shell to say where programs are",
     path: () => new Promise(() => {}),
   });
   await settings.update({ provider: "claude-code" });
-  const session = (await settings.provider())?.open({ instructions: "", tools: [] });
+  const session = (await chosenProvider(settings))?.open({ instructions: "", tools: [] });
   assert.ok(session);
   const before = performance.now();
   for await (const event of session.turn({ prompt: "Hi?", signal: AbortSignal.timeout(50) })) {
