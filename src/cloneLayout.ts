@@ -85,18 +85,20 @@ const entryAt = (path: string): Stats | null => {
   }
 };
 
-/** The directories right in `dir`, links not followed; none when there is no such directory. */
-const subdirectories = (dir: string): string[] => {
-  if (!entryAt(dir)?.isDirectory()) return [];
-  return readdirSync(dir, { withFileTypes: true })
+/** The directories right in `dir`, which may be a link itself; a link in it is none of them. */
+const directoriesIn = (dir: string): string[] =>
+  readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => join(dir, entry.name));
-};
 
-/** `subdirectories`, none for a directory that cannot be read. */
-const readableSubdirectories = (dir: string): string[] => {
+/** `directoriesIn`; none when `dir` is a link or no directory. */
+const subdirectories = (dir: string): string[] =>
+  entryAt(dir)?.isDirectory() ? directoriesIn(dir) : [];
+
+/** `directoriesIn`; none when `dir` cannot be read or is not there. */
+const readableDirectoriesIn = (dir: string): string[] => {
   try {
-    return subdirectories(dir);
+    return directoriesIn(dir);
   } catch {
     return [];
   }
@@ -199,11 +201,11 @@ export interface ClonePlace {
 /**
  * Every directory under both roots that is at some repository's place, whatever it holds: no
  * link, and the inside of a clone too when it has that shape. A nested one follows the one it
- * is in.
+ * is in. A root may be a link itself, to a bigger disk for example.
  */
 export const placesOnDisk = (): ClonePlace[] =>
   Object.values(cloneRoots())
-    .flatMap((root) => directoriesInside(root, 0, readableSubdirectories))
+    .flatMap((root) => directoriesInside(root, 0, readableDirectoriesIn))
     .flatMap((dir) => {
       const id = cloneIdAt(dir);
       return id ? [{ dir, id }] : [];

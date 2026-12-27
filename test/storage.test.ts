@@ -1467,6 +1467,34 @@ void test("with the cache inside the state dir, only clones under either root ca
   assert.throws(() => assertEvictable(apart, new Set()), /overlaps the state dir/);
 });
 
+void test("a cache whose repos directory is a link is listed, evicted and reaped like any other", async (t) => {
+  const { cache } = useTempDirs(t);
+  symlinkSync(tmpDir(t, "purr-disk-"), join(cache, "repos"));
+  const idle = makeClone(cache, "octo", "smoke", daysAgo(40));
+  const outer = makeIdleAt(clonePlaces(OUTER).usual);
+  const inner = makeClone(cache, "corp", "tools/cli", daysAgo(1));
+  const leftover = makeEvictingLeftover(cache, "octo", "stale");
+  writeFileSync(join(leftover, "pack"), "x".repeat(100_000));
+
+  const { repos, totalBytes } = scanCache();
+  assert.deepEqual(reposOf(planEvictionAll({ repos, totalBytes }, new Set()).evict).toSorted(), [
+    "corp/tools/cli",
+    "octo/smoke",
+  ]);
+  assert.equal(
+    totalBytes,
+    [idle, outer, leftover].reduce((sum, dir) => sum + sizeOfDir(dir), 0),
+  );
+  assert.throws(() => assertEvictable(outer, new Set()), /may contain another clone/);
+
+  const result = await createStorageJanitorScoped().gc({ idleDays: 30 });
+  assert.deepEqual([reposOf(result.evicted), result.failed], [["octo/smoke"], []]);
+  assert.deepEqual(
+    [idle, leftover, outer, inner].map((dir) => existsSync(dir)),
+    [false, false, true, true],
+  );
+});
+
 void test("assertEvictable refuses a clone reached through a link in the cache", (t) => {
   const { cache } = useTempDirs(t);
   const dir = makeClone(cache, "octo", "smoke", daysAgo(40));

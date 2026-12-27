@@ -21,6 +21,9 @@ import {
   clonePlaces,
   clonesOnDisk,
   containsOtherClone,
+  isCloneSlot,
+  isWhereItsPathSays,
+  placesOnDisk,
   type CloneId,
 } from "../src/cloneLayout.ts";
 import { isManagedCloneDir } from "../src/hostStorage.ts";
@@ -375,6 +378,27 @@ void test("clonesOnDisk finds purr's clones under both roots, and nothing inside
   );
   assert.equal(containsOtherClone(real), false, "a clone's own directories are not clones");
   assert.equal(containsOtherClone(join(cache, "repos", "octo", "linked")), false);
+});
+
+void test("a clone root may itself be a link: its clones are found, and nested ones still seen", (t) => {
+  const cache = useCache(t);
+  for (const root of ["repos", "_clones"]) {
+    const elsewhere = join(cache, "..", `disk-${root}`);
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, join(cache, root));
+  }
+  const outer = makeBareSlot(clonePlaces(OUTER).usual);
+  const inner = makeBareSlot(clonePlaces(INNER).usual);
+  const apart = makeBareSlot(clonePlaces(INNER).separate);
+  assert.deepEqual(
+    placesOnDisk()
+      .filter(isCloneSlot)
+      .map(({ dir }) => dir),
+    [outer, inner, apart],
+  );
+  assert.deepEqual([outer, inner, apart].map(containsOtherClone), [true, false, false]);
+  assert.ok([outer, inner, apart].every(isWhereItsPathSays));
+  assert.equal(cloneDirFor(OUTER), outer);
 });
 
 void test("two processes creating the pair at once end with two whole clones", async (t) => {
