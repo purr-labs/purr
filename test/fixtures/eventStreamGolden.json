@@ -1,0 +1,193 @@
+[
+  {
+    "step": "connect",
+    "events": [
+      {
+        "event": "hello",
+        "data": {
+          "bootId": "<n>"
+        }
+      }
+    ]
+  },
+  {
+    "step": "open the PR; the first poll finds it moved",
+    "events": [
+      {
+        "event": "status-changed",
+        "data": {
+          "locator": "github:github.com:octo/smoke#1"
+        }
+      },
+      {
+        "event": "review-changed",
+        "data": {
+          "locator": "github:github.com:octo/smoke#1"
+        }
+      }
+    ]
+  },
+  {
+    "step": "mark a file",
+    "events": [
+      {
+        "event": "review-published",
+        "data": {
+          "locator": "github:github.com:octo/smoke#1",
+          "stamp": {
+            "epoch": "<n>",
+            "revision": "<n>"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "step": "queue a comment while offline",
+    "events": []
+  },
+  {
+    "step": "reconnect",
+    "events": [
+      {
+        "event": "review-changed",
+        "data": {
+          "locator": "github:github.com:octo/smoke#1"
+        }
+      }
+    ]
+  },
+  {
+    "step": "refresh after a push",
+    "events": [
+      {
+        "event": "review-published",
+        "data": {
+          "locator": "github:github.com:octo/smoke#1",
+          "stamp": {
+            "epoch": "<n>",
+            "revision": "<n>"
+          }
+        }
+      }
+    ],
+    "inAnyOrder": [
+      {
+        "event": "review-published",
+        "data": {
+          "locator": "github:github.com:octo/smoke#1",
+          "stamp": {
+            "epoch": "<n>",
+            "revision": "<n>"
+          }
+        }
+      },
+      {
+        "event": "review-published",
+        "data": {
+          "locator": "github:github.com:octo/smoke#1",
+          "stamp": {
+            "epoch": "<n>",
+            "revision": "<n>"
+          }
+        }
+      },
+      {
+        "event": "review-records-updated",
+        "data": {
+          "locator": "github:github.com:octo/smoke#1"
+        }
+      },
+      {
+        "event": "snapshot-changed",
+        "data": {
+          "locator": "github:github.com:octo/smoke#1",
+          "snapshotId": "<n>"
+        }
+      }
+    ]
+  },
+  {
+    "step": "merge",
+    "events": [
+      {
+        "event": "merge-operation",
+        "data": {
+          "locator": "github:github.com:octo/smoke#1",
+          "number": 1,
+          "opId": "<n>",
+          "clientToken": "tok-1",
+          "state": "submitting",
+          "origin": "ours",
+          "startedAt": "<n>",
+          "url": "https://github.com/octo/smoke/pull/1",
+          "requested": {
+            "action": "merge",
+            "method": "SQUASH",
+            "bypass": false
+          },
+          "target": "main",
+          "layers": null,
+          "acked": false,
+          "revision": "<n>"
+        }
+      },
+      {
+        "event": "merge-operation",
+        "data": {
+          "locator": "github:github.com:octo/smoke#1",
+          "number": 1,
+          "opId": "<n>",
+          "clientToken": "tok-1",
+          "state": "pending",
+          "origin": "ours",
+          "startedAt": "<n>",
+          "url": "https://github.com/octo/smoke/pull/1",
+          "requested": {
+            "action": "merge",
+            "method": "SQUASH",
+            "bypass": false
+          },
+          "target": "main",
+          "layers": null,
+          "acked": false,
+          "revision": "<n>"
+        }
+      }
+    ]
+  },
+  {
+    "step": "dismiss the merge's result",
+    "events": [
+      {
+        "event": "merge-operation",
+        "data": {
+          "locator": "github:github.com:octo/smoke#1",
+          "number": 1,
+          "opId": "<n>",
+          "clientToken": "tok-1",
+          "state": "merged",
+          "origin": "ours",
+          "startedAt": "<n>",
+          "url": "https://github.com/octo/smoke/pull/1",
+          "requested": {
+            "action": "merge",
+            "method": "SQUASH",
+            "bypass": false
+          },
+          "target": "main",
+          "result": {
+            "mergeCommitOid": "ffffffffffffffffffffffffffffffffffffffff"
+          },
+          "layers": null,
+          "acked": true,
+          "revision": "<n>"
+        }
+      }
+    ]
+  },
+  {
+    "step": "close the tab",
+    "events": []
+  }
+]
