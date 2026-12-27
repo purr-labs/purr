@@ -134,7 +134,7 @@ export interface PrOwners {
   leased(key: ChangeKey): boolean;
   /** Releases one PR: closing, drained, dropped, unlocked (spec §2.5 steps 1–4). */
   release(key: ChangeKey): Promise<void>;
-  /** Releases every held PR (server close). */
+  /** Releases every held PR (server close), waiting for each; one that fails is logged. */
   closeAll(): Promise<void>;
   /** Records the server's port in every held PR's owner file, and in every later one. */
   setPort(port: number): void;
@@ -591,7 +591,16 @@ export const createPrOwners = ({
     closeAll: async () => {
       closed = true;
       await Promise.allSettled(acquiring.values());
-      await Promise.all([...held.keys()].map(release));
+      // One that fails keeps none of the others from being waited for: what the caller lets go of
+      // next (its clones' protection) is still theirs until each is released.
+      const releasing = [...held].map(async ([key, { change }]) => {
+        try {
+          await release(key);
+        } catch (error) {
+          console.error(`purr: releasing ${changeName(change)} failed`, error);
+        }
+      });
+      await Promise.all(releasing);
     },
     onRelease: addReleaseListener,
     onAcquire: addAcquireListener,

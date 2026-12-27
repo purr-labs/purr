@@ -4,6 +4,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdirSync, rmSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { prApiPath, type BootPayload } from "@purr/api-types";
@@ -12,6 +13,7 @@ import { EventBroker } from "../src/events.ts";
 import { addEntry, loadOutbox } from "../src/outbox.ts";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
 import { pollerOf, startServer, type PurrServer, type StartServerOptions } from "../src/server.ts";
+import { ownerFileFor } from "../src/state.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./helpers/fakeGitHub.ts";
@@ -361,6 +363,28 @@ void test("closing releases every lock and leaves no timer or stream", async (t)
   const second = await start(t, githubWithPr1(t, headOid));
   const reopened = await fetch(`${second.pr}/session`);
   assert.equal(reopened.status, 200, await reopened.clone().text());
+});
+
+void test("a PR that cannot be let go does not keep a closing server from ending", async (t) => {
+  const stateDirectory = ownDirectories(t);
+  const { headOid } = seedPr1(t, stateDirectory);
+  const owners = createPrOwners();
+  const { pr, close } = await start(t, githubWithPr1(t, headOid), { owners });
+  assert.equal((await fetch(`${pr}/session`)).status, 200);
+  assert.deepEqual(owners.held(), ["octo/smoke#1"]);
+  // Its owner file is a directory now: the release that removes it fails.
+  const owner = ownerFileFor("octo/smoke", 1, HOST);
+  rmSync(owner);
+  mkdirSync(owner);
+  const logged = t.mock.method(console, "error", () => {});
+
+  // Its failure is told, and left to nobody: an unhandled rejection would fail the test.
+  await close();
+  assert.ok(
+    logged.mock.calls.some(
+      ({ arguments: [line] }) => line === "purr: releasing octo/smoke#1 failed",
+    ),
+  );
 });
 
 void test("closing stops the polling at once, while an answer is still being written", async (t) => {
