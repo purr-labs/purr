@@ -9,7 +9,6 @@ import {
   type AiStartBody,
   type AiStarted,
   type AiView,
-  type SessionPayload,
 } from "@purr/api-types";
 
 import { getSessionNow, settleComposer } from "./actions.ts";
@@ -27,11 +26,11 @@ import {
   type AskState,
 } from "./lib/askDrafts.ts";
 import { composerDraftKey } from "./lib/drafts.ts";
-import { commentKey, runExclusive } from "./lib/inflight.ts";
+import { askAiKey, commentKey, runExclusive } from "./lib/inflight.ts";
 import { selectionBounds } from "./lib/lineSelection.ts";
 import type { PrTab } from "./lib/prRef.ts";
 import { shownRevs, type SideRevs } from "./lib/rowRevs.ts";
-import { HEAD_SCOPE, scopeRevs } from "./lib/scope.ts";
+import { HEAD_SCOPE } from "./lib/scope.ts";
 import { activePanelId } from "./navRegistry.ts";
 import { actingOf, useActing, type ActingAnswer } from "./queries/acting.ts";
 import {
@@ -119,7 +118,11 @@ export const openQuestion = (
   if (pr) asksOf(pr).update((state) => ({ ...state, open: conversation, awaited: null }));
 };
 
-/** Sends `body` under the start id its question goes by until it is answered (`AskState.sent`). */
+/**
+ * Sends `body` under the start id its question goes by until it is answered (`AskState.sent`). The
+ * same question asked while that is under way waits for the same answer: of two requests one could
+ * be answered and the other fail, and what is left of that would be asked, and paid for, anew.
+ */
 const sendAs = async <Body extends object>(
   asks: Asks,
   conversation: string | null,
@@ -130,33 +133,39 @@ const sendAs = async <Body extends object>(
   const start = asks.now().sent[question] ?? crypto.randomUUID();
   asks.update((state) => withSent(state, question, start));
   const settle = (): void => asks.update((state) => withoutSent(state, question, start));
-  try {
-    const started = await send({ ...body, start });
-    settle();
-    return started;
-  } catch (error) {
-    if (isSpent(error)) settle();
-    throw error;
-  }
+  return await runExclusive(askAiKey(start), async () => {
+    try {
+      const started = await send({ ...body, start });
+      settle();
+      return started;
+    } catch (error) {
+      if (isSpent(error)) settle();
+      throw error;
+    }
+  });
 };
 
 type StartFrom = Pick<AiStart, "from" | "draft">;
 
-/** Sends a start; what it began is then shown, unless the reader asked or opened another since. */
-const begin = async (
+/**
+ * Shows the question that `asking` starts once it did, unless the reader asked or opened another
+ * after this click.
+ */
+const thenShown = async (asks: Asks, asking: () => Promise<AiStarted>): Promise<AiStarted> => {
+  const click = crypto.randomUUID();
+  asks.update((state) => ({ ...state, awaited: click }));
+  const started = await asking();
+  asks.update((state) =>
+    state.awaited === click ? { ...state, open: started.conversation, awaited: null } : state,
+  );
+  return started;
+};
+
+const begin = (
   { owner, binding, asks }: Asker,
   { body, ...rest }: StartFrom & Pick<AiStart, "snapshotId"> & { body: Omit<AiStartBody, "start"> },
 ): Promise<AiStarted> =>
-  await sendAs(asks, null, body, async (sent) => {
-    asks.update((state) => ({ ...state, awaited: sent.start }));
-    const started = await startAiConversation({ ...rest, owner, binding, body: sent });
-    asks.update((state) =>
-      state.awaited === sent.start
-        ? { ...state, open: started.conversation, awaited: null }
-        : state,
-    );
-    return started;
-  });
+  sendAs(asks, null, body, (sent) => startAiConversation({ ...rest, owner, binding, body: sent }));
 
 const askIn = (
   asker: Asker,
@@ -192,8 +201,10 @@ const ask = async (
   from: StartFrom,
 ): Promise<AiStarted> => {
   const asker = askerOf(askingTab());
-  const view = await aiViewShown(asker.owner, getSessionNow(), scope);
-  return await askIn(asker, subject, question, view, from);
+  return await thenShown(asker.asks, async () => {
+    const view = await aiViewShown(asker.owner, getSessionNow(), scope);
+    return await askIn(asker, subject, question, view, from);
+  });
 };
 
 /** Says why nothing was sent; how it goes with what was is shown where it was asked. */
@@ -221,8 +232,12 @@ export const askAgain = async (
   subject: AiAskSubject,
   question: string | null,
   view: AiView,
-): Promise<AiStarted> =>
-  await askIn(askerOf(askingTab()), subject, question, view, { from: "again" });
+): Promise<AiStarted> => {
+  const asker = askerOf(askingTab());
+  return await thenShown(asker.asks, () =>
+    askIn(asker, subject, question, view, { from: "again" }),
+  );
+};
 
 /** Asks what the lines of `subject` do. The tab is shown at once, and says how it goes. */
 export const explain = (subject: AiAskSubject, scope: string = useUi.getState().scope): void => {
@@ -234,7 +249,9 @@ export const explain = (subject: AiAskSubject, scope: string = useUi.getState().
 /** Sends an explanation that failed once more. */
 export const explainAgain = (start: AiStart): void => {
   const { pr } = useUi.getState();
-  if (pr) begin(askerOf(pr), start).catch(() => {});
+  if (!pr) return;
+  const asker = askerOf(pr);
+  thenShown(asker.asks, () => begin(asker, start)).catch(() => {});
 };
 
 /**
@@ -286,14 +303,10 @@ export const editDraft = (conversation: string, change: (draft: AskDraft) => Ask
   );
 };
 
-/** Whether the lines of `place` are numbered as in what `scope` shows, as far as that is known. */
-const isOfView = (place: AiAskedPlace, session: SessionPayload, scope: string): boolean => {
-  const { base, head } = scopeRevs(session, scope);
-  const { left, right, revs } = place;
-  // Of a range that is not loaded neither side is known for sure.
-  if (revs === undefined || base === null) return true;
-  return (!left || revs.left === base) && (!right || revs.right === head);
-};
+/** Whether the lines of `place` are numbered as in `about`. */
+const isOf = ({ left, right, revs }: AiAskedPlace, about: SideRevs): boolean =>
+  revs === undefined ||
+  ((!left || revs.left === about.left) && (!right || revs.right === about.right));
 
 /**
  * Which box `place` goes to while `open` is shown, and why it is another one's, when that is
@@ -317,9 +330,7 @@ const boxFor = (
   const state = aiViewStateNow(owner, session, shown);
   if (state === "older") return { at: NEW_QUESTION, apart: "older" };
   if (state === "unknown") return { at: NEW_QUESTION };
-  return isOfView(place, session, shown.scope ?? HEAD_SCOPE)
-    ? { at: shown.id }
-    : { at: NEW_QUESTION, apart: "lines" };
+  return isOf(place, shown.revs) ? { at: shown.id } : { at: NEW_QUESTION, apart: "lines" };
 };
 
 /**

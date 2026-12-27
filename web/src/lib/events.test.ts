@@ -26,6 +26,7 @@ import { ensureActing, installPrScope } from "../queries/acting.ts";
 import { authQuery } from "../queries/auth.ts";
 import { setAccountRevision } from "../api.ts";
 import {
+  aiPlacesKey,
   artifactContentKey,
   artifactsKey,
   artifactsNewestKey,
@@ -712,6 +713,10 @@ const isAnswerFn = (value: unknown): value is (url: string) => Promise<Response>
 const eventFor = (scope: string, resolution: string): string =>
   JSON.stringify({ ...fixtureRef, scope, from: "logged-left", resolution });
 
+/** What AI was told of a range the page has not loaded. */
+const aiPlacesOf = (pr: { locator: string }): readonly unknown[] =>
+  aiPlacesKey(pr, "unbound", "snap-1", "", { places: [], how: "nearest", scope: SINCE });
+
 /** Delivers events and runs their coalesced handler, then lets fetches settle. */
 const deliver = async (_client: QueryClient, ...events: string[]): Promise<void> => {
   vi.useFakeTimers();
@@ -1350,6 +1355,16 @@ describe("handleScopeBaselineChanged", () => {
     expect(handleScopeBaselineChanged("not json")).toBe(false);
   });
 
+  it("what AI knows of a range that was never loaded is read again", async () => {
+    const client = newClient();
+    seedSession(client, fixtureRef, makeSession());
+    const [mine, others] = [fixtureRef, { locator: "L9" }].map((pr) => aiPlacesOf(pr));
+    for (const key of [mine!, others!]) client.setQueryData(key, { places: [] });
+    await deliver(client, eventFor(SINCE, "new"));
+    expect(client.getQueryState(mine!)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(others!)?.isInvalidated).toBe(false);
+  });
+
   it("after handleScopeBaselineChanged for a since scope, a seeded dependency-changes query for that PR is invalidated", async () => {
     const client = newClient();
     seedSession(client, fixtureRef, makeSession());
@@ -1434,6 +1449,20 @@ describe("reconnect and restart", () => {
       expect(sessionCalls(calls)).toHaveLength(2);
     });
     expect(sessionCalls(calls).some((url) => url.includes("/pr/L9/"))).toBe(true);
+    client.clear();
+  });
+
+  it("what AI knows of ranges is read again with the views of a session", async () => {
+    const client = newClient();
+    const otherRef = twoSessions(client);
+    const [provisional, settled] = [fixtureRef, otherRef].map(aiPlacesOf);
+    for (const key of [provisional!, settled!]) client.setQueryData(key, { places: [] });
+    stubFetch({ "/session": makeSession(), "/range?": makeRangeView({ resolution: "p" }) });
+    const isRead = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated;
+    rereadCachedSessions({ kind: "reconnect" });
+    expect([isRead(provisional!), isRead(settled!)]).toEqual([true, false]);
+    rereadCachedSessions({ kind: "restart" });
+    expect(isRead(settled!)).toBe(true);
     client.clear();
   });
 

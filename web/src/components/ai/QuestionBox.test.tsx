@@ -3,7 +3,14 @@ import { act, cleanup, fireEvent, renderHook, screen, waitFor } from "@testing-l
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiAskedPlace, AiFollowed } from "@purr/api-types";
 
-import { addToQuestion, editDraft, openQuestion, useAskDraft, useOpenQuestion } from "../../ask.ts";
+import {
+  addToQuestion,
+  askAbout,
+  editDraft,
+  openQuestion,
+  useAskDraft,
+  useOpenQuestion,
+} from "../../ask.ts";
 import { EMPTY_DRAFT, NEW_QUESTION } from "../../lib/askDrafts.ts";
 import { flushUiState, restoreUiStateTransport, setUiStateTransport } from "../../lib/uiState.ts";
 import { actingKey, adoptActing, installPrScope } from "../../queries/acting.ts";
@@ -16,7 +23,13 @@ import {
   openedByPurr,
   type FakeAiServer,
 } from "../../test/aiFixtures.ts";
-import { fixtureRef, makeSession, renderWithData, resetUi } from "../../test/fixtures.tsx";
+import {
+  fixtureRef,
+  makeSession,
+  renderWithData,
+  resetUi,
+  seedSession,
+} from "../../test/fixtures.tsx";
 import { AskPanel } from "./AskPanel.tsx";
 
 const REVS = { left: "a".repeat(40), right: "b".repeat(40) };
@@ -218,6 +231,24 @@ describe("a question about a range that is not loaded", () => {
     await waitFor(() => expect(starts()).toHaveLength(1));
     expect(starts()[0]).toMatchObject({ resolution: "head-identity" });
     expect(starts()[0]).not.toHaveProperty("scope");
+  });
+
+  it("leaves what was opened while the server was asked for it", async () => {
+    server.conversation = makeConversation({ over: "I am c1." });
+    await show();
+    const view = Promise.withResolvers<Response>();
+    server.next("places", () => view.promise);
+    let asked: Promise<unknown> = Promise.resolve();
+    act(() => void (asked = askAbout({ places: [] }, "Why?", RANGE)));
+    act(() => openQuestion("c1"));
+    await screen.findByText("I am c1.");
+    server.next("conversations", () => Response.json({ conversation: "c2", turn: "t1" }));
+    await act(async () => {
+      view.resolve(Response.json({ view: server.view, places: [] }));
+      await asked;
+    });
+    expect(starts()).toHaveLength(1);
+    expect(useUi.getState().asks[fixtureRef.locator]?.[""]?.open).toBe("c1");
   });
 
   it("says why when the server could not tell, and stays in the box", async () => {
@@ -573,8 +604,14 @@ describe("a question whose answer was lost, asked again after the account was an
     await show();
     add(RETRY, "Why?");
     await lose("conversations", NEW);
+    // Nor is it another one after a refresh that shows the same.
+    act(() => seedSession(queryClient, fixtureRef, makeSession({ snapshotId: "snap-2" })));
     fireEvent.click(button("Ask"));
     await waitFor(() => expect(starts()).toHaveLength(2));
+    expect(server.of("POST", "conversations").map(({ path }) => path)).toEqual([
+      "conversations?snapshot=snap-1",
+      "conversations?snapshot=snap-2",
+    ]);
     expect(starts()[1]?.start).toBe(starts()[0]?.start);
     // Asked, it is over: the same question is another one from here on.
     await screen.findByText("Claude Code is answering…");

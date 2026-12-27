@@ -464,7 +464,8 @@ describe("Add to question", () => {
   });
 
   it("with a question open they go to its follow-up", async () => {
-    queryClient.setQueryData(aiConversationKey(fixtureRef, null, "c1"), makeConversation());
+    const open = makeConversation({ revs: REVS });
+    queryClient.setQueryData(aiConversationKey(fixtureRef, null, "c1"), open);
     useUi.setState({
       asks: { [fixtureRef.locator]: { "": { ...EMPTY_ASK, open: "c1" } } },
     });

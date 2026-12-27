@@ -100,6 +100,13 @@ void test("a start repeated with its id is the same turn, however it comes, and 
     prepare: () => Promise.reject(new Error("prepared again")),
   });
   assert.deepEqual(again, first);
+  // The page was refreshed before it was, and shows the same view.
+  const refreshed = { ...asked, view: { ...asked.view, snapshotId: "refreshed" } };
+  assert.deepEqual(await conversations.start(refreshed), first);
+  await assert.rejects(
+    conversations.start({ ...asked, view: { ...asked.view, resolution: "another" } }),
+    refusal("ai-start-reused"),
+  );
   assert.equal(ai.opened.length, 1);
   assert.deepEqual(ai.prompts.length, 1);
   await assert.rejects(
@@ -829,7 +836,7 @@ void test("Stop ends the turn it names, may be repeated, and keeps what was said
 
 void test("a reload reads the whole conversation at once, and following from there misses nothing", async (t) => {
   const more = Promise.withResolvers<void>();
-  const { conversations, owner, request } = world(t, [
+  const { conversations, owner, repo, request } = world(t, [
     async function* () {
       yield says("a");
       yield says("b");
@@ -851,6 +858,7 @@ void test("a reload reads the whole conversation at once, and following from the
     snapshotId: "snapshot",
     resolution: "resolution",
     scope: null,
+    revs: { left: repo.before, right: repo.after },
     question: null,
     last: null,
     isNew: false,

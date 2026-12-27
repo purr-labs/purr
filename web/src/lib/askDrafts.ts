@@ -17,7 +17,10 @@ export interface AskDraft {
 export interface AskState {
   /** The conversation shown; null for the list of them. */
   readonly open: string | null;
-  /** The start that is shown once it is answered: the last one, unless another was opened since. */
+  /**
+   * The asking whose answer is shown once it is there, by an id of its own from the click on: the
+   * last one, unless another question was opened since.
+   */
   readonly awaited: string | null;
   /** By conversation; `NEW_QUESTION`'s is a question of its own. */
   readonly drafts: Readonly<Record<string, AskDraft>>;

@@ -253,24 +253,57 @@ describe("what is shown of several", () => {
     expect(panel()).toContain("I am c1.");
   });
 
-  it("a second click sends the same start, so that it is paid once however fast it is answered", async () => {
+  it("a second click waits for the first one's answer, and asking once it is there is meant", async () => {
     show();
     await waitFor(() => expect(panel()).toContain("Ask about the whole"));
     const first = Promise.withResolvers<Response>();
     server.next("conversations", () => first.promise);
     act(() => explain(SUBJECT));
+    await screen.findByText("Asking…");
     act(() => explain(SUBJECT));
     act(() => explain({ places: [{ path: "src/widget.ts", right: { from: 7, to: 7 } }] }));
-    await act(async () => first.resolve(Response.json({ conversation: "c1", turn: "t1" })));
-    await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(3));
-    const [one, again, other] = server.of("POST", "conversations").map(({ body }) => body.start);
-    expect(again).toBe(one);
+    await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(2));
+    const [one, other] = server.of("POST", "conversations").map(({ body }) => body.start);
     expect(other).not.toBe(one);
-    // Once it was answered, asking again is meant.
+    await act(async () => first.resolve(Response.json({ conversation: "c1", turn: "t1" })));
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     act(() => explain(SUBJECT));
-    await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(4));
-    expect(server.of("POST", "conversations")[3]?.body.start).not.toBe(one);
+    await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(3));
+    expect(server.of("POST", "conversations")[2]?.body.start).not.toBe(one);
+  });
+
+  it("is shown for the second click too, also when another was opened between them", async () => {
+    server.conversation = makeConversation({ id: "c0", over: "I am c0." });
+    show();
+    await screen.findByRole("list", { name: "Questions" });
+    const answer = Promise.withResolvers<Response>();
+    server.next("conversations", () => answer.promise);
+    act(() => explain(SUBJECT));
+    await screen.findByText("Asking…");
+    act(() => openQuestion("c0"));
+    act(() => explain(SUBJECT));
+    server.conversations = [makeConversation({ id: "c1", over: "I am c1." })];
+    await act(async () => answer.resolve(Response.json({ conversation: "c1", turn: "t1" })));
+    await screen.findByText("I am c1.");
+    expect(server.of("POST", "conversations")).toHaveLength(1);
+  });
+
+  it("whose answer is lost after two clicks is one failure, and trying again pays for nothing more", async () => {
+    show();
+    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
+    const answer = Promise.withResolvers<Response>();
+    server.next("conversations", () => answer.promise);
+    act(() => explain(SUBJECT));
+    await screen.findByText("Asking…");
+    act(() => explain(SUBJECT));
+    await act(async () => answer.reject(new TypeError("offline")));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await screen.findByText("Claude Code is answering…");
+    const starts = server.of("POST", "conversations").map(({ body }) => body.start);
+    expect(starts).toHaveLength(2);
+    expect(new Set(starts).size).toBe(1);
+    // No failure is left behind that would ask it anew.
+    expect(queryClient.getMutationCache().findAll({ status: "error" })).toEqual([]);
   });
 
   it("is the last one asked for, whichever is answered first", async () => {

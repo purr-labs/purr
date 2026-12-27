@@ -152,7 +152,7 @@ export const world = (
     feature: "line",
     subject: { path: "src/a.ts", line: 2 },
     // Its own: the same question of the same view would join the one being answered.
-    view: { snapshotId: `snapshot-${String(starts)}`, resolution: "resolution", scope: null },
+    view: { snapshotId: "snapshot", resolution: `resolution-${String(starts)}`, scope: null },
     open: async () => repo.dir,
     prepare: async () => ({ repo, title: "Two is 2", description: "", follow }),
     ...changes,

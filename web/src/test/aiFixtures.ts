@@ -98,6 +98,7 @@ export const makeConversation = (over: Partial<AiConversation> = {}): AiConversa
   snapshotId: "s",
   scope: null,
   resolution: makeSession().identities.head,
+  revs: { left: "a".repeat(40), right: "b".repeat(40) },
   turns: [],
   ...over,
 });

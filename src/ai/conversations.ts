@@ -411,15 +411,16 @@ const turnFrom = (saved: SavedTurn): Turn => ({
 });
 
 /** What a list shows of a conversation, in memory as in its file. */
-type Head = Omit<SavedHead, "version" | "sides" | "starts" | "of">;
+type Head = Omit<SavedHead, "version" | "starts" | "of">;
 
 const headOf = (conversation: Conversation): Head => {
-  const { id, feature, subject, view, answerer, over, seen, usedAt, turns } = conversation;
+  const { id, feature, subject, view, repo, answerer, over, seen, usedAt, turns } = conversation;
   const last = turns.at(-1);
   return {
     id,
     subject,
     view,
+    sides: { before: repo.before, after: repo.after },
     answerer,
     over,
     seen,
@@ -436,7 +437,7 @@ const headOf = (conversation: Conversation): Head => {
 
 /** As `headOf`, of one that is not in memory: each of its turns has ended. */
 const headOfFile = (file: SavedConversation): Head => {
-  const { id, feature, subject, view, answerer, over, seen, usedAt, turns } = file;
+  const { id, feature, subject, view, sides, answerer, over, seen, usedAt, turns } = file;
   // A file has a turn at least.
   const last = turns.at(-1)!;
   return {
@@ -444,6 +445,7 @@ const headOfFile = (file: SavedConversation): Head => {
     feature,
     subject,
     view,
+    sides,
     answerer,
     over,
     seen,
@@ -1332,6 +1334,7 @@ export const createAiConversations = (options: {
     question: head.question,
     answeredBy: head.answeredBy,
     ...head.view,
+    revs: { left: head.sides.before, right: head.sides.after },
     last: head.last.outcome,
     isNew: ![null, "stopped"].includes(head.last.outcome) && head.seen !== head.last.turn,
     usedAt: head.usedAt,
@@ -1384,7 +1387,10 @@ export const createAiConversations = (options: {
       mustStand(request.owner);
       const { owner, start, feature, subject, question = null, view } = request;
       const key = startKey(owner, start);
-      const asked = digest([feature, subject, question, view, request.answerer ?? null]);
+      // Whichever snapshot of the change showed it: the resolution says which versions it is of.
+      const { resolution, scope } = view;
+      const of = [feature, subject, question, resolution, scope, request.answerer ?? null];
+      const asked = digest(of);
       const known = begun(key, asked);
       if (known !== null) return await again(request, known);
       const answerer = request.answerer ?? options.answerer(feature);

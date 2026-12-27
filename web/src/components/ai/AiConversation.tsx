@@ -4,9 +4,10 @@ import { useEffect, useRef, type ReactNode, type Ref } from "react";
 import { css, sva } from "styled-system/css";
 import type { AiConversation, AiTurn } from "@purr/api-types";
 
-import { Notice } from "@/ui";
+import { Button, Notice } from "@/ui";
 import type { PrTab } from "../../lib/prRef.ts";
 import {
+  aiErrorText,
   useAiReady,
   useAiTurnRuns,
   useAiViewState,
@@ -99,7 +100,7 @@ export const AiConversationView = ({
 }): ReactNode => {
   const isReady = useAiReady();
   const { id, turns, over, isNew } = conversation;
-  const state = useAiViewState(owner, conversation);
+  const { state, error, lookAgain } = useAiViewState(owner, conversation);
   const last = turns.at(-1);
   const { mutate: see } = useSeenAi(owner);
   const unseen = isNew ? last?.id : undefined;
@@ -119,6 +120,15 @@ export const AiConversationView = ({
       {state === "older" && (
         <Stands why="This is about an earlier version of the change.">
           {over === null && isReady && again(true)}
+        </Stands>
+      )}
+      {error !== null && (
+        <Stands
+          why={`Couldn’t check whether this is about the current version. ${aiErrorText(error)}`}
+        >
+          <Button size="sm" onClick={lookAgain}>
+            Try again
+          </Button>
         </Stands>
       )}
       <div className={classes.turns} data-ai-turns="">

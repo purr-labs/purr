@@ -1762,6 +1762,9 @@ export const aiPlacesKey = (
   resolution: string,
   asked: AiPlacesBody,
 ) => accountKey([...aiPrefix(ref, incarnation), "places", snapshotId, resolution, asked] as const);
+/** Whether `key` is an `aiPlacesKey` of the change `ref`, whoever reads it. */
+export const isAiPlacesKeyOf = (ref: PrLocated, key: readonly unknown[]): boolean =>
+  isArea(key, "ai") && keyPr(key) === prKey(ref) && key[4] === "places";
 export const aiStartKey = (ref: PrLocated, incarnation: string | null) =>
   accountKey([...aiPrefix(ref, incarnation), "start"] as const);
 export const aiReplyKey = (ref: PrLocated, incarnation: string | null, id: string) =>

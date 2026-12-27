@@ -83,6 +83,7 @@ import {
   aiStartKey,
   aiTurnKey,
   aiTurnsOfKey,
+  isAiPlacesKeyOf,
   isAiReadKey,
   isArea,
   keyPr,
@@ -371,6 +372,10 @@ export const rereadAiConversations = async (locator?: string): Promise<void> => 
   await queryClient.invalidateQueries(shown);
 };
 
+/** Looks again for the places of `ref` in what its ranges show: one of them became another view. */
+export const rereadAiPlaces = (ref: PrLocated): Promise<void> =>
+  queryClient.invalidateQueries({ predicate: ({ queryKey }) => isAiPlacesKeyOf(ref, queryKey) });
+
 /** A turn's records after `after`, reading the conversation again once it ends or is gone. */
 async function* recordsAfter(
   client: QueryClient,
@@ -514,16 +519,28 @@ const stateIn = (view: AiView, now: AiPlacesPayload | undefined): AiViewState =>
   return now.view.resolution === view.resolution ? "same" : "older";
 };
 
+export interface AiViewRead {
+  state: AiViewState;
+  /** Why it is unknown, once the server could not tell. */
+  error: Error | null;
+  lookAgain: () => void;
+}
+
 /** `viewStateOf`, asking the server about a range this page has not loaded. */
-export const useAiViewState = (owner: AiOwner, view: AiView | null): AiViewState => {
+export const useAiViewState = (owner: AiOwner, view: AiView | null): AiViewRead => {
   const session = useSession().data;
   const snapshotId = session?.snapshotId;
   const state = session === undefined || view === null ? "unknown" : viewStateOf(session, view);
-  const { data } = useQuery({
+  const isAsked = state === "unknown" && view !== null && snapshotId !== undefined;
+  const { data, error, refetch } = useQuery({
     ...aiViewQuery(owner, snapshotId ?? "", view?.scope ?? null),
-    enabled: state === "unknown" && view !== null && snapshotId !== undefined,
+    enabled: isAsked,
   });
-  return state === "unknown" && view !== null ? stateIn(view, data) : state;
+  return {
+    state: isAsked ? stateIn(view, data) : state,
+    error: isAsked && data === undefined ? error : null,
+    lookAgain: () => void refetch(),
+  };
 };
 
 /** The same for a click, from what was read by now. */

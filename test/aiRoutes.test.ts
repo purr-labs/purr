@@ -17,6 +17,7 @@ import {
   type AiPlacesPayload,
   type AiSettingsPayload,
   type AiStarted,
+  type DiffResponse,
 } from "@purr/api-types";
 import { z } from "zod";
 
@@ -117,6 +118,7 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
       snapshotId: page.session.snapshotId,
       resolution: page.session.identities?.head,
       scope: null,
+      revs: { left: page.session.base, right: page.session.head },
       over: null,
       running: reply.turn,
     },
@@ -385,6 +387,23 @@ void test("a commit's parent is the same version by either name", async (t) => {
   }));
   const place = { ...line, revs: { left: s.base.oid, right: next.oid } };
   assert.deepEqual(await page.found(...places), [{ place }, { place }]);
+});
+
+void test("a question names its versions as the rows of its view do", async (t) => {
+  const { s, show, push } = await askable(t, hello, hello);
+  await push("new\nline1\nline2\n", [s.head]);
+  const page = await show();
+  const subject = { places: [] };
+  for (const scope of [undefined, s.head.oid]) {
+    const resolution = scope && { resolution: page.session.identities?.commits[scope] };
+    const asked = { feature: "ask", subject, question: "Why?", scope, ...resolution };
+    const { conversation } = await page.start(asked);
+    const of = `path=file.txt${scope === undefined ? "" : `&commit=${scope}`}`;
+    const { revs } = await ok<DiffResponse>(await fetch(`${s.pr}/diff${page.at}&${of}`));
+    const read = await ok<AiConversation>(await page.send("GET", `/${conversation}`));
+    assert.ok(revs);
+    assert.deepEqual(read.revs, { left: revs.left, right: revs.right });
+  }
 });
 
 void test("a page may name no version that is not of this pull request", async (t) => {

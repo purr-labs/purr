@@ -84,7 +84,7 @@ const Header = ({
   menu?: ReactNode;
 }): ReactNode => {
   const places = askedPlacesOf(subject);
-  const isThere = useAiViewState(owner, view) === "same";
+  const isThere = useAiViewState(owner, view).state === "same";
   const scope = isThere ? (view?.scope ?? HEAD_SCOPE) : null;
   return (
     <div className={classes.header}>

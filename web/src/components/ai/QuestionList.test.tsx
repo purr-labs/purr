@@ -556,6 +556,27 @@ describe("a question about an earlier version", () => {
         open: "c1",
         drafts: { c1: { places: [RETRY] } },
       });
+      // Lines of a version it is not about are not.
+      const other = { ...RETRY, revs: { left: "a".repeat(40), right: "c".repeat(40) } };
+      act(() => void addToQuestion(other, scope, ""));
+      expect(Object.values(useUi.getState().asks)[0]?.[""]).toMatchObject({
+        open: null,
+        drafts: { "": { places: [other], apart: "lines" } },
+      });
+    });
+
+    it("says when that could not be looked up, and looks again", async () => {
+      server.next("places", () => Response.json({ error: "Git said no." }, { status: 400 }));
+      server.view = { snapshotId: "snap-1", resolution: "of-now", scope };
+      having({ ...older, scope });
+      openQuestion("c1");
+      show();
+      await screen.findByText(
+        "Couldn’t check whether this is about the current version. Git said no.",
+      );
+      fireEvent.click(button("Try again"));
+      await screen.findByText(new RegExp(`^${OLDER}`));
+      expect(screen.queryByText(/Couldn’t check/)).toBeNull();
     });
   });
 

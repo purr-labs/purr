@@ -53,7 +53,7 @@ import {
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
 import { hasActingAnswer, rereadUnansweredGuesses, staleActing } from "../queries/acting.ts";
-import { rereadAiConversations } from "../queries/ai.ts";
+import { rereadAiConversations, rereadAiPlaces } from "../queries/ai.ts";
 import { adoptMode, bumpModeGen } from "./whitespaceMode.ts";
 
 import { installOwnerListener, seeEpoch } from "./reviewOwners.ts";
@@ -525,6 +525,8 @@ export const handleScopeBaselineChanged = (data: string): boolean => {
       // revision chosen only in the search panel), so it is refreshed for
       // every baseline move of the PR.
       void queryClient.invalidateQueries({ queryKey: searchPrefix(ref) });
+      // So may AI, for a question about a range that is not loaded.
+      void rereadAiPlaces(ref);
       const target = parseScope(scope);
       const session = getSessionData(ref);
       if (target?.kind === "commit") {
@@ -633,6 +635,7 @@ export const rereadCachedSessions = (reason: StaleReason): void => {
     if (reread) {
       if (reread.views) {
         needAll(ref, "fresh");
+        void rereadAiPlaces(ref);
       } else {
         need(ref, { kind: "session" }, "fresh");
       }

@@ -125,7 +125,7 @@ const Row = ({
   question: AiConversationSummary;
 }): ReactNode => {
   const { id, running, subject } = question;
-  const isOlder = useAiViewState(owner, question) === "older";
+  const isOlder = useAiViewState(owner, question).state === "older";
   const stop = useStopAiTurn(owner, id);
   const remove = useDeleteAiConversation(owner);
   const isStopping = stop.variables === running && (stop.isPending || stop.isSuccess);

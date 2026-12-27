@@ -5777,6 +5777,8 @@ export interface AiConversationSummary extends AiView {
   id: string;
   feature: string;
   subject: unknown;
+  /** The versions it is about, which its places are of unless they name others. */
+  revs: { left: string; right: string };
   /** Who answers: as its last turn has it. */
   answeredBy: AiAnsweredBy;
   /** What it began with; null when the reader only gave lines, and the feature asked. */
@@ -5810,7 +5812,8 @@ export interface AiConversation extends Omit<AiConversationSummary, "running"> {
 export interface AiStartBody {
   /**
    * The page's id for this start: repeating it answers the same turn, never a second one, for as
-   * long as the conversation is kept, also across a restart. When it cannot be told whether it is
+   * long as the conversation is kept, also across a restart, and whichever `?snapshot=` shows the
+   * same view by then. When it cannot be told whether it is
    * one of those, the request fails and nothing is asked. Once the conversation is deleted it is
    * refused (`ai-conversation-gone`), for as long as this server remembers it: past its latest 1000
    * such starts, and across a restart, it is a new start. Of the ids that began nothing, since the
