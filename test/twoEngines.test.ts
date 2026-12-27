@@ -25,6 +25,8 @@ import {
 } from "@purr/api-types";
 
 import { fingerprint } from "../src/account/fingerprints.ts";
+import { currentLeaseAuthorizer } from "../src/engine.ts";
+import { gitAuth } from "../src/gitAuth.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { HighlightService } from "../src/highlightService.ts";
 import { MoveService } from "../src/moveService.ts";
@@ -49,6 +51,7 @@ import {
   otherThan,
   SHARED,
   startTwoEngines,
+  tokenOn,
   type Host,
   type TwoEngines,
   type TwoEnginesOptions,
@@ -749,7 +752,12 @@ void test("worker pools are the same size with two engines as with one", async (
     highlighted.mock.restore();
     moved.mock.restore();
     return {
-      highlight: [...used.highlight].map((pool): unknown => Reflect.get(pool, "poolSize")),
+      highlight: [...used.highlight].map((pool) => {
+        const size: unknown = Reflect.get(pool, "poolSize");
+        // A field that is gone would be the same with one engine as with two.
+        assert.equal(typeof size, "number", "a pool says how big it is");
+        return size;
+      }),
       moves: used.moves.size,
     };
   };
@@ -886,6 +894,20 @@ inBothOrders("an image's URL is redeemed only on the host that minted it", async
     const token = minted.url.slice(minted.url.indexOf("/asset/"));
     assert.equal((await fetch(`${two.pr[other]}${token}`)).status, 404);
     await two.untouched(before);
+  }
+});
+
+inBothOrders("no account gives its token to the other host's clones or images", async (two) => {
+  for (const host of HOSTS) {
+    const { account } = two.gh[host];
+    const lease = await account.lease();
+    const assetToken = currentLeaseAuthorizer(account, lease);
+    const tokensFor = (of: Host): unknown[] => [
+      gitAuth(lease, `https://${of}/octo/smoke.git`, "/dev/null", {}).env.PURR_GIT_TOKEN,
+      assetToken(`https://${of}/user-attachments/assets/0`),
+    ];
+    assert.deepEqual(tokensFor(host), [tokenOn(host), tokenOn(host)]);
+    assert.deepEqual(tokensFor(otherThan(host)), [undefined, null]);
   }
 });
 

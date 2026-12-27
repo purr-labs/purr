@@ -3,8 +3,10 @@
 // other, down to the commits and node ids, and one user id on both. Nothing a request or a file
 // says tells them apart but the host, so whatever is kept without one meets the other's.
 //
-// `close` ends the server and checks every request either host was ever sent: each carried that
-// host's own token, for that host's account. `untouched` checks that acting on one host left the
+// `close` ends the server and checks every API request (REST and GraphQL) either host was ever
+// sent: each carried that host's own token, for that host's account. git and image fetches never
+// reach the fakes, the origins being local directories: twoEngines.test.ts checks which URLs an
+// account gives its token to. `untouched` checks that acting on one host left the
 // other as it was: its files, its requests and its events.
 
 import type { TestContext } from "node:test";
@@ -146,7 +148,8 @@ const batchAnswer = (request: FakeRecordedRequest, head: string): string =>
 /** The login each host's account has unless a test gives both the same. */
 const LOGINS: Record<Host, string> = { "github.com": "octocat", "ghe.example.com": "octo-ent" };
 
-const tokenOn = (host: Host): string => `token_of_${host}`;
+/** The token of `host`'s account. */
+export const tokenOn = (host: Host): string => `token_of_${host}`;
 
 /** `host`'s GitHub: it answers a PR's every read, and refuses any write no test registered. */
 export const githubOn = (
