@@ -2816,9 +2816,17 @@ export const createEngine = async (
   // Asked by storage at each plan and each deletion, so adding it here — before
   // `sessions.open` can run for the very first time, below — is enough for both
   // the routes and `src/launch.ts#launchWeb`'s later, deferred `storage.sweep()`.
+  // The engine and its downloads are one user: a clone being downloaded into is in use too.
   const stopProtectingClones = storage?.addUser({
     protectedDirs: () =>
-      new Set([...(sessions.openDirs?.() ?? []), ...protectedCacheDirs(sessions, host)]),
+      new Set([
+        ...(sessions.openDirs?.() ?? []),
+        ...protectedCacheDirs(sessions, host),
+        ...(deepen?.activeDirs() ?? []),
+      ]),
+    // The downloads run under this host's accounts, so only its clones are theirs to describe.
+    cloneState: (dir, clone) =>
+      clone.host === host ? deepen?.state(dir, `${clone.owner}/${clone.repo}`) : undefined,
   });
 
   // Design 2026-09-24 §5: a shallow clone's since baselines are provisional

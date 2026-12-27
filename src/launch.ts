@@ -60,13 +60,14 @@ export interface LaunchedWeb {
 }
 
 /**
- * Builds the storage janitor and the deepener, wires them to each other, starts
+ * Builds the storage janitor and the deepener, wires the one to the other, starts
  * the server, and schedules the deferred at-start sweep.
  *
- * The janitor is built first and told about the deepener immediately after:
- * the deepen job fires the janitor's cap-only sweep when a clone completes
- * (that is when the bytes land), and the janitor needs the job's in-flight
- * dirs in its protected set and its per-repo state for the inventory rows.
+ * The janitor is built first: the deepen job fires its cap-only sweep when a
+ * clone completes (that is when the bytes land). What the job tells the janitor
+ * (its in-flight dirs, which must not be deleted, and each clone's history for
+ * the inventory rows) goes through the engine it downloads for, the janitor's
+ * one user for that host.
  *
  * The sweep is deferred, UNREF'd, and scheduled from HERE — never inside
  * `startServer` — so it never delays `listen` or the initial open, never
@@ -93,12 +94,6 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     // call, like every other policy read, so `Settings → Full history` takes
     // effect on the next job with nothing to invalidate.
     eager: () => effectiveHistoryPolicy() === "eager",
-  });
-  storage.addUser({
-    protectedDirs: () => deepen.activeDirs(),
-    // The downloads run under this account, so only its server's clones are theirs to describe.
-    cloneState: (dir, { host, owner, repo }) =>
-      host === account.host().host ? deepen.state(dir, `${owner}/${repo}`) : undefined,
   });
   const highlightService = new HighlightService({ scope: serverScope });
   highlightService.warm();

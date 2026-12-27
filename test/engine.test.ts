@@ -3,11 +3,13 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import type { ClonePayload } from "@purr/api-types";
 import { createArtifactService } from "../src/artifacts/service.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { createChangeOperations } from "../src/changeOperations.ts";
 import { createChangeServices } from "../src/changeServices.ts";
 import { clonePlaces } from "../src/cloneLayout.ts";
+import { createDeepener } from "../src/deepen.ts";
 import {
   createEngine,
   type Engine,
@@ -99,6 +101,18 @@ const engineFor = async (
     mergeStops: t.mock.method(mergeOps, "stop").mock,
     mergeStarts: t.mock.method(mergeOps, "start").mock,
   };
+};
+
+/** A whole clone, as the downloads describe it. */
+const FULL: Omit<ClonePayload, "repo"> = {
+  state: "full",
+  progress: null,
+  error: null,
+  failure: null,
+  bytes: 0,
+  remoteBytes: null,
+  finishing: false,
+  updatedAt: null,
 };
 
 const ownDirectories = (t: TestContext): void => {
@@ -195,6 +209,41 @@ void test("an engine's clones are left alone until its PRs are let go, and no lo
   assert.ok(leftAlone(), "the PR is let go only after the engine closes");
   engine.detach();
   assert.equal(users.size, 0);
+});
+
+void test("an engine and its downloads are one user of the clones, for its own host's alone", async (t) => {
+  ownDirectories(t);
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
+  t.after(() => storage.dispose());
+  const added = t.mock.method(storage, "addUser").mock;
+  const shared = sharedServices(t, storage);
+  const described: string[] = [];
+  /** Downloads into the clone `dir`, which describe any clone they are asked about. */
+  const downloadsInto = (host: string, dir: string) => ({
+    ...createDeepener({ github: fakeGitHub(t, { host }).github, scope: createDisposerScope() }),
+    activeDirs: () => new Set([dir]),
+    state: async (asked: string, repo: string): Promise<ClonePayload> => {
+      described.push(`${host} ${repo}`);
+      return { ...FULL, repo };
+    },
+  });
+  const cloneOn = (host: string): string =>
+    clonePlaces({ host, owner: PR.owner, repo: PR.repo }).usual;
+  for (const host of ["github.com", GHE]) {
+    await engineFor(t, host, shared, { deepen: downloadsInto(host, cloneOn(host)) });
+  }
+
+  const users = added.calls.map(({ arguments: [user] }) => user);
+  assert.equal(users.length, 2, "one for each engine");
+  assert.deepEqual(
+    users.map((user) => [...user.protectedDirs()]),
+    [[cloneOn("github.com")], [cloneOn(GHE)]],
+  );
+  const id = { host: GHE, owner: PR.owner, repo: PR.repo };
+  const states = users.map((user) => user.cloneState?.(cloneOn(GHE), id));
+  assert.equal(states[0], undefined, "another host's clone is not its to describe");
+  assert.equal((await states[1])?.state, "full");
+  assert.deepEqual(described, [`${GHE} octo/smoke`]);
 });
 
 void test("an engine that closed starts nothing", async (t) => {
