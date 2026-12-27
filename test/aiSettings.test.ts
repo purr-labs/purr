@@ -6,7 +6,15 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import type { AiAgentId, AiAgentInfo, AiAnswerer, AiChoice } from "@purr/api-types";
+import type {
+  AiAgentId,
+  AiAgentInfo,
+  AiAnswerer,
+  AiChoice,
+  AiProviderId,
+  AiShown,
+  AiTestBody,
+} from "@purr/api-types";
 
 import { tryProvider, type AiProvider } from "../src/ai/providers/provider.ts";
 import { AiRefusedError } from "../src/ai/refusal.ts";
@@ -61,6 +69,35 @@ const agentOf = async (settings: AiSettings, id: AiAgentId): Promise<AiAgentInfo
   const found = providers.find((one) => one.kind === "agent" && one.id === id);
   assert.ok(found?.kind === "agent");
   return found;
+};
+
+/** What a page shows of `provider`, with `over` instead of what is set. */
+const shownOf = async (
+  settings: AiSettings,
+  provider: AiProviderId,
+  over: Partial<AiShown> = {},
+): Promise<AiTestBody> => {
+  const { providers } = await settings.payload();
+  const info = providers.find(({ id }) => id === provider);
+  assert.ok(info);
+  const { model, effort } = info;
+  const command = info.kind === "agent" ? info.command : null;
+  return { provider, shown: { command, model, effort, ...over } };
+};
+
+/** Asks `provider` as a page that shows it as it is set has it tested. */
+const tryIt = async (settings: AiSettings, provider: AiProviderId, over?: Partial<AiShown>) =>
+  await settings.test(await shownOf(settings, provider, over));
+
+/** What there is to choose for `provider`, for a page that shows it as it is set. */
+const optionsOf = async (
+  settings: AiSettings,
+  provider: AiProviderId,
+  model: string | null = null,
+  again = false,
+) => {
+  const { shown } = await shownOf(settings, provider);
+  return await settings.options({ provider, command: shown.command, model, again });
 };
 
 const refusedAs = (code: string) => (error: unknown) =>
@@ -332,6 +369,53 @@ void test("a feature's own answerer wins, and an unrelated change keeps it", asy
   assert.deepEqual(open().answerer("walk"), TERRA);
 });
 
+void test("what a later purr saved is kept, and spoils nothing beside it", async (t) => {
+  const { dir, settings, open } = setUp(t);
+  await settings.setKey("anthropic", KEY);
+  await settings.update({
+    provider: "copilot",
+    choices: { copilot: { model: "mine" } },
+    agents: { codex: { command: "mine", confirmed: "mine" } },
+  });
+  const file = join(dir, "ai.json");
+  const read = () => JSON.parse(readFileSync(file, "utf8"));
+  const later = { provider: "newer", model: 7 };
+  const saved = read();
+  for (const field of ["choices", "features", "keys", "agents"]) saved[field].newer = later;
+  saved.features.walk = TERRA;
+  writeFileSync(file, JSON.stringify(saved));
+
+  const one = open();
+  assert.equal(one.answerer()?.model, "mine");
+  assert.deepEqual(one.answerer("walk"), TERRA);
+  assert.equal(one.answerer("newer"), null, "nobody else answers in its place");
+  assert.equal((await agentOf(one, "codex")).command, "mine");
+  assert.equal((await apiOf(one)).providers[0]?.keySet, true);
+  await one.update({ choices: { copilot: { effort: "low" } } });
+  await one.setKey("openai", "sk-proj-0123456789012345");
+  await one.removeKey("openai");
+  for (const field of ["choices", "features", "keys", "agents"]) {
+    assert.deepEqual(read()[field].newer, later, field);
+  }
+  assert.deepEqual(one.answerer(), { provider: "copilot", model: "mine", effort: "low" });
+});
+
+void test("a provider only a later purr knows answers nothing here, and stays chosen there", async (t) => {
+  const { dir, settings, open } = setUp(t);
+  await settings.update({ provider: "copilot" });
+  const file = join(dir, "ai.json");
+  const read = () => JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...read(), provider: "newer" }));
+  const one = open();
+  assert.equal(one.chosen(), null);
+  assert.equal((await one.payload()).provider, null);
+  await one.update({ choices: { copilot: { effort: "low" } } });
+  assert.equal(read().provider, "newer");
+  // To this purr nobody is chosen, so the first key chooses its own.
+  await one.setKey("anthropic", KEY);
+  assert.equal(one.chosen()?.id, "anthropic");
+});
+
 void test("a feature whose provider lost its key is not answered by another", async (t) => {
   const { dir, settings, open } = setUp(t);
   await settings.setKey("anthropic", KEY);
@@ -449,16 +533,16 @@ void test("trying a provider asks it one short question, whoever is chosen", asy
       { fails: { status: 401, error: { type: "authentication_error", message: KEY } } },
     ],
   });
-  assert.deepEqual(await settings.test("anthropic"), {
+  assert.deepEqual(await tryIt(settings, "anthropic"), {
     ok: false,
     message: "No API key is saved for Anthropic.",
   });
   await settings.setKey("anthropic", KEY);
   await settings.update({ provider: null });
-  assert.deepEqual(await settings.test("anthropic"), { ok: true });
+  assert.deepEqual(await tryIt(settings, "anthropic"), { ok: true });
   assert.equal(requests.length, 1);
   assert.equal(requests[0]?.headers.get("x-api-key"), KEY);
-  assert.deepEqual(await settings.test("anthropic"), {
+  assert.deepEqual(await tryIt(settings, "anthropic"), {
     ok: false,
     message: "Anthropic refused the API key. Check it in settings.",
   });
@@ -520,7 +604,7 @@ void test("a page that shows another command than the one set neither uses nor t
     settings.update({ provider: "custom", agents: { custom: { expected } } });
   await assert.rejects(use("another"), /changed in another window/);
   assert.equal(settings.chosen(), null);
-  assert.deepEqual(await settings.test("custom", "another"), {
+  assert.deepEqual(await tryIt(settings, "custom", { command: "another" }), {
     ok: false,
     message: "The command was changed in another window. Look at it again first.",
   });
@@ -555,7 +639,10 @@ void test("a command another purr sets while the one shown is being tested is no
   });
   reading.chosen();
   looks = 0;
-  await reading.test("custom", shown);
+  await reading.test({
+    provider: "custom",
+    shown: { command: shown, model: null, effort: null },
+  });
   assert.equal(existsSync(ran), false);
 });
 
@@ -563,12 +650,59 @@ void test("another model than the one shown is not tested in its place", async (
   const { settings, requests } = setUp(t, { rounds: [{ text: "OK" }] });
   await settings.setKey("anthropic", KEY);
   await settings.update({ choices: { anthropic: { model: "theirs" } } });
-  assert.deepEqual(await settings.test("anthropic", "shown"), {
+  assert.deepEqual(await tryIt(settings, "anthropic", { model: "shown" }), {
     ok: false,
     message: "The model was changed in another window. Look at it again first.",
   });
   assert.equal(requests.length, 0);
-  assert.deepEqual(await settings.test("anthropic", "theirs"), { ok: true });
+  assert.deepEqual(await tryIt(settings, "anthropic"), { ok: true });
+});
+
+void test("an agent is not tested with another model or effort than those shown", async (t) => {
+  const { settings } = setUp(t);
+  const agent = countedAgent(tmpDir(t, "purr-ai-bin-"), "options");
+  const { command } = agent;
+  await settings.update({
+    agents: { custom: { command, confirmed: command } },
+    choices: { custom: { model: "large", effort: "high" } },
+  });
+  for (const [over, what] of [
+    [{ model: null }, "model"],
+    [{ model: "small" }, "model"],
+    [{ effort: null }, "effort"],
+  ] as const) {
+    assert.deepEqual(await tryIt(settings, "custom", over), {
+      ok: false,
+      message: `The ${what} was changed in another window. Look at it again first.`,
+    });
+  }
+  assert.equal(agent.starts(), 0);
+  assert.deepEqual(await tryIt(settings, "custom"), { ok: true });
+  assert.equal(agent.starts(), 1);
+});
+
+void test("another command than the one shown is not started to say what it has", async (t) => {
+  const { settings, open } = setUp(t);
+  const bin = tmpDir(t, "purr-ai-bin-");
+  const [shown, theirs] = [countedAgent(bin, "options"), countedAgent(bin, "ready")];
+  const set = (by: AiSettings, { command }: typeof shown) =>
+    by.update({ agents: { custom: { command, confirmed: command } } });
+  await set(settings, shown);
+  await set(open(), theirs);
+  const asked = { provider: "custom", command: shown.command, model: null } as const;
+  for (const again of [false, true]) {
+    await assert.rejects(settings.options({ ...asked, again }), (error: unknown) => {
+      assert.ok(error instanceof BadRequest);
+      assert.match(error.message, /command was changed in another window/);
+      return true;
+    });
+  }
+  assert.deepEqual([shown.starts(), theirs.starts()], [0, 0]);
+  // Nor is what one has chosen for the other.
+  const choices = { custom: { model: "large" } };
+  const agents = { custom: { expected: shown.command } };
+  await assert.rejects(settings.update({ choices, agents }), /changed in another window/);
+  assert.equal((await agentOf(settings, "custom")).model, null);
 });
 
 void test("removing the command that answers leaves nobody chosen", async (t) => {
@@ -592,12 +726,12 @@ void test("an agent that is not confirmed is never started, chosen or not", asyn
   const { dir, settings } = setUp(t);
   const ran = join(dir, "ran");
   const command = `/bin/sh -c "touch ${ran}"`;
-  assert.deepEqual(await settings.test("custom"), {
+  assert.deepEqual(await tryIt(settings, "custom"), {
     ok: false,
     message: "Enter a command for Custom agent first.",
   });
   await settings.update({ agents: { custom: { command } } });
-  assert.deepEqual(await settings.test("custom"), {
+  assert.deepEqual(await tryIt(settings, "custom"), {
     ok: false,
     message: "Confirm the command that starts Custom agent first.",
   });
@@ -639,8 +773,9 @@ void test("a command changed since is not started, while its program is looked f
   assert.ok(provider);
   assert.equal(provider.stands(), true);
   const tried = tryProvider(provider);
+  const { command } = await agentOf(setUp(t).settings, "copilot");
   const read = assert.rejects(
-    settings.options("copilot", null, false),
+    settings.options({ provider: "copilot", command, model: null }),
     /The command that starts GitHub Copilot was changed/,
   );
   await looked.promise;
@@ -684,10 +819,10 @@ void test("trying an agent starts it and asks it", async (t) => {
   const command = fakeAgentCommand();
   await settings.update({ agents: { custom: { command, confirmed: command } } });
   assert.equal((await agentOf(settings, "custom")).installed, true);
-  assert.deepEqual(await settings.test("custom"), { ok: true });
+  assert.deepEqual(await tryIt(settings, "custom"), { ok: true });
   const signedOut = fakeAgentCommand("signed-out");
   await settings.update({ agents: { custom: { command: signedOut, confirmed: signedOut } } });
-  assert.deepEqual(await settings.test("custom"), {
+  assert.deepEqual(await tryIt(settings, "custom"), {
     ok: false,
     message: "Custom agent is not signed in. Sign in to it in a terminal.",
   });
@@ -710,29 +845,29 @@ void test("what an agent has to choose from is read once, until its command chan
   const bin = tmpDir(t, "purr-ai-bin-");
   const agent = countedAgent(bin, "options");
   const { command } = agent;
-  await assert.rejects(settings.options("custom", null, false), /Enter a command/);
+  await assert.rejects(optionsOf(settings, "custom"), /Enter a command/);
   await settings.update({ agents: { custom: { command } } });
-  await assert.rejects(settings.options("custom", null, false), /Confirm the command/);
+  await assert.rejects(optionsOf(settings, "custom"), /Confirm the command/);
   assert.equal(agent.starts(), 0);
   await settings.update({ agents: { custom: { confirmed: command } } });
   const [first, second] = await Promise.all([
-    settings.options("custom", null, false),
-    settings.options("custom", null, false),
+    optionsOf(settings, "custom"),
+    optionsOf(settings, "custom"),
   ]);
   assert.deepEqual(first, second);
   assert.deepEqual(
     [first.models.map(({ name }) => name), first.own],
     [["Small", "Large"], { model: "Small", effort: "Low" }],
   );
-  assert.deepEqual(await settings.options("custom", null, false), first);
+  assert.deepEqual(await optionsOf(settings, "custom"), first);
   assert.equal(agent.starts(), 1);
   // Another model has other efforts, and Look again looks again.
-  assert.equal((await settings.options("custom", "large", false)).efforts.length, 2);
+  assert.equal((await optionsOf(settings, "custom", "large", false)).efforts.length, 2);
   assert.equal(agent.starts(), 2);
-  await settings.options("custom", "large", true);
+  await optionsOf(settings, "custom", "large", true);
   assert.equal(agent.starts(), 3);
   // After that nothing read before is trusted.
-  await settings.options("custom", null, false);
+  await optionsOf(settings, "custom");
   assert.equal(agent.starts(), 4);
 
   // One that fails is asked again.
@@ -740,7 +875,7 @@ void test("what an agent has to choose from is read once, until its command chan
   const custom = { command: broken.command, confirmed: broken.command };
   await settings.update({ agents: { custom } });
   for (const starts of [1, 2]) {
-    await assert.rejects(settings.options("custom", null, false), (error: unknown) => {
+    await assert.rejects(optionsOf(settings, "custom"), (error: unknown) => {
       assert.ok(error instanceof BadRequest);
       assert.match(error.message, /not signed in/);
       return true;
@@ -749,13 +884,13 @@ void test("what an agent has to choose from is read once, until its command chan
   }
   // Back to the first: it may be another version by now.
   await settings.update({ agents: { custom: { command, confirmed: command } } });
-  await settings.options("custom", null, false);
+  await optionsOf(settings, "custom");
   assert.equal(agent.starts(), 5);
 });
 
 void test("what a vendor has to choose from is purr's to say, and costs nothing", async (t) => {
   const { settings, requests } = setUp(t);
-  const { models, efforts, own } = await settings.options("anthropic", null, false);
+  const { models, efforts, own } = await optionsOf(settings, "anthropic");
   assert.equal(own.model, models[0]?.name);
   assert.deepEqual(efforts, [
     { id: "low", name: "Low" },

@@ -1,7 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AiSettingsChange } from "../queries/ai.ts";
+import { aiOptionsQuery, type AiSettingsChange } from "../queries/ai.ts";
+import { aiSettingsKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   BY_CLAUDE,
@@ -56,6 +57,9 @@ const keysKept = (): string[] =>
       const change = state.variables as AiSettingsChange;
       return change.kind === "key" ? [change.take()] : [];
     });
+
+/** What the page asks of Claude Code's options, as the fixtures have it set. */
+const ASKED = { provider: "claude-code", command: "claude-code acp", model: null };
 
 const button = (name: string): HTMLButtonElement => screen.getByRole("button", { name });
 
@@ -298,13 +302,11 @@ describe("Settings → AI", () => {
     const antigravity = screen.getByRole("button", { name: /^antigravity/ });
     fireEvent.click(antigravity);
     await screen.findByText("Allow this command and use it");
-    expect(server.of("GET", "options")).toEqual([]);
+    expect(server.of("POST", "options")).toEqual([]);
     fireEvent.click(antigravity);
     fireEvent.click(screen.getByRole("button", { name: /^claude-code/ }));
     await picker("Model");
-    expect(server.of("GET", "options").map(({ path }) => path)).toEqual([
-      "options?provider=claude-code",
-    ]);
+    expect(server.of("POST", "options").map(({ body }) => body)).toEqual([ASKED]);
   });
 
   it("offers an agent's own setting first, then what it has, and saves a choice at once", async () => {
@@ -327,19 +329,18 @@ describe("Settings → AI", () => {
       expect(offered(await picker("Effort"))).toEqual(["claude-code's own setting", "Max"]),
     );
     expect((await picker("Model")).value).toBe("large");
-    expect(server.of("GET", "options").at(-1)?.path).toBe(
-      "options?provider=claude-code&model=large",
-    );
+    expect(server.of("POST", "options").at(-1)?.body).toEqual({ ...ASKED, model: "large" });
     server.settings = having("claude-code", { model: "large", effort: "max" });
     fireEvent.change(await picker("Effort"), { target: { value: "max" } });
     await waitFor(async () => expect((await picker("Effort")).value).toBe("max"));
     server.settings = having("claude-code", {});
     fireEvent.change(await picker("Model"), { target: { value: "" } });
     await waitFor(async () => expect((await picker("Model")).value).toBe(""));
+    const agents = { "claude-code": { expected: "claude-code acp" } };
     expect(server.of("PUT", "settings").map(({ body }) => body)).toEqual([
-      { choices: { "claude-code": { model: "large" } } },
-      { choices: { "claude-code": { effort: "max" } } },
-      { choices: { "claude-code": { model: null } } },
+      { choices: { "claude-code": { model: "large" } }, agents },
+      { choices: { "claude-code": { effort: "max" } }, agents },
+      { choices: { "claude-code": { model: null } }, agents },
     ]);
   });
 
@@ -351,7 +352,7 @@ describe("Settings → AI", () => {
     server.next("options", () => answer.promise);
     server.settings = having("claude-code", { model: "large" });
     fireEvent.change(model, { target: { value: "large" } });
-    await waitFor(() => expect(server.of("GET", "options")).toHaveLength(2));
+    await waitFor(() => expect(server.of("POST", "options")).toHaveLength(2));
     await waitFor(() => expect(model.disabled).toBe(false));
     expect(offered(model)).toContain("Small");
     // Those shown until now were the other model's.
@@ -363,7 +364,7 @@ describe("Settings → AI", () => {
     server.settings = having("claude-code", { model: "large", effort: "high" });
     fireEvent.change(effort, { target: { value: "high" } });
     await waitFor(() => expect(effort.value).toBe("high"));
-    expect(server.of("GET", "options")).toHaveLength(2);
+    expect(server.of("POST", "options")).toHaveLength(2);
   });
 
   it("says that it looks, with the choice there but not to be changed", async () => {
@@ -395,7 +396,7 @@ describe("Settings → AI", () => {
     server.options = makeAiOptions({ models: [{ id: "new", name: "New" }] });
     fireEvent.click(button("Look again"));
     await waitFor(async () => expect(offered(await picker("Model"))).toContain("New"));
-    expect(server.of("GET", "options").at(-1)?.path).toBe("options?provider=claude-code&again=1");
+    expect(server.of("POST", "options").at(-1)?.body).toEqual({ ...ASKED, again: true });
   });
 
   it("keeps showing a chosen model the agent has no more", async () => {
@@ -457,7 +458,7 @@ describe("Settings → AI", () => {
     await waitFor(() =>
       expect(server.of("POST", "test")[0]?.body).toEqual({
         provider: "anthropic",
-        expected: "anthropic-1",
+        shown: { command: null, model: null, effort: null },
       }),
     );
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "anthropic-2" } });
@@ -485,7 +486,103 @@ describe("Settings → AI", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Run `claude` first.");
     expect(server.of("POST", "test")[0]?.body).toEqual({
       provider: "claude-code",
-      expected: "claude-code acp",
+      shown: { command: "claude-code acp", model: null, effort: null },
     });
+  });
+
+  it("shows what a test said only of the choice it was made with", async () => {
+    server.settings = having("claude-code", { model: "large", effort: "low" });
+    await open("claude-code");
+    const effort = await picker("Effort");
+    await waitFor(() => expect(effort.disabled).toBe(false));
+    fireEvent.click(button("Test"));
+    await screen.findByText("It answered.");
+    expect(server.of("POST", "test")[0]?.body).toEqual({
+      provider: "claude-code",
+      shown: { command: "claude-code acp", model: "large", effort: "low" },
+    });
+    server.settings = having("claude-code", { model: "large", effort: "high" });
+    fireEvent.change(effort, { target: { value: "high" } });
+    await waitFor(() => expect(effort.value).toBe("high"));
+    expect(screen.queryByText("It answered.")).toBeNull();
+  });
+
+  it("shows the command that is set once the one shown is refused its options", async () => {
+    server.next("options", () => {
+      server.settings = having("claude-code", { command: "theirs", restricted: false });
+      return Response.json({ error: "Changed." }, { status: 400 });
+    });
+    await open("claude-code");
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>("Command that starts it").value).toBe(
+        "theirs",
+      ),
+    );
+  });
+
+  it.each(["before", "after"])(
+    "what an agent says again is of the model it was asked about: another's comes %s it",
+    async (order) => {
+      await open("claude-code");
+      const model = await picker("Model");
+      await waitFor(() => expect(model.disabled).toBe(false));
+      const [again, larges] = [
+        Promise.withResolvers<Response>(),
+        Promise.withResolvers<Response>(),
+      ];
+      const effortsOf = (name: string): Response =>
+        Response.json(makeAiOptions({ efforts: [{ id: name, name }] }));
+      server.next("options", () => again.promise);
+      fireEvent.click(button("Look again"));
+      await waitFor(() => expect(server.of("POST", "options")).toHaveLength(2));
+      await waitFor(() => expect(model.disabled).toBe(true));
+      expect((await picker("Effort")).disabled).toBe(true);
+      // Another window chooses another model meanwhile.
+      server.options = makeAiOptions({ efforts: [{ id: "large's", name: "large's" }] });
+      server.next("options", () => larges.promise);
+      server.settings = having("claude-code", { model: "large" });
+      await act(async () => queryClient.invalidateQueries({ queryKey: aiSettingsKey() }));
+      await waitFor(() => expect(server.of("POST", "options")).toHaveLength(3));
+      const answers = [
+        () => again.resolve(effortsOf("small's")),
+        () => larges.resolve(effortsOf("large's")),
+      ];
+      for (const answer of order === "after" ? answers : answers.toReversed()) {
+        await act(async () => answer());
+      }
+      await waitFor(async () => expect((await picker("Effort")).disabled).toBe(false));
+      expect(offered(await picker("Effort"))).toEqual(["claude-code's own setting", "large's"]);
+      expect(
+        queryClient.getQueryData(
+          aiOptionsQuery({ provider: "claude-code", command: "claude-code acp", model: null })
+            .queryKey,
+        )?.efforts,
+      ).toEqual([{ id: "small's", name: "small's" }]);
+    },
+  );
+
+  it("trusts nothing an agent said before it was asked again", async () => {
+    await open("claude-code");
+    const model = await picker("Model");
+    await waitFor(() => expect(model.disabled).toBe(false));
+    server.settings = having("claude-code", { model: "large" });
+    fireEvent.change(model, { target: { value: "large" } });
+    await waitFor(() => expect(server.of("POST", "options")).toHaveLength(2));
+    await waitFor(() => expect(model.disabled).toBe(false));
+    fireEvent.click(await screen.findByRole("button", { name: "Look again" }));
+    await waitFor(() => expect(server.of("POST", "options")).toHaveLength(3));
+    await waitFor(() => expect(model.disabled).toBe(false));
+    // What it just said is not asked for once more.
+    expect(server.of("POST", "options")).toHaveLength(3);
+    server.settings = having("claude-code", {});
+    const answer = Promise.withResolvers<Response>();
+    server.next("options", () => answer.promise);
+    fireEvent.change(model, { target: { value: "" } });
+    await waitFor(() => expect(server.of("POST", "options")).toHaveLength(4));
+    await waitFor(() => expect(model.value).toBe(""));
+    expect(offered(await picker("Effort"))).not.toContain("High");
+    const efforts = [{ id: "new", name: "New" }];
+    await act(async () => answer.resolve(Response.json(makeAiOptions({ efforts }))));
+    await waitFor(async () => expect(offered(await picker("Effort"))).toContain("New"));
   });
 });

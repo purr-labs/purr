@@ -434,9 +434,25 @@ for (const vendor of ["anthropic", "openai"] as const) {
       if (vendor === "openai") {
         assert.deepEqual(requests[0]?.body.include, ["reasoning.encrypted_content"]);
       }
+      // The adapter leaves out what it does not know the model to take, and that is what is told.
+      const { output_config, reasoning } = requests[0]?.body ?? {};
+      const sent = (vendor === "anthropic" ? output_config : reasoning)?.effort ?? null;
+      const { effort, effortName } = session.answering();
+      assert.deepEqual([effort, effortName], [sent, sent && "Medium"]);
+      if (vendor === "anthropic") assert.equal(sent, null);
     });
   });
 }
+
+void it("names the effort of a model that takes it as room to think in", async () => {
+  const { session, requests } = open("anthropic", [{ text: "Hi." }], {
+    model: "claude-haiku-4-5",
+    effort: "high",
+  });
+  await ask(session, "Hi?");
+  assert.ok(requests[0]?.body.thinking.budget_tokens > 0);
+  assert.equal(session.answering().effort, "high");
+});
 
 void it("sends a key to its vendor's own address alone, with purr's own headers", async () => {
   const sent: { url: string; headers: Record<string, string> }[] = [];

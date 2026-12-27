@@ -124,6 +124,11 @@ export interface ConversationCeilings extends ConversationLimits {
   starts: number;
   /** How long the code an answer names is looked for, once it is whole. */
   placesMs: number;
+  /**
+   * How often a turn looks whether its owner and provider still stand: another purr can change
+   * either, and a model that says nothing gives no other occasion to notice.
+   */
+  standingMs: number;
   /** How long closing waits for the models to let go. */
   closeMs: number;
 }
@@ -139,6 +144,7 @@ const CEILINGS: ConversationCeilings = {
   totalChars: 10_000_000,
   starts: 1000,
   placesMs: 3000,
+  standingMs: 2000,
   // Below `SHUTDOWN_GRACE_MS`, when purr exits whatever still runs.
   closeMs: 1500,
 };
@@ -426,16 +432,22 @@ export const createAiConversations = (options: {
       () => limit(turn, "The answer took too much time, so it was stopped."),
       conversation.limits.ms,
     );
+    const looking = setInterval(() => standing(conversation), ceilings.standingMs);
     watch(conversation, turn);
     try {
       const events: AsyncIterable<ProviderEvent> = conversation.session.turn({
         prompt,
         signal: turn.stopping.signal,
       });
-      // Read to its end even once stopped: only that says nothing of the turn runs any more.
-      for await (const event of events) {
+      try {
+        // Read to its end even once stopped: only that says nothing of the turn runs any more.
+        for await (const event of events) {
+          turn.answeredBy = answeredBy(conversation);
+          emit(conversation, turn, event);
+        }
+      } finally {
+        // It can change what it answers with at any time: from here on, not for this answer.
         turn.answeredBy = answeredBy(conversation);
-        emit(conversation, turn, event);
       }
       // The answer is whole: from here on it can no longer take too much time.
       clearTimeout(deadline);
@@ -445,7 +457,7 @@ export const createAiConversations = (options: {
     }
     clearTimeout(deadline);
     clearTimeout(turn.unwatched);
-    turn.answeredBy = answeredBy(conversation);
+    clearInterval(looking);
     release();
     // Cuts its followers when its owner went and nothing noticed: they are not told how it ended.
     standing(conversation);

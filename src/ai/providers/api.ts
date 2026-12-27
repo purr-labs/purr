@@ -15,6 +15,7 @@ import {
 } from "@tanstack/ai";
 import { createAnthropicChat } from "@tanstack/ai-anthropic";
 import { createOpenaiChat, OPENAI_CHAT_MODELS } from "@tanstack/ai-openai";
+import { z } from "zod";
 
 import { effortName } from "../answerer.ts";
 import {
@@ -86,6 +87,23 @@ export const pinnedTo = (
     return send(asked, { ...init, headers, redirect: "error" });
   };
   return Object.assign(pinned, { preconnect: () => {} });
+};
+
+/**
+ * The effort a request made for `chosen` asks for. Null when it asks for none: an adapter leaves
+ * it out for a model it does not know to take one.
+ */
+const effortIn = (body: unknown, chosen: AiApiEffort): string | null => {
+  if (typeof body !== "string") return null;
+  const asks = z.object({
+    reasoning: z.object({ effort: z.string().nullish() }).nullish(),
+    output_config: z.object({ effort: z.string().nullish() }).nullish(),
+    thinking: z.object({ budget_tokens: z.number().optional() }).nullish(),
+  });
+  const asked = asks.safeParse(JSON.parse(body)).data;
+  const named = asked?.reasoning?.effort ?? asked?.output_config?.effort;
+  // Some models take it as the room they have to think in.
+  return named ?? (asked?.thinking?.budget_tokens === undefined ? null : chosen);
 };
 
 const adapterOf = (options: ApiProviderOptions) => {
@@ -162,7 +180,19 @@ const openSession = (
   { instructions, tools }: Parameters<AiProvider["open"]>[0],
 ): ProviderSession => {
   const { vendor, name, model, effort, stands } = options;
-  const adapter = adapterOf(options);
+  /** The effort it answers with: the one chosen, until a request says what is asked for. */
+  let asks: string | null = effort;
+  let sent = false;
+  const { fetch: send = fetch } = options;
+  const adapter = adapterOf({
+    ...options,
+    fetch: (input, init) => {
+      // All of a session's ask the same.
+      if (!sent) asks = effortIn(init?.body, effort);
+      sent = true;
+      return send(input, init);
+    },
+  });
   const threadId = randomUUID();
   let history: ModelMessage[] = [];
   let held = 0;
@@ -278,7 +308,12 @@ const openSession = (
 
   return {
     turn,
-    answering: () => ({ model, modelName: model, effort, effortName: effortName(effort) }),
+    answering: () => ({
+      model,
+      modelName: model,
+      effort: asks,
+      effortName: asks === null ? null : effortName(asks),
+    }),
     held: () => held,
     close: async () => {},
   };

@@ -8,18 +8,18 @@ import {
   AI_VENDORS,
   MAX_AI_QUESTION_CHARS,
   type AiKeyBody,
-  type AiProviderBody,
-  type AiProviderId,
+  type AiOptionsBody,
   type AiReplyBody,
   type AiSettingsBody,
   type AiStartBody,
   type AiTurnRecord,
+  type AiTestBody,
   type AiVendorBody,
 } from "@purr/api-types";
 import { z } from "zod";
 
 import { BadRequest } from "../scope.ts";
-import { choiceProblem, isProvider, providerId } from "./answerer.ts";
+import { choiceProblem, providerId } from "./answerer.ts";
 import type { AiConversations, ConversationOwner } from "./conversations.ts";
 
 const startId = z.string().regex(/^[\w-]{8,100}$/);
@@ -80,9 +80,20 @@ const keyBody: z.ZodType<AiKeyBody> = z.strictObject({ provider: vendor, key: z.
 
 const vendorBody: z.ZodType<AiVendorBody> = z.strictObject({ provider: vendor });
 
-const providerBody: z.ZodType<AiProviderBody> = z.strictObject({
+const optionsBody: z.ZodType<AiOptionsBody> = z.strictObject({
   provider: providerId,
-  expected: z.string().optional(),
+  command: z.string().nullable(),
+  model: z.string().nullable(),
+  again: z.boolean().optional(),
+});
+
+const testBody: z.ZodType<AiTestBody> = z.strictObject({
+  provider: providerId,
+  shown: z.strictObject({
+    command: z.string().nullable(),
+    model: z.string().nullable(),
+    effort: z.string().nullable(),
+  }),
 });
 
 const bodyAs = <Body>(schema: z.ZodType<Body>, body: unknown): Body => {
@@ -106,17 +117,9 @@ export const keyBodyOf = (body: unknown): AiKeyBody => {
 
 export const vendorBodyOf = (body: unknown): AiVendorBody => bodyAs(vendorBody, body);
 
-export const providerBodyOf = (body: unknown): AiProviderBody => bodyAs(providerBody, body);
+export const optionsBodyOf = (body: unknown): AiOptionsBody => bodyAs(optionsBody, body);
 
-/** `?provider=&model=&again=1` of `GET /api/ai/options`. */
-export const optionsAskedOf = ({
-  searchParams,
-}: URL): { provider: AiProviderId; model: string | null; again: boolean } => {
-  const provider = searchParams.get("provider") ?? "";
-  if (!isProvider(provider)) throw new BadRequest("provider: not one this purr knows");
-  const model = searchParams.get("model");
-  return { provider, model, again: searchParams.get("again") === "1" };
-};
+export const testBodyOf = (body: unknown): AiTestBody => bodyAs(testBody, body);
 
 /** `?after=`: the last record the page has; none when it has none. */
 const afterOf = (url: URL): number => {

@@ -35,6 +35,10 @@ export type FakeStart =
   | "effort-resets-model"
   /** Its session is in the mode `held` until a model is set. */
   | "choice-leaves-mode"
+  /** Its session is in the mode `held`, which it tells of no more once a model is set. */
+  | "choice-hides-mode"
+  /** It has models, and tells apart from them that it is in the mode `held`. */
+  | "mode-apart"
   | "other-protocol"
   | "no-tools"
   | "no-http"
@@ -68,8 +72,9 @@ const createConfig = (start: FakeStart) => {
   const nameOf = (value: string): string => value.charAt(0).toUpperCase() + value.slice(1);
   const named = (values: readonly string[]) =>
     values.map((value) => ({ value, name: nameOf(value) }));
+  let hidden = false;
   const options = (): SessionConfigOption[] => [
-    ...(start === "choice-leaves-mode"
+    ...(start === "choice-leaves-mode" || (start === "choice-hides-mode" && !hidden)
       ? [
           {
             id: "agent",
@@ -100,6 +105,7 @@ const createConfig = (start: FakeStart) => {
   ];
   const useModel = (model: string): void => {
     now.model = model;
+    hidden = true;
     if (!EFFORTS[model]?.includes(now.effort)) now.effort = "low";
   };
   const set = (id: string, value: string): SessionConfigOption[] => {
@@ -146,8 +152,16 @@ const main = (start: FakeStart): void => {
       if (start !== "no-tools" && params.mcpServers.length > 0) connecting = connect();
       // oxlint-disable-next-line no-underscore-dangle -- the protocol's own name
       writeFileSync("session.json", JSON.stringify(params._meta ?? null));
-      if (/^(?:options|options-ignored|effort-resets-model|choice-leaves-mode)$/.test(start)) {
-        return { sessionId: "one", configOptions: config.options() };
+      if (
+        /^(?:options|options-ignored|effort-resets-model|choice-\w+-mode|mode-apart)$/.test(start)
+      ) {
+        return {
+          sessionId: "one",
+          configOptions: config.options(),
+          ...(start === "mode-apart"
+            ? { modes: { currentModeId: "held", availableModes: [] } }
+            : {}),
+        };
       }
       if (start !== "held" && start !== "half-held") return { sessionId: "one" };
       const option = { id: "agent", name: "Agent", category: "mode", type: "select" } as const;

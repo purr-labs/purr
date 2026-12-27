@@ -386,6 +386,31 @@ void test("a turn keeps who answered it, with the names it had then", async (t) 
   assert.equal(conversations.list(owner)[0]?.answeredBy.modelName, "Large");
 });
 
+void test("who gave an answer stays, whatever changes while its places are looked for", async (t) => {
+  const small = { model: "s-1", modelName: "Small", effort: null, effortName: null };
+  const { ai, conversations, owner, request } = world(t, [
+    async function* () {
+      ai.answering = small;
+      yield says("It is in `src/a.ts:3`.");
+      // As late as can be: nothing of the answer comes from what it changes to.
+      queueMicrotask(() => {
+        setImmediate(() => {
+          ai.answering = { ...small, modelName: "Another" };
+        });
+      });
+    },
+  ]);
+  const started = await conversations.start(request());
+  const { records, ended } = watch(conversations, owner, started);
+  await ended;
+  assert.deepEqual(kinds(records), ["text", "places", "end"]);
+  assert.equal(ai.answering.modelName, "Another");
+  assert.equal(
+    conversations.read(owner, started.conversation).turns[0]?.answeredBy.modelName,
+    "Small",
+  );
+});
+
 void test("what is asked for again while it is answered is the last used, whatever came between", async (t) => {
   const { conversations, owner, request } = world(t, [talksUntilStopped, talksUntilStopped]);
   const { view } = request();
@@ -1493,7 +1518,9 @@ void test("a turn ends once it used its tokens, those read again from a cache co
 });
 
 void test("a provider that no longer stands takes its conversations with it", async (t) => {
-  const { ai, conversations, owner, request } = world(t, [talksUntilStopped, hello]);
+  const { ai, conversations, owner, request } = world(t, [talksUntilStopped], {
+    ceilings: { standingMs: 20 },
+  });
   const { conversation, turn } = await conversations.start(request());
   const running = watch(conversations, owner, { conversation, turn });
   ai.standing = false;
@@ -1501,6 +1528,14 @@ void test("a provider that no longer stands takes its conversations with it", as
   assert.equal(await running.ended, "cut");
   assert.throws(() => conversations.read(owner, conversation), refusal("ai-conversation-gone"));
   await until(() => ai.closed === 1, "its session closed");
+
+  // Nobody has to sweep, or its model to say anything.
+  ai.standing = true;
+  const silent = await conversations.start(request());
+  const watched = watch(conversations, owner, silent);
+  ai.standing = false;
+  assert.equal(await watched.ended, "cut");
+  await until(() => ai.closed === 2, "its session closed too");
 
   // One that went while the start was prepared is never asked.
   ai.standing = true;

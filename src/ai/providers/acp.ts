@@ -19,7 +19,6 @@ import {
   type NewSessionResponse,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
-  type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 import type { AiOptionsPayload } from "@purr/api-types";
 import { z } from "zod";
@@ -134,12 +133,6 @@ const modesOf = ({ modes, configOptions }: NewSessionResponse): unknown[] => [
   ...(modes ? [modes.currentModeId] : []),
   ...modesIn(configOptions),
 ];
-
-/** The modes `update` says a session is in from now on; none when it is about something else. */
-const modesAfter = (update: SessionUpdate): unknown[] => {
-  if (update.sessionUpdate === "current_mode_update") return [update.currentModeId];
-  return update.sessionUpdate === "config_option_update" ? modesIn(update.configOptions) : [];
-};
 
 const count = z.number().nullish();
 /** What agents add to the answer of a turn; the protocol has no settled place for it. */
@@ -270,6 +263,7 @@ const startIn = async (
   };
   const over = AbortSignal.any([signal, AbortSignal.timeout(START_MS)]);
   let ousted: ProviderError | null = null;
+  /** What it told of its options that purr went along with. */
   let told: Told = null;
   /** What it must go on with, once it does. */
   let chosen: Choice = { model: null, effort: null };
@@ -295,6 +289,13 @@ const startIn = async (
     mustStand();
     const agent = startAgent({ program, args, env, cwd: folder });
     ends.push(agent.stop);
+    /** Whether it says among its options which mode it is in, and so has to go on saying it. */
+    let tellsMode = false;
+    const leftMode = (now: Told): boolean => {
+      if (mode === undefined) return false;
+      const modes = modesIn(now);
+      return modes.some((one) => one !== mode) || (tellsMode && modes.length === 0);
+    };
     let cancelled = false;
     const oust = (why: ProviderError): void => {
       ousted ??= why;
@@ -309,13 +310,18 @@ const startIn = async (
       )
       // Whether or not it is being asked: an agent may change its mode or its model by itself.
       .onNotification(methods.client.session.update, ({ params: { update } }) => {
-        if (update.sessionUpdate === "config_option_update") told = update.configOptions;
-        if (mode !== undefined && modesAfter(update).some((now) => now !== mode)) {
-          return oust(failures.notHeld());
+        if (update.sessionUpdate === "current_mode_update") {
+          if (mode !== undefined && update.currentModeId !== mode) oust(failures.notHeld());
+          return;
         }
-        const stray = strayIn(told, chosen);
-        if (stray === null) return;
-        oust(failures.wentOn(stray.what, stray.option?.current.name ?? "unknown"));
+        if (update.sessionUpdate !== "config_option_update") return;
+        const { configOptions } = update;
+        if (leftMode(configOptions)) return oust(failures.notHeld());
+        const stray = strayIn(configOptions, chosen);
+        if (stray !== null) {
+          return oust(failures.wentOn(stray.what, stray.option?.current.name ?? "unknown"));
+        }
+        told = configOptions;
       })
       .connect(ndJsonStream(agent.input, agent.output));
     ends.push(async () => connection.close());
@@ -388,6 +394,7 @@ const startIn = async (
     if (mode !== undefined && (modes.length === 0 || modes.some((now) => now !== mode))) {
       throw failures.notHeld();
     }
+    tellsMode = modesIn(own).length > 0;
 
     const set = async (
       { configId, choices }: AgentOption,
@@ -409,9 +416,7 @@ const startIn = async (
         throw failures.notChanged(what, choices.find(({ id }) => id === to)?.name ?? to);
       }
       // It tells all of itself each time, and what holds it comes before what was chosen.
-      if (mode !== undefined && modesIn(told).some((now) => now !== mode)) {
-        throw failures.notHeld();
-      }
+      if (leftMode(told)) throw failures.notHeld();
     };
     /** The model first: it says which efforts there are. */
     const choose = async (choice: Choice): Promise<void> => {

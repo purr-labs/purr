@@ -22,13 +22,13 @@ import {
   type AiConversation,
   type AiConversationsPayload,
   type AiKeyBody,
+  type AiOptionsBody,
   type AiOptionsPayload,
-  type AiProviderBody,
-  type AiProviderId,
   type AiSettingsBody,
   type AiSettingsPayload,
   type AiStartBody,
   type AiStarted,
+  type AiTestBody,
   type AiTestResult,
   type AiTurn,
   type AiTurnRecord,
@@ -60,6 +60,7 @@ import {
   aiConversationKey,
   aiConversationsKey,
   aiOptionsKey,
+  aiOptionsOfKey,
   aiProviderKey,
   aiSettingsKey,
   aiSettingsWriteKey,
@@ -109,47 +110,58 @@ const aiSettingsQuery = (): QueryDef<
 
 export const useAiSettings = (): UseQueryResult<AiSettingsPayload> => useQuery(aiSettingsQuery());
 
-const optionsPath = (provider: AiProviderId, model: string | null): string => {
-  const asked = new URLSearchParams({ provider, ...(model === null ? {} : { model }) });
-  return `/api/ai/options?${asked.toString()}`;
-};
+type AiOptionsAsked = Omit<AiOptionsBody, "again">;
 
 /**
- * What there is to choose for `provider`, started by `command`: its models, and the efforts of
- * `model`. For an agent that is started to find out, so only once the reader looks at it.
+ * What there is to choose for a provider, started by `command`: its models, and the efforts of
+ * `model`. An agent is started to find out, so only once the reader looks at it.
  */
-export const aiOptionsQuery = (
-  provider: AiProviderId,
-  command: string,
-  model: string | null,
-): QueryDef<AiOptionsPayload, DefaultError, ReturnType<typeof aiOptionsKey>> =>
+export const aiOptionsQuery = ({
+  provider,
+  command,
+  model,
+}: AiOptionsAsked): QueryDef<AiOptionsPayload, DefaultError, ReturnType<typeof aiOptionsKey>> =>
   defineQuery({
     class: "on-demand",
     account: "local",
     queryKey: aiOptionsKey(provider, command, model),
-    queryFn: ({ signal }) => api<AiOptionsPayload>(optionsPath(provider, model), { signal }),
+    queryFn: async ({ client, signal }) => {
+      try {
+        const asked: AiOptionsBody = { provider, command, model };
+        return await api<AiOptionsPayload>("/api/ai/options", {
+          method: "POST",
+          body: JSON.stringify(asked),
+          signal,
+        });
+      } catch (error) {
+        // The command shown may not be the one that is set.
+        void client.invalidateQueries({ queryKey: aiSettingsKey(), exact: true });
+        throw error;
+      }
+    },
   });
 
-export const useAiOptions = (
-  provider: AiProviderId,
-  command: string,
-  model: string | null,
-): UseQueryResult<AiOptionsPayload> =>
+export const useAiOptions = (asked: AiOptionsAsked): UseQueryResult<AiOptionsPayload> =>
   // The models stay while the efforts of another one are read.
-  useQuery({ ...aiOptionsQuery(provider, command, model), placeholderData: keepPreviousData });
+  useQuery({ ...aiOptionsQuery(asked), placeholderData: keepPreviousData });
 
-/** Has the agent say again what there is to choose, as after an update of it. */
-export const useLookAgain = (
-  provider: AiProviderId,
-  command: string,
-  model: string | null,
-): UseMutationResult<AiOptionsPayload, Error, void> => {
+/**
+ * Has the agent say again what there is to choose, as after an update of it. What it answers is
+ * about what was asked, whatever is chosen by then; nothing it said before is trusted any more.
+ */
+export const useLookAgain = (): UseMutationResult<AiOptionsPayload, Error, AiOptionsAsked> => {
   const client = useQueryClient();
   return useMutation({
     networkMode: "always",
-    mutationFn: () => api<AiOptionsPayload>(`${optionsPath(provider, model)}&again=1`),
-    onSuccess: (options) =>
-      client.setQueryData(aiOptionsQuery(provider, command, model).queryKey, options),
+    mutationFn: (asked) =>
+      post<AiOptionsPayload>("/api/ai/options", { ...asked, again: true } satisfies AiOptionsBody),
+    onSuccess: (options, asked) => {
+      // One that is shown was asked for since, and so is as new.
+      const told = aiOptionsOfKey(asked.provider, asked.command);
+      client.removeQueries({ queryKey: told, type: "inactive" });
+      client.setQueryData(aiOptionsQuery(asked).queryKey, options);
+    },
+    onError: () => void client.invalidateQueries({ queryKey: aiSettingsKey(), exact: true }),
   });
 };
 
@@ -212,7 +224,7 @@ export const useChangeAiSettings = (): UseMutationResult<
 };
 
 /** Asks a provider, as it is saved, one short question. */
-export const useTestAiProvider = (): UseMutationResult<AiTestResult, Error, AiProviderBody> => {
+export const useTestAiProvider = (): UseMutationResult<AiTestResult, Error, AiTestBody> => {
   const client = useQueryClient();
   return useMutation({
     networkMode: "always",

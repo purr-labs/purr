@@ -8,9 +8,9 @@ import type {
   AiApiInfo,
   AiChoice,
   AiOption,
-  AiProviderBody,
   AiProviderInfo,
   AiSettingsPayload,
+  AiTestBody,
 } from "@purr/api-types";
 
 import { Button, Flex, ListRow, Spacer, Stack, Text, TextInput } from "@/ui";
@@ -71,7 +71,12 @@ const rowClass = css({
   gap: "3",
 });
 
-const TryIt = ({ asked }: { asked: AiProviderBody }): ReactNode => {
+/** Tests a provider as it is shown. What came of it says nothing of another choice. */
+const TryIt = (asked: AiTestBody): ReactNode => (
+  <TryShown key={JSON.stringify(asked)} asked={asked} />
+);
+
+const TryShown = ({ asked }: { asked: AiTestBody }): ReactNode => {
   const test = useTestAiProvider();
   const problem = test.error?.message ?? (test.data?.ok === false ? test.data.message : null);
   return (
@@ -179,11 +184,17 @@ const ownText = (whose: string, name: string | null | undefined): string =>
 /** The model and effort of an agent, which is started to say what it has. */
 const AgentChoice = ({ info }: { info: AiAgentInfo }): ReactNode => {
   const { id, name, command, model, effort } = info;
-  const { data, error, isFetching, isPlaceholderData, refetch } = useAiOptions(id, command, model);
-  const again = useLookAgain(id, command, model);
+  const asked = { provider: id, command, model };
+  const { data, error, isFetching, isPlaceholderData, refetch } = useAiOptions(asked);
+  const again = useLookAgain();
   const change = useChangeAiSettings();
   const pick = (choice: AiChoice): void =>
-    change.mutate({ kind: "settings", body: { choices: { [id]: choice } } });
+    change.mutate({
+      kind: "settings",
+      // The names are this command's.
+      body: { choices: { [id]: choice }, agents: { [id]: { expected: command } } },
+    });
+  const busy = change.isPending || again.isPending;
   const looking = isFetching || again.isPending;
   const problem = error ?? again.error ?? change.error;
   const whose = `${name}'s own setting`;
@@ -204,7 +215,7 @@ const AgentChoice = ({ info }: { info: AiAgentInfo }): ReactNode => {
           own={ownText(whose, data?.own.model)}
           chosen={model}
           offered={data?.models ?? null}
-          disabled={change.isPending}
+          disabled={busy}
           onPick={(picked) => pick({ model: picked })}
         />
         <Pick
@@ -213,7 +224,7 @@ const AgentChoice = ({ info }: { info: AiAgentInfo }): ReactNode => {
           own={ownText(whose, model === null ? data?.own.effort : null)}
           chosen={effort}
           offered={isPlaceholderData ? null : (data?.efforts ?? null)}
-          disabled={change.isPending}
+          disabled={busy}
           onPick={(picked) => pick({ effort: picked })}
         />
       </div>
@@ -223,7 +234,12 @@ const AgentChoice = ({ info }: { info: AiAgentInfo }): ReactNode => {
         <div className={rowClass}>
           <Problem error={problem} />
           {error === null ? (
-            <Button variant="ghost" size="sm" onClick={() => again.mutate()}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={change.isPending}
+              onClick={() => again.mutate(asked)}
+            >
               Look again
             </Button>
           ) : (
@@ -239,7 +255,7 @@ const AgentChoice = ({ info }: { info: AiAgentInfo }): ReactNode => {
 
 /** The effort of a model over an API. */
 const ApiEffort = ({ info }: { info: AiApiInfo }): ReactNode => {
-  const { data, error } = useAiOptions(info.id, "", null);
+  const { data, error } = useAiOptions({ provider: info.id, command: null, model: null });
   const change = useChangeAiSettings();
   return (
     <>
@@ -260,6 +276,7 @@ const ApiEffort = ({ info }: { info: AiApiInfo }): ReactNode => {
 
 const AgentDetail = ({ info, inUse }: { info: AiAgentInfo; inUse: boolean }): ReactNode => {
   const { id, name, command, defaultCommand, installed, restricted, checkedWith } = info;
+  const { model, effort } = info;
   const change = useChangeAiSettings();
   const [draft, setDraft] = useState(command);
   const field = useId();
@@ -329,7 +346,7 @@ const AgentDetail = ({ info, inUse }: { info: AiAgentInfo; inUse: boolean }): Re
                 Use {name}
               </Button>
             )}
-            {installed && <TryIt asked={{ provider: id, expected: command }} />}
+            {installed && <TryIt provider={id} shown={{ command, model, effort }} />}
           </>
         ) : (
           <Button
@@ -496,7 +513,12 @@ const ApiDetail = ({
             </Button>
           )}
           {/* What is tested is what is saved. */}
-          {draft.trim() === model && <TryIt asked={{ provider: id, expected: model }} />}
+          {draft.trim() === model && (
+            <TryIt
+              provider={id}
+              shown={{ command: null, model: info.model, effort: info.effort }}
+            />
+          )}
         </div>
       )}
       <Problem error={change.error} />

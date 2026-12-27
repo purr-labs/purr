@@ -9,13 +9,7 @@ import type {
 } from "@purr/api-types";
 import type { RouteHandler } from "../http.ts";
 import { AiRefusedError } from "./refusal.ts";
-import {
-  keyBodyOf,
-  optionsAskedOf,
-  providerBodyOf,
-  settingsBodyOf,
-  vendorBodyOf,
-} from "./routes.ts";
+import { keyBodyOf, optionsBodyOf, testBodyOf, settingsBodyOf, vendorBodyOf } from "./routes.ts";
 import type { AiSettings } from "./settings.ts";
 
 export interface AiInstallDeps {
@@ -40,10 +34,8 @@ export const createAiInstallRoutes = ({
 
     "GET /api/ai/settings": async (): Promise<AiSettingsPayload> => await aiSettings().payload(),
 
-    "GET /api/ai/options": async (url): Promise<AiOptionsPayload> => {
-      const { provider, model, again } = optionsAskedOf(url);
-      return await aiSettings().options(provider, model, again);
-    },
+    "POST /api/ai/options": async (_url, body): Promise<AiOptionsPayload> =>
+      await aiSettings().options(optionsBodyOf(body)),
 
     "PUT /api/ai/settings": async (_url, body): Promise<AiSettingsPayload> => {
       await aiSettings().update(settingsBodyOf(body)).finally(sweep);
@@ -63,9 +55,7 @@ export const createAiInstallRoutes = ({
     },
 
     /** Asks the provider a short question, which costs what any other does. */
-    "POST /api/ai/test": async (_url, body): Promise<AiTestResult> => {
-      const { provider, expected } = providerBodyOf(body);
-      return await aiSettings().test(provider, expected);
-    },
+    "POST /api/ai/test": async (_url, body): Promise<AiTestResult> =>
+      await aiSettings().test(testBodyOf(body)),
   };
 };

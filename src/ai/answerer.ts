@@ -5,7 +5,6 @@ import {
   AI_EFFORTS,
   AI_VENDORS,
   type AiAgentId,
-  type AiApiEffort,
   type AiChoice,
   type AiProviderId,
 } from "@purr/api-types";
@@ -19,7 +18,7 @@ export const isAgent = (id: AiProviderId): id is AiAgentId =>
   AI_AGENTS.some((agent) => agent === id);
 
 /** An effort as the reader reads it. */
-export const effortName = (effort: AiApiEffort): string =>
+export const effortName = (effort: string): string =>
   effort.charAt(0).toUpperCase() + effort.slice(1);
 
 /** Agents name some of their models with brackets. */

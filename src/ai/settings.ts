@@ -11,7 +11,6 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import {
-  AI_AGENTS,
   AI_EFFORTS,
   AI_VENDORS,
   type AiAgentChange,
@@ -20,10 +19,13 @@ import {
   type AiApiEffort,
   type AiChoice,
   type AiChosenPayload,
+  type AiOptionsBody,
   type AiOptionsPayload,
   type AiProviderId,
   type AiSettingsBody,
   type AiSettingsPayload,
+  type AiShown,
+  type AiTestBody,
   type AiTestResult,
   type AiVendor,
 } from "@purr/api-types";
@@ -75,13 +77,10 @@ export interface AiSettings {
    * this purr does not know. It starts and looks for nothing.
    */
   whyNot(provider: string): string | null;
-  /**
-   * What there is to choose for a provider: its models, and the efforts of `model` or else of its
-   * own. An agent is started to find out, once; `again` starts it again.
-   */
-  options(provider: AiProviderId, model: string | null, again: boolean): Promise<AiOptionsPayload>;
+  /** What there is to choose for a provider: its models, and the efforts of one of them. */
+  options(asked: AiOptionsBody): Promise<AiOptionsPayload>;
   /** Asks a provider one short question, chosen or not. */
-  test(provider: AiProviderId, expected?: string): Promise<AiTestResult>;
+  test(asked: AiTestBody): Promise<AiTestResult>;
 }
 
 /** What the user reads of each vendor, and the models to suggest: the first is purr's choice. */
@@ -101,43 +100,38 @@ const API_EFFORT: AiApiEffort = "medium";
 
 const VERSION = 2;
 
-const perVendor = z.partialRecord(z.enum(AI_VENDORS), z.string()).catch({});
+/**
+ * What is saved by id. Each entry is read by itself, once it is asked for: one this purr cannot
+ * read, as a later one may write, counts as none here and stays in the file.
+ */
+const byId = z.record(z.string(), z.unknown()).catch({});
 
-/** The user's own command of each agent that has one, and the one they confirmed (`mayStart`). */
-const perAgent = z
-  .partialRecord(
-    z.enum(AI_AGENTS),
-    z.object({ command: z.string().optional(), confirmed: z.string().optional() }),
-  )
-  .catch({});
+const savedChoice = z.object({ model: z.string().optional(), effort: z.string().optional() });
+/** The user's own command of an agent, and the one they confirmed (`isConfirmed`). */
+const savedAgent = z.object({ command: z.string().optional(), confirmed: z.string().optional() });
+const savedAnswerer = z.object({
+  provider: providerId,
+  model: z.string().nullable(),
+  effort: z.string().nullable(),
+});
 
 const savedSettings = z.object({
   version: z.literal(VERSION),
   /** Who answers whatever has no answerer of its own in `features`. */
-  provider: providerId.nullable().catch(null),
-  /** The model and effort chosen for each provider; one left out is the provider's own setting. */
-  choices: z
-    .partialRecord(
-      providerId,
-      z.object({ model: z.string().optional(), effort: z.string().optional() }),
-    )
-    .catch({}),
-  /** Who answers a feature, by its id, when that is not who answers the rest. */
-  features: z
-    .record(
-      z.string(),
-      z.object({
-        provider: providerId,
-        model: z.string().nullable(),
-        effort: z.string().nullable(),
-      }),
-    )
-    .catch({}),
-  /** The id of each key saved. */
-  keys: perVendor,
+  provider: z.string().nullable().catch(null),
+  /**
+   * The `savedChoice` of each provider: the model and effort chosen for it, and its own setting
+   * for one left out.
+   */
+  choices: byId,
+  /** Who answers a feature when that is not who answers the rest: a `savedAnswerer`. */
+  features: byId,
+  /** The id of each vendor's key. */
+  keys: byId,
   /** Ids of keys that nobody uses and that may still be stored. */
   leftover: z.array(z.string()).catch([]),
-  agents: perAgent,
+  /** The `savedAgent` of each agent that has one. */
+  agents: byId,
 });
 
 type Saved = z.infer<typeof savedSettings>;
@@ -152,11 +146,25 @@ const nothingSaved = (): Saved => ({
   agents: {},
 });
 
-const commandOf = ({ agents }: Saved, { id, command }: AgentPreset): string =>
-  agents[id]?.command ?? command;
+/** The provider chosen, if this purr knows it. */
+const providerIn = ({ provider }: Saved): AiProviderId | null =>
+  provider !== null && isProvider(provider) ? provider : null;
+
+const choiceIn = ({ choices }: Saved, id: AiProviderId): z.infer<typeof savedChoice> =>
+  savedChoice.safeParse(choices[id]).data ?? {};
+
+const agentIn = ({ agents }: Saved, id: AiAgentId): z.infer<typeof savedAgent> =>
+  savedAgent.safeParse(agents[id]).data ?? {};
+
+/** The id of `vendor`'s key, when one is saved. */
+const keyIn = ({ keys }: Saved, vendor: AiVendor): string | undefined =>
+  z.string().safeParse(keys[vendor]).data;
+
+const commandOf = (settings: Saved, { id, command }: AgentPreset): string =>
+  agentIn(settings, id).command ?? command;
 
 const isConfirmed = (settings: Saved, preset: AgentPreset): boolean =>
-  settings.agents[preset.id]?.confirmed === commandOf(settings, preset);
+  agentIn(settings, preset.id).confirmed === commandOf(settings, preset);
 
 /** Why the agent may not be started as it is set; null when it may. */
 const whyNotStart = (settings: Saved, preset: AgentPreset): string | null => {
@@ -170,7 +178,7 @@ const whyNotStart = (settings: Saved, preset: AgentPreset): string | null => {
 /** Settings no released purr wrote: only the keys they name matter, which are to be removed. */
 const firstSettings = z.object({
   version: z.literal(1),
-  keys: perVendor,
+  keys: z.record(z.string(), z.string()).catch({}),
   leftover: z.array(z.string()).catch([]),
 });
 
@@ -221,8 +229,8 @@ const keyProblem = (vendor: AiVendor, key: string): string | null => {
 
 const MAX_COMMAND_CHARS = 4000;
 
-const ANOTHER_COMMAND = "The command was changed in another window. Look at it again first.";
-const ANOTHER_MODEL = "The model was changed in another window. Look at it again first.";
+const changedElsewhere = (what: keyof AiShown): string =>
+  `The ${what} was changed in another window. Look at it again first.`;
 
 /** What is saved of an agent once `change` is made to it. */
 const agentAfter = (
@@ -230,11 +238,11 @@ const agentAfter = (
   preset: AgentPreset,
   change: AiAgentChange,
 ): { command?: string; confirmed?: string } => {
-  const before = settings.agents[preset.id];
+  const before = agentIn(settings, preset.id);
   if (change.expected !== undefined && change.expected !== commandOf(settings, preset)) {
-    throw new BadRequest(ANOTHER_COMMAND);
+    throw new BadRequest(changedElsewhere("command"));
   }
-  const typed = change.command?.trim() ?? before?.command ?? "";
+  const typed = change.command?.trim() ?? before.command ?? "";
   if (typed.length > MAX_COMMAND_CHARS || wordsOf(typed) === null) {
     throw new BadRequest(
       "This is not a command: it has a quote that is not closed, or several lines.",
@@ -245,7 +253,7 @@ const agentAfter = (
   if (change.confirmed !== undefined && change.confirmed !== command) {
     throw new BadRequest("The command confirmed is not the one that is set.");
   }
-  const confirmed = change.confirmed ?? before?.confirmed;
+  const confirmed = change.confirmed ?? before.confirmed;
   return {
     ...(command === preset.command ? {} : { command }),
     ...(confirmed === undefined ? {} : { confirmed }),
@@ -301,17 +309,16 @@ export const createAiSettings = (
 
   /** The provider chosen, unless it is an agent whose command is still to be confirmed. */
   const chosenOf = (settings: Saved): AiProviderId | null => {
-    const { provider } = settings;
+    const provider = providerIn(settings);
     if (provider === null || !isAgent(provider)) return provider;
     return whyNotStart(settings, presetOf(provider)) === null ? provider : null;
   };
 
   /** The provider with the model and effort chosen for it. */
-  const choiceOf = ({ choices }: Saved, provider: AiProviderId): AiAnswerer => ({
-    provider,
-    model: choices[provider]?.model ?? null,
-    effort: choices[provider]?.effort ?? null,
-  });
+  const choiceOf = (settings: Saved, provider: AiProviderId): AiAnswerer => {
+    const { model = null, effort = null } = choiceIn(settings, provider);
+    return { provider, model, effort };
+  };
 
   /** An API has no settings of its own, so purr's take the place of what is not chosen. */
   const filled = ({ provider, model, effort }: AiAnswerer): AiAnswerer =>
@@ -325,7 +332,11 @@ export const createAiSettings = (
 
   const answererOf = (settings: Saved, feature?: string): AiAnswerer | null => {
     const own = feature === undefined ? undefined : settings.features[feature];
-    if (own !== undefined) return filled(own);
+    if (own !== undefined) {
+      // Nobody answers in the place of one this purr does not know.
+      const named = savedAnswerer.safeParse(own).data;
+      return named === undefined ? null : filled(named);
+    }
     const provider = chosenOf(settings);
     return provider && filled(choiceOf(settings, provider));
   };
@@ -333,7 +344,7 @@ export const createAiSettings = (
   /** Why `id` cannot be asked as `settings` are. */
   const whyNotAsk = (settings: Saved, id: AiProviderId): string | null => {
     if (isAgent(id)) return whyNotStart(settings, presetOf(id));
-    return settings.keys[id] === undefined
+    return keyIn(settings, id) === undefined
       ? `No API key is saved for ${API_PROVIDERS[id].name}.`
       : null;
   };
@@ -460,7 +471,7 @@ export const createAiSettings = (
     { model, effort }: Pick<AiAnswerer, "model" | "effort">,
     settings: Saved,
   ): Promise<AiProvider | null> => {
-    const id = settings.keys[vendor];
+    const id = keyIn(settings, vendor);
     if (id === undefined) return null;
     const key = await withKeys(() => secrets.get(id));
     if (key === null) return null;
@@ -472,18 +483,21 @@ export const createAiSettings = (
       model: model ?? "",
       effort: AI_EFFORTS.find((one) => one === effort) ?? API_EFFORT,
       key,
-      stands: () => saved().keys[vendor] === id,
+      stands: () => keyIn(saved(), vendor) === id,
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
   };
 
-  /** Why `id` cannot be tried as `settings` are, or not as the page shows it (`expected`). */
-  const whyNotTry = (settings: Saved, id: AiProviderId, expected?: string): string | null => {
-    const shown = isAgent(id)
-      ? commandOf(settings, presetOf(id))
-      : filled(choiceOf(settings, id)).model;
-    if (expected !== undefined && expected !== shown) {
-      return isAgent(id) ? ANOTHER_COMMAND : ANOTHER_MODEL;
+  /** Why `id` cannot be asked for a page that shows `shown` of it; null when it can. */
+  const whyNotAsShown = (
+    settings: Saved,
+    id: AiProviderId,
+    shown: Partial<AiShown>,
+  ): string | null => {
+    const command = isAgent(id) ? commandOf(settings, presetOf(id)) : null;
+    const now: AiShown = { ...choiceOf(settings, id), command };
+    for (const what of ["command", "model", "effort"] as const) {
+      if (shown[what] !== undefined && shown[what] !== now[what]) return changedElsewhere(what);
     }
     return whyNotAsk(settings, id);
   };
@@ -526,7 +540,7 @@ export const createAiSettings = (
             kind: "api" as const,
             id,
             ...API_PROVIDERS[id],
-            keySet: settings.keys[id] !== undefined,
+            keySet: keyIn(settings, id) !== undefined,
             ...choice(id),
           })),
         ],
@@ -557,20 +571,19 @@ export const createAiSettings = (
         }
         for (const id of providerId.options) {
           const change = choices[id];
-          if (change !== undefined)
-            next.choices[id] = choiceAfter(id, next.choices[id] ?? {}, change);
+          if (change !== undefined) next.choices[id] = choiceAfter(id, choiceIn(next, id), change);
         }
         // Nobody answers once the command that did is removed.
-        const before = settings.provider;
+        const before = providerIn(settings);
         if (provider === undefined && before !== null && isAgent(before) && agents[before]) {
           if (commandOf(next, presetOf(before)) === "") next.provider = null;
         }
         // One chosen before stays as it is, unless this is about it.
-        const chosen = next.provider;
+        const chosen = providerIn(next);
         if (chosen !== null && isAgent(chosen) && (provider || agents[chosen])) {
           const problem = whyNotStart(next, presetOf(chosen));
           if (problem !== null) throw new BadRequest(problem);
-        } else if (provider && !isAgent(provider) && next.keys[provider] === undefined) {
+        } else if (provider && !isAgent(provider) && keyIn(next, provider) === undefined) {
           throw new BadRequest(`Save an API key for ${API_PROVIDERS[provider].name} first.`);
         }
         file.set(next);
@@ -585,10 +598,10 @@ export const createAiSettings = (
         const settings = current();
         file.set({ ...settings, leftover: [...settings.leftover, id] });
         await secrets.set(id, key);
-        const replaced = settings.keys[vendor];
+        const replaced = keyIn(settings, vendor);
         file.set({
           ...settings,
-          provider: settings.provider ?? vendor,
+          provider: providerIn(settings) ?? vendor,
           keys: { ...settings.keys, [vendor]: id },
           leftover: [...settings.leftover, ...(replaced === undefined ? [] : [replaced])],
         });
@@ -602,7 +615,8 @@ export const createAiSettings = (
     removeKey: (vendor) =>
       locked(async () => {
         const settings = current();
-        const { [vendor]: removed, ...keys } = settings.keys;
+        const removed = keyIn(settings, vendor);
+        const { [vendor]: _, ...keys } = settings.keys;
         file.set({
           ...settings,
           provider: settings.provider === vendor ? null : settings.provider,
@@ -612,22 +626,21 @@ export const createAiSettings = (
         await clean();
       }),
     provider: async (answerer) => await providerOf(filled(answerer), saved()),
-    options: async (id, model, again) => {
+    options: async ({ provider: id, command, model, again = false }) => {
+      const settings = saved();
       if (!isAgent(id)) {
         const models = API_PROVIDERS[id].models.map((name) => ({ id: name, name }));
         const efforts = AI_EFFORTS.map((effort) => ({ id: effort, name: effortName(effort) }));
         const own = { model: models[0]?.name ?? null, effort: effortName(API_EFFORT) };
         return { models, efforts, own };
       }
-      const settings = saved();
-      const problem = whyNotAsk(settings, id) ?? choiceProblem(id, { model });
-      if (problem !== null) throw new BadRequest(problem);
-      const preset = presetOf(id);
-      return await agentTells(preset, commandOf(settings, preset), model, again);
+      const problem = whyNotAsShown(settings, id, { command }) ?? choiceProblem(id, { model });
+      if (command === null || problem !== null) throw new BadRequest(problem ?? "No command.");
+      return await agentTells(presetOf(id), command, model, again);
     },
-    test: async (id, expected) => {
+    test: async ({ provider: id, shown }) => {
       const settings = saved();
-      const problem = whyNotTry(settings, id, expected);
+      const problem = whyNotAsShown(settings, id, shown);
       if (problem !== null) return { ok: false, message: problem };
       const provider = await providerOf(filled(choiceOf(settings, id)), settings);
       if (provider !== null) return await tryProvider(provider);

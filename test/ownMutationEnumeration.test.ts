@@ -105,6 +105,7 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST /api/prs/resolve", "a read: parses text to a PR ref; mutates nothing"],
   ["POST /api/storage/gc", "local clone cache only"],
   ["DELETE /api/ai/key", "removes a saved AI key; local state only"],
+  ["POST /api/ai/options", "a read: starts a local AI agent to list its models; mutates nothing"],
   ["POST /api/ai/test", "asks an AI provider a fixed question; touches no GitHub state"],
   ["POST /api/usage/notice", "usage telemetry notice dismissal; local state only"],
   ["POST highlight/bulk", "a read: many GET highlight requests in one body; mutates nothing"],

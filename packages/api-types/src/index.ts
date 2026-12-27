@@ -5856,7 +5856,20 @@ export interface AiOption {
   name: string;
 }
 
-/** `GET /api/ai/options?provider=&model=`: what there is to choose for a provider. */
+/**
+ * `POST /api/ai/options`: what there is to choose for a provider. An agent is started to find out,
+ * once; `again` starts it again.
+ */
+export interface AiOptionsBody {
+  provider: AiProviderId;
+  /** The agent's, as the page shows it: no other is started in its place. Null for an API. */
+  command: string | null;
+  /** Whose efforts are asked for; null for the provider's own. */
+  model: string | null;
+  again?: boolean;
+}
+
+/** What `POST /api/ai/options` answers. */
 export interface AiOptionsPayload {
   /** Empty for an agent that tells none. */
   models: AiOption[];
@@ -5958,11 +5971,18 @@ export interface AiVendorBody {
   provider: AiVendor;
 }
 
+/** How a page shows a provider: its command, null for an API, and what is chosen for it. */
+export interface AiShown {
+  command: string | null;
+  model: string | null;
+  effort: string | null;
+}
+
 /** `POST /api/ai/test`. */
-export interface AiProviderBody {
+export interface AiTestBody {
   provider: AiProviderId;
-  /** The agent's command, or the model, as the page shows it: no other is tested in its place. */
-  expected?: string;
+  /** Refused when it is set otherwise by now: nothing else is paid for in its place. */
+  shown: AiShown;
 }
 
 /** `POST /api/ai/test`: whether the provider answered a short question. */

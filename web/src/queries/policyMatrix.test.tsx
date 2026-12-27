@@ -362,7 +362,10 @@ const entries: PolicyEntry[] = [
     name: "aiTurnQuery",
     def: aiTurnQuery({ ref: fixtureRef, incarnation: null }, { conversation: "c1", turn: "t1" }),
   },
-  { name: "aiOptionsQuery", def: aiOptionsQuery("claude-code", "claude", null) },
+  {
+    name: "aiOptionsQuery",
+    def: aiOptionsQuery({ provider: "claude-code", command: "claude", model: null }),
+  },
   { name: "usageQuery", def: usageQuery() },
   { name: "cloneQuery", def: cloneQuery("octo/purr") },
   { name: "authQuery", def: authQuery() },

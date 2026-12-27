@@ -3,7 +3,6 @@
     "DELETE /api/ai/key",
     "DELETE /api/auth/device",
     "GET /api/activity",
-    "GET /api/ai/options",
     "GET /api/ai/provider",
     "GET /api/ai/settings",
     "GET /api/auth",
@@ -20,6 +19,7 @@
     "GET /api/ui-state",
     "GET /api/usage",
     "GET /api/whitespace-mode",
+    "POST /api/ai/options",
     "POST /api/ai/test",
     "POST /api/auth/confirm",
     "POST /api/auth/device",
@@ -3657,7 +3657,7 @@
         }
       }
     },
-    "GET /api/ai/options": {
+    "POST /api/ai/options": {
       "signed in": {
         "from no page of purr's": {
           "status": 403,

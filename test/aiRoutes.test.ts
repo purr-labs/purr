@@ -493,7 +493,8 @@ void test("a local change's conversation needs no account, and goes with its own
 const settingsServer = async (t: TestContext, rounds: FakeRound[]) => {
   const api = fakeModelApi("anthropic", rounds);
   const dir = join(tmpDir(t, "purr-ai-keys-"), "ai");
-  const settings = createAiSettings({ dir, keychain: null, fetch: api.fetch });
+  const open = () => createAiSettings({ dir, keychain: null, fetch: api.fetch });
+  const settings = open();
   const ai = { features: [askFeature()], settings };
   const s = await startWith(t, "purr-ai-settings-", {}, { ai });
   const page = await pageOf(s.pr, s.server);
@@ -503,7 +504,7 @@ const settingsServer = async (t: TestContext, rounds: FakeRound[]) => {
       headers: page.headers,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-  return { api, page, send };
+  return { api, open, page, send };
 };
 
 void test("setting up a key: from nobody to an answer, and the key is never seen again", async (t) => {
@@ -536,7 +537,15 @@ void test("setting up a key: from nobody to an answer, and the key is never seen
   assert.deepEqual(await told(await send("GET", "provider")), {
     provider: { id: "anthropic", name: "Anthropic" },
   });
-  assert.deepEqual(await told(await send("POST", "test", { provider: "anthropic" })), { ok: true });
+  assert.deepEqual(
+    await told(
+      await send("POST", "test", {
+        provider: "anthropic",
+        shown: { command: null, model: null, effort: null },
+      }),
+    ),
+    { ok: true },
+  );
   const started = await page.start();
   const records = await recordsOf(await page.stream(started));
   assert.equal(text(records), "It adds.");
@@ -594,23 +603,26 @@ void test("what there is to choose is read over HTTP, and why not in purr's word
   const { send } = await settingsServer(t, []);
   const command = fakeAgentCommand("options");
   await ok(await send("PUT", "settings", { agents: { custom: { command } } }));
-  const refused = await send("GET", "options?provider=custom");
+  const asked = { provider: "custom", command, model: null };
+  const refused = await send("POST", "options", asked);
   assert.equal(refused.status, 400);
   assert.match(JSON.stringify(await refused.json()), /Confirm the command/);
   await ok(await send("PUT", "settings", { agents: { custom: { confirmed: command } } }));
   const read = await ok<AiOptionsPayload>(
-    await send("GET", "options?provider=custom&model=large&again=1"),
+    await send("POST", "options", { ...asked, model: "large", again: true }),
   );
   assert.deepEqual(
     read.efforts.map(({ id }) => id),
     ["low", "high"],
   );
   for (const wrong of [
-    "options",
-    "options?provider=someone",
-    "options?provider=custom&model=a%20b",
+    {},
+    { ...asked, provider: "someone" },
+    { ...asked, model: "a b" },
+    { ...asked, command: "another" },
+    { provider: "custom", model: null },
   ]) {
-    assert.equal((await send("GET", wrong)).status, 400);
+    assert.equal((await send("POST", "options", wrong)).status, 400);
   }
 });
 
@@ -626,6 +638,22 @@ void test("a command changed in settings stops the answer of the one before", as
   const streaming = await page.stream(await page.start());
   await ok(await set(fakeAgentCommand()));
   await assert.rejects(streaming.text());
+  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
+});
+
+void test("an answer that says nothing stops once another purr changes its command", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { open, page, send } = await settingsServer(t, []);
+  const using = (command: string) => ({
+    provider: "custom" as const,
+    agents: { custom: { command, confirmed: command } },
+  });
+  await ok(await send("PUT", "settings", using(fakeAgentCommand("silent"))));
+  const streaming = await page.stream(await page.start());
+  const cut = assert.rejects(streaming.text());
+  await open().update(using(fakeAgentCommand()));
+  // Nothing here is asked about it meanwhile, and the agent never answers.
+  await cut;
   assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
 });
 

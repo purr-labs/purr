@@ -351,6 +351,19 @@ void test("an agent that leaves the mode it is held in over a choice is asked no
   assert.equal(textOf(await ask(stays.session, "Hi?")), "Answer 1");
 });
 
+void test("an agent that no longer says which mode it is in is not taken to be held", async (t) => {
+  // What it tells once a model is set, or by itself, leaves the mode out.
+  const set = open(t, { start: "choice-hides-mode", mode: "held", model: "large" });
+  await assert.rejects(ask(set.session, "Hi? [die]"), { code: "other-mode" });
+  const own = open(t, { start: "choice-hides-mode", mode: "held" });
+  const { pid } = await about(own.session);
+  await assert.rejects(ask(own.session, "Go. [change-model large]"), { code: "other-mode" });
+  assert.equal(isRunning(pid), false);
+  // One that tells its mode apart from its options need not repeat it there.
+  const apart = open(t, { start: "mode-apart", mode: "held", model: "large" });
+  assert.equal(textOf(await ask(apart.session, "Go. [change-model large]")), "Changing. Changed.");
+});
+
 void test("an agent that goes on with another model than the one chosen is stopped", async (t) => {
   const { session, started } = open(t, { start: "options", model: "large" });
   const { pid } = await about(session);
@@ -360,7 +373,7 @@ void test("an agent that goes on with another model than the one chosen is stopp
     message: "Fake went on with another model (Small), so purr stopped it.",
   });
   assert.equal(isRunning(pid), false);
-  assert.equal(session.answering().modelName, "Small", "who gave what was shown");
+  assert.equal(session.answering().modelName, "Large", "who gave what was shown");
   // Between two questions too: the next one is asked of the one chosen again.
   const again = await about(session);
   await ask(session, "Later. [change-model-later small]");
