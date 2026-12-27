@@ -100,5 +100,15 @@
   },
   "conversation-drift": {
     "maxDriftPx": 0.5
+  },
+  "removals-drift": {
+    "maxDriftPx": 0
+  },
+  "removals-scroll": {
+    "maxFrameMs": 50,
+    "p95FrameMs": 33,
+    "longFrames": 0,
+    "maxMountedRows": 250,
+    "allocMBPer1000px": 1
   }
 }

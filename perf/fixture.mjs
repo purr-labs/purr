@@ -17,6 +17,17 @@ export const ARTIFACT_LOG = "Build log";
 export const ARTIFACT_HTML = "Coverage report";
 export const ARTIFACT_SUMMARY = "Review summary";
 
+/** The PR reviewed before its last push, which took away reviewed lines (the removals scenarios). */
+export const REMOVALS_PR = 44;
+const REMOVALS_BASE = "rules";
+export const REMOVALS_DIR = "src/rules";
+export const REMOVALS_FILE = `${REMOVALS_DIR}/engine-rules.ts`;
+/** The file below it in the folder's view. */
+export const AFTER_REMOVALS_FILE = `${REMOVALS_DIR}/scope.ts`;
+/** How many lines the push took: single ones, and those of the one block. */
+const REMOVED_SINGLE_LINES = 300;
+export const REMOVED_BLOCK_LINES = 3_000;
+
 const WORDS = [
   "widget",
   "purr",
@@ -131,6 +142,39 @@ const markdownText = (sections, seed, isHead = false) => {
     parts.push(mdSection(rand, s, isHead));
   }
   return parts.join("\n") + "\n";
+};
+
+/** The base line the removed block stood after; the lines around it are unchanged. */
+const BLOCK_AFTER = 5_800;
+const isNearBlock = (n) => Math.abs(n - BLOCK_AFTER) < 40;
+/** The base lines above the block that a reviewed line stands after until its push takes it. */
+const KEPT_AFTER = [BLOCK_AFTER - 10, BLOCK_AFTER - 20, BLOCK_AFTER - 30];
+
+/** Each line's text is its own, so a scenario can follow a line through a push that renumbers it. */
+const rule = (name, n) =>
+  `export const ${name} = (scope: string, weight: number): boolean => scope.length * weight > ${n};`;
+
+/** The removals PR's large file at its base. */
+const rulesBase = () => Array.from({ length: 6_000 }, (_, i) => rule(`rule${i + 1}`, i + 1));
+
+/**
+ * The same file in the PR: every 23rd line rewritten, and the first `kept` of the lines that stand
+ * until a push takes them. As `reviewed`, it also has what the reviewer saw and the next push took:
+ * 300 lines on their own, and the block.
+ */
+const rulesHead = ({ kept, reviewed = false }) => {
+  const out = [];
+  rulesBase().forEach((line, i) => {
+    const n = i + 1;
+    out.push(n % 23 === 7 && !isNearBlock(n) ? rule(`rule${n}`, n * 2) : line);
+    const keptAt = KEPT_AFTER.indexOf(n);
+    if (keptAt !== -1 && keptAt < kept) out.push(rule(`kept${keptAt + 1}`, n));
+    if (!reviewed) return;
+    if (n % 19 === 0 && n <= 19 * REMOVED_SINGLE_LINES) out.push(rule(`dropped${n}`, n));
+    if (n !== BLOCK_AFTER) return;
+    for (let at = 1; at <= REMOVED_BLOCK_LINES; at++) out.push(rule(`block${at}`, at));
+  });
+  return out;
 };
 
 /**
@@ -412,6 +456,8 @@ export function buildFixture(dir, { extraPrs = 8 } = {}) {
     };
   }
 
+  const removalsPr = buildRemovalsPr(clone, base);
+
   git(clone, "checkout", "-qB", "main", base);
   return {
     clone,
@@ -421,8 +467,86 @@ export function buildFixture(dir, { extraPrs = 8 } = {}) {
     files: changedFiles,
     extraPrs: extraPrEntries,
     artifactPr: { head: artifactHead, commits: artifactCommits },
+    removalsPr,
   };
 }
+
+/** A review of all that `commit` changed since `base` in `file`, as purr saves one. */
+const reviewOf = (clone, base, commit, file) => {
+  const id = (kind, n) => `${file}#${kind}${n}`;
+  const seen = { path: file, identityAt: commit, markedAt: commit };
+  const blob = (oid) => git(clone, "rev-parse", `${oid}:${file}`).trim();
+  const blobs = { oldBlob: blob(base), newBlob: blob(commit) };
+  const nameId = id("name", 0);
+  const hunks = git(clone, "diff", "-U0", base, commit, "--", file).matchAll(
+    /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm,
+  );
+  const range = (start, count = "1") =>
+    count === "0" ? null : [Number(start), Number(start) + Number(count) - 1];
+  const marks = [...hunks].flatMap(([, oldStart, oldCount, newStart, newCount], n) => {
+    const mark = { ...blobs, ...seen, context: "all", nameId };
+    const oldRange = range(oldStart, oldCount);
+    const newRange = range(newStart, newCount);
+    return [
+      ...(oldRange ? [{ ...mark, id: id("old", n), oldRange, newRange: null }] : []),
+      ...(newRange ? [{ ...mark, id: id("new", n), oldRange: null, newRange }] : []),
+    ];
+  });
+  return { marks, names: [{ ...seen, id: nameId, seen: file, seenMode: "100644" }] };
+};
+
+/**
+ * The removals PR (#44): its first commit was reviewed, its second took 300 single lines and one
+ * block of 3,000 out of the reviewed file. `later` are commits not pushed yet, each taking one
+ * more. It has a base branch of its own, so no other PR's tree has its files.
+ */
+const buildRemovalsPr = (clone, main) => {
+  git(clone, "checkout", "-qB", `pr-${REMOVALS_PR}`, main);
+  const commit = (messageHeadline, rel, lines) => {
+    write(clone, rel, lines.join("\n") + "\n");
+    git(clone, "add", REMOVALS_DIR);
+    git(clone, "commit", "-qm", messageHeadline);
+    return { oid: git(clone, "rev-parse", "HEAD").trim(), messageHeadline };
+  };
+  const scopes = Array.from({ length: 400 }, (_, i) => rule(`scope${i + 1}`, i + 1));
+  commit("The scopes as they were", AFTER_REMOVALS_FILE, scopes);
+  const base = commit("The rules as they were", REMOVALS_FILE, rulesBase()).oid;
+  const all = KEPT_AFTER.length;
+  const commits = [
+    commit("Rework the scopes", AFTER_REMOVALS_FILE, scopes.with(9, rule("scope10", 20))),
+    commit("Add the rules", REMOVALS_FILE, rulesHead({ kept: all, reviewed: true })),
+    commit("Drop the rules nobody uses", REMOVALS_FILE, rulesHead({ kept: all })),
+  ];
+  const reviewed = commits[1].oid;
+  const head = commits.at(-1).oid;
+  const later = KEPT_AFTER.map((_, i) =>
+    commit(`Drop one more (${i + 1})`, REMOVALS_FILE, rulesHead({ kept: all - 1 - i })),
+  );
+  git(clone, "push", "-q", "origin", `${base}:refs/heads/${REMOVALS_BASE}`);
+  git(clone, "push", "-q", "origin", `${head}:refs/pull/${REMOVALS_PR}/head`);
+  const files = git(clone, "diff", "--numstat", base, head)
+    .trim()
+    .split("\n")
+    .map((row) => {
+      const [additions, deletions, file] = row.split("\t");
+      return { path: file, additions: Number(additions), deletions: Number(deletions) };
+    });
+  return {
+    head,
+    commits,
+    later,
+    files,
+    review: { ...reviewOf(clone, base, reviewed, REMOVALS_FILE), heads: [reviewed] },
+  };
+};
+
+/** The commits as GitHub lists them, an hour apart. */
+const withDates = (commits) =>
+  commits.map((commit, index) => ({
+    ...commit,
+    authoredDate: `2026-09-01T0${index}:00:00Z`,
+    committedDate: `2026-09-01T0${index}:00:00Z`,
+  }));
 
 /**
  * Builds the fixture under `dir` and serves it with the purr at `root`
@@ -468,14 +592,18 @@ export async function bootFixture({ root, port, dir, artifactsOnMainPr = false }
       prs: {
         [ARTIFACT_PR]: {
           head: fixture.artifactPr.head,
-          commits: fixture.artifactPr.commits.map((commit, index) => ({
-            ...commit,
-            authoredDate: `2026-09-01T0${index}:00:00Z`,
-            committedDate: `2026-09-01T0${index}:00:00Z`,
-          })),
+          commits: withDates(fixture.artifactPr.commits),
           files: fixture.files,
           changedFiles: fixture.files.length,
           title: "Rework the engine in steps",
+        },
+        [REMOVALS_PR]: {
+          baseRefName: REMOVALS_BASE,
+          head: fixture.removalsPr.head,
+          commits: withDates(fixture.removalsPr.commits),
+          files: fixture.removalsPr.files,
+          changedFiles: fixture.removalsPr.files.length,
+          title: "Add the rules, then drop some",
         },
       },
     }),
@@ -494,6 +622,16 @@ export async function bootFixture({ root, port, dir, artifactsOnMainPr = false }
       JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: fixture.clone }) + "\n",
     );
   }
+  fs.writeFileSync(
+    path.join(stateDir, `octo__smoke__${REMOVALS_PR}.json`),
+    JSON.stringify({
+      collapsed: [],
+      notes: [],
+      acks: [],
+      ...fixture.removalsPr.review,
+      repoPath: fixture.clone,
+    }) + "\n",
+  );
   if (fixture.extraPrs) {
     for (const prNum of Object.keys(fixture.extraPrs)) {
       fs.writeFileSync(
@@ -548,6 +686,18 @@ export async function bootFixture({ root, port, dir, artifactsOnMainPr = false }
   }
   return {
     url,
+    /** Pushes the removals PR's next commit, which takes one more reviewed line: its text, and the new head. */
+    pushRemoval: () => {
+      const { commits, later } = fixture.removalsPr;
+      const next = later.shift();
+      commits.push(next);
+      git(fixture.clone, "push", "-q", "origin", `${next.oid}:refs/pull/${REMOVALS_PR}/head`);
+      const file = path.join(dir, "state.json");
+      const state = JSON.parse(fs.readFileSync(file, "utf8"));
+      Object.assign(state.prs[REMOVALS_PR], { head: next.oid, commits: withDates(commits) });
+      fs.writeFileSync(file, JSON.stringify(state));
+      return { head: next.oid, text: `const kept${later.length + 1} ` };
+    },
     stop: async () => {
       proc.kill("SIGTERM");
       await new Promise((resolve) => proc.once("exit", resolve));
