@@ -577,15 +577,16 @@ describe("DiffPane marks shading & interactions", () => {
     openedByPurr();
     const server = fakeAiServer();
     for (const [diff, subject] of [
-      [SAMPLE_DIFF, { side: "RIGHT", from: 2, to: 4 }],
-      [removing, { side: "LEFT", from: 2, to: 2 }],
+      [SAMPLE_DIFF, { left: { from: 2, to: 2 }, right: { from: 2, to: 4 } }],
+      [removing, { left: { from: 2, to: 2 } }],
     ] as const) {
       renderWithMarks(diff, emptyMarks, "unified", makeSession(), true);
       queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "snap-1" }));
       fireEvent.click(button()!);
       await waitFor(() =>
-        expect(server.of("POST", "conversations").at(-1)?.body).toMatchObject({
-          subject: { path: "src/widget.ts", ...subject },
+        expect(server.of("POST", "conversations").at(-1)?.body.subject).toEqual({
+          places: [{ path: "src/widget.ts", ...subject }],
+          from: "hunk",
         }),
       );
       cleanup();

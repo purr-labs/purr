@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { BadRequest } from "../../scope.ts";
 import { placeProblem, type CodePlace } from "../places.ts";
+import { changeTools } from "../tools/change.ts";
 import { repoTools, type RepoSides } from "../tools/repo.ts";
 import { answered, defineTool, refused, type Tool } from "../tools/tool.ts";
 
@@ -12,13 +13,16 @@ import { answered, defineTool, refused, type Tool } from "../tools/tool.ts";
 export interface FeatureContext {
   repo: RepoSides;
   title: string;
+  description: string;
 }
 
 /** What a conversation is opened with. */
-export interface FeatureOpening {
+export interface FeatureOpening<Subject = unknown> {
   instructions: string;
-  /** The first turn's question. */
+  /** What the model is asked first. */
   prompt: string;
+  /** The subject as it is kept, where that says more than the request did. */
+  subject?: Subject;
   /** Tools beside those that read the repository. */
   tools?: readonly Tool[];
 }
@@ -57,14 +61,22 @@ export interface Feature {
   /** Checks what a request says the conversation is about; a `BadRequest` when it is wrong. */
   read(subject: unknown): {
     subject: unknown;
-    begin: (context: FeatureContext) => FeatureOpening | Promise<FeatureOpening>;
+    /** `question`: the reader's own, when they asked one. */
+    begin: (
+      context: FeatureContext,
+      question: string | null,
+    ) => FeatureOpening | Promise<FeatureOpening>;
   };
 }
 
 export const defineFeature = <Subject>(definition: {
   id: string;
   subject: z.ZodType<Subject>;
-  begin: (context: FeatureContext, subject: Subject) => FeatureOpening | Promise<FeatureOpening>;
+  begin: (
+    context: FeatureContext,
+    subject: Subject,
+    question: string | null,
+  ) => FeatureOpening<Subject> | Promise<FeatureOpening<Subject>>;
   results?: readonly ResultType[];
   limits?: Partial<ConversationLimits>;
   unwatched: Feature["unwatched"];
@@ -78,7 +90,7 @@ export const defineFeature = <Subject>(definition: {
     if (!parsed.success) throw new BadRequest(`subject: ${z.prettifyError(parsed.error)}`);
     return {
       subject: parsed.data,
-      begin: (context) => definition.begin(context, parsed.data),
+      begin: (context, question) => definition.begin(context, parsed.data, question),
     };
   },
 });
@@ -112,12 +124,12 @@ export const defineResult = <Data>(definition: {
   }),
 });
 
-/** Every tool a conversation of `feature` has: the repository's, its own, one for each result. */
+/** Every tool a conversation of `feature` has: those that read the repository and the change, its own, one for each result. */
 export const toolsOf = (
   feature: Feature,
   repo: RepoSides,
   own: readonly Tool[],
 ): { tool: Tool; result: ResultType | null }[] => [
-  ...[...repoTools(repo), ...own].map((tool) => ({ tool, result: null })),
+  ...[...repoTools(repo), ...changeTools(repo), ...own].map((tool) => ({ tool, result: null })),
   ...feature.results.map((result) => ({ tool: result.tool(repo), result })),
 ];

@@ -25,9 +25,11 @@ const VERBS: Readonly<Record<string, string>> = {
   read_file: "Read",
   grep: "Searched for",
   list_dir: "Listed",
+  read_diff: "Read the diff of",
 };
 
 const activityText = ({ tool, label }: AiActivity): string => {
+  if (tool === "changed_files") return `Listed the changed files${label && ` in ${label}`}`;
   const verb = VERBS[tool];
   if (verb === undefined) return label === "" ? tool : label;
   return `${verb} ${label === "" ? "the repository's root" : label}`;

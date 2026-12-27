@@ -79,6 +79,7 @@ export const createChangeConversations = (conversations: AiConversations): Chang
       start,
       feature,
       subject,
+      question,
       resolution,
       answerer,
       scope: named = null,
@@ -89,6 +90,7 @@ export const createChangeConversations = (conversations: AiConversations): Chang
       start,
       feature,
       subject,
+      question,
       view: { snapshotId: snapshot, resolution, scope: named },
       answerer,
       prepare: async () => {
@@ -102,6 +104,7 @@ export const createChangeConversations = (conversations: AiConversations): Chang
         return {
           repo: { dir: session.dir, before: scope.left, after: scope.right },
           title: session.pr.title,
+          description: session.pr.body,
         };
       },
     });

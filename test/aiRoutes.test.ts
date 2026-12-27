@@ -10,6 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   BINDING_INCARNATION_HEADER,
   PAGE_SECRET_HEADER,
+  MAX_AI_QUESTION_CHARS,
   SERVED_IDENTITY_HEADER,
   type AiConversation,
   type AiConversationsPayload,
@@ -20,7 +21,7 @@ import {
   type SessionPayload,
 } from "@purr/api-types";
 
-import { explain } from "../src/ai/features/explain.ts";
+import { ask } from "../src/ai/features/ask.ts";
 import { createAiSettings } from "../src/ai/settings.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
@@ -29,7 +30,7 @@ import { withEnv } from "./helpers/env.ts";
 import { fakeAgentCommand } from "./helpers/fakeAcpAgent.ts";
 import {
   aborted,
-  askFeature,
+  lineFeature,
   fakeAi,
   outlineFeature,
   says,
@@ -92,7 +93,7 @@ let starts = 0;
 const newStart = (): string => `start-${String(++starts).padStart(8, "0")}`;
 
 const aiOf = (ai: FakeAi) => ({
-  features: [askFeature(), outlineFeature()],
+  features: [lineFeature(), outlineFeature()],
   settings: settingsFor(ai),
 });
 
@@ -118,7 +119,7 @@ const pageOf = async (path: string, server: Server) => {
     });
   const asking = (changes = {}) => ({
     start: newStart(),
-    feature: "ask",
+    feature: "line",
     subject: { path: "file.txt", line: 2 },
     resolution: session.identities?.head,
     ...changes,
@@ -170,7 +171,7 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
   assert.deepEqual(conversations, [
     {
       id: started.conversation,
-      feature: "ask",
+      feature: "line",
       subject: { path: "file.txt", line: 2 },
       answeredBy: {
         provider: "custom",
@@ -312,6 +313,8 @@ void test("a request that is not well formed is refused before anything is read"
     [{ more: 1 }, /more/],
     [{ subject: { path: "file.txt" } }, /line/],
     [{ scope: "nonsense" }, /scope|commit/],
+    [{ question: " " }, /question/],
+    [{ question: "?".repeat(MAX_AI_QUESTION_CHARS + 1) }, /question/],
   ] as const) {
     const response = await send("POST", at, asking(change));
     assert.equal(response.status, 400, JSON.stringify(change));
@@ -331,19 +334,28 @@ void test("the code an answer names opens where it was found", async (t) => {
   });
   const s = await startWith(
     t,
-    "purr-ai-explain-",
+    "purr-ai-ask-",
     {},
-    { ai: { features: [explain], settings: settingsFor(ai) } },
+    { ai: { features: [ask], settings: settingsFor(ai) } },
   );
   const page = await pageOf(s.pr, s.server);
-  const subject = { path: "file.txt", side: "RIGHT", from: 2, to: 2 };
-  const started = await page.start({ feature: "explain", subject });
-  assert.match(ai.prompts[0] ?? "", /\+2\tline2/);
+  const subject = { places: [{ path: "file.txt", right: { from: 2, to: 2 } }] };
+  const started = await page.start({ feature: "ask", subject, question: " Why? " });
+  assert.match(ai.prompts[0] ?? "", /\+2\tline2[^]*\n\nWhy\?$/);
   const records = await recordsOf(await page.stream(started));
   const found = records.flatMap((record) => (record.kind === "places" ? record.places : []));
   assert.deepEqual(
     found.map(({ text: name, side }) => [name, side]),
     [["file.txt:2", "RIGHT"]],
+  );
+  // The question is kept, and the lines with the versions they are numbered in.
+  const whole = await ok<AiConversation>(await page.send("GET", `/${started.conversation}`));
+  const [place] = subject.places;
+  const revs = { left: s.base.oid, right: found[0]?.rev };
+  assert.deepEqual(whole.subject, { places: [{ ...place, revs }] });
+  assert.deepEqual(
+    whole.turns.map(({ question, subject: about }) => [question, about]),
+    [["Why?", whole.subject]],
   );
   for (const { path, rev } of found) {
     const blob = await fetch(`${s.pr}/blob?path=${path}&rev=${rev}`);
@@ -495,7 +507,7 @@ const settingsServer = async (t: TestContext, rounds: FakeRound[]) => {
   const dir = join(tmpDir(t, "purr-ai-keys-"), "ai");
   const open = () => createAiSettings({ dir, keychain: null, fetch: api.fetch });
   const settings = open();
-  const ai = { features: [askFeature()], settings };
+  const ai = { features: [lineFeature()], settings };
   const s = await startWith(t, "purr-ai-settings-", {}, { ai });
   const page = await pageOf(s.pr, s.server);
   const send = (method: string, path: string, body?: unknown): Promise<Response> =>

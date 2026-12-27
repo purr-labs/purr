@@ -114,7 +114,7 @@ import {
   runLineComment,
   runLineNote,
 } from "./lib/commandPalette.ts";
-import { runExplain } from "./explain.ts";
+import { runExplain } from "./ask.ts";
 import { AiReadyContext, isAiReady, useAiProvider } from "./queries/ai.ts";
 import { useSelectionOccurrences } from "./lib/selectionOccurrences.ts";
 import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";

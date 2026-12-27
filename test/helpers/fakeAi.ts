@@ -119,9 +119,9 @@ const place = z.strictObject({
 type FeatureOptions = Partial<Pick<Feature, "limits" | "unwatched">>;
 
 /** Asks about one line. */
-export const askFeature = (options: FeatureOptions = {}): Feature =>
+export const lineFeature = (options: FeatureOptions = {}): Feature =>
   defineFeature({
-    id: "ask",
+    id: "line",
     subject: z.strictObject({ path: z.string(), line: z.int().min(1) }),
     begin: ({ title }, { path, line }) => ({
       instructions: `Explain code in "${title}".`,

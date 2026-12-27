@@ -39,10 +39,13 @@ const answerer = z
     if (problem !== null) context.addIssue({ code: "custom", message: problem });
   });
 
+const question = z.string().trim().min(1).max(MAX_AI_QUESTION_CHARS);
+
 const startBody: z.ZodType<AiStartBody> = z.strictObject({
   start: startId,
   feature: z.string(),
   subject: z.unknown(),
+  question: question.optional(),
   resolution: z.string(),
   scope: z.string().min(1).optional(),
   answerer: answerer.optional(),
@@ -50,7 +53,7 @@ const startBody: z.ZodType<AiStartBody> = z.strictObject({
 
 const replyBody: z.ZodType<AiReplyBody> = z.strictObject({
   start: startId,
-  text: z.string().trim().min(1).max(MAX_AI_QUESTION_CHARS),
+  text: question,
 });
 
 const settingsBody = z.strictObject({

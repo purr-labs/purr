@@ -742,7 +742,8 @@ const THREAD_COLLAPSE_ICON = (
 );
 const NOTE_ICON = <FileText size={12} className={inlineIconClass} aria-hidden="true" />;
 import type {
-  AiExplainSubject,
+  AiAskedPlace,
+  AiLines,
   BlameLine,
   BlamePayload,
   AnnotationEvidencePayload,
@@ -822,7 +823,7 @@ import { focusEditor } from "../lib/editorFocus.ts";
 import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
 import { useRepoFileBlame } from "../queries/blame.ts";
 import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
-import { explainLines } from "../explain.ts";
+import { askAbout } from "../ask.ts";
 import { useAiReady } from "../queries/ai.ts";
 import type { ReadScope } from "../lib/prRef.ts";
 import { commitContent, rowsRead, RowRevsContext } from "../lib/rowRevs.ts";
@@ -5847,19 +5848,22 @@ const GutterCell = ({
   );
 };
 
-/** The lines a hunk changes, as they are after it; as they were when it only removes some. */
-const changedLinesOf = (hunk: DiffFile["hunks"][number]): Omit<AiExplainSubject, "path"> | null => {
-  const numbersOf = (type: "add" | "del"): number[] =>
-    hunk.lines.flatMap((line) => {
+/** The lines a hunk changes: those it removes as they were, those it adds as they are. */
+const changedLinesOf = (
+  hunk: DiffFile["hunks"][number],
+): Pick<AiAskedPlace, "left" | "right"> | null => {
+  const linesOf = (type: "add" | "del"): AiLines | null => {
+    const numbers = hunk.lines.flatMap((line) => {
       const number = type === "add" ? line.newNumber : line.oldNumber;
       return line.type === type && number !== null ? [number] : [];
     });
-  const added = numbersOf("add");
-  const lines = added.length > 0 ? added : numbersOf("del");
-  const [from] = lines;
-  const to = lines.at(-1);
-  if (from === undefined || to === undefined) return null;
-  return { side: added.length > 0 ? "RIGHT" : "LEFT", from, to };
+    const [from] = numbers;
+    const to = numbers.at(-1);
+    return from === undefined || to === undefined ? null : { from, to };
+  };
+  const [left, right] = [linesOf("del"), linesOf("add")];
+  if (left === null && right === null) return null;
+  return { ...(left ? { left } : {}), ...(right ? { right } : {}) };
 };
 
 const HunkHead = ({
@@ -5957,7 +5961,8 @@ const HunkHead = ({
                 onClick={(event) => {
                   event.stopPropagation();
                   const lines = changedLinesOf(hunk);
-                  if (lines !== null) explainLines({ path, ...lines }, sliceScope);
+                  if (lines === null) return;
+                  askAbout({ places: [{ path, ...lines }], from: "hunk" }, null, sliceScope);
                 }}
               >
                 Explain

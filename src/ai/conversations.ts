@@ -61,6 +61,8 @@ export interface StartRequest {
   start: string;
   feature: string;
   subject: unknown;
+  /** The reader's own question, when they asked one. */
+  question?: string | undefined;
   view: AiView;
   /** Who answers; without it, whoever is chosen for the feature. */
   answerer?: AiAnswerer | undefined;
@@ -164,6 +166,7 @@ const REVISION_GONE =
 interface Turn {
   id: string;
   question: string | null;
+  subject: unknown;
   answeredBy: AiAnsweredBy;
   state: AiTurnState;
   /** A record's `seq` is its place here, from 1. */
@@ -472,12 +475,12 @@ export const createAiConversations = (options: {
   /** Takes the conversation's place for a turn, before anything is awaited, and runs it. */
   const beginTurn = (
     conversation: Conversation,
-    question: string | null,
-    prompt: string,
+    { question, subject, prompt }: Pick<Turn, "question" | "subject"> & { prompt: string },
   ): AiStarted => {
     const turn: Turn = {
       id: randomUUID(),
       question,
+      subject,
       answeredBy: answeredBy(conversation),
       state: "running",
       records: [],
@@ -571,11 +574,13 @@ export const createAiConversations = (options: {
   const begin = async (request: StartRequest, answerer: AiAnswerer | null): Promise<AiStarted> => {
     const feature = options.features.find(({ id }) => id === request.feature);
     if (feature === undefined) throw new AiRefusedError("ai-unknown-feature");
-    const { subject, begin: beginFeature } = feature.read(request.subject);
+    const { subject: asked, begin: beginFeature } = feature.read(request.subject);
+    const question = request.question ?? null;
     const provider = answerer && (await options.provider(answerer));
     if (answerer === null || provider === null) throw new AiRefusedError("ai-not-set-up");
     const prepared = await request.prepare();
-    const { instructions, prompt, tools = [] } = await beginFeature(prepared);
+    const opening = await beginFeature(prepared, question);
+    const { instructions, prompt, subject = asked, tools = [] } = opening;
     // Nothing is awaited from here until the turn runs.
     if (closed || !request.owner.stands() || !provider.stands())
       throw new AiRefusedError("ai-conversation-gone");
@@ -606,7 +611,7 @@ export const createAiConversations = (options: {
     };
     const given = toolsOf(feature, repo, tools).map((tool) => turnTool(state, tool));
     const session = provider.open({ instructions, tools: given });
-    return beginTurn(Object.assign(state, { session }), null, prompt);
+    return beginTurn(Object.assign(state, { session }), { question, subject, prompt });
   };
 
   const isGone = (started: Promise<AiStarted> | AiStarted): boolean =>
@@ -686,8 +691,8 @@ export const createAiConversations = (options: {
     start: async (request) => {
       if (closed) throw new AiRefusedError("ai-conversation-gone");
       const key = startKey(request.owner, request.start);
-      const { feature, subject, view } = request;
-      const asked = digest([feature, subject, view, request.answerer ?? null]);
+      const { feature, subject, question = null, view } = request;
+      const asked = digest([feature, subject, question, view, request.answerer ?? null]);
       const answerer = request.answerer ?? options.answerer(feature);
       const by = digest([answerer]);
       const known = begun(key, asked);
@@ -720,7 +725,7 @@ export const createAiConversations = (options: {
         throw new AiRefusedError("ai-turn-limit");
       }
       makeRoom(text, conversation.limits.chars, conversation);
-      const started = beginTurn(conversation, text, text);
+      const started = beginTurn(conversation, { question: text, subject: null, prompt: text });
       remember(key, { asked, by: null, started, joined: false });
       return started;
     },
@@ -740,6 +745,7 @@ export const createAiConversations = (options: {
         turns: conversation.turns.map((turn) => ({
           id: turn.id,
           question: turn.question,
+          subject: turn.subject,
           answeredBy: turn.answeredBy,
           state: turn.state,
           records: joined(turn.records),

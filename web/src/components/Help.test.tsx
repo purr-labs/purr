@@ -1097,14 +1097,14 @@ describe("Comments bindings", () => {
     await bootApp();
     useUi.setState({ scope: "head", path: "a.ts", focusLine: "RIGHT:5" });
     fireEvent.keyDown(document.body, { key: "a" });
-    expect(useUi.getState().inspector.tab).not.toBe("explain");
+    expect(useUi.getState().inspector.tab).not.toBe("ask");
     queryClient.setQueryData(aiProviderKey(), CLAUDE);
     queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "snap-1" }));
     // Held down it asks once: what repeats is not another press.
     fireEvent.keyDown(document.body, { key: "a", repeat: true });
-    expect(useUi.getState().inspector.tab).not.toBe("explain");
+    expect(useUi.getState().inspector.tab).not.toBe("ask");
     fireEvent.keyDown(document.body, { key: "a" });
-    expect(useUi.getState().inspector).toEqual({ open: true, tab: "explain" });
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "ask" });
   });
 });
 

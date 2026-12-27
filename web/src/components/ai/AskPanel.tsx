@@ -1,13 +1,13 @@
-// The Inspector's Explain tab: the last explanation asked for on this change, and how to ask for
-// one, or to set AI up, while there is none.
+// The Inspector's Explain tab: the last question asked about this change, and how to ask one, or
+// to set AI up, while there is none.
 import type { ReactNode } from "react";
 import { sva } from "styled-system/css";
-import type { AiConversation, AiExplainSubject, AiView } from "@purr/api-types";
+import type { AiAskSubject, AiConversation, AiView } from "@purr/api-types";
 import { z } from "zod";
 
 import { Button, EmptyState, Flex, Kbd, Notice } from "@/ui";
 import { refresh } from "../../actions.ts";
-import { EXPLAIN } from "../../explain.ts";
+import { ASK } from "../../ask.ts";
 import { viewStateOf } from "../../lib/aiPlaces.ts";
 import { pageSecret } from "../../lib/pageSecret.ts";
 import type { PrTab } from "../../lib/prRef.ts";
@@ -76,19 +76,21 @@ const panelRecipe = sva({
 
 const classes = panelRecipe();
 
-const subjectSchema: z.ZodType<AiExplainSubject> = z.object({
-  path: z.string(),
-  side: z.enum(["LEFT", "RIGHT"]),
-  from: z.number(),
-  to: z.number(),
+const lines = z.object({ from: z.number(), to: z.number() });
+
+const subjectSchema: z.ZodType<AiAskSubject> = z.object({
+  places: z.array(z.object({ path: z.string(), left: lines.optional(), right: lines.optional() })),
 });
 
-/** The lines asked about, which lead back to them while the view they are in is still there. */
+/** The first lines asked about, which lead back to them while the view they are in is still there. */
 const Place = ({ subject, view }: { subject: unknown; view: AiView | null }): ReactNode => {
   const session = useSession().data;
-  const parsed = subjectSchema.safeParse(subject);
-  if (!parsed.success) return null;
-  const { path, side, from, to } = parsed.data;
+  const [place] = subjectSchema.safeParse(subject).data?.places ?? [];
+  const shown = place?.right ?? place?.left;
+  if (place === undefined || shown === undefined) return null;
+  const { path } = place;
+  const { from, to } = shown;
+  const side = place.right === undefined ? "LEFT" : "RIGHT";
   const reachable = view !== null && session !== undefined && viewStateOf(session, view) === "same";
   return (
     <button
@@ -198,7 +200,7 @@ const NotAsked = ({
   start: AiStart;
   error: Error;
 }): ReactNode => {
-  const dismiss = (): void => dismissAiStart(owner, EXPLAIN);
+  const dismiss = (): void => dismissAiStart(owner, ASK);
   const changed = isViewChanged(error);
   return (
     <EmptyState compact>
@@ -244,7 +246,7 @@ const Asking = ({ owner, last }: { owner: AiOwner; last: AiStartState }): ReactN
 
 const Conversations = ({ owner }: { owner: AiOwner }): ReactNode => {
   const { data, error, refetch, isFetching } = useAiConversations(owner);
-  const last = useLastAiStart(owner, EXPLAIN);
+  const last = useLastAiStart(owner, ASK);
   const provider = useAiProvider().data;
   if (last !== null && last.status !== "success") return <Asking owner={owner} last={last} />;
   // The one just started, until the list was read since and says which there are.
@@ -254,7 +256,7 @@ const Conversations = ({ owner }: { owner: AiOwner }): ReactNode => {
   const shown =
     started !== undefined && unlisted
       ? started
-      : data?.conversations.findLast(({ feature }) => feature === EXPLAIN)?.id;
+      : data?.conversations.findLast(({ feature }) => feature === ASK)?.id;
   if (shown !== undefined) return <Loaded key={shown} owner={owner} id={shown} />;
   if (provider?.provider === null) return <NotSetUp />;
   if (data !== undefined) return <NothingAsked />;
@@ -267,13 +269,13 @@ const Conversations = ({ owner }: { owner: AiOwner }): ReactNode => {
   );
 };
 
-export const ExplainPanel = ({ pr }: { pr: PrTab }): ReactNode => {
+export const AskPanel = ({ pr }: { pr: PrTab }): ReactNode => {
   const incarnation = usePrIncarnation(pr);
   let body: ReactNode = null;
   if (pageSecret() === null) body = <NotSetUp />;
   else if (incarnation !== undefined) body = <Conversations owner={{ ref: pr, incarnation }} />;
   return (
-    <div className={classes.panel} data-explain-panel="">
+    <div className={classes.panel} data-ask-panel="">
       {body}
     </div>
   );

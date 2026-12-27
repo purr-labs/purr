@@ -1,5 +1,5 @@
 // An AI conversation as one scrolling column and a box to go on with, whatever the feature: what
-// it is about and where it shows are the feature's (`ExplainPanel.tsx`).
+// it is about and where it shows are the feature's (`AskPanel.tsx`).
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { sva } from "styled-system/css";
 import { MAX_AI_QUESTION_CHARS, type AiConversation, type AiTurn } from "@purr/api-types";

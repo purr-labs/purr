@@ -1,5 +1,5 @@
-// "Explain this": from some lines of the diff to a conversation about them in the Inspector.
-import type { AiExplainSubject } from "@purr/api-types";
+// Asking AI: from lines of the diff, or the whole change, to a conversation in the Inspector.
+import type { AiAskedPlace, AiAskSubject, AiLines } from "@purr/api-types";
 
 import { getSessionNow } from "./actions.ts";
 import { captureWriteBinding, incarnationOfPr } from "./api.ts";
@@ -11,17 +11,22 @@ import { prKey } from "./queries/keys.ts";
 import { isSide, setInspectorTab, toast, useUi } from "./store.ts";
 
 /** The feature's id, and its tab's. */
-export const EXPLAIN = "explain";
+export const ASK = "ask";
 
-/** Asks about `subject` as `scope` shows it, and shows the answer. */
-export const explainLines = (
-  subject: AiExplainSubject,
+/** Lines of `path` on one side of the diff. */
+const placeOn = (path: string, side: "LEFT" | "RIGHT", lines: AiLines): AiAskedPlace =>
+  side === "LEFT" ? { path, left: lines } : { path, right: lines };
+
+/** Asks `question`, or what the lines do, about `subject` as `scope` shows it; shows the answer. */
+export const askAbout = (
+  subject: AiAskSubject,
+  question: string | null = null,
   scope: string = useUi.getState().scope,
 ): void => {
   const { pr } = useUi.getState();
   const session = getSessionNow();
   if (!pr || !session?.snapshotId) return;
-  setInspectorTab(EXPLAIN);
+  setInspectorTab(ASK);
   const key = prKey(pr);
   startAiConversation({
     owner: { ref: pr, incarnation: incarnationOfPr(key) },
@@ -29,8 +34,9 @@ export const explainLines = (
     snapshotId: session.snapshotId,
     body: {
       start: crypto.randomUUID(),
-      feature: EXPLAIN,
+      feature: ASK,
       subject,
+      ...(question === null ? {} : { question }),
       resolution: viewResolutionOf(session, scope),
       ...(scope === HEAD_SCOPE ? {} : { scope }),
     },
@@ -40,13 +46,13 @@ export const explainLines = (
 /** Explains the selected lines, or else the focused one; the tab says how to set AI up first. */
 export const runExplain = (): void => {
   if (!isAiReady()) {
-    setInspectorTab(EXPLAIN);
+    setInspectorTab(ASK);
     return;
   }
   const { focusLine, lineSelection, path } = useUi.getState();
   if (lineSelection) {
     const { side, start, end } = selectionBounds(lineSelection);
-    explainLines({ path: lineSelection.path, side, from: start, to: end });
+    askAbout({ places: [placeOn(lineSelection.path, side, { from: start, to: end })] });
     return;
   }
   const [side = "", line] = focusLine?.split(":") ?? [];
@@ -54,5 +60,6 @@ export const runExplain = (): void => {
     toast("Click a line first");
     return;
   }
-  explainLines({ path, side, from: Number(line), to: Number(line) });
+  const at = Number(line);
+  askAbout({ places: [placeOn(path, side, { from: at, to: at })] });
 };

@@ -15,7 +15,7 @@ import {
   type FakeAiServer,
 } from "../test/aiFixtures.ts";
 import { fixtureRef, renderWithData, resetUi } from "../test/fixtures.tsx";
-import { ExplainPanel } from "./ai/ExplainPanel.tsx";
+import { AskPanel } from "./ai/AskPanel.tsx";
 import { SettingsAi } from "./SettingsAi.tsx";
 
 let server: FakeAiServer;
@@ -185,6 +185,7 @@ describe("Settings → AI", () => {
         {
           id: "t1",
           question: null,
+          subject: null,
           answeredBy: BY_CLAUDE,
           state: "running",
           records: [],
@@ -193,7 +194,7 @@ describe("Settings → AI", () => {
       ],
     });
     resetUi({ pr: fixtureRef });
-    renderWithData(<ExplainPanel pr={fixtureRef} />, { client: queryClient });
+    renderWithData(<AskPanel pr={fixtureRef} />, { client: queryClient });
     await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(1));
     await act(async () => server.send({ kind: "text", text: "One.\n\nTw" }));
     await screen.findByText("One.");
