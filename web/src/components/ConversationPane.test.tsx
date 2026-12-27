@@ -34,6 +34,7 @@ import {
   makeTimelineReview,
   resetUi,
 } from "../test/fixtures.tsx";
+import { conversationFind, displayedBlocks } from "../lib/conversationFind.ts";
 import { conversationDraftKey, useUi } from "../store.ts";
 import {
   ConversationPane,
@@ -645,6 +646,65 @@ describe("ConversationPane timeline events", () => {
     expect(screen.getByText("second commit")).toBeTruthy();
     fireEvent.click(screen.getByText("hide"));
     expect(screen.queryByText("first commit")).toBeNull();
+  });
+
+  it("has a collapsed run's commits in the page only while find is open, and expands for a match", async () => {
+    const commit = { author: "octocat", committedDate: "2026-08-30T02:00:00Z" };
+    const { container } = renderPane(
+      makeReview({
+        timeline: [
+          makeTimelineCommitsPushed({
+            commits: [
+              // One the PR still has (a button), one it doesn't (a link).
+              { ...commit, oid: "c1oid", short: "c1oid00", messageHeadline: "kept work" },
+              { ...commit, oid: "ccc3333", short: "ccc3333", messageHeadline: "removed work" },
+            ],
+          }),
+        ],
+      }),
+    );
+    const list = (): HTMLElement | null => container.querySelector("[data-find-collapsed]");
+    expect(screen.queryByText("kept work")).toBeNull();
+    const reveal = vi.fn(() => expect(list()).toBeNull());
+    const detach = conversationFind.attach(container.querySelector("[data-overview]")!, reveal);
+    try {
+      act(() => conversationFind.open());
+      expect(list()?.hidden).toBe(true);
+      expect(screen.getByRole("button", { name: "show" })).toBeTruthy();
+      for (const query of ["kept work", "c1oid00", "removed work"]) {
+        const found = displayedBlocks(container).filter(({ text }) => text.includes(query));
+        expect(found.map(({ item }) => item)).toEqual(["event:commits:c1"]);
+      }
+      act(() => conversationFind.typed("ccc3333"));
+      await waitFor(() => expect(reveal).toHaveBeenCalledOnce());
+      expect(screen.getByRole("button", { name: "hide" })).toBeTruthy();
+      expect(container.querySelector("[data-match-overlay]")).not.toBeNull();
+    } finally {
+      act(() => {
+        conversationFind.close();
+        detach();
+      });
+    }
+    expect(container.querySelector("[data-match-overlay]")).toBeNull();
+  });
+
+  it("names what find reads: the description, comments and events, not the reply box", () => {
+    const { container } = renderPane(
+      makeReview({
+        conversation: [makeConversationComment({ id: "IC_1", body: "a comment" })],
+        timeline: [makeTimelineReview({ id: "PRR_1", body: "a review" })],
+      }),
+    );
+    const items = [...container.querySelectorAll("[data-conversation-item]")];
+    expect(new Set(items.map((item) => item.getAttribute("data-conversation-item")))).toEqual(
+      new Set(["description", "comment:IC_1", "event:PRR_1"]),
+    );
+    const texts = displayedBlocks(container).map(({ text }) => text);
+    expect(texts).toContain("a comment");
+    expect(texts).toContain("a review");
+    expect(
+      container.querySelector("[data-conversation-item] [data-conversation-reply]"),
+    ).toBeNull();
   });
 
   it("clicking a commit row selects that commit's scope in purr", () => {
