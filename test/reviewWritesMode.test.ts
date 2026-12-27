@@ -94,6 +94,74 @@ void test("a file entry for a file with nothing to review in hidden mode is a no
   assert.equal(s.records().marks.length, beforeMarks);
 });
 
+/**
+ * Against the base `guard.ts` changed by indentation alone; a guard reviewed at the first push is
+ * gone. `plain.ts` changed by indentation and nothing else.
+ */
+const guardGone = async (t: Parameters<typeof scenario>[0]) => {
+  const s = await scenario(t, [
+    { "lib/guard.ts": "run() {\n  go();\n}\n", "lib/plain.ts": "a\n  b\n" },
+    { "lib/guard.ts": "run() {\n  check();\n    go();\n}\n", "lib/plain.ts": "a\n    b\n" },
+    { "lib/guard.ts": "run() {\n    go();\n}\n" },
+  ]);
+  assert.equal((await s.check("lib/guard.ts", s.oids[1]!, true)).status, 200);
+  await s.setMode("hidden");
+  const state = async () => {
+    const { summary, headFiles } = await s.session();
+    const fileOf = (path: string) => headFiles.find((f) => f.path === path);
+    return { summary, guard: fileOf("lib/guard.ts"), plain: fileOf("lib/plain.ts") };
+  };
+  return { s, state };
+};
+
+void test("hiding whitespace does not hide a removal in a file it leaves nothing else of", async (t) => {
+  const { s, state } = await guardGone(t);
+  const before = await state();
+  assert.deepEqual(
+    [before.guard?.nothingToReview, before.guard?.reviewed, before.guard?.coverage],
+    [undefined, false, { covered: 0, total: 0, outstanding: 1 }],
+  );
+  assert.equal(before.plain?.nothingToReview, true);
+  assert.deepEqual([before.summary.reviewed, before.summary.total], [0, 1]);
+
+  const res = await s.check("lib/guard.ts", "head", true, "hidden");
+  assert.equal(res.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const body = (await res.json()) as { removedLines: number; blocked: string[] };
+  assert.deepEqual([body.removedLines, body.blocked], [1, []]);
+  const after = await state();
+  assert.equal(after.guard?.nothingToReview, true);
+  assert.deepEqual(after.summary.changedSinceReview, []);
+  // What whitespace hides was not shown, so the check writes the removal and nothing else.
+  assert.deepEqual(
+    s
+      .records()
+      .marks.filter((m) => m.markedAt === s.oids.at(-1))
+      .map((m) => [m.oldRange, m.newRange]),
+    [[[2, 2], null]],
+  );
+});
+
+void test("a folder check with whitespace hidden covers the removal, and says so", async (t) => {
+  const { s, state } = await guardGone(t);
+  const acks = s.records().acks.length;
+  const res = await s.write(
+    "reviewed/bulk",
+    {
+      commit: "head",
+      reviewed: true,
+      paths: ["lib/guard.ts", "lib/plain.ts"],
+      expectedHead: s.oids.at(-1)!,
+    },
+    "hidden",
+  );
+  assert.equal(res.status, 200, await res.clone().text());
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  assert.equal(((await res.json()) as { removedLines: number }).removedLines, 1);
+  assert.equal((await state()).guard?.nothingToReview, true);
+  assert.equal(s.records().acks.length, acks);
+});
+
 void test("Undo round-trip on a mark written with whitespace hidden clears and restores the record", async (t) => {
   const s = await scenario(t, [{ "a.ts": BEFORE }, { "a.ts": AFTER }]);
   await s.setMode("hidden");

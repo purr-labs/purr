@@ -27,7 +27,7 @@ import {
   ackRelates,
   coverageCounts,
   fileReviewedAt,
-  nothingToReviewWhileHidden,
+  hasNoLinesWhileHidden,
   headCoverageInFull,
   readCoverage,
   scopeCoverage,
@@ -970,15 +970,17 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     for (const entry of write.files ?? []) {
       const file = findFile(diffFiles, entry.path);
       if (!file) throw new BadRequest(`unknown path in scope: ${entry.path}`);
-      if (entry.reviewed && nothingToReviewWhileHidden(file)) continue;
+      const acknowledges = entry.reviewed && scope.kind === "head" && !write.keepsRemovals;
+      const hasNoLines = hasNoLinesWhileHidden(file);
+      if (entry.reviewed && hasNoLines && !acknowledges) continue;
       const { target, identityAt } = await touch(file);
       if (!entry.reviewed && scope.kind === "head") forgotten.push(target);
       const path = pathOf(file);
       const newBlob = file.blob ?? store.ABSENT_BLOB;
       const obs = entry.reviewed ? getFileObs(file) : null;
-      if (entry.reviewed && scope.kind === "head" && !write.keepsRemovals) {
-        acknowledging.push({ file, target, identityAt, obs });
-      }
+      if (acknowledges) acknowledging.push({ file, target, identityAt, obs });
+      // What whitespace hides was not shown, so only what a push removed is reviewed.
+      if (entry.reviewed && hasNoLines) continue;
       if (isLineless(file)) {
         const change = changeIdentityOf(file, file.oldBlob ?? store.ABSENT_BLOB, newBlob);
         const equal = (a: FileAck): boolean =>

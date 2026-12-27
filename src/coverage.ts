@@ -48,7 +48,7 @@ export interface FileCoverage {
   reviewed: boolean;
   /** All changes only: whether a rename item stands for the file. */
   renamed?: boolean;
-  /** Hidden mode only: every change of the file is whitespace, so nothing is asked of the reader; out of every count. */
+  /** Hidden mode only: every change of the file is whitespace and nothing it lost since a review is left, so nothing is asked of the reader; out of every count. */
   nothingToReview?: true;
   /** A line-less change (rename, mode change, binary): reviewed by an ack with an equal ChangeIdentity. */
   lineless?: true;
@@ -73,12 +73,11 @@ export const ackRecord = (ack: FileAck): RelatableRecord => ({
 });
 
 /**
- * The rule scopeCoverage uses to set `nothingToReview` (what countsForReview
- * reads), and that prepareReviewWrite applies directly to diff files: the
- * hidden overlay's file is one the hidden pane leaves out (`overlayFilesOf`).
+ * Whether hiding whitespace leaves the file no line to review: the hidden
+ * overlay's file is one the hidden pane leaves out (`overlayFilesOf`). What a
+ * push removed since its review can still be left of it.
  */
-export const nothingToReviewWhileHidden = (file: DiffFileInput): boolean =>
-  file.suppressed === true;
+export const hasNoLinesWhileHidden = (file: DiffFileInput): boolean => file.suppressed === true;
 
 /** Whether a file asks something of the reader: everything but a file with nothing to review in this mode. The one predicate for counting. */
 export const countsForReview = (cov: FileCoverage | undefined): boolean =>
@@ -176,14 +175,14 @@ const recordCoverage = async (
     const outstanding = signal?.outstanding.get(path) ?? 0;
     const renamed = signal?.renamed.has(path) ?? false;
 
-    if (nothingToReviewWhileHidden(file)) {
+    if (hasNoLinesWhileHidden(file)) {
       out.set(path, {
         path,
         covered: 0,
         total: 0,
         outstanding,
         reviewed: false,
-        nothingToReview: true,
+        ...(outstanding === 0 ? { nothingToReview: true } : {}),
       });
       continue;
     }
