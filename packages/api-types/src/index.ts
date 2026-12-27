@@ -6036,6 +6036,8 @@ export interface AiSettingsPayload {
 export interface AiChosenPayload {
   /** Null when AI is not set up. */
   provider: { id: AiProviderId; name: string } | null;
+  /** Whether any question is saved here, of any change: without either there is nothing to show. */
+  hasSaved: boolean;
 }
 
 /** `PUT /api/ai/settings`: what it leaves out stays. */

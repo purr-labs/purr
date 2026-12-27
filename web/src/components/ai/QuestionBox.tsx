@@ -3,19 +3,12 @@
 // the store's, so it is there after looking at something else.
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { css, sva } from "styled-system/css";
-import { MAX_AI_QUESTION_CHARS, type AiAskedPlace, type AiFollowed } from "@purr/api-types";
+import { MAX_AI_QUESTION_CHARS, type AiAskedPlace } from "@purr/api-types";
 
-import { Button, Text } from "@/ui";
+import { Button, Flex, Text } from "@/ui";
 import { refresh } from "../../actions.ts";
-import { askDraft, editDraft, useAsks } from "../../ask.ts";
-import {
-  askedBy,
-  canAsk,
-  EMPTY_DRAFT,
-  NEW_QUESTION,
-  withoutPlace,
-  type AskDraft,
-} from "../../lib/askDrafts.ts";
+import { askDraft, editDraft, useAskDraft } from "../../ask.ts";
+import { askedBy, canAsk, NEW_QUESTION, withoutPlace, type AskDraft } from "../../lib/askDrafts.ts";
 import type { PrTab } from "../../lib/prRef.ts";
 import { HEAD_SCOPE } from "../../lib/scope.ts";
 import {
@@ -24,6 +17,7 @@ import {
   useFollowedPlaces,
   useLastAskedIn,
   type AiOwner,
+  type FoundPlace,
 } from "../../queries/ai.ts";
 import { ButtonProgress } from "../Spinner.tsx";
 import { Places, type ShownPlace } from "./Places.tsx";
@@ -73,13 +67,19 @@ const placesClass = css({ maxHeight: "[96px]", overflowY: "auto" });
 const APART: Readonly<Record<NonNullable<AskDraft["apart"]>, string>> = {
   older: "Added to a new question: the open one is about an earlier version.",
   over: "Added to a new question: the open one takes no more.",
+  lines: "Added to a new question: these lines are of another version than the open one.",
 };
 
 /** A place as it is now, or as it was picked while that is not known. */
-const shownPlace = (place: AiAskedPlace, found: AiFollowed | undefined): ShownPlace => {
-  if (found === undefined) return { place };
-  if ("place" in found) return found;
-  return { place, lost: found.lost === "changed" ? "changed" : "earlier version" };
+const shownPlace = (place: AiAskedPlace, found: FoundPlace | undefined): ShownPlace => {
+  const followed = found?.followed;
+  if (found === undefined || followed === undefined) return { place, scope: null };
+  if ("place" in followed) return { place: followed.place, scope: found.scope };
+  return {
+    place,
+    scope: null,
+    lost: followed.lost === "changed" ? "changed" : "earlier version",
+  };
 };
 
 export const QuestionBox = ({
@@ -103,7 +103,7 @@ export const QuestionBox = ({
   isBusy?: boolean;
   inputRef?: Ref<HTMLTextAreaElement> | undefined;
 }): ReactNode => {
-  const draft = useAsks(pr).drafts[conversation] ?? EMPTY_DRAFT;
+  const draft = useAskDraft(pr, conversation);
   const isNew = conversation === NEW_QUESTION;
   const { text, places } = draft;
   const scope = (isNew ? draft.scope : scopeOfIt) ?? HEAD_SCOPE;
@@ -114,6 +114,7 @@ export const QuestionBox = ({
   // Of something else that was in the box, it says nothing any more.
   const error = last !== null && last.asked.draft === askedBy(draft) ? last.error : null;
   const lost = shown.map((one) => one.lost !== undefined);
+  const notFound = found.filter((one) => one.error !== null);
   const canSend = canAsk(draft, lost) && !isBusy && !isAsking;
   const ask = (): void => {
     if (canSend) void askDraft(conversation);
@@ -141,13 +142,22 @@ export const QuestionBox = ({
         <div className={placesClass}>
           <Places
             places={shown}
-            scope={isCurrent ? scope : null}
             onRemove={(index) => {
               const place = places[index];
               if (place) editDraft(conversation, (now) => withoutPlace(now, place));
             }}
           />
         </div>
+      )}
+      {notFound[0]?.error && (
+        <Flex css={{ alignItems: "center", gap: "3" }}>
+          <Text size="caption" tone="danger" role="alert">
+            Couldn’t look up where these lines are now. {aiErrorText(notFound[0].error)}
+          </Text>
+          <Button size="sm" onClick={() => notFound.forEach((one) => one.lookAgain())}>
+            Try again
+          </Button>
+        </Flex>
       )}
       <textarea
         ref={inputRef}

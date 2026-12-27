@@ -3,15 +3,15 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Square } from "lucide-react";
 import { css, sva } from "styled-system/css";
-import type { AiConversationSummary, AiOutcome, SessionPayload } from "@purr/api-types";
+import type { AiConversationSummary, AiOutcome } from "@purr/api-types";
 
 import { Button, Flex, IconButton, ListRow, Text, Tooltip, type TextTone } from "@/ui";
 import { failureToast } from "../../actions.ts";
 import { openQuestion } from "../../ask.ts";
-import { askedPlacesOf, placeName, viewStateOf } from "../../lib/aiPlaces.ts";
+import { askedPlacesOf, placeName } from "../../lib/aiPlaces.ts";
 import { useDismissible } from "../../lib/dismissStack.ts";
-import { useSession } from "../../queries.ts";
 import {
+  useAiViewState,
   useDeleteAiConversation,
   useDeleteAllAi,
   useStopAiTurn,
@@ -120,13 +120,12 @@ const About = ({ subject, isOlder }: { subject: unknown; isOlder: boolean }): Re
 const Row = ({
   owner,
   question,
-  session,
 }: {
   owner: AiOwner;
   question: AiConversationSummary;
-  session: SessionPayload | undefined;
 }): ReactNode => {
   const { id, running, subject } = question;
+  const isOlder = useAiViewState(owner, question) === "older";
   const stop = useStopAiTurn(owner, id);
   const remove = useDeleteAiConversation(owner);
   const isStopping = stop.variables === running && (stop.isPending || stop.isSuccess);
@@ -145,10 +144,7 @@ const Row = ({
                 </Text>
               )}
             </span>
-            <About
-              subject={subject}
-              isOlder={session !== undefined && viewStateOf(session, question) === "older"}
-            />
+            <About subject={subject} isOlder={isOlder} />
           </span>
         </ListRow>
       </div>
@@ -235,7 +231,6 @@ export const QuestionList = ({
   /** How far down it was when it was last shown. */
   scrolled: RefObject<number>;
 }): ReactNode => {
-  const session = useSession().data;
   const [isDeleting, setIsDeleting] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -268,7 +263,7 @@ export const QuestionList = ({
       </div>
       <div role="list" aria-label="Questions">
         {questions.toReversed().map((question) => (
-          <Row key={question.id} owner={owner} question={question} session={session} />
+          <Row key={question.id} owner={owner} question={question} />
         ))}
       </div>
     </div>

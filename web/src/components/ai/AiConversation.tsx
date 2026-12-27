@@ -5,10 +5,14 @@ import { css, sva } from "styled-system/css";
 import type { AiConversation, AiTurn } from "@purr/api-types";
 
 import { Notice } from "@/ui";
-import { viewStateOf } from "../../lib/aiPlaces.ts";
 import type { PrTab } from "../../lib/prRef.ts";
-import { useSession } from "../../queries.ts";
-import { useAiReady, useAiTurnRuns, useSeenAi, type AiOwner } from "../../queries/ai.ts";
+import {
+  useAiReady,
+  useAiTurnRuns,
+  useAiViewState,
+  useSeenAi,
+  type AiOwner,
+} from "../../queries/ai.ts";
 import { AiTurnView } from "./AiTurn.tsx";
 import { QuestionBox } from "./QuestionBox.tsx";
 
@@ -93,10 +97,9 @@ export const AiConversationView = ({
   hint?: ReactNode;
   boxRef?: Ref<HTMLTextAreaElement>;
 }): ReactNode => {
-  const session = useSession().data;
   const isReady = useAiReady();
   const { id, turns, over, isNew } = conversation;
-  const state = session === undefined ? "unknown" : viewStateOf(session, conversation);
+  const state = useAiViewState(owner, conversation);
   const last = turns.at(-1);
   const { mutate: see } = useSeenAi(owner);
   const unseen = isNew ? last?.id : undefined;

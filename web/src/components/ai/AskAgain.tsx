@@ -41,24 +41,31 @@ export const AskAgain = ({
       </Flex>
     );
   }
-  const lost = places.filter((_, index) => {
-    const found = data?.places[index];
-    return found !== undefined && "lost" in found;
-  });
-  if (places.length > 0 && lost.length === places.length) {
+  const namesOf = (why: "changed" | "unknown"): string[] =>
+    places.flatMap((place, index) => {
+      const found = data?.places[index];
+      if (found === undefined || !("lost" in found) || found.lost !== why) return [];
+      const { folder, lines } = placeName(place);
+      return [`${folder}${lines}`];
+    });
+  const changed = namesOf("changed");
+  const unread = namesOf("unknown");
+  if (places.length > 0 && changed.length + unread.length === places.length) {
     return <span>Select the lines to ask about them again.</span>;
   }
-  const names = lost.map((place) => {
-    const { folder, lines } = placeName(place);
-    return `${folder}${lines}`;
-  });
+  const without = [
+    ...(changed.length > 0
+      ? [
+          `Without ${changed.join(", ")}, which ${changed.length === 1 ? "is" : "are"} no longer there.`,
+        ]
+      : []),
+    ...(unread.length > 0
+      ? [`Without ${unread.join(", ")}, whose earlier version can no longer be read.`]
+      : []),
+  ];
   return (
     <>
-      {names.length > 0 && (
-        <span>
-          Without {names.join(", ")}, which {names.length === 1 ? "is" : "are"} no longer there.
-        </span>
-      )}
+      {without.length > 0 && <span>{without.join(" ")}</span>}
       {again.error !== null && (
         <Text size="caption" tone="danger" role="alert">
           {aiErrorText(again.error)}

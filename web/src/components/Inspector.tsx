@@ -3,7 +3,7 @@ import { FileStack, MessageCircleQuestion, Route, X } from "lucide-react";
 import { css, cx, sva } from "styled-system/css";
 
 import { Button, IconButton, Kbd, Text, Tooltip } from "@/ui";
-import { useAsks } from "../ask.ts";
+import { useOpenQuestion } from "../ask.ts";
 import { shouldShowInboxQueueHint } from "../lib/discovery.ts";
 import { resolveDrafts } from "../lib/drafts.ts";
 import { inboxProgress } from "../lib/inbox.ts";
@@ -11,7 +11,7 @@ import type { PrTab } from "../lib/prRef.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { useNotes, useReview, useSession } from "../queries.ts";
 import { usePrIncarnation } from "../queries/acting.ts";
-import { useAiConversations, useAiReady } from "../queries/ai.ts";
+import { useAiConversations, useAiOffered } from "../queries/ai.ts";
 import { useArtifactsNewest } from "../queries/artifacts.ts";
 import { prKey } from "../queries/keys.ts";
 import { useCapability } from "../queries/session.ts";
@@ -193,16 +193,11 @@ const ArtifactsTab = ({ selected }: { selected: boolean }): ReactNode => {
   );
 };
 
-/**
- * The Ask AI tab: there once AI is set up, while the change has questions, or while it says how to
- * set AI up. Its dot is an answer that ended and is not what the tab shows.
- */
+/** The Ask AI tab. Its dot is an answer that ended and is not what the tab shows. */
 const AskTab = ({ pr, selected }: { pr: PrTab; selected: boolean }): ReactNode => {
-  const isReady = useAiReady();
   const questions = useAiConversations(pr, usePrIncarnation(pr)).data?.conversations ?? [];
-  const { open } = useAsks(pr);
+  const open = useOpenQuestion(pr);
   const hasNew = questions.some(({ id, isNew }) => isNew && !(selected && id === open));
-  if (!isReady && !selected && questions.length === 0) return null;
   return (
     <Tooltip content="Ask AI — questions about this PR and their answers">
       <button
@@ -228,10 +223,14 @@ export interface InspectorProps {
 export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode => {
   const storedTab: InspectorTab = useUi((state) => state.inspector.tab);
   const artifactsOffered = useCapability("artifacts");
-  // A tab left on Artifacts shows Conversation for a PR whose provider has none.
-  const activeTab: InspectorTab =
-    storedTab === "artifacts" && !artifactsOffered ? "convo" : storedTab;
   const pr = useUi((state) => state.pr);
+  const aiOffered = useAiOffered(pr, usePrIncarnation(pr));
+  // A tab left on Artifacts shows Conversation for a PR whose provider has none, and one left on
+  // Ask AI for a PR without a question once AI is off.
+  const isGone =
+    (storedTab === "artifacts" && !artifactsOffered) ||
+    (storedTab === "ask" && aiOffered === false);
+  const activeTab: InspectorTab = isGone ? "convo" : storedTab;
   const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
   const dismissedHints = useUi((state) => state.dismissedHints);
   const drafts = useUi((state) => state.drafts);
@@ -350,7 +349,9 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
             </button>
           </Tooltip>
           {artifactsOffered && <ArtifactsTab selected={activeTab === "artifacts"} />}
-          {pr && <AskTab pr={pr} selected={activeTab === "ask"} />}
+          {pr && (aiOffered || activeTab === "ask") && (
+            <AskTab pr={pr} selected={activeTab === "ask"} />
+          )}
         </div>
         {activeTab === "convo" && (
           <div className={inspectorClasses.stripAction}>

@@ -101,6 +101,8 @@ export interface SavedLeft {
 }
 
 export interface SavedConversations {
+  /** Whether there is any, whoever's and of whichever change. */
+  hasAny: () => boolean;
   /** The least recently used first, without those that do not open or are damaged. */
   list: (owner: SavedOwner) => SavedHead[];
   /** Null when there is none, or none that can be read; throws when its file does not open. */
@@ -654,6 +656,10 @@ export const createSavedConversations = (options: {
   };
 
   return {
+    hasAny: () =>
+      changeFolders().some((folder) =>
+        accountFoldersIn(folder).some((ofAccount) => idsIn(ofAccount).length > 0),
+      ),
     list: (owner) => headsIn(accountFolder(owner)).toSorted(byUse),
     read: (owner, id) => {
       const conversation = ID.test(id) ? readIn(accountFolder(owner), id) : null;

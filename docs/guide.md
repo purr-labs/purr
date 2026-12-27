@@ -545,7 +545,7 @@ purr can answer questions about the pull request while you review it:
 - **From a hunk.** **Explain** above a hunk explains it.
 - **From the Inspector's Ask AI tab.** Type a question about the pull request as
   a whole, or bring lines to it: **Add to question** in the comment box puts the
-  lines in it, from as many files as you like.
+  lines in it, up to 20 places in any of its files.
 
 The command palette has "Explain selected lines with AI" too.
 
@@ -598,8 +598,10 @@ does everything else.
 Questions and answers are saved on your computer, in `ai/conversations/` under
 the folder described in [State](#state), so they are there after a restart. purr
 deletes them about a week after the pull request was last open in one of its
-tabs, and it keeps the latest 100 of each pull request and 100 MB in all. You can delete one, or
-all of a pull request, in the Ask AI tab, and every saved one in Settings → AI.
+tabs, and it keeps the latest 100 of each pull request and 100 MB in all. You can
+delete one, or all of a pull request, in the Ask AI tab, and every saved one in
+Settings → AI. That last one leaves those of a pull request that is open in
+another running purr, and says so.
 Closing the pull request in every window stops an answer that is still being
 written.
 

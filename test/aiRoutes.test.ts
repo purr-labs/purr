@@ -851,7 +851,7 @@ void test("setting up a key: from nobody to an answer, and the key is never seen
   };
   const before = await told<AiSettingsPayload>(await send("GET", "settings"));
   assert.equal(before.provider, null);
-  assert.deepEqual(await told(await send("GET", "provider")), { provider: null });
+  assert.deepEqual(await told(await send("GET", "provider")), { provider: null, hasSaved: false });
   await refusedAs(await page.send("POST", page.at, page.asking()), 409, "ai-not-set-up");
 
   const saved = await told<AiSettingsPayload>(
@@ -860,6 +860,7 @@ void test("setting up a key: from nobody to an answer, and the key is never seen
   assert.equal(saved.provider, "anthropic");
   assert.deepEqual(await told(await send("GET", "provider")), {
     provider: { id: "anthropic", name: "Anthropic" },
+    hasSaved: false,
   });
   assert.deepEqual(
     await told(
@@ -878,6 +879,7 @@ void test("setting up a key: from nobody to an answer, and the key is never seen
   assert.equal(end?.kind === "end" && end.outcome, "failed");
   said.push(JSON.stringify([records, failed]));
 
+  assert.partialDeepStrictEqual(await told(await send("GET", "provider")), { hasSaved: true });
   // Removing it stops what it is answering. All it answered stays to be read, and says why not more.
   const streaming = await page.stream(await page.start());
   await eventually(() => api.requests.length === 4, "the last question sent");

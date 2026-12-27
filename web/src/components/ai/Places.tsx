@@ -50,25 +50,24 @@ export const PlaceText = ({ folder, lines }: { folder: string; lines: string }):
 
 export interface ShownPlace {
   place: AiAskedPlace;
+  /** The view they are in; null when they are not there any more, or that is not known. */
+  scope: string | null;
   /** Why they cannot be asked about as they are. */
   lost?: string;
 }
 
 export const Places = ({
   places,
-  scope,
   onRemove,
 }: {
   places: readonly ShownPlace[];
-  /** The view they are in; null when it is not there any more. */
-  scope: string | null;
   onRemove?: (index: number) => void;
 }): ReactNode => (
   <div role="list" className={listClass}>
-    {places.map(({ place, lost }, index) => {
+    {places.map(({ place, scope, lost }, index) => {
       const { folder, lines } = placeName(place);
       const name = `${folder}${lines}`;
-      const to = scope === null || lost !== undefined ? null : jumpToAsked(place, scope);
+      const to = scope === null ? null : jumpToAsked(place, scope);
       return (
         // oxlint-disable-next-line react/no-array-index-key -- a chip has no state of its own
         <div role="listitem" key={index} className={itemClass}>

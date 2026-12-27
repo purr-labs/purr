@@ -114,6 +114,17 @@ void test("what is written is read back, by its change and account alone", (t) =
   }
 });
 
+void test("whether anything is saved at all is known without opening a file", (t) => {
+  const { store, dir } = world(t);
+  assert.equal(store.hasAny(), false, "nor is a folder made to look");
+  assert.throws(() => readdirSync(dir), /ENOENT/);
+  store.write(PR, conversationOf(1));
+  assert.equal(store.hasAny(), true);
+  // What is left is the folder and its mark.
+  store.remove(PR, idOf(1));
+  assert.equal(store.hasAny(), false);
+});
+
 void test("a row has the first question, and who answered last and how that ended", (t) => {
   const { store } = world(t);
   const answeredBy = { ...turnOf().answeredBy, modelName: "Haiku" };

@@ -3,7 +3,7 @@ import type { AiConversation, AiTurn } from "@purr/api-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as actions from "../../actions.ts";
-import { explain, openQuestion } from "../../ask.ts";
+import { addToQuestion, explain, openQuestion } from "../../ask.ts";
 import { AiReadyContext, rereadAiConversations } from "../../queries/ai.ts";
 import { queryClient } from "../../queryClient.ts";
 import { setInspectorTab, useUi } from "../../store.ts";
@@ -11,6 +11,7 @@ import {
   BY_CLAUDE,
   fakeAiServer,
   makeConversation,
+  NOBODY,
   openedByPurr,
   type FakeAiServer,
 } from "../../test/aiFixtures.ts";
@@ -176,6 +177,7 @@ describe("the list of questions", () => {
     const list = Promise.withResolvers<Response>();
     server.next("conversations", () => list.promise);
     show();
+    await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(1));
     act(() => explain({ places: [RETRY] }));
     await screen.findByText("Claude Code is answering…");
     fireEvent.click(button("Back to questions"));
@@ -298,7 +300,7 @@ describe("a new answer", () => {
   });
 
   it("the tab is there without AI while there are questions, and only then", async () => {
-    server.provider = { provider: null };
+    server.provider = { ...NOBODY, hasSaved: true };
     inspector(false);
     await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(1));
     expect(tab()).toBeNull();
@@ -313,11 +315,41 @@ describe("a new answer", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
+  it("goes with the last question when AI is off, leaving the conversation shown", async () => {
+    server.provider = { ...NOBODY, hasSaved: true };
+    const list = Promise.withResolvers<Response>();
+    server.next("conversations", () => list.promise);
+    act(() => setInspectorTab("ask"));
+    inspector(false);
+    await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(1));
+    // Not known yet, nothing is taken away.
+    expect(tab()?.getAttribute("aria-selected")).toBe("true");
+    having({ question: "one" });
+    await act(async () => list.resolve(Response.json({ conversations: [] })));
+    await waitFor(() => expect(tab()).toBeNull());
+    const conversation = screen.getByRole("tab", { name: /^Conversation/ });
+    expect(conversation.getAttribute("aria-selected")).toBe("true");
+    await reread();
+    await waitFor(() => expect(tab()?.getAttribute("aria-selected")).toBe("true"));
+    await pick("More about: one", "Delete");
+    await waitFor(() => expect(tab()).toBeNull());
+  });
+
+  it("someone who never set AI up sees nothing of it, and it reads nothing of theirs", async () => {
+    server.provider = NOBODY;
+    act(() => setInspectorTab("ask"));
+    inspector(false);
+    await waitFor(() => expect(tab()).toBeNull());
+    expect(server.asked.map(({ path }) => path)).toEqual(["provider"]);
+  });
+
   it("a page purr did not open asks for no questions", async () => {
     localStorage.clear();
+    act(() => setInspectorTab("ask"));
     inspector(false);
     await act(async () => {});
     expect(server.asked).toEqual([]);
+    expect(tab()).toBeNull();
   });
 
   it("the tab stays on the question it was on", async () => {
@@ -477,6 +509,56 @@ describe("a question about an earlier version", () => {
     expect(server.of("POST", "conversations")[0]?.body).not.toHaveProperty("scope");
   });
 
+  it("tells lines that changed from those whose version cannot be read", async () => {
+    server.follow = (place) =>
+      place.path === RETRY.path
+        ? { place }
+        : { lost: place.path === API.path ? "changed" : "unknown" };
+    await showOlder({ subject: { places: [RETRY, API, AUTH] } });
+    await screen.findByText(
+      "Without src/api.ts:12-30, which is no longer there. Without src/auth.ts:88 (before the change), whose earlier version can no longer be read.",
+    );
+  });
+
+  describe("of a range that is not loaded here", () => {
+    const scope = `since:${"e".repeat(40)}`;
+
+    it("is known to be one, and can be asked again", async () => {
+      server.view = { snapshotId: "snap-1", resolution: "of-now", scope };
+      await showOlder({ scope });
+      await waitFor(() => expect(button(AGAIN).disabled).toBe(false));
+      fireEvent.click(button(AGAIN));
+      await screen.findByText("Claude Code is answering…");
+      const [start] = server.of("POST", "conversations");
+      expect(start?.body).toMatchObject({ resolution: "of-now", scope });
+      fireEvent.click(button("Back to questions"));
+      expect((await rows()).at(-1)?.textContent).toContain("earlier version");
+    });
+
+    it("is one too once its commits left the change", async () => {
+      await showOlder({ scope });
+      await waitFor(() => expect(button(AGAIN).disabled).toBe(false));
+      fireEvent.click(button(AGAIN));
+      await screen.findByText("Claude Code is answering…");
+      expect(server.of("POST", "conversations")[0]?.body).not.toHaveProperty("scope");
+    });
+
+    it("is not one while it is what the range shows, and takes lines of a follow-up", async () => {
+      server.view = { snapshotId: "snap-1", resolution: "of-before", scope };
+      having({ ...older, scope });
+      openQuestion("c1");
+      show();
+      const chip = await screen.findByRole("button", { name: "src/widget.ts:3-5" });
+      await waitFor(() => expect(chip.getAttribute("aria-disabled")).toBeNull());
+      expect(screen.queryByText(new RegExp(`^${OLDER}`))).toBeNull();
+      act(() => void addToQuestion(RETRY, scope, ""));
+      expect(Object.values(useUi.getState().asks)[0]?.[""]).toMatchObject({
+        open: "c1",
+        drafts: { c1: { places: [RETRY] } },
+      });
+    });
+  });
+
   it("says when its lines could not be looked up, and looks again", async () => {
     server.next("places", () => Response.json({ error: "Git said no." }, { status: 400 }));
     await showOlder({});
@@ -495,7 +577,7 @@ describe("a question about an earlier version", () => {
   });
 
   it("has no such button without AI", async () => {
-    server.provider = { provider: null };
+    server.provider = NOBODY;
     having(older);
     openQuestion("c1");
     show(false);

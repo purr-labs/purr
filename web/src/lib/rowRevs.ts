@@ -37,6 +37,11 @@ export const RowRevsContext = createContext<RowRevs | null>(null);
 /** What the line numbers of a file's rows count in: a version for each side. */
 export type SideRevs = Pick<RowRevs, "left" | "right">;
 
+export const isSameRevs = (
+  one: SideRevs | null | undefined,
+  other: SideRevs | null | undefined,
+): boolean => one != null && one.left === other?.left && one.right === other.right;
+
 const revsOfTable = (table: HTMLTableElement | null): SideRevs | null => {
   const { revLeft, revRight } = table?.dataset ?? {};
   return revLeft === undefined || revRight === undefined

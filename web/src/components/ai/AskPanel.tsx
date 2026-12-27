@@ -15,12 +15,10 @@ import type { AiView } from "@purr/api-types";
 
 import { Button, EmptyState, Flex, IconButton, Notice, Text, Tooltip } from "@/ui";
 import { failureToast, refresh } from "../../actions.ts";
-import { explainAgain, openQuestion, useAsks } from "../../ask.ts";
-import { askedPlacesOf, askSubjectOf, viewStateOf } from "../../lib/aiPlaces.ts";
-import { pageSecret } from "../../lib/pageSecret.ts";
+import { explainAgain, openQuestion, useOpenQuestion } from "../../ask.ts";
+import { askedPlacesOf, askSubjectOf } from "../../lib/aiPlaces.ts";
 import type { PrTab } from "../../lib/prRef.ts";
 import { HEAD_SCOPE } from "../../lib/scope.ts";
-import { useSession } from "../../queries.ts";
 import { usePrIncarnation } from "../../queries/acting.ts";
 import {
   aiErrorText,
@@ -30,13 +28,13 @@ import {
   useAiConversation,
   useAiConversations,
   useAiProvider,
+  useAiViewState,
   useDeleteAiConversation,
   useLastAiStart,
   type AiOwner,
   type AiStart,
   type AskedState,
 } from "../../queries/ai.ts";
-import { openExclusiveModal } from "../../store.ts";
 import { LoadingLine } from "../Spinner.tsx";
 import { AiConversationView } from "./AiConversation.tsx";
 import { AskAgain } from "./AskAgain.tsx";
@@ -72,20 +70,22 @@ const classes = panelRecipe();
 
 /** What a question is about, with the way back to the others. */
 const Header = ({
+  owner,
   subject,
   view,
   onBack,
   menu,
 }: {
+  owner: AiOwner;
   subject: unknown;
   view: AiView | null;
   /** Null while there is no way back: it is being asked. */
   onBack: (() => void) | null;
   menu?: ReactNode;
 }): ReactNode => {
-  const session = useSession().data;
   const places = askedPlacesOf(subject);
-  const isThere = view !== null && session !== undefined && viewStateOf(session, view) === "same";
+  const isThere = useAiViewState(owner, view) === "same";
+  const scope = isThere ? (view?.scope ?? HEAD_SCOPE) : null;
   return (
     <div className={classes.header}>
       <Tooltip content="Back to questions">
@@ -104,37 +104,10 @@ const Header = ({
           Whole pull request
         </Text>
       ) : (
-        <Places
-          places={places.map((place) => ({ place }))}
-          scope={isThere ? (view.scope ?? HEAD_SCOPE) : null}
-        />
+        <Places places={places.map((place) => ({ place, scope }))} />
       )}
       <div className={classes.menu}>{menu}</div>
     </div>
-  );
-};
-
-const NotSetUp = (): ReactNode => {
-  if (pageSecret() === null) {
-    return (
-      <EmptyState compact>
-        To use AI, open purr from the app, or at the link it shows in the terminal.
-      </EmptyState>
-    );
-  }
-  return (
-    <EmptyState compact>
-      <span>
-        purr can ask AI to explain lines of a pull request, with an agent you have installed or your
-        own API key.
-      </span>
-      <Button
-        variant="primary"
-        onClick={() => openExclusiveModal("settings", { settingsSection: "ai" })}
-      >
-        Set up in Settings
-      </Button>
-    </EmptyState>
   );
 };
 
@@ -207,7 +180,7 @@ const Loaded = ({
   if (data === undefined) {
     return (
       <>
-        <Header subject={null} view={null} onBack={toQuestions} />
+        <Header owner={owner} subject={null} view={null} onBack={toQuestions} />
         {error === null ? (
           <LoadingLine text="Loading…" size="sm" inline inset="sm" />
         ) : (
@@ -222,6 +195,7 @@ const Loaded = ({
   return (
     <>
       <Header
+        owner={owner}
         subject={data.subject}
         view={data}
         onBack={toQuestions}
@@ -296,6 +270,7 @@ const Explaining = ({
 }): ReactNode => (
   <>
     <Header
+      owner={owner}
       subject={asked.body.subject}
       view={null}
       onBack={error === null ? null : () => dismissAiStart(owner, "explain")}
@@ -339,7 +314,8 @@ const Asked = ({
   } else if (list.data === undefined || provider.data === undefined) {
     body = <LoadingLine text="Loading…" size="sm" inline inset="sm" />;
   } else {
-    body = isSetUp ? <NothingAsked /> : <NotSetUp />;
+    // Without AI, or a question left, the Inspector shows another tab (`useAiOffered`).
+    body = isSetUp && <NothingAsked />;
   }
   return (
     <>
@@ -403,7 +379,7 @@ const useKeptFocus = (
 };
 
 const Questions = ({ owner, pr }: { owner: AiOwner; pr: PrTab }): ReactNode => {
-  const { open } = useAsks(pr);
+  const open = useOpenQuestion(pr);
   const explaining = useLastAiStart(owner, "explain");
   // Read here for the keyboard, which a row that is deleted may have.
   useAiConversations(owner.ref, owner.incarnation);
@@ -423,12 +399,9 @@ const Questions = ({ owner, pr }: { owner: AiOwner; pr: PrTab }): ReactNode => {
 
 export const AskPanel = ({ pr }: { pr: PrTab }): ReactNode => {
   const incarnation = usePrIncarnation(pr);
-  let body: ReactNode = null;
-  if (pageSecret() === null) body = <NotSetUp />;
-  else if (incarnation !== undefined) body = <Questions owner={{ ref: pr, incarnation }} pr={pr} />;
   return (
     <div className={classes.panel} data-ask-panel="">
-      {body}
+      {incarnation !== undefined && <Questions owner={{ ref: pr, incarnation }} pr={pr} />}
     </div>
   );
 };

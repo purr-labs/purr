@@ -1,10 +1,12 @@
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiAskedPlace, AiFollowed } from "@purr/api-types";
 
-import { addToQuestion, openQuestion } from "../../ask.ts";
+import { addToQuestion, editDraft, openQuestion, useAskDraft, useOpenQuestion } from "../../ask.ts";
+import { EMPTY_DRAFT, NEW_QUESTION } from "../../lib/askDrafts.ts";
 import { flushUiState, restoreUiStateTransport, setUiStateTransport } from "../../lib/uiState.ts";
-import { actingKey, installPrScope } from "../../queries/acting.ts";
+import { actingKey, adoptActing, installPrScope } from "../../queries/acting.ts";
 import { AiReadyContext } from "../../queries/ai.ts";
 import { queryClient } from "../../queryClient.ts";
 import { closeTab, useUi } from "../../store.ts";
@@ -41,7 +43,10 @@ const show = async (over: Parameters<typeof makeSession>[0] = {}): Promise<void>
     <AiReadyContext value={true}>
       <AskPanel pr={fixtureRef} />
     </AiReadyContext>,
-    { client: queryClient, session: makeSession({ snapshotId: "snap-1", ...over }) },
+    {
+      client: queryClient,
+      session: makeSession({ snapshotId: "snap-1", base: REVS.left, head: REVS.right, ...over }),
+    },
   );
   await screen.findByRole("textbox");
 };
@@ -120,7 +125,9 @@ describe("a new question", () => {
   it("a chip leads to its lines", async () => {
     await show();
     add({ path: "src/widget.ts", right: { from: 3, to: 5 }, revs: REVS });
-    fireEvent.click(button("src/widget.ts:3-5"));
+    const chip = button("src/widget.ts:3-5");
+    await waitFor(() => expect(chip.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(chip);
     await waitFor(() => expect(useUi.getState().path).toBe("src/widget.ts"));
   });
 
@@ -142,6 +149,109 @@ describe("a new question", () => {
     expect(fireEvent.keyDown(box(), { key: "Enter" })).toBe(false);
     await waitFor(() => expect(starts()).toHaveLength(1));
   });
+});
+
+describe("lines whose place is not known", () => {
+  it("lead nowhere until it is, but can be asked about", async () => {
+    const answer = Promise.withResolvers<Response>();
+    server.next("places", () => answer.promise);
+    await show();
+    add(RETRY, "Why?");
+    await waitFor(() => expect(server.of("POST", "places")).toHaveLength(1));
+    const chip = button("src/retry.ts:40-52");
+    expect(chip.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(chip);
+    expect(useUi.getState().path).not.toBe("src/retry.ts");
+    expect(button("Ask").disabled).toBe(false);
+    await act(async () =>
+      answer.resolve(Response.json({ view: server.view, places: [{ place: RETRY }] })),
+    );
+    await waitFor(() => expect(chip.getAttribute("aria-disabled")).toBeNull());
+  });
+
+  it("say so when that failed, and are looked for again", async () => {
+    server.next("places", () => Response.json({ error: "Git said no." }, { status: 400 }));
+    await show();
+    add(RETRY, "Why?");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn’t look up where these lines are now. Git said no.",
+    );
+    expect(button("src/retry.ts:40-52").getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(button("Try again"));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(button("src/retry.ts:40-52").getAttribute("aria-disabled")).toBeNull();
+    expect(server.of("POST", "places")).toHaveLength(2);
+  });
+
+  it("lead into the whole change once their commit left it", async () => {
+    await show();
+    add({ ...RETRY, path: "src/widget.ts" }, "Why?", "d".repeat(40));
+    await waitFor(() => expect(server.of("POST", "places")).toHaveLength(1));
+    expect(server.of("POST", "places")[0]?.body).toMatchObject({
+      scope: "d".repeat(40),
+      orWhole: true,
+    });
+    const chip = button("src/widget.ts:40-52");
+    await waitFor(() => expect(chip.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(chip);
+    await waitFor(() => expect(useUi.getState().path).toBe("src/widget.ts"));
+    expect(useUi.getState().scope).toBe("head");
+  });
+});
+
+describe("a question about a range that is not loaded", () => {
+  const RANGE = `since:${"e".repeat(40)}`;
+
+  it("is asked about it as the server has it", async () => {
+    server.view = { snapshotId: "snap-1", resolution: "of-the-range", scope: RANGE };
+    await show();
+    add(RETRY, "Why?", RANGE);
+    fireEvent.click(button("Ask"));
+    await waitFor(() => expect(starts()).toHaveLength(1));
+    expect(starts()[0]).toMatchObject({ resolution: "of-the-range", scope: RANGE });
+  });
+
+  it("is about the whole change once its commits left that", async () => {
+    await show();
+    add(RETRY, "Why?", RANGE);
+    fireEvent.click(button("Ask"));
+    await waitFor(() => expect(starts()).toHaveLength(1));
+    expect(starts()[0]).toMatchObject({ resolution: "head-identity" });
+    expect(starts()[0]).not.toHaveProperty("scope");
+  });
+
+  it("says why when the server could not tell, and stays in the box", async () => {
+    await show();
+    add(RETRY, "Why?", RANGE);
+    await waitFor(() => expect(button("src/retry.ts:40-52").ariaDisabled).not.toBe("true"));
+    server.next("places", () => Response.json({ error: "Git said no." }, { status: 400 }));
+    fireEvent.click(button("Ask"));
+    await waitFor(() => expect(useUi.getState().toast).toMatchObject({ message: "Git said no." }));
+    expect(starts()).toEqual([]);
+    expect(box().value).toBe("Why?");
+  });
+});
+
+it("typing is only the box's: what else reads the questions does not hear of it", () => {
+  let read = 0;
+  const other = { ...EMPTY_DRAFT, text: "Mine" };
+  editDraft("c2", () => other);
+  const { result } = renderHook(
+    () => {
+      read += 1;
+      return [useOpenQuestion(fixtureRef), useAskDraft(fixtureRef, "c2")];
+    },
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    },
+  );
+  act(() => editDraft(NEW_QUESTION, (draft) => ({ ...draft, text: "Why?" })));
+  expect(read).toBe(1);
+  expect(result.current).toEqual([null, other]);
+  act(() => openQuestion("c1"));
+  expect(result.current).toEqual(["c1", other]);
 });
 
 describe("after a push", () => {
@@ -282,6 +392,7 @@ describe("an answer to what was sent clears only what was sent", () => {
         open: "c1",
         awaited: null,
         drafts: {},
+        sent: {},
       }),
     );
     expect(useUi.getState().asks[other.locator]).toBeUndefined();
@@ -352,6 +463,24 @@ describe("where lines are added", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  it("to a new one when they are of another version than the open one, and it says so", async () => {
+    server.conversation = makeConversation({ turns });
+    openQuestion("c1");
+    await show();
+    await screen.findByRole("textbox", { name: FOLLOW_UP });
+    // The rows on screen are of before the last push.
+    add({ ...RETRY, revs: { ...REVS, right: "c".repeat(40) } });
+    await screen.findByRole("textbox", { name: NEW });
+    expect(screen.getByRole("status").textContent).toBe(
+      "Added to a new question: these lines are of another version than the open one.",
+    );
+    // Of the side they are not on, the version does not matter.
+    act(() => openQuestion("c1"));
+    await screen.findByRole("textbox", { name: FOLLOW_UP });
+    add({ ...RETRY, revs: { ...REVS, left: "c".repeat(40) } });
+    expect(useUi.getState().asks[fixtureRef.locator]?.[""]?.open).toBe("c1");
+  });
+
   it("nowhere once there are 20", async () => {
     await show();
     for (let line = 1; line <= 20; line += 1) add({ ...RETRY, right: { from: line, to: line } });
@@ -405,23 +534,106 @@ it("what was typed in one question is there after looking at another, and is tol
   expect(useUi.getState().asks).toEqual({});
 });
 
+/** Has the pull request read as `identityKey`, as when the reader switches its account. */
+const readAs = (identityKey: string): void => {
+  const answer = adoptActing(fixtureRef, {
+    identityKey,
+    login: identityKey,
+    revision: identityKey,
+    notice: null,
+    choices: [],
+    scopes: {
+      repo: { key: "octo/purr", label: "octo/purr" },
+      owner: { key: "octo", label: "octo" },
+    },
+  });
+  queryClient.setQueryData(actingKey(fixtureRef), answer);
+};
+
+describe("a question whose answer was lost, asked again after the account was another one for a while", () => {
+  const uninstalls: (() => void)[] = [];
+  beforeEach(() => void uninstalls.push(installPrScope()));
+  afterEach(() => uninstalls.pop()?.());
+
+  const lose = async (path: string, name: string): Promise<void> => {
+    // purr took it, and its first answer is long over by the time it is asked again.
+    server.next(path, () => Promise.reject(new TypeError("offline")));
+    fireEvent.click(button("Ask"));
+    await screen.findByRole("alert");
+    act(() => readAs("ben"));
+    await waitFor(() => expect(box().value).toBe(""));
+    act(() => readAs("anna"));
+    await waitFor(() => expect(box(name).value).toBe("Why?"));
+    // Of what the page knew of the first request nothing is left.
+    expect(queryClient.getMutationCache().getAll()).toEqual([]);
+  };
+
+  it("is sent as the same start, so that it is paid once", async () => {
+    act(() => readAs("anna"));
+    await show();
+    add(RETRY, "Why?");
+    await lose("conversations", NEW);
+    fireEvent.click(button("Ask"));
+    await waitFor(() => expect(starts()).toHaveLength(2));
+    expect(starts()[1]?.start).toBe(starts()[0]?.start);
+    // Asked, it is over: the same question is another one from here on.
+    await screen.findByText("Claude Code is answering…");
+    act(() => openQuestion(null));
+    add(RETRY, "Why?");
+    fireEvent.click(button("Ask"));
+    await waitFor(() => expect(starts()).toHaveLength(3));
+    expect(starts()[2]?.start).not.toBe(starts()[0]?.start);
+  });
+
+  it("is, as a follow-up, the same one too", async () => {
+    act(() => readAs("anna"));
+    server.conversation = makeConversation({
+      turns: [
+        {
+          id: "t1",
+          question: "First?",
+          subject: null,
+          answeredBy: makeConversation().answeredBy,
+          state: "ended",
+          records: [{ seq: 1, kind: "end", outcome: "done" }],
+          lastSeq: 1,
+        },
+      ],
+    });
+    openQuestion("c1");
+    await show();
+    await screen.findByRole("textbox", { name: FOLLOW_UP });
+    type("Why?", FOLLOW_UP);
+    await lose("conversations/c1/turns", FOLLOW_UP);
+    fireEvent.click(button("Ask"));
+    await waitFor(() => expect(server.of("POST", "/turns")).toHaveLength(2));
+    const [one, two] = server.of("POST", "/turns").map(({ body }) => body.start);
+    expect(two).toBe(one);
+  });
+
+  it.each(["ai-conversation-gone", "ai-start-reused"])(
+    "is another one once purr refused it for good (%s)",
+    async (code) => {
+      act(() => readAs("anna"));
+      await show();
+      type("Why?");
+      server.next("conversations", () => Response.json({ error: "No.", code }, { status: 409 }));
+      fireEvent.click(button("Ask"));
+      await screen.findByText("No.");
+      fireEvent.click(button("Ask"));
+      await screen.findByText("Claude Code is answering…");
+      expect(starts()).toHaveLength(2);
+      expect(starts()[1]?.start).not.toBe(starts()[0]?.start);
+      // Nor does the refusal come back.
+      act(() => openQuestion(null));
+      type("Why?");
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
+});
+
 it("another account does not see what was being written, nor which question was open", async () => {
   const uninstall = installPrScope();
-  const readAs = (identityKey: string): void => {
-    const answer = {
-      identityKey,
-      login: identityKey,
-      revision: "one",
-      incarnation: "i",
-      notice: null,
-      choices: [],
-      scopes: {
-        repo: { key: "octo/purr", label: "octo/purr" },
-        owner: { key: "octo", label: "octo" },
-      },
-    };
-    queryClient.setQueryData(actingKey(fixtureRef), answer);
-  };
   try {
     readAs("anna");
     server.conversation = makeConversation({ over: "Asked by anna." });

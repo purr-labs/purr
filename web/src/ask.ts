@@ -6,19 +6,23 @@ import {
   type AiAskSubject,
   type AiConversation,
   type AiLines,
+  type AiStartBody,
   type AiStarted,
   type AiView,
+  type SessionPayload,
 } from "@purr/api-types";
 
 import { getSessionNow, settleComposer } from "./actions.ts";
-import { captureWriteBinding, incarnationOfPr } from "./api.ts";
-import { viewResolutionOf, viewStateOf } from "./lib/aiPlaces.ts";
+import { captureWriteBinding, incarnationOfPr, type WriteBinding } from "./api.ts";
 import {
   askedBy,
   EMPTY_DRAFT,
   NEW_QUESTION,
+  sentAs,
   withDraft,
+  withoutSent,
   withPlace,
+  withSent,
   type AskDraft,
   type AskState,
 } from "./lib/askDrafts.ts";
@@ -27,12 +31,15 @@ import { commentKey, runExclusive } from "./lib/inflight.ts";
 import { selectionBounds } from "./lib/lineSelection.ts";
 import type { PrTab } from "./lib/prRef.ts";
 import { shownRevs, type SideRevs } from "./lib/rowRevs.ts";
-import { HEAD_SCOPE } from "./lib/scope.ts";
+import { HEAD_SCOPE, scopeRevs } from "./lib/scope.ts";
 import { activePanelId } from "./navRegistry.ts";
 import { actingOf, useActing, type ActingAnswer } from "./queries/acting.ts";
 import {
   aiErrorText,
+  aiViewShown,
+  aiViewStateNow,
   isAiReady,
+  isSpent,
   isViewChanged,
   NotAskedError,
   replyToAi,
@@ -70,11 +77,18 @@ interface Asks {
 /** Whose questions those are: the account the tab is read as, or "" for one read without. */
 const accountOf = (acting: ActingAnswer | undefined): string => acting?.identityKey ?? "";
 
-/** What the tab `pr` asks, as the account it is read as now. */
-export const useAsks = (pr: PrTab): AskState => {
+/** What `select` reads of the questions of the tab `pr`, as the account it is read as now. */
+const useAsk = <T>(pr: PrTab, select: (state: AskState) => T): T => {
   const account = accountOf(useActing(pr));
-  return useUi((state) => selectAsk(state, pr.locator, account));
+  return useUi((state) => select(selectAsk(state, pr.locator, account)));
 };
+
+/** The question of `pr` that is shown; null for the list of them. */
+export const useOpenQuestion = (pr: PrTab): string | null => useAsk(pr, ({ open }) => open);
+
+/** What is in the box of `conversation`. */
+export const useAskDraft = (pr: PrTab, conversation: string): AskDraft =>
+  useAsk(pr, ({ drafts }) => drafts[conversation] ?? EMPTY_DRAFT);
 
 const asksOf = (pr: PrTab): Asks => {
   const account = accountOf(actingOf(pr));
@@ -84,6 +98,19 @@ const asksOf = (pr: PrTab): Asks => {
   };
 };
 
+/** Who asks, as of the click: an account chosen while it is under way does not ask it. */
+interface Asker {
+  owner: AiOwner;
+  binding: WriteBinding;
+  asks: Asks;
+}
+
+const askerOf = (pr: PrTab): Asker => ({
+  owner: ownerOf(pr),
+  binding: captureWriteBinding(prKey(pr)),
+  asks: asksOf(pr),
+});
+
 /** Shows a question of `pr`, the tab on screen if none is named, or the list of them. */
 export const openQuestion = (
   conversation: string | null,
@@ -92,40 +119,69 @@ export const openQuestion = (
   if (pr) asksOf(pr).update((state) => ({ ...state, open: conversation, awaited: null }));
 };
 
-/** Sends `start`; what it began is then shown, unless the reader asked or opened another since. */
-const begin = async (pr: PrTab, start: AiStart): Promise<AiStarted> => {
-  const asks = asksOf(pr);
-  const awaited = start.body.start;
-  asks.update((state) => ({ ...state, awaited }));
-  const started = await startAiConversation(start);
-  asks.update((state) =>
-    state.awaited === awaited ? { ...state, open: started.conversation, awaited: null } : state,
-  );
-  return started;
+/** Sends `body` under the start id its question goes by until it is answered (`AskState.sent`). */
+const sendAs = async <Body extends object>(
+  asks: Asks,
+  conversation: string | null,
+  body: Body,
+  send: (body: Body & { start: string }) => Promise<AiStarted>,
+): Promise<AiStarted> => {
+  const question = sentAs(conversation, body);
+  const start = asks.now().sent[question] ?? crypto.randomUUID();
+  asks.update((state) => withSent(state, question, start));
+  const settle = (): void => asks.update((state) => withoutSent(state, question, start));
+  try {
+    const started = await send({ ...body, start });
+    settle();
+    return started;
+  } catch (error) {
+    if (isSpent(error)) settle();
+    throw error;
+  }
 };
 
-const askIn = async (
+type StartFrom = Pick<AiStart, "from" | "draft">;
+
+/** Sends a start; what it began is then shown, unless the reader asked or opened another since. */
+const begin = async (
+  { owner, binding, asks }: Asker,
+  { body, ...rest }: StartFrom & Pick<AiStart, "snapshotId"> & { body: Omit<AiStartBody, "start"> },
+): Promise<AiStarted> =>
+  await sendAs(asks, null, body, async (sent) => {
+    asks.update((state) => ({ ...state, awaited: sent.start }));
+    const started = await startAiConversation({ ...rest, owner, binding, body: sent });
+    asks.update((state) =>
+      state.awaited === sent.start
+        ? { ...state, open: started.conversation, awaited: null }
+        : state,
+    );
+    return started;
+  });
+
+const askIn = (
+  asker: Asker,
   subject: AiAskSubject,
   question: string | null,
   { snapshotId, resolution, scope }: AiView,
-  from: Pick<AiStart, "from" | "draft">,
-): Promise<AiStarted> => {
-  const { pr } = useUi.getState();
-  if (!pr) throw new NotAskedError("No pull request is open.");
-  return await begin(pr, {
-    owner: ownerOf(pr),
-    binding: captureWriteBinding(prKey(pr)),
+  from: StartFrom,
+): Promise<AiStarted> =>
+  begin(asker, {
+    ...from,
     snapshotId,
     body: {
-      start: crypto.randomUUID(),
       feature: ASK,
       subject,
       ...(question === null ? {} : { question }),
       resolution,
       ...(scope === null || scope === HEAD_SCOPE ? {} : { scope }),
     },
-    ...from,
   });
+
+/** The tab a question is asked in: the one on screen. */
+const askingTab = (): PrTab => {
+  const { pr } = useUi.getState();
+  if (!pr) throw new NotAskedError("No pull request is open.");
+  return pr;
 };
 
 /** Asks about what `scope` shows now. */
@@ -133,15 +189,16 @@ const ask = async (
   subject: AiAskSubject,
   question: string | null,
   scope: string,
-  from: Pick<AiStart, "from" | "draft">,
+  from: StartFrom,
 ): Promise<AiStarted> => {
-  const session = getSessionNow();
-  if (!session?.snapshotId) {
-    throw new NotAskedError("This pull request is still loading. Try again in a moment.");
-  }
-  const { snapshotId } = session;
-  const resolution = viewResolutionOf(session, scope);
-  return await askIn(subject, question, { snapshotId, resolution, scope }, from);
+  const asker = askerOf(askingTab());
+  const view = await aiViewShown(asker.owner, getSessionNow(), scope);
+  return await askIn(asker, subject, question, view, from);
+};
+
+/** Says why nothing was sent; how it goes with what was is shown where it was asked. */
+const sayNotAsked = (error: unknown): void => {
+  if (error instanceof NotAskedError) toast(error.message);
 };
 
 /**
@@ -160,23 +217,24 @@ export const askAbout = async (
 };
 
 /** Asks what was asked before once more, about where its code is now, in `view`, and shows that. */
-export const askAgain = (
+export const askAgain = async (
   subject: AiAskSubject,
   question: string | null,
   view: AiView,
-): Promise<AiStarted> => askIn(subject, question, view, { from: "again" });
+): Promise<AiStarted> =>
+  await askIn(askerOf(askingTab()), subject, question, view, { from: "again" });
 
 /** Asks what the lines of `subject` do. The tab is shown at once, and says how it goes. */
 export const explain = (subject: AiAskSubject, scope: string = useUi.getState().scope): void => {
   openQuestion(null);
   setInspectorTab(ASK);
-  ask(subject, null, scope, { from: "explain" }).catch(() => {});
+  ask(subject, null, scope, { from: "explain" }).catch(sayNotAsked);
 };
 
 /** Sends an explanation that failed once more. */
 export const explainAgain = (start: AiStart): void => {
   const { pr } = useUi.getState();
-  if (pr) begin(pr, { ...start, binding: captureWriteBinding(prKey(pr)) }).catch(() => {});
+  if (pr) begin(askerOf(pr), start).catch(() => {});
 };
 
 /**
@@ -187,7 +245,7 @@ export const explainAgain = (start: AiStart): void => {
 export const askDraft = async (conversation: string): Promise<void> => {
   const { pr } = useUi.getState();
   if (!pr) return;
-  const asks = asksOf(pr);
+  const { owner, binding, asks } = askerOf(pr);
   const draft = asks.now().drafts[conversation];
   if (draft === undefined) return;
   const { text, places, scope } = draft;
@@ -200,19 +258,16 @@ export const askDraft = async (conversation: string): Promise<void> => {
         draft: askedBy(draft),
       });
     } else {
-      await replyToAi({
-        owner: ownerOf(pr),
-        binding: captureWriteBinding(prKey(pr)),
-        conversation,
-        body: {
-          start: crypto.randomUUID(),
-          text: question === "" ? EXPLAIN_THESE : question,
-          ...(places.length === 0 ? {} : { subject }),
-        },
-        draft: askedBy(draft),
-      });
+      const body = {
+        text: question === "" ? EXPLAIN_THESE : question,
+        ...(places.length === 0 ? {} : { subject }),
+      };
+      await sendAs(asks, conversation, body, (sent) =>
+        replyToAi({ owner, binding, conversation, body: sent, draft: askedBy(draft) }),
+      );
     }
-  } catch {
+  } catch (error) {
+    sayNotAsked(error);
     return;
   }
   asks.update((state) => {
@@ -231,19 +286,40 @@ export const editDraft = (conversation: string, change: (draft: AskDraft) => Ask
   );
 };
 
-/** Which box lines go to while `open` is shown, and why it is another one's, when that is known. */
-const boxFor = (pr: PrTab, open: string | null): { at: string; apart?: AskDraft["apart"] } => {
-  const { ref, incarnation } = ownerOf(pr);
+/** Whether the lines of `place` are numbered as in what `scope` shows, as far as that is known. */
+const isOfView = (place: AiAskedPlace, session: SessionPayload, scope: string): boolean => {
+  const { base, head } = scopeRevs(session, scope);
+  const { left, right, revs } = place;
+  // Of a range that is not loaded neither side is known for sure.
+  if (revs === undefined || base === null) return true;
+  return (!left || revs.left === base) && (!right || revs.right === head);
+};
+
+/**
+ * Which box `place` goes to while `open` is shown, and why it is another one's, when that is
+ * known. A question is about one version of the change.
+ */
+const boxFor = (
+  pr: PrTab,
+  open: string | null,
+  place: AiAskedPlace,
+): { at: string; apart?: AskDraft["apart"] } => {
+  const owner = ownerOf(pr);
   const session = getSessionNow();
   const shown =
     open === null
       ? undefined
-      : queryClient.getQueryData<AiConversation>(aiConversationKey(ref, incarnation, open));
+      : queryClient.getQueryData<AiConversation>(
+          aiConversationKey(owner.ref, owner.incarnation, open),
+        );
   if (shown === undefined || !session) return { at: NEW_QUESTION };
   if (shown.over !== null) return { at: NEW_QUESTION, apart: "over" };
-  const state = viewStateOf(session, shown);
-  if (state === "same") return { at: shown.id };
-  return state === "older" ? { at: NEW_QUESTION, apart: "older" } : { at: NEW_QUESTION };
+  const state = aiViewStateNow(owner, session, shown);
+  if (state === "older") return { at: NEW_QUESTION, apart: "older" };
+  if (state === "unknown") return { at: NEW_QUESTION };
+  return isOfView(place, session, shown.scope ?? HEAD_SCOPE)
+    ? { at: shown.id }
+    : { at: NEW_QUESTION, apart: "lines" };
 };
 
 /**
@@ -259,7 +335,7 @@ export const addToQuestion = (
   if (!pr) return "full";
   const asks = asksOf(pr);
   const { open, drafts } = asks.now();
-  const { at, apart } = boxFor(pr, open);
+  const { at, apart } = boxFor(pr, open, place);
   const draft = drafts[at] ?? EMPTY_DRAFT;
   const added = withPlace(draft, place, scope, text);
   if (added === draft) return "full";
@@ -271,6 +347,9 @@ export const addToQuestion = (
   setInspectorTab(ASK);
   return "added";
 };
+
+/** Said of lines picked in versions that are not known, or not one. */
+const SELECT_AGAIN = "Those lines have changed or are not shown. Select them again";
 
 const TOO_MANY = `A question can have ${String(MAX_AI_PLACES)} places at most.`;
 
@@ -286,10 +365,11 @@ export const askFromComposer = (
 ): Promise<string | null> => {
   const { pr } = useUi.getState();
   if (!pr) return Promise.resolve(null);
+  const place = placeOfComposer(target);
+  if (place === null) return Promise.resolve(SELECT_AGAIN);
   return runExclusive(commentKey(pr, target.path ?? "", target.side, target.line), async () => {
     try {
-      const subject = { places: [placeOfComposer(target)] };
-      await askAbout(subject, typed === "" ? null : typed, scope);
+      await askAbout({ places: [place] }, typed === "" ? null : typed, scope);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       const reason = aiErrorText(error);
@@ -308,7 +388,9 @@ export const addFromComposer = (
 ): string | null => {
   const { pr } = useUi.getState();
   if (!pr) return null;
-  if (addToQuestion(placeOfComposer(target), scope, typed) === "full") return TOO_MANY;
+  const place = placeOfComposer(target);
+  if (place === null) return SELECT_AGAIN;
+  if (addToQuestion(place, scope, typed) === "full") return TOO_MANY;
   settleComposer(pr, composerDraftKey(target), typed);
   return null;
 };
@@ -321,17 +403,17 @@ const explainLines = (
   revs: SideRevs | null,
 ): void => {
   if (revs === null) {
-    toast("Those lines have changed or are not shown. Select them again");
+    toast(SELECT_AGAIN);
     return;
   }
   const place: AiAskedPlace = { path, ...(side === "LEFT" ? { left: lines } : { right: lines }) };
   explain({ places: [{ ...place, revs }] });
 };
 
-/** Explains the selected lines, or else the focused one; the tab says how to set AI up first. */
+/** Explains the selected lines, or else the focused one. */
 export const runExplain = (): void => {
   if (!isAiReady()) {
-    setInspectorTab(ASK);
+    toast("Set AI up in Settings first");
     return;
   }
   const { focusLine, lineSelection, path } = useUi.getState();

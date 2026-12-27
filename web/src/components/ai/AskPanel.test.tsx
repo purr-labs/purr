@@ -71,20 +71,6 @@ const send = async (...parts: Parameters<FakeAiServer["send"]>): Promise<void> =
 };
 
 describe("before anything is asked", () => {
-  it("a page purr did not open asks for nothing and says how to open one that may", () => {
-    localStorage.clear();
-    show();
-    expect(panel()).toContain("open purr from the app, or at the link");
-    expect(server.asked).toEqual([]);
-  });
-
-  it("says how to set AI up, and opens Settings there", async () => {
-    server.provider = { provider: null };
-    show();
-    fireEvent.click(await screen.findByRole("button", { name: "Set up in Settings" }));
-    expect(useUi.getState()).toMatchObject({ activeModal: "settings", settingsSection: "ai" });
-  });
-
   it("says how to ask", async () => {
     show();
     await waitFor(() => expect(panel()).toContain("Ask about the whole pull request below"));
@@ -287,18 +273,19 @@ describe("what is shown of several", () => {
     expect(server.of("POST", "conversations")[3]?.body.start).not.toBe(one);
   });
 
-  it("is the last one asked for: each is sent once the one before it was answered", async () => {
+  it("is the last one asked for, whichever is answered first", async () => {
     show();
     await waitFor(() => expect(panel()).toContain("Ask about the whole"));
     const first = Promise.withResolvers<Response>();
     server.next("conversations", () => first.promise);
     act(() => explain(SUBJECT));
     act(() => explain({ places: [{ path: "src/widget.ts", right: { from: 7, to: 7 } }] }));
-    await waitFor(() => expect(panel()).toContain("src/widget.ts:7"));
-    expect(server.of("POST", "conversations")).toHaveLength(1);
-    await act(async () => first.resolve(Response.json({ conversation: "c0", turn: "t0" })));
+    // Neither waits for the other.
     await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(2));
     await screen.findByText("Claude Code is answering…");
+    expect(panel()).toContain("src/widget.ts:7");
+    await act(async () => first.resolve(Response.json({ conversation: "c0", turn: "t0" })));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     expect(panel()).toContain("src/widget.ts:7");
   });
 });

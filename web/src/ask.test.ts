@@ -95,9 +95,10 @@ describe("runExplain", () => {
     expect(useUi.getState().toast).not.toBeNull();
   });
 
-  it("asks nothing, and shows how to set it up, without AI", async () => {
+  it("asks nothing, and says what to do first, without AI", async () => {
     expect(await explain({ focusLine: "RIGHT:12" }, false)).toEqual([]);
-    expect(useUi.getState().inspector).toEqual({ open: true, tab: "ask" });
+    expect(useUi.getState().toast).toMatchObject({ message: "Set AI up in Settings first" });
+    expect(useUi.getState().inspector.open).toBe(false);
   });
 });
 

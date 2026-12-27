@@ -187,8 +187,11 @@ export interface ComposerTarget {
    * renumber it. The comment's anchor is resolved from these.
    */
   revs?: DraftRevs;
-  /** The versions its lines were selected in, when they were: a push may lie in between. */
-  selectedRevs?: SideRevs;
+  /**
+   * The versions its lines were selected in, when they were: a push may lie in between. Null when
+   * those are not known, or not one: which lines the reader meant cannot be told then.
+   */
+  selectedRevs?: SideRevs | null;
   /**
    * Optional canonical draft key when resuming a blob-mapped draft in a scope
    * whose mapped coordinates differ from the original authoring anchor.
@@ -200,9 +203,10 @@ export interface ComposerTarget {
   panelId?: string;
 }
 
-/** The lines a comment box is about, as a question to AI names them. */
-export const placeOfComposer = (target: ComposerTarget): AiAskedPlace => {
+/** The lines a comment box is about, as a question to AI names them; null when it cannot. */
+export const placeOfComposer = (target: ComposerTarget): AiAskedPlace | null => {
   const { path, side, line, startLine = line, startSide = side } = target;
+  if (target.selectedRevs === null) return null;
   const revs = target.selectedRevs ?? target.revs;
   const isBoth = startSide === "LEFT" && side === "RIGHT";
   const first = isBoth ? (target.rightStartLine ?? line) : startLine;

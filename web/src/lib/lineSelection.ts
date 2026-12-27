@@ -7,7 +7,7 @@
 
 import type { Side } from "@purr/api-types";
 
-import type { SideRevs } from "./rowRevs.ts";
+import { isSameRevs, type SideRevs } from "./rowRevs.ts";
 
 export interface LineSelection {
   /** The file (displayPath) whose gutter this selection lives in. */
@@ -53,8 +53,7 @@ export const extendSelection = (
     return startSelection(path, side, line, revs);
   }
   const { revs: own, ...rest } = selection;
-  const isSame = own !== undefined && own.left === revs?.left && own.right === revs.right;
-  return { ...rest, head: line, ...(isSame ? { revs: own } : {}) };
+  return { ...rest, head: line, ...(own && isSameRevs(own, revs) ? { revs: own } : {}) };
 };
 
 /** The selection normalized to an ascending line range. */

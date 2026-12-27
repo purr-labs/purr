@@ -22,7 +22,13 @@ import { makeSession } from "./fixtures.tsx";
 /** Makes this page one that purr opened. */
 export const openedByPurr = (): void => localStorage.setItem("purr.page", "s".repeat(43));
 
-export const CLAUDE: AiChosenPayload = { provider: { id: "claude-code", name: "Claude Code" } };
+export const CLAUDE: AiChosenPayload = {
+  provider: { id: "claude-code", name: "Claude Code" },
+  hasSaved: false,
+};
+
+/** What purr says of who answers while AI is not set up. */
+export const NOBODY: AiChosenPayload = { provider: null, hasSaved: false };
 
 export const makeAiSettings = (over: Partial<AiSettingsPayload> = {}): AiSettingsPayload => ({
   provider: null,

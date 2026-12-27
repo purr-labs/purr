@@ -1,11 +1,15 @@
 // Asking AI from the comment box: it stands beside commenting, and neither ever does the other.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { AiAskedPlace } from "@purr/api-types";
 
-import { placeOfComposer, useUi, type ComposerTarget } from "../store.ts";
+import { explain } from "../ask.ts";
+import { closeTab, placeOfComposer, useUi, type ComposerTarget } from "../store.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
+import { EMPTY_ASK } from "../lib/askDrafts.ts";
 import { asDraftMetaMap, composerDraftKey, resolveDrafts } from "../lib/drafts.ts";
+import { commentKey, runExclusive } from "../lib/inflight.ts";
+import { publishReviewModel } from "../lib/reviewModels.ts";
 import { AiReadyContext } from "../queries/ai.ts";
 import { aiConversationKey, diffKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
@@ -100,11 +104,12 @@ const openBox = async (text = ""): Promise<void> => {
 const box = (): HTMLTextAreaElement | null =>
   document.querySelector<HTMLTextAreaElement>("[data-comment-card] textarea");
 const button = (name: string): HTMLButtonElement => screen.getByRole("button", { name });
-/** The label of the "+" that shows beside the line under the pointer. */
-const plusLabel = async (): Promise<string | null> => {
-  fireEvent.pointerOver(document.querySelector('[data-action-host][data-action-line="2"]')!);
+/** Whether the "+" beside the line under the pointer is called `name`. */
+const hasPlus = async (name: string): Promise<boolean> => {
+  const host = document.querySelector<HTMLElement>('[data-action-host][data-action-line="2"]')!;
+  fireEvent.pointerOver(host);
   await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
-  return document.querySelector(".comment-button")?.getAttribute("aria-label") ?? null;
+  return within(host).queryByRole("button", { name }) !== null;
 };
 const missing = (name: string): boolean => screen.queryByRole("button", { name }) === null;
 const starts = () => server.of("POST", "conversations").map(({ body }) => body);
@@ -125,14 +130,14 @@ describe("the box", () => {
     expect(box()?.placeholder).toBe("Leave a comment…");
     expect(missing("Ask AI")).toBe(true);
     expect(missing("Add to question")).toBe(true);
-    expect(await plusLabel()).toBe("Comment on this line");
+    expect(await hasPlus("Comment on this line")).toBe(true);
   });
 
   it("with AI says what it takes, and so does the button that opens it", async () => {
     show();
     await openBox();
     expect(box()?.placeholder).toBe("Leave a comment, or ask AI about this…");
-    expect(await plusLabel()).toBe("Comment or ask AI");
+    expect(await hasPlus("Comment or ask AI")).toBe(true);
     // The buttons of a comment stay last, in their order.
     const names = [...document.querySelectorAll("[data-comment-card] button")]
       .map((one) => one.textContent.trim())
@@ -285,6 +290,30 @@ describe("Ask AI", () => {
     expect(Object.values(drafts())).toEqual(["Something else"]);
   });
 
+  it("the box is not held by another question, nor by the pull request being closed", async () => {
+    const other = { ...fixtureRef, number: 99, locator: `${fixtureRef.locator}9` };
+    show();
+    const answers = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
+    for (const { promise } of answers) server.next("conversations", () => promise);
+    act(() => explain({ places: [LINES] }));
+    await waitFor(() => expect(starts()).toHaveLength(1));
+    await openBox("Why?");
+    const key = commentKey(fixtureRef, PATH, "RIGHT", 3);
+    fireEvent.click(button("Ask AI"));
+    await waitFor(() => expect(starts()).toHaveLength(2));
+    act(() => {
+      useUi.setState({ tabs: [fixtureRef, other] });
+      closeTab(fixtureRef);
+    });
+    await act(async () => {
+      for (const { resolve } of answers) resolve(Response.json({ conversation: "c1", turn: "t1" }));
+    });
+    // What is sent from there next does not wait for ever.
+    const next = vi.fn(async () => {});
+    await runExclusive(key, next);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
   it("text written over it meanwhile stays", async () => {
     show();
     await openBox("Why?");
@@ -352,6 +381,56 @@ describe("Ask AI", () => {
   });
 });
 
+describe("lines selected in two versions, or in one that is not on screen any more", () => {
+  const GONE = "Those lines have changed or are not shown. Select them again";
+
+  it("are not asked about, nor added, and can still be commented on", async () => {
+    show();
+    act(() => {
+      // Begun before a push and gone on with after it (`extendSelection`).
+      useUi.setState({ lineSelection: { path: PATH, side: "RIGHT", anchor: 2, head: 3 } });
+      openComposer("RIGHT", 3);
+    });
+    await waitFor(() => expect(box()).toBeTruthy());
+    fireEvent.change(box()!, { target: { value: "Why?" } });
+    for (const name of ["Ask AI", "Add to question"]) {
+      fireEvent.click(button(name));
+      expect((await screen.findByRole("alert")).textContent).toBe(GONE);
+      await waitFor(() => expect(button(name).disabled).toBe(false));
+    }
+    expect(box()?.value).toBe("Why?");
+    expect(starts()).toEqual([]);
+    expect(asked()).toBeUndefined();
+    fireEvent.click(button("Add single comment"));
+    await waitFor(() => expect(comments()).toHaveLength(1));
+  });
+
+  it.each([
+    ["the rows that say where they are", REVS, { ...LINES, right: { from: 1, to: 4 } }],
+    ["rows of the version before", { left: "old-base", right: "old-head" }, null],
+  ])("in rendered Markdown, by %s", (_, revs, place) => {
+    const path = "docs/guide.md";
+    const unpublish = publishReviewModel("main", {
+      path,
+      revs: REVS,
+      hunks: [],
+      coverage: { state: "mismatch" },
+      titlesNew: new Map(),
+      titlesOld: new Map(),
+      commentTarget: () => ({ side: "RIGHT", line: 4, startLine: 1 }),
+    });
+    const panels = { panels: [{ id: "main", path, dir: null }], active: "main" };
+    useUi.setState({
+      path,
+      panels,
+      lineSelection: { path, side: "RIGHT", anchor: 2, head: 3, revs },
+    });
+    openComposer("RIGHT", 3);
+    expect(placeOfComposer(useUi.getState().composer!)).toEqual(place && { ...place, path });
+    unpublish();
+  });
+});
+
 it("both wait for an image being uploaded", async () => {
   const upload = Promise.withResolvers<Response>();
   const others = vi.mocked(fetch).getMockImplementation()!;
@@ -387,7 +466,7 @@ describe("Add to question", () => {
   it("with a question open they go to its follow-up", async () => {
     queryClient.setQueryData(aiConversationKey(fixtureRef, null, "c1"), makeConversation());
     useUi.setState({
-      asks: { [fixtureRef.locator]: { "": { open: "c1", awaited: null, drafts: {} } } },
+      asks: { [fixtureRef.locator]: { "": { ...EMPTY_ASK, open: "c1" } } },
     });
     show();
     await openBox();
@@ -400,7 +479,7 @@ describe("Add to question", () => {
       ...LINES,
       right: { from: at + 10, to: at + 10 },
     }));
-    const full = { open: null, awaited: null, drafts: { "": { text: "", places, scope: "head" } } };
+    const full = { ...EMPTY_ASK, drafts: { "": { text: "", places, scope: "head" } } };
     useUi.setState({ asks: { [fixtureRef.locator]: { "": full } } });
     show();
     await openBox("Why?");

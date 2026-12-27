@@ -829,7 +829,14 @@ import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
 import { addFromComposer, askFromComposer, explain } from "../ask.ts";
 import { useAiReady } from "../queries/ai.ts";
 import type { ReadScope } from "../lib/prRef.ts";
-import { commitContent, revsAt, rowsRead, RowRevsContext } from "../lib/rowRevs.ts";
+import {
+  commitContent,
+  isSameRevs,
+  revsAt,
+  rowsRead,
+  RowRevsContext,
+  type SideRevs,
+} from "../lib/rowRevs.ts";
 import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
@@ -984,7 +991,7 @@ import {
   replyKey,
   useInflight,
 } from "../lib/inflight.ts";
-import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
+import { inSelection, selectionAnchor, type LineSelection } from "../lib/lineSelection.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { displayPrefsChange, displayPrefsKey, useDisplayPrefs } from "../lib/displayPrefs.ts";
@@ -12212,11 +12219,17 @@ const buildComposerTarget = (
     }
     return activeSelection ? selectionAnchor(activeSelection) : { side, line };
   };
-  const selectedRevs = activeSelection?.revs;
+  /** The versions a selection counts in; null when they are not known, or not what placed it. */
+  const versionsOf = (selection: LineSelection): SideRevs | null => {
+    const { revs = null } = selection;
+    // Rendered rows say which lines are meant, and they are those of the version shown.
+    const isPlaced = model?.commentTarget === undefined || isSameRevs(revs, model.revs);
+    return isPlaced ? revs : null;
+  };
   const target: ComposerTarget = {
     path: path ?? "",
     ...placed(),
-    ...(selectedRevs ? { selectedRevs } : {}),
+    ...(activeSelection ? { selectedRevs: versionsOf(activeSelection) } : {}),
   };
   return {
     ...target,

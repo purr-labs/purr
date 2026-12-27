@@ -1062,6 +1062,7 @@ export const startServerWith = async ({
         settings: ai?.settings,
         sweep: () => conversations.sweep(),
         conversations: aiConversations,
+        saved: savedConversations,
         openChanges,
         events: eventBroker,
       }),
