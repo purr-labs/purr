@@ -702,7 +702,7 @@ void describe("src/usage.ts", () => {
         // A legacy install: its signed-in user has no entry yet.
         legacyUnrecorded: () => true,
       };
-      const stop = reportOnAccountChange(account, deps);
+      const stop = reportOnAccountChange([account], deps);
       listener!({ previous: null, next: principal("github.com"), generation: 2 });
       await settle();
       stop();

@@ -1113,7 +1113,7 @@ void test("mergeRecentPrs prefers an open PR's live title over a saved session's
 /** The server's dispatcher on github.com, with no local provider. */
 const githubDispatch = createChangeDispatch({
   providers: new Map(),
-  host: () => "github.com",
+  hosts: new Set(["github.com"]),
 });
 
 /** `/api/pr/<locator>/<tail>` for a raw locator string, encoded as the client encodes it. */

@@ -83,7 +83,7 @@ const alone = async (t: TestContext, host: Partial<ChangeHost> = {}) => {
       viewer: "me",
       display: { owner: "local", repo: NAME },
     }),
-    host: () => assert.fail("a GitHub host was read"),
+    hosts: new Set(),
   });
   const named = await dispatch.resolveLocator(`${TEST_PROVIDER}:local:${NAME}#1`);
   assert.ok("id" in named && named.id.kind === "local");

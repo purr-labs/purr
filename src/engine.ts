@@ -1177,6 +1177,16 @@ export interface EngineOptions {
   capabilities?: CapabilitySource;
 }
 
+/** The account an engine made with `options` serves by default. */
+export const engineAccount = ({
+  account,
+  github,
+}: Pick<EngineOptions, "account" | "github">): Account => account ?? github.account;
+
+/** The host an engine made with `options` serves, known before it is made and asked of nobody. */
+export const engineHost = (options: Pick<EngineOptions, "account" | "github">): string =>
+  engineAccount(options).host().host;
+
 /**
  * What one change request's admission leaves for the rest of the request: the identity it
  * resolved, its scoped read's guard and its write's operation and ledger admission, which its
@@ -1302,6 +1312,18 @@ const cloneAction = (tail: string | undefined): "deepen" | "cancel" | null => {
 
 /** `/api/repos/:owner/:repo/<tail>` — repository-level inspection routes. */
 const REPOS_PATH = /^\/api\/repos\/([\w.-]+)\/([\w.-]+)\/(.+)$/;
+
+/** Whether `method` on `pathname` is a route of one host whose path names a user or a repository. */
+const isHostPattern = (method: string | undefined, pathname: string): boolean => {
+  if (method === "GET" && USER_PATH.test(pathname)) return true;
+  if (method !== "GET" && method !== "POST") return false;
+  const [clone, owner = "", repo = "", tail] = CLONE_PATH.exec(pathname) ?? [];
+  if (clone === undefined) return REPOS_PATH.test(pathname);
+  // `GET` reads, `POST …/deepen` and `POST …/cancel` act. A name no repository has is refused as
+  // that, whatever is asked of it.
+  const named = isValidRepoSegment(owner) && isValidRepoSegment(repo);
+  return !named || (method === "POST") === (cloneAction(tail) !== null);
+};
 
 /**
  * Validates a `POST …/attachments` body of a PR: the file alone, its repo being the PR's (the
@@ -2170,6 +2192,8 @@ export interface Engine extends HostAnswers {
    * its route is none a PR is served.
    */
   serve(request: EngineRequest, ref: PrRef, routed: ChangeRouted | null): Promise<boolean>;
+  /** Whether `servePattern` answers `method` on `pathname`, of this host as of any. */
+  servesPattern(method: string | undefined, pathname: string): boolean;
   /**
    * Answers a request whose path names a user or a repository of the host, failures included.
    * False, with nothing sent, for any other.
@@ -2236,7 +2260,7 @@ export const createEngine = async (
     localSubjects,
   }: SharedServices,
 ): Promise<Engine> => {
-  const account = explicitAccount ?? unadmittedRootGithub.account;
+  const account = engineAccount({ account: explicitAccount, github: unadmittedRootGithub });
   /** The engine's one host, read once: an account answers the profile it was made with for good. */
   const hostProfile = account.host();
   const { host } = hostProfile;
@@ -7490,7 +7514,8 @@ export const createEngine = async (
 
   /**
    * Answers the routes of one host whose path names a user or a repository: a profile, a clone's
-   * history, a read of a repository. False, with nothing sent, for any other path or method.
+   * history, a read of a repository. False, with nothing sent, for any other path or method
+   * (`isHostPattern`).
    */
   const serveHostPattern = async (
     req: IncomingMessage,
@@ -7498,23 +7523,21 @@ export const createEngine = async (
     url: URL,
     body: unknown,
   ): Promise<boolean> => {
-    const userMatch = req.method === "GET" ? USER_PATH.exec(url.pathname) : null;
+    if (!isHostPattern(req.method, url.pathname)) return false;
+    const userMatch = USER_PATH.exec(url.pathname);
     if (userMatch?.[1]) {
       const login = loginOfSegment(userMatch[1]);
       const { status, body: profile } = profileAnswer(login, await userProfile(login));
       sendJson(res, status, profile);
       return true;
     }
-    const cloneMatch =
-      req.method === "GET" || req.method === "POST" ? CLONE_PATH.exec(url.pathname) : null;
+    const cloneMatch = CLONE_PATH.exec(url.pathname);
     if (cloneMatch?.[1] && cloneMatch[2]) {
       const [, owner, name, deepenTail] = cloneMatch;
       if (!isValidRepoSegment(owner) || !isValidRepoSegment(name)) {
         throw new BadRequest(`invalid repo: ${owner}/${name}`);
       }
-      // `GET` reads, `POST …/deepen` and `POST …/cancel` act.
       const action = cloneAction(deepenTail);
-      if ((req.method === "POST") !== (action !== null)) return false;
       if (!deepen) throw new DeepenDisabledError();
       const ref = { owner: owner.toLowerCase(), repo: name.toLowerCase(), number: 0 };
       const dir = cloneDirFor({ host, owner: ref.owner, repo: ref.repo });
@@ -7557,8 +7580,7 @@ export const createEngine = async (
       );
       return true;
     }
-    const reposMatch =
-      req.method === "GET" || req.method === "POST" ? REPOS_PATH.exec(url.pathname) : null;
+    const reposMatch = REPOS_PATH.exec(url.pathname);
     if (reposMatch?.[1] && reposMatch[2] && reposMatch[3]) {
       const [, ownerRaw, repoRaw, tail] = reposMatch;
       if (!isValidRepoSegment(ownerRaw) || !isValidRepoSegment(repoRaw)) {
@@ -8105,6 +8127,7 @@ export const createEngine = async (
     ),
     boot,
     serve: serveRequest,
+    servesPattern: isHostPattern,
     servePattern,
     prepareLaunch,
     start,

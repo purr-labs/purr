@@ -27,11 +27,11 @@ import type { LocalSource } from "./operations.ts";
 import type { DisposerScope } from "../cache.ts";
 import type { InsightService } from "../dependencies/insight.ts";
 
-/** A GitHub pull request on the served host. */
+/** A GitHub pull request on a served host. */
 export interface GitHubChangeId {
   readonly kind: "github";
   readonly provider: typeof GITHUB_PROVIDER;
-  /** The served host, as `HostProfile.host`. */
+  /** Its host, as `HostProfile.host`. */
   readonly host: string;
   readonly ref: PrRef;
 }
@@ -380,7 +380,7 @@ export interface ChangeDispatch {
    */
   classifyLocator(locator: string): Classified;
   /**
-   * The change `locator` names: a GitHub locator on the served host, or a registered local
+   * The change `locator` names: a GitHub locator on a served host, or a registered local
    * provider's change its `lookup` finds. Anything else is refused: an invalid locator, or one
    * naming a provider nobody registered (400 `invalid-locator`), another GitHub host (404
    * `unserved-host`), a registered provider's change it does not find (404 `unserved-change`).
@@ -397,28 +397,30 @@ const refusal = (
 ): { refused: ChangeRefusal } => ({ refused: { status, code, error } });
 
 /**
- * The server's one provider decision. `host` is the served GitHub host (read only for
- * what names GitHub, so a local change reads no account).
+ * The server's one provider decision. `hosts` are the names of those served: a PR of any other is
+ * refused, and none stands for one that is not named.
  */
 export const createChangeDispatch = ({
   providers,
-  host,
+  hosts,
 }: {
   providers: LocalProviders;
-  host: () => string;
+  hosts: ReadonlySet<string>;
 }): ChangeDispatch => {
   assertProviderNames(providers);
+  // oxlint-disable-next-line purr/no-adhoc-state -- constant: the names of the hosts served
+  const served = new Set([...hosts].map(normalizeHost));
 
   const classifyLocator = (locator: string): Classified => {
     const provider = locatorProvider(locator);
     if (provider === GITHUB_PROVIDER) {
       const located = refFromLocator(locator);
       if (!located) return refusal(400, "invalid-locator", "invalid PR locator");
-      const served = normalizeHost(host());
-      if (located.host !== served) {
-        return refusal(404, "unserved-host", `this purr serves ${served}, not ${located.host}`);
+      if (!served.has(located.host)) {
+        const all = new Intl.ListFormat("en").format(served);
+        return refusal(404, "unserved-host", `this purr serves ${all}, not ${located.host}`);
       }
-      return { id: githubChangeId(served, located.ref) };
+      return { id: githubChangeId(located.host, located.ref) };
     }
     const registration = provider === null ? undefined : providers.get(provider);
     const parts = registration ? parseLocalLocator(locator) : null;

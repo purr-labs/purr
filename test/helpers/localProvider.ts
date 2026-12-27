@@ -93,7 +93,7 @@ export const testChangeId = async (
   };
   const dispatch = createChangeDispatch({
     providers: new Map([[TEST_PROVIDER, registration]]),
-    host: () => "github.com",
+    hosts: new Set(["github.com"]),
   });
   const locator = localLocator({ provider: TEST_PROVIDER, name, number });
   const resolved = locator === undefined ? null : await dispatch.resolveLocator(locator);

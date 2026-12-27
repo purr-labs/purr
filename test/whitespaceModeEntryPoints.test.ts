@@ -74,7 +74,7 @@ const ALLOWED_CURRENT_WHITESPACE_MODE: Record<string, Set<string>> = {
 };
 
 const ALLOWED_LOAD_WHITESPACE_MODE: Record<string, Set<string>> = {
-  "src/server.ts": new Set(["fn:startServer"]),
+  "src/server.ts": new Set(["fn:startServerWith"]),
   "bin/purr.ts": new Set(["fn:main"]),
 };
 

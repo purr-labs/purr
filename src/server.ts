@@ -1,7 +1,7 @@
-import { MIME, isLoopbackHostname, readBody, sendJson } from "./http.ts";
+import { MIME, isLoopbackHostname, readBody, sendJson, type RouteHandler } from "./http.ts";
 import { createChangeOperations } from "./changeOperations.ts";
 import { accountFreeAssetUrl } from "./assetUrls.ts";
-import { createHostRegistry } from "./hostAnswers.ts";
+import { askEach, createHostRegistry, servedHosts, type HostRegistry } from "./hostAnswers.ts";
 import {
   asUiStatePatch,
   CHANGE_INPUTS,
@@ -84,12 +84,16 @@ import {
 } from "@purr/api-types";
 import {
   createEngine,
+  engineHost,
   type Engine,
   type EngineOptions,
   type EngineRequest,
+  type EngineTestHooks,
   type Launch,
+  type LaunchOpened,
   type ServerControllersHook,
   type SessionIdentitiesHook,
+  type SharedServices,
 } from "./engine.ts";
 import { answerFailure, routeScopeOf } from "./errorAnswers.ts";
 
@@ -396,10 +400,17 @@ export const parsePrPath = (
     : answer(classified);
 };
 
-export interface StartServerOptions extends EngineOptions {
-  /** The PR to pre-open at launch; omit to start sessionless. */
+/** What a server is started with whatever hosts it serves; each host's own is its `EngineOptions`. */
+export interface TopLayerOptions {
+  /**
+   * The PR to pre-open at launch, on the only host; omit to start sessionless. A server of several
+   * opens none: it names no host.
+   */
   initial?: PrRef | null;
-  /** Pending launch target to resolve once signed in. */
+  /**
+   * Pending launch target to resolve once signed in, on the only host. A server of several opens
+   * the change a locator names, and nothing for any other text.
+   */
   launchTarget?: string | null;
   port?: number;
   open?: boolean;
@@ -468,7 +479,12 @@ export interface StartServerOptions extends EngineOptions {
     path: string,
     priority?: HighlightPriority,
   ) => Promise<ServerBlobOutline | null>;
+  /** The clock of the server's own answers and of the local changes; an engine's is its own. */
+  now?: () => number;
 }
+
+/** What a server of one host is started with. */
+export type StartServerOptions = TopLayerOptions & EngineOptions;
 
 /** `POST /api/asset-urls`: content images judged for no change, with no account. */
 const GLOBAL_ASSET_URLS_PATH = /^\/api\/asset-urls$/;
@@ -488,30 +504,43 @@ const asGlobalAssetUrlsBody = (body: unknown): GlobalAssetUrlsBody => {
   return { urls: body.urls };
 };
 
-/** Module-level registry exposing session managers for test use without mutating Server objects. */
-// oxlint-disable-next-line purr/no-adhoc-state -- registry: server session test inspection registry
-const serverSessions = new WeakMap<Server, import("./sessions.ts").SessionManager>();
-// oxlint-disable-next-line purr/no-adhoc-state -- registry: server poller test inspection registry
-const serverPollers = new WeakMap<Server, import("./poller.ts").Poller>();
-// oxlint-disable-next-line purr/no-adhoc-state -- registry: server identity contexts test inspection registry
-const serverIdentities = new WeakMap<Server, IdentityContexts>();
+/** The engines of each running server, whose hooks tests read and drive it by. */
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: server engines test inspection registry
+const serverEngines = new WeakMap<Server, HostRegistry<Engine>>();
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: server change routes test inspection registry
 const serverChangeRoutes = new WeakMap<Server, readonly ChangeRouteCensus[]>();
 
-/** Returns the SessionManager instance for a running server (for test use only). */
-export const sessionsOf = (server: Server): import("./sessions.ts").SessionManager | undefined =>
-  serverSessions.get(server);
+/**
+ * The hooks of `server`'s engine for `host`, which may be left out only while it has one engine.
+ * Undefined for a server that is not running (for test use only).
+ */
+const testHooksOf = (server: Server, host: string | undefined): EngineTestHooks | undefined => {
+  const engines = serverEngines.get(server);
+  if (engines === undefined) return undefined;
+  const engine = host === undefined ? engines.only() : engines.get(host);
+  if (engine === undefined) throw new Error("this server has several hosts: name the one meant");
+  return engine.test;
+};
 
-/** A purr server: the HTTP server plus its merge-operation reconciler (tests drive it). */
+/** Returns the SessionManager instance for a running server's host (for test use only). */
+export const sessionsOf = (
+  server: Server,
+  host?: string,
+): import("./sessions.ts").SessionManager | undefined => testHooksOf(server, host)?.sessions;
+
+/**
+ * A purr server: the HTTP server plus its only engine's merge-operation reconciler, service and
+ * in-flight set (tests drive them). Reading one throws while it has several engines.
+ */
 export type PurrServer = Server & {
   mergeOps: MergeOpReconciler;
   mergeService: MergeService;
   mergesInFlight: Map<string, MergeHold>;
 };
 
-/** Returns the Poller instance for a running server (for test use only). */
-export const pollerOf = (server: Server): import("./poller.ts").Poller | undefined =>
-  serverPollers.get(server);
+/** Returns the Poller instance for a running server's host (for test use only). */
+export const pollerOf = (server: Server, host?: string): import("./poller.ts").Poller | undefined =>
+  testHooksOf(server, host)?.poller;
 
 /**
  * Every route a running server names a change on, and which paths its handler tables serve each
@@ -520,21 +549,21 @@ export const pollerOf = (server: Server): import("./poller.ts").Poller | undefin
 export const changeRoutesOf = (server: Server): readonly ChangeRouteCensus[] | undefined =>
   serverChangeRoutes.get(server);
 
-/** Returns the identity contexts a running server serves (for test use only). */
-export const identitiesOf = (server: Server): IdentityContexts | undefined =>
-  serverIdentities.get(server);
-// oxlint-disable-next-line purr/no-adhoc-state -- registry: server session bindings test inspection registry
-const serverSessionIdentities = new WeakMap<Server, SessionIdentitiesHook>();
+/** Returns the identity contexts a running server serves on a host (for test use only). */
+export const identitiesOf = (server: Server, host?: string): IdentityContexts | undefined =>
+  testHooksOf(server, host)?.identities;
 
-/** Returns a running server's session bindings (for test use only). */
-export const sessionIdentitiesOf = (server: Server): SessionIdentitiesHook | undefined =>
-  serverSessionIdentities.get(server);
-// oxlint-disable-next-line purr/no-adhoc-state -- registry: server controller test inspection registry
-const serverControllerHooks = new WeakMap<Server, ServerControllersHook>();
+/** Returns a running server's session bindings on a host (for test use only). */
+export const sessionIdentitiesOf = (
+  server: Server,
+  host?: string,
+): SessionIdentitiesHook | undefined => testHooksOf(server, host)?.sessionIdentities;
 
-/** Returns a running server's per-PR controller state (for test use only). */
-export const serverControllersOf = (server: Server): ServerControllersHook | undefined =>
-  serverControllerHooks.get(server);
+/** Returns a running server's per-PR controller state on a host (for test use only). */
+export const serverControllersOf = (
+  server: Server,
+  host?: string,
+): ServerControllersHook | undefined => testHooksOf(server, host)?.controllers;
 
 /**
  * Wraps `res.writeHead` so that the `X-Purr-Account` header is always stamped with the
@@ -544,13 +573,14 @@ export const serverControllersOf = (server: Server): ServerControllersHook | und
  * The web client enforces the two-part invariant that an adopted response's revision must
  * match the request revision and must still match the browser's current revision.
  * Streaming responses (SSE events, NDJSON line history) commit their headers upfront,
- * so they are stamped once at initial writeHead.
+ * so they are stamped once at initial writeHead. An answer that is no one account's has no revision.
  */
-const stampAccountRevision = (res: ServerResponse, revision: () => string): void => {
+const stampAccountRevision = (res: ServerResponse, revision: () => string | undefined): void => {
   const origWriteHead = res.writeHead.bind(res);
   // oxlint-disable-next-line typescript/no-explicit-any
   res.writeHead = function (this: ServerResponse, ...args: any[]) {
-    if (!ACCOUNT_FREE.has(res)) res.setHeader("X-Purr-Account", revision());
+    const stamped = ACCOUNT_FREE.has(res) ? undefined : revision();
+    if (stamped !== undefined) res.setHeader("X-Purr-Account", stamped);
     return Reflect.apply(origWriteHead, this, args);
   } as typeof res.writeHead;
 };
@@ -566,7 +596,43 @@ const answerWithoutAccount = (res: ServerResponse): void => {
   ACCOUNT_FREE.add(res);
 };
 
-export const startServer = async ({
+/**
+ * The engines `options` describe, each host's account waited for beside the others'. Where one
+ * can't be made the server does not start, as with one alone, and those that could are ended:
+ * nothing would serve them.
+ */
+const createEngines = async (
+  options: readonly EngineOptions[],
+  shared: SharedServices,
+): Promise<Engine[]> => {
+  const made = await Promise.allSettled(options.map((each) => createEngine(each, shared)));
+  const engines = made.flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
+  const failed = made.find((one) => one.status === "rejected");
+  if (failed === undefined) return engines;
+  for (const engine of engines) {
+    engine.close();
+    engine.detach();
+  }
+  throw failed.reason;
+};
+
+/** A request only one host can answer, and which says none of the several served. */
+const severalHostsRefusal = {
+  error: "purr serves several servers, and this request names none of them",
+  code: "several-hosts",
+} as const;
+
+/** Starts a server of one host, `options` being both the server's and its engine's. */
+export const startServer = (options: StartServerOptions): Promise<PurrServer> =>
+  startServerWith({ ...options, engines: [options] });
+
+/**
+ * Starts a server of the hosts of `engines`, one engine each. What names a change or a host is
+ * its engine's; what names none is the install's, or refused where only one host could answer it.
+ * No engine is ever chosen by its place among them.
+ */
+export const startServerWith = async ({
+  engines,
   initial,
   launchTarget,
   port = 0,
@@ -585,8 +651,15 @@ export const startServer = async ({
   outlineFor: explicitOutlineFor,
   now = () => Date.now(),
   providers = new Map(),
-  ...engineOptions
-}: StartServerOptions): Promise<PurrServer> => {
+}: TopLayerOptions & { engines: readonly EngineOptions[] }): Promise<PurrServer> => {
+  // Refused before anything is made: two engines on one host would each take the other's PRs, and
+  // an engine that closes ends the downloads it was given.
+  const served = servedHosts(engines.map(engineHost));
+  const downloaders = engines.flatMap(({ deepen }) => deepen ?? []);
+  if (new Set(downloaders).size !== downloaders.length) {
+    throw new Error("two hosts share their history downloads: each engine needs its own");
+  }
+
   /** What the server has once lives in this scope; what is one host's, in its engine's own. */
   const serverScope = createDisposerScope();
   mkdirSync(store.stateDir(), { recursive: true });
@@ -644,13 +717,9 @@ export const startServer = async ({
   /**
    * The server's one provider decision (`createChangeDispatch`): every entry naming a change (a
    * route's path, a batch key, `?pr=`, a presence key, the launch target, an open) resolves it
-   * here, before any identity is chosen, a lease taken or a session opened. GitHub's host is
-   * read only for what names GitHub.
+   * here, before any identity is chosen, a lease taken or a session opened.
    */
-  const changeDispatch = createChangeDispatch({
-    providers,
-    host: () => onlyEngine().host,
-  });
+  const changeDispatch = createChangeDispatch({ providers, hosts: served });
   /** The operation ids this server's writes are sent under, for GitHub's PRs and local changes. */
   const operations = createChangeOperations({
     owners,
@@ -682,9 +751,8 @@ export const startServer = async ({
     now,
   });
 
-  const engine = await createEngine(
-    { ...engineOptions, now },
-    {
+  const hosts = createHostRegistry(
+    await createEngines(engines, {
       owners,
       events: eventBroker,
       services,
@@ -694,22 +762,17 @@ export const startServer = async ({
       localSubjects: Object.fromEntries(
         [...providers].map(([name, { viewer }]) => [name, viewer === undefined ? [] : [viewer]]),
       ),
-    },
+    }),
   );
-  const hosts = createHostRegistry([engine]);
-  /** The engine that answers what names no host. Only a server with one has it. */
-  const onlyEngine = (): Engine => {
-    const only = hosts.only();
-    if (only === undefined) throw new Error("a request that names no host needs the only one");
-    return only;
-  };
+  /** The engine that answers what names no host; undefined when there are several. */
+  const only = hosts.only();
 
   // Which paths serve each route, read by tests (`changeRoutesOf`). A
   // route with a neutral handler and a provider's own, or with none, is refused here, before the
   // server listens.
   const routeCensus = changeRouteCensus({
     neutral: services.handlers,
-    github: engine.changeHandlers,
+    github: Object.assign({}, ...hosts.all().map(({ changeHandlers }) => changeHandlers)),
     local: localChanges.handlers,
   });
 
@@ -779,7 +842,10 @@ export const startServer = async ({
   // its `owner/repo#number`; a refused one is the boot's launch error. Nothing is opened before
   // every provider's name is known to be servable (above): a refused registration fails startup
   // before any change is acquired, recovered or built.
-  let launch: Launch = { initial: initial ?? null, target: launchTarget ?? null, error: null };
+  const nothing: Launch = { initial: null, target: null, error: null };
+  let launch: Launch = { ...nothing, initial: initial ?? null, target: launchTarget ?? null };
+  /** The engine that opens it: of the host its locator names, else the only one. */
+  let launchOn = only;
   let localInitial: LocalChangeId | null = null;
   const launchLocator =
     launch.target !== null && locatorProvider(launch.target.trim()) !== null
@@ -791,19 +857,30 @@ export const startServer = async ({
       launch = { ...launch, target: null, error };
     } else if (launchLocator.id.kind === "github") {
       launch = { ...launch, target: legacyKey(launchLocator.id.ref) };
+      launchOn = hosts.get(launchLocator.id.host);
     } else {
       localInitial = launchLocator.id;
-      launch = { initial: null, target: null, error: null };
+      launch = nothing;
     }
   }
   // A local change's failed pre-open is the tab's to report, as a deferred launch's is.
   const localSession = localInitial && (await localChanges.open(localInitial).catch(() => null));
-  const opened = await engine.prepareLaunch(launch);
+  let opened: LaunchOpened = { session: null, refused: undefined };
+  for (const engine of hosts.all()) {
+    const prepared = await engine.prepareLaunch(engine === launchOn ? launch : nothing);
+    if (engine === launchOn) opened = prepared;
+  }
+  // No host is the one a launch that names none opens on: it is said, and nothing is opened.
+  if (launchOn === undefined && (launch.initial ?? launch.target ?? launch.error) !== null) {
+    const refused =
+      launch.error?.message ?? "it serves several servers: open the pull request in the UI";
+    opened = { session: null, refused };
+  }
   const initialSession = localSession ?? opened.session;
   localChanges.start();
-  /** What the app opens with: the host's part, with the local changes and the one launched. */
-  const boot = async (): Promise<BootPayload> => {
-    const { initialPr, ...host } = await onlyEngine().boot();
+  /** What the app opens with: `engine`'s part, with the local changes and the one launched. */
+  const boot = async (engine: Engine): Promise<BootPayload> => {
+    const { initialPr, ...host } = await engine.boot();
     return {
       initialPr: localInitial
         ? wireRefOrNull(localInitial, localChanges.describe(localInitial))
@@ -812,10 +889,25 @@ export const startServer = async ({
       ...host,
     };
   };
+  /** Answers a request one host must, on a server of several, as naming none (`several-hosts`). */
+  const refuseSeveral = (res: ServerResponse): void => sendJson(res, 501, severalHostsRefusal);
+  /** The routes one host answers: the only one's, or refused by name when there are several. */
+  const hostRoutes: Readonly<Record<string, RouteHandler>> = only
+    ? {
+        "GET /api/boot": () => boot(only),
+        ...only.hostRoutes,
+      }
+    : Object.fromEntries(
+        ["GET /api/boot", ...hosts.all().flatMap((engine) => Object.keys(engine.hostRoutes))].map(
+          (key): [string, RouteHandler] => [
+            key,
+            (_url, _body, _signal, _req, res) => refuseSeveral(res),
+          ],
+        ),
+      );
   /** Every route that names no change in its path, by who answers it: the install, or one host. */
   const routes = joinRoutes(
     {
-      "GET /api/boot": boot,
       ...createInstallRoutes({
         hosts,
         dispatch: changeDispatch,
@@ -829,12 +921,14 @@ export const startServer = async ({
         now,
       }),
     },
-    engine.hostRoutes,
+    hostRoutes,
   );
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
+    /** The engine the answer is of: its change's, else the only one. None speaks for several. */
+    let answering = only;
     // A PR route answers as its bound identity (spec §8.3); everything else as the default.
-    let revision = (): string => onlyEngine().revision();
+    let revision = (): string | undefined => answering?.revision();
     // Stamped when the headers go out, unless the answer is about local changes only.
     stampAccountRevision(res, () => revision());
     let url: URL;
@@ -874,8 +968,8 @@ export const startServer = async ({
       res,
       url,
       abandoned: abandoned.signal,
-      stamp: (served) => {
-        revision = served;
+      stamp: (bound) => {
+        revision = bound;
       },
     };
     // The body, read first for a route whose body names changes, so they are classified with
@@ -928,6 +1022,7 @@ export const startServer = async ({
       prPath = pathNamed;
     }
     if (prPath && "refused" in prPath) return await serveRefused(req, res, url, prPath);
+    if (prPath?.id.kind === "github") answering = hosts.get(prPath.id.host);
     if (isGatedWrite(req.method, url.pathname, pathNamed !== null) && !speaksCurrentProtocol(req)) {
       const { status, code, error } = clientOutdatedRefusal;
       return sendJson(res, status, { error, code });
@@ -1011,7 +1106,11 @@ export const startServer = async ({
         res.end(req.method === "HEAD" ? undefined : "not found");
         return;
       }
-      if (await onlyEngine().servePattern(request, body)) return;
+      if (only) {
+        if (await only.servePattern(request, body)) return;
+      } else if (hosts.all().some((e) => e.servesPattern(req.method, url.pathname))) {
+        return refuseSeveral(res);
+      }
       if (req.method === "PUT" && RETIRED_UI_STATE_PR_PATH.test(url.pathname)) {
         return sendJson(res, clientOutdatedRefusal.status, {
           error: clientOutdatedRefusal.error,
@@ -1042,17 +1141,18 @@ export const startServer = async ({
         scope: routeScopeOf(req, url),
         isPr: false,
         // A request naming only local changes is answered with nothing of the account.
-        account: ACCOUNT_FREE.has(res) ? null : onlyEngine().errorAccount(),
+        account: ACCOUNT_FREE.has(res) ? null : (answering?.errorAccount() ?? null),
         forgetClone: () => moveService.clearCache(),
         // A local provider's own failure names that provider, and takes nothing offline:
-        // GitHub's connection, the outbox and its wording are not that provider's.
-        unreachable: (error) =>
-          providerFailed
-            ? {
-                error: `${providerLabel(providers, providerFailed.provider)} is unreachable`,
-                code: PROVIDER_UNREACHABLE_CODE,
-              }
-            : onlyEngine().unreachable(error),
+        // GitHub's connection, the outbox and its wording are not that provider's. Nor does one
+        // that several hosts could have had: which connection failed is not known here.
+        unreachable: (error) => {
+          if (!providerFailed && answering) return answering.unreachable(error);
+          const failed = providerFailed
+            ? providerLabel(providers, providerFailed.provider)
+            : "a server purr reads";
+          return { error: `${failed} is unreachable`, code: PROVIDER_UNREACHABLE_CODE };
+        },
         now,
       });
     }
@@ -1061,7 +1161,7 @@ export const startServer = async ({
     void handleRequest(req, res);
   });
 
-  engine.start();
+  askEach(hosts, "start its background work", (engine) => engine.start());
 
   // Intercept server.close to terminate any open SSE streams, poller timers, and in-flight
   // refreshes immediately. In Node.js, server.close() will not fire its callback or "close"
@@ -1070,13 +1170,13 @@ export const startServer = async ({
   const rawClose = server.close.bind(server);
   server.close = (callback?: (err?: Error) => void): Server => {
     eventBroker.close();
-    engine.stop();
+    askEach(hosts, "stop", (engine) => engine.stop());
     void localChanges.close();
     // The PR locks go with the server, released before `callback` runs, so a
     // server started after it (a test's restart, another worktree) owns them.
     return rawClose((err) => {
       void owners.closeAll().finally(() => {
-        engine.detach();
+        askEach(hosts, "let go of its clones", (engine) => engine.detach());
         callback?.(err);
       });
     });
@@ -1085,14 +1185,14 @@ export const startServer = async ({
   // Never leak debounced viewed-sync timers or stale cache maps past the server
   // they were started for (tests close and discard many servers over a run).
   server.on("close", () => {
-    engine.close();
+    askEach(hosts, "close", (engine) => engine.close());
     serverScope.dispose();
   });
   if (storage) server.on("close", () => storage.dispose());
   server.on("close", () => void moveService.terminate());
   server.on("close", () => void highlightService.stop());
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));
-  engine.listening();
+  askEach(hosts, "follow its unsettled merges", (engine) => engine.listening());
   const serverAddress = server.address();
   if (serverAddress === null || typeof serverAddress === "string") {
     throw new Error("server.address() did not return an AddressInfo");
@@ -1114,17 +1214,16 @@ export const startServer = async ({
     const { spawn } = await import("node:child_process");
     spawn("open", [address], { stdio: "ignore", detached: true }).unref();
   }
-  const { test } = engine;
-  serverSessions.set(server, test.sessions);
-  serverPollers.set(server, test.poller);
-  serverIdentities.set(server, test.identities);
+  serverEngines.set(server, hosts);
   serverChangeRoutes.set(server, routeCensus);
-  serverControllerHooks.set(server, test.controllers);
-  serverSessionIdentities.set(server, test.sessionIdentities);
   // The merge-operation reconciler, service, and in-flight set ride along so tests can drive them.
-  return Object.assign(server, {
-    mergeOps: test.mergeOps,
-    mergeService: test.mergeService,
-    mergesInFlight: test.mergesInFlight,
+  const riding = (name: "mergeOps" | "mergeService" | "mergesInFlight"): PropertyDescriptor => ({
+    get: () => testHooksOf(server, undefined)?.[name],
   });
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the three properties just defined
+  return Object.defineProperties(server, {
+    mergeOps: riding("mergeOps"),
+    mergeService: riding("mergeService"),
+    mergesInFlight: riding("mergesInFlight"),
+  }) as PurrServer;
 };

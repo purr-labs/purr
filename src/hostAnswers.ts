@@ -5,6 +5,7 @@
 import type { PrActivityPayload, PrIdentitiesPayload, WhitespaceMode } from "@purr/api-types";
 import type { PrRef } from "@purr/github-refs";
 import type { UsageIdentity } from "@purr/usage-wire";
+import { normalizeHost } from "./account/hostProfile.ts";
 import type { PrTextHost } from "./prResolve.ts";
 import type { ChangeDescription, ChangeId, GitHubChangeId } from "./providers/dispatch.ts";
 import type { LocalChanges } from "./localChanges.ts";
@@ -61,17 +62,31 @@ export interface HostRegistry<T extends HostAnswers = HostAnswers> {
   only(): T | undefined;
 }
 
-export const createHostRegistry = <T extends HostAnswers>(
-  hosts: readonly T[],
-): HostRegistry<T> => ({
-  get: (host) => {
-    const named = hosts.find((answers) => answers.host === host);
-    if (named === undefined) throw new Error(`no host ${host} is served`);
-    return named;
-  },
-  all: () => hosts,
-  only: () => (hosts.length === 1 ? hosts[0] : undefined),
-});
+/** The names of the hosts one server serves, normalized. A host named twice is refused. */
+export const servedHosts = (names: readonly string[]): ReadonlySet<string> => {
+  const served = new Set<string>();
+  for (const name of names.map(normalizeHost)) {
+    if (served.has(name)) throw new Error(`${name} is served twice`);
+    served.add(name);
+  }
+  if (served.size === 0) throw new Error("no host is served");
+  return served;
+};
+
+export const createHostRegistry = <T extends HostAnswers>(hosts: readonly T[]): HostRegistry<T> => {
+  servedHosts(hosts.map(({ host }) => host));
+  // oxlint-disable-next-line purr/no-adhoc-state -- constant: the hosts served, by name
+  const byName = new Map(hosts.map((answers) => [normalizeHost(answers.host), answers]));
+  return {
+    get: (host) => {
+      const named = byName.get(normalizeHost(host));
+      if (named === undefined) throw new Error(`no host ${host} is served`);
+      return named;
+    },
+    all: () => hosts,
+    only: () => (hosts.length === 1 ? hosts[0] : undefined),
+  };
+};
 
 /**
  * What each host answers `ask`, in the hosts' order. One host's failure stays its own: with

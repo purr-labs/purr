@@ -4,13 +4,14 @@
 // timing does not (the one ruled exception, a refused credential whose last
 // report was anonymous or named another handle, is pinned where it changes).
 // Every scenario passes on the base and fails when the change named in its
-// title's comment is made.
+// title's comment is made. The two scenarios of several hosts' accounts came later, and name
+// what is reported too.
 
 import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { UsageIdentity } from "@purr/usage-wire";
+import { MAX_REPORT_IDENTITIES, type UsageIdentity } from "@purr/usage-wire";
 import { processTmpDir } from "./helpers/tmp.ts";
 
 import type { Account, AccountState } from "../src/account/account.ts";
@@ -21,6 +22,7 @@ import {
   accountIdentities,
   disarmHeartbeat,
   heartbeat,
+  joinReported,
   readUsage,
   reportOnAccountChange,
   scheduleHeartbeat,
@@ -294,12 +296,51 @@ void describe("single-identity telemetry timing", () => {
     await wait(300);
     assert.equal(t.calls.length, 1);
 
-    const stop = reportOnAccountChange(account, t.deps);
+    const stop = reportOnAccountChange([account], t.deps);
     account.set({});
     await t.untilCalls(2);
     stop();
     assert.equal(t.calls.length, 2);
     assert.equal(t.readFile().reported?.[0]?.handle, "hubot");
+  });
+
+  void test("a change of any host's account reports every host's, and stops with the rest", async () => {
+    const t = setup({ file: {} });
+    const dotcom = octocat();
+    const ghe = fakeAccount({
+      host: "ghe.mycompany.com",
+      stored: [stored("mona", "7")],
+      state: signedIn("ghe.mycompany.com", "mona", "7"),
+    });
+    const stop = reportOnAccountChange([dotcom, ghe], t.deps);
+    ghe.set({});
+    await t.untilCalls(1);
+    const both = [...reported("github.com", "octocat"), ...reported("ghe.mycompany.com", null)];
+    assert.deepEqual(t.readFile().reported, both);
+
+    // The other's change is heard as well: it names someone new.
+    dotcom.set({ stored: [stored("octocat", "1"), stored("hubot", "2")] });
+    await t.untilCalls(2);
+    assert.equal(t.calls.length, 2);
+
+    stop();
+    ghe.set({ host: "ghe.elsewhere.example" });
+    dotcom.set({ stored: [stored("third", "3")], state: signedIn("github.com", "third", "3") });
+    await wait(200);
+    assert.equal(t.calls.length, 2);
+  });
+
+  void test("several hosts' entries are one report's: each once, and no more than it may carry", () => {
+    const many = Array.from({ length: MAX_REPORT_IDENTITIES }, (_, at) =>
+      reported("github.com", `user-${at}`),
+    ).flat();
+    const [first] = many;
+    assert.ok(first);
+    assert.deepEqual(joinReported([[first], [first], reported("ghe.mycompany.com", null)]), [
+      first,
+      ...reported("ghe.mycompany.com", null),
+    ]);
+    assert.deepEqual(joinReported([many, reported("ghe.mycompany.com", null)]), many);
   });
 
   void test("410 retires", async () => {

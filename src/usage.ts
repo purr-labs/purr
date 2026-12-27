@@ -483,9 +483,24 @@ const entryKey = (entry: UsageIdentity): string =>
   JSON.stringify([entry.provider, entry.host, entry.handle?.toLowerCase(), entry.company]);
 
 /**
- * What a report names: one entry per stored identity, the signed-in one first
- * (added when it is not stored, as with a legacy gh install), identical
- * entries once, at most MAX_REPORT_IDENTITIES. Nothing stored and nobody
+ * The entries of `lists`, one list per host, as one report carries them:
+ * identical entries once, at most MAX_REPORT_IDENTITIES.
+ */
+export const joinReported = (lists: readonly (readonly UsageIdentity[])[]): UsageIdentity[] => {
+  const seen = new Set<string>();
+  const unique = lists.flat().filter((entry) => {
+    const key = entryKey(entry);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return unique.slice(0, MAX_REPORT_IDENTITIES);
+};
+
+/**
+ * What a report names of one host: one entry per stored identity, the signed-in
+ * one first (added when it is not stored, as with a legacy gh install), as
+ * `joinReported` limits them. Nothing stored and nobody
  * signed in reports the host alone.
  */
 export const reportIdentities = (
@@ -504,14 +519,7 @@ export const reportIdentities = (
     ordered = [entry, ...rest];
   }
   if (ordered.length === 0) ordered = [usageIdentity(host, null)];
-  const seen = new Set<string>();
-  const unique = ordered.filter((entry) => {
-    const key = entryKey(entry);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-  return unique.slice(0, MAX_REPORT_IDENTITIES);
+  return joinReported([ordered]);
 };
 
 /**
@@ -649,17 +657,26 @@ export const sameIdentities = (
 };
 
 /**
- * Reports again when the account changes (sign-in, switch), through the
- * same heartbeat and so the same consent, opt-out and endpoint gates. A
+ * Reports again when one of the hosts' `accounts` changes (sign-in, switch),
+ * through the same heartbeat and so the same consent, opt-out and endpoint
+ * gates. A report carries every account's identities, whichever changed. A
  * long-lived surface calls this once; it returns the unsubscribe.
  */
 export const reportOnAccountChange = (
-  account: Pick<Account, "onChange" | "state" | "host" | "identities" | "legacyUnrecorded">,
+  accounts: readonly Pick<
+    Account,
+    "onChange" | "state" | "host" | "identities" | "legacyUnrecorded"
+  >[],
   overrides: Partial<HeartbeatDeps> = {},
-): (() => void) =>
-  account.onChange(() => {
-    void heartbeat({ ...overrides, identities: () => accountIdentities(account) });
-  });
+): (() => void) => {
+  const identities = (): UsageIdentity[] => joinReported(accounts.map(accountIdentities));
+  const stops = accounts.map((account) =>
+    account.onChange(() => void heartbeat({ ...overrides, identities })),
+  );
+  return () => {
+    for (const stop of stops) stop();
+  };
+};
 
 /** The list a report would carry now; never throws. */
 const readIdentities = (deps: HeartbeatDeps): UsageIdentity[] => {

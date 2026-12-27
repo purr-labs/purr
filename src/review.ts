@@ -806,14 +806,18 @@ const cliTarget = async (
   local: LocalOpen | undefined,
 ): Promise<{ local: LocalChangeId; open: () => Promise<LocalSession> } | { text?: string }> => {
   const text = target?.trim();
-  if (text === undefined || locatorProvider(text) === null) {
+  const provider = text === undefined ? null : locatorProvider(text);
+  if (text === undefined || provider === null) {
     return target === undefined ? {} : { text: target };
   }
+  // Only a GitHub locator needs the account's host: any other is refused without one.
   const dispatch =
     local?.dispatch ??
     createChangeDispatch({
       providers: new Map(),
-      host: () => requireGitHub(github).account.host().host,
+      hosts: new Set(
+        provider === GITHUB_PROVIDER ? [requireGitHub(github).account.host().host] : [],
+      ),
     });
   const resolution = await dispatch.resolveLocator(text);
   if ("refused" in resolution) throw new Error(resolution.refused.error);
@@ -835,13 +839,8 @@ export const terminalLocatorRefusal = (
   const text = target?.trim();
   const provider = text === undefined ? null : locatorProvider(text);
   if (text === undefined || provider === null || provider === GITHUB_PROVIDER) return null;
-  // A local provider's locator names no GitHub host: the host is never read.
-  const classified = createChangeDispatch({
-    providers,
-    host: () => {
-      throw new Error("a local locator read the GitHub host");
-    },
-  }).classifyLocator(text);
+  // A local provider's locator names no GitHub host, so none is needed to say who serves it.
+  const classified = createChangeDispatch({ providers, hosts: new Set() }).classifyLocator(text);
   return "refused" in classified ? classified.refused.error : null;
 };
 

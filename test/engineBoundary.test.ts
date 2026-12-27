@@ -170,7 +170,7 @@ void test("the server reaches an engine through `Engine` alone", () => {
   const ofEngine = taken.filter(({ from }) => from === "engine.ts");
   assert.deepEqual(
     ofEngine.filter(({ type }) => !type).map(({ name }) => name),
-    ["createEngine"],
+    ["createEngine", "engineHost"],
   );
   assert.ok(ofEngine.some(({ name, type }) => name === "Engine" && type));
 
@@ -184,17 +184,25 @@ void test("the server reaches an engine through `Engine` alone", () => {
   );
 });
 
-void test("the server reads an engine's hooks for tests once, last, only to hand them out", () => {
+void test("the server reads an engine's hooks for tests in one place, only to hand them out", () => {
   const source = readFileSync(join(import.meta.dirname, "../src/server.ts"), "utf8");
-  const read = "\n  const { test } = engine;\n";
-  const at = source.indexOf(read);
-  assert.ok(at > source.indexOf("export const startServer"), "read in startServer");
+  const [before = "", after = "", ...more] = source.split("\n  return engine.test;\n");
+  assert.deepEqual(more, []);
+  assert.match(before, /const testHooksOf = [^;]+=> \{\n(?: {2}.*\n)* {2}.*$/, "in testHooksOf");
   // `.test(` is a pattern's.
-  const before = source.slice(0, at);
-  assert.doesNotMatch(before, /\.test\b(?!\()|\{[^{}]*\btest\b[^{}]*\} = |\["test"\]/);
-  const after = source.slice(at + read.length).replace(/^\s*\/\/.*\n/gm, "");
-  assert.match(
-    after,
-    /^(?: {2}server\w+\.set\(server, [\w.]+\);\n)+ {2}return Object\.assign\(server, \{\n(?: {4}\w+: test\.\w+,\n)+ {2}\}\);\n\};\n$/,
+  for (const part of [before, after]) {
+    assert.doesNotMatch(part, /\.test\b(?!\()|\{[^{}]*\btest\b[^{}]*\} = |\["test"\]/);
+  }
+
+  // The server that answers requests names `testHooksOf` once: for what rides along on it.
+  const start = after.indexOf("export const startServerWith");
+  assert.ok(start > 0);
+  const [answering = "", handedOut = "", ...others] = after.slice(start).split("testHooksOf(");
+  assert.deepEqual(others, []);
+  assert.match(answering, /const riding = [^;]+=> \(\{\n {4}get: \(\) => $/);
+  assert.match(handedOut, /^server, undefined\)\?\.\[name\],\n/);
+  assert.doesNotMatch(
+    after.slice(start),
+    /\b(?:sessionsOf|pollerOf|identitiesOf|sessionIdentitiesOf|serverControllersOf)\(/,
   );
 });

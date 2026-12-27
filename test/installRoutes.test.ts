@@ -20,7 +20,6 @@ import {
   ChangeRefusedError,
   createChangeDispatch,
   githubChangeRef,
-  type ChangeDispatch,
   type LocalProviders,
 } from "../src/providers/dispatch.ts";
 import { BadRequest } from "../src/scope.ts";
@@ -111,29 +110,6 @@ const handMade = (host: string, told: Told[], over: Partial<HostAnswers> = {}): 
   ...over,
 });
 
-/** The dispatcher of a server of `hosts`: a locator goes to the one it names. */
-const dispatchOver = (
-  hosts: readonly string[],
-): Pick<ChangeDispatch, "classifyLocator" | "resolveLocator"> => {
-  const each = hosts.map((host) =>
-    createChangeDispatch({
-      providers: PROVIDERS,
-      host: () => host,
-    }),
-  );
-  const of = (locator: string): ChangeDispatch => {
-    const served = each.find((dispatch) => {
-      const named = dispatch.classifyLocator(locator);
-      return !("refused" in named) || named.refused.code !== "unserved-host";
-    });
-    return served ?? each[0]!;
-  };
-  return {
-    classifyLocator: (locator) => of(locator).classifyLocator(locator),
-    resolveLocator: (locator) => of(locator).resolveLocator(locator),
-  };
-};
-
 interface Setup {
   /** What each host answers in place of `handMade`'s, by its name, in the order it is served. */
   hosts?: Readonly<Record<string, Partial<HostAnswers>>>;
@@ -152,7 +128,7 @@ const install = (t: TestContext, { hosts = { [DOTCOM]: {}, [GHE]: {} }, deps }: 
     hosts: createHostRegistry(
       Object.entries(hosts).map(([host, over]) => handMade(host, told, over)),
     ),
-    dispatch: dispatchOver(Object.keys(hosts)),
+    dispatch: createChangeDispatch({ providers: PROVIDERS, hosts: new Set(Object.keys(hosts)) }),
     localChanges: {
       describe: () => ({
         needsAccount: false,
@@ -202,6 +178,13 @@ void test("a registry answers by name, all of them, and the only one when there 
   assert.equal(both.only(), undefined, "no host stands for several");
   assert.throws(() => both.get("elsewhere.example"), /no host elsewhere\.example is served/);
   assert.equal(createHostRegistry([ghe]).only(), ghe);
+});
+
+void test("a registry refuses two hosts of one name, however it is spelled, and none at all", () => {
+  const twice = [handMade(DOTCOM, []), handMade("GitHub.com", [])];
+  assert.throws(() => createHostRegistry(twice), /github\.com is served twice/);
+  assert.throws(() => createHostRegistry([]), /no host is served/);
+  assert.equal(createHostRegistry([handMade(GHE, [])]).get("GHE.example.com").host, GHE);
 });
 
 void test("a route both the install and a host answer is refused by name", () => {
