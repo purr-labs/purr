@@ -125,6 +125,12 @@ const depthOf = (dir: string): number | null => {
   return depths.length > 0 ? Math.min(...depths) : null;
 };
 
+/** Whether a clone root is really `dir` or inside it. */
+const holdsCloneRoot = (dir: string): boolean =>
+  Object.values(cloneRoots()).some(
+    (root) => namesBelow(canonicalPath(dir), canonicalPath(root)) !== null,
+  );
+
 /** Whether `dir` is the reader's own clone, with its `.git`. True when that cannot be read. */
 const isReadersClone = (dir: string): boolean => {
   try {
@@ -156,12 +162,12 @@ export const isInReadersClone = (dir: string): boolean => {
 /**
  * Whether removing `dir` would remove a clone kept inside it, purr's or the reader's. It guards
  * deletions, so any clone inside counts, one whose place `cloneIdAt` does not know included, and
- * the answer is true when `dir` cannot be read or is under no clone root. A link is not
- * followed: removing it leaves what it leads to.
+ * the answer is true when `dir` cannot be read, is under no clone root, or has one inside it (a
+ * root that is a link). A link in `dir` is not followed: removing it leaves what it leads to.
  */
 export const containsOtherClone = (dir: string): boolean => {
   const depth = depthOf(dir);
-  if (depth === null) return true;
+  if (depth === null || holdsCloneRoot(dir)) return true;
   try {
     return directoriesInside(dir, depth, subdirectories).some(isClone);
   } catch {
@@ -204,20 +210,27 @@ export const cloneDirFor = (id: CloneId): string => {
 export interface ClonePlace {
   readonly dir: string;
   readonly id: CloneId;
+  /** `dir` with every link followed: the same for all its names. */
+  readonly real: string;
 }
 
 /**
  * Every directory under both roots that is at some repository's place, whatever it holds: no
  * link, and the inside of a clone too when it has that shape. A nested one follows the one it
- * is in. A root may be a link itself, to a bigger disk for example.
+ * is in. A root may be a link itself, to a bigger disk for example. Links can even make one root
+ * the other, or put it inside: a directory with a place under both is given once, by its usual.
  */
-export const placesOnDisk = (): ClonePlace[] =>
-  Object.values(cloneRoots())
-    .flatMap((root) => directoriesInside(root, 0, readableDirectoriesIn))
-    .flatMap((dir) => {
+export const placesOnDisk = (): ClonePlace[] => {
+  const places = Object.values(cloneRoots()).flatMap((root) => {
+    const realRoot = canonicalPath(root);
+    return directoriesInside(root, 0, readableDirectoriesIn).flatMap((dir) => {
       const id = cloneIdAt(dir);
-      return id ? [{ dir, id }] : [];
+      return id ? [{ dir, id, real: join(realRoot, relative(root, dir)) }] : [];
     });
+  });
+  const seen = new Set<string>();
+  return places.filter(({ real }) => !seen.has(real) && seen.add(real));
+};
 
 /**
  * Whether a place really is its repository's slot, not a directory that only has the shape of one.
@@ -228,7 +241,7 @@ export const placesOnDisk = (): ClonePlace[] =>
  * port, and it is the reader's clone or holds no clone. What is among the reader's files is none
  * (`isInReadersClone`).
  */
-export const isCloneSlot = ({ dir, id }: ClonePlace): boolean => {
+export const isCloneSlot = ({ dir, id }: Pick<ClonePlace, "dir" | "id">): boolean => {
   if (isInReadersClone(dir)) return false;
   if (isPurrBareClone(dir)) return true;
   if (!isDefaultHost(id.host) || canNest(id)) return false;

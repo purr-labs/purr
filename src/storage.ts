@@ -45,6 +45,7 @@ import {
   type CloneId,
   type ClonePlace,
 } from "./cloneLayout.ts";
+import { canonicalPath } from "./canonicalPath.ts";
 import { RepoMissingError } from "./git.ts";
 import { cacheDir, isEmptyDir } from "./sessions.ts";
 import { stateDir, listAllSessions } from "./state.ts";
@@ -333,7 +334,10 @@ export const defaultScanDeps: ScanDeps = {
   sizeOfDir,
 };
 
-/** `dir -> latest lastInteractionAt` across every state file whose `repoPath` names it (§2.2). */
+/**
+ * `dir -> latest lastInteractionAt` across every state file whose `repoPath` names it (§2.2),
+ * by the directory's real path: a link can give a clone more than one name.
+ */
 const lastInteractionByDir = (sessions: SessionSummary[]): Map<string, number> => {
   const byDir = new Map<string, number>();
   for (const session of sessions) {
@@ -343,7 +347,12 @@ const lastInteractionByDir = (sessions: SessionSummary[]): Map<string, number> =
     const current = byDir.get(session.repoPath);
     if (current === undefined || at > current) byDir.set(session.repoPath, at);
   }
-  return byDir;
+  const byRealDir = new Map<string, number>();
+  for (const [dir, at] of byDir) {
+    const real = canonicalPath(dir);
+    byRealDir.set(real, Math.max(at, byRealDir.get(real) ?? at));
+  }
+  return byRealDir;
 };
 
 /** A repository's names as an inventory row has them. */
@@ -383,23 +392,23 @@ export const scanCache = (deps: ScanDeps = defaultScanDeps): Inventory => {
     (place) => !isLeftover(place) && !isInsideLeftover(place) && isCloneSlot(place),
   );
   // Each of these is measured by itself, so one that is inside another is not counted twice.
-  const measured = new Set([...leftovers, ...slots].map(({ dir }) => dir));
-  const repos = slots.map(({ dir, id }): RepoEntry => {
+  const measured = new Set([...leftovers, ...slots].map(({ real }) => real));
+  const repos = slots.map(({ dir, id, real }): RepoEntry => {
     const signals = [
       deps.statMtimeMs(join(dir, "FETCH_HEAD")),
-      interactions.get(dir) ?? null,
+      interactions.get(real) ?? null,
     ].filter((v): v is number => v !== null);
     return {
       ...entryNames(id),
       dir,
-      bytes: deps.sizeOfDir(dir, measured),
+      bytes: deps.sizeOfDir(real, measured),
       ...(containsOtherClone(dir) ? { holdsClone: true } : {}),
       lastUsedAt: signals.length > 0 ? Math.max(...signals) : (deps.statMtimeMs(dir) ?? Date.now()),
     };
   });
   const totalBytes =
     repos.reduce((sum, entry) => sum + entry.bytes, 0) +
-    leftovers.reduce((sum, { dir }) => sum + deps.sizeOfDir(dir, measured), 0);
+    leftovers.reduce((sum, { real }) => sum + deps.sizeOfDir(real, measured), 0);
   return { repos, totalBytes };
 };
 
@@ -413,22 +422,19 @@ export type EvictReason = "idle" | "over-cap" | "all";
 export type KeepReason = "protected" | "grace" | "holds-clone" | "under-cap";
 
 /**
- * Membership check with a case-insensitive fallback: on a case-preserving-
+ * Whether a path is one of `protectedDirs`, by any name. On a case-preserving-
  * but-insensitive filesystem (macOS's default APFS, Windows), two
  * differently-cased spellings of the same on-disk path are the SAME
- * directory, but a plain `Set.has` treats them as different strings. Exact
- * match is tried first (fast, and correct everywhere); the fallback can
- * only make a candidate MORE protected than a naive check would, never
- * less — the safe direction for anything upstream of a deletion.
+ * directory, and a link can give a directory a second name anywhere. So both
+ * the paths as given and where they really lead are compared, without case.
+ * That can only make a candidate MORE protected than a naive check would,
+ * never less — the safe direction for anything upstream of a deletion.
  */
-const isProtected = (protectedDirs: ReadonlySet<string>, path: string): boolean => {
-  if (protectedDirs.has(path)) return true;
-  if (protectedDirs.size === 0) return false;
-  const lower = path.toLowerCase();
-  for (const dir of protectedDirs) {
-    if (dir.toLowerCase() === lower) return true;
-  }
-  return false;
+const protectionBy = (protectedDirs: ReadonlySet<string>): ((path: string) => boolean) => {
+  const namesOf = (path: string): string[] =>
+    [path, canonicalPath(path)].map((name) => name.toLowerCase());
+  const names = new Set([...protectedDirs].flatMap(namesOf));
+  return (path) => names.size > 0 && namesOf(path).some((name) => names.has(name));
 };
 
 export interface EvictionItem {
@@ -469,13 +475,14 @@ export const planEviction = (
   now: number = Date.now(),
   graceFloorMs: number = GRACE_FLOOR_MS,
 ): Plan => {
+  const isProtected = protectionBy(protectedDirs);
   const evict: EvictionItem[] = [];
   const decided = new Map<string, KeepReason>();
   const idleMs = policy.idleDays > 0 ? policy.idleDays * 24 * 60 * 60 * 1000 : Infinity;
   const eligible: RepoEntry[] = [];
 
   for (const entry of inventory.repos) {
-    if (isProtected(protectedDirs, entry.dir)) {
+    if (isProtected(entry.dir)) {
       decided.set(entry.dir, "protected");
     } else if (entry.holdsClone) {
       decided.set(entry.dir, "holds-clone");
@@ -540,11 +547,12 @@ export const planEviction = (
  * not claim it was.
  */
 export const planEvictionAll = (inventory: Inventory, protectedDirs: ReadonlySet<string>): Plan => {
+  const isProtected = protectionBy(protectedDirs);
   const evict: EvictionItem[] = [];
   const keep: KeepItem[] = [];
   for (const entry of inventory.repos) {
     const repo = repoNameOf(entry);
-    if (isProtected(protectedDirs, entry.dir)) {
+    if (isProtected(entry.dir)) {
       keep.push({ dir: entry.dir, repo, bytes: entry.bytes, reason: "protected" });
     } else if (entry.holdsClone) {
       keep.push({ dir: entry.dir, repo, bytes: entry.bytes, reason: "holds-clone" });
@@ -644,7 +652,7 @@ export const assertEvictable = (
   deps: AssertDeps = defaultAssertDeps,
   stateDeps: AssertStateDeps = defaultAssertStateDeps,
 ): void => {
-  if (isProtected(protectedDirs, path)) {
+  if (protectionBy(protectedDirs)(path)) {
     throw new NotEvictableError(`not evictable — a live or opening session holds it: ${path}`);
   }
   let isSymlink: boolean;

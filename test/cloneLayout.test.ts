@@ -345,7 +345,10 @@ void test("a clone whose contents cannot be listed is never replaced", async (t)
 
 void test("every slot is found under both roots, and nothing inside a clone or beyond a link", (t) => {
   const cache = useCache(t);
-  const slotsOnDisk = () => placesOnDisk().filter(isCloneSlot);
+  const slotsOnDisk = () =>
+    placesOnDisk()
+      .filter(isCloneSlot)
+      .map(({ dir, id }) => ({ dir, id }));
   assert.deepEqual(slotsOnDisk(), [], "no cache yet");
   const slot = (id: CloneId, place: "usual" | "separate" = "usual") => ({
     dir: clonePlaces(id)[place],

@@ -19,6 +19,7 @@ import {
   existsSync,
   statSync,
   chmodSync,
+  realpathSync,
   renameSync,
   rmSync,
 } from "node:fs";
@@ -1506,6 +1507,110 @@ void test("what looks like a leftover among the reader's files is not reaped", (
   assert.deepEqual(reapEvicting(), []);
   assert.ok(existsSync(join(kept, "HEAD")));
   assert.equal(scanCache().totalBytes, sizeOfDir(own), "its bytes are the reader's clone's");
+});
+
+void test("with the clone roots linked together, a clone is one row, and is protected by either name", async (t) => {
+  // A server's clone reached under both roots, then one that only the inner root names.
+  for (const [layout, link] of [
+    ["one directory", (cache: string) => symlinkSync(join(cache, "repos"), join(cache, "_clones"))],
+    [
+      "_clones in repos",
+      (cache: string) => {
+        mkdirSync(join(cache, "repos", "inner"));
+        symlinkSync(join(cache, "repos", "inner"), join(cache, "_clones"));
+      },
+    ],
+    [
+      "repos in _clones",
+      (cache: string) => {
+        renameSync(join(cache, "repos"), join(cache, "_clones"));
+        mkdirSync(join(cache, "_clones", "inner"));
+        symlinkSync(join(cache, "_clones", "inner"), join(cache, "repos"));
+      },
+    ],
+  ] as const) {
+    const { cache } = useTempDirs(t);
+    mkdirSync(join(cache, "repos"));
+    link(cache);
+    const id: CloneId = { host: "corp", owner: "o", repo: "r" };
+    // In the last layout a github.com clone has a second name, one of a server called `inner`.
+    const names =
+      layout === "repos in _clones"
+        ? [
+            clonePlaces({ host: "github.com", owner: "o", repo: "r" }).usual,
+            clonePlaces({ host: "inner", owner: "o", repo: "r" }).separate,
+          ]
+        : [clonePlaces(id).separate, realpathSync(join(cache, "_clones"))].map((dir, i) =>
+            i === 0 ? dir : join(dir, "corp", "o", "r"),
+          );
+    const clone = makeIdleAt(names[0]!);
+    writeFileSync(join(clone, "pack"), "x".repeat(100_000));
+    writeFileSync(join(makeBareSlot(makeLeftoverOf(clone)), "pack"), "x".repeat(50_000));
+
+    const { repos, totalBytes } = scanCache();
+    assert.deepEqual(
+      repos.map((each) => [realpathSync(each.dir), each.bytes]),
+      [[realpathSync(clone), sizeOfDir(clone)]],
+      layout,
+    );
+    const siblings = readdirSync(join(clone, "..")).map((name) => join(clone, "..", name));
+    assert.equal(siblings.length, 2);
+    assert.equal(
+      totalBytes,
+      siblings.reduce((sum, dir) => sum + sizeOfDir(dir), 0),
+      layout,
+    );
+
+    for (const name of names) {
+      const label = `${layout}: ${name}`;
+      for (const other of names) {
+        assert.throws(() => assertEvictable(other, new Set([name])), /live or opening/, label);
+      }
+      const storage = createStorageJanitorScoped();
+      storage.addUser(protecting(name));
+      const result = await storage.gc({ all: true });
+      assert.deepEqual([result.evicted, result.failed], [[], []], label);
+      assert.deepEqual(
+        result.kept.map((item) => item.reason),
+        ["protected"],
+        label,
+      );
+      assert.ok(existsSync(join(clone, "HEAD")), label);
+    }
+    const last = await createStorageJanitorScoped().gc({ all: true });
+    assert.deepEqual([last.evicted.length, last.failed], [1, []], layout);
+    assert.ok(!existsSync(clone), layout);
+  }
+});
+
+void test("a clone that a clone root is linked into is never deleted", (t) => {
+  const { cache } = useTempDirs(t);
+  const outer = makeClone(cache, "octo", "smoke", daysAgo(40));
+  symlinkSync(join(outer, "objects"), join(cache, "_clones"));
+  const inner = makeIdleAt(clonePlaces(INNER).separate);
+  assert.throws(() => assertEvictable(outer, new Set()), /may contain another clone/);
+  const { repos, totalBytes } = scanCache();
+  assert.deepEqual(
+    repos.map((each) => [each.dir, each.holdsClone]),
+    [
+      [outer, true],
+      [inner, undefined],
+    ],
+  );
+  assert.equal(totalBytes, sizeOfDir(outer));
+});
+
+void test("a review state counts as use of its clone by whichever name it saved", (t) => {
+  const { cache } = useTempDirs(t);
+  mkdirSync(join(cache, "repos"));
+  symlinkSync(join(cache, "repos"), join(cache, "_clones"));
+  const id: CloneId = { host: "corp", owner: "o", repo: "r" };
+  makeIdleAt(clonePlaces(id).separate);
+  for (const repoPath of Object.values(clonePlaces(id))) {
+    save("o/r", 1, { collapsed: [], notes: [], marks: [], acks: [], repoPath }, "corp");
+    const [row] = scanCache().repos;
+    assert.ok(row && Date.now() - row.lastUsedAt < 60_000, repoPath);
+  }
 });
 
 void test("a clone that vanished after the inventory was read leaves the answer whole", async (t) => {
