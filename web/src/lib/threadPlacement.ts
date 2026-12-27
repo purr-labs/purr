@@ -997,7 +997,7 @@ const hunkLengths = (hunk: DiffHunk): { old: number; new: number } => {
  * deletion, or the mirror insertion) has git's start pointing at the line
  * BEFORE the hunk, so that side ends at `start` and resumes at `start + 1`.
  */
-const hunkSpan = (
+export const hunkSpan = (
   hunk: DiffHunk,
 ): { endOld: number; endNew: number; nextOld: number; nextNew: number } => {
   const len = hunkLengths(hunk);
@@ -1014,7 +1014,7 @@ const hunkSpan = (
  * `nextNew` of whatever precedes it. Using this for both the sort and the
  * merge test keeps a zero-length side from ordering or joining wrongly.
  */
-const hunkStart = (hunk: DiffHunk): { startOld: number; startNew: number } => {
+export const hunkStart = (hunk: DiffHunk): { startOld: number; startNew: number } => {
   const len = hunkLengths(hunk);
   return {
     startOld: len.old === 0 ? hunk.oldStart + 1 : hunk.oldStart,

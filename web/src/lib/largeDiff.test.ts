@@ -136,6 +136,22 @@ describe("buildChunks", () => {
     expect(chunks.every((chunk) => chunk.head === null)).toBe(true);
   });
 
+  it("chunks a file with no removals as it always did", () => {
+    const both = (row: number): RowAnchors => ({ left: row, right: row + 2 });
+    const hunks = [Array.from({ length: CHUNK_ROWS + 10 }, (_, i) => i + 1), [201, 202]];
+    const shape = buildChunks(hunks, both).map(({ key, startRow, hunkOffset, hunkIndex }) => ({
+      key,
+      startRow,
+      hunkOffset,
+      hunkIndex,
+    }));
+    expect(shape).toEqual([
+      { key: "1-50:3-52", startRow: 0, hunkOffset: 0, hunkIndex: 0 },
+      { key: "51-60:53-62", startRow: 51, hunkOffset: 50, hunkIndex: 0 },
+      { key: "201-202:203-204", startRow: 61, hunkOffset: 0, hunkIndex: 1 },
+    ]);
+  });
+
   it("keys each chunk by the lines it covers, so a new chunking never reuses an old chunk's key", () => {
     const hunks = Array.from({ length: 4 }, (_, i) => [i * 100 + 1, i * 100 + 2]);
     const small = buildChunks(hunks, rightAnchor);
