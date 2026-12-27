@@ -711,8 +711,12 @@ void test("a model that never lets go keeps no change, and what it says later is
       async function* () {
         yield says("Hello");
         await later.promise;
-        yield says(" too late");
-        said.resolve();
+        try {
+          yield says(" too late");
+        } finally {
+          // Also once nobody listens to it any more, and it is told so.
+          said.resolve();
+        }
       },
     ],
     { ceilings: { closeMs: 30, savingMs: 5, running: 1 } },
