@@ -26,7 +26,7 @@ import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { historyGeneration } from "../src/historyGeneration.ts";
 import type { GitHub } from "../src/github.ts";
 import type { CommitCheck } from "../src/providers/operations.ts";
-import { reconcileScopes } from "../src/engine.ts";
+import { reconcileScopes } from "../src/reconcileScopes.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
 import { ALL_SCOPE_PARAMS, ensureScopesForRequest } from "../src/requestScopes.ts";

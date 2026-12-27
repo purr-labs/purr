@@ -59,13 +59,13 @@ import {
   asUndoBody,
 } from "./writeBodies.ts";
 import type { HostAnswers } from "./hostAnswers.ts";
+import { reconcileScopes, resetReconciles, resolveShallowScopes } from "./reconcileScopes.ts";
 import { forgetOlderReviewPaging, resolveRequestScopes } from "./requestScopes.ts";
 import { relationContext } from "./changeArtifacts.ts";
 import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
 import { GITHUB_PROVIDER, legacyKey, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
 import { identityKey, userIdOfKey } from "./providers/github/identityKeys.ts";
-import { isDeepStrictEqual } from "node:util";
 import { NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
 import { OwnedElsewhereError, OwnerBudgetError, type PrOwners } from "./prOwners.ts";
 import type { ChangeServices } from "./changeServices.ts";
@@ -91,7 +91,6 @@ import {
   requireRepoPath,
   requireString,
   scopeFor,
-  splitOwnerRepo,
 } from "./routeReads.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { existsSync } from "node:fs";
@@ -105,7 +104,6 @@ import {
 } from "@purr/github-refs";
 import { camoEligibleHref, createCamoResolver, type CamoResolver } from "./camo.ts";
 import * as git from "./git.ts";
-import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import * as review from "./review.ts";
 import { lineHistoryRoute } from "./lineHistoryRoute.ts";
 import type { ProducerSession } from "./lineHistoryProducer.ts";
@@ -218,19 +216,7 @@ import { cloneDirFor } from "./cloneLayout.ts";
 import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
-import {
-  dueScopes,
-  ensureScope,
-  hasProvisionalScopes,
-  isSettledScope,
-  reresolveScopes,
-  settleProvisionalAs,
-  resolutionOf,
-  type ScopeDeps,
-  resolvedScope,
-  type ResolvedScope,
-  createScopeDeps,
-} from "./scopeResolver.ts";
+import { type ScopeDeps, createScopeDeps } from "./scopeResolver.ts";
 import {
   createOpenFn,
   createSessionManager,
@@ -250,7 +236,7 @@ import {
   parseScopeParam,
   type CwdOpenPrs,
 } from "./search.ts";
-import { formatScope, HEAD_SCOPE, type Scope } from "@purr/scope";
+import { HEAD_SCOPE } from "@purr/scope";
 import {
   createPrBrowser,
   parseAuthorsParam,
@@ -1450,207 +1436,12 @@ export const statusBaseline = (session: GitHubSession): PrStatus => ({
 /** The key a server's last-announced completed-run fingerprint is stored under, per PR and commit. */
 const fingerprintKey = (ref: PrRef, commit: string): string => `${legacyKey(ref)}@${commit}`;
 
-/** The event that tells clients a since scope's baseline moved (design 2026-09-24 §5). */
-const scopeChangedEvent = (
-  session: GitHubSession,
-  resolved: ResolvedScope,
-): PurrEventPayloadMap["scope-baseline-changed"] => {
-  const { owner, name } = splitOwnerRepo(session.repo);
-  return {
-    owner,
-    repo: name,
-    number: session.pr.number,
-    scope: formatScope(resolved.scope),
-    from: resolved.left,
-    resolution: resolutionOf(resolved),
-  };
-};
-
-/**
- * Reconciles run one at a time per session (design 2026-09-29 §2): every
- * request and the history-completion callback await it, so a completed
- * history is re-resolved once and each move is published once. They are
- * chained, not shared, so a reconcile that started before history completed
- * can't stand in for one that needs to re-resolve.
- */
-let reconcileEpoch = 0;
-// oxlint-disable-next-line purr/no-adhoc-state -- controller: per-account reconcile epochs
-const reconcileAccountEpochs = new WeakMap<Account, number>();
-// oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight session reconciliations
-let reconciles = new WeakMap<GitHubSession, Promise<boolean>>();
-let historyCompletedSessions = new WeakSet<GitHubSession>();
-
-const accountReconcileEpoch = (acct: Account | undefined): number =>
-  acct ? (reconcileAccountEpochs.get(acct) ?? 0) : 0;
-
 /** Deletes the keys `owns` selects from a per-PR controller map or set. */
 const deleteKeys = (
   keyed: Map<string, unknown> | Set<string>,
   owns: (key: string) => boolean,
 ): void => {
   for (const key of keyed.keys()) if (owns(key)) keyed.delete(key);
-};
-
-/**
- * Every reconcile in flight is abandoned; the next request reconciles again.
- * When `scope` is passed, only that identity's sessions and account epoch are reset so
- * another identity's in-flight reconciles and history-completed flags stay intact.
- */
-export const resetReconciles = (scope?: { account: Account; sessions: GitHubSession[] }): void => {
-  if (scope) {
-    reconcileAccountEpochs.set(scope.account, accountReconcileEpoch(scope.account) + 1);
-    for (const session of scope.sessions) {
-      reconciles.delete(session);
-      historyCompletedSessions.delete(session);
-    }
-    return;
-  }
-  reconcileEpoch += 1;
-  reconciles = new WeakMap();
-  historyCompletedSessions = new WeakSet();
-};
-
-/** Resolves true when a scope's baseline moved, so the caller drops the
- * session's served views (the commit rows carry merge-commit baselines). */
-export const reconcileScopes = (
-  session: GitHubSession,
-  historyComplete: (dir: string) => boolean | Promise<boolean>,
-  publish: (event: PurrEventPayloadMap["scope-baseline-changed"]) => void,
-  deps?: ScopeDeps,
-): Promise<boolean> => {
-  const effectiveScopeDeps =
-    deps ??
-    session.deps?.scopeDeps ??
-    createScopeDeps({
-      account: session.account,
-      scope: review.sessionScopeOf(session),
-      connectivity: session.deps?.connectivity,
-    });
-  const epoch = reconcileEpoch;
-  const acctEpoch = accountReconcileEpoch(effectiveScopeDeps.account);
-  const previous = reconciles.get(session) ?? Promise.resolve(false);
-  const next = previous
-    .catch(() => false)
-    .then(() =>
-      reconcileOnce(session, historyComplete, publish, effectiveScopeDeps, epoch, acctEpoch),
-    );
-  reconciles.set(session, next);
-  const clear = (): void => {
-    if (reconciles.get(session) === next) reconciles.delete(session);
-  };
-  next.then(clear, clear);
-  return next;
-};
-
-const reconcileOnce = async (
-  session: GitHubSession,
-  historyComplete: (dir: string) => boolean | Promise<boolean>,
-  publish: (event: PurrEventPayloadMap["scope-baseline-changed"]) => void,
-  deps: ScopeDeps,
-  epoch: number,
-  acctEpoch: number,
-): Promise<boolean> => {
-  const gen = deps.account?.generation();
-  const stillCurrent = () =>
-    epoch === reconcileEpoch &&
-    acctEpoch === accountReconcileEpoch(deps.account) &&
-    (gen === undefined || deps.account?.generation() === gen);
-
-  if (!stillCurrent()) return false;
-
-  if (
-    session.dir &&
-    !historyCompletedSessions.has(session) &&
-    (await historyComplete(session.dir))
-  ) {
-    if (stillCurrent()) {
-      historyCompletedSessions.add(session);
-      await publishOn(
-        session,
-        () => {
-          advanceHistoryGeneration(session);
-        },
-        { stillCurrent },
-      );
-    }
-  }
-
-  if (!stillCurrent()) return false;
-
-  let moved: ResolvedScope[] = [];
-  if (hasProvisionalScopes(session) && (await historyComplete(session.dir))) {
-    try {
-      moved = await reresolveScopes(session, (r) => r.reason === "shallow", deps);
-    } catch (error) {
-      if (error instanceof git.RepoMissingError) throw error;
-      console.error(
-        `purr: re-resolving after history completed failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      moved = await settleProvisionalAs(session, "git", deps);
-    }
-    if (moved.length > 0) await review.invalidateCommitShapes(session, { stillCurrent });
-    if (stillCurrent()) {
-      for (const resolved of moved) publish(scopeChangedEvent(session, resolved));
-    }
-  }
-
-  if (!stillCurrent()) return false;
-
-  for (const scope of dueScopes(session, deps)) {
-    if (!stillCurrent()) break;
-    const before = await resolvedScope(session, scope);
-    const after = await ensureScope(session, scope, deps);
-    if (resolutionOf(after) !== resolutionOf(before)) {
-      moved.push(after);
-      if (stillCurrent()) publish(scopeChangedEvent(session, after));
-    }
-  }
-
-  if (!stillCurrent()) return false;
-
-  const last = session.lastReview;
-  if (!last) return moved.length > 0;
-  const since: Scope = { kind: "since", oid: last.reviewedOid };
-  const cached = isSettledScope(session, since, deps);
-  const refreshed = moved.some((r) => formatScope(r.scope) === formatScope(since));
-  if (cached && !refreshed) return moved.length > 0;
-  const rebuilt = await review.lastReviewPayloadFor(
-    session,
-    review.viewerReviewOf(last),
-    last.baseChanged,
-    deps,
-  );
-  if (!isDeepStrictEqual(rebuilt, session.lastReview) && stillCurrent()) {
-    await publishOn(
-      session,
-      () => {
-        session.lastReview = rebuilt;
-      },
-      { stillCurrent },
-    );
-  }
-  const changed =
-    rebuilt.baseline !== last.baseline || rebuilt.baselineReason !== last.baselineReason;
-  if (changed && !refreshed && stillCurrent()) {
-    const resolved = await resolvedScope(session, since, deps);
-    if (stillCurrent()) {
-      publish(scopeChangedEvent(session, resolved));
-    }
-  }
-  return moved.length > 0;
-};
-
-export const resolveShallowScopes = async (
-  sessions: readonly GitHubSession[],
-  dir: string,
-  publish: (event: PurrEventPayloadMap["scope-baseline-changed"]) => void,
-  onMoved: (session: GitHubSession) => void = () => {},
-  depsOf?: (session: GitHubSession) => ScopeDeps,
-): Promise<void> => {
-  for (const session of sessions) {
-    if (session.dir !== dir) continue;
-    if (await reconcileScopes(session, () => true, publish, depsOf?.(session))) onMoved(session);
-  }
 };
 
 /** A running server's session bindings, as tests drive them. */

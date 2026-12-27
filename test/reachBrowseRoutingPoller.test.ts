@@ -14,7 +14,7 @@ import { createPoller } from "../src/poller.ts";
 import { fileIdentityReach } from "../src/reach.ts";
 import { createRouter } from "../src/routing.ts";
 import { createScopeDeps } from "../src/scopeResolver.ts";
-import { reconcileScopes, resetReconciles } from "../src/engine.ts";
+import { reconcileScopes, resetReconciles } from "../src/reconcileScopes.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";

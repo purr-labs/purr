@@ -20,7 +20,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fullBareClone, makeScratchRemote, prJson } from "./helpers/scratchRemote.ts";
 import { ensureScope, resolutionOf, resolvedScope } from "../src/scopeResolver.ts";
 
-import { resolveShallowScopes } from "../src/engine.ts";
+import { resolveShallowScopes } from "../src/reconcileScopes.ts";
 import { startServer } from "../src/server.ts";
 import { defaultConnectivity, resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { commitShapes, warmMergeCommits } from "../src/review.ts";

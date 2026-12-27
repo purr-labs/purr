@@ -7,7 +7,7 @@ import { advanceHistoryGeneration, historyGeneration } from "../src/historyGener
 import { projectMarks } from "../src/marks.ts";
 import * as review from "../src/review.ts";
 import { applyReviewWrite } from "../src/reviewWrites.ts";
-import { reconcileScopes } from "../src/engine.ts";
+import { reconcileScopes } from "../src/reconcileScopes.ts";
 import { installGitCallSpy } from "./helpers/gitSpy.ts";
 import { commitFile, initRepo, sessionFor } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";

@@ -12,7 +12,7 @@ import { BadRequest } from "../src/scope.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { commitViews, lastReviewPayloadFor, rangeView, warmMergeCommits } from "../src/review.ts";
-import { reconcileScopes } from "../src/engine.ts";
+import { reconcileScopes } from "../src/reconcileScopes.ts";
 import { defaultPrRelativeDeps } from "../src/prRelative.ts";
 import {
   createScopeResolver,
