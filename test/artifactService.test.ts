@@ -54,12 +54,10 @@ const opsOf = (items: (selection: ArtifactSelection) => readonly ProviderArtifac
 
 /** A service over `store`; every map its caches keep, to look into. */
 const serviceOf = (t: TestContext, store: ArtifactStore) => {
-  const account: CacheAccount = { generation: () => 1, registerScoped: () => () => {} };
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
   const maps: object[] = [];
   const service = createArtifactService({
-    account,
     scope,
     store,
     makeMap: <MK, MV>() => {
@@ -120,6 +118,29 @@ void test("content: another PR's fingerprint answers as an unknown one (version 
     );
   assert.ok(cross instanceof ArtifactVersionGoneError, String(cross));
   assert.ok(unknown instanceof ArtifactVersionGoneError, String(unknown));
+});
+
+void test("a read is cached under the account it is given, and under none's when given none", async (t) => {
+  const { service } = serviceOf(t, createArtifactStore());
+  let generation = 1;
+  const account: CacheAccount = { generation: () => generation, registerScoped: () => () => {} };
+  let reads = 0;
+  const provided = opsOf(() => [art()]);
+  /** Its provider's list, during whose every read the account changes. */
+  const ops = {
+    ...provided,
+    artifactsPage: async (selection: ArtifactSelection): Promise<ArtifactsPageResult> => {
+      reads++;
+      generation++;
+      return await provided.artifactsPage(selection);
+    },
+  };
+  await service.newest(ops, PR_A, ctx("a".repeat(40)), account);
+  await service.newest(ops, PR_A, ctx("a".repeat(40)), account);
+  assert.equal(reads, 2, "an account's read is not kept once the account changed");
+  await service.newest(ops, PR_B, ctx("b".repeat(40)));
+  await service.newest(ops, PR_B, ctx("b".repeat(40)));
+  assert.equal(reads, 3, "a read with no account is kept");
 });
 
 void test("content: an account error reading the history fails the read, never 'Version unknown'", async (t) => {

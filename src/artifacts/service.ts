@@ -4,7 +4,8 @@
  *
  * Shared caches hold successful provider data only (`{ on: "shared" }`, failures never kept):
  * a load fails by throwing, so an error is answered under the identity that asked and never
- * reused. Viewer-relative data is not computed here.
+ * reused. Viewer-relative data is not computed here. A read is cached under the epoch of the
+ * account it is given, and one given none (a local change's) under no account's.
  */
 import {
   MAX_ARTIFACT_BODY_BYTES,
@@ -27,6 +28,10 @@ import { resolveVersionNumber } from "./versions.ts";
 
 type ArtifactOps = Pick<ChangeOperations, "artifactsPage" | "artifactHistoryPage">;
 
+/** What a read with no account is cached under: an epoch no account change moves. */
+const NO_ACCOUNT: CacheAccount = { generation: () => 0, registerScoped: () => () => {} };
+
+/** Every read is given the `account` serving it, or none for a change that needs none. */
 export interface ArtifactService {
   /** Discovery: each artifact's newest version, judged against `ctx.commit` (the displayed head). */
   newest(
@@ -70,7 +75,6 @@ export interface ArtifactService {
 }
 
 export const createArtifactService = (deps: {
-  account: CacheAccount;
   scope: DisposerScope;
   store?: ArtifactStore;
   /** Test seam: the caches' maps (`createCache`'s own `makeMap`), so a test can see what they hold. */
@@ -78,7 +82,7 @@ export const createArtifactService = (deps: {
 }): ArtifactService => {
   const store = deps.store ?? createArtifactStore();
   const owner = {
-    account: deps.account,
+    account: NO_ACCOUNT,
     scope: deps.scope,
     ...(deps.makeMap ? { makeMap: deps.makeMap } : {}),
   };

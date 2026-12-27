@@ -86,7 +86,10 @@ type PrRouteHandler = (
 export interface ArtifactRead {
   /** Its provider's operations. */
   readonly ops: ChangeOperations;
-  /** The account serving it; none for a change that needs none. */
+  /**
+   * The account serving it, whose change while it reads keeps what it read out of the cache; none
+   * for a change that needs none, cached whatever becomes of any account.
+   */
   readonly account: CacheAccount | undefined;
   readonly ctx: RelationContext;
 }

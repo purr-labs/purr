@@ -309,3 +309,65 @@ void test("a local change and GitHub's PR with the same owner, repo and number k
   nextReviewRevision(githubChangeRef("github.com", { owner: "octo", repo: "smoke", number: 1 }));
   assert.equal(nextReviewRevision(id), before + 1);
 });
+
+void test("a local change's artifacts are cached whatever becomes of GitHub's account while they are read", async (t) => {
+  const root = initRepo(t, "purr-local-isolation-artifacts-");
+  const base = commitFile(root, "a.ts", "1\n", "base");
+  const c1 = commitFile(root, "a.ts", "1\n2\n", "c1");
+  let reads = 0;
+  /** Settles once the provider is asked for its artifacts; its answer waits for `answer`. */
+  const asked = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  let local: LocalProviders | undefined;
+  const capabilities = { ...LOCAL_TEST_COLUMN, artifacts: true };
+  const deferred: LocalProviders = new Map([
+    [
+      TEST_PROVIDER,
+      {
+        capabilities,
+        lookup: async (name: string, number: number) => {
+          const handle = await local?.get(TEST_PROVIDER)?.lookup(name, number);
+          if (!handle) return null;
+          return {
+            ...handle,
+            open: async () => {
+              const source = await handle.open();
+              const artifactsPage: typeof source.operations.artifactsPage = async () => {
+                reads++;
+                asked.resolve();
+                await answer.promise;
+                return { kind: "page", items: [], hasNext: false, validator: null };
+              };
+              return {
+                ...source,
+                operations: { ...source.operations, capabilities, artifactsPage },
+              };
+            },
+          };
+        },
+      },
+    ],
+  ]);
+  const srv = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: c1.oid,
+    commits: [{ oid: c1.oid, headline: "c1" }],
+    local: { providers: deferred },
+  });
+  local = providersOf(t, false).providers;
+  const newest = async (): Promise<void> => {
+    await read(await fetch(`${srv.base}/api/pr/${ENCODED}/artifacts/newest`));
+  };
+
+  const first = newest();
+  await asked.promise;
+  const { account } = srv.gh;
+  const before = account.generation();
+  await account.switchUser("token_hubot", { id: "U_hubot", login: "hubot" });
+  assert.notEqual(account.generation(), before, "GitHub's account changed during the read");
+  answer.resolve();
+  await first;
+  await newest();
+  assert.equal(reads, 1, "the second read is answered from the first");
+});

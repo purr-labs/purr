@@ -11,7 +11,7 @@ import { loadAndSearchArtifacts, searchArtifacts } from "../src/artifacts/search
 import { createArtifactService } from "../src/artifacts/service.ts";
 import { createArtifactStore, type ArtifactStore } from "../src/artifacts/store.ts";
 import type { RelationContext } from "../src/artifacts/summaries.ts";
-import { createDisposerScope, type CacheAccount } from "../src/cache.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { MAX_RESULTS, parseQuery } from "../src/diffSearch.ts";
 import { mapArtifact } from "../src/providers/github/artifacts.ts";
 import type { ChangeKey } from "../src/providers/dispatch.ts";
@@ -73,10 +73,9 @@ const opsOf = (pages: readonly (readonly ProviderArtifact[] | Error)[]) => {
 };
 
 const serviceOf = (t: TestContext, store: ArtifactStore = createArtifactStore()) => {
-  const account: CacheAccount = { generation: () => 1, registerScoped: () => () => {} };
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
-  return createArtifactService({ account, scope, store });
+  return createArtifactService({ scope, store });
 };
 
 type Service = ReturnType<typeof serviceOf>;
@@ -91,7 +90,7 @@ const load = (
   budgetMs?: number,
 ) =>
   loadAndSearchArtifacts(
-    (onPage) => service.reload(ops, prKey, onPage),
+    (onPage) => service.reload(ops, prKey, onPage, undefined),
     prKey,
     versions,
     parseQuery(query),
@@ -124,7 +123,7 @@ void test("Markdown and HTML source match by line, in the order asked, with cont
   const service = serviceOf(t);
   const md = art("1", Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join("\r\n"));
   const html = art("2", "<p>\n<a href='line 10'>x</a>\n</p>", { format: "html" });
-  await service.newest(opsOf([[md, html]]), PR_A, CTX);
+  await service.newest(opsOf([[md, html]]), PR_A, CTX, undefined);
 
   const found = await searchArtifacts(
     service.body,
@@ -167,7 +166,7 @@ void test("matches are capped as code search's are, and all counted", async (t) 
   const service = serviceOf(t);
   const first = art("1", "hit\n".repeat(MAX_RESULTS - 1));
   const second = art("2", "hit\n".repeat(10));
-  await service.newest(opsOf([[second, first]]), PR_A, CTX);
+  await service.newest(opsOf([[second, first]]), PR_A, CTX, undefined);
   const found = await searchArtifacts(
     service.body,
     PR_A,
@@ -188,11 +187,11 @@ void test("evicted, too large and unsupported versions say so, and the provider 
   const large = art("2", `needle${"x".repeat(MAX_ARTIFACT_BODY_BYTES)}`);
   const other = art("3", "needle", { format: "unsupported" });
   const ops = opsOf([[evicted]]);
-  await service.newest(ops, PR_A, CTX);
+  await service.newest(ops, PR_A, CTX, undefined);
   const later = opsOf([[large, other]]);
   // Another PR's page takes the store's room.
-  await service.newest(opsOf([[art("9", "y".repeat(2_000))]]), PR_B, CTX);
-  await service.scoped(later, PR_A, CTX);
+  await service.newest(opsOf([[art("9", "y".repeat(2_000))]]), PR_B, CTX, undefined);
+  await service.scoped(later, PR_A, CTX, undefined);
   ops.asked.length = 0;
   later.asked.length = 0;
 
@@ -221,8 +220,8 @@ void test("another PR's version, and one its key doesn't own, answer not-held wh
   const theirs = art("2", "needle theirs");
   const theirsLarge = art("3", "x".repeat(MAX_ARTIFACT_BODY_BYTES + 1));
   const mineOdd = art("4", "needle", { format: "unsupported" });
-  await service.newest(opsOf([[mine, mineOdd]]), PR_A, CTX);
-  await service.newest(opsOf([[theirs, theirsLarge]]), PR_B, CTX);
+  await service.newest(opsOf([[mine, mineOdd]]), PR_A, CTX, undefined);
+  await service.newest(opsOf([[theirs, theirsLarge]]), PR_B, CTX, undefined);
   const asked = [
     versionOf(theirs),
     versionOf(theirsLarge),
@@ -244,7 +243,7 @@ void test("a 1 MB line's excerpt and context stay within their limits", async (t
   const service = serviceOf(t);
   const long = "é".repeat(500_000);
   const one = art("1", `${long}\n${long}needle${long}\n${"\u{1f600}".repeat(1_000)}`);
-  await service.newest(opsOf([[one]]), PR_A, CTX);
+  await service.newest(opsOf([[one]]), PR_A, CTX, undefined);
   const { matches } = await searchArtifacts(
     service.body,
     PR_A,
@@ -268,7 +267,7 @@ void test("a 1 MB line's excerpt and context stay within their limits", async (t
 void test("a cancelled plain-text search stops", async (t) => {
   const service = serviceOf(t);
   const items = Array.from({ length: 50 }, (_, i) => art(String(i), "needle"));
-  await service.newest(opsOf([items]), PR_A, CTX);
+  await service.newest(opsOf([items]), PR_A, CTX, undefined);
   const controller = new AbortController();
   let looked = 0;
   const searching = searchArtifacts(
@@ -290,7 +289,7 @@ void test("a cancelled plain-text search stops", async (t) => {
 void test("one long body lets other requests in, and stops when cancelled", async (t) => {
   const service = serviceOf(t);
   const blank = art("1", "\n".repeat(MAX_ARTIFACT_BODY_BYTES));
-  await service.newest(opsOf([[blank]]), PR_A, CTX);
+  await service.newest(opsOf([[blank]]), PR_A, CTX, undefined);
   const search = (signal?: AbortSignal) =>
     searchArtifacts(service.body, PR_A, [versionOf(blank)], parseQuery("needle"), signal);
   const turnsDuring = async (searching: Promise<ArtifactSearchPayload>): Promise<number> => {
@@ -309,7 +308,7 @@ void test("one long body lets other requests in, and stops when cancelled", asyn
   assert.ok(matching > 100, `${matching} turns of the event loop got in`);
   // Few enough lines to match in one turn: splitting them takes turns too.
   const wide = art("2", `${"x".repeat(500)}\n`.repeat(9_000));
-  await service.newest(opsOf([[wide]]), PR_B, CTX);
+  await service.newest(opsOf([[wide]]), PR_B, CTX, undefined);
   const splitting = await turnsDuring(
     searchArtifacts(service.body, PR_B, [versionOf(wide)], parseQuery("needle")),
   );
@@ -330,7 +329,7 @@ void test("a body is split into the same lines wherever its pieces are cut", asy
   const service = serviceOf(t);
   const lines = Array.from({ length: 60_000 }, (_, i) => (i % 7 === 0 ? "" : `line ${i} \r x`));
   const mixed = art("1", lines.map((line, i) => line + (i % 2 ? "\r\n" : "\n")).join("") + "end");
-  await service.newest(opsOf([[mixed]]), PR_A, CTX);
+  await service.newest(opsOf([[mixed]]), PR_A, CTX, undefined);
   for (const [text, at] of [
     ["line 59999", 59_999],
     ["line 30001", 30_001],
@@ -390,8 +389,8 @@ void test("a body evicted within the list cache's window: search says so, load r
   const mine = art("1", "needle");
   const large = art("2", "x".repeat(MAX_ARTIFACT_BODY_BYTES + 1));
   const ops = opsOf([[mine, large]]);
-  await service.newest(ops, PR_A, CTX);
-  await service.newest(opsOf([[art("9", "y".repeat(2_000))]]), PR_B, CTX);
+  await service.newest(ops, PR_A, CTX, undefined);
+  await service.newest(opsOf([[art("9", "y".repeat(2_000))]]), PR_B, CTX, undefined);
   assert.deepEqual(ops.asked, ["page 1"]);
   const versions = [mine, large].map(versionOf);
 
@@ -465,7 +464,7 @@ void test("a page revalidated by a 304 is handed over too", async (t) => {
   const service = serviceOf(t);
   const mine = art("1", "needle");
   const ops = opsOf([[mine]]);
-  await service.newest(ops, PR_A, CTX);
+  await service.newest(ops, PR_A, CTX, undefined);
   const found = await load(service, ops, PR_A, [versionOf(mine)], "needle");
   assert.equal(found.total, 1);
 });
@@ -537,7 +536,7 @@ void test("a load abandoned while it matches fails alone: whoever joined its lis
   const ops = opsOf([[evil], [art("2", "x")]]);
   const controller = new AbortController();
   const loading = load(service, ops, PR_A, [versionOf(evil)], EVIL, controller.signal);
-  const joined = service.newest(ops, PR_A, CTX);
+  const joined = service.newest(ops, PR_A, CTX, undefined);
   setTimeout(() => controller.abort(new Error("the reader left")), 50);
   await assert.rejects(loading, /the reader left/);
   assert.equal((await joined).artifacts.length, 2);

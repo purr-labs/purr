@@ -114,10 +114,7 @@ const alone = async (t: TestContext) => {
     moves,
     highlight,
     highlightSides: createHighlightSides(highlight, undefined, { scope }),
-    artifacts: createArtifactService({
-      account: { generation: () => 0, registerScoped: () => () => {} },
-      scope,
-    }),
+    artifacts: createArtifactService({ scope }),
     insightFor: () => assert.fail("a package was looked up"),
     scope,
   });

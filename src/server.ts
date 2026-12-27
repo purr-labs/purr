@@ -5178,7 +5178,7 @@ export const startServer = async ({
   });
   // PR artifacts (spec §5.3): shared caches of successful provider data, loaded as the serving
   // account; the page store is byte-bounded across PRs.
-  const artifacts = createArtifactService({ account, scope: serverDisposerScope });
+  const artifacts = createArtifactService({ scope: serverDisposerScope });
   /** What an artifact route reads a GitHub PR through: its operations and the account serving it. */
   const artifactReadOf = (change: RouteChange, commit: string): ArtifactRead => {
     const { session } = change;
