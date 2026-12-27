@@ -8131,11 +8131,10 @@ export const createEngine = async (
   };
   const runReplayFor = async (ctx: IdentityContext, only?: { repo: string; number: number }) => {
     if (!connectivity.isOnline()) return;
-    const host = ctx.account.host().host;
     await withWriteLease(ctx.account, ctx.github, null, async (gh, lease) => {
       const activeReplayDeps = makeReplayDeps(gh, ctx);
       await outbox.replayAllOutboxes(activeReplayDeps, {
-        stateDir: hostStateDir(host),
+        stateDir: hostStateDir(),
         currentPrincipal: lease.principal,
         claim: claimForReplay,
         ...(only ? { only } : {}),
