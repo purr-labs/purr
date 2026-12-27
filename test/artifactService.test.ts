@@ -197,6 +197,42 @@ void test("content: another unreadable history answers 'Version unknown' (null)"
   assert.equal(content.version, null);
 });
 
+void test("content: a version's number is read from the PR's own history, on each host", async (t) => {
+  const { service } = serviceOf(t, createArtifactStore());
+  // One host's mirror of the other: the same artifact to the last byte, so the same fingerprint.
+  const item = art({ id: "77" });
+  const historyOf = (version: number) => ({
+    ...opsOf(() => [item]),
+    artifactHistoryPage: async () => ({
+      versions: [
+        {
+          version,
+          name: item.name,
+          body: item.body,
+          commitOid: null,
+          createdAt: item.updatedAt,
+          author: null,
+        },
+      ],
+      hasNext: false,
+    }),
+  });
+  const versionOn = async (host: string, version: number) =>
+    (
+      await service.content(
+        historyOf(version),
+        githubKey("octo/smoke#1", host),
+        ctx("a".repeat(40)),
+        "77",
+        artifactFingerprint(item),
+        mint,
+        undefined,
+      )
+    ).version;
+  assert.equal(await versionOn("github.com", 3), 3);
+  assert.equal(await versionOn("ghe.example.com", 5), 5);
+});
+
 void test("body (frame route): another PR's fingerprint is not found, as an evicted one", async (t) => {
   const { service } = serviceOf(t, createArtifactStore());
   const mine = art({ id: "77", body: "<p>PR A's</p>" });
