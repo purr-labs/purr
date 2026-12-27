@@ -20,6 +20,7 @@ import {
   statSync,
   chmodSync,
   renameSync,
+  rmSync,
 } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, join, relative } from "node:path";
@@ -57,6 +58,8 @@ import {
 } from "../src/storage.ts";
 import { clonePlaces, type CloneId } from "../src/cloneLayout.ts";
 import { createDisposerScope } from "../src/cache.ts";
+import { RepoMissingError } from "../src/git.ts";
+import { builderGit } from "./helpers/fixtureGit.ts";
 
 const createStorageJanitorScoped = (options: Partial<StorageJanitorOptions> = {}) =>
   createStorageJanitor({ scope: options.scope ?? createDisposerScope(), ...options });
@@ -1503,6 +1506,59 @@ void test("what looks like a leftover among the reader's files is not reaped", (
   assert.deepEqual(reapEvicting(), []);
   assert.ok(existsSync(join(kept, "HEAD")));
   assert.equal(scanCache().totalBytes, sizeOfDir(own), "its bytes are the reader's clone's");
+});
+
+void test("a clone that vanished after the inventory was read leaves the answer whole", async (t) => {
+  const { cache } = useTempDirs(t);
+  const own = makeClone(cache, "octo", "gone", daysAgo(1));
+  const other = clonePlaces({ host: "ghe.example", owner: "o", repo: "gone" }).usual;
+  makeIdleAt(other);
+  const storage = createStorageJanitorScoped();
+  storage.addUser({
+    protectedDirs: () => new Set(),
+    // What a look at a clone that is gone ends in for the deepener.
+    cloneState: (dir, { host }) => {
+      if (host !== "github.com") return undefined;
+      return existsSync(dir)
+        ? Promise.reject(new Error("git is broken"))
+        : Promise.reject(new RepoMissingError(`cannot change to '${dir}'`));
+    },
+  });
+  await assert.rejects(() => storage.payload(), /git is broken/, "any other failure is reported");
+  for (const dir of [own, other]) rmSync(dir, { recursive: true });
+  assert.deepEqual(
+    new Map((await storage.payload()).repos.map((row) => [row.repo, row.history])),
+    new Map([
+      ["octo/gone", "full"],
+      ["ghe.example/o/gone", "full"],
+    ]),
+  );
+});
+
+void test("a clone's own shallow file says what it holds, not a repository around the cache", async (t) => {
+  const around = tmpDir(t, "purr-around-");
+  builderGit("init", "-q", around);
+  writeFileSync(join(around, ".git", "shallow"), `${"1".repeat(40)}\n`);
+  withEnv(t, { PURR_CACHE_DIR: join(around, "cache"), PURR_STATE_DIR: join(around, "state") });
+  mkdirSync(join(around, "cache", "repos", "octo", "empty"), { recursive: true });
+  for (const [repo, shallow] of [
+    ["shallow", `${"1".repeat(40)}\n`],
+    ["unshallowed", ""],
+  ] as const) {
+    writeFileSync(
+      join(makeClone(join(around, "cache"), "octo", repo, daysAgo(1)), "shallow"),
+      shallow,
+    );
+  }
+  const { repos } = await createStorageJanitorScoped().payload();
+  assert.deepEqual(
+    new Map(repos.map((row) => [row.repo, row.history])),
+    new Map([
+      ["octo/empty", "full"],
+      ["octo/shallow", "shallow"],
+      ["octo/unshallowed", "full"],
+    ]),
+  );
 });
 
 void test("assertEvictable refuses a clone reached through a link in the cache", (t) => {

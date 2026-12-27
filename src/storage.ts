@@ -45,7 +45,7 @@ import {
   type CloneId,
   type ClonePlace,
 } from "./cloneLayout.ts";
-import { cloneHistoryOf } from "./git.ts";
+import { RepoMissingError } from "./git.ts";
 import { cacheDir, isEmptyDir } from "./sessions.ts";
 import { stateDir, listAllSessions } from "./state.ts";
 import type { SessionSummary } from "./state.ts";
@@ -1064,6 +1064,20 @@ export interface StorageJanitorOptions {
 }
 
 /**
+ * How much history a clone seems to hold, by its own `shallow` file. Only for display, so unlike
+ * everything that decides by it (`git.ts#isShallowRepository`) it starts no git, which would
+ * cost a process per row and, in an empty slot, answer for a repository around the cache. A clone
+ * that cannot be looked at counts as full: there is nothing to download into it.
+ */
+const historyLooksLike = (dir: string): StorageRepoStatus["history"] => {
+  try {
+    return statSync(join(dir, "shallow")).size > 0 ? "shallow" : "full";
+  } catch {
+    return "full";
+  }
+};
+
+/**
  * The cached part of `StorageJanitor.payload()`: everything that needs a tree
  * walk or a file read. Rows carry their `dir` so the live pass
  * (`withCloneState`) can ask the `Deepener` about them on every read.
@@ -1101,11 +1115,18 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
   const getProtectedDirs = (): ReadonlySet<string> =>
     new Set([...users].flatMap((user) => [...user.protectedDirs()]));
 
-  /** The first user that knows this clone's host answers; null when none does. */
+  /**
+   * The first user that knows this clone's host answers. Null when none does, or when the clone
+   * is gone: a row is up to a minute old, and one that vanished must not cost the others.
+   */
   const cloneStateOf = async (dir: string, id: CloneId): Promise<ClonePayload | null> => {
-    for (const user of users) {
-      const state = user.cloneState?.(dir, id);
-      if (state) return await state;
+    try {
+      for (const user of users) {
+        const state = user.cloneState?.(dir, id);
+        if (state) return await state;
+      }
+    } catch (error) {
+      if (!(error instanceof RepoMissingError)) throw error;
     }
     return null;
   };
@@ -1154,7 +1175,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
    * short-lived (2 s) read cache — the same one that makes the clone route's 1 Hz
    * poll cheap — so a burst of reads costs one `is-shallow-repository` per clone,
    * not one per request. The tree walk stays on the cached side. A clone no user
-   * answers for has no download, so git is asked what it holds, and nothing is started.
+   * answers for has no download, and its row says what a look at it does (`historyLooksLike`).
    */
   const withCloneState = async ({ base, rows }: CachedPayload): Promise<StoragePayload> => {
     const repos: StoragePayload["repos"] = [];
@@ -1162,7 +1183,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
       const clone = await cloneStateOf(dir, id);
       repos.push({
         ...row,
-        history: clone?.state ?? (await cloneHistoryOf(dir)),
+        history: clone?.state ?? historyLooksLike(dir),
         deepenPercent: clone?.progress?.percent ?? null,
       });
     }
