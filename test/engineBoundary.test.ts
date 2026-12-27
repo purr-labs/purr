@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathTo, programOf, reachedFrom, takenBy } from "./helpers/moduleImports.ts";
+import { parseModule, pathTo, programOf, reachedFrom, takenBy } from "./helpers/moduleImports.ts";
 
 /** The modules above every engine: the server, what starts it, and what it serves beside a host. */
 const TOP = ["desktopMain.ts", "installRoutes.ts", "launch.ts", "localChanges.ts", "server.ts"];
@@ -54,29 +54,45 @@ const isFixed = (init: unknown): boolean => {
   }
 };
 
-/** Whether `node` is a list of values that can't change, lists among them: a table's entries. */
-const isFixedList = (node: unknown): boolean =>
-  isAstNode(node) &&
-  node.type === "ArrayExpression" &&
-  Array.isArray(node.elements) &&
-  node.elements.every((element) => isFixed(element) || isFixedList(element));
+/** The elements of a list written out in full, null for anything else. */
+const elementsOf = (node: unknown): readonly unknown[] | null =>
+  isAstNode(node) && node.type === "ArrayExpression" && Array.isArray(node.elements)
+    ? node.elements
+    : null;
+
+/** Whether `node` is a map's entry, both its key and its value ones that can't change. */
+const isFixedPair = (node: unknown): boolean => {
+  const pair = elementsOf(node);
+  return pair?.length === 2 && pair.every(isFixed);
+};
 
 /**
  * Whether `id` is declared a set or a map nothing is put into, and `init` makes it here, of
- * entries written out in full: the declaration alone would let another module's in.
+ * entries written out in full: the declaration alone would let another module's in. A list held
+ * in it could be changed through it.
  */
 const isReadonlyTable = (id: unknown, init: unknown): boolean => {
   if (!isAstNode(id) || !isAstNode(id.typeAnnotation)) return false;
   const { typeAnnotation: type } = id.typeAnnotation;
   if (!isAstNode(type) || !/^Readonly(Set|Map)$/.test(nameOf(type.typeName))) return false;
   if (!isAstNode(init) || init.type !== "NewExpression") return false;
-  const { callee, arguments: entries } = init;
-  return /^(Set|Map)$/.test(nameOf(callee)) && Array.isArray(entries) && entries.every(isFixedList);
+  const { callee, arguments: given } = init;
+  if (!Array.isArray(given) || given.length > 1) return false;
+  const entries = given.length === 0 ? [] : elementsOf(given[0]);
+  if (entries === null) return false;
+  switch (nameOf(callee)) {
+    case "Set":
+      return entries.every(isFixed);
+    case "Map":
+      return entries.every(isFixedPair);
+    default:
+      return false;
+  }
 };
 
-/** What `file` holds outside its functions that could change, by name. */
-const moduleStateOf = (file: string): string[] =>
-  programOf(file).body.flatMap((statement: unknown): string[] => {
+/** What a module holds outside its functions that could change, by name. */
+const stateIn = ({ body }: ReturnType<typeof programOf>): string[] =>
+  body.flatMap((statement: unknown): string[] => {
     assert.ok(isAstNode(statement));
     const declared =
       statement.type === "ExportNamedDeclaration" && isAstNode(statement.declaration)
@@ -106,9 +122,30 @@ const moduleStateOf = (file: string): string[] =>
   });
 
 void test("an engine's module holds nothing two engines would share", () => {
-  assert.deepEqual(moduleStateOf("engine.ts"), []);
+  assert.deepEqual(stateIn(programOf("engine.ts")), []);
   // Not vacuous: a table filled as sessions are written is seen where one is kept.
-  assert.ok(moduleStateOf("reconcileScopes.ts").includes("reconciles"));
+  assert.ok(stateIn(programOf("reconcileScopes.ts")).includes("reconciles"));
+});
+
+void test("a table counts as fixed only when nothing in it can change", () => {
+  const stateOf = (declared: string): string[] => stateIn(parseModule("table.ts", declared));
+  for (const fixed of [
+    'const T: ReadonlySet<string> = new Set(["a", "b"]);',
+    "const T: ReadonlySet<string> = new Set();",
+    'const T: ReadonlyMap<string, number> = new Map([["a", 1], ["b", 2]]);',
+  ]) {
+    assert.deepEqual(stateOf(fixed), [], fixed);
+  }
+  for (const changing of [
+    'const T: ReadonlyMap<string, string[]> = new Map([["a", []]]);',
+    'const T: ReadonlyMap<string, string[]> = new Map([["a", ["b"]]]);',
+    'const T: ReadonlySet<string[]> = new Set([["a", "b"]]);',
+    'const T: ReadonlyMap<string, object> = new Map([["a", {}]]);',
+    "const T: ReadonlySet<string> = new Set(others);",
+    'const T = new Map([["a", 1]]);',
+  ]) {
+    assert.deepEqual(stateOf(changing), ["T"], changing);
+  }
 });
 
 /** What a session or an account is read, made or bound with. */

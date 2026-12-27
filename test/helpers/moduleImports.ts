@@ -8,15 +8,18 @@ import { parseSync } from "oxc-parser";
 
 const SRC = join(import.meta.dirname, "../../src");
 
-/** `file` of `src/` as its syntax tree. */
-export const programOf = (file: string): ReturnType<typeof parseSync>["program"] => {
-  const parsed = parseSync(file, readFileSync(join(SRC, file), "utf8"), {
-    lang: "ts",
-    sourceType: "module",
-  });
+type Program = ReturnType<typeof parseSync>["program"];
+
+/** The module `source`, called `file`, as its syntax tree. */
+export const parseModule = (file: string, source: string): Program => {
+  const parsed = parseSync(file, source, { lang: "ts", sourceType: "module" });
   assert.equal(parsed.errors.length, 0, `oxc parse errors in ${file}`);
   return parsed.program;
 };
+
+/** `file` of `src/` as its syntax tree. */
+export const programOf = (file: string): Program =>
+  parseModule(file, readFileSync(join(SRC, file), "utf8"));
 
 /** The name an import's `specifier` takes from its module; `*` for a namespace. */
 const nameTaken = (specifier: unknown): string => {
