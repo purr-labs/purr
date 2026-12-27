@@ -639,6 +639,10 @@ void test("a command changed since is not started, while its program is looked f
   assert.ok(provider);
   assert.equal(provider.stands(), true);
   const tried = tryProvider(provider);
+  const read = assert.rejects(
+    settings.options("copilot", null, false),
+    /The command that starts GitHub Copilot was changed/,
+  );
   await looked.promise;
   // Another purr sets another one meanwhile.
   const other = { command: "/bin/true", confirmed: "/bin/true" };
@@ -649,6 +653,7 @@ void test("a command changed since is not started, while its program is looked f
     ok: false,
     message: "The command that starts GitHub Copilot was changed.",
   });
+  await read;
   assert.equal(existsSync(ran), false);
   // Set back, it is the same one again.
   await settings.update({ agents: { copilot: { command: "" } } });
@@ -686,6 +691,79 @@ void test("trying an agent starts it and asks it", async (t) => {
     ok: false,
     message: "Custom agent is not signed in. Sign in to it in a terminal.",
   });
+});
+
+/** A command that starts the fake agent, and a line in a file for each time it was. */
+const countedAgent = (dir: string, start: Parameters<typeof fakeAgentCommand>[0]) => {
+  const log = join(dir, `starts-${String(start)}`);
+  const program = join(dir, `agent-${String(start)}`);
+  writeFileSync(program, `#!/bin/sh\necho x >> ${log}\nexec ${fakeAgentCommand(start)}\n`, {
+    mode: 0o755,
+  });
+  const starts = (): number =>
+    existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").length : 0;
+  return { command: program, starts };
+};
+
+void test("what an agent has to choose from is read once, until its command changes", async (t) => {
+  const { settings } = setUp(t);
+  const bin = tmpDir(t, "purr-ai-bin-");
+  const agent = countedAgent(bin, "options");
+  const { command } = agent;
+  await assert.rejects(settings.options("custom", null, false), /Enter a command/);
+  await settings.update({ agents: { custom: { command } } });
+  await assert.rejects(settings.options("custom", null, false), /Confirm the command/);
+  assert.equal(agent.starts(), 0);
+  await settings.update({ agents: { custom: { confirmed: command } } });
+  const [first, second] = await Promise.all([
+    settings.options("custom", null, false),
+    settings.options("custom", null, false),
+  ]);
+  assert.deepEqual(first, second);
+  assert.deepEqual(
+    [first.models.map(({ name }) => name), first.own],
+    [["Small", "Large"], { model: "Small", effort: "Low" }],
+  );
+  assert.deepEqual(await settings.options("custom", null, false), first);
+  assert.equal(agent.starts(), 1);
+  // Another model has other efforts, and Look again looks again.
+  assert.equal((await settings.options("custom", "large", false)).efforts.length, 2);
+  assert.equal(agent.starts(), 2);
+  await settings.options("custom", "large", true);
+  assert.equal(agent.starts(), 3);
+  // After that nothing read before is trusted.
+  await settings.options("custom", null, false);
+  assert.equal(agent.starts(), 4);
+
+  // One that fails is asked again.
+  const broken = countedAgent(bin, "signed-out");
+  const custom = { command: broken.command, confirmed: broken.command };
+  await settings.update({ agents: { custom } });
+  for (const starts of [1, 2]) {
+    await assert.rejects(settings.options("custom", null, false), (error: unknown) => {
+      assert.ok(error instanceof BadRequest);
+      assert.match(error.message, /not signed in/);
+      return true;
+    });
+    assert.equal(broken.starts(), starts);
+  }
+  // Back to the first: it may be another version by now.
+  await settings.update({ agents: { custom: { command, confirmed: command } } });
+  await settings.options("custom", null, false);
+  assert.equal(agent.starts(), 5);
+});
+
+void test("what a vendor has to choose from is purr's to say, and costs nothing", async (t) => {
+  const { settings, requests } = setUp(t);
+  const { models, efforts, own } = await settings.options("anthropic", null, false);
+  assert.equal(own.model, models[0]?.name);
+  assert.deepEqual(efforts, [
+    { id: "low", name: "Low" },
+    { id: "medium", name: "Medium" },
+    { id: "high", name: "High" },
+  ]);
+  assert.equal(own.effort, "Medium");
+  assert.equal(requests.length, 0);
 });
 
 void test("who answers is told without looking for programs", async (t) => {

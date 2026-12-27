@@ -9,6 +9,7 @@ import {
   MAX_AI_QUESTION_CHARS,
   type AiKeyBody,
   type AiProviderBody,
+  type AiProviderId,
   type AiReplyBody,
   type AiSettingsBody,
   type AiStartBody,
@@ -18,7 +19,7 @@ import {
 import { z } from "zod";
 
 import { BadRequest } from "../scope.ts";
-import { choiceProblem, providerId } from "./answerer.ts";
+import { choiceProblem, isProvider, providerId } from "./answerer.ts";
 import type { AiConversations, ConversationOwner } from "./conversations.ts";
 
 const startId = z.string().regex(/^[\w-]{8,100}$/);
@@ -106,6 +107,16 @@ export const keyBodyOf = (body: unknown): AiKeyBody => {
 export const vendorBodyOf = (body: unknown): AiVendorBody => bodyAs(vendorBody, body);
 
 export const providerBodyOf = (body: unknown): AiProviderBody => bodyAs(providerBody, body);
+
+/** `?provider=&model=&again=1` of `GET /api/ai/options`. */
+export const optionsAskedOf = ({
+  searchParams,
+}: URL): { provider: AiProviderId; model: string | null; again: boolean } => {
+  const provider = searchParams.get("provider") ?? "";
+  if (!isProvider(provider)) throw new BadRequest("provider: not one this purr knows");
+  const model = searchParams.get("model");
+  return { provider, model, again: searchParams.get("again") === "1" };
+};
 
 /** `?after=`: the last record the page has; none when it has none. */
 const afterOf = (url: URL): number => {

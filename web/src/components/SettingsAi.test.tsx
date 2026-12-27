@@ -6,6 +6,7 @@ import { queryClient } from "../queryClient.ts";
 import {
   BY_CLAUDE,
   fakeAiServer,
+  makeAiOptions,
   makeAiSettings,
   makeConversation,
   openedByPurr,
@@ -283,6 +284,170 @@ describe("Settings → AI", () => {
     server.settings = makeAiSettings({ keyStorage: "file" });
     const row = await open("openai");
     expect(row.textContent).toContain("a file only your account can read");
+  });
+
+  const picker = async (name: string): Promise<HTMLSelectElement> =>
+    await screen.findByRole<HTMLSelectElement>("combobox", { name });
+  const offered = (select: HTMLSelectElement): string[] =>
+    [...select.options].map(({ textContent }) => textContent);
+
+  it("starts nothing until an agent's row is opened, nor one that may not start", async () => {
+    const row = await open("codex");
+    expect(row.textContent).toContain("did not find this");
+    fireEvent.click(within(row).getByRole("button", { name: /^codex/ }));
+    const antigravity = screen.getByRole("button", { name: /^antigravity/ });
+    fireEvent.click(antigravity);
+    await screen.findByText("Allow this command and use it");
+    expect(server.of("GET", "options")).toEqual([]);
+    fireEvent.click(antigravity);
+    fireEvent.click(screen.getByRole("button", { name: /^claude-code/ }));
+    await picker("Model");
+    expect(server.of("GET", "options").map(({ path }) => path)).toEqual([
+      "options?provider=claude-code",
+    ]);
+  });
+
+  it("offers an agent's own setting first, then what it has, and saves a choice at once", async () => {
+    await open("claude-code");
+    const model = await picker("Model");
+    await waitFor(() =>
+      expect(offered(model)).toEqual(["claude-code's own setting (Small)", "Small", "Large"]),
+    );
+    expect(model.value).toBe("");
+    expect(offered(await picker("Effort"))).toEqual([
+      "claude-code's own setting (Low)",
+      "Low",
+      "High",
+    ]);
+    server.settings = having("claude-code", { model: "large" });
+    server.options = makeAiOptions({ efforts: [{ id: "max", name: "Max" }] });
+    fireEvent.change(model, { target: { value: "large" } });
+    // Those of the model chosen; what its own setting is with this one it has not said.
+    await waitFor(async () =>
+      expect(offered(await picker("Effort"))).toEqual(["claude-code's own setting", "Max"]),
+    );
+    expect((await picker("Model")).value).toBe("large");
+    expect(server.of("GET", "options").at(-1)?.path).toBe(
+      "options?provider=claude-code&model=large",
+    );
+    server.settings = having("claude-code", { model: "large", effort: "max" });
+    fireEvent.change(await picker("Effort"), { target: { value: "max" } });
+    await waitFor(async () => expect((await picker("Effort")).value).toBe("max"));
+    server.settings = having("claude-code", {});
+    fireEvent.change(await picker("Model"), { target: { value: "" } });
+    await waitFor(async () => expect((await picker("Model")).value).toBe(""));
+    expect(server.of("PUT", "settings").map(({ body }) => body)).toEqual([
+      { choices: { "claude-code": { model: "large" } } },
+      { choices: { "claude-code": { effort: "max" } } },
+      { choices: { "claude-code": { model: null } } },
+    ]);
+  });
+
+  it("keeps the models while it asks for another one's efforts, and asks once", async () => {
+    await open("claude-code");
+    const model = await picker("Model");
+    await waitFor(() => expect(model.disabled).toBe(false));
+    const answer = Promise.withResolvers<Response>();
+    server.next("options", () => answer.promise);
+    server.settings = having("claude-code", { model: "large" });
+    fireEvent.change(model, { target: { value: "large" } });
+    await waitFor(() => expect(server.of("GET", "options")).toHaveLength(2));
+    await waitFor(() => expect(model.disabled).toBe(false));
+    expect(offered(model)).toContain("Small");
+    // Those shown until now were the other model's.
+    const effort = await picker("Effort");
+    expect(effort.disabled).toBe(true);
+    expect(offered(effort)).toEqual(["claude-code's own setting"]);
+    await act(async () => answer.resolve(Response.json(makeAiOptions())));
+    await waitFor(() => expect(effort.disabled).toBe(false));
+    server.settings = having("claude-code", { model: "large", effort: "high" });
+    fireEvent.change(effort, { target: { value: "high" } });
+    await waitFor(() => expect(effort.value).toBe("high"));
+    expect(server.of("GET", "options")).toHaveLength(2);
+  });
+
+  it("says that it looks, with the choice there but not to be changed", async () => {
+    const answer = Promise.withResolvers<Response>();
+    server.settings = having("claude-code", { model: "large" });
+    server.next("options", () => answer.promise);
+    await open("claude-code");
+    await screen.findByText("Asking claude-code which models it has…");
+    const model = await picker("Model");
+    expect(model.disabled).toBe(true);
+    expect(offered(model)).toEqual(["large"]);
+    // The rest of the row works meanwhile.
+    expect(button("Use claude-code").disabled).toBe(false);
+    await act(async () => answer.resolve(Response.json(makeAiOptions())));
+    await waitFor(async () => expect((await picker("Model")).disabled).toBe(false));
+    expect((await picker("Model")).selectedOptions[0]?.textContent).toBe("Large");
+  });
+
+  it("says why it could not look, and looks again when asked", async () => {
+    server.next("options", () =>
+      Response.json({ error: "claude-code is not signed in." }, { status: 400 }),
+    );
+    await open("claude-code");
+    await screen.findByText("claude-code is not signed in.");
+    expect(button("Use claude-code").disabled).toBe(false);
+    fireEvent.click(button("Try again"));
+    await picker("Model");
+    expect(screen.queryByText("claude-code is not signed in.")).toBeNull();
+    server.options = makeAiOptions({ models: [{ id: "new", name: "New" }] });
+    fireEvent.click(button("Look again"));
+    await waitFor(async () => expect(offered(await picker("Model"))).toContain("New"));
+    expect(server.of("GET", "options").at(-1)?.path).toBe("options?provider=claude-code&again=1");
+  });
+
+  it("keeps showing a chosen model the agent has no more", async () => {
+    server.settings = having("claude-code", { model: "gone", effort: "huge" });
+    await open("claude-code");
+    const model = await picker("Model");
+    await waitFor(() => expect(offered(model)).toContain("gone (no longer offered)"));
+    expect(model.value).toBe("gone");
+    expect((await picker("Effort")).selectedOptions[0]?.textContent).toBe(
+      "huge (no longer offered)",
+    );
+  });
+
+  it("has no picker for an agent that tells no models", async () => {
+    server.options = { models: [], efforts: [], own: { model: null, effort: null } };
+    await open("claude-code");
+    await screen.findByText(/claude-code does not tell purr which models it has/);
+    expect(screen.queryByRole("combobox")).toBeNull();
+  });
+
+  it("has a picker only for what there is, or for what was chosen", async () => {
+    server.options = makeAiOptions({ efforts: [], own: { model: "Small", effort: null } });
+    await open("claude-code");
+    await waitFor(async () => expect(offered(await picker("Model"))).toContain("Large"));
+    expect(screen.queryByRole("combobox", { name: "Effort" })).toBeNull();
+  });
+
+  it("can clear a choice of an agent that tells nothing any more", async () => {
+    server.settings = having("claude-code", { model: "gone" });
+    server.options = { models: [], efforts: [], own: { model: null, effort: null } };
+    await open("claude-code");
+    const model = await picker("Model");
+    await waitFor(() =>
+      expect(offered(model)).toEqual(["claude-code's own setting", "gone (no longer offered)"]),
+    );
+    expect(screen.queryByRole("combobox", { name: "Effort" })).toBeNull();
+  });
+
+  it("has an effort for an API beside its model", async () => {
+    server.settings = having("anthropic", { keySet: true });
+    server.options = makeAiOptions({ own: { model: "anthropic-1", effort: "Medium" } });
+    await open("anthropic");
+    const effort = await picker("Effort");
+    await waitFor(() =>
+      expect(offered(effort)).toEqual(["purr's own choice (Medium)", "Low", "High"]),
+    );
+    server.settings = having("anthropic", { keySet: true, effort: "high" });
+    fireEvent.change(effort, { target: { value: "high" } });
+    await waitFor(async () => expect((await picker("Effort")).value).toBe("high"));
+    expect(server.of("PUT", "settings").at(-1)?.body).toEqual({
+      choices: { anthropic: { effort: "high" } },
+    });
   });
 
   it("removes a key, and saves another model", async () => {

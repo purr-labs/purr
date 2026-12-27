@@ -6,6 +6,7 @@ import {
   type AiAnsweredBy,
   type AiConversation,
   type AiChosenPayload,
+  type AiOptionsPayload,
   type AiPart,
   type AiSettingsPayload,
   type AiTurnRecord,
@@ -49,6 +50,19 @@ export const makeAiSettings = (over: Partial<AiSettingsPayload> = {}): AiSetting
   ...over,
 });
 
+export const makeAiOptions = (over: Partial<AiOptionsPayload> = {}): AiOptionsPayload => ({
+  models: [
+    { id: "small", name: "Small" },
+    { id: "large", name: "Large" },
+  ],
+  efforts: [
+    { id: "low", name: "Low" },
+    { id: "high", name: "High" },
+  ],
+  own: { model: "Small", effort: "Low" },
+  ...over,
+});
+
 /** Claude Code with a model it chose itself, which it has not named. */
 export const BY_CLAUDE: AiAnsweredBy = {
   provider: "claude-code",
@@ -88,6 +102,7 @@ export interface FakeAiServer {
   conversation: AiConversation | null;
   provider: AiChosenPayload;
   settings: AiSettingsPayload;
+  options: AiOptionsPayload;
   /** Answers the next request to `path` with `response` (or fails to), in place of its own. */
   next: (path: string, response: () => Response | Promise<Response>) => void;
   /** Adds records to the running turn; whoever follows it gets them. */
@@ -112,6 +127,7 @@ export const fakeAiServer = (): FakeAiServer => {
     conversation: null,
     provider: CLAUDE,
     settings: makeAiSettings(),
+    options: makeAiOptions(),
     next: (path, response) => void replaced.push({ path, response }),
     send: (...parts) => {
       const turn = server.conversation?.turns.at(-1);
@@ -156,6 +172,7 @@ export const fakeAiServer = (): FakeAiServer => {
     const { conversation } = server;
     if (route === "provider") return json(server.provider);
     if (route === "settings" || route === "key") return json(server.settings);
+    if (route === "options") return json(server.options);
     if (route === "test") return json({ ok: true });
     if (route === "conversations" && method === "POST") {
       server.conversation = makeConversation({ subject: body.subject });

@@ -148,7 +148,7 @@ for (const vendor of ["anthropic", "openai"] as const) {
         model,
         modelName: model,
         effort: "low",
-        effortName: "low",
+        effortName: "Low",
       });
       await ask(session, "Hi?");
       const { output_config, reasoning } = requests[0]?.body ?? {};

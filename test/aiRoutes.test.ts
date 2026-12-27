@@ -13,6 +13,7 @@ import {
   SERVED_IDENTITY_HEADER,
   type AiConversation,
   type AiConversationsPayload,
+  type AiOptionsPayload,
   type AiSettingsPayload,
   type AiStarted,
   type AiTurnRecord,
@@ -585,8 +586,32 @@ void test("a start may name who answers, as a provider this purr knows", async (
     model: "claude-haiku-5-5",
     modelName: "claude-haiku-5-5",
     effort: "low",
-    effortName: "low",
+    effortName: "Low",
   });
+});
+
+void test("what there is to choose is read over HTTP, and why not in purr's words", async (t) => {
+  const { send } = await settingsServer(t, []);
+  const command = fakeAgentCommand("options");
+  await ok(await send("PUT", "settings", { agents: { custom: { command } } }));
+  const refused = await send("GET", "options?provider=custom");
+  assert.equal(refused.status, 400);
+  assert.match(JSON.stringify(await refused.json()), /Confirm the command/);
+  await ok(await send("PUT", "settings", { agents: { custom: { confirmed: command } } }));
+  const read = await ok<AiOptionsPayload>(
+    await send("GET", "options?provider=custom&model=large&again=1"),
+  );
+  assert.deepEqual(
+    read.efforts.map(({ id }) => id),
+    ["low", "high"],
+  );
+  for (const wrong of [
+    "options",
+    "options?provider=someone",
+    "options?provider=custom&model=a%20b",
+  ]) {
+    assert.equal((await send("GET", wrong)).status, 400);
+  }
 });
 
 void test("a command changed in settings stops the answer of the one before", async (t) => {

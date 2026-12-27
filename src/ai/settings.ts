@@ -15,10 +15,12 @@ import {
   AI_EFFORTS,
   AI_VENDORS,
   type AiAgentChange,
+  type AiAgentId,
   type AiAnswerer,
   type AiApiEffort,
   type AiChoice,
   type AiChosenPayload,
+  type AiOptionsPayload,
   type AiProviderId,
   type AiSettingsBody,
   type AiSettingsPayload,
@@ -48,8 +50,9 @@ import {
   type AgentPreset,
 } from "./agents/presets.ts";
 import { programPath } from "./agents/programs.ts";
-import { choiceProblem, isAgent, isProvider, providerId } from "./answerer.ts";
-import { tryProvider, type AiProvider } from "./providers/provider.ts";
+import { choiceProblem, effortName, isAgent, isProvider, providerId } from "./answerer.ts";
+import type { AgentProviderOptions } from "./providers/acp.ts";
+import { ProviderError, tryProvider, type AiProvider } from "./providers/provider.ts";
 import { AiRefusedError } from "./refusal.ts";
 import { traceOf } from "./trace.ts";
 
@@ -72,6 +75,11 @@ export interface AiSettings {
    * this purr does not know. It starts and looks for nothing.
    */
   whyNot(provider: string): string | null;
+  /**
+   * What there is to choose for a provider: its models, and the efforts of `model` or else of its
+   * own. An agent is started to find out, once; `again` starts it again.
+   */
+  options(provider: AiProviderId, model: string | null, again: boolean): Promise<AiOptionsPayload>;
   /** Asks a provider one short question, chosen or not. */
   test(provider: AiProviderId, expected?: string): Promise<AiTestResult>;
 }
@@ -368,17 +376,16 @@ export const createAiSettings = (
   const agentPath = (): Promise<string> =>
     (path ??= options.path?.() ?? programPath(options.desktop ?? false));
 
-  const agentOf = async (
+  const agentOf = (
     preset: AgentPreset,
     command: string,
     choice: Pick<AiAnswerer, "model" | "effort">,
-  ): Promise<AiProvider> => {
-    const { agentProvider } = await import("./providers/acp.ts");
+  ): AgentProviderOptions => {
     const stands = (): boolean => {
       const settings = saved();
       return commandOf(settings, preset) === command && whyNotStart(settings, preset) === null;
     };
-    return agentProvider({
+    return {
       name: preset.name,
       signIn: preset.signIn,
       stands,
@@ -392,7 +399,45 @@ export const createAiSettings = (
       slowTools: preset.slowTools ?? false,
       idle,
       ...choice,
-    });
+    };
+  };
+
+  /** What each agent told of its options, by the model asked about, for the command it had then. */
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: finding out starts a program; one command an agent, dropped when it is another or on request
+  const told = new Map<
+    AiAgentId,
+    { command: string; by: Map<string | null, Promise<AiOptionsPayload>> }
+  >();
+
+  const agentTells = (
+    preset: AgentPreset,
+    command: string,
+    model: string | null,
+    again: boolean,
+  ): Promise<AiOptionsPayload> => {
+    let known = told.get(preset.id);
+    if (known === undefined || known.command !== command || again) {
+      known = { command, by: new Map() };
+      told.set(preset.id, known);
+    }
+    const { by } = known;
+    const asked = by.get(model);
+    if (asked !== undefined) return asked;
+    const reading = (async () => {
+      try {
+        const { agentOptions } = await import("./providers/acp.ts");
+        const choice = { model: null, effort: null };
+        // It bounds itself how long it takes to start.
+        const { signal } = new AbortController();
+        return await agentOptions(agentOf(preset, command, choice), model, signal);
+      } catch (error) {
+        by.delete(model);
+        console.error("purr: reading an agent's options failed:", traceOf(error));
+        throw error instanceof ProviderError ? new BadRequest(error.message) : error;
+      }
+    })();
+    by.set(model, reading);
+    return reading;
   };
 
   /**
@@ -406,7 +451,8 @@ export const createAiSettings = (
     if (!isAgent(provider)) return await vendorOf(provider, { model, effort }, settings);
     const preset = presetOf(provider);
     if (whyNotStart(settings, preset) !== null) return null;
-    return await agentOf(preset, commandOf(settings, preset), { model, effort });
+    const { agentProvider } = await import("./providers/acp.ts");
+    return agentProvider(agentOf(preset, commandOf(settings, preset), { model, effort }));
   };
 
   const vendorOf = async (
@@ -566,6 +612,19 @@ export const createAiSettings = (
         await clean();
       }),
     provider: async (answerer) => await providerOf(filled(answerer), saved()),
+    options: async (id, model, again) => {
+      if (!isAgent(id)) {
+        const models = API_PROVIDERS[id].models.map((name) => ({ id: name, name }));
+        const efforts = AI_EFFORTS.map((effort) => ({ id: effort, name: effortName(effort) }));
+        const own = { model: models[0]?.name ?? null, effort: effortName(API_EFFORT) };
+        return { models, efforts, own };
+      }
+      const settings = saved();
+      const problem = whyNotAsk(settings, id) ?? choiceProblem(id, { model });
+      if (problem !== null) throw new BadRequest(problem);
+      const preset = presetOf(id);
+      return await agentTells(preset, commandOf(settings, preset), model, again);
+    },
     test: async (id, expected) => {
       const settings = saved();
       const problem = whyNotTry(settings, id, expected);

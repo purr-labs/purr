@@ -97,6 +97,7 @@ export const settingsFor = (ai: FakeAi): AiSettings => {
     setKey: fixed,
     removeKey: fixed,
     provider: async () => ai.provider,
+    options: fixed,
     test: fixed,
   };
 };

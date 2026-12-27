@@ -4,6 +4,7 @@ import { getAccountRevision, revisionOfPr } from "../api.ts";
 
 import type {
   ArtifactSearchBody,
+  AiProviderId,
   DependencyChangeItem,
   LineHistoryStart,
   PrInvolvement,
@@ -1720,6 +1721,9 @@ export const browsePrefix = ["global", "browse"] as const;
 /** Who answers AI questions, and the settings that say so: this machine's, whatever the account. */
 export const aiProviderKey = () => ["global", "ai", "provider"] as const;
 export const aiSettingsKey = () => ["global", "ai", "settings"] as const;
+/** What there is to choose for a provider, as the command that starts it now tells. */
+export const aiOptionsKey = (provider: AiProviderId, command: string, model: string | null) =>
+  ["global", "ai", "options", provider, command, model] as const;
 /** The mutations that change those settings, which no account's reset ends. */
 export const aiSettingsWriteKey = () => [...aiSettingsKey(), "write"] as const;
 export const isAiSettingsWriteKey = (key: readonly unknown[] | undefined): boolean =>

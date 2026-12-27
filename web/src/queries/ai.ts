@@ -5,6 +5,7 @@ import { createContext, useContext, useMemo } from "react";
 import {
   experimental_streamedQuery,
   hashKey,
+  keepPreviousData,
   useMutation,
   useMutationState,
   useQuery,
@@ -21,7 +22,9 @@ import {
   type AiConversation,
   type AiConversationsPayload,
   type AiKeyBody,
+  type AiOptionsPayload,
   type AiProviderBody,
+  type AiProviderId,
   type AiSettingsBody,
   type AiSettingsPayload,
   type AiStartBody,
@@ -56,6 +59,7 @@ import { defineQuery, type QueryDef, type StreamDef } from "./define.ts";
 import {
   aiConversationKey,
   aiConversationsKey,
+  aiOptionsKey,
   aiProviderKey,
   aiSettingsKey,
   aiSettingsWriteKey,
@@ -105,6 +109,50 @@ const aiSettingsQuery = (): QueryDef<
 
 export const useAiSettings = (): UseQueryResult<AiSettingsPayload> => useQuery(aiSettingsQuery());
 
+const optionsPath = (provider: AiProviderId, model: string | null): string => {
+  const asked = new URLSearchParams({ provider, ...(model === null ? {} : { model }) });
+  return `/api/ai/options?${asked.toString()}`;
+};
+
+/**
+ * What there is to choose for `provider`, started by `command`: its models, and the efforts of
+ * `model`. For an agent that is started to find out, so only once the reader looks at it.
+ */
+export const aiOptionsQuery = (
+  provider: AiProviderId,
+  command: string,
+  model: string | null,
+): QueryDef<AiOptionsPayload, DefaultError, ReturnType<typeof aiOptionsKey>> =>
+  defineQuery({
+    class: "on-demand",
+    account: "local",
+    queryKey: aiOptionsKey(provider, command, model),
+    queryFn: ({ signal }) => api<AiOptionsPayload>(optionsPath(provider, model), { signal }),
+  });
+
+export const useAiOptions = (
+  provider: AiProviderId,
+  command: string,
+  model: string | null,
+): UseQueryResult<AiOptionsPayload> =>
+  // The models stay while the efforts of another one are read.
+  useQuery({ ...aiOptionsQuery(provider, command, model), placeholderData: keepPreviousData });
+
+/** Has the agent say again what there is to choose, as after an update of it. */
+export const useLookAgain = (
+  provider: AiProviderId,
+  command: string,
+  model: string | null,
+): UseMutationResult<AiOptionsPayload, Error, void> => {
+  const client = useQueryClient();
+  return useMutation({
+    networkMode: "always",
+    mutationFn: () => api<AiOptionsPayload>(`${optionsPath(provider, model)}&again=1`),
+    onSuccess: (options) =>
+      client.setQueryData(aiOptionsQuery(provider, command, model).queryKey, options),
+  });
+};
+
 export type AiSettingsChange =
   | { kind: "settings"; body: AiSettingsBody }
   | { kind: "key"; provider: AiVendor; take: () => string }
@@ -152,7 +200,10 @@ export const useChangeAiSettings = (): UseMutationResult<
       // held up for as long. An answer being followed hears by itself how it ends.
       void client.invalidateQueries({
         predicate: ({ queryKey, meta }) =>
-          isArea(queryKey, "ai") && queryKey[2] !== "settings" && meta?.stream !== true,
+          isArea(queryKey, "ai") &&
+          queryKey[2] !== "settings" &&
+          queryKey[2] !== "options" &&
+          meta?.stream !== true,
       });
     },
     // What is shown may not be what is set.

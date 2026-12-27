@@ -16,6 +16,7 @@ import {
 import { createAnthropicChat } from "@tanstack/ai-anthropic";
 import { createOpenaiChat, OPENAI_CHAT_MODELS } from "@tanstack/ai-openai";
 
+import { effortName } from "../answerer.ts";
 import {
   ProviderError,
   type AiProvider,
@@ -277,7 +278,7 @@ const openSession = (
 
   return {
     turn,
-    answering: () => ({ model, modelName: model, effort, effortName: effort }),
+    answering: () => ({ model, modelName: model, effort, effortName: effortName(effort) }),
     held: () => held,
     close: async () => {},
   };

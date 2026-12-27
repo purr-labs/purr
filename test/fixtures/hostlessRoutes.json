@@ -3,6 +3,7 @@
     "DELETE /api/ai/key",
     "DELETE /api/auth/device",
     "GET /api/activity",
+    "GET /api/ai/options",
     "GET /api/ai/provider",
     "GET /api/ai/settings",
     "GET /api/auth",
@@ -3629,6 +3630,34 @@
       }
     },
     "DELETE /api/ai/key": {
+      "signed in": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "absent",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      },
+      "signed out": {
+        "from no page of purr's": {
+          "status": 403,
+          "accountRevision": "absent",
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "values": {},
+          "code": "ai-unknown-page",
+          "error": "To use AI, open purr from the app, or at the link it shows in the terminal"
+        }
+      }
+    },
+    "GET /api/ai/options": {
       "signed in": {
         "from no page of purr's": {
           "status": 403,
