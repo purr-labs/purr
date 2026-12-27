@@ -294,8 +294,12 @@ export type ChangeRouteMeta = Omit<ChangeRouteEntry, "github" | "local" | "unser
 const ASSET_TAIL = /^asset\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
 /** `GET /api/pr/<change>/artifact-frame/:token`: an HTML artifact's sandboxed frame document. */
 const ARTIFACT_FRAME_TAIL = /^artifact-frame\/([A-Za-z0-9_.-]{1,2048})$/;
+/** An artifact's key, as an artifact content route names it. */
+const ARTIFACT_KEY = "([0-9A-Za-z_-]{1,64})";
 /** `GET /api/pr/<change>/artifacts/:key/content`: one artifact version's content. */
-const ARTIFACT_CONTENT_TAIL = /^artifacts\/([0-9A-Za-z_-]{1,64})\/content$/;
+const ARTIFACT_CONTENT_TAIL = new RegExp(`^artifacts/${ARTIFACT_KEY}/content$`);
+/** The same route where it ends a request's path: its handler is given no captures. */
+export const ARTIFACT_CONTENT_PATH_END = new RegExp(`/artifacts/${ARTIFACT_KEY}/content$`);
 /** `…/repo/:owner/:repo/<tail>`: a repo route's read (`REPOS_PATH`), scoped to a change. */
 const REPO_TAIL = /^repo\/([\w.-]+)\/([\w.-]+)\/(.+)$/;
 

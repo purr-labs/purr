@@ -1,7 +1,8 @@
 // The table of change routes: what each route needs and which providers' paths serve it, in the
-// order they are tried, compared with test/fixtures/changeRoutes.json; how a request's method
-// and tail find a route; and the handler tables a server refuses to start with. The fixture was
-// recorded from a running server: never record it again to make a move of handlers pass.
+// order they are tried, compared with test/fixtures/changeRoutes.json; how each is admitted,
+// compared with test/fixtures/changeRouteAdmission.json; how a request's method and tail find a
+// route; and the handler tables a server refuses to start with. The fixtures were recorded from
+// a running server and from its table: never record them again to make a move of handlers pass.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -17,9 +18,8 @@ import {
 import { changeRoutesOf } from "../src/server.ts";
 import { startWith } from "./helpers/multiAccountServer.ts";
 
-const RECORDED: unknown = JSON.parse(
-  readFileSync(new URL("fixtures/changeRoutes.json", import.meta.url), "utf8"),
-);
+const recorded = (name: string): unknown =>
+  JSON.parse(readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8"));
 
 const NO_PROVIDERS: ReadonlySet<string> = new Set();
 
@@ -37,7 +37,20 @@ void test("a server serves the recorded routes, each with its needs and the path
   const census = changeRoutesOf(server);
   assert.equal(census?.length, 102);
   // As JSON, as the fixture is: a field a route does not have is left out.
-  assert.deepEqual(JSON.parse(JSON.stringify(census)), RECORDED);
+  assert.deepEqual(JSON.parse(JSON.stringify(census)), recorded("changeRoutes.json"));
+});
+
+void test("each route is admitted as recorded", () => {
+  const admitted = Object.entries<ChangeRouteMeta>(CHANGE_ROUTES).map(([key, meta]) => {
+    const { mutation, write, scopedRead, quiet, lease, identityFree } = meta;
+    const validate = meta.validate === undefined ? undefined : true;
+    return [key, { mutation, write, scopedRead, quiet, lease, identityFree, validate }];
+  });
+  assert.equal(admitted.length, 102);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(Object.fromEntries(admitted))),
+    recorded("changeRouteAdmission.json"),
+  );
 });
 
 void test("a neutral handler serves a route on both paths, any other only on its own", () => {

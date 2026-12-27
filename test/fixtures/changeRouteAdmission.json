@@ -1,0 +1,234 @@
+{
+  "GET review/ops/:id": {
+    "identityFree": true
+  },
+  "POST recover": {},
+  "POST :provider/:operation": {},
+  "POST asset-urls": {
+    "scopedRead": true
+  },
+  "GET asset/:token": {
+    "scopedRead": true
+  },
+  "GET artifact-frame/:token": {
+    "scopedRead": true
+  },
+  "GET repo/:owner/:repo/*": {
+    "scopedRead": true,
+    "validate": true,
+    "quiet": true
+  },
+  "POST repo/:owner/:repo/*": {
+    "scopedRead": true,
+    "validate": true,
+    "quiet": true
+  },
+  "GET user/:login": {
+    "scopedRead": true
+  },
+  "PATCH notes/:id": {},
+  "DELETE notes/:id": {},
+  "GET line-history": {
+    "scopedRead": true
+  },
+  "GET raw": {
+    "scopedRead": true
+  },
+  "GET acting": {},
+  "PUT acting": {},
+  "DELETE acting/remembered": {},
+  "POST attachments": {
+    "lease": true
+  },
+  "GET merge": {},
+  "GET merge/operations": {},
+  "POST merge/ack": {},
+  "GET session": {},
+  "GET commit-checks": {},
+  "GET diff": {},
+  "GET patch": {},
+  "GET shape": {},
+  "POST diff/bulk": {},
+  "GET moves": {},
+  "GET moves/compare": {},
+  "GET moves/since-review": {},
+  "GET moves/since-review/compare": {},
+  "GET range": {},
+  "GET blame": {},
+  "GET linemap": {},
+  "GET lines": {
+    "quiet": true
+  },
+  "GET highlight": {
+    "quiet": true
+  },
+  "POST highlight/bulk": {
+    "quiet": true
+  },
+  "POST highlight/snippets": {},
+  "GET symbols": {},
+  "GET definition": {},
+  "GET rabbit-hole": {},
+  "GET history": {},
+  "GET blob": {},
+  "GET commit": {},
+  "GET commit/next": {},
+  "GET commit/diff": {},
+  "GET search": {
+    "quiet": true
+  },
+  "POST reviewed": {
+    "write": true
+  },
+  "POST reviewed/bulk": {
+    "write": true
+  },
+  "POST review/undo": {
+    "write": true
+  },
+  "GET sync-status": {},
+  "GET review": {},
+  "POST review/comments": {
+    "mutation": "github",
+    "write": true
+  },
+  "PATCH review/comments": {
+    "mutation": "github",
+    "write": true
+  },
+  "DELETE review/comments": {
+    "mutation": "github",
+    "write": true
+  },
+  "POST review/replies": {
+    "mutation": "github",
+    "write": true
+  },
+  "POST review/resolve": {
+    "mutation": "github",
+    "write": true
+  },
+  "POST review/unresolve": {
+    "mutation": "github",
+    "write": true
+  },
+  "POST review/reactions": {
+    "mutation": "github",
+    "write": true
+  },
+  "POST review/body": {
+    "mutation": "github",
+    "write": true
+  },
+  "POST review/submit": {
+    "mutation": "github",
+    "write": true
+  },
+  "DELETE review": {
+    "mutation": "github",
+    "write": true
+  },
+  "POST review/conversation": {
+    "mutation": "github",
+    "write": true
+  },
+  "PATCH review/conversation": {
+    "mutation": "github",
+    "write": true
+  },
+  "DELETE review/conversation": {
+    "mutation": "github",
+    "write": true
+  },
+  "PATCH review/reviews": {
+    "mutation": "github",
+    "write": true
+  },
+  "POST outbox/adopt": {
+    "mutation": "github",
+    "write": true
+  },
+  "POST outbox/discard": {
+    "mutation": "purr",
+    "write": true
+  },
+  "POST outbox/requeue": {
+    "mutation": "github",
+    "write": true
+  },
+  "GET review/description": {},
+  "PATCH review/description": {
+    "mutation": "github",
+    "write": true
+  },
+  "POST refresh": {},
+  "GET status": {},
+  "GET checks": {},
+  "GET annotations": {},
+  "GET dependencies": {},
+  "GET artifacts": {},
+  "GET artifacts/newest": {},
+  "POST artifacts/search": {
+    "scopedRead": true
+  },
+  "POST artifacts/load": {
+    "scopedRead": true
+  },
+  "GET artifacts/:key/content": {
+    "scopedRead": true
+  },
+  "GET dependency-insight": {},
+  "POST dependency-screen": {},
+  "POST merge": {
+    "mutation": "github"
+  },
+  "POST merge/delete-branch": {
+    "mutation": "github"
+  },
+  "POST merge/enable-auto": {
+    "mutation": "github"
+  },
+  "POST merge/disable-auto": {
+    "mutation": "github"
+  },
+  "POST merge/dequeue": {
+    "mutation": "github"
+  },
+  "POST merge/update-branch": {
+    "mutation": "github"
+  },
+  "POST merge/rebase-stack": {
+    "mutation": "github"
+  },
+  "POST review/reviewers/request": {
+    "mutation": "github"
+  },
+  "POST review/reviewers": {
+    "mutation": "github"
+  },
+  "DELETE review/reviewers": {
+    "mutation": "github"
+  },
+  "POST review/assignees": {
+    "mutation": "github"
+  },
+  "POST review/draft": {
+    "mutation": "github"
+  },
+  "POST review/state": {
+    "mutation": "github"
+  },
+  "DELETE review/assignees": {
+    "mutation": "github"
+  },
+  "GET mentionable": {},
+  "GET notes": {},
+  "POST notes": {},
+  "GET marks": {},
+  "POST marks/batch": {
+    "write": true
+  },
+  "POST marks": {
+    "write": true
+  }
+}

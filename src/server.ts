@@ -16,6 +16,7 @@ import {
   type PrOwners,
 } from "./prOwners.ts";
 import {
+  ARTIFACT_CONTENT_PATH_END,
   CHANGE_ROUTES,
   changeRouteCensus,
   commentModeOf,
@@ -2788,9 +2789,7 @@ export const mentionParticipants = async (
 const USER_PATH = /^\/api\/user\/([^/]+)$/;
 /** A local change's frame tokens' incarnation: it has no binding. */
 const LOCAL_FRAME_INCARNATION = "local";
-/** An artifact content route's tail (`ARTIFACT_CONTENT_TAIL`) where it ends a request's path. */
-const ARTIFACT_CONTENT_PATH_END = /\/artifacts\/([0-9A-Za-z_-]{1,64})\/content$/;
-/** An artifact's key, as those tails hold it. */
+/** An artifact's key, as its content route names it. */
 const ARTIFACT_KEY = /^[0-9A-Za-z_-]{1,64}$/;
 /** An artifact version's fingerprint, as the server mints it (`artifactFingerprint`). */
 const ARTIFACT_FINGERPRINT = /^[A-Za-z0-9_-]{22}$/;
@@ -4345,8 +4344,8 @@ export const pollerOf = (server: Server): import("./poller.ts").Poller | undefin
   serverPollers.get(server);
 
 /**
- * Every route a running server names a change on: the entries of the one table its dispatch
- * reads (for test use only).
+ * Every route a running server names a change on, and which paths its handler tables serve each
+ * on (for test use only).
  */
 export const changeRoutesOf = (server: Server): readonly ChangeRouteCensus[] | undefined =>
   serverChangeRoutes.get(server);
