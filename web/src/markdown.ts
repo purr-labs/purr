@@ -964,8 +964,6 @@ interface MarkdownParserOptions {
   recognizeCompare?: boolean;
   /** Mark each block with its source lines (`SOURCE_BLOCK_ATTR`). */
   sourceBlocks?: boolean;
-  /** Links lead nowhere: the text is still being written, and with it where they lead. */
-  unfinished?: boolean;
   /**
    * Parse `[^1]` footnotes (default on). The rendered file diff turns this off:
    * it shows each block at its own source lines, where a footnote would link to
@@ -1232,18 +1230,6 @@ const sourceBlocksPlugin = (md: MarkdownItInstance): void => {
   };
 };
 
-const withoutAddresses = (md: MarkdownItInstance): void => {
-  md.core.ruler.push("without_addresses", (state) => {
-    for (const { children } of state.tokens) {
-      for (const token of children ?? []) {
-        if (token.type === "link_open") {
-          token.attrs = (token.attrs ?? []).filter(([name]) => name !== "href");
-        }
-      }
-    }
-  });
-};
-
 export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownItInstance => {
   const isFileMode = options.mode === "file";
   const md = new MarkdownIt({
@@ -1349,8 +1335,6 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
   if (options.labelVideoLinks) labelVideoLinksPlugin(md);
   if (options.recognizeCompare) comparePairPlugin(md);
   if (options.sourceBlocks) sourceBlocksPlugin(md);
-  // Last, so that it finds every link that was made.
-  if (options.unfinished) md.use(withoutAddresses);
 
   return md;
 };
@@ -1388,7 +1372,6 @@ const renderComment = (
     labelVideoLinks: blockOptions.labelVideoLinks,
     recognizeCompare: blockOptions.recognizeCompare,
     sourceBlocks: blockOptions.sourceBlocks,
-    unfinished: blockOptions.unfinished,
   });
   // Raw-HTML decoration rides the sanitizer's element walk (see
   // `decorateRawElement`), so there is no second parse of the document here.
@@ -1405,9 +1388,10 @@ const renderComment = (
     // would otherwise end in stray whitespace that lands inside whatever element
     // the caller injects it into — visible as a trailing blank in `textContent`
     // and as an extra space where a comment abuts adjacent chrome.
-    const html = sanitizeHtml(untrustedHtml, (element) =>
-      decorateRawElement(element, resolveImageUrl, resolveMention, undefined, false),
-    ).trim();
+    const html = sanitizeHtml(untrustedHtml, (element) => {
+      decorateRawElement(element, resolveImageUrl, resolveMention, undefined, false);
+      if (blockOptions.unfinished && element.tagName === "A") element.removeAttribute("href");
+    }).trim();
     if (env.compareImages === undefined) return { html, fences };
     const compare = comparePairOf(env.compareImages);
     if (compare) return { html, fences, compare, compareFound: true };
@@ -1450,7 +1434,7 @@ export interface MarkdownBlockOptions {
   recognizeCompare?: boolean;
   /** See `MarkdownParserOptions.sourceBlocks`. */
   sourceBlocks?: boolean;
-  /** See `MarkdownParserOptions.unfinished`. */
+  /** Links lead nowhere: the text is still being written, and with it where they lead. */
   unfinished?: boolean;
 }
 

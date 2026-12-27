@@ -157,6 +157,23 @@ describe("an explanation", () => {
     await waitFor(() => expect(highlights()).toBe(1));
   });
 
+  it("never takes what it still showed for all of it, as the last words come with the end", async () => {
+    await asking();
+    await send({ kind: "text", text: "See https://a.example/pr/1" });
+    await screen.findByText("https://a.example/pr/1");
+    const led: string[] = [];
+    const watching = new MutationObserver(() => {
+      for (const link of document.querySelectorAll("[data-ask-panel] a[href]")) {
+        led.push(link.getAttribute("href") ?? "");
+      }
+    });
+    watching.observe(document.body, { childList: true, subtree: true });
+    await send({ kind: "text", text: "23" }, { kind: "end", outcome: "done" });
+    await screen.findByRole("link");
+    watching.disconnect();
+    expect(new Set(led)).toEqual(new Set(["https://a.example/pr/123"]));
+  });
+
   it("goes on after a lost connection from where it was, with nothing twice", async () => {
     await asking();
     await send({ kind: "text", text: "One.\n\n" }, { kind: "text", text: "Two.\n\nThr" });

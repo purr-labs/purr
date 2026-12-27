@@ -110,8 +110,10 @@ const Said = ({
   incarnation: string | null;
   codeLinks: CodeLinks;
 }): ReactNode => {
-  const shown = useDeferredValue(text);
-  const blocks = useMemo(() => markdownBlocks(shown, whole), [shown, whole]);
+  // As one, so that what is shown is not taken for all of it before the rest is there.
+  const said = useMemo(() => ({ text, whole }), [text, whole]);
+  const shown = useDeferredValue(said);
+  const blocks = useMemo(() => markdownBlocks(shown.text, shown.whole), [shown]);
   return blocks.map((block, index) => (
     // oxlint-disable-next-line react/no-array-index-key -- blocks are only ever added at the end
     <Block key={index} {...block} incarnation={incarnation} codeLinks={codeLinks} />

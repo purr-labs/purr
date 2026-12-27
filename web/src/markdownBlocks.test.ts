@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { markdownBlocks } from "./markdown.ts";
+import { markdownBlock, markdownBlocks } from "./markdown.ts";
 
 const shown = (text: string, whole: boolean): string[] =>
   markdownBlocks(text, whole).map((block) => block.text);
@@ -47,6 +47,23 @@ describe("markdownBlocks", () => {
     expect(unfinished("One.\n\nTwo")).toEqual([false, true]);
     expect(unfinished("One.\n\nTwo", true)).toEqual([false, false]);
     expect(unfinished("One.\n\n| a")).toEqual([false]);
+  });
+
+  it("has no link that leads anywhere in what is still being written", () => {
+    const text = `[a](https://a.example/) https://b.example/ <a href="https://c.example/">c</a>[^1]
+
+[^1]: Note.`;
+    const linksIn = (unfinished: boolean): (string | null)[] => {
+      const { html } = markdownBlock(text, "x", undefined, undefined, undefined, undefined, {
+        unfinished,
+      });
+      const { body } = new DOMParser().parseFromString(html, "text/html");
+      return [...body.querySelectorAll("a")].map((link) => link.getAttribute("href"));
+    };
+    const whole = linksIn(false);
+    expect(whole.length).toBeGreaterThan(3);
+    expect(whole).not.toContain(null);
+    expect(linksIn(true)).toEqual(whole.map(() => null));
   });
 
   it("leaves out what cannot be shown by half until it is done", () => {
