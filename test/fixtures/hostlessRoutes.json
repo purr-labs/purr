@@ -1,0 +1,3063 @@
+{
+  "routes": [
+    "DELETE /api/auth/device",
+    "GET /api/activity",
+    "GET /api/auth",
+    "GET /api/auth/gh-accounts",
+    "GET /api/boot",
+    "GET /api/connectivity",
+    "GET /api/events",
+    "GET /api/mermaid-frame",
+    "GET /api/prs/browse",
+    "GET /api/prs/identity",
+    "GET /api/prs/recent",
+    "GET /api/prs/search",
+    "GET /api/storage",
+    "GET /api/ui-state",
+    "GET /api/usage",
+    "GET /api/whitespace-mode",
+    "POST /api/auth/confirm",
+    "POST /api/auth/device",
+    "POST /api/auth/gh",
+    "POST /api/auth/identities/activate",
+    "POST /api/auth/identities/load",
+    "POST /api/auth/identities/profile",
+    "POST /api/auth/identities/reach-refresh",
+    "POST /api/auth/identities/remove",
+    "POST /api/auth/keychain-retry",
+    "POST /api/auth/sign-out",
+    "POST /api/auth/token",
+    "POST /api/pr/open",
+    "POST /api/prs/resolve",
+    "POST /api/storage/gc",
+    "POST /api/storage/import",
+    "POST /api/usage/notice",
+    "PUT /api/presence",
+    "PUT /api/storage/policy",
+    "PUT /api/ui-state/global",
+    "PUT /api/ui-state/session",
+    "PUT /api/usage",
+    "PUT /api/whitespace-mode"
+  ],
+  "answers": {
+    "GET /api/boot": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "currentRepo": "string",
+            "device": "null",
+            "historyPolicy": "string",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "initialPr": "null",
+            "launchError": "null",
+            "localChanges": "array",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "viewer": "string",
+            "webOrigin": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "currentRepo": "null",
+            "device": "null",
+            "historyPolicy": "string",
+            "host": "string",
+            "identities": "array",
+            "initialPr": "null",
+            "launchError": "null",
+            "localChanges": "array",
+            "login": "null",
+            "reason": "string",
+            "revision": "string",
+            "source": "null",
+            "state": "string",
+            "viewer": "null",
+            "webOrigin": "string"
+          }
+        }
+      }
+    },
+    "GET /api/auth": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities": "array",
+            "login": "null",
+            "reason": "string",
+            "revision": "string",
+            "source": "null",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        }
+      },
+      "two identities": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "anyCanAct": "boolean",
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "subjects.github[]": "string",
+            "webOrigin": "string",
+            "you[]": "string"
+          }
+        }
+      }
+    },
+    "POST /api/auth/keychain-retry": {
+      "signed in": {
+        "no body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities": "array",
+            "login": "null",
+            "reason": "string",
+            "revision": "string",
+            "source": "null",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities": "array",
+            "login": "null",
+            "reason": "string",
+            "revision": "string",
+            "source": "null",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        }
+      }
+    },
+    "POST /api/auth/device": {
+      "signed in": {
+        "no body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "expiresIn": "number",
+            "flowId": "string",
+            "userCode": "string",
+            "verificationUri": "string"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "expiresIn": "number",
+            "flowId": "string",
+            "userCode": "string",
+            "verificationUri": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "expiresIn": "number",
+            "flowId": "string",
+            "userCode": "string",
+            "verificationUri": "string"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "expiresIn": "number",
+            "flowId": "string",
+            "userCode": "string",
+            "verificationUri": "string"
+          }
+        }
+      }
+    },
+    "DELETE /api/auth/device": {
+      "signed in": {
+        "no body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "ok": "boolean"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "ok": "boolean"
+          }
+        }
+      },
+      "signed out": {
+        "no body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "ok": "boolean"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "ok": "boolean"
+          }
+        }
+      }
+    },
+    "GET /api/auth/gh-accounts": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "accounts[].active": "boolean",
+            "accounts[].name": "string",
+            "installed": "boolean",
+            "supported": "boolean"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "accounts[].active": "boolean",
+            "accounts[].name": "string",
+            "installed": "boolean",
+            "supported": "boolean"
+          }
+        }
+      }
+    },
+    "POST /api/auth/gh": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "replaced.source": "string",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "gh-account-unknown",
+          "error": "GitHub CLI has no account by that name"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "replaced": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "gh-account-unknown",
+          "error": "GitHub CLI has no account by that name"
+        }
+      }
+    },
+    "POST /api/auth/token": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "string",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "replaced.source": "string",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { token: string }"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "string",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "replaced": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { token: string }"
+        }
+      }
+    },
+    "POST /api/auth/identities/activate": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 409,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string",
+            "message": "string"
+          },
+          "code": "account-changed",
+          "error": "Your GitHub account changed while signing in — try again."
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      },
+      "two identities": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "anyCanAct": "boolean",
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "subjects.github[]": "string",
+            "webOrigin": "string",
+            "you[]": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      }
+    },
+    "POST /api/auth/identities/remove": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities": "array",
+            "login": "null",
+            "reason": "string",
+            "revision": "string",
+            "source": "null",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities": "array",
+            "login": "null",
+            "reason": "string",
+            "revision": "string",
+            "source": "null",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      },
+      "two identities": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      }
+    },
+    "POST /api/auth/identities/reach-refresh": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 409,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string",
+            "message": "string"
+          },
+          "code": "account-changed",
+          "error": "Your GitHub account changed while signing in — try again."
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      },
+      "two identities": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "anyCanAct": "boolean",
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "subjects.github[]": "string",
+            "webOrigin": "string",
+            "you[]": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      }
+    },
+    "POST /api/auth/identities/load": {
+      "signed in": {
+        "valid body": {
+          "status": 404,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "no identity to load"
+        },
+        "{}": {
+          "status": 404,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "no identity to load"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 404,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "no identity to load"
+        },
+        "{}": {
+          "status": 404,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "no identity to load"
+        }
+      },
+      "two identities": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "anyCanAct": "boolean",
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "subjects.github[]": "string",
+            "webOrigin": "string",
+            "you[]": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      }
+    },
+    "POST /api/auth/identities/profile": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 409,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string",
+            "message": "string"
+          },
+          "code": "account-changed",
+          "error": "Your GitHub account changed while signing in — try again."
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      },
+      "two identities": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "anyCanAct": "boolean",
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "subjects.github[]": "string",
+            "webOrigin": "string",
+            "you[]": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      }
+    },
+    "POST /api/auth/confirm": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 409,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string",
+            "message": "string"
+          },
+          "code": "account-changed",
+          "error": "Your GitHub account changed while signing in — try again."
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      },
+      "two identities": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "anyCanAct": "boolean",
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities[].color": "string",
+            "identities[].confirmed": "boolean",
+            "identities[].identityKey": "string",
+            "identities[].label": "null",
+            "identities[].login": "string",
+            "identities[].source": "string",
+            "identities[].status": "string",
+            "login": "string",
+            "reason": "null",
+            "revision": "string",
+            "source": "string",
+            "state": "string",
+            "subjects.github[]": "string",
+            "webOrigin": "string",
+            "you[]": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "code": "string",
+            "error": "string"
+          },
+          "code": "invalid-body",
+          "error": "expected { identityKey: string }"
+        }
+      }
+    },
+    "POST /api/auth/sign-out": {
+      "signed in": {
+        "no body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities": "array",
+            "login": "null",
+            "reason": "string",
+            "revision": "string",
+            "source": "null",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities": "array",
+            "login": "null",
+            "reason": "string",
+            "revision": "string",
+            "source": "null",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities": "array",
+            "login": "null",
+            "reason": "string",
+            "revision": "string",
+            "source": "null",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "appAvailable": "boolean",
+            "capabilities.artifacts": "boolean",
+            "capabilities.assignees": "boolean",
+            "capabilities.attachments": "boolean",
+            "capabilities.autoMerge": "boolean",
+            "capabilities.batchedReview": "boolean",
+            "capabilities.ciAnnotations": "boolean",
+            "capabilities.closeReopen": "boolean",
+            "capabilities.commitChecks": "boolean",
+            "capabilities.draftEdits": "boolean",
+            "capabilities.draftState": "boolean",
+            "capabilities.merge": "boolean",
+            "capabilities.mergeQueue": "boolean",
+            "capabilities.nativeStacks": "boolean",
+            "capabilities.people": "boolean",
+            "capabilities.reactions": "boolean",
+            "capabilities.reviewEdits": "boolean",
+            "capabilities.reviewRequests": "boolean",
+            "capabilities.reviewedFiles": "boolean",
+            "capabilities.updateFromBase": "boolean",
+            "confirmed": "boolean",
+            "credentialStorage": "null",
+            "device": "null",
+            "host": "string",
+            "identities": "array",
+            "login": "null",
+            "reason": "string",
+            "revision": "string",
+            "source": "null",
+            "state": "string",
+            "webOrigin": "string"
+          }
+        }
+      }
+    },
+    "GET /api/mermaid-frame": {
+      "signed in": {
+        "built": {
+          "status": 200,
+          "accountRevision": true,
+          "contentType": "text/html; charset=utf-8"
+        },
+        "not built": {
+          "status": 503,
+          "accountRevision": true,
+          "contentType": "text/plain; charset=utf-8"
+        }
+      },
+      "signed out": {
+        "built": {
+          "status": 200,
+          "accountRevision": true,
+          "contentType": "text/html; charset=utf-8"
+        },
+        "not built": {
+          "status": 503,
+          "accountRevision": true,
+          "contentType": "text/plain; charset=utf-8"
+        }
+      }
+    },
+    "GET /api/connectivity": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "lastSync": "null",
+            "online": "boolean",
+            "outboxCount": "number",
+            "since": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "lastSync": "null",
+            "online": "boolean",
+            "outboxCount": "number",
+            "since": "string"
+          }
+        }
+      }
+    },
+    "GET /api/events": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "contentType": "text/event-stream",
+          "cacheControl": "no-cache"
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "contentType": "text/event-stream",
+          "cacheControl": "no-cache"
+        }
+      }
+    },
+    "PUT /api/presence": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "ok": "boolean"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "window must be a non-empty string of at most 100 characters"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "ok": "boolean"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "window must be a non-empty string of at most 100 characters"
+        }
+      }
+    },
+    "GET /api/ui-state": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "global": "object",
+            "prs": "object",
+            "session": "object"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "global": "object",
+            "prs": "object",
+            "session": "object"
+          }
+        }
+      }
+    },
+    "GET /api/whitespace-mode": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "mode": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "mode": "string"
+          }
+        }
+      }
+    },
+    "PUT /api/whitespace-mode": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "mode": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "mode must be \"shown\" or \"hidden\""
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "mode": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "mode must be \"shown\" or \"hidden\""
+        }
+      }
+    },
+    "PUT /api/ui-state/global": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "global.theme": "string"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "global": "object"
+          }
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "global.theme": "string"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "global": "object"
+          }
+        }
+      }
+    },
+    "PUT /api/ui-state/session": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "session.activeTab": "null"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "session": "object"
+          }
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "session.activeTab": "null"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "session": "object"
+          }
+        }
+      }
+    },
+    "GET /api/prs/recent": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "prs[].branch": "string",
+            "prs[].locator": "string",
+            "prs[].needsAccount": "boolean",
+            "prs[].number": "number",
+            "prs[].repoName": "string",
+            "prs[].repoOwner": "string",
+            "prs[].repoPath": "string",
+            "prs[].source": "string",
+            "prs[].subjectsKey": "string",
+            "prs[].title": "string",
+            "prs[].updatedAt": "string",
+            "prs[].webLinks": "boolean"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "prs[].locator": "string",
+            "prs[].needsAccount": "boolean",
+            "prs[].number": "number",
+            "prs[].repoName": "string",
+            "prs[].repoOwner": "string",
+            "prs[].repoPath": "string",
+            "prs[].source": "string",
+            "prs[].subjectsKey": "string",
+            "prs[].webLinks": "boolean"
+          }
+        }
+      }
+    },
+    "GET /api/prs/search": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "prs[].author": "string",
+            "prs[].branch": "string",
+            "prs[].isDraft": "boolean",
+            "prs[].locator": "string",
+            "prs[].needsAccount": "boolean",
+            "prs[].number": "number",
+            "prs[].repoName": "string",
+            "prs[].repoOwner": "string",
+            "prs[].repoPath": "string",
+            "prs[].source": "string",
+            "prs[].subjectsKey": "string",
+            "prs[].title": "string",
+            "prs[].updatedAt": "string",
+            "prs[].webLinks": "boolean",
+            "remote.status": "string"
+          }
+        },
+        "a term": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "prs[].author": "string",
+            "prs[].branch": "string",
+            "prs[].isDraft": "boolean",
+            "prs[].locator": "string",
+            "prs[].needsAccount": "boolean",
+            "prs[].number": "number",
+            "prs[].repoName": "string",
+            "prs[].repoOwner": "string",
+            "prs[].repoPath": "string",
+            "prs[].searchRank": "number",
+            "prs[].source": "string",
+            "prs[].subjectsKey": "string",
+            "prs[].title": "string",
+            "prs[].updatedAt": "string",
+            "prs[].webLinks": "boolean",
+            "remote.status": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "prs[].locator": "string",
+            "prs[].needsAccount": "boolean",
+            "prs[].number": "number",
+            "prs[].repoName": "string",
+            "prs[].repoOwner": "string",
+            "prs[].repoPath": "string",
+            "prs[].source": "string",
+            "prs[].subjectsKey": "string",
+            "prs[].webLinks": "boolean",
+            "remote.code": "string",
+            "remote.message": "string",
+            "remote.status": "string",
+            "remoteError": "string"
+          }
+        },
+        "a term": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "prs[].locator": "string",
+            "prs[].needsAccount": "boolean",
+            "prs[].number": "number",
+            "prs[].repoName": "string",
+            "prs[].repoOwner": "string",
+            "prs[].repoPath": "string",
+            "prs[].source": "string",
+            "prs[].subjectsKey": "string",
+            "prs[].webLinks": "boolean",
+            "remote.code": "string",
+            "remote.message": "string",
+            "remote.status": "string",
+            "remoteError": "string"
+          }
+        }
+      }
+    },
+    "GET /api/prs/browse": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "remote.remaining": "number",
+            "remote.status": "string",
+            "rows[].author": "string",
+            "rows[].baseRefName": "string",
+            "rows[].branch": "string",
+            "rows[].checks": "null",
+            "rows[].closedAt": "null",
+            "rows[].commentsCount": "number",
+            "rows[].createdAt": "string",
+            "rows[].headRefName": "string",
+            "rows[].isDraft": "boolean",
+            "rows[].labels": "array",
+            "rows[].lastCommitAt": "null",
+            "rows[].latestReviews": "array",
+            "rows[].locator": "string",
+            "rows[].mergeable": "string",
+            "rows[].mergedAt": "null",
+            "rows[].needsAccount": "boolean",
+            "rows[].number": "number",
+            "rows[].repoName": "string",
+            "rows[].repoOwner": "string",
+            "rows[].repoPath": "string",
+            "rows[].reviewDecision": "null",
+            "rows[].reviewRequests": "array",
+            "rows[].source": "string",
+            "rows[].state": "string",
+            "rows[].subjectsKey": "string",
+            "rows[].title": "string",
+            "rows[].updatedAt": "string",
+            "rows[].webLinks": "boolean",
+            "total": "number",
+            "viewer": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "remote.code": "string",
+            "remote.message": "string",
+            "remote.remaining": "null",
+            "remote.status": "string",
+            "rows": "array",
+            "total": "number",
+            "viewer": "null"
+          }
+        }
+      },
+      "two identities": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "remote.remaining": "number",
+            "remote.resetAt": "string",
+            "remote.status": "string",
+            "rows[].as[]": "string",
+            "rows[].author": "string",
+            "rows[].baseRefName": "string",
+            "rows[].branch": "string",
+            "rows[].checks": "null",
+            "rows[].closedAt": "null",
+            "rows[].commentsCount": "number",
+            "rows[].createdAt": "string",
+            "rows[].headRefName": "string",
+            "rows[].isDraft": "boolean",
+            "rows[].labels": "array",
+            "rows[].lastCommitAt": "null",
+            "rows[].latestReviews": "array",
+            "rows[].locator": "string",
+            "rows[].mergeable": "string",
+            "rows[].mergedAt": "null",
+            "rows[].needsAccount": "boolean",
+            "rows[].number": "number",
+            "rows[].repoName": "string",
+            "rows[].repoOwner": "string",
+            "rows[].repoPath": "string",
+            "rows[].reviewDecision": "null",
+            "rows[].reviewRequests": "array",
+            "rows[].source": "string",
+            "rows[].state": "string",
+            "rows[].subjectsKey": "string",
+            "rows[].title": "string",
+            "rows[].updatedAt": "string",
+            "rows[].webLinks": "boolean",
+            "sources[].identityKey": "string",
+            "sources[].readAt": "string",
+            "sources[].remaining": "number",
+            "sources[].resetAt": "string",
+            "sources[].status": "string",
+            "total": "number",
+            "viewer": "string"
+          }
+        }
+      }
+    },
+    "GET /api/activity": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "": "object"
+          }
+        },
+        "one PR": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "*.checksOverall": "string",
+            "*.events": "array",
+            "*.headOid": "string",
+            "*.ref.capabilities.artifacts": "boolean",
+            "*.ref.capabilities.assignees": "boolean",
+            "*.ref.capabilities.attachments": "boolean",
+            "*.ref.capabilities.autoMerge": "boolean",
+            "*.ref.capabilities.batchedReview": "boolean",
+            "*.ref.capabilities.ciAnnotations": "boolean",
+            "*.ref.capabilities.closeReopen": "boolean",
+            "*.ref.capabilities.commitChecks": "boolean",
+            "*.ref.capabilities.draftEdits": "boolean",
+            "*.ref.capabilities.draftState": "boolean",
+            "*.ref.capabilities.merge": "boolean",
+            "*.ref.capabilities.mergeQueue": "boolean",
+            "*.ref.capabilities.nativeStacks": "boolean",
+            "*.ref.capabilities.people": "boolean",
+            "*.ref.capabilities.reactions": "boolean",
+            "*.ref.capabilities.reviewEdits": "boolean",
+            "*.ref.capabilities.reviewRequests": "boolean",
+            "*.ref.capabilities.reviewedFiles": "boolean",
+            "*.ref.capabilities.updateFromBase": "boolean",
+            "*.ref.locator": "string",
+            "*.ref.needsAccount": "boolean",
+            "*.ref.number": "number",
+            "*.ref.providerName": "string",
+            "*.ref.repoName": "string",
+            "*.ref.repoOwner": "string",
+            "*.ref.repoPath": "string",
+            "*.ref.subjectsKey": "string",
+            "*.ref.webLinks": "boolean",
+            "*.updatedAt": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "": "object"
+          }
+        },
+        "one PR": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "*.checksOverall": "string",
+            "*.events": "array",
+            "*.headOid": "string",
+            "*.ref.capabilities.artifacts": "boolean",
+            "*.ref.capabilities.assignees": "boolean",
+            "*.ref.capabilities.attachments": "boolean",
+            "*.ref.capabilities.autoMerge": "boolean",
+            "*.ref.capabilities.batchedReview": "boolean",
+            "*.ref.capabilities.ciAnnotations": "boolean",
+            "*.ref.capabilities.closeReopen": "boolean",
+            "*.ref.capabilities.commitChecks": "boolean",
+            "*.ref.capabilities.draftEdits": "boolean",
+            "*.ref.capabilities.draftState": "boolean",
+            "*.ref.capabilities.merge": "boolean",
+            "*.ref.capabilities.mergeQueue": "boolean",
+            "*.ref.capabilities.nativeStacks": "boolean",
+            "*.ref.capabilities.people": "boolean",
+            "*.ref.capabilities.reactions": "boolean",
+            "*.ref.capabilities.reviewEdits": "boolean",
+            "*.ref.capabilities.reviewRequests": "boolean",
+            "*.ref.capabilities.reviewedFiles": "boolean",
+            "*.ref.capabilities.updateFromBase": "boolean",
+            "*.ref.locator": "string",
+            "*.ref.needsAccount": "boolean",
+            "*.ref.number": "number",
+            "*.ref.providerName": "string",
+            "*.ref.repoName": "string",
+            "*.ref.repoOwner": "string",
+            "*.ref.repoPath": "string",
+            "*.ref.subjectsKey": "string",
+            "*.ref.webLinks": "boolean",
+            "*.updatedAt": "string"
+          }
+        }
+      }
+    },
+    "GET /api/prs/identity": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "identities": "object",
+            "remote.remaining": "null",
+            "remote.status": "string"
+          }
+        },
+        "one PR and a reference": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "identities.*.asOf": "string",
+            "identities.*.author": "string",
+            "identities.*.authorIsBot": "boolean",
+            "identities.*.baseRefName": "string",
+            "identities.*.headRefName": "string",
+            "identities.*.headRefOid": "string",
+            "identities.*.isDraft": "boolean",
+            "identities.*.observedAt": "string",
+            "identities.*.ref.capabilities.artifacts": "boolean",
+            "identities.*.ref.capabilities.assignees": "boolean",
+            "identities.*.ref.capabilities.attachments": "boolean",
+            "identities.*.ref.capabilities.autoMerge": "boolean",
+            "identities.*.ref.capabilities.batchedReview": "boolean",
+            "identities.*.ref.capabilities.ciAnnotations": "boolean",
+            "identities.*.ref.capabilities.closeReopen": "boolean",
+            "identities.*.ref.capabilities.commitChecks": "boolean",
+            "identities.*.ref.capabilities.draftEdits": "boolean",
+            "identities.*.ref.capabilities.draftState": "boolean",
+            "identities.*.ref.capabilities.merge": "boolean",
+            "identities.*.ref.capabilities.mergeQueue": "boolean",
+            "identities.*.ref.capabilities.nativeStacks": "boolean",
+            "identities.*.ref.capabilities.people": "boolean",
+            "identities.*.ref.capabilities.reactions": "boolean",
+            "identities.*.ref.capabilities.reviewEdits": "boolean",
+            "identities.*.ref.capabilities.reviewRequests": "boolean",
+            "identities.*.ref.capabilities.reviewedFiles": "boolean",
+            "identities.*.ref.capabilities.updateFromBase": "boolean",
+            "identities.*.ref.locator": "string",
+            "identities.*.ref.needsAccount": "boolean",
+            "identities.*.ref.number": "number",
+            "identities.*.ref.providerName": "string",
+            "identities.*.ref.repoName": "string",
+            "identities.*.ref.repoOwner": "string",
+            "identities.*.ref.repoPath": "string",
+            "identities.*.ref.subjectsKey": "string",
+            "identities.*.ref.webLinks": "boolean",
+            "identities.*.state": "string",
+            "identities.*.title": "string",
+            "identities.*.updatedAt": "string",
+            "nextAttemptAt": "string",
+            "remote.nextAttemptAt": "string",
+            "remote.remaining": "number",
+            "remote.resetAt": "string",
+            "remote.status": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "identities": "object",
+            "remote.remaining": "null",
+            "remote.status": "string"
+          }
+        },
+        "one PR and a reference": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "identities": "object",
+            "nextAttemptAt": "null",
+            "remote.remaining": "null",
+            "remote.status": "string"
+          }
+        }
+      }
+    },
+    "POST /api/pr/open": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "ref.capabilities.artifacts": "boolean",
+            "ref.capabilities.assignees": "boolean",
+            "ref.capabilities.attachments": "boolean",
+            "ref.capabilities.autoMerge": "boolean",
+            "ref.capabilities.batchedReview": "boolean",
+            "ref.capabilities.ciAnnotations": "boolean",
+            "ref.capabilities.closeReopen": "boolean",
+            "ref.capabilities.commitChecks": "boolean",
+            "ref.capabilities.draftEdits": "boolean",
+            "ref.capabilities.draftState": "boolean",
+            "ref.capabilities.merge": "boolean",
+            "ref.capabilities.mergeQueue": "boolean",
+            "ref.capabilities.nativeStacks": "boolean",
+            "ref.capabilities.people": "boolean",
+            "ref.capabilities.reactions": "boolean",
+            "ref.capabilities.reviewEdits": "boolean",
+            "ref.capabilities.reviewRequests": "boolean",
+            "ref.capabilities.reviewedFiles": "boolean",
+            "ref.capabilities.updateFromBase": "boolean",
+            "ref.locator": "string",
+            "ref.needsAccount": "boolean",
+            "ref.number": "number",
+            "ref.providerName": "string",
+            "ref.repoName": "string",
+            "ref.repoOwner": "string",
+            "ref.repoPath": "string",
+            "ref.subjectsKey": "string",
+            "ref.webLinks": "boolean"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "ref must be a string"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "ref.capabilities.artifacts": "boolean",
+            "ref.capabilities.assignees": "boolean",
+            "ref.capabilities.attachments": "boolean",
+            "ref.capabilities.autoMerge": "boolean",
+            "ref.capabilities.batchedReview": "boolean",
+            "ref.capabilities.ciAnnotations": "boolean",
+            "ref.capabilities.closeReopen": "boolean",
+            "ref.capabilities.commitChecks": "boolean",
+            "ref.capabilities.draftEdits": "boolean",
+            "ref.capabilities.draftState": "boolean",
+            "ref.capabilities.merge": "boolean",
+            "ref.capabilities.mergeQueue": "boolean",
+            "ref.capabilities.nativeStacks": "boolean",
+            "ref.capabilities.people": "boolean",
+            "ref.capabilities.reactions": "boolean",
+            "ref.capabilities.reviewEdits": "boolean",
+            "ref.capabilities.reviewRequests": "boolean",
+            "ref.capabilities.reviewedFiles": "boolean",
+            "ref.capabilities.updateFromBase": "boolean",
+            "ref.locator": "string",
+            "ref.needsAccount": "boolean",
+            "ref.number": "number",
+            "ref.providerName": "string",
+            "ref.repoName": "string",
+            "ref.repoOwner": "string",
+            "ref.repoPath": "string",
+            "ref.subjectsKey": "string",
+            "ref.webLinks": "boolean"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "ref must be a string"
+        }
+      }
+    },
+    "POST /api/prs/resolve": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "ref.capabilities.artifacts": "boolean",
+            "ref.capabilities.assignees": "boolean",
+            "ref.capabilities.attachments": "boolean",
+            "ref.capabilities.autoMerge": "boolean",
+            "ref.capabilities.batchedReview": "boolean",
+            "ref.capabilities.ciAnnotations": "boolean",
+            "ref.capabilities.closeReopen": "boolean",
+            "ref.capabilities.commitChecks": "boolean",
+            "ref.capabilities.draftEdits": "boolean",
+            "ref.capabilities.draftState": "boolean",
+            "ref.capabilities.merge": "boolean",
+            "ref.capabilities.mergeQueue": "boolean",
+            "ref.capabilities.nativeStacks": "boolean",
+            "ref.capabilities.people": "boolean",
+            "ref.capabilities.reactions": "boolean",
+            "ref.capabilities.reviewEdits": "boolean",
+            "ref.capabilities.reviewRequests": "boolean",
+            "ref.capabilities.reviewedFiles": "boolean",
+            "ref.capabilities.updateFromBase": "boolean",
+            "ref.locator": "string",
+            "ref.needsAccount": "boolean",
+            "ref.number": "number",
+            "ref.providerName": "string",
+            "ref.repoName": "string",
+            "ref.repoOwner": "string",
+            "ref.repoPath": "string",
+            "ref.subjectsKey": "string",
+            "ref.webLinks": "boolean"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "expected { text }"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "ref.capabilities.artifacts": "boolean",
+            "ref.capabilities.assignees": "boolean",
+            "ref.capabilities.attachments": "boolean",
+            "ref.capabilities.autoMerge": "boolean",
+            "ref.capabilities.batchedReview": "boolean",
+            "ref.capabilities.ciAnnotations": "boolean",
+            "ref.capabilities.closeReopen": "boolean",
+            "ref.capabilities.commitChecks": "boolean",
+            "ref.capabilities.draftEdits": "boolean",
+            "ref.capabilities.draftState": "boolean",
+            "ref.capabilities.merge": "boolean",
+            "ref.capabilities.mergeQueue": "boolean",
+            "ref.capabilities.nativeStacks": "boolean",
+            "ref.capabilities.people": "boolean",
+            "ref.capabilities.reactions": "boolean",
+            "ref.capabilities.reviewEdits": "boolean",
+            "ref.capabilities.reviewRequests": "boolean",
+            "ref.capabilities.reviewedFiles": "boolean",
+            "ref.capabilities.updateFromBase": "boolean",
+            "ref.locator": "string",
+            "ref.needsAccount": "boolean",
+            "ref.number": "number",
+            "ref.providerName": "string",
+            "ref.repoName": "string",
+            "ref.repoOwner": "string",
+            "ref.repoPath": "string",
+            "ref.subjectsKey": "string",
+            "ref.webLinks": "boolean"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "expected { text }"
+        }
+      }
+    },
+    "GET /api/storage": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "cacheDir": "string",
+            "hasLegacyData": "boolean",
+            "host": "string",
+            "lastRun": "null",
+            "lastSweepAt": "null",
+            "policy.history": "string",
+            "policy.idleDays": "number",
+            "policy.maxBytes": "number",
+            "repos[].bytes": "number",
+            "repos[].deepenPercent": "null",
+            "repos[].evictable": "string",
+            "repos[].history": "string",
+            "repos[].lastUsedAt": "string",
+            "repos[].protected": "boolean",
+            "repos[].repo": "string",
+            "state.bytes": "number",
+            "state.files": "number",
+            "state.outboxFiles": "number",
+            "stateDir": "string",
+            "totalBytes": "number"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "cacheDir": "string",
+            "hasLegacyData": "boolean",
+            "host": "string",
+            "lastRun": "null",
+            "lastSweepAt": "null",
+            "policy.history": "string",
+            "policy.idleDays": "number",
+            "policy.maxBytes": "number",
+            "repos[].bytes": "number",
+            "repos[].deepenPercent": "null",
+            "repos[].evictable": "string",
+            "repos[].history": "string",
+            "repos[].lastUsedAt": "string",
+            "repos[].protected": "boolean",
+            "repos[].repo": "string",
+            "state.bytes": "number",
+            "state.files": "number",
+            "state.outboxFiles": "number",
+            "stateDir": "string",
+            "totalBytes": "number"
+          }
+        }
+      },
+      "signed in on Enterprise": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "cacheDir": "string",
+            "hasLegacyData": "boolean",
+            "host": "string",
+            "lastRun": "null",
+            "lastSweepAt": "null",
+            "policy.history": "string",
+            "policy.idleDays": "number",
+            "policy.maxBytes": "number",
+            "repos[].bytes": "number",
+            "repos[].deepenPercent": "null",
+            "repos[].evictable": "string",
+            "repos[].history": "string",
+            "repos[].lastUsedAt": "string",
+            "repos[].protected": "boolean",
+            "repos[].repo": "string",
+            "state.bytes": "number",
+            "state.files": "number",
+            "state.outboxFiles": "number",
+            "stateDir": "string",
+            "totalBytes": "number"
+          }
+        }
+      }
+    },
+    "PUT /api/storage/policy": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "history": "string",
+            "idleDays": "number",
+            "maxBytes": "number"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "idleDays must be a number"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "history": "string",
+            "idleDays": "number",
+            "maxBytes": "number"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "idleDays must be a number"
+        }
+      }
+    },
+    "POST /api/storage/gc": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "dryRun": "boolean",
+            "evicted": "array",
+            "failed": "array",
+            "freedBytes": "number",
+            "kept[].bytes": "number",
+            "kept[].reason": "string",
+            "kept[].repo": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "dryRun must be a boolean"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "dryRun": "boolean",
+            "evicted": "array",
+            "failed": "array",
+            "freedBytes": "number",
+            "kept[].bytes": "number",
+            "kept[].reason": "string",
+            "kept[].repo": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "dryRun must be a boolean"
+        }
+      }
+    },
+    "GET /api/usage": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "disclosureVersion": "number",
+            "effective.off": "boolean",
+            "effective.reason": "string",
+            "endpoint": "string",
+            "installId": "null",
+            "lastAttemptAt": "null",
+            "notice": "string",
+            "noticeDue": "boolean",
+            "noticeVersion": "number",
+            "optOut": "boolean",
+            "payload.arch": "string",
+            "payload.identities[].company": "null",
+            "payload.identities[].handle": "string",
+            "payload.identities[].host": "string",
+            "payload.identities[].provider": "string",
+            "payload.installId": "string",
+            "payload.os": "string",
+            "payload.version": "string",
+            "privacyUrl": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "disclosureVersion": "number",
+            "effective.off": "boolean",
+            "effective.reason": "string",
+            "endpoint": "string",
+            "installId": "null",
+            "lastAttemptAt": "null",
+            "notice": "string",
+            "noticeDue": "boolean",
+            "noticeVersion": "number",
+            "optOut": "boolean",
+            "payload.arch": "string",
+            "payload.identities[].company": "null",
+            "payload.identities[].handle": "null",
+            "payload.identities[].host": "string",
+            "payload.identities[].provider": "string",
+            "payload.installId": "string",
+            "payload.os": "string",
+            "payload.version": "string",
+            "privacyUrl": "string"
+          }
+        }
+      }
+    },
+    "PUT /api/usage": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "disclosureVersion": "number",
+            "effective.off": "boolean",
+            "effective.reason": "string",
+            "endpoint": "string",
+            "installId": "null",
+            "lastAttemptAt": "null",
+            "notice": "string",
+            "noticeDue": "boolean",
+            "noticeVersion": "number",
+            "optOut": "boolean",
+            "payload.arch": "string",
+            "payload.identities[].company": "null",
+            "payload.identities[].handle": "string",
+            "payload.identities[].host": "string",
+            "payload.identities[].provider": "string",
+            "payload.installId": "string",
+            "payload.os": "string",
+            "payload.version": "string",
+            "privacyUrl": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "optOut must be a boolean"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "disclosureVersion": "number",
+            "effective.off": "boolean",
+            "effective.reason": "string",
+            "endpoint": "string",
+            "installId": "null",
+            "lastAttemptAt": "null",
+            "notice": "string",
+            "noticeDue": "boolean",
+            "noticeVersion": "number",
+            "optOut": "boolean",
+            "payload.arch": "string",
+            "payload.identities[].company": "null",
+            "payload.identities[].handle": "null",
+            "payload.identities[].host": "string",
+            "payload.identities[].provider": "string",
+            "payload.installId": "string",
+            "payload.os": "string",
+            "payload.version": "string",
+            "privacyUrl": "string"
+          }
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "optOut must be a boolean"
+        }
+      }
+    },
+    "POST /api/usage/notice": {
+      "signed in": {
+        "no body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "disclosureVersion": "number",
+            "effective.off": "boolean",
+            "effective.reason": "null",
+            "endpoint": "string",
+            "installId": "null",
+            "lastAttemptAt": "null",
+            "notice": "string",
+            "noticeDue": "boolean",
+            "noticeVersion": "number",
+            "optOut": "boolean",
+            "payload.arch": "string",
+            "payload.identities[].company": "null",
+            "payload.identities[].handle": "string",
+            "payload.identities[].host": "string",
+            "payload.identities[].provider": "string",
+            "payload.installId": "string",
+            "payload.os": "string",
+            "payload.version": "string",
+            "privacyUrl": "string"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "disclosureVersion": "number",
+            "effective.off": "boolean",
+            "effective.reason": "null",
+            "endpoint": "string",
+            "installId": "null",
+            "lastAttemptAt": "null",
+            "notice": "string",
+            "noticeDue": "boolean",
+            "noticeVersion": "number",
+            "optOut": "boolean",
+            "payload.arch": "string",
+            "payload.identities[].company": "null",
+            "payload.identities[].handle": "string",
+            "payload.identities[].host": "string",
+            "payload.identities[].provider": "string",
+            "payload.installId": "string",
+            "payload.os": "string",
+            "payload.version": "string",
+            "privacyUrl": "string"
+          }
+        }
+      },
+      "signed out": {
+        "no body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "disclosureVersion": "number",
+            "effective.off": "boolean",
+            "effective.reason": "null",
+            "endpoint": "string",
+            "installId": "null",
+            "lastAttemptAt": "null",
+            "notice": "string",
+            "noticeDue": "boolean",
+            "noticeVersion": "number",
+            "optOut": "boolean",
+            "payload.arch": "string",
+            "payload.identities[].company": "null",
+            "payload.identities[].handle": "null",
+            "payload.identities[].host": "string",
+            "payload.identities[].provider": "string",
+            "payload.installId": "string",
+            "payload.os": "string",
+            "payload.version": "string",
+            "privacyUrl": "string"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "disclosureVersion": "number",
+            "effective.off": "boolean",
+            "effective.reason": "null",
+            "endpoint": "string",
+            "installId": "null",
+            "lastAttemptAt": "null",
+            "notice": "string",
+            "noticeDue": "boolean",
+            "noticeVersion": "number",
+            "optOut": "boolean",
+            "payload.arch": "string",
+            "payload.identities[].company": "null",
+            "payload.identities[].handle": "null",
+            "payload.identities[].host": "string",
+            "payload.identities[].provider": "string",
+            "payload.installId": "string",
+            "payload.os": "string",
+            "payload.version": "string",
+            "privacyUrl": "string"
+          }
+        }
+      }
+    },
+    "POST /api/storage/import": {
+      "signed in": {
+        "no body": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "cannot import legacy data into github.com"
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "cannot import legacy data into github.com"
+        }
+      },
+      "signed out": {
+        "no body": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "cannot import legacy data into github.com"
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": true,
+          "body": {
+            "error": "string"
+          },
+          "code": null,
+          "error": "cannot import legacy data into github.com"
+        }
+      },
+      "signed in on Enterprise": {
+        "no body": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "copied": "array",
+            "kept": "array"
+          }
+        },
+        "{}": {
+          "status": 200,
+          "accountRevision": true,
+          "body": {
+            "copied": "array",
+            "kept": "array"
+          }
+        }
+      }
+    }
+  }
+}
