@@ -9,6 +9,7 @@ import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import type { ClonePayload } from "@purr/api-types";
 import {
   mkdirSync,
   writeFileSync,
@@ -1199,6 +1200,18 @@ const INNER: CloneId = { host: "corp", owner: "tools", repo: "cli" };
 const protecting = (...dirs: string[]): StorageUser => ({ protectedDirs: () => new Set(dirs) });
 const reposOf = (items: { repo: string }[]): string[] => items.map((item) => item.repo);
 
+/** A clone whose download waits for the reader's word, as its user describes it. */
+const LARGE: Omit<ClonePayload, "repo"> = {
+  state: "large",
+  progress: null,
+  error: null,
+  failure: null,
+  bytes: 0,
+  remoteBytes: null,
+  finishing: false,
+  updatedAt: null,
+};
+
 /** Collects what is written to stderr until the test ends. */
 const captureErrors = (t: TestContext): string[] => {
   const errors: string[] = [];
@@ -1277,6 +1290,69 @@ void test("nothing is deleted when a user cannot say what it uses", async (t) =>
   await assert.rejects(() => storage.onCloneComplete(dir), /engine unavailable/);
   assert.equal(answers, 0);
   assert.ok(existsSync(dir));
+});
+
+void test("the inventory is shown when a user cannot say what it uses, and offers no clone for deletion", async (t) => {
+  const { cache } = useTempDirs(t);
+  for (const repo of ["a", "b"]) makeClone(cache, "o", repo, daysAgo(40));
+  savePolicy({ idleDays: 30, maxBytes: 0, history: "after-open" });
+  const storage = createStorageJanitorScoped();
+  const remove = storage.addUser({
+    protectedDirs: () => {
+      throw new Error("engine unavailable");
+    },
+  });
+  const errors = captureErrors(t);
+  const shown = async () =>
+    (await storage.payload()).repos.map((row) => [row.repo, row.evictable, row.protected]);
+
+  assert.deepEqual(await shown(), [
+    ["o/a", "no", true],
+    ["o/b", "no", true],
+  ]);
+  assert.match(errors.join("\n"), /engine unavailable/);
+
+  remove();
+  storage.invalidatePayload();
+  assert.deepEqual(await shown(), [
+    ["o/a", "idle", false],
+    ["o/b", "idle", false],
+  ]);
+});
+
+void test("a user that fails to describe a clone costs the others nothing", async (t) => {
+  useTempDirs(t);
+  const smoke: CloneId = { host: "github.com", owner: "octo", repo: "smoke" };
+  const enterprise: CloneId = { host: "ghe.example", owner: "octo", repo: "smoke" };
+  for (const id of [smoke, enterprise]) makeIdleAt(clonePlaces(id).usual);
+  const storage = createStorageJanitorScoped();
+  storage.addUser({
+    protectedDirs: () => new Set(),
+    cloneState: () => {
+      throw new Error("engine unavailable");
+    },
+  });
+  storage.addUser({
+    protectedDirs: () => new Set(),
+    cloneState: (_dir, { host, owner, repo }) =>
+      host === "ghe.example"
+        ? Promise.resolve({ ...LARGE, repo: `${owner}/${repo}` })
+        : host === "github.com"
+          ? Promise.reject(new Error("no answer"))
+          : undefined,
+  });
+  const errors = captureErrors(t);
+
+  const { repos } = await storage.payload();
+  assert.deepEqual(
+    new Map(repos.map((row) => [row.repo, row.history])),
+    new Map([
+      ["octo/smoke", "full"],
+      ["ghe.example/octo/smoke", "large"],
+    ]),
+  );
+  assert.match(errors.join("\n"), /engine unavailable/);
+  assert.match(errors.join("\n"), /no answer/);
 });
 
 void test("the first user that knows a clone's host answers for its history", async (t) => {
@@ -1629,7 +1705,10 @@ void test("a clone that vanished after the inventory was read leaves the answer 
         : Promise.reject(new RepoMissingError(`cannot change to '${dir}'`));
     },
   });
-  await assert.rejects(() => storage.payload(), /git is broken/, "any other failure is reported");
+  const errors = captureErrors(t);
+  await storage.payload();
+  assert.match(errors.join("\n"), /git is broken/, "any other failure is reported");
+  errors.length = 0;
   for (const dir of [own, other]) rmSync(dir, { recursive: true });
   assert.deepEqual(
     new Map((await storage.payload()).repos.map((row) => [row.repo, row.history])),
@@ -1638,6 +1717,7 @@ void test("a clone that vanished after the inventory was read leaves the answer 
       ["ghe.example/o/gone", "full"],
     ]),
   );
+  assert.deepEqual(errors, []);
 });
 
 void test("a clone's own shallow file says what it holds, not a repository around the cache", async (t) => {

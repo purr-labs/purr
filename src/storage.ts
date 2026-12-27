@@ -1040,7 +1040,7 @@ export interface StorageUser {
  * time, never kept. With no user nothing is protected: exactly correct for a `purr gc` CLI
  * invocation, which never has a `SessionManager` at all (§6, "cannot see a running server's
  * open sessions"). A user that throws stops the run, and no clone is deleted: what it uses is
- * then unknown.
+ * then unknown. `payload()` only shows, so it answers all the same, with no clone to delete.
  *
  * `payload()` is a 60s single-flight cache so a Settings-modal open and a
  * poll tick a moment later don't each re-`scanCache` the whole tree — of the
@@ -1131,17 +1131,32 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
     new Set([...users].flatMap((user) => [...user.protectedDirs()]));
 
   /**
-   * The first user that knows this clone's host answers. Null when none does, or when the clone
-   * is gone: a row is up to a minute old, and one that vanished must not cost the others.
+   * `getProtectedDirs` for showing what could go, never for deleting: when a user cannot say what
+   * it uses, every clone of `inventory` counts as in use, and the inventory is shown all the same.
+   */
+  const shownProtectedDirs = (inventory: Inventory): ReadonlySet<string> => {
+    try {
+      return getProtectedDirs();
+    } catch (error) {
+      console.error(`purr: which clones are in use is not known: ${errorMessage(error)}`);
+      return new Set(inventory.repos.map(({ dir }) => dir));
+    }
+  };
+
+  /**
+   * The first user that knows this clone's host answers; one that fails is passed over. Null when
+   * none does, or when the clone is gone: a row is up to a minute old, and one that vanished must
+   * not cost the others.
    */
   const cloneStateOf = async (dir: string, id: CloneId): Promise<ClonePayload | null> => {
-    try {
-      for (const user of users) {
+    for (const user of users) {
+      try {
         const state = user.cloneState?.(dir, id);
         if (state) return await state;
+      } catch (error) {
+        if (error instanceof RepoMissingError) return null;
+        console.error(`purr: the history of ${dir} is not known: ${errorMessage(error)}`);
       }
-    } catch (error) {
-      if (!(error instanceof RepoMissingError)) throw error;
     }
     return null;
   };
@@ -1149,8 +1164,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
   const buildPayload = (): CachedPayload => {
     const inventory = scanCache();
     const policy = loadPolicy();
-    const protectedDirs = getProtectedDirs();
-    const plan = planEviction(inventory, policy, protectedDirs, now());
+    const plan = planEviction(inventory, policy, shownProtectedDirs(inventory), now());
     const evictReason = new Map(plan.evict.map((item) => [item.dir, item.reason]));
     const keepReason = new Map(plan.keep.map((item) => [item.dir, item.reason]));
     const rows: CachedPayload["rows"] = inventory.repos.map((entry) => ({
