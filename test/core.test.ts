@@ -382,18 +382,18 @@ void test("sessions round-trip through the resolved state dir", (t) => {
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
-  assert.deepEqual(listSessions(), [], "a fresh dir has no sessions");
+  assert.deepEqual(listSessions("github.com"), [], "a fresh dir has no sessions");
 
   const state: ReviewState = { collapsed: ["src/a.ts"], notes: [], marks: [], acks: [] };
-  save("owner/repo", 42, state);
+  save("owner/repo", 42, state, "github.com");
 
-  const [summary] = listSessions();
+  const [summary] = listSessions("github.com");
   assert.deepEqual(summary && { repo: summary.repo, pr: summary.pr }, {
     repo: "owner/repo",
     pr: 42,
   });
   assert.equal(typeof summary?.lastInteractionAt, "string", "listSessions stamps a sort key");
-  assert.deepEqual(load("owner/repo", 42).collapsed, ["src/a.ts"]);
+  assert.deepEqual(load("owner/repo", 42, "github.com").collapsed, ["src/a.ts"]);
 });
 
 // #3: a saved session's recents row is blank without this — `title` rides
@@ -412,9 +412,9 @@ void test("listSessions surfaces a session's recorded title", (t) => {
     acks: [],
     title: "Fix the thing",
   };
-  save("owner/repo", 42, state);
+  save("owner/repo", 42, state, "github.com");
 
-  const [summary] = listSessions();
+  const [summary] = listSessions("github.com");
   assert.deepEqual(summary && { repo: summary.repo, pr: summary.pr, title: summary.title }, {
     repo: "owner/repo",
     pr: 42,
@@ -436,10 +436,12 @@ void test("save and load accept { owner, repo } objects interchangeably with own
   withEnv(t, { PURR_STATE_DIR: dir });
 
   const state: ReviewState = { collapsed: ["src/foo.ts"], notes: [], marks: [], acks: [] };
-  save({ owner: "octo", repo: "widget" }, 42, state);
+  save({ owner: "octo", repo: "widget" }, 42, state, "github.com");
 
-  assert.deepEqual(load("octo/widget", 42).collapsed, ["src/foo.ts"]);
-  assert.deepEqual(load({ owner: "octo", repo: "widget" }, 42).collapsed, ["src/foo.ts"]);
+  assert.deepEqual(load("octo/widget", 42, "github.com").collapsed, ["src/foo.ts"]);
+  assert.deepEqual(load({ owner: "octo", repo: "widget" }, 42, "github.com").collapsed, [
+    "src/foo.ts",
+  ]);
 });
 
 void test("load fills acks: [] for a state file with no acks key", (t) => {
@@ -447,7 +449,7 @@ void test("load fills acks: [] for a state file with no acks key", (t) => {
   withEnv(t, { PURR_STATE_DIR: dir });
   writeStateFile(dir, "octo/smoke", 1, { collapsed: [], notes: [], marks: [] });
 
-  const state = load("octo/smoke", 1);
+  const state = load("octo/smoke", 1, "github.com");
   assert.deepEqual(state.acks, []);
 });
 
@@ -460,7 +462,7 @@ void test("load ignores legacy approved and fills acks", (t) => {
     notes: [],
     marks: [],
   });
-  const state = load("octo/smoke", 1);
+  const state = load("octo/smoke", 1, "github.com");
   assert.equal("approved" in state, false);
   assert.deepEqual(state.acks, []);
 });
@@ -484,7 +486,7 @@ void test("load preserves a valid acks array", (t) => {
   ];
   writeStateFile(dir, "octo/smoke", 1, { collapsed: [], notes: [], marks: [], acks });
 
-  const state = load("octo/smoke", 1);
+  const state = load("octo/smoke", 1, "github.com");
   assert.deepEqual(state.acks, acks);
 });
 
@@ -498,7 +500,7 @@ void test("load discards a non-array acks value", (t) => {
     acks: { not: "an array" },
   });
 
-  const state = load("octo/smoke", 1);
+  const state = load("octo/smoke", 1, "github.com");
   assert.deepEqual(state.acks, []);
 });
 
@@ -538,7 +540,7 @@ void test("load filters out malformed ack entries, keeping only the structurally
   ];
   writeStateFile(dir, "octo/smoke", 1, { collapsed: [], notes: [], marks: [], acks });
 
-  const state = load("octo/smoke", 1);
+  const state = load("octo/smoke", 1, "github.com");
   assert.deepEqual(state.acks, [valid, { ...valid, id: "ack-6", markedAt: "c".repeat(40) }]);
 });
 
@@ -547,9 +549,9 @@ void test("listSessions omits title honestly when the state file predates record
   withEnv(t, { PURR_STATE_DIR: dir });
 
   const state: ReviewState = { collapsed: [], notes: [], marks: [], acks: [] };
-  save("owner/repo", 42, state);
+  save("owner/repo", 42, state, "github.com");
 
-  const [summary] = listSessions();
+  const [summary] = listSessions("github.com");
   assert.equal(summary?.title, undefined);
 });
 
@@ -562,35 +564,48 @@ void test("listSessions omits title honestly when the state file predates record
 void test("savedIdentity reports a state file's title, dated by its mtime", (t) => {
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
-  save("owner/repo", 42, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    title: "Fix the thing",
-  });
+  save(
+    "owner/repo",
+    42,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      title: "Fix the thing",
+    },
+    "github.com",
+  );
   // A distinctly old mtime, so "the file's own time" is distinguishable from "now".
   const mtime = new Date("2026-08-30T12:00:00Z");
   utimesSync(join(dir, "owner__repo__42.json"), mtime, mtime);
 
-  assert.deepEqual(savedIdentity("owner/repo", 42), {
+  assert.deepEqual(savedIdentity("owner/repo", 42, "github.com"), {
     title: "Fix the thing",
     asOf: mtime.toISOString(),
   });
   // Case-insensitive like every other state-file read.
-  assert.equal(savedIdentity("Owner/Repo", 42)?.title, "Fix the thing");
+  assert.equal(savedIdentity("Owner/Repo", 42, "github.com")?.title, "Fix the thing");
 });
 
 void test("savedIdentity is null for no file, no title, and unreadable JSON", (t) => {
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
-  assert.equal(savedIdentity("owner/repo", 1), null, "no state file at all");
-  save("owner/repo", 2, { collapsed: [], notes: [], marks: [], acks: [] });
-  assert.equal(savedIdentity("owner/repo", 2), null, "a file written before titles were recorded");
-  save("owner/repo", 3, { collapsed: [], notes: [], marks: [], acks: [], title: "" });
-  assert.equal(savedIdentity("owner/repo", 3), null, "an empty title is not a title");
+  assert.equal(savedIdentity("owner/repo", 1, "github.com"), null, "no state file at all");
+  save("owner/repo", 2, { collapsed: [], notes: [], marks: [], acks: [] }, "github.com");
+  assert.equal(
+    savedIdentity("owner/repo", 2, "github.com"),
+    null,
+    "a file written before titles were recorded",
+  );
+  save("owner/repo", 3, { collapsed: [], notes: [], marks: [], acks: [], title: "" }, "github.com");
+  assert.equal(savedIdentity("owner/repo", 3, "github.com"), null, "an empty title is not a title");
   writeFileSync(join(dir, "owner__repo__4.json"), "{ not json");
-  assert.equal(savedIdentity("owner/repo", 4), null, "a torn file degrades, never throws");
+  assert.equal(
+    savedIdentity("owner/repo", 4, "github.com"),
+    null,
+    "a torn file degrades, never throws",
+  );
 });
 
 void test("case-variant repo names map to one state file", (t) => {
@@ -598,21 +613,25 @@ void test("case-variant repo names map to one state file", (t) => {
   withEnv(t, { PURR_STATE_DIR: dir });
 
   const state: ReviewState = { collapsed: ["src/a.ts"], notes: [], marks: [], acks: [] };
-  save("Faux-Org/Demo", 1, state);
+  save("Faux-Org/Demo", 1, state, "github.com");
 
   assert.deepEqual(
-    load("faux-org/demo", 1).collapsed,
+    load("faux-org/demo", 1, "github.com").collapsed,
     ["src/a.ts"],
     "GitHub names are case-insensitive, so both spellings read the same history",
   );
-  const [summary] = listSessions();
+  const [summary] = listSessions("github.com");
   assert.deepEqual(summary && { repo: summary.repo, pr: summary.pr }, {
     repo: "faux-org/demo",
     pr: 1,
   });
 
-  save("faux-org/demo", 1, load("faux-org/demo", 1));
-  assert.equal(listSessions().length, 1, "re-saving under other case adds no second file");
+  save("faux-org/demo", 1, load("faux-org/demo", 1, "github.com"), "github.com");
+  assert.equal(
+    listSessions("github.com").length,
+    1,
+    "re-saving under other case adds no second file",
+  );
 });
 
 void test("listSessions orders by last interaction, most recent first", (t) => {
@@ -620,22 +639,22 @@ void test("listSessions orders by last interaction, most recent first", (t) => {
   withEnv(t, { PURR_STATE_DIR: dir });
 
   const state: ReviewState = { collapsed: [], notes: [], marks: [], acks: [] };
-  save("first/repo", 1, state);
-  save("second/repo", 2, state);
+  save("first/repo", 1, state, "github.com");
+  save("second/repo", 2, state, "github.com");
   // Backdate the second's file: mtime, not filename order, decides recency —
   // the PR selector's recents tier renders in exactly this order.
   const backdated = new Date(Date.now() - 60_000);
   utimesSync(join(dir, "second__repo__2.json"), backdated, backdated);
 
   assert.deepEqual(
-    listSessions().map((session) => session.repo),
+    listSessions("github.com").map((session) => session.repo),
     ["first/repo", "second/repo"],
   );
 
   // Touching a session (any state write) moves it back to the front.
-  save("second/repo", 2, state);
+  save("second/repo", 2, state, "github.com");
   assert.deepEqual(
-    listSessions().map((session) => session.repo),
+    listSessions("github.com").map((session) => session.repo),
     ["second/repo", "first/repo"],
   );
 });

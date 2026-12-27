@@ -232,7 +232,7 @@ void test("the clone cache follows XDG_CACHE_HOME, defaulting to ~/.cache", (t) 
 void test("cloneCachePath nests bare clones by owner and repo", (t) => {
   withEnv(t, { XDG_CACHE_HOME: "/tmp/xdg-cache", PURR_CACHE_DIR: undefined });
   assert.equal(
-    cloneCachePath({ owner: "faux-org", repo: "demo" }),
+    cloneCachePath({ owner: "faux-org", repo: "demo" }, "github.com"),
     join("/tmp/xdg-cache", "purr", "repos", "faux-org", "demo"),
   );
 });
@@ -247,6 +247,7 @@ const makeDeps = (
   const cloned: string[] = [];
   const removed: string[] = [];
   return {
+    host: "github.com",
     account: fakeAccount(),
     scope: createDisposerScope(),
     cwd: () => "/work/elsewhere",
@@ -733,15 +734,22 @@ void test("protectedCacheDirs covers a session mid-open, before any bytes land",
   // `open` registers the ref BEFORE the (possibly minutes-long) build starts
   // — see its own single-flight doc — so this is already true synchronously,
   // before `openFn` has run even one microtask: the "opening" state.
-  assert.deepEqual(protectedCacheDirs(manager), new Set([cloneCachePath(ref)]));
+  assert.deepEqual(
+    protectedCacheDirs(manager, "github.com"),
+    new Set([cloneCachePath(ref, "github.com")]),
+  );
   await opening;
   assert.deepEqual(
-    protectedCacheDirs(manager),
-    new Set([cloneCachePath(ref)]),
+    protectedCacheDirs(manager, "github.com"),
+    new Set([cloneCachePath(ref, "github.com")]),
     "still protected once open — it's a LIVE session now",
   );
   manager.invalidate(ref);
-  assert.deepEqual(protectedCacheDirs(manager), new Set(), "gone once no session holds it");
+  assert.deepEqual(
+    protectedCacheDirs(manager, "github.com"),
+    new Set(),
+    "gone once no session holds it",
+  );
 });
 
 void test("rebuild swaps in the fresh session on success", async () => {
@@ -1497,7 +1505,12 @@ void test("injected-offline session's revision-only read never calls the default
 
 void test("open acquires the PR before building, and the session serves the state read under the lock", async (t) => {
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
-  store.save("octo/smoke", 1, { ...store.load("octo/smoke", 1), epoch: 2, title: "disk" });
+  store.save(
+    "octo/smoke",
+    1,
+    { ...store.load("octo/smoke", 1, "github.com"), epoch: 2, title: "disk" },
+    "github.com",
+  );
   let built: Ledger | undefined;
   const manager = createSessionManager(
     (ref, ledger) => {
@@ -1682,7 +1695,7 @@ void test("opening a PR with legacy local drafts does not wait for confirmation"
     ),
   ]);
   assert.equal(res.status, 200);
-  const legacy = store.legacyLocalDrafts(store.load("octo/smoke", 1));
+  const legacy = store.legacyLocalDrafts(store.load("octo/smoke", 1, "github.com"));
   assert.equal(legacy?.drafts.length, 1, "the drafts stay local until the source is confirmed");
   assert.equal(
     gh.requests().filter((r) => /addPullRequestReview/.test(JSON.stringify(r.body))).length,

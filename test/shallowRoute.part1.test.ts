@@ -157,7 +157,7 @@ const harness = async (
     fixture,
     gh,
     ...(deepen ? { deepen } : {}),
-    dir: cloneCachePath({ owner: fixture.owner, repo: fixture.repo }),
+    dir: cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com"),
     clonePath: `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`,
     prPath: `${base}${prRoute(fixture.owner, fixture.repo, fixture.number)}`,
     deepenSteps,

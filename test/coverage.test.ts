@@ -125,7 +125,7 @@ void test("a legacy blob approval covers nothing: approvals are retired", async 
     notes: [],
     marks: [],
   });
-  const session = sessionFor(root, [base.oid, c1.oid], load("octo/smoke", 1));
+  const session = sessionFor(root, [base.oid, c1.oid], load("octo/smoke", 1, "github.com"));
   assert.equal(
     (await scopeCoverage(session, "head", "shown")).get("a.ts")?.reviewed ?? false,
     false,

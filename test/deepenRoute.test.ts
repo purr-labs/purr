@@ -152,7 +152,7 @@ void test("GET /api/storage/clone reports a real shallow clone, and POST starts 
   const { root } = useTempEnv(t);
   const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 20, prCommits: 3 });
-  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com");
   mkdirSync(join(dir, ".."), { recursive: true });
   initShallowClone(fixture, dir);
   await fetchPullRequest(
@@ -210,7 +210,7 @@ void test("GET /api/storage reflects a download the instant it starts, whatever 
   const { root } = useTempEnv(t);
   const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 8, prCommits: 2 });
-  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com");
   mkdirSync(join(dir, ".."), { recursive: true });
   initShallowClone(fixture, dir);
   await fetchPullRequest(
@@ -259,7 +259,7 @@ void test("a dir with a job in flight is protected from eviction, however idle i
   const { root, cacheDir } = useTempEnv(t);
   const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 8, prCommits: 2 });
-  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com");
   mkdirSync(join(dir, ".."), { recursive: true });
   initShallowClone(fixture, dir);
   // Really shallow, not merely empty: `ensure` starts no job on a clone that
@@ -328,7 +328,7 @@ void test("a dir with a job in flight is protected from eviction, however idle i
   };
 
   const withoutDeepen = createStorageJanitorScoped();
-  withoutDeepen.attachSessions(noSessions);
+  withoutDeepen.attachSessions(noSessions, "github.com");
   assert.deepEqual(
     (await withoutDeepen.gc({ dryRun: true })).evicted.map((item) => item.repo),
     [`${fixture.owner}/${fixture.repo}`],
@@ -336,7 +336,7 @@ void test("a dir with a job in flight is protected from eviction, however idle i
   );
 
   const withDeepen = createStorageJanitorScoped();
-  withDeepen.attachSessions(noSessions);
+  withDeepen.attachSessions(noSessions, "github.com");
   withDeepen.attachDeepen(() => deepen.activeDirs());
   const planned = await withDeepen.gc({ dryRun: true });
   assert.deepEqual(planned.evicted, [], "the running job protects it through the janitor too");
@@ -423,7 +423,7 @@ void test("a symlinked cache slot is refused by both clone verbs — purr never 
   // fetch job inside a working repository purr does not own.
   const own = join(root, "their-clone");
   initShallowClone(fixture, own);
-  const slot = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  const slot = cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com");
   mkdirSync(join(slot, ".."), { recursive: true });
   symlinkSync(own, slot);
 
@@ -477,7 +477,7 @@ void test("a cache slot that is a git WORKTREE of the user's repo is refused too
   writeFileSync(join(theirs, "f.txt"), "one\n");
   gitIn("add", "-A");
   gitIn("commit", "-qm", "one");
-  const slot = cloneCachePath({ owner, repo });
+  const slot = cloneCachePath({ owner, repo }, "github.com");
   mkdirSync(join(slot, ".."), { recursive: true });
   gitIn("worktree", "add", "-q", slot, "-b", "purr-slot");
   assert.equal(
@@ -510,7 +510,7 @@ void test("POST …/cancel stops a running download and leaves it resumable", as
   const { root } = useTempEnv(t);
   const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 20, prCommits: 3 });
-  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com");
   mkdirSync(join(dir, ".."), { recursive: true });
   initShallowClone(fixture, dir);
   await fetchPullRequest(

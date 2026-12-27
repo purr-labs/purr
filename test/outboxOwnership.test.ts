@@ -1,3 +1,4 @@
+import { stateDir } from "../src/hostStorage.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -500,6 +501,7 @@ void test("reconnect replay: offline draft owned by A is held when reconnect dis
     "PR_smoke1",
     { kind: "conversation", body: "A private draft" },
     principalA,
+    stateDir(),
   );
 
   gh.respondAlways(
@@ -527,7 +529,7 @@ void test("reconnect replay: offline draft owned by A is held when reconnect dis
     0,
     "A-owned entry must not be dispatched under B credentials",
   );
-  const outboxOnDisk = loadOutbox("octo/smoke", 1);
+  const outboxOnDisk = loadOutbox("octo/smoke", 1, stateDir());
   assert.ok(outboxOnDisk);
   assert.equal(outboxOnDisk.entries.length, 1, "A's entry must remain in outbox");
   assert.deepEqual(outboxOnDisk.entries[0]?.owner, principalA);

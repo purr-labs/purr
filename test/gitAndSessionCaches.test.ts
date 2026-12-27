@@ -130,6 +130,7 @@ void test("cacheClones: deduplicates concurrent clone calls; account generation 
   t.after(() => scope.dispose());
 
   const deps: ResolveDeps = {
+    host: "github.com",
     cwd: () => dir,
     remoteRepoOf: async () => null,
     savedSessions: () => [],
@@ -197,6 +198,7 @@ void test("cacheCloneAt: new generation waits for in-progress clone and does not
 
   let clone1Count = 0;
   const deps1: ResolveDeps = {
+    host: "github.com",
     cwd: () => dir,
     remoteRepoOf: async () => null,
     savedSessions: () => [],
@@ -250,6 +252,7 @@ void test("cacheClones: clone directory serialization spans owner scopes", async
   const { promise: gate, resolve } = Promise.withResolvers<void>();
   let calls = 0;
   const deps: ResolveDeps = {
+    host: "github.com",
     cwd: () => "/tmp/purr-shared-slot",
     remoteRepoOf: async () => null,
     savedSessions: () => [],
@@ -284,6 +287,7 @@ void test("cacheClones: disposing an owner scope does not drop in-flight flight 
   const { promise: gate, resolve } = Promise.withResolvers<void>();
   let calls = 0;
   const deps: ResolveDeps = {
+    host: "github.com",
     cwd: () => "/tmp/purr-dispose-flight",
     remoteRepoOf: async () => null,
     savedSessions: () => [],

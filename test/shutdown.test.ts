@@ -127,7 +127,7 @@ const startPurr = async (t: TestContext, label: string): Promise<PurrProcess> =>
   t.after(() => {
     process.env.PURR_CACHE_DIR = previousCache;
   });
-  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo }, "github.com");
   mkdirSync(join(dir, ".."), { recursive: true });
   initShallowClone(fixture, dir);
   await fetchPullRequest(

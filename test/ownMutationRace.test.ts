@@ -212,6 +212,7 @@ const createTestGitHubContext = (opts: {
   };
 
   return createGitHubContext({
+    host: "github.com",
     readGhToken: async () => token,
     settings: createInMemorySettingsStore({
       mode: { source: "gh" },

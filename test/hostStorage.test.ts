@@ -1,3 +1,4 @@
+import { stateDir } from "../src/hostStorage.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -123,12 +124,17 @@ void test("import copies, keeps existing destination files and reports them", as
   const targetHost = "ghes.example.com";
 
   // Create legacy data in unqualified namespace
-  saveState("owner/repo", 1, {
-    collapsed: ["legacy"],
-    notes: [],
-    marks: [],
-    acks: [],
-  });
+  saveState(
+    "owner/repo",
+    1,
+    {
+      collapsed: ["legacy"],
+      notes: [],
+      marks: [],
+      acks: [],
+    },
+    "github.com",
+  );
 
   const legacyOutbox = {
     repo: "owner/repo",
@@ -151,7 +157,7 @@ void test("import copies, keeps existing destination files and reports them", as
       },
     ],
   };
-  saveOutbox(legacyOutbox);
+  saveOutbox(legacyOutbox, stateDir());
 
   // An outbox with NO qualifying entries (all already owned or imported)
   const noQualifyOutbox = {
@@ -168,7 +174,7 @@ void test("import copies, keeps existing destination files and reports them", as
       },
     ],
   };
-  saveOutbox(noQualifyOutbox);
+  saveOutbox(noQualifyOutbox, stateDir());
 
   mkdirSync(join(cache, "sessions"), { recursive: true });
   writeFileSync(
@@ -247,14 +253,14 @@ void test("rerun fills only gaps", async (t) => {
   const { state: _state } = useTempRoots(t);
   const targetHost = "ghes.example.com";
 
-  saveState("owner/repo", 1, { collapsed: [], notes: [], marks: [], acks: [] });
+  saveState("owner/repo", 1, { collapsed: [], notes: [], marks: [], acks: [] }, "github.com");
 
   const first = await importLegacy(targetHost);
   assert.ok(first.copied.some((f) => f.includes("owner__repo__1.json")));
   assert.equal(first.kept.length, 0);
 
   // Add a gap (second PR) in unqualified state
-  saveState("owner/repo", 2, { collapsed: [], notes: [], marks: [], acks: [] });
+  saveState("owner/repo", 2, { collapsed: [], notes: [], marks: [], acks: [] }, "github.com");
 
   const rerun = await importLegacy(targetHost);
   assert.ok(rerun.kept.some((f) => f.includes("owner__repo__1.json")));
@@ -279,10 +285,10 @@ void test("imported legacy outbox entries get importedTo and github.com's heldOu
       },
     ],
   };
-  saveOutbox(legacyOutbox);
+  saveOutbox(legacyOutbox, stateDir());
 
   // Before import: github.com heldOutbox sees it as ownership-unknown
-  const preImportOutbox = loadOutbox("owner/repo", 1);
+  const preImportOutbox = loadOutbox("owner/repo", 1, stateDir());
   const octo = { host: "github.com", userId: "u1", login: "octo" };
   const preGroups = computeHeldOutbox(preImportOutbox, octo, onlySignedIn(octo));
   assert.equal(preGroups.length, 1);
@@ -291,7 +297,7 @@ void test("imported legacy outbox entries get importedTo and github.com's heldOu
   await importLegacy(targetHost);
 
   // After import: unqualified outbox entry marked importedTo
-  const postImportUnqualified = loadOutbox("owner/repo", 1);
+  const postImportUnqualified = loadOutbox("owner/repo", 1, stateDir());
   assert.equal(postImportUnqualified?.entries[0]?.importedTo, targetHost);
 
   // github.com heldOutbox ignores entries with importedTo
@@ -387,7 +393,12 @@ void test("POST /api/storage/import refuses github.com and imports on non-github
   });
 
   // Create legacy unqualified state file
-  saveState("octo/smoke", 2, { collapsed: ["legacy"], notes: [], marks: [], acks: [] });
+  saveState(
+    "octo/smoke",
+    2,
+    { collapsed: ["legacy"], notes: [], marks: [], acks: [] },
+    "github.com",
+  );
 
   const ghesAddr = ghesServer.server.address();
   if (!ghesAddr || typeof ghesAddr === "string") throw new Error("no server address");

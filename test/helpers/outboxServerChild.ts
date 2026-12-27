@@ -106,6 +106,7 @@ const childFetch: typeof fetch = async (url, init) => {
 };
 
 const ghCtx = createGitHubContext({
+  host: "github.com",
   readGhToken: async () => token,
   settings: createInMemorySettingsStore({
     mode: { source: "gh" },

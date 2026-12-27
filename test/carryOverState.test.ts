@@ -54,7 +54,7 @@ void test("load keeps well-formed carry-over entries and drops malformed ones", 
       null,
     ],
   });
-  assert.deepEqual(store.load("octo/smoke", 1).carryOvers, [good, content]);
+  assert.deepEqual(store.load("octo/smoke", 1, "github.com").carryOvers, [good, content]);
 
   writeStateFile(dir, "octo/smoke", 1, {
     marks: [],
@@ -63,7 +63,7 @@ void test("load keeps well-formed carry-over entries and drops malformed ones", 
     collapsed: [],
     carryOvers: "nope",
   });
-  assert.equal("carryOvers" in store.load("octo/smoke", 1), false);
+  assert.equal("carryOvers" in store.load("octo/smoke", 1, "github.com"), false);
 });
 
 void test("the summary names the newest carry-over for the current head that counted a line", async (t) => {
@@ -95,7 +95,7 @@ void test("load keeps a heads list of strings and drops anything else", (t) => {
   });
   const heads = ["a".repeat(40), "b".repeat(40)];
   writeStateFile(dir, "octo/smoke", 1, { marks: [], acks: [], notes: [], collapsed: [], heads });
-  assert.deepEqual(store.load("octo/smoke", 1).heads, heads);
+  assert.deepEqual(store.load("octo/smoke", 1, "github.com").heads, heads);
 
   for (const bad of ["nope", [1], null]) {
     writeStateFile(dir, "octo/smoke", 1, {
@@ -105,7 +105,7 @@ void test("load keeps a heads list of strings and drops anything else", (t) => {
       collapsed: [],
       heads: bad,
     });
-    assert.equal("heads" in store.load("octo/smoke", 1), false);
+    assert.equal("heads" in store.load("octo/smoke", 1, "github.com"), false);
   }
 });
 

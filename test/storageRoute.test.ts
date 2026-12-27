@@ -93,7 +93,7 @@ const makeSessionClone = (
   const headOid = git(scratchDir, "rev-parse", "HEAD");
   git(scratchDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
   git(scratchDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
-  const cloneDir = cloneCachePath({ owner, repo });
+  const cloneDir = cloneCachePath({ owner, repo }, "github.com");
   mkdirSync(join(cloneDir, ".."), { recursive: true });
   execFileSync("git", ["clone", "-q", "--bare", originDir, cloneDir], {
     stdio: ["ignore", "ignore", "ignore"],
@@ -105,7 +105,7 @@ const makeSessionClone = (
 
 /** An idle candidate with no session, no `gh` involved: just a directory with an old FETCH_HEAD and bare repo shape. */
 const makeIdleClone = (cacheDir: string, owner: string, repo: string): string => {
-  const dir = makeBareSlot(cloneCachePath({ owner, repo }));
+  const dir = makeBareSlot(cloneCachePath({ owner, repo }, "github.com"));
   const fetchHead = join(dir, "FETCH_HEAD");
   writeFileSync(fetchHead, "deadbeef\t\tbranch 'main' of https://github.com/x/y\n");
   const old = daysAgo(90);

@@ -131,7 +131,7 @@ void test("the after-open deepen of a shallow open fetches as the session's iden
 void test("a deepen for an open PR fetches as its session's identity", async (t) => {
   const s = await startWithPr2AsHubot(t, "purr-deepen-as-session-");
   // purr's own bare clone of octo/smoke in the cache, which `POST …/deepen` acts on.
-  const dir = cloneCachePath({ owner: "octo", repo: "smoke" });
+  const dir = cloneCachePath({ owner: "octo", repo: "smoke" }, "github.com");
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", dir]);
 
@@ -153,7 +153,7 @@ void test("the clone route's deepen uses the default's client when no session of
       deepen: () => recorder.deepen,
     },
   );
-  const dir = cloneCachePath({ owner: "octo", repo: "smoke" });
+  const dir = cloneCachePath({ owner: "octo", repo: "smoke" }, "github.com");
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", dir]);
 
@@ -261,7 +261,7 @@ void test("a removed identity's deepen job is released, and the next deepen recl
   await hubotCtx.account.ready;
   answerBuildAs(s.gh, 2, s.head.oid, hubot.login);
   assert.equal((await fetch(`${s.pr2}/session`)).status, 200);
-  const dir = cloneCachePath({ owner: "octo", repo: "smoke" });
+  const dir = cloneCachePath({ owner: "octo", repo: "smoke" }, "github.com");
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", dir]);
   const clonePath = `${new URL(s.pr2).origin}/api/storage/clone/octo/smoke`;
@@ -295,7 +295,7 @@ void test("the clone route's deepen prefers an identity of the repo that can wri
   const lease = await s.hubotCtx.account.lease();
   await s.hubotCtx.account.reportUnauthorized(lease, fingerprint("token_hubot"));
   assert.equal(s.hubotCtx.account.canWrite(), false);
-  const dir = cloneCachePath({ owner: "octo", repo: "smoke" });
+  const dir = cloneCachePath({ owner: "octo", repo: "smoke" }, "github.com");
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", dir]);
 
@@ -311,7 +311,7 @@ void test("the clone route's deepen uses a live identity serving a PR of the rep
   // PR 2's session leaves memory; hubot still serves it.
   s.sessions.drop(ref2);
   assert.equal(s.sessions.peek(ref2), undefined);
-  const dir = cloneCachePath({ owner: "octo", repo: "smoke" });
+  const dir = cloneCachePath({ owner: "octo", repo: "smoke" }, "github.com");
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", dir]);
 

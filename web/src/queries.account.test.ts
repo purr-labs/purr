@@ -201,7 +201,7 @@ describe("queries account revision protocol", () => {
     focusManager.setFocused(true);
     vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "Date"] });
     const gh = fakeGitHub();
-    store.save("octo/widgets", 1, { collapsed: [], notes: [], marks: [], acks: [] });
+    store.save("octo/widgets", 1, { collapsed: [], notes: [], marks: [], acks: [] }, "github.com");
     gh.respondAlways(
       "repository(owner:",
       JSON.stringify({ data: { repository: { id: "R_123" } } }),

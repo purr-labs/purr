@@ -211,10 +211,16 @@ void test("odd inputs keep their old keys and paths", (t) => {
     relative(stateRoot, prFiles.viewedFile("github.com", "Octo/Smoke#0007")),
     "Octo__Smoke__0007.viewed.json",
   );
-  assert.equal(relative(stateRoot, state.fileFor("A/b/c", 1)), "a__b/c__1.json");
-  assert.equal(relative(stateRoot, state.lockFileFor("octo/smoke", -7)), "octo__smoke__-7.lock");
+  assert.equal(relative(stateRoot, state.fileFor("A/b/c", 1, "github.com")), "a__b/c__1.json");
   assert.equal(
-    relative(cacheRoot, sessionCacheFile({ owner: "Café", repo: "x..y", number: big })),
+    relative(stateRoot, state.lockFileFor("octo/smoke", -7, "github.com")),
+    "octo__smoke__-7.lock",
+  );
+  assert.equal(
+    relative(
+      cacheRoot,
+      sessionCacheFile({ owner: "Café", repo: "x..y", number: big }, "github.com"),
+    ),
     "sessions/café__x..y__9007199254740992.json",
   );
   assert.equal(
@@ -234,7 +240,7 @@ void test("a saved session with a negative number is listed and merged into rece
     join(stateRoot, "octo__smoke__7.json"),
     JSON.stringify({ repo: "octo/smoke", pr: -7, lastInteractionAt: "2026-01-01T00:00:00.000Z" }),
   );
-  const sessions = state.listSessions();
+  const sessions = state.listSessions("github.com");
   assert.deepEqual(
     sessions.map(({ repo, pr }) => ({ repo, pr })),
     [{ repo: "octo/smoke", pr: -7 }],
@@ -288,7 +294,7 @@ void test("listSessions reads the recorded install F0 as it always has", (t) => 
   const root = atInstall(t, "F0");
   assert.equal(loadOutbox("octo/smoke", 1, root)?.repo, "octo/smoke");
   const f0 = [smoke(1, "2026-12-05T13:53:39.272Z", "Widen the widget")];
-  assert.deepEqual(state.listSessions(), f0);
+  assert.deepEqual(state.listSessions("github.com"), f0);
   assert.deepEqual(state.listSessions("ghe.faux-org.example"), []);
   assert.deepEqual(state.listAllSessions(), f0);
 });
@@ -300,7 +306,7 @@ void test("listSessions reads the recorded install F1 as it always has", (t) => 
     smoke(2, "2026-12-05T13:53:40.731Z", "Say more in the README"),
     smoke(1, "2026-12-05T13:53:40.716Z", "Widen the widget"),
   ];
-  assert.deepEqual(state.listSessions(), f1);
+  assert.deepEqual(state.listSessions("github.com"), f1);
   assert.deepEqual(state.listSessions("ghe.faux-org.example"), [WIDGETS]);
   assert.deepEqual(state.listAllSessions(), [WIDGETS, ...f1]);
 });
@@ -315,8 +321,8 @@ void test("the recorded installs' files sit where today's builders put them", (t
   });
   for (const pr of [1, 2, 3]) {
     const ref = { owner: "octo", repo: "smoke", number: pr };
-    assert.ok(existsSync(state.fileFor("octo/smoke", pr)), `state file of #${pr}`);
-    assert.ok(existsSync(sessionCacheFile(ref)), `session cache file of #${pr}`);
+    assert.ok(existsSync(state.fileFor("octo/smoke", pr, "github.com")), `state file of #${pr}`);
+    assert.ok(existsSync(sessionCacheFile(ref, "github.com")), `session cache file of #${pr}`);
   }
   assert.ok(existsSync(state.fileFor("faux-org/widgets", 7, "ghe.faux-org.example")));
   assert.deepEqual(readdirSync(join(root, "merge-ops")), ["octo__smoke__3"]);

@@ -7,7 +7,7 @@ import { createLedger, type Ledger, type LedgerInit } from "../../src/ledger.ts"
 import { githubChangeRef } from "../../src/providers/dispatch.ts";
 import { processTmpDir } from "./tmp.ts";
 import { createPrOwners, type PrOwners, type PrOwnersOptions } from "../../src/prOwners.ts";
-import type { ReviewState } from "../../src/state.ts";
+import { save, type ReviewState } from "../../src/state.ts";
 
 import { createDisposerScope, type DisposerScope } from "../../src/cache.ts";
 
@@ -24,6 +24,7 @@ export const testLedger = (state: ReviewState, init: Partial<LedgerInit> = {}): 
       number,
       epoch: 1,
       state,
+      save: (name, pr, saved) => save(name, pr, saved, "github.com"),
       ...init,
     });
     ledgers.set(state, ledger);

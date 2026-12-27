@@ -208,7 +208,7 @@ void test("scanCache's lastUsedAt is the LATER of FETCH_HEAD's mtime and a point
     acks: [],
     repoPath: dir,
   };
-  save("o/r", 1, state); // lastInteractionAt defaults to "now" for a brand-new file
+  save("o/r", 1, state, "github.com"); // lastInteractionAt defaults to "now" for a brand-new file
 
   const [entry] = scanCache().repos;
   const ageMs = Date.now() - (entry?.lastUsedAt ?? 0);
@@ -1026,7 +1026,7 @@ void test("createStorageJanitor.gc re-checks protection FRESH at apply time — 
   const sessions = createSessionManager(() => fakeSession(dir, gh));
 
   const storage = createStorageJanitorScoped();
-  storage.attachSessions(sessions);
+  storage.attachSessions(sessions, "github.com");
 
   // Nobody has this open yet: the dry-run plan legitimately includes it.
   const dry = await storage.gc({ dryRun: true });

@@ -442,7 +442,7 @@ void test("every session of one PR shares its records: a write on the replaced s
   t.after(() => {
     process.env.PURR_STATE_DIR = prev;
   });
-  const state = store.load("octo/smoke", 1);
+  const state = store.load("octo/smoke", 1, "github.com");
   const replaced = sessionFor(root, [base, c1], state);
   const swappedIn = sessionFor(root, [base, c1], state);
   assert.equal(replaced.state, swappedIn.state, "one state per PR");
@@ -464,7 +464,7 @@ void test("review write: an abandoned stillCurrent write is not retried, changes
   t.after(() => {
     process.env.PURR_STATE_DIR = prev;
   });
-  const state = store.load("octo/smoke", 1);
+  const state = store.load("octo/smoke", 1, "github.com");
   const session = sessionFor(root, [base, c1], state);
 
   // 1. Abandoned stillCurrent write

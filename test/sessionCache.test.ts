@@ -195,7 +195,7 @@ void test("sessionCacheFile canonicalizes owner and repo to lowercase", (t) => {
     hasCommit: () => true,
   };
 
-  const file = sessionCache.sessionCacheFile(ref, deps);
+  const file = sessionCache.sessionCacheFile(ref, "github.com", deps);
   assert.equal(file, join(cache, "sessions", "octocat__myrepo__42.json"));
 });
 
@@ -501,7 +501,7 @@ void test("loadSession returns unrestorable for corrupt JSON or mismatched versi
     owner: { scope: createDisposerScope(), account: defaultAccount },
   };
 
-  const file = sessionCache.sessionCacheFile(ref, deps);
+  const file = sessionCache.sessionCacheFile(ref, "github.com", deps);
 
   // 1. Missing file returns no-file
   assert.deepEqual(
@@ -510,7 +510,7 @@ void test("loadSession returns unrestorable for corrupt JSON or mismatched versi
   );
 
   // 2. Corrupt JSON returns unrestorable malformed
-  mkdirSync(sessionCache.sessionCacheDir(deps), { recursive: true });
+  mkdirSync(sessionCache.sessionCacheDir("github.com", deps), { recursive: true });
   writeFileSync(file, "{ bad json");
   const r2 = await sessionCache.loadSession(
     ref,
@@ -575,7 +575,7 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     testWriterContext(session),
   );
   assert.equal(
-    sessionCache.loadReviewPayload(ref, testWriterContext(session).principal, deps),
+    sessionCache.loadReviewPayload(ref, testWriterContext(session).principal, "github.com", deps),
     null,
   );
 
@@ -594,7 +594,7 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     testWriterContext(session),
   );
   assert.deepEqual(
-    sessionCache.loadReviewPayload(ref, testWriterContext(session).principal, deps),
+    sessionCache.loadReviewPayload(ref, testWriterContext(session).principal, "github.com", deps),
     review,
   );
 
@@ -606,7 +606,7 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     testWriterContext(session),
   );
   assert.equal(
-    sessionCache.loadReviewPayload(ref, testWriterContext(session).principal, deps),
+    sessionCache.loadReviewPayload(ref, testWriterContext(session).principal, "github.com", deps),
     null,
   );
 
@@ -623,7 +623,7 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
   assert.equal(restored.reviewPayload, undefined);
 
   // Delete session removes file completely
-  sessionCache.deleteSession(ref, deps);
+  sessionCache.deleteSession(ref, "github.com", deps);
   assert.deepEqual(
     await sessionCache.loadSession(ref, testLedger(emptyReviewState()), defaultAccount, deps),
     { outcome: "no-file" },
@@ -646,7 +646,7 @@ void test("loadSession restores review state saved before or after disk cache cr
     names: [],
   };
   withEnv(t, { PURR_STATE_DIR: stateHome });
-  store.save({ owner: "octo", repo: "widget" }, 7, preDiskCacheState);
+  store.save({ owner: "octo", repo: "widget" }, 7, preDiskCacheState, "github.com");
 
   const deps: SessionCacheDeps = {
     cacheDir: () => cache,
@@ -664,11 +664,16 @@ void test("loadSession restores review state saved before or after disk cache cr
 
   // Case A: No cache file exists yet (PR opened for the first time in new version)
   assert.deepEqual(
-    await sessionCache.loadSession(ref, testLedger(store.load(ref, 7)), defaultAccount, deps),
+    await sessionCache.loadSession(
+      ref,
+      testLedger(store.load(ref, 7, "github.com")),
+      defaultAccount,
+      deps,
+    ),
     { outcome: "no-file" },
   );
   // store.load directly loads the pre-existing state
-  assert.deepEqual(store.load(ref, 7), preDiskCacheState);
+  assert.deepEqual(store.load(ref, 7, "github.com"), preDiskCacheState);
 
   // Case B: GitHubSession was cached by a build after disk caching landed
   const session = makeFakeSession("octo/widget", 7, cloneDir);
@@ -683,7 +688,7 @@ void test("loadSession restores review state saved before or after disk cache cr
 
   const restored = await sessionCache.loadSession(
     ref,
-    testLedger(store.load(ref, 7)),
+    testLedger(store.load(ref, 7, "github.com")),
     session.account,
     deps,
   );
@@ -822,8 +827,11 @@ const v2Fixture = (cloneDir: string, reviewPayload: ReviewPayload) => ({
 });
 
 const writeV2 = (deps: SessionCacheDeps, fixture: object): void => {
-  mkdirSync(sessionCache.sessionCacheDir(deps), { recursive: true });
-  writeFileSync(sessionCache.sessionCacheFile(layerRef, deps), JSON.stringify(fixture, null, 2));
+  mkdirSync(sessionCache.sessionCacheDir("github.com", deps), { recursive: true });
+  writeFileSync(
+    sessionCache.sessionCacheFile(layerRef, "github.com", deps),
+    JSON.stringify(fixture, null, 2),
+  );
 };
 
 const restoredOrThrow = (result: sessionCache.SessionLoadResult): sessionCache.RestoredOutcome => {
@@ -877,7 +885,7 @@ void test("v3 round-trip keeps shared and viewer parts in separate files", async
   );
   assert.equal(res.outcome, "written");
 
-  const sharedFile = sessionCache.sessionCacheFile(layerRef, deps);
+  const sharedFile = sessionCache.sessionCacheFile(layerRef, "github.com", deps);
   const viewerFile = sessionCache.sessionViewerFile(layerRef, "github.com", "MDQ6VXNlcjE=", deps);
   assert.equal(
     viewerFile,
@@ -949,7 +957,7 @@ void test("v2 file for the same principal migrates fully", async (t) => {
     layerContext(alice),
   );
   assert.equal(res.outcome, "written");
-  const shared = readJson(sessionCache.sessionCacheFile(layerRef, deps));
+  const shared = readJson(sessionCache.sessionCacheFile(layerRef, "github.com", deps));
   assert.equal(shared.version, 3);
   assert.equal(shared.viewerLogin, undefined);
   assert.equal(shared.reviewPayload, undefined);
@@ -1000,7 +1008,7 @@ void test("v2 file for another principal migrates shared part only", async (t) =
     layerContext(bob, true),
   );
   assert.equal(res.outcome, "stale-aborted");
-  const shared = readJson(sessionCache.sessionCacheFile(layerRef, deps));
+  const shared = readJson(sessionCache.sessionCacheFile(layerRef, "github.com", deps));
   assert.equal(shared.version, 3);
   assert.deepEqual(shared.review, splitReviewPayload(review).shared);
   assert.deepEqual(shared.commitChecks, layerChecks);
@@ -1120,7 +1128,10 @@ void test("invalidateReviewPayload removes the viewer review only", async (t) =>
     writerDeps(deps, alice),
     layerContext(alice),
   );
-  const sharedBefore = readFileSync(sessionCache.sessionCacheFile(layerRef, deps), "utf8");
+  const sharedBefore = readFileSync(
+    sessionCache.sessionCacheFile(layerRef, "github.com", deps),
+    "utf8",
+  );
 
   const res = sessionCache.invalidateReviewPayload(
     layerRef,
@@ -1129,7 +1140,10 @@ void test("invalidateReviewPayload removes the viewer review only", async (t) =>
     layerContext(alice),
   );
   assert.equal(res.outcome, "written");
-  assert.equal(readFileSync(sessionCache.sessionCacheFile(layerRef, deps), "utf8"), sharedBefore);
+  assert.equal(
+    readFileSync(sessionCache.sessionCacheFile(layerRef, "github.com", deps), "utf8"),
+    sharedBefore,
+  );
   const viewer = readJson(sessionCache.sessionViewerFile(layerRef, "github.com", "U_alice", deps));
   assert.equal(viewer.review, undefined);
   assert.equal(viewer.viewerLogin, "alice");
@@ -1140,7 +1154,10 @@ void test("invalidateReviewPayload removes the viewer review only", async (t) =>
   assert.equal(restored.viewerStale, false);
   assert.equal(restored.session.viewerLogin, "alice");
   assert.equal(restored.reviewPayload, undefined);
-  assert.equal(sessionCache.loadReviewPayload(layerRef, layerContext(alice).principal, deps), null);
+  assert.equal(
+    sessionCache.loadReviewPayload(layerRef, layerContext(alice).principal, "github.com", deps),
+    null,
+  );
 });
 
 void test("deleteSession removes viewer siblings", async (t) => {
@@ -1165,7 +1182,7 @@ void test("deleteSession removes viewer siblings", async (t) => {
   }
   // PR 70's files share the prefix up to the number and must survive.
   const otherRef: PrRef = { owner: "octo", repo: "widget", number: 70 };
-  const otherShared = sessionCache.sessionCacheFile(otherRef, deps);
+  const otherShared = sessionCache.sessionCacheFile(otherRef, "github.com", deps);
   const otherViewer = sessionCache.sessionViewerFile(otherRef, "github.com", "U_alice", deps);
   writeFileSync(otherShared, "{}");
   writeFileSync(otherViewer, "{}");
@@ -1176,9 +1193,9 @@ void test("deleteSession removes viewer siblings", async (t) => {
   assert.ok(prefixViewer.includes("octo__widget__7.viewer.x__2.viewer."));
   writeFileSync(prefixViewer, "{}");
 
-  sessionCache.deleteSession(layerRef, deps);
+  sessionCache.deleteSession(layerRef, "github.com", deps);
 
-  assert.ok(!existsSync(sessionCache.sessionCacheFile(layerRef, deps)));
+  assert.ok(!existsSync(sessionCache.sessionCacheFile(layerRef, "github.com", deps)));
   assert.ok(!existsSync(sessionCache.sessionViewerFile(layerRef, "github.com", "U_alice", deps)));
   assert.ok(!existsSync(sessionCache.sessionViewerFile(layerRef, "github.com", "U_bob", deps)));
   assert.ok(existsSync(otherShared));
@@ -1299,11 +1316,11 @@ void test("loadReviewPayload reads only the principal's viewer file at the share
     layerContext(alice),
   );
   const payloadFor = (account: Account) =>
-    sessionCache.loadReviewPayload(layerRef, layerContext(account).principal, deps);
+    sessionCache.loadReviewPayload(layerRef, layerContext(account).principal, "github.com", deps);
 
   assert.equal(JSON.stringify(payloadFor(alice)), JSON.stringify(review));
   assert.equal(payloadFor(bob), null, "Bob never reads Alice's viewer review");
-  assert.equal(sessionCache.loadReviewPayload(layerRef, null, deps), null);
+  assert.equal(sessionCache.loadReviewPayload(layerRef, null, "github.com", deps), null);
 
   // Bob's shared write moves the head; the shared review stays paired with
   // Alice's viewer file, but her H1-era facts do not stand at H2.
@@ -1369,7 +1386,7 @@ void test("a conversion from v2 interrupted at the shared file keeps the v2 revi
   const deps = layerDeps(cache, cloneDir, alice);
   const review = viewerFacingReview(true);
   writeV2(deps, v2Fixture(cloneDir, review));
-  const sharedFile = sessionCache.sessionCacheFile(layerRef, deps);
+  const sharedFile = sessionCache.sessionCacheFile(layerRef, "github.com", deps);
   const updated = withConversationBody(review, "Hello again");
 
   const failingShared: SessionCacheDeps = {
@@ -1407,7 +1424,7 @@ void test("a conversion from v2 interrupted at the shared file keeps the v2 revi
   assert.equal(done.outcome, "written");
   assert.equal(readJson(sharedFile).version, 3);
   assert.deepEqual(
-    sessionCache.loadReviewPayload(layerRef, layerContext(alice).principal, deps),
+    sessionCache.loadReviewPayload(layerRef, layerContext(alice).principal, "github.com", deps),
     updated,
   );
 });
@@ -1442,10 +1459,10 @@ void test("with one viewer, each changed review replaces the shared review and k
     );
     assert.equal(res.outcome, "written");
   }
-  const shared = readJson(sessionCache.sessionCacheFile(layerRef, deps));
+  const shared = readJson(sessionCache.sessionCacheFile(layerRef, "github.com", deps));
   assert.equal(shared.priorReviews, undefined, "no prior shared review is kept");
   assert.deepEqual(
-    sessionCache.loadReviewPayload(layerRef, layerContext(alice).principal, deps),
+    sessionCache.loadReviewPayload(layerRef, layerContext(alice).principal, "github.com", deps),
     last,
   );
 });
@@ -1483,10 +1500,10 @@ void test("a prior shared review is kept while another viewer file pairs with it
     );
   }
   const payloadFor = (account: Account) =>
-    sessionCache.loadReviewPayload(layerRef, layerContext(account).principal, deps);
+    sessionCache.loadReviewPayload(layerRef, layerContext(account).principal, "github.com", deps);
   assert.deepEqual(payloadFor(bob), bobReview, "Bob's viewer file still pairs");
   assert.deepEqual(payloadFor(alice), withConversationBody(aliceBase, "a3"));
-  const priors = readJson(sessionCache.sessionCacheFile(layerRef, deps)).priorReviews;
+  const priors = readJson(sessionCache.sessionCacheFile(layerRef, "github.com", deps)).priorReviews;
   assert.equal(
     Object.keys(priors ?? {}).length,
     1,
@@ -1512,7 +1529,7 @@ void test("a prior shared review is kept while another viewer file pairs with it
   );
   assert.deepEqual(payloadFor(bob), withConversationBody(bobReview, "a3"));
   assert.deepEqual(payloadFor(alice), withConversationBody(aliceBase, "a4"));
-  const after = readJson(sessionCache.sessionCacheFile(layerRef, deps)).priorReviews;
+  const after = readJson(sessionCache.sessionCacheFile(layerRef, "github.com", deps)).priorReviews;
   assert.equal(
     Object.keys(after ?? {}).length,
     1,
@@ -1543,7 +1560,7 @@ const pairedViewers = async (t: TestContext, withBob: boolean) => {
     );
   }
   const payloadFor = (account: Account) =>
-    sessionCache.loadReviewPayload(layerRef, layerContext(account).principal, deps);
+    sessionCache.loadReviewPayload(layerRef, layerContext(account).principal, "github.com", deps);
   assert.deepEqual(payloadFor(alice), review, "Alice's pair is readable before the save");
   return { alice, bob, deps, review, payloadFor, cloneDir };
 };
@@ -1631,7 +1648,7 @@ void test("a single viewer's review saves list the sessions directory only when 
   assert.equal(listings, 1, "a changed review lists once");
   assert.deepEqual(payloadFor(alice), changed);
   assert.equal(
-    readJson(sessionCache.sessionCacheFile(layerRef, deps)).priorReviews,
+    readJson(sessionCache.sessionCacheFile(layerRef, "github.com", deps)).priorReviews,
     undefined,
     "no prior shared review is kept",
   );
@@ -1736,7 +1753,10 @@ void test("a saved session keeps what it learned since GitHub answered: every co
   );
 
   // oxlint-disable-next-line no-unsafe-type-assertion -- the file this test just wrote
-  const saved = readJson(sessionCache.sessionCacheFile(ref, deps)).pr as Record<string, unknown>;
+  const saved = readJson(sessionCache.sessionCacheFile(ref, "github.com", deps)).pr as Record<
+    string,
+    unknown
+  >;
   assert.equal(saved.body, "edited");
   assert.deepEqual(saved.commits, [{ oid: "a".repeat(40) }, { oid: "b".repeat(40) }]);
   assert.equal(saved.commitsEndCursor, undefined);

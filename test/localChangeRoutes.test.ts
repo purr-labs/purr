@@ -1185,7 +1185,7 @@ void test("GitHub's own network failure from git still marks GitHub offline", as
   };
   const s = await startWith(t, "purr-github-git-offline-", {}, { deepen: () => failing });
   // purr's own bare clone of octo/smoke in the cache, whose download state the route reads.
-  const dir = cloneCachePath({ owner: "octo", repo: "smoke" });
+  const dir = cloneCachePath({ owner: "octo", repo: "smoke" }, "github.com");
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", dir]);
   const res = await fetch(`${new URL(s.pr).origin}/api/storage/clone/octo/smoke`);

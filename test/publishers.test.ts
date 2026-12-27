@@ -17,6 +17,7 @@ import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { attachLastReview, invalidateCommitShapes } from "../src/review.ts";
 import { createScopeDeps, ensureScope, entryStateOf } from "../src/scopeResolver.ts";
 import type { Session } from "../src/review.ts";
+import { save } from "../src/state.ts";
 import { githubChangeRef } from "../src/providers/dispatch.ts";
 
 const makeSessionDeps = (gh: ReturnType<typeof fakeGitHub>) => {
@@ -120,6 +121,7 @@ void test("attachLastReview on an unattached (building) session assigns fields w
     number: 1,
     epoch: 1,
     state,
+    save: (repo, pr, saved) => save(repo, pr, saved, "github.com"),
   });
   const gh = fakeGitHub(t);
   const building: Session = {

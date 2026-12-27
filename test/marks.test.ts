@@ -987,7 +987,7 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
   assert.equal(postPayload.files[0]?.reviewed, false); // partial coverage (1 of 3 lines)
 
   // 4. Persistence check
-  const persistedState = load("octo/smoke", 1);
+  const persistedState = load("octo/smoke", 1, "github.com");
   assert.equal(persistedState.marks.length, 1);
   assert.deepEqual(persistedState.marks[0]?.newRange, [2, 2]);
 
@@ -1156,7 +1156,7 @@ void test("check, unmark, and re-mark in the same view normalizes into that view
   // 4. No context-less residue: the checked-then-unmarked-then-remarked
   // coverage normalized into exactly one owner's record, carrying this
   // view's context.
-  const persistedState = load("octo/smoke", 1);
+  const persistedState = load("octo/smoke", 1, "github.com");
   const fileMarks = persistedState.marks.filter((m) => m.path === "file.ts");
   assert.equal(fileMarks.length, 1, "the check and the re-mark must normalize into one record");
   assert.equal(fileMarks[0]?.context, "all");
