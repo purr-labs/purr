@@ -252,6 +252,8 @@ interface Held {
   files: ChangeFiles;
   /** Set once a release started; resolves when the lock is closed. */
   releasing?: Promise<void>;
+  /** Its release failed: the lock stays held, and its slot taken, until the process ends. */
+  stuck?: boolean;
 }
 
 interface Window {
@@ -338,18 +340,22 @@ export const createPrOwners = ({
     const entry = held.get(key);
     if (!entry) return Promise.resolve();
     entry.releasing ??= (async () => {
-      await entry.ledger.close();
       try {
-        onRelease?.(entry.ledger, entry.change);
-        for (const listener of releaseListeners) listener(entry.ledger, entry.change);
-        clearTransactions(entry.ledger.key);
-      } catch (error) {
-        console.error(`purr: releasing ${entry.ledger.name} failed`, error);
-      } finally {
+        await entry.ledger.close();
+        try {
+          onRelease?.(entry.ledger, entry.change);
+          for (const listener of releaseListeners) listener(entry.ledger, entry.change);
+          clearTransactions(entry.ledger.key);
+        } catch (error) {
+          console.error(`purr: releasing ${entry.ledger.name} failed`, error);
+        }
         // The owner file goes first: once the lock is free it names nobody.
         rmSync(entry.files.owner, { force: true });
         entry.lock.close();
         held.delete(key);
+      } catch (error) {
+        entry.stuck = true;
+        throw error;
       }
     })();
     return entry.releasing;
@@ -365,11 +371,14 @@ export const createPrOwners = ({
    * idle, unleased PRs until the held locks not being released, the slots
    * already taken and this one fit the budget, then waits until the locks
    * still closing have closed, so the process never holds more than
-   * `budget`. Throws OwnerBudgetError when nothing idle can make room.
+   * `budget`. One that can't be let go keeps its slot, and the next idle one
+   * goes. Throws OwnerBudgetError when nothing idle can make room.
    */
   const takeSlot = async (): Promise<void> => {
     for (;;) {
-      const releasing = [...held.values()].flatMap((h) => (h.releasing ? [h.releasing] : []));
+      const releasing = [...held.values()].flatMap((h) =>
+        h.releasing && !h.stuck ? [h.releasing] : [],
+      );
       if (held.size - releasing.length + reserved + 1 > budget) {
         // A PR with a request running (a build included: the session
         // manager holds one while it builds) is in use, not idle.
@@ -381,14 +390,18 @@ export const createPrOwners = ({
             `purr has ${budget} PRs open across your purr windows; close a tab and try again`,
           );
         }
-        void release(victim[0]);
+        const [key, { change }] = victim;
+        void release(key).catch((error: unknown) => {
+          console.error(`purr: releasing ${changeName(change)} failed`, error);
+        });
         continue;
       }
       if (held.size + reserved + 1 <= budget) {
         reserved += 1;
         return;
       }
-      await Promise.race(releasing);
+      // One that fails is `stuck` now: the next turn passes over it.
+      await Promise.race(releasing).catch(() => {});
     }
   };
 

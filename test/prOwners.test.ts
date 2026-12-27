@@ -323,6 +323,27 @@ void test("a PR that can't be let go stays among its own host's being released",
   assert.deepEqual(ghe.releasing(), []);
 });
 
+void test("a PR that can't be let go takes its slot, and stops no other host's PR from opening", async (t) => {
+  withStateDir(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const owners = createPrOwners({ budget: 2, tryLock: fakeLocks().tryLock });
+  const github = owners.forHost("github.com");
+  await owners.forHost("ghe.example.com").acquire("o/r", 1);
+  await github.acquire("o/r", 1);
+  const owner = store.ownerFileFor("o/r", 1, "ghe.example.com");
+  rmSync(owner);
+  mkdirSync(owner);
+
+  for (const number of [2, 3]) {
+    await github.acquire("o/r", number);
+    assert.deepEqual(owners.held(), ["o/r#1", `o/r#${number}`]);
+  }
+  assert.deepEqual(
+    logged.mock.calls.map(({ arguments: [line] }): unknown => line),
+    ["purr: releasing o/r#1 failed"],
+  );
+});
+
 void test("a presence update renews the leases of a window whose stream is not open", (t) => {
   withStateDir(t);
   let clock = 0;
