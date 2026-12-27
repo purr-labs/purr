@@ -44,7 +44,7 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -89,13 +89,24 @@
             "state": "string",
             "viewer": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["gh"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"],
+            "viewer": ["octocat"]
           }
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -134,6 +145,13 @@
             "state": "string",
             "viewer": "null",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "login": [null],
+            "source": [null],
+            "state": ["signed-out"],
+            "viewer": [null]
           }
         }
       }
@@ -142,7 +160,7 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -181,13 +199,23 @@
             "source": "string",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["gh"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"]
           }
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -220,13 +248,19 @@
             "source": "null",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "login": [null],
+            "source": [null],
+            "state": ["signed-out"]
           }
         }
       },
       "two identities": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "anyCanAct": "boolean",
             "appAvailable": "boolean",
@@ -268,6 +302,21 @@
             "subjects.github[]": "string",
             "webOrigin": "string",
             "you[]": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": [
+              "github:github.com:U_octocat",
+              "github:github.com:U_hubot"
+            ],
+            "identities[].login": ["octocat", "hubot"],
+            "identities[].source": ["gh", "gh"],
+            "identities[].status": ["active", "available"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"],
+            "subjects.github[]": ["octocat", "hubot"],
+            "you[]": ["octocat", "hubot"]
           }
         }
       }
@@ -276,7 +325,7 @@
       "signed in": {
         "no body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -315,11 +364,21 @@
             "source": "string",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["gh"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"]
           }
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -358,13 +417,23 @@
             "source": "string",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["gh"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"]
           }
         }
       },
       "signed out": {
         "no body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -397,11 +466,17 @@
             "source": "null",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "login": [null],
+            "source": [null],
+            "state": ["signed-out"]
           }
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -434,6 +509,12 @@
             "source": "null",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "login": [null],
+            "source": [null],
+            "state": ["signed-out"]
           }
         }
       }
@@ -442,45 +523,49 @@
       "signed in": {
         "no body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "expiresIn": "number",
             "flowId": "string",
             "userCode": "string",
             "verificationUri": "string"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "expiresIn": "number",
             "flowId": "string",
             "userCode": "string",
             "verificationUri": "string"
-          }
+          },
+          "values": {}
         }
       },
       "signed out": {
         "no body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "expiresIn": "number",
             "flowId": "string",
             "userCode": "string",
             "verificationUri": "string"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "expiresIn": "number",
             "flowId": "string",
             "userCode": "string",
             "verificationUri": "string"
-          }
+          },
+          "values": {}
         }
       }
     },
@@ -488,33 +573,37 @@
       "signed in": {
         "no body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "ok": "boolean"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "ok": "boolean"
-          }
+          },
+          "values": {}
         }
       },
       "signed out": {
         "no body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "ok": "boolean"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "ok": "boolean"
-          }
+          },
+          "values": {}
         }
       }
     },
@@ -522,25 +611,27 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "accounts[].active": "boolean",
             "accounts[].name": "string",
             "installed": "boolean",
             "supported": "boolean"
-          }
+          },
+          "values": {}
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "accounts[].active": "boolean",
             "accounts[].name": "string",
             "installed": "boolean",
             "supported": "boolean"
-          }
+          },
+          "values": {}
         }
       }
     },
@@ -548,7 +639,7 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -588,15 +679,27 @@
             "source": "string",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["gh"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "replaced.source": ["gh"],
+            "source": ["gh"],
+            "state": ["signed-in"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "gh-account-unknown",
           "error": "GitHub CLI has no account by that name"
         }
@@ -604,7 +707,7 @@
       "signed out": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -644,15 +747,26 @@
             "source": "string",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["gh"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "gh-account-unknown",
           "error": "GitHub CLI has no account by that name"
         }
@@ -662,7 +776,7 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -702,15 +816,27 @@
             "source": "string",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["token"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "replaced.source": ["gh"],
+            "source": ["token"],
+            "state": ["signed-in"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { token: string }"
         }
@@ -718,7 +844,7 @@
       "signed out": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -758,15 +884,26 @@
             "source": "string",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["token"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "source": ["token"],
+            "state": ["signed-in"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { token: string }"
         }
@@ -776,7 +913,7 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -815,15 +952,26 @@
             "source": "string",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["gh"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -831,22 +979,24 @@
       "signed out": {
         "valid body": {
           "status": 409,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string",
             "message": "string"
           },
+          "values": {},
           "code": "account-changed",
           "error": "Your GitHub account changed while signing in — try again."
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -854,7 +1004,7 @@
       "two identities": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "anyCanAct": "boolean",
             "appAvailable": "boolean",
@@ -896,15 +1046,31 @@
             "subjects.github[]": "string",
             "webOrigin": "string",
             "you[]": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": [
+              "github:github.com:U_octocat",
+              "github:github.com:U_hubot"
+            ],
+            "identities[].login": ["octocat", "hubot"],
+            "identities[].source": ["gh", "gh"],
+            "identities[].status": ["available", "active"],
+            "login": ["hubot"],
+            "source": ["gh"],
+            "state": ["signed-in"],
+            "subjects.github[]": ["octocat", "hubot"],
+            "you[]": ["octocat", "hubot"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -914,7 +1080,7 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -947,15 +1113,22 @@
             "source": "null",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "login": [null],
+            "source": [null],
+            "state": ["signed-out"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -963,7 +1136,7 @@
       "signed out": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -996,15 +1169,22 @@
             "source": "null",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "login": [null],
+            "source": [null],
+            "state": ["signed-out"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -1012,7 +1192,7 @@
       "two identities": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -1051,15 +1231,26 @@
             "source": "string",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["gh"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -1069,7 +1260,7 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -1108,15 +1299,26 @@
             "source": "string",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["gh"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -1124,22 +1326,24 @@
       "signed out": {
         "valid body": {
           "status": 409,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string",
             "message": "string"
           },
+          "values": {},
           "code": "account-changed",
           "error": "Your GitHub account changed while signing in — try again."
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -1147,7 +1351,7 @@
       "two identities": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "anyCanAct": "boolean",
             "appAvailable": "boolean",
@@ -1179,6 +1383,9 @@
             "identities[].identityKey": "string",
             "identities[].label": "null",
             "identities[].login": "string",
+            "identities[].needsAuthorising[].id": "string",
+            "identities[].needsAuthorising[].org": "string",
+            "identities[].needsAuthorising[].url": "string",
             "identities[].source": "string",
             "identities[].status": "string",
             "login": "string",
@@ -1189,15 +1396,33 @@
             "subjects.github[]": "string",
             "webOrigin": "string",
             "you[]": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": [
+              "github:github.com:U_octocat",
+              "github:github.com:U_hubot"
+            ],
+            "identities[].login": ["octocat", "hubot"],
+            "identities[].needsAuthorising[].org": ["walled"],
+            "identities[].needsAuthorising[].url": ["https://github.com/orgs/walled/sso"],
+            "identities[].source": ["gh", "gh"],
+            "identities[].status": ["active", "available"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"],
+            "subjects.github[]": ["octocat", "hubot", "team:octo/core"],
+            "you[]": ["octocat", "hubot", "team:octo/core"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -1207,19 +1432,21 @@
       "signed in": {
         "valid body": {
           "status": 404,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "no identity to load"
         },
         "{}": {
           "status": 404,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "no identity to load"
         }
@@ -1227,19 +1454,21 @@
       "signed out": {
         "valid body": {
           "status": 404,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "no identity to load"
         },
         "{}": {
           "status": 404,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "no identity to load"
         }
@@ -1247,7 +1476,7 @@
       "two identities": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "anyCanAct": "boolean",
             "appAvailable": "boolean",
@@ -1289,15 +1518,31 @@
             "subjects.github[]": "string",
             "webOrigin": "string",
             "you[]": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": [
+              "github:github.com:U_octocat",
+              "github:github.com:U_hubot"
+            ],
+            "identities[].login": ["octocat", "hubot"],
+            "identities[].source": ["gh", "gh"],
+            "identities[].status": ["active", "available"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"],
+            "subjects.github[]": ["octocat", "hubot"],
+            "you[]": ["octocat", "hubot"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -1307,7 +1552,7 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -1346,15 +1591,26 @@
             "source": "string",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["gh"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -1362,22 +1618,24 @@
       "signed out": {
         "valid body": {
           "status": 409,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string",
             "message": "string"
           },
+          "values": {},
           "code": "account-changed",
           "error": "Your GitHub account changed while signing in — try again."
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -1385,7 +1643,7 @@
       "two identities": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "anyCanAct": "boolean",
             "appAvailable": "boolean",
@@ -1427,15 +1685,31 @@
             "subjects.github[]": "string",
             "webOrigin": "string",
             "you[]": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": [
+              "github:github.com:U_octocat",
+              "github:github.com:U_hubot"
+            ],
+            "identities[].login": ["octocat", "hubot"],
+            "identities[].source": ["gh", "gh"],
+            "identities[].status": ["active", "available"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"],
+            "subjects.github[]": ["octocat", "hubot"],
+            "you[]": ["octocat", "hubot"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -1445,7 +1719,7 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -1484,15 +1758,26 @@
             "source": "string",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": ["github:github.com:U_octocat"],
+            "identities[].login": ["octocat"],
+            "identities[].source": ["gh"],
+            "identities[].status": ["active"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -1500,22 +1785,24 @@
       "signed out": {
         "valid body": {
           "status": 409,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string",
             "message": "string"
           },
+          "values": {},
           "code": "account-changed",
           "error": "Your GitHub account changed while signing in — try again."
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -1523,7 +1810,7 @@
       "two identities": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "anyCanAct": "boolean",
             "appAvailable": "boolean",
@@ -1565,15 +1852,31 @@
             "subjects.github[]": "string",
             "webOrigin": "string",
             "you[]": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "identities[].identityKey": [
+              "github:github.com:U_octocat",
+              "github:github.com:U_hubot"
+            ],
+            "identities[].login": ["octocat", "hubot"],
+            "identities[].source": ["gh", "gh"],
+            "identities[].status": ["active", "available"],
+            "login": ["octocat"],
+            "source": ["gh"],
+            "state": ["signed-in"],
+            "subjects.github[]": ["octocat", "hubot"],
+            "you[]": ["octocat", "hubot"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "code": "string",
             "error": "string"
           },
+          "values": {},
           "code": "invalid-body",
           "error": "expected { identityKey: string }"
         }
@@ -1583,7 +1886,7 @@
       "signed in": {
         "no body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -1616,11 +1919,17 @@
             "source": "null",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "login": [null],
+            "source": [null],
+            "state": ["signed-out"]
           }
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -1653,13 +1962,19 @@
             "source": "null",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "login": [null],
+            "source": [null],
+            "state": ["signed-out"]
           }
         }
       },
       "signed out": {
         "no body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -1692,11 +2007,17 @@
             "source": "null",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "login": [null],
+            "source": [null],
+            "state": ["signed-out"]
           }
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "appAvailable": "boolean",
             "capabilities.artifacts": "boolean",
@@ -1729,6 +2050,12 @@
             "source": "null",
             "state": "string",
             "webOrigin": "string"
+          },
+          "values": {
+            "host": ["github.com"],
+            "login": [null],
+            "source": [null],
+            "state": ["signed-out"]
           }
         }
       }
@@ -1737,24 +2064,24 @@
       "signed in": {
         "built": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "contentType": "text/html; charset=utf-8"
         },
         "not built": {
           "status": 503,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "contentType": "text/plain; charset=utf-8"
         }
       },
       "signed out": {
         "built": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "contentType": "text/html; charset=utf-8"
         },
         "not built": {
           "status": 503,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "contentType": "text/plain; charset=utf-8"
         }
       }
@@ -1763,25 +2090,27 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "lastSync": "null",
             "online": "boolean",
             "outboxCount": "number",
             "since": "string"
-          }
+          },
+          "values": {}
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "lastSync": "null",
             "online": "boolean",
             "outboxCount": "number",
             "since": "string"
-          }
+          },
+          "values": {}
         }
       }
     },
@@ -1789,7 +2118,7 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "contentType": "text/event-stream",
           "cacheControl": "no-cache"
         }
@@ -1797,7 +2126,7 @@
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "contentType": "text/event-stream",
           "cacheControl": "no-cache"
         }
@@ -1807,37 +2136,57 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "ok": "boolean"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "window must be a non-empty string of at most 100 characters"
+        },
+        "one PR": {
+          "status": 200,
+          "accountRevision": "the account's",
+          "body": {
+            "ok": "boolean"
+          },
+          "values": {}
         }
       },
       "signed out": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "ok": "boolean"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "window must be a non-empty string of at most 100 characters"
+        },
+        "one PR": {
+          "status": 200,
+          "accountRevision": "the account's",
+          "body": {
+            "ok": "boolean"
+          },
+          "values": {}
         }
       }
     },
@@ -1845,23 +2194,25 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "global": "object",
             "prs": "object",
             "session": "object"
-          }
+          },
+          "values": {}
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "global": "object",
             "prs": "object",
             "session": "object"
-          }
+          },
+          "values": {}
         }
       }
     },
@@ -1869,18 +2220,24 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "mode": "string"
+          },
+          "values": {
+            "mode": ["shown"]
           }
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "mode": "string"
+          },
+          "values": {
+            "mode": ["shown"]
           }
         }
       }
@@ -1889,17 +2246,21 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "mode": "string"
+          },
+          "values": {
+            "mode": ["hidden"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "mode must be \"shown\" or \"hidden\""
         }
@@ -1907,17 +2268,21 @@
       "signed out": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "mode": "string"
+          },
+          "values": {
+            "mode": ["hidden"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "mode must be \"shown\" or \"hidden\""
         }
@@ -1927,33 +2292,37 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "global.theme": "string"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "global": "object"
-          }
+          },
+          "values": {}
         }
       },
       "signed out": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "global.theme": "string"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "global": "object"
-          }
+          },
+          "values": {}
         }
       }
     },
@@ -1961,33 +2330,37 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "session.activeTab": "null"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "session": "object"
-          }
+          },
+          "values": {}
         }
       },
       "signed out": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "session.activeTab": "null"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "session": "object"
-          }
+          },
+          "values": {}
         }
       }
     },
@@ -1995,7 +2368,7 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "prs[].branch": "string",
             "prs[].locator": "string",
@@ -2009,13 +2382,16 @@
             "prs[].title": "string",
             "prs[].updatedAt": "string",
             "prs[].webLinks": "boolean"
+          },
+          "values": {
+            "prs[].source": ["open"]
           }
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "prs[].locator": "string",
             "prs[].needsAccount": "boolean",
@@ -2026,6 +2402,9 @@
             "prs[].source": "string",
             "prs[].subjectsKey": "string",
             "prs[].webLinks": "boolean"
+          },
+          "values": {
+            "prs[].source": ["session"]
           }
         }
       }
@@ -2034,7 +2413,7 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "prs[].author": "string",
             "prs[].branch": "string",
@@ -2051,11 +2430,15 @@
             "prs[].updatedAt": "string",
             "prs[].webLinks": "boolean",
             "remote.status": "string"
+          },
+          "values": {
+            "prs[].source": ["open"],
+            "remote.status": ["skipped"]
           }
         },
         "a term": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "prs[].author": "string",
             "prs[].branch": "string",
@@ -2073,13 +2456,17 @@
             "prs[].updatedAt": "string",
             "prs[].webLinks": "boolean",
             "remote.status": "string"
+          },
+          "values": {
+            "prs[].source": ["open"],
+            "remote.status": ["ok"]
           }
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "prs[].locator": "string",
             "prs[].needsAccount": "boolean",
@@ -2094,11 +2481,16 @@
             "remote.message": "string",
             "remote.status": "string",
             "remoteError": "string"
+          },
+          "values": {
+            "prs[].source": ["session"],
+            "remote.code": ["signed-out"],
+            "remote.status": ["error"]
           }
         },
         "a term": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "prs[].locator": "string",
             "prs[].needsAccount": "boolean",
@@ -2113,6 +2505,11 @@
             "remote.message": "string",
             "remote.status": "string",
             "remoteError": "string"
+          },
+          "values": {
+            "prs[].source": ["session"],
+            "remote.code": ["signed-out"],
+            "remote.status": ["error"]
           }
         }
       }
@@ -2121,7 +2518,7 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "remote.remaining": "number",
             "remote.status": "string",
@@ -2155,13 +2552,19 @@
             "rows[].webLinks": "boolean",
             "total": "number",
             "viewer": "string"
+          },
+          "values": {
+            "remote.status": ["ok"],
+            "rows[].source": ["scope"],
+            "rows[].state": ["OPEN"],
+            "viewer": ["octocat"]
           }
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "remote.code": "string",
             "remote.message": "string",
@@ -2170,13 +2573,18 @@
             "rows": "array",
             "total": "number",
             "viewer": "null"
+          },
+          "values": {
+            "remote.code": ["signed-out"],
+            "remote.status": ["error"],
+            "viewer": [null]
           }
         }
       },
       "two identities": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "remote.remaining": "number",
             "remote.resetAt": "string",
@@ -2217,6 +2625,13 @@
             "sources[].status": "string",
             "total": "number",
             "viewer": "string"
+          },
+          "values": {
+            "remote.status": ["ok"],
+            "rows[].source": ["scope"],
+            "rows[].state": ["OPEN"],
+            "sources[].identityKey": ["github:github.com:U_octocat", "github:github.com:U_hubot"],
+            "viewer": ["octocat"]
           }
         }
       }
@@ -2225,14 +2640,15 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "": "object"
-          }
+          },
+          "values": {}
         },
         "one PR": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "*.checksOverall": "string",
             "*.events": "array",
@@ -2266,20 +2682,24 @@
             "*.ref.subjectsKey": "string",
             "*.ref.webLinks": "boolean",
             "*.updatedAt": "string"
+          },
+          "values": {
+            "*.ref.locator": ["github:github.com:octo/smoke#1"]
           }
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "": "object"
-          }
+          },
+          "values": {}
         },
         "one PR": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "*.checksOverall": "string",
             "*.events": "array",
@@ -2313,6 +2733,9 @@
             "*.ref.subjectsKey": "string",
             "*.ref.webLinks": "boolean",
             "*.updatedAt": "string"
+          },
+          "values": {
+            "*.ref.locator": ["github:github.com:octo/smoke#1"]
           }
         }
       }
@@ -2321,16 +2744,19 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "identities": "object",
             "remote.remaining": "null",
             "remote.status": "string"
+          },
+          "values": {
+            "remote.status": ["ok"]
           }
         },
         "one PR and a reference": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "identities.*.asOf": "string",
             "identities.*.author": "string",
@@ -2376,27 +2802,38 @@
             "remote.remaining": "number",
             "remote.resetAt": "string",
             "remote.status": "string"
+          },
+          "values": {
+            "identities.*.ref.locator": ["github:github.com:octo/smoke#1"],
+            "identities.*.state": ["OPEN", "OPEN"],
+            "remote.status": ["ok"]
           }
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "identities": "object",
             "remote.remaining": "null",
             "remote.status": "string"
+          },
+          "values": {
+            "remote.status": ["ok"]
           }
         },
         "one PR and a reference": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "identities": "object",
             "nextAttemptAt": "null",
             "remote.remaining": "null",
             "remote.status": "string"
+          },
+          "values": {
+            "remote.status": ["error"]
           }
         }
       }
@@ -2405,7 +2842,7 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "ref.capabilities.artifacts": "boolean",
             "ref.capabilities.assignees": "boolean",
@@ -2435,14 +2872,18 @@
             "ref.repoPath": "string",
             "ref.subjectsKey": "string",
             "ref.webLinks": "boolean"
+          },
+          "values": {
+            "ref.locator": ["github:github.com:octo/smoke#1"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "ref must be a string"
         }
@@ -2450,7 +2891,7 @@
       "signed out": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "ref.capabilities.artifacts": "boolean",
             "ref.capabilities.assignees": "boolean",
@@ -2480,14 +2921,18 @@
             "ref.repoPath": "string",
             "ref.subjectsKey": "string",
             "ref.webLinks": "boolean"
+          },
+          "values": {
+            "ref.locator": ["github:github.com:octo/smoke#1"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "ref must be a string"
         }
@@ -2497,7 +2942,7 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "ref.capabilities.artifacts": "boolean",
             "ref.capabilities.assignees": "boolean",
@@ -2527,14 +2972,18 @@
             "ref.repoPath": "string",
             "ref.subjectsKey": "string",
             "ref.webLinks": "boolean"
+          },
+          "values": {
+            "ref.locator": ["github:github.com:octo/smoke#1"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "expected { text }"
         }
@@ -2542,7 +2991,7 @@
       "signed out": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "ref.capabilities.artifacts": "boolean",
             "ref.capabilities.assignees": "boolean",
@@ -2572,14 +3021,18 @@
             "ref.repoPath": "string",
             "ref.subjectsKey": "string",
             "ref.webLinks": "boolean"
+          },
+          "values": {
+            "ref.locator": ["github:github.com:octo/smoke#1"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "expected { text }"
         }
@@ -2589,7 +3042,7 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "cacheDir": "string",
             "hasLegacyData": "boolean",
@@ -2611,13 +3064,16 @@
             "state.outboxFiles": "number",
             "stateDir": "string",
             "totalBytes": "number"
+          },
+          "values": {
+            "host": ["github.com"]
           }
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "cacheDir": "string",
             "hasLegacyData": "boolean",
@@ -2639,13 +3095,16 @@
             "state.outboxFiles": "number",
             "stateDir": "string",
             "totalBytes": "number"
+          },
+          "values": {
+            "host": ["github.com"]
           }
         }
       },
       "signed in on Enterprise": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "cacheDir": "string",
             "hasLegacyData": "boolean",
@@ -2667,6 +3126,9 @@
             "state.outboxFiles": "number",
             "stateDir": "string",
             "totalBytes": "number"
+          },
+          "values": {
+            "host": ["ghe.example.com"]
           }
         }
       }
@@ -2675,19 +3137,21 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "history": "string",
             "idleDays": "number",
             "maxBytes": "number"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "idleDays must be a number"
         }
@@ -2695,19 +3159,21 @@
       "signed out": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "history": "string",
             "idleDays": "number",
             "maxBytes": "number"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "idleDays must be a number"
         }
@@ -2717,7 +3183,7 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "dryRun": "boolean",
             "evicted": "array",
@@ -2726,14 +3192,16 @@
             "kept[].bytes": "number",
             "kept[].reason": "string",
             "kept[].repo": "string"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "dryRun must be a boolean"
         }
@@ -2741,7 +3209,7 @@
       "signed out": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "dryRun": "boolean",
             "evicted": "array",
@@ -2750,14 +3218,16 @@
             "kept[].bytes": "number",
             "kept[].reason": "string",
             "kept[].repo": "string"
-          }
+          },
+          "values": {}
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "dryRun must be a boolean"
         }
@@ -2767,7 +3237,7 @@
       "signed in": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "disclosureVersion": "number",
             "effective.off": "boolean",
@@ -2788,13 +3258,21 @@
             "payload.os": "string",
             "payload.version": "string",
             "privacyUrl": "string"
+          },
+          "values": {
+            "effective.reason": [
+              "not sending yet — nobody has accepted the notice (`purr telemetry on`)"
+            ],
+            "optOut": [false],
+            "payload.identities[].handle": ["octocat"],
+            "payload.identities[].host": ["github.com"]
           }
         }
       },
       "signed out": {
         "no query": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "disclosureVersion": "number",
             "effective.off": "boolean",
@@ -2815,6 +3293,14 @@
             "payload.os": "string",
             "payload.version": "string",
             "privacyUrl": "string"
+          },
+          "values": {
+            "effective.reason": [
+              "not sending yet — nobody has accepted the notice (`purr telemetry on`)"
+            ],
+            "optOut": [false],
+            "payload.identities[].handle": [null],
+            "payload.identities[].host": ["github.com"]
           }
         }
       }
@@ -2823,7 +3309,7 @@
       "signed in": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "disclosureVersion": "number",
             "effective.off": "boolean",
@@ -2844,14 +3330,21 @@
             "payload.os": "string",
             "payload.version": "string",
             "privacyUrl": "string"
+          },
+          "values": {
+            "effective.reason": ["off because you turned it off"],
+            "optOut": [true],
+            "payload.identities[].handle": ["octocat"],
+            "payload.identities[].host": ["github.com"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "optOut must be a boolean"
         }
@@ -2859,7 +3352,7 @@
       "signed out": {
         "valid body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "disclosureVersion": "number",
             "effective.off": "boolean",
@@ -2880,14 +3373,21 @@
             "payload.os": "string",
             "payload.version": "string",
             "privacyUrl": "string"
+          },
+          "values": {
+            "effective.reason": ["off because you turned it off"],
+            "optOut": [true],
+            "payload.identities[].handle": [null],
+            "payload.identities[].host": ["github.com"]
           }
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "optOut must be a boolean"
         }
@@ -2897,7 +3397,7 @@
       "signed in": {
         "no body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "disclosureVersion": "number",
             "effective.off": "boolean",
@@ -2918,11 +3418,17 @@
             "payload.os": "string",
             "payload.version": "string",
             "privacyUrl": "string"
+          },
+          "values": {
+            "effective.reason": [null],
+            "optOut": [false],
+            "payload.identities[].handle": ["octocat"],
+            "payload.identities[].host": ["github.com"]
           }
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "disclosureVersion": "number",
             "effective.off": "boolean",
@@ -2943,13 +3449,19 @@
             "payload.os": "string",
             "payload.version": "string",
             "privacyUrl": "string"
+          },
+          "values": {
+            "effective.reason": [null],
+            "optOut": [false],
+            "payload.identities[].handle": ["octocat"],
+            "payload.identities[].host": ["github.com"]
           }
         }
       },
       "signed out": {
         "no body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "disclosureVersion": "number",
             "effective.off": "boolean",
@@ -2970,11 +3482,17 @@
             "payload.os": "string",
             "payload.version": "string",
             "privacyUrl": "string"
+          },
+          "values": {
+            "effective.reason": [null],
+            "optOut": [false],
+            "payload.identities[].handle": [null],
+            "payload.identities[].host": ["github.com"]
           }
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "disclosureVersion": "number",
             "effective.off": "boolean",
@@ -2995,6 +3513,12 @@
             "payload.os": "string",
             "payload.version": "string",
             "privacyUrl": "string"
+          },
+          "values": {
+            "effective.reason": [null],
+            "optOut": [false],
+            "payload.identities[].handle": [null],
+            "payload.identities[].host": ["github.com"]
           }
         }
       }
@@ -3003,19 +3527,21 @@
       "signed in": {
         "no body": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "cannot import legacy data into github.com"
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "cannot import legacy data into github.com"
         }
@@ -3023,19 +3549,21 @@
       "signed out": {
         "no body": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "cannot import legacy data into github.com"
         },
         "{}": {
           "status": 400,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
             "error": "string"
           },
+          "values": {},
           "code": null,
           "error": "cannot import legacy data into github.com"
         }
@@ -3043,18 +3571,24 @@
       "signed in on Enterprise": {
         "no body": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
-            "copied": "array",
+            "copied[]": "string",
             "kept": "array"
+          },
+          "values": {
+            "copied[]": ["octo__legacy__7.json"]
           }
         },
         "{}": {
           "status": 200,
-          "accountRevision": true,
+          "accountRevision": "the account's",
           "body": {
-            "copied": "array",
+            "copied[]": "string",
             "kept": "array"
+          },
+          "values": {
+            "copied[]": ["octo__legacy__7.json"]
           }
         }
       }

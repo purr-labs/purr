@@ -1,6 +1,7 @@
 // What every route that names no pull request in its path answers, signed in and signed out:
-// its status, the shape of its body (each key path and the JSON type at it, no values), whether
-// it carries the account revision, and, for a refusal, its `code` and `error`. Compared with
+// its status, the shape of its body (each key path and the JSON type at it), the values that say
+// which host, identity and setting it answered for (`RECORDED_VALUES`), whose account revision
+// it carries, and, for a refusal, its `code` and `error`. Compared with
 // test/fixtures/hostlessRoutes.json. The fixture is what clients already read: never record it
 // again to make a change pass.
 //
@@ -9,7 +10,7 @@
 // one after another: the directories are named by the environment, which the process shares.
 //
 // The server lists no routes, so the fixture's list is checked against the route keys written
-// anywhere under src/.
+// anywhere under src/ (`routesInSources`).
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -40,6 +41,36 @@ const CLIENT_ID = "client_purr";
 const ENTERPRISE = "ghe.example.com";
 
 /**
+ * The paths whose values are recorded, matched at the end of a path. They are the same on every
+ * run and machine; the rest (times, ids, directories, the OS) is not, or only its shape matters.
+ */
+const RECORDED_VALUES = [
+  "host",
+  "login",
+  "viewer",
+  "state",
+  "source",
+  "mode",
+  "optOut",
+  "effective.reason",
+  "remote.status",
+  "remote.code",
+  "identities[].identityKey",
+  "identities[].status",
+  "payload.identities[].handle",
+  "ref.locator",
+  "sources[].identityKey",
+  // What "Check again" found.
+  "needsAuthorising[].org",
+  "needsAuthorising[].url",
+  "subjects.github[]",
+  "you[]",
+  // What the legacy import brought over, and what it left.
+  "copied[]",
+  "kept[]",
+];
+
+/**
  * Who the server serves. "signed in" and "signed out" are asked of every route; the other two
  * of the routes that only answer with something to say there.
  */
@@ -55,11 +86,14 @@ interface Ask {
 
 interface Answer {
   status: number;
-  accountRevision: boolean;
+  /** `X-Purr-Account`: not sent, the serving account's revision after the answer, or other. */
+  accountRevision: "absent" | "the account's" | "another";
   contentType?: string;
   cacheControl?: string | null;
   /** Each key path of the JSON body, with the JSON types found there. */
   body?: Record<string, string>;
+  /** The values at `RECORDED_VALUES`, in the order the body holds them. */
+  values?: Record<string, unknown[]>;
   code?: unknown;
   error?: unknown;
 }
@@ -112,7 +146,10 @@ const asksOf = (state: AccountState): Record<string, Ask[]> => {
     "GET /api/mermaid-frame": [{ name: "built" }, { name: "not built" }],
     "GET /api/connectivity": get,
     "GET /api/events": get,
-    "PUT /api/presence": write({ window: "w1", seq: 1, prs: [] }),
+    "PUT /api/presence": [
+      ...write({ window: "w1", seq: 1, prs: [] }),
+      { name: "one PR", body: { window: "w1", seq: 1, prs: [pr] } },
+    ],
     "GET /api/ui-state": get,
     "GET /api/whitespace-mode": get,
     "PUT /api/whitespace-mode": write({ mode: "hidden" }),
@@ -209,6 +246,26 @@ const answerReads = (gh: FakeGitHub): void => {
   );
 };
 
+/**
+ * What GitHub lists as hubot's reach: a team, and an organisation whose SAML sign-on withholds
+ * its repositories. octocat's lists stay empty, so a refresh of its own, whenever it lands,
+ * shows in no answer.
+ */
+const answerHubotReach = (gh: FakeGitHub): void => {
+  const as = { as: hubot.login };
+  gh.respondAlways(
+    "/user/orgs",
+    { status: 200, headers: { "x-github-sso": "partial-results; organizations=101" }, body: [] },
+    as,
+  );
+  gh.respondAlways("/organizations/101", JSON.stringify({ login: "walled" }), as);
+  gh.respondAlways(
+    "/user/teams",
+    JSON.stringify([{ slug: "core", organization: { login: "octo" } }]),
+    as,
+  );
+};
+
 /** A device flow over a fake OAuth endpoint, its poll never due. */
 const fakeDeviceFlow = (gh: FakeGitHub) =>
   createDeviceFlow({
@@ -233,7 +290,7 @@ const fakeDeviceFlow = (gh: FakeGitHub) =>
   });
 
 /** Starts a server for one request: its own directories, holding one reviewed PR and its clone. */
-const startOwnServer = async (t: TestContext, state: AccountState, ask: Ask) => {
+const startOwnServer = async (t: TestContext, route: string, state: AccountState, ask: Ask) => {
   const root = tmpDir(t, "purr-hostless-");
   withEnv(t, {
     PURR_STATE_DIR: join(root, "state"),
@@ -248,6 +305,14 @@ const startOwnServer = async (t: TestContext, state: AccountState, ask: Ask) => 
     notes: [],
     marks: [],
   });
+  if (route === "POST /api/storage/import" && host === ENTERPRISE) {
+    // A review saved before there were hosts, for the import to find.
+    writeStateFile(storageRoot("state", "github.com"), "octo/legacy", 7, {
+      collapsed: [],
+      notes: [],
+      marks: [],
+    });
+  }
   const clone = join(root, "cache", "repos", "octo", "smoke.git");
   mkdirSync(clone, { recursive: true });
   writeFileSync(join(clone, "HEAD"), "ref: refs/heads/main\n");
@@ -261,6 +326,9 @@ const startOwnServer = async (t: TestContext, state: AccountState, ask: Ask) => 
     ...(state === "two identities" ? { others: [hubot] } : {}),
   });
   answerReads(gh);
+  // "Check again" reads nothing with reach off, so its one real case has it on.
+  const reach = route === "POST /api/auth/identities/reach-refresh" && state === "two identities";
+  if (reach) answerHubotReach(gh);
   await gh.account.ready;
   if (state === "signed out") await gh.account.signOut();
   assert.equal(gh.account.state().kind, state === "signed out" ? "signed-out" : "signed-in");
@@ -275,7 +343,7 @@ const startOwnServer = async (t: TestContext, state: AccountState, ask: Ask) => 
     identities: gh.identities,
     deviceFlow: fakeDeviceFlow(gh),
     storage: createStorageJanitor({ scope }),
-    reachRefresh: false,
+    reachRefresh: reach,
     mermaidFrameScript: async () => (ask.name === "not built" ? null : "/* renderer */"),
   });
   t.after(async () => {
@@ -285,7 +353,7 @@ const startOwnServer = async (t: TestContext, state: AccountState, ask: Ask) => 
   });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  return `http://127.0.0.1:${address.port}`;
+  return { base: `http://127.0.0.1:${address.port}`, account: gh.account };
 };
 
 const jsonType = (value: unknown): string =>
@@ -295,11 +363,13 @@ const jsonType = (value: unknown): string =>
 const isMapKey = (key: string): boolean => /[:#/]/.test(key);
 
 /**
- * Each key path of `value` with the JSON types at it: a leaf, an empty array or an empty object.
- * Array indexes are `[]` and map keys `*`, so paths of several entries merge.
+ * Each key path of `value` with the JSON types at it (a leaf, an empty array or an empty
+ * object), and the values at the `RECORDED_VALUES` paths. Array indexes are `[]` and map keys
+ * `*`, so paths of several entries merge.
  */
-const shapeOf = (value: unknown): Record<string, string> => {
-  const found = new Map<string, Set<string>>();
+const read = (value: unknown): Required<Pick<Answer, "body" | "values">> => {
+  const types = new Map<string, Set<string>>();
+  const values = new Map<string, unknown[]>();
   const walk = (at: unknown, path: string): void => {
     const entries: [string, unknown][] = Array.isArray(at)
       ? at.map((item) => [`${path}[]`, item])
@@ -309,22 +379,33 @@ const shapeOf = (value: unknown): Record<string, string> => {
             return [path === "" ? name : `${path}.${name}`, item];
           })
         : [];
-    if (entries.length === 0) {
-      const types = found.get(path) ?? new Set<string>();
-      found.set(path, types.add(jsonType(at)));
+    if (entries.length > 0) {
+      for (const [next, item] of entries) walk(item, next);
       return;
     }
-    for (const [next, item] of entries) walk(item, next);
+    types.set(path, (types.get(path) ?? new Set<string>()).add(jsonType(at)));
+    const recorded = RECORDED_VALUES.some((end) => path === end || path.endsWith(`.${end}`));
+    // An empty container has no value to record; its shape says it is empty.
+    if (recorded && (typeof at !== "object" || at === null)) {
+      values.set(path, [...(values.get(path) ?? []), at]);
+    }
   };
   walk(value, "");
-  return Object.fromEntries(
-    [...found]
-      .toSorted(([a], [b]) => (a < b ? -1 : 1))
-      .map(([path, types]) => [path, [...types].toSorted().join("|")]),
-  );
+  const byPath = <T>(found: Map<string, T>): [string, T][] =>
+    [...found].toSorted(([a], [b]) => (a < b ? -1 : 1));
+  return {
+    body: Object.fromEntries(
+      byPath(types).map(([path, found]) => [path, [...found].toSorted().join("|")]),
+    ),
+    values: Object.fromEntries(byPath(values)),
+  };
 };
 
-const answerTo = async (base: string, route: string, ask: Ask): Promise<Answer> => {
+const answerTo = async (
+  { base, account }: { base: string; account: FakeGitHub["account"] },
+  route: string,
+  ask: Ask,
+): Promise<Answer> => {
   const [method, path] = route.split(" ");
   const leave = new AbortController();
   const response = await fetch(`${base}${path}${ask.query ?? ""}`, {
@@ -334,9 +415,11 @@ const answerTo = async (base: string, route: string, ask: Ask): Promise<Answer> 
       ? {}
       : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(ask.body) }),
   });
-  const head = {
+  const revision = response.headers.get("x-purr-account");
+  const head: Pick<Answer, "status" | "accountRevision"> = {
     status: response.status,
-    accountRevision: response.headers.has("x-purr-account"),
+    accountRevision:
+      revision === null ? "absent" : revision === account.revision() ? "the account's" : "another",
   };
   const contentType = response.headers.get("content-type") ?? "";
   if (route === "GET /api/events") {
@@ -352,7 +435,7 @@ const answerTo = async (base: string, route: string, ask: Ask): Promise<Answer> 
   const body = (await response.json()) as Record<string, unknown>;
   return {
     ...head,
-    body: shapeOf(body),
+    ...read(body),
     ...(response.ok ? {} : { code: body.code ?? null, error: body.error ?? null }),
   };
 };
@@ -371,8 +454,8 @@ const recordHostlessRoutes = async (t: TestContext): Promise<Answers> => {
       for (const ask of asks) {
         // A subtest of its own, so its server, directories and environment end with it.
         await t.test(`${route}, ${state}, ${ask.name}`, async (request) => {
-          const base = await startOwnServer(request, state, ask);
-          ((answers[route] ??= {})[state] ??= {})[ask.name] = await answerTo(base, route, ask);
+          const server = await startOwnServer(request, route, state, ask);
+          ((answers[route] ??= {})[state] ??= {})[ask.name] = await answerTo(server, route, ask);
         });
       }
     }
@@ -380,7 +463,10 @@ const recordHostlessRoutes = async (t: TestContext): Promise<Answers> => {
   return answers;
 };
 
-/** The route keys (`"GET /api/…":`) written in any source file, so a route may move file. */
+/**
+ * The route keys (`"GET /api/…":`) written in any source file, so a route may move file. A key
+ * holding `:` or `*` is a pattern, naming a change in its path: not one of these routes.
+ */
 const routesInSources = (): string[] => {
   const keys = readdirSync(SOURCES, { recursive: true, encoding: "utf8" })
     .filter((file) => file.endsWith(".ts"))
@@ -389,11 +475,26 @@ const routesInSources = (): string[] => {
         /^\s*"((?:GET|POST|PUT|PATCH|DELETE) \/api\/[^"]*)":/gm,
       ),
     ])
-    .map((match) => match[1]!);
+    .map((match) => match[1]!)
+    .filter((key) => !/[:*]/.test(key));
   return [...new Set(keys)].toSorted();
 };
 
-/** Each request whose answer differs from the recorded one, named, with both answers. */
+/** An answer as one entry per field, body path and recorded path. */
+const fieldsOf = (answer: Answer | undefined): Map<string, unknown> => {
+  if (answer === undefined) return new Map([["answer", "none"]]);
+  const { body = {}, values = {}, ...rest } = answer;
+  return new Map<string, unknown>([
+    ...Object.entries(rest),
+    ...Object.entries(body).map(([path, type]): [string, unknown] => [`type of ${path}`, type]),
+    ...Object.entries(values).map(([path, found]): [string, unknown] => [
+      `value of ${path}`,
+      found,
+    ]),
+  ]);
+};
+
+/** Each request whose answer differs from the recorded one, named, with the fields that differ. */
 const differences = (got: Answers, want: Answers): string[] => {
   const flat = (answers: Answers): Map<string, Answer> =>
     new Map(
@@ -406,10 +507,16 @@ const differences = (got: Answers, want: Answers): string[] => {
   const [now, recorded] = [flat(got), flat(want)];
   return [...new Set([...recorded.keys(), ...now.keys()])]
     .filter((key) => !isDeepStrictEqual(now.get(key), recorded.get(key)))
-    .map(
-      (key) =>
-        `${key}\n  recorded: ${JSON.stringify(recorded.get(key))}\n  answered: ${JSON.stringify(now.get(key))}`,
-    );
+    .map((key) => {
+      const [before, after] = [fieldsOf(recorded.get(key)), fieldsOf(now.get(key))];
+      const fields = [...new Set([...before.keys(), ...after.keys()])]
+        .filter((field) => !isDeepStrictEqual(before.get(field), after.get(field)))
+        .map(
+          (field) =>
+            `  ${field}: recorded ${JSON.stringify(before.get(field))}, answered ${JSON.stringify(after.get(field))}`,
+        );
+      return `${key}\n${fields.join("\n")}`;
+    });
 };
 
 void test("every hostless route answers as recorded, signed in and signed out", async (t) => {
