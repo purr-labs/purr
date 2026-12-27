@@ -5,11 +5,12 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import type { AiStarted } from "@purr/api-types";
 import { z } from "zod";
 
 import {
   createAiConversations,
-  type ReplyRequest,
+  type FollowUpRequest,
   type StartRequest,
 } from "../src/ai/conversations.ts";
 import { defineFeature, type Feature } from "../src/ai/features/feature.ts";
@@ -521,7 +522,10 @@ void test("a reply continues the conversation, one turn at a time", async (t) =>
 });
 
 /** A question that brings line `line` to a conversation, which finds it where it was. */
-const about = (line: number, changes: Partial<ReplyRequest> = {}): Omit<ReplyRequest, "open"> => ({
+const about = (
+  line: number,
+  changes: Partial<FollowUpRequest> = {},
+): Omit<FollowUpRequest, "open"> => ({
   start: newStart(),
   text: "And?",
   more: { subject: { path: "src/a.ts", line }, follow },
@@ -529,11 +533,11 @@ const about = (line: number, changes: Partial<ReplyRequest> = {}): Omit<ReplyReq
 });
 
 /** `about`, whose lines are only found once `found` is called; `reading` says they are looked for. */
-const slowly = (line: number, changes: Partial<ReplyRequest> = {}) => {
+const slowly = (line: number, changes: Partial<FollowUpRequest> = {}) => {
   const looked = Promise.withResolvers<AbortSignal>();
   const release = Promise.withResolvers<void>();
   const asked = about(line, changes);
-  const more: ReplyRequest["more"] = {
+  const more: FollowUpRequest["more"] = {
     subject: asked.more?.subject,
     follow: async (places, _, signal) => {
       looked.resolve(signal);
@@ -550,14 +554,14 @@ const answeredOnce = async (t: TestContext, ...scripts: Script[]) => {
   const first = await all.conversations.start(all.request());
   await watch(all.conversations, all.owner, first).ended;
   const { conversation } = first;
-  const reply = (asked: Partial<ReplyRequest>) => all.askMore(conversation, asked);
+  const reply = (asked: Partial<FollowUpRequest>) => all.askMore(conversation, asked);
   return { all, ...all, first, conversation, reply };
 };
 
 void test("a follow-up may bring more of the change to talk about", async (t) => {
   const { ai, conversations, owner, repo, conversation, reply } = await answeredOnce(t);
   const seen: RepoSides[] = [];
-  const more: ReplyRequest["more"] = {
+  const more: FollowUpRequest["more"] = {
     subject: { path: "src/a.ts", line: 1 },
     // They are at another line in the version the conversation is about.
     follow: async (places, of) => {
@@ -643,7 +647,7 @@ void test("a feature without follow-up lines takes the question alone", async (t
   const subject = { depth: "short" };
   const first = await conversations.start(request({ feature: "outline", subject }));
   await watch(conversations, owner, first).ended;
-  const reply = (changes: Partial<ReplyRequest>) => askMore(first.conversation, changes);
+  const reply = (changes: Partial<FollowUpRequest>) => askMore(first.conversation, changes);
   await assert.rejects(reply({ more: { subject, follow } }), BadRequest);
   await reply({});
 });
@@ -1061,6 +1065,99 @@ void test("a turn past a limit of its feature is stopped and says so", async (t)
   const { records, ended } = watch(conversations, owner, await conversations.start(request()));
   await ended;
   assert.match(JSON.stringify(records), /2 steps/);
+});
+
+void test("an answer that reached a limit goes on without one, when the reader wants it to", async (t) => {
+  const endless: Script = async function* ({ call, signal }) {
+    while (!signal.aborted) yield says((await call("list_dir", { side: "after" })).text);
+  };
+  const steps: (boolean | undefined)[] = [];
+  const thorough: Script = async function* ({ call, isUnlimited }) {
+    steps.push(isUnlimited);
+    for (let step = 0; step < 6; step += 1) await call("list_dir", { side: "after" });
+    yield { kind: "usage", inputTokens: 1000, cachedTokens: 0, outputTokens: 1000 };
+    await sleep(120);
+    yield says("Done.");
+  };
+  const { ai, askMore, conversations, owner, repo, request } = world(
+    t,
+    [endless, thorough, endless, talksUntilStopped],
+    { features: [lineFeature({ limits: { steps: 3, ms: 100, tokens: 500 } })] },
+  );
+  const first = await conversations.start(request());
+  await watch(conversations, owner, first).ended;
+  const { conversation, turn } = first;
+  const goOn = { start: newStart(), goOn: turn, open: async () => repo.dir };
+  const more = await conversations.reply(owner, conversation, goOn);
+  assert.notEqual(more.turn, turn);
+  const { records, ended } = watch(conversations, owner, more);
+  // Its answer to the click was lost, or it was clicked in another window too.
+  assert.deepEqual(await conversations.reply(owner, conversation, goOn), more);
+  const another = { ...goOn, start: newStart() };
+  await assert.rejects(
+    conversations.reply(owner, conversation, another),
+    refusal("ai-turn-running"),
+  );
+  await ended;
+  assert.equal(outcomeOf(records), "done");
+  assert.equal(text(records), "Done.");
+  assert.deepEqual(steps, [true]);
+  assert.match(ai.prompts[1] ?? "", /go on/i);
+  const { question, subject } = conversations.read(owner, conversation).turns[1]!;
+  assert.deepEqual([question, subject], [null, null]);
+  // There is nothing to go on with by now.
+  await assert.rejects(conversations.reply(owner, conversation, another), BadRequest);
+  await assert.rejects(
+    conversations.reply(owner, conversation, { ...another, goOn: more.turn }),
+    BadRequest,
+  );
+  assert.equal(ai.prompts.length, 2);
+  // Only that answer had no limit.
+  const last = watch(conversations, owner, await askMore(conversation));
+  await last.ended;
+  assert.equal(outcomeOf(last.records), "limit");
+  // Nor does one go on that was stopped by a limit too, but is not the last.
+  await assert.rejects(conversations.reply(owner, conversation, another), BadRequest);
+});
+
+void test("an answer without a limit is still stopped by the reader, and still fits in memory", async (t) => {
+  // oxlint-disable-next-line require-yield -- it only ever looks
+  const endless: Script = async function* ({ call, signal }) {
+    while (!signal.aborted) await call("list_dir", { side: "after" });
+  };
+  const chatty: Script = async function* ({ signal }) {
+    while (!signal.aborted) {
+      yield says("word ".repeat(20));
+      await sleep(1);
+    }
+  };
+  const { conversations, owner, repo, request } = world(
+    t,
+    [endless, talksUntilStopped, endless, chatty],
+    {
+      features: [lineFeature({ limits: { steps: 3, chars: 1000 } })],
+    },
+  );
+  for (const [end, outcome] of [
+    [
+      (started: AiStarted) => conversations.stop(owner, started.conversation, started.turn),
+      "stopped",
+    ],
+    [() => {}, "limit"],
+  ] as const) {
+    const first = await conversations.start(request());
+    await watch(conversations, owner, first).ended;
+    const more = await conversations.reply(owner, first.conversation, {
+      start: newStart(),
+      goOn: first.turn,
+      open: async () => repo.dir,
+    });
+    const { records, ended } = watch(conversations, owner, more);
+    end(more);
+    await ended;
+    assert.equal(outcomeOf(records), outcome);
+    assert.ok(text(records).length <= 1000);
+  }
 });
 
 void test("a conversation takes so many turns and no more", async (t) => {

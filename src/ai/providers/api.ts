@@ -207,6 +207,7 @@ const openSession = (
   async function* turn({
     prompt,
     signal,
+    isUnlimited = false,
   }: Parameters<ProviderSession["turn"]>[0]): AsyncGenerator<ProviderEvent> {
     const abortController = new AbortController();
     const abort = (): void => abortController.abort();
@@ -252,7 +253,7 @@ const openSession = (
             },
       // A round cut off at its longest would be cut off again.
       agentLoopStrategy: combineStrategies([
-        maxIterations(MAX_ROUNDS),
+        ...(isUnlimited ? [] : [maxIterations(MAX_ROUNDS)]),
         untilFinishReason(["length"]),
       ]),
       // Each tool checks its input and says what is wrong with it.

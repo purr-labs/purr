@@ -5753,9 +5753,12 @@ export interface AiAnsweredBy {
 
 export interface AiTurn {
   id: string;
-  /** What the reader asked; null when they only gave a subject, and the feature asks. */
+  /**
+   * What the reader asked; null when they only gave a subject, and the feature asks, or had the
+   * answer before go on.
+   */
   question: string | null;
-  /** What this turn brought to look at; the first one's is the conversation's. */
+  /** What this turn brought to look at, null for nothing; the first one's is the conversation's. */
   subject: unknown;
   answeredBy: AiAnsweredBy;
   state: AiTurnState;
@@ -5889,13 +5892,23 @@ export interface AiPlacesPayload {
 /** The longest question a reader may ask. */
 export const MAX_AI_QUESTION_CHARS = 20_000;
 
-/** `POST ai/conversations/:id/turns`. */
-export interface AiReplyBody {
+/** `POST ai/conversations/:id/turns`: one more question, or the last answer goes on. */
+export type AiReplyBody = AiFollowUpBody | AiGoOnBody;
+
+export interface AiFollowUpBody {
   /** As `AiStartBody.start`. */
   start: string;
   text: string;
   /** What else of the change it is about, in the shape of the feature's own subject. */
   subject?: unknown;
+}
+
+/** Has an answer that a limit stopped go on, this time without one on its steps, time or tokens. */
+export interface AiGoOnBody {
+  /** As `AiStartBody.start`. */
+  start: string;
+  /** The turn that was stopped, which is the conversation's last. */
+  goOn: string;
 }
 
 /** `POST ai/conversations/:id/seen`: the reader saw how `turn` ended. */

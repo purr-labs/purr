@@ -455,6 +455,63 @@ describe("going on with it", () => {
     expect(third).not.toBe(first);
   });
 
+  it("an answer that reached a limit can go on, for as long as it is the last one", async () => {
+    const TOO_LONG = "The answer took more than 100 steps, so it was stopped.";
+    await asking();
+    await send({ kind: "text", text: "So far." });
+    expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
+    await send({ kind: "error", message: TOO_LONG }, { kind: "end", outcome: "limit" });
+    await screen.findByText(TOO_LONG);
+    server.next("conversations/c1/turns", () =>
+      Response.json({ error: "Too much runs already.", code: "ai-busy" }, { status: 429 }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Keep going" }));
+    await screen.findByText("Too much runs already.");
+    fireEvent.click(button("Keep going"));
+    await screen.findByText("Claude Code is answering…");
+    const [one, two] = server.of("POST", "/turns").map(({ body }) => body);
+    expect(two).toEqual({ start: expect.any(String), goOn: "t1" });
+    expect(two).toEqual(one);
+    expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
+    // What it said stays, and nothing the reader did not write shows as theirs.
+    expect(screen.getByText("So far.")).toBeTruthy();
+    await send({ kind: "text", text: "The rest." }, { kind: "end", outcome: "done" });
+    await screen.findByText("The rest.");
+    expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
+  });
+
+  it("an answer the reader stopped does not offer to go on", async () => {
+    await asking();
+    await send({ kind: "text", text: "One." }, { kind: "end", outcome: "stopped" });
+    await screen.findByText(/^Stopped/);
+    expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
+  });
+
+  it("nor does one in a conversation that takes no more", async () => {
+    server.conversation = makeConversation({
+      over: "This was the last answer.",
+      last: "limit",
+      turns: [
+        {
+          id: "t1",
+          question: null,
+          subject: null,
+          answeredBy: BY_CLAUDE,
+          state: "ended",
+          records: [
+            { seq: 1, kind: "error", message: "Too long." },
+            { seq: 2, kind: "end", outcome: "limit" },
+          ],
+          lastSeq: 2,
+        },
+      ],
+    });
+    showOpen();
+    await screen.findByText("This was the last answer.");
+    await screen.findByText("Too long.");
+    expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
+  });
+
   it("says why it takes no more, in place of the box", async () => {
     server.conversation = makeConversation({ over: "This was the last answer." });
     showOpen();

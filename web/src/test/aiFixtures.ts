@@ -103,7 +103,7 @@ export const makeConversation = (over: Partial<AiConversation> = {}): AiConversa
   ...over,
 });
 
-type Sent = AiPart | { kind: "end"; outcome: "done" | "stopped" | "failed" };
+type Sent = AiPart | { kind: "end"; outcome: "done" | "stopped" | "limit" | "failed" };
 
 export interface Asked {
   method: string;

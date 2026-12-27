@@ -134,7 +134,12 @@ export const AiConversationView = ({
       <div className={classes.turns} data-ai-turns="">
         {turns.map((turn) => (
           <div key={turn.id} ref={turn === last ? lastTurn : undefined}>
-            <AiTurnView owner={owner} conversation={conversation} turn={turn} />
+            <AiTurnView
+              owner={owner}
+              conversation={conversation}
+              turn={turn}
+              canGoOn={turn === last && over === null && isReady}
+            />
           </div>
         ))}
         {hint}

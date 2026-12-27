@@ -219,6 +219,6 @@ export const ask = defineFeature({
     const about = await quote(repo, places, signal);
     return { subject: { places, ...rest }, prompt: [...about, question].join("\n\n") };
   },
-  limits: { steps: 40, ms: 5 * 60_000, chars: 300_000, tokens: 300_000, turns: 30 },
+  limits: { steps: 100, ms: 5 * 60_000, chars: 300_000, tokens: 300_000, turns: 30 },
   unwatched: "runs-on",
 });

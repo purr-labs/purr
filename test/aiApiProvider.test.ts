@@ -115,6 +115,24 @@ const call = (id: string, path: string) => ({ id, name: "read_file", input: { pa
 
 for (const vendor of ["anthropic", "openai"] as const) {
   void describe(`an API key for ${vendor}`, () => {
+    void it("asks for only so many rounds, unless it may go on for as long as it takes", async () => {
+      const rounds = (): FakeRound[] => [
+        ...Array.from({ length: 125 }, (_, index) => ({
+          calls: [call(`c${String(index)}`, "x.ts")],
+        })),
+        { text: "At last." },
+      ];
+      const { signal } = new AbortController();
+      const bounded = open(vendor, rounds());
+      await assert.rejects(ask(bounded.session, "What?"), /kept asking for more/);
+      const { session } = open(vendor, rounds());
+      let said = "";
+      for await (const event of session.turn({ prompt: "What?", signal, isUnlimited: true })) {
+        if (event.kind === "text") said += event.text;
+      }
+      assert.equal(said, "At last.");
+    });
+
     void it("answers over several rounds of parallel tool calls", async () => {
       const asked: unknown[] = [];
       let atOnce = 0;

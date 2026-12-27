@@ -43,6 +43,7 @@ import {
   type ProviderEvent,
   type ProviderSession,
 } from "./providers/provider.ts";
+import { BadRequest } from "../scope.ts";
 import { saidIn, savedAs, type Said } from "./providers/retold.ts";
 import { providerId } from "./answerer.ts";
 import { placesIn } from "./places.ts";
@@ -95,12 +96,13 @@ export interface StartRequest {
   prepare: (signal: AbortSignal) => Promise<Omit<FeatureContext, "signal">>;
 }
 
-export interface ReplyRequest {
-  /** As `StartRequest.start`. */
-  start: string;
+interface GoOnRequest extends Pick<StartRequest, "start" | "open"> {
+  /** As `AiGoOnBody.goOn`. */
+  goOn: string;
+}
+
+export interface FollowUpRequest extends Pick<StartRequest, "start" | "open"> {
   text: string;
-  /** As `StartRequest.open`. */
-  open: () => Promise<string>;
   /** What else of the change it is about. */
   more?: {
     subject: unknown;
@@ -112,6 +114,9 @@ export interface ReplyRequest {
     ) => Promise<AiAskedPlace[]>;
   };
 }
+
+/** One more question in a conversation, or its last answer goes on. */
+export type ReplyRequest = FollowUpRequest | GoOnRequest;
 
 /** One page following one turn. Both are called synchronously, and nothing after either ends it. */
 export interface Follower {
@@ -232,6 +237,10 @@ const REVISION_GONE = new AiRefusedError("ai-version-gone").message;
 /** Failures of what was chosen to answer: it will not come back for this conversation. */
 const LASTING_FAILURES: readonly string[] = ["no-model", "no-effort"];
 
+/** Asks for the rest of an answer that a limit stopped. */
+const GO_ON =
+  "You were stopped before you had finished. Go on from there and finish your answer. The reader still has what you wrote, so don't repeat it.";
+
 /** How many start ids that joined a turn are saved with it, after its own. */
 const SAVED_JOINS = 20;
 
@@ -251,6 +260,8 @@ interface Turn {
   /** Aborts when the turn must stop; `outcome` then says why. */
   stopping: AbortController;
   outcome: AiOutcome | null;
+  /** Whether it goes on without the limits that keep an answer's cost down (`limitsIn`). */
+  isUnlimited: boolean;
   steps: number;
   chars: number;
   /**
@@ -398,9 +409,24 @@ const fileOf = (conversation: ConversationState): SavedConversation => {
   };
 };
 
+/**
+ * What `turn` may take. One without a limit may run as long and cost as much as it does, but purr
+ * still has to hold what it says.
+ */
+const limitsIn = ({ limits }: ConversationState, { isUnlimited }: Turn): ConversationLimits =>
+  isUnlimited
+    ? {
+        ...limits,
+        steps: Number.POSITIVE_INFINITY,
+        ms: Number.POSITIVE_INFINITY,
+        tokens: Number.POSITIVE_INFINITY,
+      }
+    : limits;
+
 /** A turn that ended, from its file. */
 const turnFrom = (saved: SavedTurn): Turn => ({
   ...saved,
+  isUnlimited: false,
   state: "ended",
   followers: new Set(),
   stopping: new AbortController(),
@@ -583,7 +609,8 @@ export const createAiConversations = (options: {
   const emit = (conversation: ConversationState, turn: Turn, part: AiPart): boolean => {
     if (!standing(conversation) || turn.state !== "running") return false;
     const { size } = nextRecord(turn, part);
-    let room = turn.chars + size <= conversation.limits.chars;
+    const limits = limitsIn(conversation, turn);
+    let room = turn.chars + size <= limits.chars;
     // Inside the turn's own room it takes nothing from the others, whatever they hold by now.
     const fits = (): boolean =>
       heldBy(conversation) + size <= turn.room || held(conversation, size) <= ceilings.totalChars;
@@ -593,7 +620,7 @@ export const createAiConversations = (options: {
       return false;
     }
     push(conversation, turn, part);
-    if (part.kind === "usage" && tokensOf(part) > conversation.limits.tokens) {
+    if (part.kind === "usage" && tokensOf(part) > limits.tokens) {
       limit(conversation, turn, "The answer used too many tokens, so it was stopped.");
     }
     return true;
@@ -786,10 +813,15 @@ export const createAiConversations = (options: {
   /** Runs a turn already in its conversation's place until its provider let go of it. */
   const run = async (conversation: Conversation, turn: Turn): Promise<void> => {
     const release = conversation.owner.hold();
-    const deadline = setTimeout(
-      () => limit(conversation, turn, "The answer took too much time, so it was stopped."),
-      conversation.limits.ms,
-    );
+    const { isUnlimited } = turn;
+    const { ms } = limitsIn(conversation, turn);
+    // A timer set to for ever would go off at once.
+    const deadline = Number.isFinite(ms)
+      ? setTimeout(
+          () => limit(conversation, turn, "The answer took too much time, so it was stopped."),
+          ms,
+        )
+      : undefined;
     const looking = setInterval(() => standing(conversation), ceilings.standingMs);
     const saving = setInterval(() => {
       if (conversation.changed) save(conversation);
@@ -816,6 +848,7 @@ export const createAiConversations = (options: {
       const events: AsyncIterable<ProviderEvent> = conversation.session.turn({
         prompt: turn.prompt,
         signal: turn.stopping.signal,
+        isUnlimited,
       });
       try {
         // Read to its end even once stopped: only that says nothing of the turn runs any more.
@@ -855,9 +888,12 @@ export const createAiConversations = (options: {
    */
   const beginTurn = (
     conversation: Conversation,
-    asked: Pick<Turn, "asked" | "question" | "subject" | "prompt"> & { start: string },
+    asked: Pick<Turn, "asked" | "question" | "subject" | "prompt"> & {
+      start: string;
+      isUnlimited?: boolean;
+    },
   ): AiStarted => {
-    const { start, ...about } = asked;
+    const { start, isUnlimited = false, ...about } = asked;
     const turn: Turn = {
       ...about,
       id: randomUUID(),
@@ -868,6 +904,7 @@ export const createAiConversations = (options: {
       followers: new Set(),
       stopping: new AbortController(),
       outcome: null,
+      isUnlimited,
       steps: 0,
       chars: about.prompt.length,
       room: heldBy(conversation) + roomFor(about.prompt),
@@ -940,7 +977,7 @@ export const createAiConversations = (options: {
         const turn = conversation.running;
         if (!standing(conversation) || turn?.state !== "running") return OVER;
         turn.steps += 1;
-        const { steps } = conversation.limits;
+        const { steps } = limitsIn(conversation, turn);
         if (turn.steps > steps) {
           limit(
             conversation,
@@ -1137,13 +1174,14 @@ export const createAiConversations = (options: {
     };
   };
 
-  /** Asks `text` in a conversation that can take it, whose place is taken before it answers. */
+  /** Asks `request` in a conversation that can take it, whose place is taken before it answers. */
   const ask = async (
     owner: ConversationOwner,
     id: string,
-    { start, text, more, open }: ReplyRequest,
+    request: ReplyRequest,
     asked: string,
   ): Promise<AiStarted> => {
+    const { start, open } = request;
     if (replying.has(id)) throw new AiRefusedError("ai-turn-running");
     replying.add(id);
     let going: ConversationState | null = null;
@@ -1162,16 +1200,25 @@ export const createAiConversations = (options: {
           going = state;
           const { feature, repo, limits, turns } = state;
           if (turns.length >= limits.turns) throw new AiRefusedError("ai-turn-limit");
+          const last = turns.at(-1);
+          if ("goOn" in request && (last?.id !== request.goOn || last.outcome !== "limit")) {
+            throw new BadRequest("That answer was not stopped by a limit, or already went on.");
+          }
           const followUp = async (): Promise<FollowUp> => {
+            if ("goOn" in request) return { prompt: GO_ON, subject: null };
+            const { text, more } = request;
             if (more === undefined) return { prompt: text, subject: null };
             const follow = (places: readonly AiAskedPlace[]) => more.follow(places, repo, signal);
             return await feature.read(more.subject).followUp({ repo, follow, signal }, text);
           };
           const { prompt, subject } = await followUp();
+          const isUnlimited = "goOn" in request;
+          const question = "goOn" in request ? null : request.text;
           return () => {
             makeRoom(prompt, state);
             const conversation = there ?? openedAs(state, saidIn(turns));
-            return beginTurn(conversation, { start, asked, question: text, subject, prompt });
+            const turn = { start, asked, question, subject, prompt, isUnlimited };
+            return beginTurn(conversation, turn);
           };
         },
       );
@@ -1421,9 +1468,12 @@ export const createAiConversations = (options: {
     },
     reply: async (owner, id, request) => {
       mustStand(owner, "ai-interrupted");
-      const { start, text, more, open } = request;
+      const { start, open } = request;
       const key = startKey(owner, start);
-      const asked = digest([id, text, more?.subject ?? null]);
+      const asked =
+        "goOn" in request
+          ? digest([id, { goOn: request.goOn }])
+          : digest([id, request.text, request.more?.subject ?? null]);
       const known = begun(key, asked);
       if (known !== null) return await again({ owner, open }, known);
       return await onlyOnce(key, { asked, by: null }, () => ask(owner, id, request, asked));

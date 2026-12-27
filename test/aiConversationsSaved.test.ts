@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import type { AiProviderId, AiStarted } from "@purr/api-types";
 
-import type { ReplyRequest, StartRequest } from "../src/ai/conversations.ts";
+import type { FollowUpRequest, StartRequest } from "../src/ai/conversations.ts";
 import { ProviderError, type ProviderEvent } from "../src/ai/providers/provider.ts";
 import { tryLock } from "../src/prLock.ts";
 import type { SavedConversations } from "../src/ai/saved.ts";
@@ -308,6 +308,28 @@ void test("a start sent again while its change is let go is not told that it is 
   owner.standing = true;
   assert.deepEqual(await conversations.start(asked), started);
   assert.equal(ai.prompts.length, 2);
+});
+
+void test("an answer that reached a limit goes on from its file too", async (t) => {
+  const endless: Script = async function* ({ call, signal }) {
+    yield says("So far.");
+    while (!signal.aborted) await call("list_dir", { side: "after" });
+  };
+  const { ai, conversations, owner, repo, request } = world(t, [endless, hello, hello], {
+    ceilings: { conversations: 1 },
+    features: [lineFeature({ limits: { steps: 1 } })],
+  });
+  const { conversation, turn } = await conversations.start(request());
+  await watch(conversations, owner, { conversation, turn }).ended;
+  await watch(conversations, owner, await conversations.start(request())).ended;
+  assert.ok(!inMemory(conversations, owner).includes(conversation));
+  const goOn = { start: newStart(), goOn: turn, open: async () => repo.dir };
+  const more = await conversations.reply(owner, conversation, goOn);
+  const { records, ended } = watch(conversations, owner, more);
+  await ended;
+  assert.equal(outcomeOf(records), "done");
+  // The new session is told what was said before.
+  assert.equal(ai.opened.at(-1)?.said?.[0]?.answer, "So far.");
 });
 
 void test("a follow-up of a damaged conversation is not told that it is gone", async (t) => {
@@ -1078,7 +1100,7 @@ void test("a conversation keeps who answers it, whoever is chosen by then", asyn
 void test("a follow-up to a saved one finds its lines in the versions that was about", async (t) => {
   const before = await quit(t);
   const { ai, askMore, conversations, owner, repo } = world(t, [hello], { after: before });
-  const more: ReplyRequest["more"] = {
+  const more: FollowUpRequest["more"] = {
     subject: { path: "src/a.ts", line: 1 },
     follow: async (places, of) => {
       assert.deepEqual(of, repo);

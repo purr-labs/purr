@@ -294,6 +294,14 @@ export const askDraft = async (conversation: string): Promise<void> => {
   });
 };
 
+/** Has the last answer of `conversation`, `turn`, go on, which a limit stopped. */
+export const keepGoing = async (conversation: string, turn: string): Promise<AiStarted> => {
+  const { owner, binding, asks } = askerOf(askingTab());
+  return await sendAs(asks, conversation, { goOn: turn }, (body) =>
+    replyToAi({ owner, binding, conversation, body }),
+  );
+};
+
 /** Changes what is in the box for `conversation`. */
 export const editDraft = (conversation: string, change: (draft: AskDraft) => AskDraft): void => {
   const { pr } = useUi.getState();

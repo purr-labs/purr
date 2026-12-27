@@ -555,6 +555,10 @@ in other files. Places it names in the code become links into the diff or the
 file, where purr finds them. You can ask follow-up questions, add lines to them
 in the same way, and stop an answer at any time.
 
+To keep a runaway answer from costing you, purr stops one after 100 steps (a file
+read or a search each count as one), 5 minutes or 300,000 tokens. **Keep going**
+has it go on from there, without those limits.
+
 The tab lists the questions you asked in the pull request, with a mark on those
 whose answer you have not seen. An answer goes on while you look at something
 else, and up to four can be written at the same time.

@@ -17,6 +17,8 @@ export interface ProviderTurn {
   prompt: string;
   /** Aborts when the turn must stop. */
   signal: AbortSignal;
+  /** The reader wants it whole, whatever it takes: a bound of the provider's own is left off. */
+  isUnlimited?: boolean;
 }
 
 /** What a session answers with, as far as it is known. */

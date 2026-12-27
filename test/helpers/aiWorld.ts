@@ -12,7 +12,7 @@ import {
   createAiConversations,
   type AiConversations,
   type ConversationOwner,
-  type ReplyRequest,
+  type FollowUpRequest,
   type StartRequest,
 } from "../../src/ai/conversations.ts";
 import type { Feature, FeatureContext } from "../../src/ai/features/feature.ts";
@@ -161,7 +161,7 @@ export const world = (
     main = answerer;
   };
   /** Asks more in a conversation. */
-  const askMore = (conversation: string, changes: Partial<ReplyRequest> = {}) =>
+  const askMore = (conversation: string, changes: Partial<FollowUpRequest> = {}) =>
     conversations.reply(owner, conversation, {
       start: newStart(),
       text: "And?",

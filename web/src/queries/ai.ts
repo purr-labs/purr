@@ -675,8 +675,8 @@ export interface AiReply {
   binding: WriteBinding;
   conversation: string;
   body: AiReplyBody;
-  /** As `AiStart.draft`. */
-  draft: string;
+  /** As `AiStart.draft`; an answer that goes on was asked in no box. */
+  draft?: string;
 }
 
 /** A start or a reply under way, or that failed: one that got its answer is not kept. */

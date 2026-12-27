@@ -2,11 +2,13 @@
 // said, in order, and how it ended. While it is being written, only what no longer changes is
 // shown, so nothing already read moves.
 import { memo, useDeferredValue, useMemo, type ReactNode } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
 import { css } from "styled-system/css";
 import type { AiConversation, AiOutcome, AiTurn } from "@purr/api-types";
 
 import { Button, Flex, Stack, Text } from "@/ui";
+import { keepGoing } from "../../ask.ts";
 import { destinationOf } from "../../lib/aiPlaces.ts";
 import type { AiActivity, AiEntry, AiUsage } from "../../lib/aiTranscript.ts";
 import { markdownBlocks } from "../../markdown.ts";
@@ -16,7 +18,7 @@ import { jump } from "../../reviewNavigation.ts";
 import { useUi } from "../../store.ts";
 import { failureToast } from "../../actions.ts";
 import { RenderedMarkdown } from "../RenderedMarkdown.tsx";
-import { LoadingLine } from "../Spinner.tsx";
+import { ButtonProgress, LoadingLine } from "../Spinner.tsx";
 
 type CodeLinks = ReadonlyMap<string, () => void>;
 
@@ -175,14 +177,42 @@ const ENDED: Readonly<Record<AiOutcome, string | null>> = {
 const tokens = ({ inputTokens, outputTokens }: AiUsage): string =>
   `${(inputTokens + outputTokens).toLocaleString("en-US")} tokens`;
 
+/** Has an answer that a limit stopped go on without one. */
+const KeepGoing = ({ conversation, turn }: { conversation: string; turn: string }): ReactNode => {
+  const { mutate, error, isPending } = useMutation({
+    networkMode: "always",
+    mutationFn: () => keepGoing(conversation, turn),
+  });
+  return (
+    <Flex css={{ alignItems: "center", gap: "3" }}>
+      {error !== null && (
+        <Text size="caption" tone="danger" role="alert">
+          {aiErrorText(error)}
+        </Text>
+      )}
+      <Button
+        size="sm"
+        title="Goes on without a limit on steps, time or tokens"
+        disabled={isPending}
+        onClick={() => mutate()}
+      >
+        <ButtonProgress busy={isPending} idleLabel="Keep going" busyLabel="Asking…" />
+      </Button>
+    </Flex>
+  );
+};
+
 export const AiTurnView = ({
   owner,
   conversation,
   turn,
+  canGoOn,
 }: {
   owner: AiOwner;
   conversation: AiConversation;
   turn: AiTurn;
+  /** Whether the conversation takes more, and this is its last answer. */
+  canGoOn: boolean;
 }): ReactNode => {
   const { transcript, error, followAgain } = useAiTurn(owner, conversation.id, turn);
   const stop = useStopAiTurn(owner, conversation.id);
@@ -275,9 +305,16 @@ export const AiTurnView = ({
         </Flex>
       )}
       {!running && (
-        <Text as="div" size="caption" tone="muted">
-          {[ended, name, modelName, effortName, usage && tokens(usage)].filter(Boolean).join(" · ")}
-        </Text>
+        <Flex css={{ alignItems: "center", justifyContent: "space-between", gap: "3" }}>
+          <Text size="caption" tone="muted">
+            {[ended, name, modelName, effortName, usage && tokens(usage)]
+              .filter(Boolean)
+              .join(" · ")}
+          </Text>
+          {canGoOn && outcome === "limit" && (
+            <KeepGoing conversation={conversation.id} turn={turn.id} />
+          )}
+        </Flex>
       )}
     </Stack>
   );
