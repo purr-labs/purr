@@ -669,7 +669,7 @@ void test("the terminal's status opens a registered local change through its pro
   const columns = () => PROVIDER_COLUMNS.github;
   const dispatch = createChangeDispatch({
     providers: r.providers,
-    // A local locator names no GitHub host: reading one fails the test.
+    // A local locator names no GitHub host, so none is served here: one would be refused.
     hosts: new Set(),
   });
   const scope = createDisposerScope();
