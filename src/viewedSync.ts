@@ -269,7 +269,7 @@ export interface ViewedSyncOptions {
   scope?: DisposerScope;
   recordFiles?: OwedRecordFiles;
   /**
-   * Whether this process holds the PR's ownership lock (`PrOwners.holds`), by PR key: the
+   * Whether this process holds the PR's ownership lock (`HostOwners.holds`), by PR key: the
    * record is written or removed only then.
    */
   owns: (key: string) => boolean;

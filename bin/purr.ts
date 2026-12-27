@@ -132,8 +132,8 @@ const command = isCommand ? first : "web";
 const target = isCommand ? second : first;
 
 /** Runs a CLI command on its own owner registry, released (owner files removed) when it ends. */
-const withOwners = async <T>(host: string, run: (owners: PrOwners) => Promise<T>): Promise<T> => {
-  const owners = createPrOwners({ host });
+const withOwners = async <T>(run: (owners: PrOwners) => Promise<T>): Promise<T> => {
+  const owners = createPrOwners();
   try {
     return await run(owners);
   } finally {
@@ -308,11 +308,11 @@ const main = async () => {
     const reviewDeps = { ...context, youLogins: () => undefined };
     switch (command) {
       case "status":
-        return await withOwners(context.account.host().host, (owners) =>
+        return await withOwners((owners) =>
           review.openSession(target, owners, reviewDeps, providerCapabilities).then(printStatus),
         );
       case "sync": {
-        const result = await withOwners(context.account.host().host, (owners) =>
+        const result = await withOwners((owners) =>
           review.syncCommand(target, owners, reviewDeps, providerCapabilities),
         );
         return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);

@@ -455,6 +455,10 @@ void test("a discard on a bound session is recorded and reconciled in its identi
   entry.reviewPayload = unreconciled;
   const cached = await jsonOf<ReviewPayload>(await fetch(`${pr}/review`));
   assert.deepEqual(cached.threads, [], "the cached read strips it too");
+
+  // The PR moves to another identity: hubot's evidence of a discard goes with it.
+  await hook.rebind(ref, { userId: "U_octocat" });
+  assert.equal(dispatchOf(gh, bound.github).pendingDiscards.size, 0);
 });
 
 void test("a refresh of a bound session reads as its identity and reconciles its identity's Viewed flags", async (t) => {

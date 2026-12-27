@@ -5,10 +5,16 @@
 // least recently used PR no window leases, and refuses the open when there is
 // none. Windows lease the PRs they show through their event
 // stream; a lease lapses `leaseGraceMs` after the window's last stream drops.
+//
+// One registry serves every host and local provider of the process, so they share one budget:
+// it names a change by its `ChangeKey` alone. What serves a single host goes through that
+// host's view of it (`forHost`), which names PRs without a host and never another host's.
 
 import { hostname } from "node:os";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import type { PrRef } from "@purr/github-refs";
 import { createLedger, NotOwnerError, type Ledger } from "./ledger.ts";
+import { normalizeHost } from "./account/hostProfile.ts";
 import { tryLock as realTryLock, type PrLock } from "./prLock.ts";
 import type { OperationRegistryOptions } from "./operations.ts";
 import {
@@ -69,7 +75,6 @@ export interface PrOwnersOptions {
   onRelease?: (ledger: Ledger, change: ChangeRef) => void;
   /** After a ledger's lock is acquired and held: notified with the new ledger and its host. */
   onAcquire?: (ledger: Ledger, host: string, change: ChangeRef) => void;
-  host?: string | (() => string);
   /** Each ledger's operation registry bounds (defaults: `createOperationRegistry`'s). */
   operations?: OperationRegistryOptions;
 }
@@ -83,19 +88,33 @@ export interface AcquireOptions {
   prepare?: (ledger: Ledger) => Promise<void>;
 }
 
+/** One host's view of the shared registry: it never names or hears of another host's PR. */
+export interface HostOwners {
+  /** The ledger for the PR, acquiring it (and releasing an idle one past the budget) if needed. */
+  acquire(repo: string, number: number): Promise<Ledger>;
+  /** The held, not-closing ledger for the PR, if any. */
+  get(repo: string, number: number): Ledger | undefined;
+  /** Whether a window leases the PR now. */
+  leased(ref: PrRef): boolean;
+  /** Whether this process holds the PR's lock now (closing included). */
+  holds(ref: PrRef): boolean;
+  /** Releases the PR, as `PrOwners.release`. */
+  release(ref: PrRef): Promise<void>;
+  /** `PrOwners.onAcquire`, for this host's PRs. */
+  onAcquire(listener: (ledger: Ledger, ref: PrRef) => void): () => void;
+  /** `PrOwners.onRelease`, for this host's PRs. */
+  onRelease(listener: (ledger: Ledger, ref: PrRef) => void): () => void;
+}
+
 export interface PrOwners {
+  /** The registry as `host` sees it: the same locks, leases and budget, its own PRs alone. */
+  forHost(host: string): HostOwners;
   /**
-   * The ledger for the PR on `host` (default: the registry's), acquiring it (and releasing an
-   * idle PR past the budget) if needed.
-   */
-  acquire(repo: string, number: number, host?: string): Promise<Ledger>;
-  /**
-   * The ledger for `change`, as `acquire`: a GitHub PR's files in its host's storage, a local
-   * change's in its own namespace. Every listener is told `change` itself.
+   * The ledger for `change`, acquiring it (and releasing an idle one past the budget) if needed:
+   * a GitHub PR's files in its host's storage, a local change's in its own namespace. Every
+   * listener is told `change` itself.
    */
   acquireChange(change: ChangeRef, options?: AcquireOptions): Promise<Ledger>;
-  /** The held, not-closing ledger for the PR on the registry's host, if any. */
-  get(repo: string, number: number): Ledger | undefined;
   /** The held, not-closing ledger for `change`, if any. */
   getChange(change: ChangeKeyRef): Ledger | undefined;
   /** The changes whose locks are held (closing ones included), as messages name them (`changeName`). */
@@ -122,7 +141,7 @@ export interface PrOwners {
   /** Also calls `listener` where `onRelease` is called; answers the unsubscribe. */
   onRelease(listener: (ledger: Ledger, change: ChangeRef) => void): () => void;
   /**
-   * Calls `listener` each time a lock is freshly acquired (never when `acquire` answers a held
+   * Calls `listener` each time a lock is freshly acquired (never when an acquire answers a held
    * ledger), with the PR's storage host; answers the unsubscribe.
    */
   onAcquire(listener: (ledger: Ledger, host: string, change: ChangeRef) => void): () => void;
@@ -262,7 +281,6 @@ export const createPrOwners = ({
   info = () => ({ port: null, cwd: process.cwd() }),
   onRelease,
   onAcquire,
-  host: hostOption,
   operations,
 }: PrOwnersOptions = {}): PrOwners => {
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: held PR locks
@@ -278,9 +296,6 @@ export const createPrOwners = ({
   let port: number | null = null;
   /** Set by `closeAll`: no acquisition lands after it. */
   let closed = false;
-
-  const resolveHost = (override?: string): string =>
-    override ?? (typeof hostOption === "function" ? hostOption() : (hostOption ?? "github.com"));
 
   const writeOwner = (files: ChangeFiles): void => {
     const { cwd, port: infoPort } = info();
@@ -405,7 +420,7 @@ export const createPrOwners = ({
 
   /** With a slot taken: the lock, the state read under it, its raised epoch, the ledger. */
   const lockAndLoad = async (
-    { change, key, repo, host: resolvedHost, files }: Target,
+    { change, key, repo, host, files }: Target,
     onHeld: () => void,
     prepare: AcquireOptions["prepare"],
   ): Promise<Ledger> => {
@@ -443,8 +458,8 @@ export const createPrOwners = ({
       held.set(key, { ledger, lock, lastUsed, change, files });
       onHeld();
       writeOwner(files);
-      onAcquire?.(ledger, resolvedHost, change);
-      for (const listener of acquireListeners) listener(ledger, resolvedHost, change);
+      onAcquire?.(ledger, host, change);
+      for (const listener of acquireListeners) listener(ledger, host, change);
       return ledger;
     } catch (error) {
       lock.close();
@@ -477,14 +492,47 @@ export const createPrOwners = ({
     return h && !h.releasing ? h.ledger : undefined;
   };
 
-  return {
-    acquire: (repo, number, overrideHost) => {
-      // GitHub's registries key a PR lowercased, so its listeners are told it so.
+  const addReleaseListener: PrOwners["onRelease"] = (listener) => {
+    releaseListeners.add(listener);
+    return () => void releaseListeners.delete(listener);
+  };
+  const addAcquireListener: PrOwners["onAcquire"] = (listener) => {
+    acquireListeners.add(listener);
+    return () => void acquireListeners.delete(listener);
+  };
+
+  const forHost = (named: string): HostOwners => {
+    const host = normalizeHost(named);
+    const keyOf = (ref: PrRef): ChangeKey => changeKey(githubChangeRef(host, ref));
+    /** The PR `repo#number`, lowercased as a `PrRef` is: listeners are told it so. */
+    const refOf = (repo: string, number: number): PrRef => {
       const [owner = "", name = ""] = repo.toLowerCase().split("/");
-      const host = resolveHost(overrideHost);
-      const change = githubChangeRef(host, { owner, repo: name, number });
-      return acquireTarget({ change, key: changeKey(change), repo, host }, undefined);
-    },
+      return { owner, repo: name, number };
+    };
+    /** Runs `tell` with `change`'s ref when it is one of this host's PRs. */
+    const ifOurs = (change: ChangeRef, tell: (ref: PrRef) => void): void => {
+      if (change.kind === "github" && change.host === host) tell(change.ref);
+    };
+    return {
+      acquire: (repo, number) => {
+        const change = githubChangeRef(host, refOf(repo, number));
+        return acquireTarget({ change, key: changeKey(change), repo, host }, undefined);
+      },
+      get: (repo, number) => getKey(keyOf(refOf(repo, number))),
+      leased: (ref) => leased(keyOf(ref)),
+      holds: (ref) => held.has(keyOf(ref)),
+      release: (ref) => release(keyOf(ref)),
+      onAcquire: (listener) =>
+        addAcquireListener((ledger, _host, change) =>
+          ifOurs(change, (ref) => listener(ledger, ref)),
+        ),
+      onRelease: (listener) =>
+        addReleaseListener((ledger, change) => ifOurs(change, (ref) => listener(ledger, ref))),
+    };
+  };
+
+  return {
+    forHost,
     acquireChange: (change, options = {}) =>
       acquireTarget(
         {
@@ -500,10 +548,6 @@ export const createPrOwners = ({
         },
         options.prepare,
       ),
-    get: (repo, number) => {
-      const [owner = "", name = ""] = repo.split("/");
-      return getKey(changeKey(githubChangeRef(resolveHost(), { owner, repo: name, number })));
-    },
     getChange: (change) => getKey(changeKey(change)),
     held: () => [...held.values()].map(({ change }) => changeName(change)),
     holds: (key) => held.has(key),
@@ -549,14 +593,8 @@ export const createPrOwners = ({
       await Promise.allSettled(acquiring.values());
       await Promise.all([...held.keys()].map(release));
     },
-    onRelease: (listener) => {
-      releaseListeners.add(listener);
-      return () => void releaseListeners.delete(listener);
-    },
-    onAcquire: (listener) => {
-      acquireListeners.add(listener);
-      return () => void acquireListeners.delete(listener);
-    },
+    onRelease: addReleaseListener,
+    onAcquire: addAcquireListener,
     setPort: (p) => {
       port = p;
       for (const h of held.values()) writeOwner(h.files);

@@ -1145,11 +1145,6 @@ const reportUnreadable = (file: string, error: OutboxUnreadableError): void => {
   console.error(`purr: the outbox at ${file} couldn't be read; left as it is`, error.cause);
 };
 
-/** The last completed full replay's outcome, for the client's "Synced N" snackbar. */
-let lastSync: OutboxSyncResult | null = null;
-
-export const lastSyncResult = (): OutboxSyncResult | null => lastSync;
-
 /**
  * In-flight `replayAllOutboxes` runs: per store (canonical realpath path), the principals
  * (`host:userId`) whose run is running or queued, with that run — the single-flight guard.
@@ -1283,9 +1278,7 @@ const replayStore = async (
   // An aborted run isn't a completed sync: the client would toast "Synced
   // N" while the rest still waits. The next reconnect reports the whole story.
   if (!aborted) {
-    const result: OutboxSyncResult = { synced, failed, at: new Date().toISOString() };
-    lastSync = result;
-    options.onSyncResult?.(result);
+    options.onSyncResult?.({ synced, failed, at: new Date().toISOString() });
   }
 };
 /** Test-only: clears the replay bookkeeping between tests. */
@@ -1293,5 +1286,4 @@ export const resetReplayForTests = (): void => {
   reportedUnreadable.clear();
   replayingStores.clear();
   storeTails.clear();
-  lastSync = null;
 };

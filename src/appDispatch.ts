@@ -6,6 +6,7 @@ import type { OutboxSyncResult } from "@purr/api-types";
 import { createCache, registerAccountScoped, type Cache, type DisposerScope } from "./cache.ts";
 import type { Account } from "./account/account.ts";
 import type { SharedReview, ViewerReview } from "./prLayers.ts";
+import type { ChangeKey } from "./providers/dispatch.ts";
 
 /** One running branch write's hold on a PR's `mergesInFlight` key; the object is its token. */
 export interface MergeHold {
@@ -35,7 +36,8 @@ export interface AppDispatchState extends Omit<SharedDispatch, "stop"> {
   baseChangeDeps: BaseChangeDeps;
   /** The viewer's part of each PR's last adopted review, keyed by `legacyKey`. */
   viewerReviews: Cache<string, ViewerReview>;
-  pendingDiscards: Map<string, number>;
+  /** When the viewer last discarded a pending review here, by PR (`reviewKey`). */
+  pendingDiscards: Map<ChangeKey, number>;
   /** The shared dispatch this one was built with, for another client's dispatch to share. */
   shared: SharedDispatch;
   stop: () => void;
@@ -96,7 +98,7 @@ export const createAppDispatchState = ({
   account: Account;
   scope: DisposerScope;
   shared?: SharedDispatch;
-  /** Whether this process holds a PR's ownership lock, by PR key (`PrOwners.holds`). */
+  /** Whether this process holds a PR's ownership lock, by PR key (`HostOwners.holds`). */
   owns: (key: string) => boolean;
 }): AppDispatchState => {
   const shared = given ?? createSharedDispatch({ account, scope });
@@ -120,7 +122,7 @@ export const createAppDispatchState = ({
     (k) => k,
   );
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: pending comment discards by ID
-  const pendingDiscards = new Map<string, number>();
+  const pendingDiscards = new Map<ChangeKey, number>();
 
   const reset = () => {
     viewedSync.stop();
@@ -167,7 +169,7 @@ export const getOrCreateAppDispatch = (
     account?: Account;
     scope?: DisposerScope;
     shared?: SharedDispatch;
-    /** Whether this process holds a PR's ownership lock, by PR key (`PrOwners.holds`). */
+    /** Whether this process holds a PR's ownership lock, by PR key (`HostOwners.holds`). */
     owns: (key: string) => boolean;
   },
 ): AppDispatchState => {

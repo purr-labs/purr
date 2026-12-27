@@ -719,7 +719,7 @@ const buildSession = async (
 };
 
 /**
- * The ledger a CLI command reads `repo#number` through: this process's own
+ * The ledger a CLI command reads `repo#number` on `host` through: this process's own
  * when the PR is free, or a read-only one over the state file when another
  * process owns it (spec §2.5: `status` and `sync` read without persisting
  * unless they hold the lock).
@@ -728,10 +728,10 @@ export const ledgerForCli = async (
   owners: PrOwners,
   repo: string,
   number: number,
-  host: string = "github.com",
+  host: string,
 ): Promise<Ledger> => {
   try {
-    return await owners.acquire(repo, number, host);
+    return await owners.forHost(host).acquire(repo, number);
   } catch (error) {
     if (error instanceof OwnedElsewhereError) {
       const [owner = "", name = ""] = repo.split("/");

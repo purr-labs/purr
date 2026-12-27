@@ -357,3 +357,95 @@ void test("a link planted at the owner file's temporary path is not written thro
   assert.equal(readFileSync(outside, "utf8"), "kept");
   assert.equal(lstatSync(temp).isSymbolicLink(), true);
 });
+
+const GHE = "ghe.example";
+
+void test("the same PR on two hosts is two locks, two files and two leases", async (t) => {
+  withStateDir(t);
+  const locks = fakeLocks();
+  const owners = createPrOwners({ tryLock: locks.tryLock });
+  const [dotcom, ghe] = [owners.forHost("github.com"), owners.forHost(GHE)];
+  store.save("o/r", 1, { ...store.load("o/r", 1, GHE), title: "on ghe" }, GHE);
+
+  const one = await dotcom.acquire("o/r", 1);
+  assert.equal(ghe.holds({ owner: "o", repo: "r", number: 1 }), false);
+  assert.equal(ghe.get("o/r", 1), undefined);
+  const two = await ghe.acquire("O/R", 1);
+  assert.notEqual(one, two);
+  assert.equal(dotcom.get("O/R", 1), one, "a name in another case is the same PR");
+  assert.equal(ghe.get("o/r", 1), two);
+  assert.deepEqual([one.state.title, two.state.title], [undefined, "on ghe"]);
+  assert.deepEqual(
+    [...locks.taken].toSorted(),
+    [store.lockFileFor("o/r", 1), store.lockFileFor("o/r", 1, GHE)].toSorted(),
+  );
+  assert.ok(existsSync(store.ownerFileFor("o/r", 1)));
+  assert.ok(existsSync(store.ownerFileFor("o/r", 1, GHE)));
+
+  owners.lease("w1", 1, [githubKey("o/r#1", GHE)]);
+  assert.equal(ghe.leased({ owner: "O", repo: "R", number: 1 }), true);
+  assert.equal(dotcom.leased({ owner: "o", repo: "r", number: 1 }), false);
+
+  await dotcom.release({ owner: "O", repo: "R", number: 1 });
+  assert.equal(owners.holds(githubKey("o/r#1")), false);
+  assert.equal(owners.holds(githubKey("o/r#1", GHE)), true);
+  assert.equal(ghe.get("o/r", 1), two);
+  assert.ok(!existsSync(store.ownerFileFor("o/r", 1)));
+  assert.ok(existsSync(store.ownerFileFor("o/r", 1, GHE)));
+});
+
+void test("one host's listeners never hear of another host's PR", async (t) => {
+  withStateDir(t);
+  const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
+  const heard: string[] = [];
+  const listen = (host: string): (() => void) => {
+    const view = owners.forHost(host);
+    const stops = [
+      view.onAcquire((_ledger, { owner, repo, number }) => {
+        heard.push(`${host} acquired ${owner}/${repo}#${number}`);
+      }),
+      view.onRelease((_ledger, { owner, repo, number }) => {
+        heard.push(`${host} released ${owner}/${repo}#${number}`);
+      }),
+    ];
+    return () => stops.forEach((stop) => stop());
+  };
+  const stopDotcom = listen("github.com");
+  // A host is the same however it is spelled.
+  listen("GHE.example");
+  ensureLocalProvidersRoot("state");
+  await owners.acquireChange(await testChangeId());
+  assert.deepEqual(heard, [], "a local change is on no host");
+
+  await owners.forHost(GHE).acquire("O/R", 1);
+  await owners.forHost("github.com").acquire("o/r", 2);
+  await owners.forHost(GHE).release({ owner: "o", repo: "r", number: 1 });
+  assert.deepEqual(heard, [
+    "GHE.example acquired o/r#1",
+    "github.com acquired o/r#2",
+    "GHE.example released o/r#1",
+  ]);
+  stopDotcom();
+  await owners.closeAll();
+  assert.equal(heard.length, 3, "a stopped listener hears nothing more");
+});
+
+void test("two hosts share one budget: the oldest idle PR goes, whichever host it is on", async (t) => {
+  withStateDir(t);
+  let clock = 0;
+  const owners = createPrOwners({
+    budget: 2,
+    now: () => ++clock,
+    tryLock: fakeLocks().tryLock,
+  });
+  const [dotcom, ghe] = [owners.forHost("github.com"), owners.forHost(GHE)];
+  await dotcom.acquire("o/r", 1);
+  await ghe.acquire("o/r", 1);
+  await ghe.acquire("o/r", 2);
+  assert.equal(dotcom.get("o/r", 1), undefined, "github.com's was the oldest");
+  assert.ok(ghe.get("o/r", 1));
+  await dotcom.acquire("o/r", 3);
+  assert.equal(ghe.get("o/r", 1), undefined, "then the other host's");
+  assert.ok(ghe.get("o/r", 2));
+  assert.equal(owners.held().length, 2);
+});

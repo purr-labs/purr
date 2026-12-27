@@ -4,7 +4,6 @@ import {
   GITHUB_PROVIDER,
   legacyKey,
   legacyKeyAsGivenOfSlug,
-  legacyKeyOfSlug,
   refFromLegacyKey,
 } from "./providers/github/prKeys.ts";
 import { identityKey, userIdOfKey } from "./providers/github/identityKeys.ts";
@@ -2429,14 +2428,14 @@ export const PENDING_DISCARD_WINDOW_MS = 30_000;
  * practice: an entry is pruned by `isRecentPendingDiscard` as soon as it's
  * read past the window, and any actively-reviewed PR is read constantly.
  */
-/** Records that WE just discarded the pending review for `key` (a PR). */
+/** Records that WE just discarded the pending review for `key` (a PR's `reviewKey`). */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: fallback pending comment discards
-const fallbackPendingDiscards = new Map<string, number>();
+const fallbackPendingDiscards = new Map<ChangeKey, number>();
 
 export const recordPendingDiscard = (
-  key: string,
+  key: ChangeKey,
   now: number = Date.now(),
-  discards: Map<string, number> = fallbackPendingDiscards,
+  discards: Map<ChangeKey, number> = fallbackPendingDiscards,
 ): void => {
   discards.set(key, now);
 };
@@ -2449,9 +2448,9 @@ export const recordPendingDiscard = (
  * the entry once expired. Exported for tests.
  */
 export const isRecentPendingDiscard = (
-  key: string,
+  key: ChangeKey,
   now: number = Date.now(),
-  discards: Map<string, number> = fallbackPendingDiscards,
+  discards: Map<ChangeKey, number> = fallbackPendingDiscards,
 ): boolean => {
   const at = discards.get(key);
   if (at === undefined) return false;
@@ -2470,14 +2469,11 @@ export const isRecentPendingDiscard = (
  */
 export const reconcilePendingComments = (
   payload: ReviewPayload,
-  key: string,
+  key: ChangeKey,
   now: number = Date.now(),
-  discards: Map<string, number> = fallbackPendingDiscards,
+  discards: Map<ChangeKey, number> = fallbackPendingDiscards,
 ): ReviewPayload =>
   isRecentPendingDiscard(key, now, discards) ? dropStalePendingComments(payload) : payload;
-
-/** Per-PR key for pending-review discard bookkeeping. */
-const prKey = (session: GitHubSession): string => legacyKeyOfSlug(session.repo, session.pr.number);
 
 /**
  * The whole comment picture for a PR, fetched fresh from GitHub — pending
@@ -2606,7 +2602,7 @@ export const reviewPayload = async (
     github: GitHub;
     connectivity: Connectivity;
     reviews?: ReviewCaches;
-    pendingDiscards?: Map<string, number>;
+    pendingDiscards?: Map<ChangeKey, number>;
     mergeOutbox?: boolean;
     /** The server's signed-in owners (see `offlineReviewPayload`). */
     signedIn: SignedInSet;
@@ -2675,7 +2671,7 @@ export const reviewPayload = async (
     await mergeThreadOriginalCommits(session, payload.threads);
   }
   const reconciled = reconcile
-    ? reconcilePendingComments(payload, prKey(session), undefined, discards)
+    ? reconcilePendingComments(payload, reviewKey(session), undefined, discards)
     : payload;
   // Outbox entries still waiting (a replay in flight, or kept with a
   // syncError) stay visible as local comments even in a fresh online read.
@@ -5767,7 +5763,7 @@ export const startServer = async ({
       leave: (ref, from) => leavePr(ref, from),
       changed: publishPrActing,
       // A window shows a tab for the PR: it leases it (`PUT /api/presence`).
-      shown: (ref) => owners.leased(changeKey(changeOnHost(ref))),
+      shown: (ref) => hostOwners.leased(ref),
       // A session open or opening keeps its PR's binding (S4-05).
       sessionKeys: () => new Set(sessions.openRefs().map(legacyKey)),
       windowLive: (window) => owners.windowLive(window),
@@ -5799,9 +5795,9 @@ export const startServer = async ({
   // createGitHubContext): requests must not race the initial verification
   // and observe a transient unverified state.
   await account.ready;
-  // Owed-Viewed records are written only while this process owns the PR (`owners`, below).
+  // Owed-Viewed records are written only while this process owns the PR (`hostOwners`, below).
   // They are named by the PR's `legacyKey`, on this server's host.
-  const ownsPr = (key: string): boolean => owners.holds(changeKey(changeOnHost(refOfPrKey(key))));
+  const ownsPr = (key: string): boolean => hostOwners.holds(refOfPrKey(key));
   const dispatch = getOrCreateAppDispatch(unadmittedRootGithub, connectivity, {
     account,
     scope: serverDisposerScope,
@@ -6875,7 +6871,7 @@ export const startServer = async ({
   // The cap-only post-clone sweep (design §3) only exists to wire up when a
   // janitor was actually handed in — `createOpenFn()` with no argument (the
   // default `defaultOpen` inside sessions.ts) is exactly today's behavior.
-  const owners = explicitOwners ?? createPrOwners({ host: () => account.host().host });
+  const owners = explicitOwners ?? createPrOwners();
   let onBackgroundRebuild:
     | ((
         ref: PrRef,
@@ -6894,6 +6890,8 @@ export const startServer = async ({
       connectivity,
       capabilities: hostCapabilities(),
     });
+  /** The registry as this server's host sees it: what serves GitHub's PRs asks only this. */
+  const hostOwners = owners.forHost(account.host().host);
   const sessions = createSessionManager(
     // Every open and rebuild that reads GitHub (never a restore from memory or disk): a built
     // session is a fresh read as its identity, which clears its repo owner's SAML warning. A
@@ -6931,7 +6929,7 @@ export const startServer = async ({
           delete: (ref) => sessionCache.deleteSession(ref, identities.default.account.host().host),
         }
       : undefined,
-    owners,
+    hostOwners,
     // Every open and rebuild names its identity's deps (`boundDepsOf`), resolved once by
     // its caller; these are the parts every identity shares.
     () => ({
@@ -7538,13 +7536,11 @@ export const startServer = async ({
     });
   };
   /** Replays a freshly acquired PR's outbox (set with the replay machinery below). */
-  let replayAcquired: ((ledger: Ledger, host: string) => void) | undefined;
+  let replayAcquired: ((ledger: Ledger) => void) | undefined;
   // A released PR drops its session here (spec §2.5 step 3): the next
   // request acquires it again. A local change's release is its own sessions'
   // (`createLocalSessions`): nothing of GitHub's.
-  const stopOwnerReleases = owners.onRelease((_ledger, change) => {
-    if (change.kind !== "github") return;
-    const { ref } = change;
+  const stopOwnerReleases = hostOwners.onRelease((_ledger, ref) => {
     sessions.drop(ref);
     forgetViewerReviews(ref);
     // Another process may own the PR next: owed-Viewed records are read again on reacquiring.
@@ -7555,22 +7551,20 @@ export const startServer = async ({
   });
   // A local change's acquisition consults no GitHub session, outbox, replay or identity: its
   // provider recovered it, and its publications are named by its own sessions.
-  const stopOwnerAcquires = owners.onAcquire((ledger, host, change) => {
-    if (change.kind !== "github") return;
-    const { ref } = change;
+  const stopOwnerAcquires = hostOwners.onAcquire((ledger, ref) => {
     ledger.onPublish((stamp) => {
-      eventBroker.publishReviewPublished(change, { stamp });
+      eventBroker.publishReviewPublished(changeOnHost(ref), { stamp });
       const current = sessions.peek(ref);
       if (current) startCarryOver(ref, current);
     });
     try {
       // A fresh acquisition: no live process is posting this PR's outbox, so a `sending`
       // mark left here is a crashed process's.
-      outbox.settleAbandonedSending(ledger.repo, ledger.number, hostStateDir(host));
+      outbox.settleAbandonedSending(ledger.repo, ledger.number, hostStateDir());
     } catch (error) {
       console.error(`purr: clearing ${ledger.name}'s outbox marks failed`, error);
     }
-    replayAcquired?.(ledger, host);
+    replayAcquired?.(ledger);
   });
   // Storage's own methods read this reference lazily (at call time), so
   // attaching it here — before `sessions.open` can run for the very first
@@ -8764,9 +8758,8 @@ export const startServer = async ({
   };
   /**
    * Answers frame token `named` once its change (`change`, the request's own) and incarnation are
-   * checked: the stored version
-   * as a sandboxed document, or the expired page once the store no longer holds it. Nothing is
-   * asked of GitHub.
+   * checked: the stored version as a sandboxed document, or the expired page once the store no
+   * longer holds it. Nothing is asked of GitHub.
    */
   const answerArtifactFrame = (res: ServerResponse, change: ChangeKey, named: FrameToken): void => {
     // Looked up in the token's own change only: another PR's version is "expired", like an
@@ -8825,7 +8818,7 @@ export const startServer = async ({
   const forgetViewerSlice = (ctx: IdentityContext, ref: PrRef): void => {
     const { dispatch: viewer } = perIdentity(ctx);
     viewer.viewerReviews.delete(legacyKey(ref));
-    viewer.pendingDiscards.delete(legacyKey(ref));
+    viewer.pendingDiscards.delete(changeKey(changeOnHost(ref)));
     // A provider without reviewed-file marks has no pushes to drop; its owed record stays on disk.
     if (hostCapabilities().reviewedFiles) viewer.viewedSync.forget(legacyKey(ref));
   };
@@ -11458,7 +11451,7 @@ export const startServer = async ({
             if (entry.reviewPayloadStale) {
               triggerBackgroundReviewRefresh(entry, ref);
             }
-            const key = prKey(entry.session);
+            const key = reviewKey(entry.session);
             const reconciled = reconcilePendingComments(
               entry.reviewPayload,
               key,
@@ -12012,7 +12005,7 @@ export const startServer = async ({
             // write lag, observed live) — without this evidence, a later plain GET
             // racing another client's pending review must not strip anything.
             recordPendingDiscard(
-              prKey(session),
+              reviewKey(session),
               undefined,
               servedAs(session).dispatch.pendingDiscards,
             );
@@ -13755,7 +13748,7 @@ export const startServer = async ({
       if (route.write && !writeCtx) admitIncarnation(req, bindings.incarnationOf(ref));
       preAdmitted = { writeCtx, admission };
       if (route.write && op !== null && epochParam !== null) {
-        const held = owners.get(`${ref.owner}/${ref.repo}`, ref.number);
+        const held = hostOwners.get(`${ref.owner}/${ref.repo}`, ref.number);
         state.writeOpContext = registerOperation(res, held, op, epochParam, (ledger) => {
           state.endWriteAdmit = ledger.admit();
         });
@@ -14430,8 +14423,8 @@ export const startServer = async ({
       const presence = asPresenceBody(body);
       const { window, seq } = presence;
       // The wire names changes by locator and identities by key; ownership leases a change under
-      // its `changeKey`, and hints keep GitHub's own PR keys (`legacyKey`) and user ids. A locator this purr
-      // does not serve, or a key that names no identity here, is none of this purr's.
+      // its `changeKey`, and hints keep GitHub's own PR keys (`legacyKey`) and user ids. A locator
+      // this purr does not serve, or a key that names no identity here, is none of this purr's.
       const resolved = await Promise.all(
         presence.prs.map(async (value) => {
           const resolution = await changeDispatch.resolveLocator(value);
@@ -15297,7 +15290,7 @@ export const startServer = async ({
           ? new IdentitySignedOutError(storedLoginOf(servedCtx.kind.pinned))
           : answeredError(caught);
       if (change.writeOpContext && error instanceof NotOwnerError) {
-        const current = owners.get(
+        const current = hostOwners.get(
           `${change.ref?.owner}/${change.ref?.repo}`,
           change.ref?.number ?? 0,
         );
@@ -15595,51 +15588,48 @@ export const startServer = async ({
   /** PR keys whose lock a replay is taking: that acquisition must not trigger another replay. */
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR locks being taken by a replay
   const replayClaims = new Map<ChangeKey, number>();
-  const claimForReplay =
-    (host: string) =>
-    async (box: outbox.Outbox): Promise<(() => void) | null> => {
-      const repo = box.repo.toLowerCase();
-      const [owner = "", name = ""] = repo.split("/");
-      const ref: PrRef = { owner, repo: name, number: box.number };
-      const change = githubChangeRef(host, ref);
-      const key = changeKey(change);
-      // Taken only for this replay: given back once it settles, so another purr window can
-      // open the PR (a held PR answers it `owned_elsewhere`).
-      const fresh = owners.getChange(change) === undefined;
-      replayClaims.set(key, (replayClaims.get(key) ?? 0) + 1);
-      let ledger: Ledger;
-      try {
-        ledger = await owners.acquire(repo, box.number, host);
-      } catch (error) {
-        if (
-          error instanceof OwnedElsewhereError ||
-          error instanceof NotOwnerError ||
-          error instanceof OwnerBudgetError
-        ) {
-          return null;
-        }
-        throw error;
-      } finally {
-        const left = (replayClaims.get(key) ?? 1) - 1;
-        if (left === 0) replayClaims.delete(key);
-        else replayClaims.set(key, left);
+  const claimForReplay = async (box: outbox.Outbox): Promise<(() => void) | null> => {
+    const repo = box.repo.toLowerCase();
+    const [owner = "", name = ""] = repo.split("/");
+    const ref: PrRef = { owner, repo: name, number: box.number };
+    const key = changeKey(changeOnHost(ref));
+    // Taken only for this replay: given back once it settles, so another purr window can
+    // open the PR (a held PR answers it `owned_elsewhere`).
+    const fresh = hostOwners.get(repo, box.number) === undefined;
+    replayClaims.set(key, (replayClaims.get(key) ?? 0) + 1);
+    let ledger: Ledger;
+    try {
+      ledger = await hostOwners.acquire(repo, box.number);
+    } catch (error) {
+      if (
+        error instanceof OwnedElsewhereError ||
+        error instanceof NotOwnerError ||
+        error instanceof OwnerBudgetError
+      ) {
+        return null;
       }
-      let end: () => void;
-      try {
-        end = ledger.admit();
-      } catch (error) {
-        if (error instanceof NotOwnerError) return null;
-        throw error;
-      }
-      return () => {
-        end();
-        if (!fresh) return;
-        // A tab that opened the PR meanwhile (a session, or one still building) keeps it.
-        const opened = sessions.openRefs().some((other) => legacyKey(other) === legacyKey(ref));
-        if (opened || ledger.admitted > 0 || owners.leased(key)) return;
-        void owners.release(key);
-      };
+      throw error;
+    } finally {
+      const left = (replayClaims.get(key) ?? 1) - 1;
+      if (left === 0) replayClaims.delete(key);
+      else replayClaims.set(key, left);
+    }
+    let end: () => void;
+    try {
+      end = ledger.admit();
+    } catch (error) {
+      if (error instanceof NotOwnerError) return null;
+      throw error;
+    }
+    return () => {
+      end();
+      if (!fresh) return;
+      // A tab that opened the PR meanwhile (a session, or one still building) keeps it.
+      const opened = sessions.openRefs().some((other) => legacyKey(other) === legacyKey(ref));
+      if (opened || ledger.admitted > 0 || hostOwners.leased(ref)) return;
+      void hostOwners.release(ref);
     };
+  };
   const runReplayFor = async (ctx: IdentityContext, only?: { repo: string; number: number }) => {
     if (!connectivity.isOnline()) return;
     const host = ctx.account.host().host;
@@ -15648,7 +15638,7 @@ export const startServer = async ({
       await outbox.replayAllOutboxes(activeReplayDeps, {
         stateDir: hostStateDir(host),
         currentPrincipal: lease.principal,
-        claim: claimForReplay(host),
+        claim: claimForReplay,
         ...(only ? { only } : {}),
         onSyncResult: (res) => {
           dispatch.setLastSync(res);
@@ -15669,13 +15659,13 @@ export const startServer = async ({
   };
   // A fresh acquisition replays the PR's queued entries: a PR whose owner exited is replayed
   // by the next process to take it, even one that stays online.
-  replayAcquired = (ledger, host) => {
+  replayAcquired = (ledger) => {
     if (replayClaims.has(ledger.key) || !connectivity.isOnline()) return;
     const only = { repo: ledger.repo, number: ledger.number };
     const replayers = outbox.queuedOwnersAt(
       ledger.repo,
       ledger.number,
-      hostStateDir(host),
+      hostStateDir(),
       identities.signedIn,
     );
     for (const owner of replayers) {

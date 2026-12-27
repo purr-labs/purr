@@ -16,7 +16,7 @@ import {
   isRecentPendingDiscard,
   reconcilePendingComments,
 } from "../src/server.ts";
-import { addEntry, replayAllOutboxes, lastSyncResult, resetReplayForTests } from "../src/outbox.ts";
+import { addEntry, replayAllOutboxes, resetReplayForTests } from "../src/outbox.ts";
 import type { ConnectivityPayload, OutboxSyncResult, ReviewPayload } from "@purr/api-types";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { viewedTarget } from "./helpers/viewedTarget.ts";
@@ -568,7 +568,8 @@ void test("isolation: server /api/connectivity uses app dispatch lastSync withou
     resetReplayForTests();
   });
 
-  // Run a global replay to set global outbox.lastSync
+  // A replay no server ran: its result is nobody's last sync.
+  let replayed = false;
   const globalStore = tmpDir(t, "purr-global-outbox-");
   const globalOwner = { host: "github.com", userId: "U_global", login: "global" };
   addEntry(
@@ -586,10 +587,15 @@ void test("isolation: server /api/connectivity uses app dispatch lastSync withou
       replyToThread: () => Promise.resolve(),
       addConversationComment: () => Promise.resolve(),
     },
-    { stateDir: globalStore, currentPrincipal: globalOwner },
+    {
+      stateDir: globalStore,
+      currentPrincipal: globalOwner,
+      onSyncResult: () => {
+        replayed = true;
+      },
+    },
   );
-
-  assert.ok(lastSyncResult() !== null, "global outbox lastSync must be non-null");
+  assert.ok(replayed, "the replay completed");
 
   const fakeA = fakeGitHub(t);
   fakeA.respondAlways(
@@ -614,8 +620,7 @@ void test("isolation: server /api/connectivity uses app dispatch lastSync withou
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const connA = (await resA.json()) as ConnectivityPayload;
 
-  // Server A has not replayed any outbox for its app, so lastSync must be null,
-  // NOT falling back to outbox.lastSyncResult()
+  // Server A has not replayed any outbox for its app, so its lastSync is null.
   assert.equal(connA.lastSync, null);
 });
 

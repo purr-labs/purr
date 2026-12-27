@@ -5,10 +5,9 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import type { ConnectivityPayload, ReviewPayload } from "@purr/api-types";
+import type { ConnectivityPayload, OutboxSyncResult, ReviewPayload } from "@purr/api-types";
 import {
   addEntry,
-  lastSyncResult,
   loadOutbox,
   replayAllOutboxes,
   resetReplayForTests,
@@ -195,7 +194,7 @@ void test("entries of an identity whose credential is dead become held after one
   assert.equal(outboxOf()?.entries.length, 1);
 });
 
-void test("a replay that owned nothing leaves lastSync alone", async (t) => {
+void test("a replay that owned nothing reports no sync", async (t) => {
   const store = tmpDir(t, "purr-outbox-last-sync-");
   t.after(resetReplayForTests);
   addEntry("octo/smoke", 1, "PR_smoke1", say("mine"), octocatOwner, store);
@@ -206,16 +205,15 @@ void test("a replay that owned nothing leaves lastSync alone", async (t) => {
     replyToThread: async () => {},
     addConversationComment: async () => {},
   };
-  const recorded: unknown[] = [];
+  const recorded: OutboxSyncResult[] = [];
 
   await replayAllOutboxes(deps, {
     stateDir: store,
     currentPrincipal: octocatOwner,
     onSyncResult: (result) => recorded.push(result),
   });
-  const first = lastSyncResult();
-  assert.equal(first?.synced, 1);
   assert.equal(recorded.length, 1);
+  assert.equal(recorded[0]?.synced, 1);
 
   // hubot owns none of what is left (ghost's entry): its run reports nothing.
   await replayAllOutboxes(deps, {
@@ -224,7 +222,6 @@ void test("a replay that owned nothing leaves lastSync alone", async (t) => {
     onSyncResult: (result) => recorded.push(result),
   });
   assert.equal(recorded.length, 1);
-  assert.equal(lastSyncResult(), first);
 });
 
 void test("a removed identity's entries are posted after it signs back in", async (t) => {

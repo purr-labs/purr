@@ -29,7 +29,7 @@ import type { GitHubSession } from "./review.ts";
 import * as store from "./state.ts";
 import type { SessionSummary } from "./state.ts";
 import { publishOn, type Ledger } from "./ledger.ts";
-import { createPrOwners, type PrOwners } from "./prOwners.ts";
+import type { HostOwners } from "./prOwners.ts";
 import type {
   RestoredOutcome,
   UnrestorableReason,
@@ -888,9 +888,9 @@ export const createSessionManager = (
     options?: RebuildOptions,
     bound?: BoundDeps,
   ) => GitHubSession | Promise<GitHubSession>,
-  cache?: SessionCacheOps,
-  /** Who owns which PR in this process: every open acquires its PR first (spec §2.5). */
-  owners: PrOwners = createPrOwners(),
+  cache: SessionCacheOps | undefined,
+  /** Who owns which of the host's PRs here: every open acquires its PR first (spec §2.5). */
+  owners: HostOwners,
   /** Fixed, or per PR: the deps of the identity the PR's session is bound to. */
   reviewDeps?: review.ReviewDeps | ((ref: PrRef) => review.ReviewDeps),
   onBackgroundRebuild?: (
