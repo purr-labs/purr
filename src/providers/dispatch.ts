@@ -12,7 +12,7 @@
 // `changeKey`.
 
 import type { DemoScenarioPayload, PrRefPayload, ProviderCapabilities } from "@purr/api-types";
-import { parsePrRef, type PrRef } from "@purr/github-refs";
+import type { PrRef } from "@purr/github-refs";
 
 import { normalizeHost } from "../account/hostProfile.ts";
 import { GITHUB_PROVIDER, legacyKey, refFromLocator } from "./github/prKeys.ts";
@@ -379,8 +379,6 @@ export interface ChangeDispatch {
    * locators answer at once; a registered local provider's change is left to its `lookup`.
    */
   classifyLocator(locator: string): Classified;
-  /** Text as `resolveText` decides it, with nothing awaited (as `classifyLocator`). */
-  classifyText(text: string, options?: { currentRepo?: string | null }): Classified | null;
   /**
    * The change `locator` names: a GitHub locator on the served host, or a registered local
    * provider's change its `lookup` finds. Anything else is refused: an invalid locator, or one
@@ -388,14 +386,6 @@ export interface ChangeDispatch {
    * `unserved-host`), a registered provider's change it does not find (404 `unserved-change`).
    */
   resolveLocator(locator: string): Promise<Resolution>;
-  /**
-   * The change text names: a locator (as `resolveLocator`), else a GitHub pull request as
-   * `parsePrRef` reads it on the served origin (with `currentRepo` for a bare number). Null for
-   * text naming neither, which an entry may still resolve on GitHub (a branch name).
-   */
-  resolveText(text: string, options?: { currentRepo?: string | null }): Promise<Resolution | null>;
-  /** The GitHub PR `ref` on the served host, as `githubChangeId` makes it. */
-  github(ref: PrRef): GitHubChangeId;
   /** The registration serving `id`. */
   registrationOf(id: LocalChangeId): LocalProviderRegistration;
 }
@@ -407,17 +397,15 @@ const refusal = (
 ): { refused: ChangeRefusal } => ({ refused: { status, code, error } });
 
 /**
- * The server's one provider decision. `host` and `origin` are the served GitHub host's (read
- * only for what names GitHub, so a local change reads no account).
+ * The server's one provider decision. `host` is the served GitHub host (read only for
+ * what names GitHub, so a local change reads no account).
  */
 export const createChangeDispatch = ({
   providers,
   host,
-  origin,
 }: {
   providers: LocalProviders;
   host: () => string;
-  origin: () => string;
 }): ChangeDispatch => {
   assertProviderNames(providers);
 
@@ -458,28 +446,9 @@ export const createChangeDispatch = ({
     };
   };
 
-  const classifyText = (
-    input: string,
-    options: { currentRepo?: string | null } = {},
-  ): Classified | null => {
-    const text = input.trim();
-    if (locatorProvider(text) !== null) return classifyLocator(text);
-    const ref = parsePrRef(text, {
-      origin: origin(),
-      ...(options.currentRepo === undefined ? {} : { currentRepo: options.currentRepo }),
-    });
-    return ref ? { id: githubChangeId(host(), ref) } : null;
-  };
-
   return {
     classifyLocator,
-    classifyText,
     resolveLocator: async (locator) => resolveClassified(classifyLocator(locator)),
-    resolveText: async (text, options) => {
-      const classified = classifyText(text, options);
-      return classified === null ? null : resolveClassified(classified);
-    },
-    github: (ref) => githubChangeId(host(), ref),
     registrationOf: (id) => {
       const registration = providers.get(id.provider);
       if (!registration) throw new Error(`no local provider ${id.provider} is registered`);

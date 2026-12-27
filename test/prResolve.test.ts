@@ -27,7 +27,6 @@ const ORIGIN = `https://${GHE}`;
 const dispatch = createChangeDispatch({
   providers: new Map(),
   host: () => GHE,
-  origin: () => ORIGIN,
 });
 
 /** Resolve with fakes: every current-repo read and argument lookup is recorded, in order. */
@@ -329,7 +328,6 @@ void test("resolve classifies a local locator before anything reads the served h
       ],
     ]),
     host: () => assert.fail("the dispatcher read the served host"),
-    origin: () => assert.fail("the dispatcher read the served origin"),
   });
   const { calls, hostReads, resolve } = resolver("octo/smoke", withLocal);
   assert.deepEqual(await resolve("testlocal:local:sandbox#1"), {

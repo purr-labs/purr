@@ -80,7 +80,7 @@ void test("prApiPath and parsePrApiPath round-trip one encoded segment", () => {
 
 /** The server's dispatcher on `host`, with no local provider. */
 const dispatchOn = (host: string) =>
-  createChangeDispatch({ providers: new Map(), host: () => host, origin: () => `https://${host}` });
+  createChangeDispatch({ providers: new Map(), host: () => host });
 
 void test("parsePrPath routes a locator and refuses the retired owner-named shape", async () => {
   const github = dispatchOn("github.com");

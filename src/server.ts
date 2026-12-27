@@ -650,7 +650,6 @@ export const startServer = async ({
   const changeDispatch = createChangeDispatch({
     providers,
     host: () => onlyEngine().host,
-    origin: () => onlyEngine().openTarget().origin,
   });
   /** The operation ids this server's writes are sent under, for GitHub's PRs and local changes. */
   const operations = createChangeOperations({

@@ -814,7 +814,6 @@ const cliTarget = async (
     createChangeDispatch({
       providers: new Map(),
       host: () => requireGitHub(github).account.host().host,
-      origin: () => requireGitHub(github).account.host().web,
     });
   const resolution = await dispatch.resolveLocator(text);
   if ("refused" in resolution) throw new Error(resolution.refused.error);
@@ -841,9 +840,6 @@ export const terminalLocatorRefusal = (
     providers,
     host: () => {
       throw new Error("a local locator read the GitHub host");
-    },
-    origin: () => {
-      throw new Error("a local locator read the GitHub origin");
     },
   }).classifyLocator(text);
   return "refused" in classified ? classified.refused.error : null;

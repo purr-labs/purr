@@ -268,7 +268,6 @@ void test("a local change and GitHub's PR with the same owner, repo and number k
   const dispatch = createChangeDispatch({
     providers,
     host: () => "github.com",
-    origin: () => "https://github.com",
   });
   const scope = createDisposerScope();
   t.after(() => scope.dispose());

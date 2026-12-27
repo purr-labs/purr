@@ -117,7 +117,6 @@ const dispatchOver = (
     createChangeDispatch({
       providers: PROVIDERS,
       host: () => host,
-      origin: () => `https://${host}`,
     }),
   );
   const of = (locator: string): ChangeDispatch => {
