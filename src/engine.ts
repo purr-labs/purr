@@ -2444,8 +2444,11 @@ export const createEngine = async (
   }: SharedServices,
 ): Promise<Engine> => {
   const account = explicitAccount ?? unadmittedRootGithub.account;
+  /** The engine's one host, read once: an account answers the profile it was made with for good. */
+  const hostProfile = account.host();
+  const { host } = hostProfile;
   /** What the host's provider supports: its column, for every PR, read and route. */
-  const hostCapabilities = (): ProviderCapabilities => capabilitySource(account.host().host);
+  const hostCapabilities = (): ProviderCapabilities => capabilitySource(host);
   if (explicitIdentities && explicitIdentities.default.account !== account) {
     throw new Error("identity contexts must be built over the server's account");
   }
@@ -2462,7 +2465,7 @@ export const createEngine = async (
     explicitIdentityChoices ??
     (() =>
       fileIdentityChoices(
-        join(storageRoot("state", account.host().host), IDENTITY_CHOICES_FILE),
+        join(storageRoot("state", host), IDENTITY_CHOICES_FILE),
         jsonFs ? { fs: jsonFs } : undefined,
       ));
   let openedIdentityChoices: IdentityChoices | undefined;
@@ -2471,7 +2474,7 @@ export const createEngine = async (
     explicitIdentityReach ??
     (() =>
       fileIdentityReach(
-        join(storageRoot("state", account.host().host), IDENTITY_REACH_FILE),
+        join(storageRoot("state", host), IDENTITY_REACH_FILE),
         jsonFs ? { fs: jsonFs } : undefined,
       ));
   let openedIdentityReach: IdentityReachStore | undefined;
@@ -2518,7 +2521,7 @@ export const createEngine = async (
     onClearedSso: (owner) => publishPrActingUnder([owner]),
   });
   /** The GitHub PR `ref` on this host, as what hosts share names it. */
-  const changeOnHost = (ref: PrRef): ChangeRef => githubChangeRef(account.host().host, ref);
+  const changeOnHost = (ref: PrRef): ChangeRef => githubChangeRef(host, ref);
   let migratingPublished: string[] | null = null;
   let defaultMigration: { generation: number; keys: readonly string[] } | null = null;
   // Both hooks run only once a request or an account change reaches the bindings, after the
@@ -2840,8 +2843,7 @@ export const createEngine = async (
       ...outboxStampOf(entry),
     };
   };
-  const hostStateDir = (sessionOrHost?: GitHubSession | string): string =>
-    outboxStoreFor(sessionOrHost ?? account.host().host);
+  const hostStateDir = (session?: GitHubSession): string => outboxStoreFor(session ?? host);
   const annotationsCache =
     explicitAnnotationsCache ?? createAnnotationsCache({ account, scope: serverDisposerScope });
 
@@ -2891,7 +2893,7 @@ export const createEngine = async (
       capabilities: hostCapabilities(),
     });
   /** The registry as this host sees it: what serves GitHub's PRs asks only this. */
-  const hostOwners = owners.forHost(account.host().host);
+  const hostOwners = owners.forHost(host);
   const sessions = createSessionManager(
     // Every open and rebuild that reads GitHub (never a restore from memory or disk): a built
     // session is a fresh read as its identity, which clears its repo owner's SAML warning. A
@@ -2955,7 +2957,7 @@ export const createEngine = async (
     },
   );
   /** The GitHub PR `ref` on the served host (`githubChangeId`). */
-  const githubId = (ref: PrRef): GitHubChangeId => githubChangeId(account.host().host, ref);
+  const githubId = (ref: PrRef): GitHubChangeId => githubChangeId(host, ref);
   /** How this host serves its PRs, as every ref, session payload and route gate reads it. */
   const describeChange = ({ kind }: GitHubChangeId): ChangeDescription => ({
     needsAccount: kindNeedsAccount(kind),
@@ -3022,10 +3024,7 @@ export const createEngine = async (
   // the routes and `src/launch.ts#launchWeb`'s later, deferred `storage.sweep()`.
   storage?.addUser({
     protectedDirs: () =>
-      new Set([
-        ...(sessions.openDirs?.() ?? []),
-        ...protectedCacheDirs(sessions, account.host().host),
-      ]),
+      new Set([...(sessions.openDirs?.() ?? []), ...protectedCacheDirs(sessions, host)]),
   });
 
   // Design 2026-09-24 §5: a shallow clone's since baselines are provisional
@@ -3610,7 +3609,7 @@ export const createEngine = async (
   });
 
   const mergeOpStore = createMergeOpStore(
-    { stateDir: store.stateDir(), host: account.host().host },
+    { stateDir: store.stateDir(), host: host },
     mergeOpStoreOptions,
   );
   /**
@@ -3624,7 +3623,7 @@ export const createEngine = async (
     startedBy?: MergeStarter,
   ): { ctx: IdentityContext; notByStarter: boolean } => {
     const ctx = bindings.contextOf(refOfPrKey(observed));
-    if (startedBy === undefined || startedBy.host !== account.host().host) {
+    if (startedBy === undefined || startedBy.host !== host) {
       return { ctx, notByStarter: false };
     }
     const { userId } = startedBy;
@@ -3664,7 +3663,7 @@ export const createEngine = async (
       );
     },
     publish: (view) => {
-      eventBroker.broadcast("merge-operation", { ...view, host: account.host().host });
+      eventBroker.broadcast("merge-operation", { ...view, host });
       // A settled own merge decides any MERGED transition the poller is holding. One of unknown
       // server decides nothing here: it may not have been this host's.
       if (
@@ -3885,7 +3884,7 @@ export const createEngine = async (
       const ctx = identities.forAccount(writer.account);
       if (!ctx || !identities.isLive(ctx)) throw new AccountChangedError();
     },
-    host: account.host().host,
+    host,
     poller,
     sessions,
     mergeOpStore,
@@ -4131,7 +4130,7 @@ export const createEngine = async (
     liveFor: (userId) => identities.liveFor({ userId }),
     loaded: (ctx) => identities.loaded(ctx),
     browserOf,
-    identityKeyOf: (userId) => identityKey(account.host().host, userId),
+    identityKeyOf: (userId) => identityKey(host, userId),
   });
 
   // The tab strip's boot batch (`GET /api/prs/identity`): ONE gh call for every
@@ -4139,8 +4138,7 @@ export const createEngine = async (
   // titles as the offline floor. See src/prIdentity.ts.
   const prIdentities = createPrIdentityProvider({
     poller,
-    saved: (ref) =>
-      store.savedIdentity(`${ref.owner}/${ref.repo}`, ref.number, account.host().host),
+    saved: (ref) => store.savedIdentity(`${ref.owner}/${ref.repo}`, ref.number, host),
     skips: poller.skips,
   });
 
@@ -4157,7 +4155,7 @@ export const createEngine = async (
     // ALREADY acted on this PR) nor `listMentionableUsers` (GitHub's own
     // `mentionableUsers` connection resolves `User` nodes only, never `Bot`)
     // can ever surface one that hasn't. See `src/wellKnownBots.ts`.
-    alwaysAvailable: () => loadWellKnownBots(account.host().web),
+    alwaysAvailable: () => loadWellKnownBots(hostProfile.web),
     account,
     accountOf: (session) => ctxOf(session).account,
     scope: serverDisposerScope,
@@ -4317,7 +4315,7 @@ export const createEngine = async (
     promise = (async () => {
       try {
         const resolved = await resolveLaunchTarget(unadmittedRootGithub, targetToResolve, {
-          origin: account.host().web,
+          origin: hostProfile.web,
           capabilities: hostCapabilities(),
         });
         if (account.generation() !== curGen || account.state().kind !== "signed-in") {
@@ -5279,7 +5277,7 @@ export const createEngine = async (
     direct: async ({ req, res, ref, body, stamp }) => {
       let remembered: RememberOutcome = "skipped";
       if (req.method === "PUT") {
-        const { userId, remember } = asActingBody(body, account.host().host);
+        const { userId, remember } = asActingBody(body, host);
         const key = legacyKey(ref);
         const prevActing = bindings.acting(ref);
         const prevUnconfirmedCtx =
@@ -5303,12 +5301,7 @@ export const createEngine = async (
           (targetLivePrincipal !== null
             ? prevSync.willOweOnSwitch(key, targetLivePrincipal)
             : prevSync.syncStatus(key).pending.length > 0);
-        const answer = await bindings.rebind(
-          ref,
-          { userId },
-          namedIdentityOf(req, account.host().host),
-          remember,
-        );
+        const answer = await bindings.rebind(ref, { userId }, namedIdentityOf(req, host), remember);
         remembered = answer.remember;
         if (prevHadDeferredPushes) {
           const nextActing = bindings.acting(ref);
@@ -5324,7 +5317,7 @@ export const createEngine = async (
         }
       } else if (req.method === "DELETE") {
         // A stale tab naming another identity was refused at the entry (identity-changed).
-        await bindings.forget(ref, asForgetRememberedBody(body, account.host().host));
+        await bindings.forget(ref, asForgetRememberedBody(body, host));
       }
       const acting = bindings.acting(ref);
       if (acting === null) {
@@ -5343,7 +5336,7 @@ export const createEngine = async (
           notice: null,
           choices: [],
         };
-        return sendJson(res, 200, actingWithKeys(account.host().host, ref, unbound));
+        return sendJson(res, 200, actingWithKeys(host, ref, unbound));
       }
       stamp(acting.ctx.account);
       const actingState = acting.ctx.account.state();
@@ -5376,7 +5369,7 @@ export const createEngine = async (
             }
           : {}),
       };
-      return sendJson(res, 200, actingWithKeys(account.host().host, ref, payload));
+      return sendJson(res, 200, actingWithKeys(host, ref, payload));
     },
   };
 
@@ -5406,7 +5399,7 @@ export const createEngine = async (
         const live = served();
         if (scopedRead?.incarnation !== asked.incarnation) throw new BindingGoneError();
         const prefix = url.pathname.slice(0, -"asset-urls".length);
-        const host = live.account.host().host;
+        const servedHost = live.account.host().host;
         const mintUrl = (target: string): string =>
           `${prefix}asset/${assetTokens.mint({
             url: target,
@@ -5415,14 +5408,14 @@ export const createEngine = async (
           })}`;
         const urls = asked.urls.map((text) =>
           classifyAssetUrl(text, req.headers.host, (target) =>
-            assetEntry(target, host) ? mintUrl(target.toString()) : null,
+            assetEntry(target, servedHost) ? mintUrl(target.toString()) : null,
           ),
         );
         // Published content's held images go through GitHub's camo, when GitHub signs one for
         // exactly that href; unpublished content's are never sent to GitHub. Camo is github.com's:
         // another host's account is never asked.
         const camoHrefs = new Map<number, string>();
-        if (asked.source === "published" && host === "github.com") {
+        if (asked.source === "published" && servedHost === "github.com") {
           urls.forEach((judged, at) => {
             if (judged.kind !== "held") return;
             const href = camoEligibleHref(new URL(asked.urls[at]!));
@@ -6878,7 +6871,7 @@ export const createEngine = async (
       // A request naming another identity than its PR's binding is refused here, before
       // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3), and
       // when it names no identity it routes an unbound or fallback PR once (spec §8.1).
-      const named = namedIdentityOf(req, account.host().host);
+      const named = namedIdentityOf(req, host);
       if (route.scopedRead) {
         // A scoped read is served by the PR's binding as it stands: none is resolved for it.
         const live = bindings.incarnationOf(ref);
@@ -6889,7 +6882,7 @@ export const createEngine = async (
         }
         scopedRead = live;
         state.servedCtx = live.ctx;
-        stampBinding(res, account.host().host, live);
+        stampBinding(res, host, live);
         const stands = (): boolean => bindings.incarnationOf(ref)?.incarnation === live.incarnation;
         // Checked again as its answer goes out, whichever route answers it: no answer, nor
         // any part of a stream, outlives the binding it was read under. Only delivery is
@@ -6900,7 +6893,7 @@ export const createEngine = async (
       } else {
         const isGetActing = req.method === "GET" && params[0] === "acting";
         const isWrite = req.method !== "GET" && req.method !== "HEAD";
-        const via = isGetActing && !named ? routeViaOf(url, account.host().host) : undefined;
+        const via = isGetActing && !named ? routeViaOf(url, host) : undefined;
         state.servedCtx = await bindings.resolve(ref, named, {
           exact: !isGetActing,
           // A GitHub-mutating write (named or not) or any named write on a PR not routed yet
@@ -6911,7 +6904,7 @@ export const createEngine = async (
         // Its answer is stamped as a scoped read's is: the binding the content was read under,
         // which minting its asset URLs names.
         const live = bindings.incarnationOf(ref);
-        if (live !== null) stampBinding(res, account.host().host, live);
+        if (live !== null) stampBinding(res, host, live);
       }
       state.stamp(state.servedCtx.account);
       state.servedGeneration = state.servedCtx.account.generation();
@@ -7210,7 +7203,6 @@ export const createEngine = async (
     if (!severalStored) return payload;
     const reach = severalActing ? identityReach() : openedIdentityReach;
     if (!reach) return payload;
-    const profile = account.host();
     const stored = account.identities();
     return {
       ...payload,
@@ -7223,7 +7215,7 @@ export const createEngine = async (
           needsAuthorising: orgs.map((org) => ({
             ...(org.id !== undefined ? { id: org.id } : {}),
             org: org.login,
-            url: ssoAuthoriseUrl(profile, org.login),
+            url: ssoAuthoriseUrl(hostProfile, org.login),
           })),
         };
       }),
@@ -7266,10 +7258,7 @@ export const createEngine = async (
 
   /** What every auth route answers: the accounts' payload, with reach's SAML warnings and you. */
   const authAnswer = (): AuthPayload =>
-    authWithKeys(
-      account.host().host,
-      withSubjects(withYou(withNeedsAuthorising(authAnswerOfAccounts()))),
-    );
+    authWithKeys(host, withSubjects(withYou(withNeedsAuthorising(authAnswerOfAccounts()))));
 
   /** What the app opens with, of this host: its launch PR, its account and where it stands. */
   const boot = async (): Promise<EngineBoot> => {
@@ -7355,10 +7344,7 @@ export const createEngine = async (
       let pinned: string | null = null;
       if (listed.supported) {
         if (listed.accounts.length === 0) {
-          throw new BadRequest(
-            `GitHub CLI is not signed in to ${account.host().host}`,
-            "gh-unavailable",
-          );
+          throw new BadRequest(`GitHub CLI is not signed in to ${host}`, "gh-unavailable");
         }
         const match = listed.accounts.find((a) => a.name === ghAccount);
         if (!match) {
@@ -7419,7 +7405,7 @@ export const createEngine = async (
       req,
     ): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
-      const { userId } = asUserIdBody(body, account.host().host);
+      const { userId } = asUserIdBody(body, host);
       const entry = account.identities().find((i) => i.userId === userId);
       try {
         await account.activateIdentity(userId);
@@ -7452,7 +7438,7 @@ export const createEngine = async (
 
     "POST /api/auth/identities/remove": async (_url, body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
-      const { userId } = asUserIdBody(body, account.host().host);
+      const { userId } = asUserIdBody(body, host);
       // Reach is only ever written while two or more identities can act (spec §12), so only
       // then, or once the store is open, can the removed identity have a record to drop. Judged
       // before the removal, which may leave one: this one write is the removal's own, and the
@@ -7490,7 +7476,7 @@ export const createEngine = async (
       req,
     ): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
-      const { userId } = asUserIdBody(body, account.host().host);
+      const { userId } = asUserIdBody(body, host);
       if (!account.identities().some((i) => i.userId === userId)) {
         throw authRouteError(new AccountChangedError("That identity is no longer stored"));
       }
@@ -7514,7 +7500,7 @@ export const createEngine = async (
     "POST /api/auth/identities/load": async (_url, body, _signal, req): Promise<AuthPayload> => {
       if (!census().severalStored) throw new NotFound("no identity to load");
       rejectStaleRevision(account, req);
-      const { userId } = asUserIdBody(body, account.host().host);
+      const { userId } = asUserIdBody(body, host);
       if (!account.identities().some((i) => i.userId === userId)) {
         throw authRouteError(new AccountChangedError("That identity is no longer stored"));
       }
@@ -7534,7 +7520,7 @@ export const createEngine = async (
     /** Updates a stored identity's display label and/or color without bumping generation. */
     "POST /api/auth/identities/profile": async (_url, body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
-      const { userId, label, color } = asIdentityProfileBody(body, account.host().host);
+      const { userId, label, color } = asIdentityProfileBody(body, host);
       let updated: boolean;
       try {
         updated = await account.updateIdentityProfile(userId, {
@@ -7562,7 +7548,7 @@ export const createEngine = async (
      */
     "POST /api/auth/confirm": async (_url, body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
-      const { userId } = asUserIdBody(body, account.host().host);
+      const { userId } = asUserIdBody(body, host);
       try {
         await account.confirm(userId);
         for (const ctx of identities.live()) {
@@ -7597,7 +7583,7 @@ export const createEngine = async (
     // hitting this route AND the search route together, and an uncached call here
     // spent a second `gh repo view` + `gh pr list` for the identical answer.
     "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({
-      prs: githubWireRefs(account.host().host, await cachedRecents()),
+      prs: githubWireRefs(host, await cachedRecents()),
     }),
 
     // `scope=` is the chip: `repo:owner/name`, `user:owner`, or `all`. An
@@ -7610,7 +7596,7 @@ export const createEngine = async (
         scope: parseScopeParam(url.searchParams.get("scope")),
         signal,
       });
-      return { ...answer, prs: githubWireRefs(account.host().host, answer.prs) };
+      return { ...answer, prs: githubWireRefs(host, answer.prs) };
     },
 
     /**
@@ -7660,10 +7646,10 @@ export const createEngine = async (
           const { rows, total, cursor, remote } = await browsePrs(request);
           const viewer = await viewerLogin();
           const sources = storedIdentities.flatMap(({ userId }): BrowseSource[] => {
-            const key = identityKey(account.host().host, userId);
+            const key = identityKey(host, userId);
             return key === undefined ? [] : [{ identityKey: key, status: "signed-out" }];
           });
-          return browseWithKeys(account.host().host, {
+          return browseWithKeys(host, {
             rows,
             total,
             cursor,
@@ -7672,7 +7658,7 @@ export const createEngine = async (
             sources,
           });
         }
-        const requested = browseIdentitiesOf(url, account.host().host);
+        const requested = browseIdentitiesOf(url, host);
         const isAll = filter === "all";
         const chosenId = isAll
           ? pickAllBrowseIdentity({
@@ -7696,7 +7682,7 @@ export const createEngine = async (
             ...(isAll ? { singleIdentityMode: true } : {}),
           });
           const viewer = await viewerLogin();
-          return browseWithKeys(account.host().host, {
+          return browseWithKeys(host, {
             rows: merged.rows,
             total: merged.total,
             ...(merged.totalExact === false ? { totalExact: false } : {}),
@@ -7709,7 +7695,7 @@ export const createEngine = async (
       }
       const { rows, total, cursor, remote } = await browsePrs(request);
       const viewer = await viewerLogin();
-      return browseWithKeys(account.host().host, { rows, total, cursor, viewer, remote });
+      return browseWithKeys(host, { rows, total, cursor, viewer, remote });
     },
   };
 
@@ -7742,7 +7728,7 @@ export const createEngine = async (
       if ((req.method === "POST") !== (action !== null)) return false;
       if (!deepen) throw new DeepenDisabledError();
       const ref = { owner: owner.toLowerCase(), repo: name.toLowerCase(), number: 0 };
-      const dir = cloneDirFor({ host: account.host().host, owner: ref.owner, repo: ref.repo });
+      const dir = cloneDirFor({ host, owner: ref.owner, repo: ref.repo });
       const repo = `${ref.owner}/${ref.repo}`;
       // 404, never a clone: the cache dir either exists or this repo has
       // never been opened on this machine, and a poll must not create it.
@@ -7806,7 +7792,7 @@ export const createEngine = async (
           }
         }
         if (!selected) {
-          const cacheDir = cloneDirFor({ host: account.host().host, owner, repo });
+          const cacheDir = cloneDirFor({ host, owner, repo });
           if (existsSync(cacheDir)) {
             selected = cacheDir;
           } else if (matchingRefs[0]) {
@@ -7819,12 +7805,11 @@ export const createEngine = async (
             const cwd = process.cwd();
             if (
               (await git.insideRepo()) &&
-              (await git.remoteRepoOf(cwd, account.host().host))?.toLowerCase() ===
-                `${owner}/${repo}`
+              (await git.remoteRepoOf(cwd, host))?.toLowerCase() === `${owner}/${repo}`
             ) {
               selected = cwd;
             } else {
-              for (const saved of store.listSessions(account.host().host)) {
+              for (const saved of store.listSessions(host)) {
                 if (
                   saved.repo.toLowerCase() === `${owner}/${repo}` &&
                   saved.repoPath &&
@@ -8002,7 +7987,7 @@ export const createEngine = async (
         isPr: true,
         account: errorAccount,
         samlOwner,
-        repoPath: githubWireRef(account.host().host, ref)?.repoPath,
+        repoPath: githubWireRef(host, ref)?.repoPath,
         forgetClone: () => forgetClone(ref),
         unreachable,
         now,
@@ -8265,13 +8250,13 @@ export const createEngine = async (
   };
 
   return {
-    host: account.host().host,
+    host,
     openTarget: () => ({
-      origin: account.host().web,
+      origin: hostProfile.web,
       currentRepo: () => unadmittedRootGithub.currentRepoOrNull(),
       resolveArgument: (argument) =>
         resolveLaunchTarget(unadmittedRootGithub, argument, {
-          origin: account.host().web,
+          origin: hostProfile.web,
           capabilities: hostCapabilities(),
         }),
     }),
@@ -8279,10 +8264,7 @@ export const createEngine = async (
     activity: (asked, active) => {
       poller.noteActivity(active);
       return Object.fromEntries(
-        asked.map(({ locator, ref }) => [
-          locator,
-          wireActivity(account.host().host, ref, poller.activity(ref)),
-        ]),
+        asked.map(({ locator, ref }) => [locator, wireActivity(host, ref, poller.activity(ref))]),
       );
     },
     identity: async (asked) => {
@@ -8290,7 +8272,7 @@ export const createEngine = async (
       const refs = new Map<string, PrRef>();
       for (const { ref } of asked) if (!refs.has(legacyKey(ref))) refs.set(legacyKey(ref), ref);
       poller.noteOpen([...refs.values()]);
-      return wireIdentities(account.host().host, asked, await prIdentities([...refs.values()]));
+      return wireIdentities(host, asked, await prIdentities([...refs.values()]));
     },
     presence: (window, hints) => {
       if (hints !== null) {
@@ -8300,7 +8282,7 @@ export const createEngine = async (
         // context. The bindings keep them by GitHub's own PR keys (`legacyKey`) and user ids.
         const counted = hints.length > 0 && census().severalStored ? hints : [];
         const hinted = counted.flatMap(({ ref, identityKey: key }) => {
-          const named = userIdOfKey(key, account.host().host);
+          const named = userIdOfKey(key, host);
           return "userId" in named ? [[legacyKey(ref), named.userId] as const] : [];
         });
         bindings.noteRemembered(window, new Map(hinted));
