@@ -6,9 +6,10 @@
 // serve but does not is refused.
 //
 // The two kinds keep their own registries. GitHub's (sessions, bindings, the poller, identity,
-// pending-review locks) stay keyed by its `PrRef` and never see a local change; the boundaries
-// both kinds cross (wire refs and events, presence, UI state, stamps, undo, the move cache) take
-// a `ChangeId` and key it with `changeKey`.
+// pending-review locks) stay keyed by its `PrRef`, hold one host's PRs and never see a local
+// change; what changes of either kind or of several hosts share (wire refs and events, ownership,
+// presence, stamps, undo, the write lane, artifacts) takes a `ChangeRef` and keys it with
+// `changeKey`.
 
 import type { DemoScenarioPayload, PrRefPayload, ProviderCapabilities } from "@purr/api-types";
 import { parsePrRef, type PrRef } from "@purr/github-refs";
@@ -58,28 +59,50 @@ export interface LocalChangeId extends LocalChangeAddress {
 export type ChangeId = GitHubChangeId | LocalChangeId;
 
 /**
- * A change as the boundaries both kinds cross name it (events, stamps, the move cache): a local
- * change by its id, or a GitHub PR on the server's own host. Named by its kind, never inferred
- * from an owner, repo and number, so a local change is never named as GitHub's. Every
- * `ChangeId` is one.
+ * A change as what several kinds or hosts share names it (events, stamps, the move cache): a
+ * local change by its id, or a GitHub PR with its host. Named by its kind, never inferred from an
+ * owner, repo and number, so a local change is never named as GitHub's, nor one host's PR as
+ * another's. Every `ChangeId` is one.
  */
-export type ChangeRef = LocalChangeId | { readonly kind: "github"; readonly ref: PrRef };
+export type ChangeRef =
+  | LocalChangeId
+  | { readonly kind: "github"; readonly host: string; readonly ref: PrRef };
 
 /** A change as its records are keyed (`changeKey`): a `ChangeRef`, or a local change's address. */
 export type ChangeKeyRef = ChangeRef | LocalChangeAddress;
 
-/** GitHub's PR `ref` as a `ChangeRef`: for GitHub's own registries, which hold only GitHub PRs. */
-export const githubChangeRef = ({ owner, repo, number }: PrRef): ChangeRef => ({
+/** The GitHub PR `ref` on `host`, as a `ChangeRef`: for GitHub's own registries, which hold bare refs. */
+export const githubChangeRef = (host: string, { owner, repo, number }: PrRef): ChangeRef => ({
   kind: "github",
+  host: normalizeHost(host),
   ref: { owner, repo, number },
 });
 
 /**
- * The key a boundary both kinds cross holds a change under: GitHub's legacy key (so its maps and
- * files are as they were), a local change's locator. The two never collide: a locator holds `:`,
- * a legacy key never does.
+ * The key of one change among every host's and provider's, in memory only. Only `changeKey` makes
+ * one, so a bare `legacyKey`, which names a PR on no particular host, does not fit where a change
+ * is shared.
  */
-export const changeKey = (id: ChangeKeyRef): string =>
+export type ChangeKey = string & { readonly __brand: "ChangeKey" };
+
+/**
+ * The key what several kinds or hosts share holds a change under: `github:<host>:<legacyKey>`
+ * for a GitHub PR (a number 0 included, which no locator names), its locator for a local change.
+ * The two never collide: no local provider is named `github`. Never a file's name, a wire value or
+ * a message's word for the change (`changeName`).
+ */
+export const changeKey = (id: ChangeKeyRef): ChangeKey => {
+  const key =
+    id.kind === "github" ? `${GITHUB_PROVIDER}:${id.host}:${legacyKey(id.ref)}` : id.locator;
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the one place a `ChangeKey` is made
+  return key as ChangeKey;
+};
+
+/**
+ * How errors and logs name a change to a person: `owner/repo#n` for a GitHub PR, without its
+ * host, a local change by its locator.
+ */
+export const changeName = (id: ChangeKeyRef): string =>
   id.kind === "github" ? legacyKey(id.ref) : id.locator;
 
 /**

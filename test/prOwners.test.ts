@@ -22,6 +22,7 @@ import * as store from "../src/state.ts";
 import { tryLock } from "../src/prLock.ts";
 import { createPrOwners, OwnedElsewhereError, OwnerBudgetError } from "../src/prOwners.ts";
 import { NotOwnerError } from "../src/ledger.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 const withStateDir = (t: TestContext): string => {
   const dir = tmpDir(t, "purr-owners-");
@@ -87,7 +88,7 @@ void test("past the budget the least recently used PR without a lease is release
     budget: 2,
     now: () => clock,
     tryLock: fakeLocks().tryLock,
-    onRelease: (ledger) => released.push(ledger.key),
+    onRelease: (ledger) => released.push(ledger.name),
   });
   const one = await owners.acquire("o/r", 1);
   clock = 1;
@@ -111,7 +112,7 @@ void test("a leased PR is never released; with no idle PR the open is refused", 
   const owners = createPrOwners({ budget: 1, now: () => clock, tryLock: fakeLocks().tryLock });
   await owners.acquire("o/r", 1);
   const disconnect = owners.connect("w1");
-  owners.lease("w1", 1, ["O/R#1"]);
+  owners.lease("w1", 1, [githubKey("O/R#1")]);
   await assert.rejects(owners.acquire("o/r", 2), OwnerBudgetError);
   disconnect();
   clock = 59_999;
@@ -126,20 +127,20 @@ void test("a reload keeps the lease, and a reconnect within the minute keeps it 
   let clock = 0;
   const owners = createPrOwners({ now: () => clock, tryLock: fakeLocks().tryLock });
   const first = owners.connect("w1");
-  owners.lease("w1", 1, ["o/r#1"]);
+  owners.lease("w1", 1, [githubKey("o/r#1")]);
   const second = owners.connect("w1"); // the new stream opens before the old one closes
   first();
   clock = 120_000;
-  assert.ok(owners.leased("o/r#1"), "one stream is still open");
+  assert.ok(owners.leased(githubKey("o/r#1")), "one stream is still open");
   second();
   clock = 150_000;
-  assert.ok(owners.leased("o/r#1"));
+  assert.ok(owners.leased(githubKey("o/r#1")));
   const third = owners.connect("w1");
   clock = 500_000;
-  assert.ok(owners.leased("o/r#1"), "reconnected within the minute");
+  assert.ok(owners.leased(githubKey("o/r#1")), "reconnected within the minute");
   third();
   clock = 560_001;
-  assert.equal(owners.leased("o/r#1"), false);
+  assert.equal(owners.leased(githubKey("o/r#1")), false);
 });
 
 void test("an older lease update never replaces a newer one, and other windows still protect a PR", (t) => {
@@ -147,13 +148,13 @@ void test("an older lease update never replaces a newer one, and other windows s
   const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
   owners.connect("a");
   owners.connect("b");
-  owners.lease("a", 2, ["o/r#2"]);
-  owners.lease("a", 1, ["o/r#1"]);
-  assert.equal(owners.leased("o/r#1"), false);
-  assert.ok(owners.leased("o/r#2"));
-  owners.lease("b", 1, ["o/r#2"]);
+  owners.lease("a", 2, [githubKey("o/r#2")]);
+  owners.lease("a", 1, [githubKey("o/r#1")]);
+  assert.equal(owners.leased(githubKey("o/r#1")), false);
+  assert.ok(owners.leased(githubKey("o/r#2")));
+  owners.lease("b", 1, [githubKey("o/r#2")]);
   owners.lease("a", 3, []);
-  assert.ok(owners.leased("o/r#2"));
+  assert.ok(owners.leased(githubKey("o/r#2")));
 });
 
 void test("two opens at the budget release two different PRs and never hold more than the budget", async (t) => {
@@ -182,7 +183,7 @@ void test("release waits for admitted requests; a request arriving meanwhile is 
   const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
   const ledger = await owners.acquire("o/r", 1);
   const end = ledger.admit();
-  const releasing = owners.release("o/r#1");
+  const releasing = owners.release(githubKey("o/r#1"));
   assert.throws(() => ledger.admit(), NotOwnerError);
   assert.equal(owners.get("o/r", 1), undefined);
   await new Promise((resolve) => setImmediate(resolve));
@@ -197,7 +198,7 @@ void test("acquiring a PR that is being released waits for the release, then acq
   const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
   const first = await owners.acquire("o/r", 1);
   const end = first.admit();
-  const releasing = owners.release("o/r#1");
+  const releasing = owners.release(githubKey("o/r#1"));
   const reopening = owners.acquire("o/r", 1);
   end();
   await releasing;
@@ -253,13 +254,13 @@ void test("a presence update renews the leases of a window whose stream is not o
   withStateDir(t);
   let clock = 0;
   const owners = createPrOwners({ now: () => clock, tryLock: fakeLocks().tryLock });
-  owners.lease("w1", 1, ["o/r#1"]);
+  owners.lease("w1", 1, [githubKey("o/r#1")]);
   clock = 50_000;
-  owners.lease("w1", 2, ["o/r#1"]);
+  owners.lease("w1", 2, [githubKey("o/r#1")]);
   clock = 70_000;
-  assert.ok(owners.leased("o/r#1"));
+  assert.ok(owners.leased(githubKey("o/r#1")));
   clock = 110_001;
-  assert.equal(owners.leased("o/r#1"), false);
+  assert.equal(owners.leased(githubKey("o/r#1")), false);
 });
 
 void test("acquiring a state file from before lastInteractionAt keeps its recents position", async (t) => {
@@ -300,7 +301,7 @@ void test("a held PR's lock file, owner file, and state file are protected from 
   assert.ok(existsSync(statePath), "state file must exist while owned");
 
   // Releasing the PR deletes the owner file, but leaves lock and state files intact
-  await owners.release("octo/smoke#1");
+  await owners.release(githubKey("octo/smoke#1"));
   assert.ok(!existsSync(ownerPath), "owner file must be deleted on release");
   assert.ok(existsSync(lockPath), "lock file must remain on release");
   assert.ok(existsSync(statePath), "state file must remain on release");

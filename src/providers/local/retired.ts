@@ -11,7 +11,7 @@ import { existsSync, rmSync } from "node:fs";
 import { RELEASED_OPERATIONS_MAX_AGE_MS } from "../../operations.ts";
 import { tryLock } from "../../prLock.ts";
 import { loadFile, saveFile } from "../../state.ts";
-import type { LocalProviderRegistration } from "../dispatch.ts";
+import type { LocalChangeAddress, LocalProviderRegistration } from "../dispatch.ts";
 import { localLocator } from "../localLocator.ts";
 import { localChangeCachesDir, localChangeFiles } from "./namespace.ts";
 import { localReplacements, pruneLocalChangeState, removeStaleStaging } from "./state.ts";
@@ -24,13 +24,13 @@ const STALE_STAGING_MS = 10 * 60_000;
 
 /**
  * Prunes every retired change of `provider`'s offered names, newest first, skipping one this
- * process owns (`owned`, by locator) or another process holds the lock of. `now` is the time
+ * process owns (`owned`) or another process holds the lock of. `now` is the time
  * retirements are aged by. Failures are reported and left for the next run.
  */
 export const pruneRetiredLocalChanges = async (
   provider: string,
   registration: LocalProviderRegistration,
-  owned: (locator: string) => boolean,
+  owned: (change: LocalChangeAddress) => boolean,
   now: () => number = Date.now,
 ): Promise<void> => {
   const names = new Set(((await registration.offers?.()) ?? []).map((offer) => offer.name));
@@ -39,7 +39,8 @@ export const pruneRetiredLocalChanges = async (
     const retired = [...localReplacements(provider, name)].toSorted(([a], [b]) => b - a);
     for (const [index, [number, { at }]] of retired.entries()) {
       const locator = localLocator({ provider, name, number });
-      if (locator === undefined || owned(locator)) continue;
+      if (locator === undefined) continue;
+      if (owned({ kind: "local", provider, locator, name, number })) continue;
       const answered = at === undefined || now() - at < RELEASED_OPERATIONS_MAX_AGE_MS;
       try {
         await pruneRetired(provider, name, number, index >= RETIRED_KEPT && !answered);

@@ -288,7 +288,7 @@ export interface ReviewDeps {
   capabilities: ProviderCapabilities;
 }
 import { syncChanges, viewedImports, type RemoteViewed, type Verdicts } from "./viewedPolicy.ts";
-import { applyDecidedReviewWrite, reviewKey } from "./reviewWrites.ts";
+import { applyDecidedReviewWrite, viewedKey } from "./reviewWrites.ts";
 import { currentWhitespaceMode } from "./whitespaceMode.ts";
 import { HEAD_SCOPE } from "@purr/scope";
 import { prRelativeResolutionsOf } from "./prRelative.ts";
@@ -459,7 +459,11 @@ export const isGitHubSession = (session: Session): session is GitHubSession =>
 export const eventChangeOf = (session: Session): ChangeRef => {
   if (!isGitHubSession(session)) return session.change;
   const [owner = "", repo = ""] = session.repo.split("/");
-  return githubChangeRef({ owner, repo, number: session.pr.number });
+  return githubChangeRef(session.account.host().host, {
+    owner,
+    repo,
+    number: session.pr.number,
+  });
 };
 
 /**
@@ -730,7 +734,13 @@ export const ledgerForCli = async (
     return await owners.acquire(repo, number, host);
   } catch (error) {
     if (error instanceof OwnedElsewhereError) {
-      return createReadOnlyLedger(repo, number, store.load(repo, number, host));
+      const [owner = "", name = ""] = repo.split("/");
+      return createReadOnlyLedger(
+        githubChangeRef(host, { owner, repo: name, number }),
+        repo,
+        number,
+        store.load(repo, number, host),
+      );
     }
     throw error;
   }
@@ -3491,7 +3501,7 @@ export const syncViewed = async (
 ): Promise<SyncViewedResult> => {
   // Viewed flags are GitHub's: a provider without reviewed-file marks, or a change GitHub does
   // not host, compares and sends nothing.
-  if (!hasCapability(session, deps, "reviewedFiles") || session.source.provider !== "github") {
+  if (!hasCapability(session, deps, "reviewedFiles") || !isGitHubSession(session)) {
     return { pushed: 0, total: 0, skipped: true };
   }
   const sDeps = session.deps;
@@ -3501,7 +3511,7 @@ export const syncViewed = async (
   const vs = effectiveDeps?.viewedSync ?? viewedSync;
   const account = deps?.account ? deps.account : session.account;
   const mode = currentWhitespaceMode();
-  const key = reviewKey(session);
+  const key = viewedKey(session);
 
   // The ledger is read once the lease is held (after any wait for confirmation), so what is
   // compared is the reading progress at dispatch; a path the per-path queue decides is its.
@@ -3557,14 +3567,14 @@ const recordIdsOn = (state: store.ReviewState, path: string): string =>
  * changes, and importing it would count them reviewed (spec 2026-10-07 §6).
  */
 const viewedToImport = async (
-  session: Session,
+  session: GitHubSession,
   remote: RemoteViewed,
   deps?: ReviewDeps,
 ): Promise<{ path: string }[]> => {
   const sDeps = session.deps;
   const vs = deps?.viewedSync ?? sDeps?.viewedSync ?? viewedSync;
   const EMPTY: Verdicts = new Map();
-  const sessionKey = reviewKey(session);
+  const sessionKey = viewedKey(session);
   const files = (await headShape(session)).files;
   const paths = files.map((f) => f.path);
   const shown = await headCoverageInFull(session, "shown");
@@ -3598,15 +3608,15 @@ export const importViewedStates = async (
   deps?: ReviewDeps,
   stillCurrent?: () => boolean,
 ): Promise<void> => {
-  // A provider without reviewed-file marks imports nothing, and an owed record is neither read nor
-  // settled: it stays on disk as it is.
-  if (!hasCapability(session, deps, "reviewedFiles")) return;
+  // A provider without reviewed-file marks, or a change GitHub does not host, imports nothing,
+  // and an owed record is neither read nor settled: it stays on disk as it is.
+  if (!hasCapability(session, deps, "reviewedFiles") || !isGitHubSession(session)) return;
   const sDeps = session.deps;
   const effectiveDeps = deps ?? sDeps;
   const vs = deps?.viewedSync ?? sDeps?.viewedSync ?? viewedSync;
   // A sync owed from before a restart is known before GitHub's flags are read: its paths keep
   // their local state (and the PR shows a sync pending) until that sync has happened.
-  vs.loadOwed(reviewKey(session));
+  vs.loadOwed(viewedKey(session));
   const gh = githubFor(session, effectiveDeps);
   const conn = effectiveDeps?.connectivity ?? connectivity;
   if (!conn.isOnline() || !gh) return;
@@ -3672,7 +3682,7 @@ export const importViewedStates = async (
  * confirmation). What it sends is decided from the ledger then, not from the record.
  */
 const settleOwedViewed = (
-  session: Session,
+  session: GitHubSession,
   deps: ReviewDeps | undefined,
   vs: Pick<ViewedSyncType, "settleOwed">,
   stillCurrent: () => boolean,
@@ -3680,7 +3690,7 @@ const settleOwedViewed = (
   const currentHeadOid = deps?.currentHeadOid;
   if (!currentHeadOid) return;
   void vs
-    .settleOwed(reviewKey(session), {
+    .settleOwed(viewedKey(session), {
       sessionHeadOid: session.pr.head,
       fetchHeadOid: currentHeadOid,
       reconcile: () => syncViewed(session, deps, { waitForConfirmation: true, stillCurrent }),

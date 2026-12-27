@@ -13,7 +13,9 @@ import { tryLock as realTryLock, type PrLock } from "./prLock.ts";
 import type { OperationRegistryOptions } from "./operations.ts";
 import {
   changeKey,
+  changeName,
   githubChangeRef,
+  type ChangeKey,
   type ChangeKeyRef,
   type ChangeRef,
 } from "./providers/dispatch.ts";
@@ -26,7 +28,6 @@ import { clearTransactions } from "./reviewUndo.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 import { storageRoot } from "./hostStorage.ts";
-import { legacyKeyOfSlug } from "./providers/github/prKeys.ts";
 
 interface OwnerInfo {
   host: string;
@@ -75,8 +76,6 @@ export interface PrOwnersOptions {
 
 /** How `acquireChange` acquires. */
 export interface AcquireOptions {
-  /** GitHub's storage host for a GitHub PR; a local change's files are in its namespace. */
-  host?: string;
   /**
    * Runs on a fresh acquisition once the lock is held and the state loaded, before the ledger is
    * held, returned or any listener notified; a failure releases the lock and fails the acquire.
@@ -85,34 +84,37 @@ export interface AcquireOptions {
 }
 
 export interface PrOwners {
-  /** The ledger for the PR, acquiring it (and releasing an idle PR past the budget) if needed. */
+  /**
+   * The ledger for the PR on `host` (default: the registry's), acquiring it (and releasing an
+   * idle PR past the budget) if needed.
+   */
   acquire(repo: string, number: number, host?: string): Promise<Ledger>;
   /**
    * The ledger for `change`, as `acquire`: a GitHub PR's files in its host's storage, a local
    * change's in its own namespace. Every listener is told `change` itself.
    */
   acquireChange(change: ChangeRef, options?: AcquireOptions): Promise<Ledger>;
-  /** The held, not-closing ledger for the PR, if any. */
+  /** The held, not-closing ledger for the PR on the registry's host, if any. */
   get(repo: string, number: number): Ledger | undefined;
   /** The held, not-closing ledger for `change`, if any. */
   getChange(change: ChangeKeyRef): Ledger | undefined;
-  /** Keys of the PRs whose locks are held (closing ones included). */
+  /** The changes whose locks are held (closing ones included), as messages name them (`changeName`). */
   held(): string[];
-  /** Whether this process holds the PR's lock now (closing included), by `legacyKeyOfSlug`. */
-  holds(key: string): boolean;
+  /** Whether this process holds the change's lock now (closing included). */
+  holds(key: ChangeKey): boolean;
   /** A window's event stream opened; call the answer when it closes. */
   connect(window: string): () => void;
   /**
-   * A window's current PR keys; an update with a `seq` not above the last one seen is ignored.
+   * A window's current changes; an update with a `seq` not above the last one seen is ignored.
    * Answers whether the update was accepted.
    */
-  lease(window: string, seq: number, prs: readonly string[]): boolean;
+  lease(window: string, seq: number, prs: readonly ChangeKey[]): boolean;
   /** Whether the window still leases (connected, or inside its grace after the last update). */
   windowLive(window: string): boolean;
   /** Whether a window leases the PR now. */
-  leased(key: string): boolean;
+  leased(key: ChangeKey): boolean;
   /** Releases one PR: closing, drained, dropped, unlocked (spec §2.5 steps 1–4). */
-  release(key: string): Promise<void>;
+  release(key: ChangeKey): Promise<void>;
   /** Releases every held PR (server close). */
   closeAll(): Promise<void>;
   /** Records the server's port in every held PR's owner file, and in every later one. */
@@ -234,7 +236,7 @@ interface Held {
 interface Window {
   streams: number;
   seq: number;
-  prs: ReadonlySet<string>;
+  prs: ReadonlySet<ChangeKey>;
   /** When the leases lapse once no stream is open; null while one is. */
   lapsesAt: number | null;
 }
@@ -246,7 +248,7 @@ const lapsed = (w: Window, t: number): boolean =>
 /** One acquisition's change, its key, its ledger's repo, its storage host (GitHub's only) and its files. */
 interface Target {
   change: ChangeRef;
-  key: string;
+  key: ChangeKey;
   repo: string;
   host: string;
   files: ChangeFiles;
@@ -264,9 +266,9 @@ export const createPrOwners = ({
   operations,
 }: PrOwnersOptions = {}): PrOwners => {
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: held PR locks
-  const held = new Map<string, Held>();
+  const held = new Map<ChangeKey, Held>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight PR ledger acquisitions
-  const acquiring = new Map<string, Promise<Ledger>>();
+  const acquiring = new Map<ChangeKey, Promise<Ledger>>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR window leases
   const windows = new Map<string, Window>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: PR lock release listeners
@@ -309,13 +311,13 @@ export const createPrOwners = ({
     for (const [id, w] of windows) if (lapsed(w, t)) windows.delete(id);
   };
 
-  const leased = (key: string): boolean => {
+  const leased = (key: ChangeKey): boolean => {
     const t = now();
     for (const w of windows.values()) if (w.prs.has(key) && !lapsed(w, t)) return true;
     return false;
   };
 
-  const release = (key: string): Promise<void> => {
+  const release = (key: ChangeKey): Promise<void> => {
     const entry = held.get(key);
     if (!entry) return Promise.resolve();
     entry.releasing ??= (async () => {
@@ -325,7 +327,7 @@ export const createPrOwners = ({
         for (const listener of releaseListeners) listener(entry.ledger, entry.change);
         clearTransactions(entry.ledger.key);
       } catch (error) {
-        console.error(`purr: releasing ${key} failed`, error);
+        console.error(`purr: releasing ${entry.ledger.name} failed`, error);
       } finally {
         // The owner file goes first: once the lock is free it names nobody.
         rmSync(entry.files.owner, { force: true });
@@ -407,13 +409,13 @@ export const createPrOwners = ({
     onHeld: () => void,
     prepare: AcquireOptions["prepare"],
   ): Promise<Ledger> => {
-    if (closed) throw new NotOwnerError(key);
+    if (closed) throw new NotOwnerError(change);
     files.prepare();
     const lock = await tryLock(files.lock);
     if (!lock) throw new OwnedElsewhereError(readOwner(files.owner));
     if (closed) {
       lock.close();
-      throw new NotOwnerError(key);
+      throw new NotOwnerError(change);
     }
     try {
       const state = files.load();
@@ -423,6 +425,7 @@ export const createPrOwners = ({
       files.save(state);
       let lastUsed = now();
       const ledger = createLedger({
+        change,
         repo,
         number: change.kind === "github" ? change.ref.number : change.number,
         epoch,
@@ -433,11 +436,10 @@ export const createPrOwners = ({
           if (entry) entry.lastUsed = now();
           else lastUsed = now();
         },
-        key,
         ...(operations === undefined ? {} : { operations }),
       });
       await prepare?.(ledger);
-      if (closed) throw new NotOwnerError(key);
+      if (closed) throw new NotOwnerError(change);
       held.set(key, { ledger, lock, lastUsed, change, files });
       onHeld();
       writeOwner(files);
@@ -455,8 +457,8 @@ export const createPrOwners = ({
     target: Omit<Target, "files">,
     prepare: AcquireOptions["prepare"],
   ): Promise<Ledger> => {
-    const { key } = target;
-    if (closed) return Promise.reject(new NotOwnerError(key));
+    const { change, key } = target;
+    if (closed) return Promise.reject(new NotOwnerError(change));
     const current = held.get(key);
     if (current && !current.releasing) {
       current.lastUsed = now();
@@ -464,13 +466,13 @@ export const createPrOwners = ({
     }
     const running = acquiring.get(key);
     if (running) return running;
-    const files = filesOf(target.change, target.repo, target.host);
+    const files = filesOf(change, target.repo, target.host);
     const work = acquireNow({ ...target, files }, prepare).finally(() => acquiring.delete(key));
     acquiring.set(key, work);
     return work;
   };
 
-  const getKey = (key: string): Ledger | undefined => {
+  const getKey = (key: ChangeKey): Ledger | undefined => {
     const h = held.get(key);
     return h && !h.releasing ? h.ledger : undefined;
   };
@@ -479,11 +481,9 @@ export const createPrOwners = ({
     acquire: (repo, number, overrideHost) => {
       // GitHub's registries key a PR lowercased, so its listeners are told it so.
       const [owner = "", name = ""] = repo.toLowerCase().split("/");
-      const change = githubChangeRef({ owner, repo: name, number });
-      return acquireTarget(
-        { change, key: legacyKeyOfSlug(repo, number), repo, host: resolveHost(overrideHost) },
-        undefined,
-      );
+      const host = resolveHost(overrideHost);
+      const change = githubChangeRef(host, { owner, repo: name, number });
+      return acquireTarget({ change, key: changeKey(change), repo, host }, undefined);
     },
     acquireChange: (change, options = {}) =>
       acquireTarget(
@@ -494,15 +494,18 @@ export const createPrOwners = ({
             change.kind === "github"
               ? `${change.ref.owner}/${change.ref.repo}`
               : `${change.display.owner}/${change.display.repo}`,
-          // A local change has no GitHub host: its files are in its namespace, and resolving
-          // one would read the account.
-          host: change.kind === "github" ? resolveHost(options.host) : "",
+          // A PR's files are on the host its key names. A local change has none: its files are in
+          // its namespace.
+          host: change.kind === "github" ? change.host : "",
         },
         options.prepare,
       ),
-    get: (repo, number) => getKey(legacyKeyOfSlug(repo, number)),
+    get: (repo, number) => {
+      const [owner = "", name = ""] = repo.split("/");
+      return getKey(changeKey(githubChangeRef(resolveHost(), { owner, repo: name, number })));
+    },
     getChange: (change) => getKey(changeKey(change)),
-    held: () => [...held.keys()],
+    held: () => [...held.values()].map(({ change }) => changeName(change)),
     holds: (key) => held.has(key),
     connect: (window) => {
       prune();
@@ -523,12 +526,12 @@ export const createPrOwners = ({
       const w = windows.get(window) ?? {
         streams: 0,
         seq: -1,
-        prs: new Set<string>(),
+        prs: new Set<ChangeKey>(),
         lapsesAt: now() + leaseGraceMs,
       };
       if (seq <= w.seq) return false;
       w.seq = seq;
-      w.prs = new Set(prs.map((p) => p.toLowerCase()));
+      w.prs = new Set(prs);
       // A window whose stream cannot connect (the browser's connection
       // limit) keeps its leases by sending presence: each update renews them.
       if (w.streams === 0) w.lapsesAt = now() + leaseGraceMs;

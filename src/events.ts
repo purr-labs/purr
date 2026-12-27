@@ -43,7 +43,8 @@ export type PrEventOf<T extends { locator: string }> = Omit<T, "locator"> & PrKe
 
 /** Every event as the server publishes it. */
 export type PurrEventPayloadMap = {
-  "merge-operation": MergeOperationRead;
+  /** With the host its `prKey` is on, for its locator: the wire names the locator alone. */
+  "merge-operation": MergeOperationRead & { host: string };
   /** Number 0: a commit's index, which belongs to the repo rather than a PR. */
   "move-index-updated": Omit<MoveIndexUpdatedEvent, "locator" | "repoPath"> & PrKeyRef;
   /** Number 0: a commit's scope, which belongs to the repo rather than a PR. */
@@ -107,19 +108,22 @@ export const changeDisplay = (change: ChangeRef): { owner: string; repo: string;
     : { owner: change.display.owner, repo: change.display.repo, number: change.number };
 
 /**
- * How the wire names `change` in event `name` on `host`: its locator (a local change's own, never
+ * How the wire names `change` in event `name`: its locator (a local change's own, never
  * re-located as GitHub's), and for a move index or formatting its `repoPath` beside it. A GitHub
  * number 0 is a commit's scope, which belongs to the repo: no locator. Undefined for a change no
  * locator names, whose event is not sent.
  */
 const changeNaming = (
-  host: string,
   name: ChangeEventName,
   change: ChangeRef,
 ): { locator: string | null; repoPath?: string } | undefined => {
   const { owner, repo, number } = changeDisplay(change);
   const located =
-    change.kind === "local" ? change.locator : number === 0 ? null : locator(host, change.ref);
+    change.kind === "local"
+      ? change.locator
+      : number === 0
+        ? null
+        : locator(change.host, change.ref);
   if (located === undefined) return undefined;
   if (name === "move-index-updated" || name === "formatting-updated") {
     return { locator: located, repoPath: `${owner.toLowerCase()}/${repo.toLowerCase()}` };
@@ -128,18 +132,19 @@ const changeNaming = (
 };
 
 /**
- * `data` as the wire carries event `name` on `host`: a merge operation names its PR by locator
+ * `data` as the wire carries event `name`: a merge operation names its PR by locator
  * (`wireMergeOp`); every other event without a change is the same on both sides. An event for a
  * PR no locator names is not sent: undefined.
  */
 const toWire = <K extends Exclude<PurrEventName, ChangeEventName>>(
-  host: string,
   name: K,
   data: PurrEventPayloadMap[K],
 ): WireEventPayloadMap[K] | undefined => {
   if (name === "merge-operation") {
     // oxlint-disable-next-line no-unsafe-type-assertion -- narrowed by the event name above
-    return wireMergeOp(host, data as MergeOperationRead) as WireEventPayloadMap[K] | undefined;
+    const { host, ...view } = data as PurrEventPayloadMap["merge-operation"];
+    // oxlint-disable-next-line no-unsafe-type-assertion -- narrowed by the event name above
+    return wireMergeOp(host, view) as WireEventPayloadMap[K] | undefined;
   }
   // oxlint-disable-next-line no-unsafe-type-assertion -- an event without a change is the same on both sides
   return data as unknown as WireEventPayloadMap[K];
@@ -153,11 +158,6 @@ export interface EventConnection {
 }
 
 export interface EventBrokerOptions {
-  /**
-   * The served host, as `HostProfile.host`: every event about a GitHub PR goes out with that
-   * PR's `locator` on this host.
-   */
-  host: string;
   /**
    * Heartbeat interval in milliseconds.
    * Sends SSE comment line `: heartbeat\n\n` to keep connection alive and detect dead peers.
@@ -175,12 +175,10 @@ export class EventBroker {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: active SSE connections
   private connections = new Set<EventConnection>();
   private heartbeatIntervalMs: number;
-  private host: string;
   private closed = false;
 
-  constructor(options: EventBrokerOptions) {
+  constructor(options: EventBrokerOptions = {}) {
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
-    this.host = options.host;
     activeBrokers.add(this);
   }
 
@@ -276,7 +274,7 @@ export class EventBroker {
     eventName: K,
     data: PurrEventPayloadMap[K],
   ): void {
-    const wire = toWire(this.host, eventName, data);
+    const wire = toWire(eventName, data);
     if (wire !== undefined) this.write(eventName, wire);
   }
 
@@ -286,7 +284,7 @@ export class EventBroker {
     change: ChangeRef,
     body: ChangeEventBody<K>,
   ): void {
-    const naming = changeNaming(this.host, eventName, change);
+    const naming = changeNaming(eventName, change);
     if (naming !== undefined) this.write(eventName, { ...naming, ...body });
   }
 

@@ -38,6 +38,7 @@ import {
   type QueueObservation,
   type StatusRecord,
 } from "./types.ts";
+import { githubChangeRef } from "../providers/dispatch.ts";
 import { legacyKey } from "../providers/github/prKeys.ts";
 
 export interface CommitExtras {
@@ -128,7 +129,8 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
   const queueRecords = new Map<string, { observedAt: number; value: QueueObservation }>();
 
   const beginObservation = (ref: PrRef): ObservationHandle => {
-    const nextSeq = nextChecksRevision(ref);
+    // A poller made without an account (a test's) counts as github.com's.
+    const nextSeq = nextChecksRevision(githubChangeRef(acct?.host().host ?? "github.com", ref));
     const serving = deps.principalAccountOf ? deps.principalAccountOf(ref) : acct;
     const currency = deps.currencyAs(ref, serving);
     const curState = serving?.state();

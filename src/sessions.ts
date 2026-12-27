@@ -841,7 +841,7 @@ export interface SessionCacheOps {
 /** A session must serve its ledger's state: anything else was loaded before the lock. */
 const owned = (session: GitHubSession, ledger: Ledger): GitHubSession => {
   if (session.ledger !== ledger || session.state !== ledger.state) {
-    throw new Error(`a session for ${ledger.key} was built on another ledger`);
+    throw new Error(`a session for ${ledger.name} was built on another ledger`);
   }
   return session;
 };
@@ -984,7 +984,7 @@ export const createSessionManager = (
         if (updated) {
           managed.resetViews();
         }
-        publishCheckAnnotationsUpdated(githubChangeRef(ref), {
+        publishCheckAnnotationsUpdated(githubChangeRef(session.account.host().host, ref), {
           commit: session.head,
         });
       },

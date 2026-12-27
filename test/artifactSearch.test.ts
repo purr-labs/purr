@@ -14,13 +14,15 @@ import type { RelationContext } from "../src/artifacts/summaries.ts";
 import { createDisposerScope, type CacheAccount } from "../src/cache.ts";
 import { MAX_RESULTS, parseQuery } from "../src/diffSearch.ts";
 import { mapArtifact } from "../src/providers/github/artifacts.ts";
+import type { ChangeKey } from "../src/providers/dispatch.ts";
 import type { ArtifactsPageResult, ProviderArtifact } from "../src/providers/operations.ts";
 import { createRegexSearchService, regexSearchService } from "../src/regexSearchService.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 import type { FakeAnswer } from "./helpers/fakeGitHubEngine.ts";
 import { moveDefault, startTwoIdentities, startWith } from "./helpers/multiAccountServer.ts";
 
-const PR_A = "octo/smoke#1";
-const PR_B = "octo/private#2";
+const PR_A = githubKey("octo/smoke#1");
+const PR_B = githubKey("octo/private#2");
 
 const art = (id: string, body: string, over: Partial<ProviderArtifact> = {}): ProviderArtifact => ({
   id,
@@ -82,7 +84,7 @@ type Service = ReturnType<typeof serviceOf>;
 const load = (
   service: Service,
   ops: ReturnType<typeof opsOf>,
-  prKey: string,
+  prKey: ChangeKey,
   versions: readonly { key: string; fingerprint: string }[],
   query: string | SearchQuerySpec,
   signal?: AbortSignal,

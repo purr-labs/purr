@@ -19,6 +19,7 @@
  * (`omittedBody`), and a page is bounded by 100 × that limit.
  */
 import { MAX_ARTIFACT_BODY_BYTES } from "@purr/api-types";
+import type { ChangeKey } from "../providers/dispatch.ts";
 import type { ProviderArtifact } from "../providers/operations.ts";
 import { artifactFingerprint, bodyHash, isArtifactPageOf } from "./identity.ts";
 
@@ -39,7 +40,7 @@ export interface ArtifactStore {
    * Version `fingerprint` as one of PR `prKey`'s stored pages holds it. Another PR's pages are
    * never searched: a fingerprint read through one PR never answers with another PR's body.
    */
-  byFingerprint(prKey: string, fingerprint: string): ProviderArtifact | undefined;
+  byFingerprint(prKey: ChangeKey, fingerprint: string): ProviderArtifact | undefined;
   bytes(): number;
 }
 

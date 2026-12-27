@@ -16,6 +16,7 @@ import {
   type MatchSpan,
 } from "@purr/search-query";
 import { collectMatches, MAX_RESULTS, openMatching, type ParsedQuery } from "../diffSearch.ts";
+import type { ChangeKey } from "../providers/dispatch.ts";
 import type { ProviderArtifact } from "../providers/operations.ts";
 import { REGEX_SEARCH_DEADLINE_MS, SearchTimedOutError } from "../regexSearchService.ts";
 import { artifactBodyBytes, artifactFingerprint } from "./identity.ts";
@@ -50,7 +51,7 @@ const contextOf = (lines: readonly string[], at: number, span: MatchSpan): Artif
  */
 const searchable = (
   body: ArtifactService["body"],
-  prKey: string,
+  prKey: ChangeKey,
   { key, fingerprint }: Version,
 ): ProviderArtifact | NotSearched["reason"] => {
   const held = body(prKey, fingerprint);
@@ -63,7 +64,7 @@ const searchable = (
 /** `versions` as they can be searched: the source of each one held, and why the others aren't. */
 const sortOut = (
   body: ArtifactService["body"],
-  prKey: string,
+  prKey: ChangeKey,
   versions: readonly Version[],
 ): { held: { version: Version; source: string }[]; notSearched: NotSearched[] } => {
   const held: { version: Version; source: string }[] = [];
@@ -124,7 +125,7 @@ const splitInTurns = async (source: string, signal: AbortSignal | undefined): Pr
  */
 export const searchArtifacts = async (
   body: ArtifactService["body"],
-  prKey: string,
+  prKey: ChangeKey,
   versions: readonly Version[],
   query: ParsedQuery,
   signal?: AbortSignal,
@@ -187,7 +188,7 @@ export const searchArtifacts = async (
  */
 export const loadAndSearchArtifacts = async (
   reload: (onPage: (items: readonly ProviderArtifact[]) => Promise<void>) => Promise<void>,
-  prKey: string,
+  prKey: ChangeKey,
   versions: readonly Version[],
   query: ParsedQuery,
   signal?: AbortSignal,

@@ -17,6 +17,7 @@ import type {
   ChangeOperations,
   ProviderArtifact,
 } from "../providers/operations.ts";
+import type { ChangeKey } from "../providers/dispatch.ts";
 import { ArtifactVersionGoneError } from "./errors.ts";
 import { artifactBodyBytes, artifactFingerprint, artifactListKey } from "./identity.ts";
 import { loadArtifactList, type LoadedList } from "./load.ts";
@@ -30,21 +31,21 @@ export interface ArtifactService {
   /** Discovery: each artifact's newest version, judged against `ctx.commit` (the displayed head). */
   newest(
     ops: ArtifactOps,
-    prKey: string,
+    prKey: ChangeKey,
     ctx: RelationContext,
     account?: CacheAccount,
   ): Promise<ArtifactsPayload>;
   /** The scope's list (`ctx.commit`'s versions) joined with each artifact's newest version. */
   scoped(
     ops: ArtifactOps,
-    prKey: string,
+    prKey: ChangeKey,
     ctx: RelationContext,
     account?: CacheAccount,
   ): Promise<ArtifactsPayload>;
   /** The exact version `fingerprint` of artifact `key`; gone upstream is `ArtifactVersionGoneError`. */
   content(
     ops: ArtifactOps,
-    prKey: string,
+    prKey: ChangeKey,
     ctx: RelationContext,
     key: string,
     fingerprint: string,
@@ -55,14 +56,14 @@ export interface ArtifactService {
    * The stored version `fingerprint` of PR `prKey` (the frame token's change), for the frame
    * route. Another PR's version is not found: the same answer as an evicted one.
    */
-  readonly body: (prKey: string, fingerprint: string) => ProviderArtifact | undefined;
+  readonly body: (prKey: ChangeKey, fingerprint: string) => ProviderArtifact | undefined;
   /**
    * Reads the newest list again, past the cached one, handing `onPage` each page's artifacts (a
    * revalidated page's too) and waiting for it before the next page can evict them.
    */
   reload(
     ops: ArtifactOps,
-    prKey: string,
+    prKey: ChangeKey,
     onPage: (items: readonly ProviderArtifact[]) => Promise<void>,
     account?: CacheAccount,
   ): Promise<void>;
@@ -107,7 +108,7 @@ export const createArtifactService = (deps: {
 
   const listOf = async (
     ops: ArtifactOps,
-    prKey: string,
+    prKey: ChangeKey,
     selection: ArtifactSelection,
     account: CacheAccount | undefined,
     via: ArtifactStore = store,
@@ -125,7 +126,7 @@ export const createArtifactService = (deps: {
     return answer.value;
   };
 
-  const newestList = (ops: ArtifactOps, prKey: string, account?: CacheAccount) =>
+  const newestList = (ops: ArtifactOps, prKey: ChangeKey, account?: CacheAccount) =>
     listOf(ops, prKey, "all", account);
 
   /**

@@ -7,6 +7,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { FileAck, Mark, NameObservation, UndoLocation } from "@purr/api-types";
+import type { ChangeKey } from "./providers/dispatch.ts";
 
 export interface RecordSet {
   marks: Mark[];
@@ -32,7 +33,7 @@ interface Entry extends TransactionMeta {
 export const UNDO_LIMIT = 200;
 
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: review undo stacks
-const stacks = new Map<string, Entry[]>();
+const stacks = new Map<ChangeKey, Entry[]>();
 
 const diff = <T extends { id: string }>(
   before: T[],
@@ -80,11 +81,11 @@ export const prepareTransaction = (
   };
 };
 
-const push = (prKey: string, entry: Entry): void => {
-  let stack = stacks.get(prKey);
+const push = (key: ChangeKey, entry: Entry): void => {
+  let stack = stacks.get(key);
   if (!stack) {
     stack = [];
-    stacks.set(prKey, stack);
+    stacks.set(key, stack);
   }
   stack.push(entry);
   if (stack.length > UNDO_LIMIT) stack.splice(0, stack.length - UNDO_LIMIT);
@@ -95,14 +96,14 @@ const push = (prKey: string, entry: Entry): void => {
  * record changed). Outside a ledger publish only for callers with no ledger.
  */
 export const pushTransaction = (
-  prKey: string,
+  key: ChangeKey,
   before: RecordSet,
   after: RecordSet,
   meta: TransactionMeta,
 ): string => {
   const entry = prepareTransaction(before, after, meta);
   if (!entry) return "";
-  push(prKey, entry);
+  push(key, entry);
   return entry.id;
 };
 
@@ -113,24 +114,24 @@ export type UndoChange =
   | { kind: "clear" };
 
 /** Applies `change` to the PR's stack. Never throws. */
-export const applyUndoChange = (prKey: string, change: UndoChange): void => {
-  if (change.kind === "push") push(prKey, change.entry);
-  else if (change.kind === "pop") popTransaction(prKey, change.id);
-  else clearTransactions(prKey);
+export const applyUndoChange = (key: ChangeKey, change: UndoChange): void => {
+  if (change.kind === "push") push(key, change.entry);
+  else if (change.kind === "pop") popTransaction(key, change.id);
+  else clearTransactions(key);
 };
 
 /** The transaction a plain Undo would undo now: what answers carry as `undoTop` (spec §2.4). */
-export const undoTop = (prKey: string): { id: string; label: string } | null => {
-  const top = stacks.get(prKey)?.at(-1);
+export const undoTop = (key: ChangeKey): { id: string; label: string } | null => {
+  const top = stacks.get(key)?.at(-1);
   return top ? { id: top.id, label: top.label } : null;
 };
 
 /** The id of the PR's newest transaction, or null when its stack is empty. */
-export const topTransactionId = (prKey: string): string | null =>
-  stacks.get(prKey)?.at(-1)?.id ?? null;
+export const topTransactionId = (key: ChangeKey): string | null =>
+  stacks.get(key)?.at(-1)?.id ?? null;
 
 /** How many transactions the PR's stack holds. */
-export const stackDepth = (prKey: string): number => stacks.get(prKey)?.length ?? 0;
+export const stackDepth = (key: ChangeKey): number => stacks.get(key)?.length ?? 0;
 
 export type PreparedUndo =
   | { kind: "empty" }
@@ -148,11 +149,11 @@ export type PreparedUndo =
  * only once that succeeded.
  */
 export const prepareUndo = (
-  prKey: string,
+  key: ChangeKey,
   id: string | undefined,
   state: RecordSet,
 ): PreparedUndo => {
-  const top = stacks.get(prKey)?.at(-1);
+  const top = stacks.get(key)?.at(-1);
   if (!top) return { kind: "empty" };
   if (id !== undefined && id !== top.id) return { kind: "notTop" };
   const present = new Set([
@@ -186,8 +187,8 @@ export const prepareUndo = (
 };
 
 /** Pops the newest transaction once its revert is durable; a no-op unless `id` is the newest. */
-export const popTransaction = (prKey: string, id: string): void => {
-  const stack = stacks.get(prKey);
+export const popTransaction = (key: ChangeKey, id: string): void => {
+  const stack = stacks.get(key);
   if (stack?.at(-1)?.id === id) stack.pop();
 };
 
@@ -195,8 +196,8 @@ export const popTransaction = (prKey: string, id: string): void => {
  * Drops the PR's whole stack. After an unsafe revert no older entry can be
  * trusted either: each was recorded against the state the newer ones built on.
  */
-export const clearTransactions = (prKey: string): void => {
-  stacks.delete(prKey);
+export const clearTransactions = (key: ChangeKey): void => {
+  stacks.delete(key);
 };
 
 export const resetForTests = (): void => stacks.clear();

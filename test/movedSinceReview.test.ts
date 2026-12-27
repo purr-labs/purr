@@ -24,6 +24,7 @@ import { movedSinceReview } from "../src/movedSinceReview.ts";
 import { scopeCoverage } from "../src/coverage.ts";
 import type { ReviewState } from "../src/state.ts";
 import type { Mark, MovedSinceReviewPayload, MoveComparisonResponse } from "@purr/api-types";
+import { githubChangeRef } from "../src/providers/dispatch.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion
 const json = async <T>(res: Response): Promise<T> => (await res.json()) as T;
@@ -821,7 +822,7 @@ void test("every move read and request names the session's own change", async (t
   for (const { call, prRef } of asked) {
     assert.deepEqual(
       prRef,
-      { kind: "github", ref: { owner: "octo", repo: "smoke", number: 1 } },
+      githubChangeRef("github.com", { owner: "octo", repo: "smoke", number: 1 }),
       call,
     );
   }

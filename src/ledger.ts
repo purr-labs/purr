@@ -21,22 +21,22 @@ import {
 } from "./operations.ts";
 import type { Session } from "./review.ts";
 import { applyUndoChange, type UndoChange } from "./reviewUndo.ts";
-import { legacyKeyOfSlug } from "./providers/github/prKeys.ts";
+import { changeKey, changeName, type ChangeKey, type ChangeKeyRef } from "./providers/dispatch.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 
 /** This process no longer owns the PR (it is releasing it): the request is answered as for another owner. */
 export class NotOwnerError extends Error {
   readonly code = "owner_changed" satisfies WriteRefusalCode;
-  constructor(key: string) {
-    super(`this purr process is no longer serving ${key}; read it again`);
+  constructor(change: ChangeKeyRef) {
+    super(`this purr process is no longer serving ${changeName(change)}; read it again`);
   }
 }
 
 /** A read-only view of a PR another process owns: nothing here may save. */
 export class ReadOnlyError extends Error {
-  constructor(key: string) {
-    super(`${key} is open in another purr process; nothing is saved here`);
+  constructor(change: ChangeKeyRef) {
+    super(`${changeName(change)} is open in another purr process; nothing is saved here`);
   }
 }
 
@@ -87,8 +87,10 @@ export interface Stamp {
 export class PublishInsideReadError extends Error {}
 
 export interface Ledger {
-  /** The change's `changeKey` (`owner/repo#n`, lowercased, for GitHub): the same key as `reviewKey`. */
-  readonly key: string;
+  /** The change's `changeKey`: the same key as `reviewKey`. */
+  readonly key: ChangeKey;
+  /** The change as errors and logs name it (`changeName`), never its key. */
+  readonly name: string;
   readonly repo: string;
   readonly number: number;
   /** This ownership's epoch; 0 for a read-only ledger. */
@@ -143,12 +145,14 @@ export interface Ledger {
 }
 
 /** The ledger key whose read gate the current async context holds. */
-const gatedRead = new AsyncLocalStorage<string>();
+const gatedRead = new AsyncLocalStorage<ChangeKey>();
 
 /** Reads restart this many times before one takes the read gate (spec §2.3). */
 const READ_STARTS = 3;
 
 export interface LedgerInit {
+  /** Whose ledger it is: it is held and its Undo published under the change's `changeKey`. */
+  change: ChangeKeyRef;
   repo: string;
   number: number;
   epoch: number;
@@ -157,25 +161,22 @@ export interface LedgerInit {
   save?: (repo: string, pr: number, state: ReviewState) => void;
   /** Called on each admission (the owner registry's recency). */
   onAdmit?: () => void;
-  /**
-   * The key the ledger is held and its Undo published under: the change's `changeKey`. Defaults
-   * to `legacyKeyOfSlug(repo, number)`, GitHub's.
-   */
-  key?: string;
   /** The operation registry's bounds (defaults: `createOperationRegistry`'s). */
   operations?: OperationRegistryOptions;
 }
 
 export const createLedger = ({
+  change: owned,
   repo,
   number,
   epoch,
   state,
   save = store.save,
   onAdmit,
-  key = legacyKeyOfSlug(repo, number),
   operations,
 }: LedgerInit): Ledger => {
+  const key = changeKey(owned);
+  const name = changeName(owned);
   let closing = false;
   let admitted = 0;
   let drained: (() => void) | null = null;
@@ -194,13 +195,13 @@ export const createLedger = ({
   const listeners = new Set<(stamp: Stamp) => void>();
   const ops = createOperationRegistry(operations);
   const sessionNow = (): Session => {
-    if (!current) throw new Error(`${key} has no session yet`);
+    if (!current) throw new Error(`${name} has no session yet`);
     return current;
   };
 
   const publish = async (change: Change): Promise<Published> => {
     if (gatedRead.getStore() === key) {
-      throw new PublishInsideReadError(`a publish inside a gated read of ${key}`);
+      throw new PublishInsideReadError(`a publish inside a gated read of ${name}`);
     }
     if (gate !== null) {
       waiting += 1;
@@ -214,7 +215,7 @@ export const createLedger = ({
         }
       }
     }
-    if (closing) throw new NotOwnerError(key);
+    if (closing) throw new NotOwnerError(owned);
     if (change.expectRevision !== undefined && change.expectRevision !== revision) {
       return { revision, published: false, moved: true };
     }
@@ -264,7 +265,7 @@ export const createLedger = ({
       change.install?.();
       if (change.undo) applyUndoChange(key, change.undo);
     } catch (error) {
-      console.error(`purr: installing a publish of ${key} failed`, error);
+      console.error(`purr: installing a publish of ${name} failed`, error);
     } finally {
       revision += 1;
     }
@@ -273,7 +274,7 @@ export const createLedger = ({
       try {
         listener(stamp);
       } catch (error) {
-        console.error(`purr: a publish listener of ${key} failed`, error);
+        console.error(`purr: a publish listener of ${name} failed`, error);
       }
     }
     return { revision, published: true, moved: false };
@@ -306,6 +307,7 @@ export const createLedger = ({
 
   return {
     key,
+    name,
     repo,
     number,
     epoch,
@@ -318,12 +320,12 @@ export const createLedger = ({
       return admitted;
     },
     persist: ({ interaction = true } = {}) => {
-      if (closing) throw new NotOwnerError(key);
+      if (closing) throw new NotOwnerError(owned);
       if (interaction) state.lastInteractionAt = new Date().toISOString();
       save(repo, number, state);
     },
     admit: () => {
-      if (closing) throw new NotOwnerError(key);
+      if (closing) throw new NotOwnerError(owned);
       admitted += 1;
       onAdmit?.();
       let ended = false;
@@ -368,15 +370,22 @@ export const createLedger = ({
 };
 
 /** The ledger of a PR another process owns: it reads the state file once and never saves. */
-export const createReadOnlyLedger = (repo: string, number: number, state: ReviewState): Ledger => {
-  const key = legacyKeyOfSlug(repo, number);
+export const createReadOnlyLedger = (
+  change: ChangeKeyRef,
+  repo: string,
+  number: number,
+  state: ReviewState,
+): Ledger => {
+  const key = changeKey(change);
+  const name = changeName(change);
   let current: Session | undefined;
   const readOnlySession = (): Session => {
-    if (!current) throw new Error(`${key} has no session yet`);
+    if (!current) throw new Error(`${name} has no session yet`);
     return current;
   };
   return {
     key,
+    name,
     repo,
     number,
     epoch: 0,
@@ -385,14 +394,14 @@ export const createReadOnlyLedger = (repo: string, number: number, state: Review
     closing: false,
     admitted: 0,
     persist: () => {
-      throw new ReadOnlyError(key);
+      throw new ReadOnlyError(change);
     },
     admit: () => () => {},
     close: () => Promise.resolve(),
     revision: 0,
     ops: createOperationRegistry(),
     get session(): Session {
-      if (!current) throw new Error(`${key} has no session yet`);
+      if (!current) throw new Error(`${name} has no session yet`);
       return current;
     },
     attach: (session) => {
@@ -402,7 +411,7 @@ export const createReadOnlyLedger = (repo: string, number: number, state: Review
       current = next;
     },
     standing: (session) => (session === current ? "current" : "building"),
-    publish: () => Promise.reject(new ReadOnlyError(key)),
+    publish: () => Promise.reject(new ReadOnlyError(change)),
     read: async (fn) => ({ value: await fn(readOnlySession()), stamp: { epoch: 0, revision: 0 } }),
     onPublish: () => () => {},
   };
