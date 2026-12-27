@@ -11,6 +11,7 @@ import type { Commit } from "./helpers/reviewScenario.ts";
 import type { Mark } from "@purr/api-types";
 import { flakyCatFile } from "./helpers/flakyGit.ts";
 import { blobAt } from "./helpers/prServer.ts";
+import type { Session } from "../src/review.ts";
 import { git, resolve, setup, signalOf, withoutItems, type Pr } from "./helpers/sinceReview.ts";
 import { changedSinceReview } from "../src/changedSinceReview.ts";
 
@@ -83,6 +84,90 @@ void test("commit-view reviews clear the item whichever commit is reviewed first
       await pr.check(s, "f", a);
     }
     assert.deepEqual((await changedSinceReview(s)).entries, [], first);
+  }
+});
+
+/** A commit of the checked-out branch's files as `files`, with these parents. */
+const mergeOf = (pr: Pr, files: Commit, parents: readonly string[]): string => {
+  const tree = git(pr.root, "rev-parse", `${pr.commit(files)}^{tree}`);
+  const merge = git(
+    pr.root,
+    "commit-tree",
+    tree,
+    ...parents.flatMap((parent) => ["-p", parent]),
+    "-m",
+    "merge",
+  );
+  git(pr.root, "checkout", "-q", "--detach", merge);
+  return merge;
+};
+
+/** What stands out, by path: a file back at its base too, which `outstanding` leaves out. */
+const standingIn = async (s: Session): Promise<[string, number][]> =>
+  (await signalOf(s)).entries.map((e) => [e.headPath ?? e.path, e.lines]);
+
+void test("a removal reviewed on a parallel branch does not clear an equal line's, in whatever order the commits are listed", async (t) => {
+  const publish = "function publish() {\n  write();\n}\n";
+  const published = "function publish() {\n  authorize();\n  write();\n}\n";
+  for (const order of ["a first", "b first"] as const) {
+    const pr = setup(t, "purr-csr-parallel-");
+    const base = pr.commit({ f: publish }, "base");
+    const a = pr.commit({ f: published });
+    await pr.check(pr.at([base, a]), "f");
+    git(pr.root, "checkout", "-q", "--detach", base);
+    const b1 = pr.commit({ f: "function preview() {\n  authorize();\n  render();\n}\n" });
+    const b2 = pr.commit({ f: "function preview() {\n  render();\n}\n" });
+    const merge = mergeOf(pr, { f: publish }, [a, b2]);
+    const s = await pr.atResolved([base, ...(order === "a first" ? [a, b1] : [b1, a]), b2, merge]);
+    assert.deepEqual(await standingIn(s), [["f", 1]], order);
+    await resolve(s, b2);
+    await pr.check(s, "f", b2);
+    assert.deepEqual(await standingIn(s), [["f", 1]], order);
+  }
+});
+
+void test("a removal reviewed after a merge clears a line reviewed on either branch it joined", async (t) => {
+  for (const reviewed of ["first", "second"] as const) {
+    const pr = setup(t, "purr-csr-joined-");
+    const base = pr.commit({ f: "1\n2\n" }, "base");
+    const a = pr.commit({ f: "1\nX\n2\n" });
+    await pr.check(pr.at([base, a]), "f");
+    git(pr.root, "checkout", "-q", "--detach", base);
+    const b = pr.commit({ f: "1\n2\n", g: "g\n" });
+    // The merge's own version of f differs, so only the line map can reach what was reviewed.
+    const files = { f: "0\n1\nX\n2\n", g: "g\n" };
+    const merge = mergeOf(pr, files, reviewed === "first" ? [a, b] : [b, a]);
+    const gone = pr.commit({ f: "0\n1\n2\n", g: "g\n" });
+    const s = await pr.atResolved([base, a, b, merge, gone]);
+    assert.deepEqual(await standingIn(s), [["f", 1]], reviewed);
+    await resolve(s, gone);
+    await pr.check(s, "f", gone);
+    assert.deepEqual(await standingIn(s), [], reviewed);
+  }
+});
+
+void test("a version reviewed on two branches is cleared by a removal reviewed on either", async (t) => {
+  for (const branch of ["first", "second"] as const) {
+    const pr = setup(t, "purr-csr-both-");
+    const base = pr.commit({ f: "1\n2\n" }, "base");
+    const reviewed = "1\nX\n2\n";
+    const line = async (name: string): Promise<string[]> => {
+      git(pr.root, "checkout", "-q", "--detach", base);
+      const same = pr.commit({ f: reviewed, [name]: "x\n" });
+      const s = pr.at([base, same]);
+      await pr.check(s, "f", same);
+      const edited = pr.commit({ f: `0\n${reviewed}`, [name]: "x\n" });
+      return [same, edited, pr.commit({ f: "0\n1\n2\n", [name]: "x\n" })];
+    };
+    const a = await line("a");
+    const b = await line("b");
+    const merge = mergeOf(pr, { f: "0\n1\n2\n", a: "x\n", b: "x\n" }, [a[2]!, b[2]!]);
+    const s = await pr.atResolved([base, ...a, ...b, merge]);
+    assert.deepEqual(await standingIn(s), [["f", 1]], branch);
+    const gone = (branch === "first" ? a : b)[2]!;
+    await resolve(s, gone);
+    await pr.check(s, "f", gone);
+    assert.deepEqual(await standingIn(s), [], branch);
   }
 });
 

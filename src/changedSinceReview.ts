@@ -51,6 +51,7 @@ import type { ResolvedScopeOids } from "./scope.ts";
 import * as review from "./review.ts";
 import { createScopeDeps, ensureScope, type ScopeDeps } from "./scopeResolver.ts";
 import type { Session } from "./review.ts";
+import { ancestryBy, parentMapOf } from "./parentMap.ts";
 import { blobOf, removalRunsOf, type RemovalRun } from "./removalItems.ts";
 import { droppedLines, isStructural } from "./replacedLines.ts";
 import { ABSENT_BLOB } from "./state.ts";
@@ -576,11 +577,10 @@ const compute = async (
   if (!dir) return { signal: NONE, complete: true, runs: new Map() };
   const rankOf = new Map((session.pr.commits ?? []).map((c, i) => [c.oid, i] as const));
   const isCandidate = (m: Mark): boolean => m.markedAt !== head && rankOf.has(m.markedAt);
-  /** The commit the view `m` was made in starts from, by its place in the PR; -1 for the base. */
-  const startOf = (m: Mark): number => {
+  /** The commit the view `m` was made in starts from; null for the base. */
+  const startOf = (m: Mark): string | null => {
     const view = parseContext(m.context ?? ALL_CONTEXT);
-    const from = view?.kind === "since" ? view.oid : view?.kind === "pair" ? view.before : null;
-    return (from === null ? undefined : rankOf.get(from)) ?? -1;
+    return view?.kind === "since" ? view.oid : view?.kind === "pair" ? view.before : null;
   };
   // Only a review from an earlier push of this PR can have lost lines to a later one.
   if (!marks.some(isCandidate)) return { signal: NONE, complete: true, runs: new Map() };
@@ -602,6 +602,8 @@ const compute = async (
     .filter(([id, list]) => list.some(isCandidate) && (only === undefined || only.has(id)))
     .map(([id]) => id);
   if (ids.length === 0) return { signal: NONE, complete: true, runs: new Map() };
+  const commitParents = await parentMapOf(session);
+  const isAncestor = ancestryBy((oid) => commitParents.get(oid)?.parents);
 
   const pathModeRemovalMarks = marks.filter(
     (m) => m.oldRange !== null && m.oldBlob !== ABSENT_BLOB && recordIdentity(inc, m) === null,
@@ -1093,22 +1095,29 @@ const compute = async (
     // a gone line when some record of the file reviews its removal, an
     // undone deletion when some record reviews the line back — in any view,
     // in any order (§5.5). A record of another version than the reviewed one
-    // counts only when its view started there or later (`canTell`). Equal
-    // lines beside each other can answer for one another (`twinReviewed`).
-    const heldSince = new Map<string, number>();
+    // counts only when its view started from it (`canTell`). Equal lines
+    // beside each other can answer for one another (`twinReviewed`).
+    const reviewedAt = new Map<string, Set<string>>();
     for (const { newBlob, newRange, markedAt } of related) {
-      const rank = rankOf.get(markedAt);
-      if (newRange && rank !== undefined) {
-        heldSince.set(newBlob, Math.min(rank, heldSince.get(newBlob) ?? rank));
-      }
+      if (!newRange || !rankOf.has(markedAt)) continue;
+      const commits = reviewedAt.get(newBlob);
+      if (commits) commits.add(markedAt);
+      else reviewedAt.set(newBlob, new Set([markedAt]));
     }
     /**
-     * Whether `r`'s removals can be of a line `blob` was reviewed with. A view that starts before
-     * that version, as All changes does, shows the lines the version itself took away or never
-     * had: a line map may still pair one of those with an equal line of it.
+     * Whether `r`'s removals can be of a line `blob` was reviewed with: its view starts from a
+     * commit that has the reviewed one in its history. One that starts before that, as All
+     * changes does, or on a branch beside it, shows lines the reviewed version never had, and a
+     * line map may still pair one of those with an equal line of it. The PR's list of commits
+     * does not say which of two branches a commit is on.
      */
-    const canTell = (r: Mark, blob: string): boolean =>
-      r.oldBlob === blob || startOf(r) >= (heldSince.get(blob) ?? Infinity);
+    const canTell = (r: Mark, blob: string): boolean => {
+      if (r.oldBlob === blob) return true;
+      const start = startOf(r);
+      if (start === null) return false;
+      for (const commit of reviewedAt.get(blob) ?? []) if (isAncestor(commit, start)) return true;
+      return false;
+    };
     const relatedOld = related
       .filter(
         (r): r is Mark & { oldRange: [number, number] } =>

@@ -8,7 +8,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import * as git from "../src/git.ts";
 import { advanceHistoryGeneration } from "../src/historyGeneration.ts";
-import { parentEntryOf, parentMapOf } from "../src/parentMap.ts";
+import { ancestryBy, parentEntryOf, parentMapOf } from "../src/parentMap.ts";
 import { createDisposerScope, type DisposerScope } from "../src/cache.ts";
 
 const ownerOfScope = (scope: DisposerScope) => ({ scope, account: fakeAccount() });
@@ -166,4 +166,21 @@ void test("missingObjects names exactly the absent oids", async (t) => {
   const absent = "2".repeat(40);
   assert.deepEqual(await git.missingObjects([root, absent], dir), new Set([absent]));
   assert.deepEqual(await git.missingObjects([], dir), new Set());
+});
+
+void test("a commit's ancestors are followed through every parent, and never past history that is missing", () => {
+  // `m` merges `b` into `a`; the parents of `old`, which `a` names, are unknown.
+  const parents = new Map([
+    ["m", ["a", "b"]],
+    ["a", ["old"]],
+    ["b", ["root"]],
+    ["root", []],
+  ]);
+  const isAncestor = ancestryBy((oid) => parents.get(oid));
+  for (const oid of ["m", "a", "b", "root", "old"]) assert.ok(isAncestor(oid, "m"), oid);
+  assert.ok(isAncestor("a", "a"));
+  assert.ok(!isAncestor("a", "b"));
+  assert.ok(!isAncestor("b", "a"));
+  assert.ok(!isAncestor("m", "a"));
+  assert.ok(!isAncestor("older", "m"));
 });

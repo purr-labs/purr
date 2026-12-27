@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import type { FileAck, Mark } from "@purr/api-types";
 import { ALL_CONTEXT, formatContext, parseContext, type ViewContext } from "@purr/scope";
 import * as git from "./git.ts";
+import { ancestryBy } from "./parentMap.ts";
 import {
   claimedPaths,
   identityRevOf,
@@ -380,30 +381,9 @@ export const planCarryOver = async (
   const mapRev = (rev: string): string | null =>
     revMap.get(rev) ?? (prSet.has(rev) || rev === base ? rev : null);
 
-  /** `reaches` answers, per `a\x1fb`: each pair is walked once per plan. */
-  const reached = new Map<string, boolean>();
+  const isAncestor = ancestryBy((oid) => newParents.get(oid));
   /** Whether `a` is `b` or an ancestor of it on the new chain (the base always is). */
-  const reaches = (a: string, b: string): boolean => {
-    if (a === base) return true;
-    const key = `${a}\x1f${b}`;
-    const known = reached.get(key);
-    if (known !== undefined) return known;
-    let found = false;
-    const seen = new Set<string>();
-    const stack = [b];
-    while (stack.length > 0) {
-      const oid = stack.pop()!;
-      if (oid === a) {
-        found = true;
-        break;
-      }
-      if (seen.has(oid)) continue;
-      seen.add(oid);
-      for (const p of newParents.get(oid) ?? []) stack.push(p);
-    }
-    reached.set(key, found);
-    return found;
-  };
+  const reaches = (a: string, b: string): boolean => a === base || isAncestor(a, b);
 
   /**
    * The view a record made at `markedAt` in `context` belongs to on the new
