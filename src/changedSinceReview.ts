@@ -1097,25 +1097,34 @@ const compute = async (
     // in any order (§5.5). A record of another version than the reviewed one
     // counts only when its view started from it (`canTell`). Equal lines
     // beside each other can answer for one another (`twinReviewed`).
-    const reviewedAt = new Map<string, Set<string>>();
+    const reviewsOf = new Map<string, { range: [number, number]; at: string }[]>();
     for (const { newBlob, newRange, markedAt } of related) {
       if (!newRange || !rankOf.has(markedAt)) continue;
-      const commits = reviewedAt.get(newBlob);
-      if (commits) commits.add(markedAt);
-      else reviewedAt.set(newBlob, new Set([markedAt]));
+      const reviews = reviewsOf.get(newBlob);
+      const reviewed = { range: newRange, at: markedAt };
+      if (reviews) reviews.push(reviewed);
+      else reviewsOf.set(newBlob, [reviewed]);
     }
     /**
-     * Whether `r`'s removals can be of a line `blob` was reviewed with: its view starts from a
-     * commit that has the reviewed one in its history. One that starts before that, as All
-     * changes does, or on a branch beside it, shows lines the reviewed version never had, and a
-     * line map may still pair one of those with an equal line of it. The PR's list of commits
-     * does not say which of two branches a commit is on.
+     * The commits line `x` of `blob` was reviewed at. Not those where only another line of it was:
+     * two branches can hold the same version, and what became of `x` on one says nothing of the other.
      */
-    const canTell = (r: Mark, blob: string): boolean => {
+    const reviewedAt = (blob: string, x: number): ReadonlySet<string> =>
+      new Set(
+        (reviewsOf.get(blob) ?? []).flatMap(({ range, at }) => (within(range, x) ? [at] : [])),
+      );
+    /**
+     * Whether `r`'s removals can be of a line of `blob` reviewed at `commits`: its view starts from
+     * a commit that has one of those in its history. One that starts before them, as All changes
+     * does, or on a branch beside them, shows lines the reviewed version never had, and a line map
+     * may still pair one of those with an equal line of it. The PR's list of commits does not say
+     * which of two branches a commit is on.
+     */
+    const canTell = (r: Mark, blob: string, commits: ReadonlySet<string>): boolean => {
       if (r.oldBlob === blob) return true;
       const start = startOf(r);
       if (start === null) return false;
-      for (const commit of reviewedAt.get(blob) ?? []) if (isAncestor(commit, start)) return true;
+      for (const commit of commits) if (isAncestor(commit, start)) return true;
       return false;
     };
     const relatedOld = related
@@ -1136,8 +1145,9 @@ const compute = async (
       // Line maps are read record by record and the search stops at the first
       // hit: a file with many reviews of one line needs only the first map.
       let hit: Removal = null;
+      const commits = reviewedAt(blob, x);
       for (const r of relatedOld) {
-        if (!canTell(r, blob)) continue;
+        if (!canTell(r, blob, commits)) continue;
         if (r.exact) {
           if (r.oldBlob !== blob || !within(r.oldRange, x)) continue;
           hit = "exact";
@@ -1184,8 +1194,9 @@ const compute = async (
       const removals = pathRemovals.now(it.mark) ?? (await pathRemovals.get(it.mark));
       let hit: Removal = null;
       const blob = it.mark.newBlob;
+      const commits = reviewedAt(blob, x);
       for (const m of removals) {
-        if (!canTell(m, blob)) continue;
+        if (!canTell(m, blob, commits)) continue;
         if (m.exact) {
           if (m.oldBlob !== blob || !within(m.oldRange, x)) continue;
           hit = "exact";

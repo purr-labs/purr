@@ -126,6 +126,38 @@ void test("a removal reviewed on a parallel branch does not clear an equal line'
   }
 });
 
+void test("reviewing another line of the same version on a parallel branch does not make its removals count", async (t) => {
+  const publish = "function publish() {\n  write();\n}\n";
+  const published = "function publish() {\n  authorize();\n  write();\n}\nconst tag = 1;\n";
+  const preview = (body: string): string => `function preview() {\n${body}  render();\n}\n`;
+  const pr = setup(t, "purr-csr-other-line-");
+  const base = pr.commit({ f: publish }, "base");
+  const mark = (s: Session, scope: string, line: number): Promise<unknown> =>
+    applyReviewWrite(s, {
+      scope,
+      expectedHead: scope,
+      changes: [{ path: "f", side: "RIGHT", start: line, end: line, on: true }],
+      mode: "shown",
+    });
+  const a = pr.commit({ f: published, a: "x\n" });
+  await mark(pr.at([base, a]), a, 2);
+  git(pr.root, "checkout", "-q", "--detach", base);
+  const b1 = pr.commit({ f: published, b: "x\n" });
+  const b2 = pr.commit({ f: preview("  authorize();\n"), b: "x\n" });
+  const b3 = pr.commit({ f: preview(""), b: "x\n" });
+  const merge = mergeOf(pr, { f: `${publish}const tag = 1;\n`, a: "x\n", b: "x\n" }, [a, b3]);
+  const s = await pr.atResolved([base, a, b1, b2, b3, merge]);
+  await resolve(s, b3);
+  await pr.check(s, "f", b3);
+  assert.deepEqual(await standingIn(s), [["f", 1]]);
+  await resolve(s, b1);
+  await mark(s, b1, 5);
+  assert.deepEqual(await standingIn(s), [["f", 1]]);
+  // The line itself, seen on that branch too: now the removals built on it say what became of it.
+  await mark(s, b1, 2);
+  assert.deepEqual(await standingIn(s), []);
+});
+
 void test("a removal reviewed after a merge clears a line reviewed on either branch it joined", async (t) => {
   for (const reviewed of ["first", "second"] as const) {
     const pr = setup(t, "purr-csr-joined-");
@@ -143,6 +175,39 @@ void test("a removal reviewed after a merge clears a line reviewed on either bra
     await resolve(s, gone);
     await pr.check(s, "f", gone);
     assert.deepEqual(await standingIn(s), [], reviewed);
+  }
+});
+
+void test("a removal reviewed in a commit a force-push replaced counts only if it was built on the reviewed one", async (t) => {
+  const plain = "1\n2\n3\n";
+  const reviewed = "1\nX\n2\n3\n";
+  for (const [where, expected] of [
+    ["on top", []],
+    ["beside", [["f", 1]]],
+  ] as const) {
+    const pr = setup(t, "purr-csr-replaced-");
+    const base = pr.commit({ f: plain }, "base");
+    const a = pr.commit({ f: reviewed, a: "x\n" });
+    await pr.check(pr.at([base, a]), "f");
+    if (where === "beside") git(pr.root, "checkout", "-q", "--detach", base);
+    // Another version than the reviewed one, so only the line map can reach it.
+    const start = pr.commit({ f: `0\n${reviewed}` });
+    const gone = pr.commit({ f: `0\n${plain}` });
+    /** The PR's commits up to `tip`, with `a`'s branch merged in when it is another one. */
+    const upTo = (tip: string): string[] => [
+      base,
+      a,
+      start,
+      tip,
+      ...(where === "beside" ? [mergeOf(pr, { a: "x\n" }, [a, tip])] : []),
+    ];
+    const s = await pr.atResolved(upTo(gone));
+    await resolve(s, gone);
+    await pr.check(s, "f", gone);
+    git(pr.root, "checkout", "-q", "--detach", start);
+    const again = pr.commit({ f: `0\n${plain}`, g: "g\n" });
+    const pushed = await pr.atResolved(upTo(again));
+    assert.deepEqual(await standingIn(pushed), expected, where);
   }
 });
 
