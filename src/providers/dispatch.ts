@@ -15,7 +15,12 @@ import type { DemoScenarioPayload, PrRefPayload, ProviderCapabilities } from "@p
 import type { PrRef } from "@purr/github-refs";
 
 import { normalizeHost } from "../account/hostProfile.ts";
-import { GITHUB_PROVIDER, legacyKey, refFromLocator } from "./github/prKeys.ts";
+import {
+  GITHUB_PROVIDER,
+  legacyKey,
+  locator as prLocator,
+  refFromLocator,
+} from "./github/prKeys.ts";
 import { githubWireName } from "./github/wireKeys.ts";
 import {
   isLocalProviderName,
@@ -104,6 +109,15 @@ export const changeKey = (id: ChangeKeyRef): ChangeKey => {
  */
 export const changeName = (id: ChangeKeyRef): string =>
   id.kind === "github" ? legacyKey(id.ref) : id.locator;
+
+/** The locator of a change that is open here: what the wire and purr's files name it by. */
+export const locatorOf = (id: ChangeKeyRef): string => {
+  if (id.kind === "local") return id.locator;
+  const locator = prLocator(id.host, id.ref);
+  // GitHub opens no pull request that no locator can name.
+  if (locator === undefined) throw new Error(`no locator names ${changeName(id)}`);
+  return locator;
+};
 
 /**
  * A ref as the server sends it for one change: its locator, whether opening it needs a GitHub

@@ -5764,6 +5764,14 @@ export interface AiConversationSummary extends AiView {
   subject: unknown;
   /** Who answers: as its last turn has it. */
   answeredBy: AiAnsweredBy;
+  /** What it began with; null when the reader only gave lines, and the feature asked. */
+  question: string | null;
+  /** How its last turn ended; null while that runs. */
+  last: AiOutcome | null;
+  /** Whether that ended since the reader last saw it (`POST ai/conversations/:id/seen`). */
+  isNew: boolean;
+  /** When it was last asked something. */
+  usedAt: number;
   /** Why it takes no more replies, for the reader; null while it does. */
   over: string | null;
   /** The turn in progress, if any. */
@@ -5865,6 +5873,11 @@ export interface AiReplyBody {
   text: string;
   /** What else of the change it is about, in the shape of the feature's own subject. */
   subject?: unknown;
+}
+
+/** `POST ai/conversations/:id/seen`: the reader saw how `turn` ended. */
+export interface AiSeenBody {
+  turn: string;
 }
 
 export interface AiStarted {
@@ -6056,6 +6069,7 @@ export type AiRefusalCode =
   | "ai-conversation-gone"
   /** It takes no more replies (`AiConversationSummary.over`). */
   | "ai-conversation-over"
+  | "ai-version-gone"
   | "ai-turn-running"
   | "ai-turn-limit"
   /** The lines asked about are not in this version of the change as they were. */

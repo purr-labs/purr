@@ -11,6 +11,7 @@ import {
   type AiOptionsBody,
   type AiPlacesBody,
   type AiReplyBody,
+  type AiSeenBody,
   type AiSettingsBody,
   type AiStartBody,
   type AiTurnRecord,
@@ -66,6 +67,8 @@ const replyBody: z.ZodType<AiReplyBody> = z.strictObject({
   subject: z.unknown().optional(),
 });
 
+const seenBody: z.ZodType<AiSeenBody> = z.strictObject({ turn: z.string() });
+
 const settingsBody = z.strictObject({
   provider: providerId.nullable().optional(),
   choices: z
@@ -120,6 +123,8 @@ export const startBodyOf = (body: unknown): AiStartBody => bodyAs(startBody, bod
 export const placesBodyOf = (body: unknown): AiPlacesBody => bodyAs(placesBody, body);
 
 export const replyBodyOf = (body: unknown): AiReplyBody => bodyAs(replyBody, body);
+
+export const seenBodyOf = (body: unknown): AiSeenBody => bodyAs(seenBody, body);
 
 export const settingsBodyOf = (body: unknown): AiSettingsBody => bodyAs(settingsBody, body);
 

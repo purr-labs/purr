@@ -1,7 +1,7 @@
 // The AI routes of a change: who may start, follow and stop a conversation, on which view, and
 // what ends it. The model is scripted; everything else is the server's own.
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -22,8 +22,13 @@ import {
   type AiTurnRecord,
   type SessionPayload,
 } from "@purr/api-types";
+import { z } from "zod";
 
 import { ask } from "../src/ai/features/ask.ts";
+import { defineFeature } from "../src/ai/features/feature.ts";
+import { stateDir } from "../src/hostStorage.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
+import { createSavedConversations } from "../src/ai/saved.ts";
 import { createAiSettings } from "../src/ai/settings.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
@@ -43,14 +48,20 @@ import {
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeModelApi, type FakeRound } from "./helpers/fakeModelApi.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
-import { localKey } from "./helpers/changeKeys.ts";
+import { githubKey, localKey } from "./helpers/changeKeys.ts";
 import {
   createLocalProvider,
   LOCAL_TEST_COLUMN,
   localRegistration,
   TEST_PROVIDER,
 } from "./helpers/localProvider.ts";
-import { asHubot, eventually, hubot, startWith } from "./helpers/multiAccountServer.ts";
+import {
+  answerBuildAs,
+  asHubot,
+  eventually,
+  hubot,
+  startWith,
+} from "./helpers/multiAccountServer.ts";
 import { commitFile } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -175,6 +186,10 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
       id: started.conversation,
       feature: "line",
       subject: { path: "file.txt", line: 2 },
+      question: null,
+      last: null,
+      isNew: false,
+      usedAt: conversations[0]?.usedAt,
       answeredBy: {
         provider: "custom",
         name: "Fake",
@@ -206,6 +221,13 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
       ["Why?", "ended"],
     ],
   );
+  const isNew = async () =>
+    (await ok<AiConversationsPayload>(await page.send("GET", ""))).conversations[0]?.isNew;
+  assert.equal(await isNew(), true);
+  const seen = `/${started.conversation}/seen`;
+  assert.equal((await page.send("POST", seen, {})).status, 400);
+  assert.equal((await page.send("POST", seen, { turn: reply.turn })).status, 200);
+  assert.equal(await isNew(), false);
   assert.equal((await page.send("DELETE", `/${started.conversation}`)).status, 200);
   await refusedAs(await page.send("GET", `/${started.conversation}`), 404, "ai-conversation-gone");
 });
@@ -249,6 +271,7 @@ void test("everything that changes a conversation names its account, identity an
     ["POST", page.at, page.asking()],
     ["POST", `/${conversation}/turns`, { start: newStart(), text: "?" }],
     ["POST", `/${conversation}/turns/${turn}/stop`, {}],
+    ["POST", `/${conversation}/seen`, { turn }],
     ["DELETE", `/${conversation}`, undefined],
   ];
   for (const [method, tail, body] of requests) {
@@ -647,17 +670,35 @@ void test("signing out ends the account's conversations and cuts who follows the
   assert.equal(rest, "");
 });
 
-void test("a PR moved to another identity takes no conversation along", async (t) => {
+void test("a PR moved to another identity shows it none of the first one's, which it keeps", async (t) => {
   const ai = fakeAi(talksUntilStopped);
   const s = await startWith(t, "purr-ai-moved-", { others: [hubot] }, { ai: aiOf(ai) });
   const page = await pageOf(s.pr, s.server);
-  const { conversation } = await page.start();
+  const own = s.hook.identityOf(s.ref);
+  assert.ok(own);
+  const started = await page.start();
   await s.hook.rebind(s.ref, asHubot);
   await eventually(() => ai.closed === 1, "the model let go");
-  const listed = await fetch(`${s.pr}/ai/conversations/${conversation}`, {
-    headers: { [PAGE_SECRET_HEADER]: pageSecretOf(s.server) },
-  });
-  assert.equal(listed.status, 404);
+  answerBuildAs(s.gh, s.ref.number, s.head.oid, hubot.login);
+  const other = await pageOf(s.pr, s.server);
+  assert.deepEqual(await ok(await other.send("GET", "")), { conversations: [] });
+  const { conversation, turn } = started;
+  const gone = async (response: Promise<Response>) =>
+    await refusedAs(await response, 404, "ai-conversation-gone");
+  await gone(other.send("GET", `/${conversation}`));
+  await gone(other.send("DELETE", `/${conversation}`));
+  await gone(other.send("POST", `/${conversation}/seen`, { turn }));
+  await gone(other.send("POST", `/${conversation}/turns`, { start: newStart(), text: "?" }));
+  await gone(other.stream(started));
+
+  await s.hook.rebind(s.ref, own);
+  answerBuildAs(s.gh, s.ref.number, s.head.oid, "octocat");
+  const back = await pageOf(s.pr, s.server);
+  const { turns } = await ok<AiConversation>(await back.send("GET", `/${conversation}`));
+  assert.deepEqual(
+    turns.map(({ state, records }) => [state, text(records)]),
+    [["ended", "Hello"]],
+  );
 });
 
 void test("following keeps no change from being handed to another purr", async (t) => {
@@ -672,7 +713,48 @@ void test("following keeps no change from being handed to another purr", async (
   await following.body?.cancel();
 });
 
-void test("a closing server ends its conversations and their followers first", async (t) => {
+/** Whose follow-ups are never ready. */
+const neverReady = (reading: () => void) =>
+  defineFeature({
+    id: "line",
+    subject: z.unknown(),
+    begin: () => ({ instructions: "", prompt: "?" }),
+    followUp: () => {
+      reading();
+      return new Promise<never>(() => {});
+    },
+    unwatched: "runs-on",
+  });
+
+void test("a pull request is let go though a follow-up of it is still prepared, its answers saved", async (t) => {
+  const ai = fakeAi(hello);
+  const reading = Promise.withResolvers<void>();
+  const owners = createPrOwners();
+  const s = await startWith(
+    t,
+    "purr-ai-letting-go-",
+    {},
+    { owners, ai: { features: [neverReady(reading.resolve)], settings: settingsFor(ai) } },
+  );
+  const page = await pageOf(s.pr, s.server);
+  const started = await page.start();
+  await recordsOf(await page.stream(started));
+  const asked = { start: newStart(), text: "And?", subject: 1 };
+  const reply = page.send("POST", `/${started.conversation}/turns`, asked);
+  await reading.promise;
+  await owners.release(githubKey(legacyKey(s.ref)));
+  await refusedAs(await reply, 404, "ai-conversation-gone");
+  assert.equal(ai.prompts.length, 1);
+  answerBuildAs(s.gh, s.ref.number, s.head.oid, "octocat");
+  const again = await pageOf(s.pr, s.server);
+  const { conversations } = await ok<AiConversationsPayload>(await again.send("GET", ""));
+  assert.deepEqual(
+    conversations.map(({ id, last }) => [id, last]),
+    [[started.conversation, "done"]],
+  );
+});
+
+void test("a closing server stops its answers first, and says so to who follows them", async (t) => {
   const { ai, s, page } = await pr(t, talksUntilStopped);
   const started = await page.start();
   const response = await page.stream(started);
@@ -682,7 +764,7 @@ void test("a closing server ends its conversations and their followers first", a
   s.server.close(() => closed.resolve());
   await closed.promise;
   assert.equal(ai.closed, 1);
-  assert.doesNotMatch(await body, /"end"/);
+  assert.match(await body, /"end","outcome":"stopped"\}\n$/);
 });
 
 const LOCATOR = "testlocal:local:sandbox#1";
@@ -715,8 +797,19 @@ void test("a local change's conversation needs no account, and goes with its own
   const ai = fakeAi(async function* ({ call, signal }) {
     yield says((await call("read_file", { side: "after", path: "file.txt" })).text);
     await aborted(signal);
+    await sleep(50);
   });
   const owners = createPrOwners();
+  const reading = Promise.withResolvers<void>();
+  const slow = defineFeature({
+    id: "slow",
+    subject: z.unknown(),
+    begin: () => {
+      reading.resolve();
+      return new Promise<never>(() => {});
+    },
+    unwatched: "runs-on",
+  });
   const seed = {
     number: 1,
     title: "Change",
@@ -734,7 +827,7 @@ void test("a local change's conversation needs no account, and goes with its own
     account: gh.account,
     owners,
     providers: new Map([[TEST_PROVIDER, localRegistration(provider, { sandbox: [seed] })]]),
-    ai: aiOf(ai),
+    ai: { ...aiOf(ai), features: [lineFeature(), slow] },
   });
   t.after(() => server.close());
   const address = server.address();
@@ -790,11 +883,26 @@ void test("a local change's conversation needs no account, and goes with its own
   );
   assert.equal((await page.stream(reply)).status, 200);
 
-  // Released while somebody follows: that waits for nobody, and ends it.
+  // Released while somebody follows, and a question is prepared: that waits for neither.
+  const waiting = page.send("POST", page.at, { ...page.asking(), feature: "slow" });
+  await reading.promise;
   await owners.release(localKey(LOCATOR));
+  // By then, when another purr may have it, all is saved.
+  const files = createSavedConversations({ exclusively: async () => false });
+  const [kept] = files.list({ change: LOCATOR, account: null });
+  assert.deepEqual(kept?.last, { turn: reply.turn, outcome: "stopped" });
   await eventually(() => ai.closed === 1, "the model let go");
-  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
+  // Opened again, it has them.
+  await refusedAs(await waiting, 404, "ai-conversation-gone");
+  const again = await ok<AiConversationsPayload>(await page.send("GET", ""));
+  assert.deepEqual(
+    again.conversations.map(({ id, last, running }) => [id, last, running]),
+    [[started.conversation, "stopped", null]],
+  );
 });
+
+/** Where conversations are kept. */
+const savedDir = (): string => join(stateDir(), "ai", "conversations");
 
 /** The AI settings over HTTP, with a keychain of the test's own and a fake vendor. */
 const settingsServer = async (t: TestContext, rounds: FakeRound[]) => {
@@ -861,16 +969,33 @@ void test("setting up a key: from nobody to an answer, and the key is never seen
   assert.equal(end?.kind === "end" && end.outcome, "failed");
   said.push(JSON.stringify([records, failed]));
 
-  // Removing it ends every conversation it answered, one in the middle of an answer included.
+  // Removing it stops what it is answering. All it answered stays to be read, and says why not more.
   const streaming = await page.stream(await page.start());
   await eventually(() => api.requests.length === 4, "the last question sent");
   const removed = await told<AiSettingsPayload>(
     await send("DELETE", "key", { provider: "anthropic" }),
   );
   assert.equal(removed.provider, null);
-  await assert.rejects(streaming.text());
-  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
+  assert.match(await streaming.text(), /"end","outcome":"stopped"/);
+  const { conversations } = await ok<AiConversationsPayload>(await page.send("GET", ""));
+  assert.deepEqual(
+    conversations.map(({ last, over }) => [last, over]),
+    ["done", "failed", "stopped"].map((last) => [last, "No API key is saved for Anthropic."]),
+  );
+  const more = { start: newStart(), text: "And?" };
+  await refusedAs(
+    await page.send("POST", `/${started.conversation}/turns`, more),
+    409,
+    "ai-conversation-over",
+  );
   await refusedAs(await page.send("POST", page.at, page.asking()), 409, "ai-not-set-up");
+
+  // Nor in any file but its own.
+  const kept = readdirSync(savedDir(), { recursive: true, encoding: "utf8", withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"));
+  assert.ok(kept.some((file) => file.includes("It adds.")));
+  said.push(...kept);
 
   const log = logged.flatMap(({ mock }) => mock.calls.map((call) => String(call.arguments)));
   assert.doesNotMatch([...said, ...log].join("\n"), /sk-ant/);
@@ -944,8 +1069,20 @@ void test("a command changed in settings stops the answer of the one before", as
   await ok(await set(fakeAgentCommand("silent")));
   const streaming = await page.stream(await page.start());
   await ok(await set(fakeAgentCommand()));
-  await assert.rejects(streaming.text());
-  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
+  assert.match(await streaming.text(), /"end","outcome":"stopped"/);
+  const files = readdirSync(savedDir(), { recursive: true, encoding: "utf8", withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"));
+  assert.ok(files.length > 0);
+  assert.ok(!files.join().includes(process.execPath), "no command is kept with them");
+  // The new one goes on.
+  const { conversations } = await ok<AiConversationsPayload>(await page.send("GET", ""));
+  const [stopped] = conversations;
+  assert.deepEqual([stopped?.last, stopped?.over], ["stopped", null]);
+  const more = { start: newStart(), text: "And?" };
+  const reply = await page.send("POST", `/${stopped?.id ?? ""}/turns`, more);
+  const end = (await recordsOf(await page.stream(await ok<AiStarted>(reply)))).at(-1);
+  assert.equal(end?.kind === "end" && end.outcome, "done");
 });
 
 void test("an answer that says nothing stops once another purr changes its command", async (t) => {
@@ -957,11 +1094,10 @@ void test("an answer that says nothing stops once another purr changes its comma
   });
   await ok(await send("PUT", "settings", using(fakeAgentCommand("silent"))));
   const streaming = await page.stream(await page.start());
-  const cut = assert.rejects(streaming.text());
+  const rest = streaming.text();
   await open().update(using(fakeAgentCommand()));
   // Nothing here is asked about it meanwhile, and the agent never answers.
-  await cut;
-  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
+  assert.match(await rest, /"end","outcome":"stopped"/);
 });
 
 void test("who answers is told for no account, refused or not", async (t) => {

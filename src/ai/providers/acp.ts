@@ -43,6 +43,7 @@ import {
   type ProviderEvent,
   type ProviderSession,
 } from "./provider.ts";
+import { retold, savedResult, type Said } from "./retold.ts";
 
 /** How long an agent has to start; the first time, its adapter may have to be downloaded. */
 const START_MS = 120_000;
@@ -52,8 +53,6 @@ const TOOLS_MS = 15_000;
 const TAKE_IN_MS = 500;
 /** How long it has to stop its turn by itself: below `closeMs` with the time to end it after. */
 const CANCEL_MS = 700;
-/** The most of the earlier conversation an agent started again is told, in characters. */
-const MAX_RETOLD_CHARS = 100_000;
 const MAX_LABEL_CHARS = 200;
 
 export interface AgentProviderOptions {
@@ -476,12 +475,12 @@ const startIn = async (
 
 const openSession = (
   options: AgentProviderOptions,
-  { instructions, tools }: Parameters<AiProvider["open"]>[0],
+  { instructions, tools, said: before = [] }: Parameters<AiProvider["open"]>[0],
 ): ProviderSession => {
   const { name, idle, stands, model, effort } = options;
   const failures = failuresOf(options);
   const toolNames = tools.map((tool) => tool.name);
-  const said: { prompt: string; answer: string }[] = [];
+  const said: Said[] = [...before];
   /** `tool`, with what it saved for the reader told as part of the answer. */
   const remembered = (tool: Tool): Tool =>
     tool.isResult
@@ -491,7 +490,7 @@ const openSession = (
             const given = await tool.call(input, signal);
             const current = said.at(-1);
             if (!given.refused && current) {
-              current.answer += `\n[${given.text} ${JSON.stringify(given.data)}]\n`;
+              current.answer += savedResult(given.text, given.data);
             }
             return given;
           },
@@ -501,27 +500,6 @@ const openSession = (
   /** What it answers with, once it told. */
   let known: Answering = { model, modelName: null, effort, effortName: null };
   const answering = (): Answering => (running === null ? known : answeringIn(running.told()));
-
-  /** The first question to an agent just started, with what was said to the one before it. */
-  const opening = (prompt: string): string => {
-    if (said.length === 0) return `${instructions}\n\n${prompt}`;
-    let told = "";
-    let cut = "";
-    for (const { prompt: asked, answer } of said.toReversed()) {
-      const part = `Question:\n${asked}\n\nYour answer:\n${answer}\n\n`;
-      const room = MAX_RETOLD_CHARS - told.length;
-      if (part.length > room) {
-        cut = "\n\n(The beginning is left out.)";
-        // Of the last answer at least its end, which is what a reply is most likely about.
-        if (told !== "") break;
-        const question = asked.slice(0, room / 4);
-        told = `Question:\n${question}\n\nThe end of your answer:\n${answer.slice(-room / 2)}\n\n`;
-        break;
-      }
-      told = part + told;
-    }
-    return `${instructions}\n\nThe conversation so far:${cut}\n\n${told}The question now:\n${prompt}`;
-  };
 
   const endRunning = async (): Promise<void> => {
     const agent = running;
@@ -542,7 +520,7 @@ const openSession = (
     let question = prompt;
     let agent = running;
     if (agent === null) {
-      question = opening(prompt);
+      question = `${instructions}\n\n${retold(said, prompt)}`;
       try {
         agent = await startIn(options, tools.map(remembered), signal);
       } catch (error) {

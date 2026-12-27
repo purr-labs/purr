@@ -28,7 +28,7 @@ import {
   type PrOwnersOptions,
 } from "../src/prOwners.ts";
 import { NotOwnerError } from "../src/ledger.ts";
-import { githubChangeRef } from "../src/providers/dispatch.ts";
+import { githubChangeRef, locatorOf } from "../src/providers/dispatch.ts";
 import { githubKey } from "./helpers/changeKeys.ts";
 
 const withStateDir = (t: TestContext): string => {
@@ -688,4 +688,135 @@ void test("opens racing on two hosts at the budget never hold more than it", asy
   assert.equal(owners.held().length, 2);
   assert.equal(most, 2);
   inUse();
+});
+
+const SMOKE = "github:github.com:octo/smoke#1";
+
+void test("a release says so at once, then waits for its steps before the lock goes", async (t) => {
+  withStateDir(t);
+  const locks = fakeLocks();
+  const owners = createPrOwners({ tryLock: locks.tryLock });
+  const other = createPrOwners({ tryLock: locks.tryLock });
+  const ledger = await owners.forHost("github.com").acquire("octo/Smoke", 1);
+  const end = ledger.admit();
+  const told: string[] = [];
+  const saved = Promise.withResolvers<void>();
+  owners.onReleasing((change) => {
+    told.push(`releasing ${locatorOf(change)}`);
+    // What it admitted gives up on this, or it would wait for itself.
+    queueMicrotask(end);
+  });
+  owners.beforeUnlock(async (change) => {
+    told.push(`step ${locatorOf(change)}`);
+    await saved.promise;
+  });
+  owners.onRelease(() => told.push("released"));
+  const releasing = owners.release(githubKey("octo/smoke#1"));
+  assert.deepEqual(told, [`releasing ${SMOKE}`]);
+  await new Promise(setImmediate);
+  assert.deepEqual(told.slice(1), [`step ${SMOKE}`]);
+  await assert.rejects(other.forHost("github.com").acquire("octo/smoke", 1), OwnedElsewhereError);
+  saved.resolve();
+  await releasing;
+  assert.deepEqual(told.slice(2), ["released"]);
+  await other.forHost("github.com").acquire("octo/smoke", 1);
+});
+
+void test("a step that fails is logged and keeps no lock; one taken back is not run", async (t) => {
+  withStateDir(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const locks = fakeLocks();
+  const owners = createPrOwners({ tryLock: locks.tryLock });
+  const unsubscribe = owners.beforeUnlock(() => Promise.reject(new Error("full")));
+  await owners.forHost("github.com").acquire("octo/smoke", 1);
+  await owners.release(githubKey("octo/smoke#1"));
+  assert.equal(logged.mock.callCount(), 1);
+  assert.equal(locks.taken.size, 0);
+  unsubscribe();
+  await owners.forHost("github.com").acquire("octo/smoke", 1);
+  await owners.release(githubKey("octo/smoke#1"));
+  assert.equal(logged.mock.callCount(), 1);
+});
+
+void test("a change is used alone: under its lock here, or one taken for that, never another's", async (t) => {
+  withStateDir(t);
+  const locks = fakeLocks();
+  const owners = createPrOwners({ tryLock: locks.tryLock });
+  const other = createPrOwners({ tryLock: locks.tryLock });
+  const go = Promise.withResolvers<void>();
+  let uses = 0;
+  const using = async (): Promise<void> => {
+    uses += 1;
+    await go.promise;
+  };
+  // Nobody has it: another purr is kept out, and an open here waits rather than being refused.
+  const borrowed = owners.exclusively(SMOKE, using);
+  await new Promise(setImmediate);
+  assert.equal(uses, 1);
+  assert.equal(await other.exclusively(SMOKE, using), false);
+  await assert.rejects(other.forHost("github.com").acquire("octo/smoke", 1), OwnedElsewhereError);
+  let opened = false;
+  const opening = owners
+    .forHost("github.com")
+    .acquire("octo/smoke", 1)
+    .then((ledger) => {
+      opened = true;
+      return ledger;
+    });
+  await new Promise(setImmediate);
+  assert.equal(opened, false);
+  go.resolve();
+  assert.equal(await borrowed, true);
+  await opening;
+  // Held here, it is used as it is, and not let go meanwhile.
+  const more = Promise.withResolvers<void>();
+  const held = owners.exclusively(SMOKE, () => more.promise);
+  let released = false;
+  const releasing = owners.release(githubKey("octo/smoke#1")).then(() => (released = true));
+  await new Promise(setImmediate);
+  assert.equal(released, false);
+  more.resolve();
+  assert.equal(await held, true);
+  await releasing;
+  // One that fails lets go too.
+  await assert.rejects(
+    owners.exclusively(SMOKE, () => Promise.reject(new Error("no"))),
+    /no/,
+  );
+  assert.equal(locks.taken.size, 0);
+  // The same pull request on another host is another change, with a lock of its own.
+  await owners.forHost("github.com").acquire("octo/smoke", 1);
+  const elsewhere = "github:ghe.example.com:octo/smoke#1";
+  mkdirSync(dirname(store.lockFileFor("octo/smoke", 1, "ghe.example.com")), { recursive: true });
+  assert.equal(
+    await owners.exclusively(elsewhere, async () => {
+      assert.equal(locks.taken.size, 2);
+    }),
+    true,
+  );
+  assert.equal(await owners.exclusively("nonsense", using), false);
+  await owners.closeAll();
+  assert.equal(await owners.exclusively(SMOKE, using), false);
+  assert.equal(uses, 1);
+});
+
+void test("a change that can't be let go is refused at once, not waited for", async (t) => {
+  withStateDir(t);
+  const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
+  await owners.forHost("github.com").acquire("octo/smoke", 1);
+  const owner = store.ownerFileFor("octo/smoke", 1, "github.com");
+  rmSync(owner);
+  mkdirSync(owner);
+  await assert.rejects(owners.release(githubKey("octo/smoke#1")));
+  assert.equal(await owners.exclusively(SMOKE, () => assert.fail("it was used")), false);
+});
+
+void test("a local change nobody opened is used alone without making its folder", async (t) => {
+  const state = withStateDir(t);
+  const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
+  let used = false;
+  const run = async (): Promise<void> => void (used = true);
+  assert.equal(await owners.exclusively("testlocal:local:sandbox#1", run), true);
+  assert.equal(used, true);
+  assert.deepEqual(readdirSync(state), []);
 });

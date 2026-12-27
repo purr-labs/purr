@@ -15,6 +15,7 @@ import {
   type ProviderEvent,
   type ProviderSession,
 } from "../src/ai/providers/provider.ts";
+import type { Said } from "../src/ai/providers/retold.ts";
 import { answered, type Tool, type ToolAnswer } from "../src/ai/tools/tool.ts";
 import { fakeAgentCommand, type FakeStart } from "./helpers/fakeAcpAgent.ts";
 import { aborted } from "./helpers/fakeAi.ts";
@@ -29,6 +30,8 @@ const readTool = (call: (input: unknown, signal: AbortSignal) => Promise<ToolAns
 });
 
 interface OpenOptions {
+  /** What was said in another session. */
+  said?: readonly Said[];
   start?: FakeStart;
   stubborn?: boolean;
   tool?: Tool;
@@ -83,7 +86,12 @@ const open = (
   const { given, started } = setUp(options);
   const provider = agentProvider(given);
   const tool = options.tool ?? readTool(async (input) => answered(JSON.stringify(input)));
-  const session = provider.open({ instructions: "Explain code.", tools: [tool] });
+  const { said } = options;
+  const session = provider.open({
+    instructions: "Explain code.",
+    tools: [tool],
+    ...(said === undefined ? {} : { said }),
+  });
   t.after(() => session.close());
   return { session, started };
 };
@@ -553,6 +561,18 @@ void test("an agent that died is started again, knowing what it had said", async
   const { prompts } = await about(session);
   assert.equal(started(), 2);
   assert.match(prompts[0] ?? "", /Hi\? \[die\]\n\nYour answer:\nI am\n/);
+});
+
+void test("a conversation goes on from what was said in another session", async (t) => {
+  const said = [{ prompt: "Why?", answer: "Because." }];
+  const { session } = open(t, { said });
+  const { prompts } = await about(session);
+  assert.match(
+    prompts[0] ?? "",
+    /^Explain code\.\n\nThe conversation so far:[^]*Why\?[^]*Because\./,
+  );
+  // And from there on by itself.
+  assert.doesNotMatch((await about(session)).prompts[1] ?? "", /Because/);
 });
 
 void test("one started again is told the end of an answer too long to tell whole", async (t) => {

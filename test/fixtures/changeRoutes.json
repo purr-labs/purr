@@ -104,6 +104,12 @@
     "local": true
   },
   {
+    "key": "POST ai/conversations/:id/seen",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
     "key": "POST ai/conversations/:id/turns",
     "needs": [],
     "github": true,

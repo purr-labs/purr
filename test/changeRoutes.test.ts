@@ -35,7 +35,7 @@ const neutralBut = (...left: string[]): Record<string, ChangeHandle> =>
 void test("a server serves the recorded routes, each with its needs and the paths that serve it", async (t) => {
   const { server } = await startWith(t, "purr-change-routes-", {});
   const census = changeRoutesOf(server);
-  assert.equal(census?.length, 110);
+  assert.equal(census?.length, 111);
   // As JSON, as the fixture is: a field a route does not have is left out.
   assert.deepEqual(JSON.parse(JSON.stringify(census)), recorded("changeRoutes.json"));
 });
@@ -46,7 +46,7 @@ void test("each route is admitted as recorded", () => {
     const validate = meta.validate === undefined ? undefined : true;
     return [key, { mutation, write, scopedRead, quiet, lease, identityFree, validate }];
   });
-  assert.equal(admitted.length, 110);
+  assert.equal(admitted.length, 111);
   assert.deepEqual(
     JSON.parse(JSON.stringify(Object.fromEntries(admitted))),
     recorded("changeRouteAdmission.json"),
@@ -162,6 +162,7 @@ void test("each pattern route is found by its tail, with what the tail captures"
     ["DELETE notes/:id", "notes/n-1", ["n-1"]],
     ["GET ai/conversations/:id", "ai/conversations/c-1", ["c-1"]],
     ["DELETE ai/conversations/:id", "ai/conversations/c-1", ["c-1"]],
+    ["POST ai/conversations/:id/seen", "ai/conversations/c-1/seen", ["c-1"]],
     ["POST ai/conversations/:id/turns", "ai/conversations/c-1/turns", ["c-1"]],
     [
       "POST ai/conversations/:id/turns/:turn/stop",

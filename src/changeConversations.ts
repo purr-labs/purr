@@ -8,7 +8,7 @@ import { parseScope } from "@purr/scope";
 import type { AiConversations, ConversationOwner } from "./ai/conversations.ts";
 import { followPlaces, placesAt, type KnownRev } from "./ai/follow.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
-import { placesBodyOf, replyBodyOf, startBodyOf, streamTurn } from "./ai/routes.ts";
+import { placesBodyOf, replyBodyOf, seenBodyOf, startBodyOf, streamTurn } from "./ai/routes.ts";
 import { answerRoute } from "./changeRequests.ts";
 import {
   requireSnapshot,
@@ -70,7 +70,10 @@ type AiServe =
    * served by the change's binding, or this process's ownership of it, as it stands.
    */
   | { readonly held: (owner: ConversationOwner, request: AiRequest) => unknown }
-  /** On the change, whose session it may open. */
+  /**
+   * On the change as it is served now, whose session it may open, or on the files of its
+   * conversations, which are this purr's from then on until the answer.
+   */
   | { readonly change: (owner: ConversationOwner, request: AiChangeRequest) => Promise<unknown> };
 
 export type AiHandlers = Readonly<Record<AiRouteKey, AiServe>>;
@@ -79,9 +82,9 @@ export type AiHandlers = Readonly<Record<AiRouteKey, AiServe>>;
 export interface ChangeConversations {
   readonly handlers: AiHandlers;
   /**
-   * Ends the AI conversations whose change was let go or moved to another account, or whose key or
+   * Stops the AI answers whose change was let go or moved to another account, or whose key or
    * command was replaced or removed, once what is changing that is done. They would find out by
-   * themselves at the model's next word or request.
+   * themselves at the model's next word or request. What was said so far stays saved.
    */
   sweep(): void;
 }
@@ -91,15 +94,16 @@ export const createChangeConversations = (conversations: AiConversations): Chang
    * The versions a page may name in a place: those `session` knows, and those `owner`'s own
    * conversations read. Git is asked about no other: the clone can hold other pull requests.
    */
-  const knownRevsOf =
-    (owner: ConversationOwner, session: Session): KnownRev =>
-    async (rev) => {
-      if (conversations.reads(owner, rev)) return rev;
+  const knownRevsOf = (owner: ConversationOwner, session: Session): KnownRev => {
+    const read = conversations.versions(owner);
+    return async (rev) => {
+      if (read.has(rev)) return rev;
       if (!(await isSessionRev(session, rev))) return null;
       if (!rev.endsWith("^")) return rev;
       const commit = (await prCommitRefsOf(session)).find(({ oid }) => `${oid}^` === rev);
       return commit?.parents?.[0] ?? null;
     };
+  };
   /** Finds lines of any version of the change that the page may name in the view it shows. */
   const followAsked = async (
     owner: ConversationOwner,
@@ -158,6 +162,7 @@ export const createChangeConversations = (conversations: AiConversations): Chang
       question,
       view: { snapshotId: snapshot, resolution, scope: named },
       answerer,
+      open: async () => (await sessionOf()).dir,
       prepare: async (signal) => {
         const session = await sessionOf();
         // Once: the conversation keeps this session's revisions, the ones the page showed, even
@@ -181,7 +186,8 @@ export const createChangeConversations = (conversations: AiConversations): Chang
     owner: ConversationOwner,
     { params: [, id = ""], body, session: sessionOf }: AiChangeRequest,
   ): Promise<AiStarted> => {
-    const { subject, ...asked } = replyBodyOf(body);
+    const { subject, ...rest } = replyBodyOf(body);
+    const asked = { ...rest, open: async () => (await sessionOf()).dir };
     if (subject === undefined) return await conversations.reply(owner, id, asked);
     return await conversations.reply(owner, id, {
       ...asked,
@@ -194,21 +200,31 @@ export const createChangeConversations = (conversations: AiConversations): Chang
       },
     });
   };
+  /** Serves what may be only in the files. */
+  const fromFiles = (
+    serve: (owner: ConversationOwner, request: AiChangeRequest) => unknown,
+  ): AiServe => ({
+    change: async (owner, request) => {
+      await request.session();
+      return await serve(owner, request);
+    },
+  });
 
   return {
     handlers: {
-      "GET ai/conversations": {
-        held: (owner) => ({ conversations: conversations.list(owner) }),
-      },
+      "GET ai/conversations": fromFiles((owner) => ({ conversations: conversations.list(owner) })),
       "POST ai/conversations": { change: startConversation },
       // A read, whose question does not fit a URL.
       "POST ai/places": { change: followAsked },
-      "GET ai/conversations/:id": {
-        held: (owner, { params: [, id = ""] }) => conversations.read(owner, id),
-      },
-      "DELETE ai/conversations/:id": {
-        held: (owner, { params: [, id = ""] }) => conversations.remove(owner, id),
-      },
+      "GET ai/conversations/:id": fromFiles((owner, { params: [, id = ""] }) =>
+        conversations.read(owner, id),
+      ),
+      "DELETE ai/conversations/:id": fromFiles((owner, { params: [, id = ""] }) =>
+        conversations.remove(owner, id),
+      ),
+      "POST ai/conversations/:id/seen": fromFiles((owner, { params: [, id = ""], body }) =>
+        conversations.seen(owner, id, seenBodyOf(body).turn),
+      ),
       "POST ai/conversations/:id/turns": { change: replyInConversation },
       "POST ai/conversations/:id/turns/:turn/stop": {
         held: (owner, { params: [, id = "", turn = ""] }) => conversations.stop(owner, id, turn),

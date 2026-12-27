@@ -18,6 +18,7 @@ import {
 } from "./installRoutes.ts";
 import { createAiConversations } from "./ai/conversations.ts";
 import type { Feature } from "./ai/features/feature.ts";
+import { createSavedConversations } from "./ai/saved.ts";
 import { createAiInstallRoutes } from "./ai/installRoutes.ts";
 import type { AiSettings } from "./ai/settings.ts";
 import { createChangeConversations } from "./changeConversations.ts";
@@ -74,6 +75,7 @@ import {
   type LocalChangeAddress,
   type LocalChangeId,
   type LocalProviders,
+  locatorOf,
 } from "./providers/dispatch.ts";
 import { locatorProvider } from "./providers/localLocator.ts";
 import { UnservedOperationError } from "./providers/capabilities.ts";
@@ -792,10 +794,20 @@ export const startServerWith = async ({
     features: ai?.features ?? [],
     answerer: (feature) => ai?.settings.answerer(feature) ?? null,
     provider: async (answerer) => (await ai?.settings.provider(answerer)) ?? null,
+    whyNot: (provider) => (ai ? ai.settings.whyNot(provider) : "AI is not set up."),
+    saved: createSavedConversations({
+      exclusively: async (change, use) => await owners.exclusively(change, use),
+    }),
   });
   const conversations = createChangeConversations(aiConversations);
   const stopSweeping = owners.onRelease(() => conversations.sweep());
   unlessStarted.defer(stopSweeping);
+  // What is still said about a change is saved before another purr may have it.
+  const stopAiReleases = [
+    owners.onReleasing((change) => aiConversations.releasing(locatorOf(change))),
+    owners.beforeUnlock(async (change) => await aiConversations.release(locatorOf(change))),
+  ];
+  for (const stop of stopAiReleases) unlessStarted.defer(stop);
   /** The changes local providers serve, which no account, identity or host takes part in. */
   const localChanges = createLocalChanges({
     providers,
@@ -1262,6 +1274,7 @@ export const startServerWith = async ({
         stopSweeping();
         if (stopProtectingClones) askGuarded("AI", "let go of its clones", stopProtectingClones);
         endEach(hosts, "let go of its clones", (engine) => engine.detach());
+        for (const stop of stopAiReleases) stop();
         callback?.(err);
       });
     });

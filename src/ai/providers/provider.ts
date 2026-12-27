@@ -5,6 +5,7 @@ import type { AiAnsweredBy, AiPart, AiTestResult } from "@purr/api-types";
 
 import type { Tool } from "../tools/tool.ts";
 import { traceOf } from "../trace.ts";
+import type { Said } from "./retold.ts";
 
 /**
  * What a provider reports while a turn runs. purr reports its own tools' calls itself; an
@@ -49,7 +50,12 @@ export interface AiProvider {
   /** Whether it may still be asked: its key can be removed, or its command changed. */
   stands: () => boolean;
   /** Starts nothing that costs money: the first turn does. */
-  open(options: { instructions: string; tools: readonly Tool[] }): ProviderSession;
+  open(options: {
+    instructions: string;
+    tools: readonly Tool[];
+    /** What was said before, when a conversation goes on in a session of its own. */
+    said?: readonly Said[];
+  }): ProviderSession;
 }
 
 /** A failure whose message is purr's own words for the reader. Any other is only logged. */

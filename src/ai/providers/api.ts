@@ -24,6 +24,7 @@ import {
   type ProviderEvent,
   type ProviderSession,
 } from "./provider.ts";
+import { retold } from "./retold.ts";
 
 /** How a request is sent, for the tests. */
 type Send = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -177,7 +178,7 @@ const heldFor = ({ role, content, ...besides }: ModelMessage): number => {
 
 const openSession = (
   options: ApiProviderOptions,
-  { instructions, tools }: Parameters<AiProvider["open"]>[0],
+  { instructions, tools, said: before = [] }: Parameters<AiProvider["open"]>[0],
 ): ProviderSession => {
   const { vendor, name, model, effort, stands } = options;
   /** The effort it answers with: the one chosen, until a request says what is asked for. */
@@ -211,7 +212,9 @@ const openSession = (
     const abort = (): void => abortController.abort();
     if (signal.aborted) return;
     signal.addEventListener("abort", abort, { once: true });
-    let messages: readonly ModelMessage[] = [...history, { role: "user", content: prompt }];
+    // What was said in another session is told once, with the first question of this one.
+    const content = history.length === 0 ? retold(before, prompt) : prompt;
+    let messages: readonly ModelMessage[] = [...history, { role: "user", content }];
     let finish: string | null | undefined;
     let failure: ProviderError | null = null;
     /** What was said of a message not yet in `messages`, which holds whole rounds only. */
