@@ -54,11 +54,24 @@ const isFixed = (init: unknown): boolean => {
   }
 };
 
-/** Whether `id` is declared a set or a map nothing is put into. */
-const isReadonlyTable = (id: unknown): boolean => {
+/** Whether `node` is a list of values that can't change, lists among them: a table's entries. */
+const isFixedList = (node: unknown): boolean =>
+  isAstNode(node) &&
+  node.type === "ArrayExpression" &&
+  Array.isArray(node.elements) &&
+  node.elements.every((element) => isFixed(element) || isFixedList(element));
+
+/**
+ * Whether `id` is declared a set or a map nothing is put into, and `init` makes it here, of
+ * entries written out in full: the declaration alone would let another module's in.
+ */
+const isReadonlyTable = (id: unknown, init: unknown): boolean => {
   if (!isAstNode(id) || !isAstNode(id.typeAnnotation)) return false;
   const { typeAnnotation: type } = id.typeAnnotation;
-  return isAstNode(type) && /^Readonly(Set|Map)$/.test(nameOf(type.typeName));
+  if (!isAstNode(type) || !/^Readonly(Set|Map)$/.test(nameOf(type.typeName))) return false;
+  if (!isAstNode(init) || init.type !== "NewExpression") return false;
+  const { callee, arguments: entries } = init;
+  return /^(Set|Map)$/.test(nameOf(callee)) && Array.isArray(entries) && entries.every(isFixedList);
 };
 
 /** What `file` holds outside its functions that could change, by name. */
@@ -81,7 +94,9 @@ const moduleStateOf = (file: string): string[] =>
         assert.ok(Array.isArray(declarations));
         return declarations
           .filter(isAstNode)
-          .filter(({ id, init }) => kind !== "const" || !(isFixed(init) || isReadonlyTable(id)))
+          .filter(
+            ({ id, init }) => kind !== "const" || !(isFixed(init) || isReadonlyTable(id, init)),
+          )
           .map(({ id }) => nameOf(id));
       }
       default:
