@@ -188,7 +188,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
    * `base`, the PR's epoch and that account's generation. `check()` never looks the account up
    * again.
    */
-  const currencyAs = (ref: PrRef, account: Account | null | undefined): CurrencyCheck => {
+  const currencyAs = (ref: PrRef, account: Account | null): CurrencyCheck => {
     const served = captureCurrency(baseController, account);
     const own = captureCurrency(epochController(legacyKey(ref)));
     return {

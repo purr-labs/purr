@@ -55,11 +55,11 @@ export interface ObservationStoreDeps {
    * A PR's own currency as `serving` (the account just looked up as serving it): each
    * observation handle carries it, so its principal and its generation are the same account's.
    */
-  currencyAs: (ref: PrRef, serving: Account | null | undefined) => CurrencyCheck;
+  currencyAs: (ref: PrRef, serving: Account | null) => CurrencyCheck;
   /** The default account: its host names whose reviews are an observation's own. */
   account: Account;
   /** The account serving a PR: its principal is who an observation's own reviews are. */
-  principalAccountOf?: (ref: PrRef) => Account | null | undefined;
+  principalAccountOf?: (ref: PrRef) => Account | null;
   now: () => number;
   isMutating: (key: string) => boolean;
   getBaseline: (key: string) => PrStatus | undefined;

@@ -68,10 +68,10 @@ const makeSessionClone = (
   owner: string,
   repo: string,
 ): { cloneDir: string; headOid: string } => {
-  // `remoteRepoOf` (src/git.ts) matches the literal substring "github.com"
-  // in the remote URL — it doesn't resolve DNS — so, same convention as
-  // checksRoute.test.ts's `makeScratchRepos`, the fixture's own local path
-  // embeds it: this is what makes `sameRepo(remoteRepoOf(dir), "owner/repo")`
+  // `remoteRepoOf` (src/git.ts) reads a path ending in host/owner/repo as that
+  // host's repository, so, same convention as checksRoute.test.ts's
+  // `makeScratchRepos`, the fixture's own local path ends that way: this is what
+  // makes `sameRepo(remoteRepoOf(dir, "github.com"), "owner/repo")`
   // true for a purely-local origin, which `resolveRepoDir`'s saved-session
   // and healthy-cache-hit branches both require.
   const originDir = join(cacheDir, "..", "github.com", owner, `${repo}.git`);

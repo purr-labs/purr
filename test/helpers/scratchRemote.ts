@@ -9,8 +9,8 @@
 // fetch and nothing created on GitHub.
 //
 // The origin lives at `<root>/github.com/<owner>/<repo>.git` on purpose:
-// `git.remoteRepoOf`'s regex reads `owner/repo` out of that shape (it only
-// looks for `github.com[/:]owner/repo`), so a clone whose `remote.origin.url`
+// `git.remoteRepoOf` reads a path whose last three segments are a host, an
+// owner and a repository as that host's, so a clone whose `remote.origin.url`
 // is this local path still resolves to `owner/repo` and `resolveRepoDir`
 // accepts it — which is what lets a route test drive the real cache branch
 // without touching the network. `test/blameRoute.test.ts` uses the same

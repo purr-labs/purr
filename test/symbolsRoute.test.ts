@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -363,7 +363,8 @@ void test("GET .../symbols returns oldOutline, newOutline, changed, and formatti
   assert.ok(Array.isArray(warmedNewLines) && warmedNewLines.length > 0);
 });
 
-void test("GET .../symbols reads the moves an earlier run left on disk", async (t) => {
+/** A server with PR 1 open, and the moves an earlier run found for it on disk only. */
+const serverWithDiskMoves = async (t: TestContext): Promise<{ base: string; headOid: string }> => {
   const root = tmpDir(t, "purr-symbols-disk-moves-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
@@ -418,17 +419,23 @@ void test("GET .../symbols reads the moves an earlier run left on disk", async (
   const base = `http://127.0.0.1:${address.port}`;
   gh.respond(prJson(headOid));
   assert.equal((await fetch(`${base}${prRoute("octo", "symsmoke", 1)}/session`)).status, 200);
+  return { base, headOid };
+};
 
-  for (const route of [
-    `${base}${prRoute("octo", "symsmoke", 1)}/symbols?path=src%2Fscheduler.ts`,
-    `${base}/api/repos/octo/symsmoke/commits/${headOid}/symbols?path=src%2Fscheduler.ts`,
-  ]) {
-    const { changed } = await readJson(await fetch(route));
-    const moved = changed.find((c) => c.path.at(-1)?.name === "movedFn");
-    assert.equal(moved?.status, "movedAway", route);
+// A server each: the moves one request reads from disk stay in memory for the next, whichever
+// change it names.
+for (const [route, symbolsAt] of [
+  ["a PR's", () => `${prRoute("octo", "symsmoke", 1)}/symbols`],
+  ["a commit's", (oid: string) => `/api/repos/octo/symsmoke/commits/${oid}/symbols`],
+] as const) {
+  void test(`${route} symbols read the moves an earlier run left on disk`, async (t) => {
+    const { base, headOid } = await serverWithDiskMoves(t);
+    const res = await fetch(`${base}${symbolsAt(headOid)}?path=src%2Fscheduler.ts`);
+    const moved = (await readJson(res)).changed.find((c) => c.path.at(-1)?.name === "movedFn");
+    assert.equal(moved?.status, "movedAway");
     assert.deepEqual(moved?.movedTo, { path: "src/added.ts", line: 4 });
-  }
-});
+  });
+}
 
 void test("GET .../symbols computes formattingOnlyRuns per change block for the requested whitespace mode (§6)", async (t) => {
   const root = tmpDir(t, "purr-symbols-fmt-route-");
