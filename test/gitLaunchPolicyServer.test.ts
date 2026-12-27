@@ -304,7 +304,7 @@ void test("the move worker's diff gets the local policy in a namespace and GitHu
       repoDir: job.dir,
       baseRev: job.revs.base,
       headRev: job.revs.head,
-      prRef: githubChangeRef({ owner: "octo", repo: "widgets", number: job.number }),
+      prRef: githubChangeRef("github.com", { owner: "octo", repo: "widgets", number: job.number }),
       whitespaceMode: "shown",
     });
     assert.ok(Array.isArray(moves.moves));
@@ -316,7 +316,7 @@ void test("the move worker's diff gets the local policy in a namespace and GitHu
     repoDir: slow,
     baseRev: slowRevs.base,
     headRev: slowRevs.head,
-    prRef: githubChangeRef({ owner: "octo", repo: "widgets", number: 5 }),
+    prRef: githubChangeRef("github.com", { owner: "octo", repo: "widgets", number: 5 }),
     options: { cpuBurnMs: 5000 },
     timeoutMs: 1500,
   });
@@ -327,7 +327,7 @@ void test("the move worker's diff gets the local policy in a namespace and GitHu
     repoDir: retried,
     baseRev: retriedRevs.base,
     headRev: retriedRevs.head,
-    prRef: githubChangeRef({ owner: "octo", repo: "widgets", number: 4 }),
+    prRef: githubChangeRef("github.com", { owner: "octo", repo: "widgets", number: 4 }),
     timeoutMs: 15_000,
   });
   const settled: string[] = [];

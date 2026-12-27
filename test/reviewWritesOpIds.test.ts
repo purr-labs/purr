@@ -34,6 +34,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
 import { prApiPath } from "@purr/api-types";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 const emptyConn = (field: string): string =>
   JSON.stringify({
@@ -1149,7 +1150,7 @@ void test("write admission stays held after client disconnect until the handler 
 
   // Starting a release MUST wait while the handler is still running.
   let released = false;
-  const releasePromise = owners.release("octo/smoke#1").then(() => {
+  const releasePromise = owners.release(githubKey("octo/smoke#1")).then(() => {
     released = true;
   });
   await new Promise((r) => setTimeout(r, 40));

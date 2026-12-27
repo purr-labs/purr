@@ -107,7 +107,7 @@ void test("a retired change nothing owns keeps only its receipts; one this proce
   await pruneRetiredLocalChanges(
     PROVIDER,
     offering(() => 4),
-    (locator) => locator === owned,
+    ({ locator }) => locator === owned,
   );
 
   assert.equal(existsSync(localChangeCachesDir(PROVIDER, NAME, 1)), false);

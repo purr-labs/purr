@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { newOperationId } from "@purr/api-types";
 import { createOperationRegistry, createReleasedOperations } from "../src/operations.ts";
+import { localKey } from "./helpers/changeKeys.ts";
 
 void test("register marks new id pending; lookup answers pending", () => {
   const ops = createOperationRegistry();
@@ -159,26 +160,26 @@ void test("released ownerships keep only their outcomes and receipts, bounded by
     return { epoch, ops, recentOps: [{ id: "m", committed: 7 }], unresolved: false };
   };
 
-  history.keep("a", ownership(1));
-  const kept = history.get("a");
+  history.keep(localKey("a"), ownership(1));
+  const kept = history.get(localKey("a"));
   assert.equal(kept?.epoch, 1);
   // Only the latest outcomes, and the review state's receipts.
   assert.deepEqual([...(kept?.outcomes.keys() ?? [])], ["y", "z"]);
   assert.equal(kept?.receipts.get("m"), 7);
 
   // By count: a third change drops the oldest.
-  history.keep("b", ownership(2));
-  history.keep("c", ownership(3));
-  assert.equal(history.get("a"), undefined);
-  assert.equal(history.get("b")?.epoch, 2);
+  history.keep(localKey("b"), ownership(2));
+  history.keep(localKey("c"), ownership(3));
+  assert.equal(history.get(localKey("a")), undefined);
+  assert.equal(history.get(localKey("b"))?.epoch, 2);
 
   // A later release of the same change replaces it.
-  history.keep("b", ownership(4));
-  assert.equal(history.get("b")?.epoch, 4);
-  assert.equal(history.get("c")?.epoch, 3);
+  history.keep(localKey("b"), ownership(4));
+  assert.equal(history.get(localKey("b"))?.epoch, 4);
+  assert.equal(history.get(localKey("c"))?.epoch, 3);
 
   // By age.
   currentTime = 1000;
-  assert.equal(history.get("b"), undefined);
-  assert.equal(history.get("c"), undefined);
+  assert.equal(history.get(localKey("b")), undefined);
+  assert.equal(history.get(localKey("c")), undefined);
 });

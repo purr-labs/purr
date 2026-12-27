@@ -996,7 +996,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
   });
   assert.equal(failPhaseA.complete, false);
   await waitForPhaseBIdle(failingService);
@@ -1100,7 +1100,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
   });
   assert.equal(timeoutPhaseA.complete, false);
   await firstFileStarted.promise;
@@ -1146,7 +1146,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
   });
   assert.equal(retryTriggerRes.complete, false);
   await retryPhaseBPromise;
@@ -1207,7 +1207,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
     generation: 7,
   });
   await histStalledStarted.promise;
@@ -1234,7 +1234,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
     generation: 7,
   });
   await histTimeoutService.historicalIdle();
@@ -1266,7 +1266,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
   });
   assert.equal(nsFailPhaseA.complete, false);
   await waitForPhaseBIdle(nameStatusFailService);
@@ -1287,7 +1287,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
   });
   await nameStatusFailService.historicalIdle();
   const diskAfterHistNsFailure = nameStatusFailCache.read(
@@ -1322,7 +1322,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
   });
   assert.equal(catFileFailPhaseA.complete, false);
   await waitForPhaseBIdle(catFileFailService);
@@ -1343,7 +1343,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
   });
   await catFileFailService.historicalIdle();
   const diskAfterHistCatFileFailure = catFileFailCache.read(
@@ -1400,7 +1400,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
   });
   assert.equal(upgradePhaseA.complete, false, "Phase A ignores stale v4 cache entry");
   await upgradePhaseBPromise;
@@ -1460,7 +1460,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
   });
   assert.equal(phaseARes.complete, false);
   assert.equal(
@@ -1476,7 +1476,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
   });
   assert.equal(phaseBRes.complete, true);
   assert.equal(phaseBRes.moves.length, 1);
@@ -1537,7 +1537,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef: githubChangeRef(prRef),
+    prRef: githubChangeRef("github.com", prRef),
   });
   await serviceHistorical.historicalIdle();
 

@@ -38,6 +38,7 @@ import { TEST_PROVIDER } from "./helpers/localProvider.ts";
 import type { PrIdentitiesPayload } from "@purr/api-types";
 import type { PrRef } from "../src/sessions.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 const ref3: PrRef = { owner: "octo", repo: "smoke", number: 3 };
 /** PR 3's key inside the server (hints, leases), and the PRs and identities as requests name them. */
@@ -762,10 +763,10 @@ void test("prOwners: lease answers whether it was accepted, and windowLive follo
   let clock = 0;
   const owners = createPrOwners({ now: () => clock, leaseGraceMs: 1_000 });
   assert.equal(owners.windowLive("w1"), false, "an unknown window");
-  assert.equal(owners.lease("w1", 2, [KEY3]), true);
-  assert.equal(owners.lease("w1", 2, [KEY3]), false, "the same seq");
+  assert.equal(owners.lease("w1", 2, [githubKey(KEY3)]), true);
+  assert.equal(owners.lease("w1", 2, [githubKey(KEY3)]), false, "the same seq");
   assert.equal(owners.lease("w1", 1, []), false, "an older seq");
-  assert.equal(owners.leased(KEY3), true, "an unaccepted update changed the lease");
+  assert.equal(owners.leased(githubKey(KEY3)), true, "an unaccepted update changed the lease");
   assert.equal(owners.windowLive("w1"), true);
   clock += 999;
   assert.equal(owners.windowLive("w1"), true);

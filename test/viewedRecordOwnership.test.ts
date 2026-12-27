@@ -17,6 +17,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { viewedTarget } from "./helpers/viewedTarget.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 const worker = new URL("./helpers/ownerWorker.ts", import.meta.url).pathname;
 const KEY = "o/r#1";
@@ -67,7 +68,7 @@ const controller = async (t: TestContext, owners: ReturnType<typeof createPrOwne
     }),
   });
   await gh.account.ready;
-  const sync = createViewedSync({ github: gh.github, owns: (key) => owners.holds(key) });
+  const sync = createViewedSync({ github: gh.github, owns: (key) => owners.holds(githubKey(key)) });
   t.after(() => sync.resetForTests());
   return sync;
 };
@@ -199,7 +200,7 @@ void test("a pending Viewed push keeps the PR owned until its failure is owed on
 
   // The tab closes and the PR is let go (budget pressure) while the push is out.
   let released = false;
-  const releasing = owners.release(KEY).then(() => {
+  const releasing = owners.release(githubKey(KEY)).then(() => {
     released = true;
   });
   await new Promise((r) => setTimeout(r, 20));
@@ -224,14 +225,14 @@ void test("a process that owns the PR again reads the record another owner wrote
   await a.acquire("o/r", 1);
   syncA.loadOwed(KEY);
   assert.equal(existsSync(recordOf(stateDir)), false, "nothing owed yet");
-  await a.release(KEY);
+  await a.release(githubKey(KEY));
 
   // Another process owns the PR and owes a sync for b.ts.
   const b = createPrOwners();
   t.after(() => b.closeAll());
   await b.acquire("o/r", 1);
   await failPush(await controller(t, b), "b.ts");
-  await b.release(KEY);
+  await b.release(githubKey(KEY));
 
   await a.acquire("o/r", 1);
   syncA.loadOwed(KEY);
@@ -256,14 +257,14 @@ void test("a reconciliation begun under an earlier ownership settles nothing und
 
   const answer = Promise.withResolvers<void>();
   const reconciling = syncA.reconcileAfterRefresh(KEY, () => answer.promise);
-  await a.release(KEY);
+  await a.release(githubKey(KEY));
 
   // Another owner owes x.ts again, then A owns the PR again.
   const b = createPrOwners();
   t.after(() => b.closeAll());
   await b.acquire("o/r", 1);
   await failPush(await controller(t, b), "x.ts");
-  await b.release(KEY);
+  await b.release(githubKey(KEY));
   await a.acquire("o/r", 1);
   syncA.loadOwed(KEY);
 
@@ -286,7 +287,7 @@ void test("owning the PR again resends only what the reloaded record owes, not a
   // A fails to unmark a.ts, then lets the PR go.
   await a.acquire("o/r", 1);
   await failPush(syncA, "a.ts");
-  await a.release(KEY);
+  await a.release(githubKey(KEY));
 
   // B marks a.ts viewed, which settles the owed sync and clears the record.
   const b = createPrOwners();
@@ -300,7 +301,7 @@ void test("owning the PR again resends only what the reloaded record owes, not a
     [{ path: "a.ts", reviewed: true }],
     async () => {},
   );
-  await b.release(KEY);
+  await b.release(githubKey(KEY));
 
   // A owns the PR again and unmarks c.ts: only c.ts goes out.
   await a.acquire("o/r", 1);
