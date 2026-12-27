@@ -48,6 +48,7 @@ export const contextOf = (repo: RepoSides, description = ""): FeatureContext => 
   repo,
   title: "Spell numbers",
   description,
+  signal: new AbortController().signal,
   follow: async (places) => {
     const known = [repo.before, repo.after];
     const isKnown = async (rev: string) => (known.includes(rev) ? rev : null);

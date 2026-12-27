@@ -183,8 +183,9 @@ export const placesAt = async (
   places: readonly AiAskedPlace[],
   to: ViewRevs,
   isKnown: KnownRev,
+  signal?: AbortSignal,
 ): Promise<AiAskedPlace[]> =>
-  (await followPlaces(dir, places, to, "exact", isKnown)).map((followed) => {
+  (await followPlaces(dir, places, to, "exact", isKnown, signal)).map((followed) => {
     if ("lost" in followed) throw new AiRefusedError("ai-lines-moved");
     return followed.place;
   });

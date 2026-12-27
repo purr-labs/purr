@@ -20,7 +20,19 @@ export interface FeatureContext {
    * there as it was, so that nothing is ever asked about other lines than the reader saw.
    */
   follow: (places: readonly AiAskedPlace[]) => Promise<AiAskedPlace[]>;
+  /** Aborts once nothing will be asked any more. */
+  signal: AbortSignal;
 }
+
+/** A question asked after the first, which brings more of the change to talk about. */
+export interface FollowUp<Subject = unknown> {
+  /** What the model is asked: the question, and what it needs of what it is about. */
+  prompt: string;
+  /** The subject as it is kept. */
+  subject: Subject;
+}
+
+type FollowUpContext = Pick<FeatureContext, "repo" | "follow" | "signal">;
 
 /** What a conversation is opened with. */
 export interface FeatureOpening<Subject = unknown> {
@@ -72,6 +84,8 @@ export interface Feature {
       context: FeatureContext,
       question: string | null,
     ) => FeatureOpening | Promise<FeatureOpening>;
+    /** A `BadRequest` when a question after the first cannot bring a subject. */
+    followUp: (context: FollowUpContext, question: string) => FollowUp | Promise<FollowUp>;
   };
 }
 
@@ -83,6 +97,12 @@ export const defineFeature = <Subject>(definition: {
     subject: Subject,
     question: string | null,
   ) => FeatureOpening<Subject> | Promise<FeatureOpening<Subject>>;
+  /** Without it, only the first question has a subject. */
+  followUp?: (
+    context: FollowUpContext,
+    subject: Subject,
+    question: string,
+  ) => FollowUp<Subject> | Promise<FollowUp<Subject>>;
   results?: readonly ResultType[];
   limits?: Partial<ConversationLimits>;
   unwatched: Feature["unwatched"];
@@ -97,6 +117,12 @@ export const defineFeature = <Subject>(definition: {
     return {
       subject: parsed.data,
       begin: (context, question) => definition.begin(context, parsed.data, question),
+      followUp: (context, question) => {
+        if (definition.followUp === undefined) {
+          throw new BadRequest("subject: only the first question has one here.");
+        }
+        return definition.followUp(context, parsed.data, question);
+      },
     };
   },
 });

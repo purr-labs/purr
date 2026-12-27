@@ -158,7 +158,7 @@ export const createChangeConversations = (conversations: AiConversations): Chang
       question,
       view: { snapshotId: snapshot, resolution, scope: named },
       answerer,
-      prepare: async () => {
+      prepare: async (signal) => {
         const session = await sessionOf();
         // Once: the conversation keeps this session's revisions, the ones the page showed, even
         // if another session serves the change by the time its scope is read.
@@ -171,8 +171,26 @@ export const createChangeConversations = (conversations: AiConversations): Chang
           title: session.pr.title,
           description: session.pr.body,
           follow: async (places) =>
-            await placesAt(session.dir, places, scope, knownRevsOf(owner, session)),
+            await placesAt(session.dir, places, scope, knownRevsOf(owner, session), signal),
         };
+      },
+    });
+  };
+  /** Asks one more question in a conversation, whose versions it stays about. */
+  const replyInConversation = async (
+    owner: ConversationOwner,
+    { params: [, id = ""], body, session: sessionOf }: AiChangeRequest,
+  ): Promise<AiStarted> => {
+    const { subject, ...asked } = replyBodyOf(body);
+    if (subject === undefined) return await conversations.reply(owner, id, asked);
+    return await conversations.reply(owner, id, {
+      ...asked,
+      more: {
+        subject,
+        follow: async (places, { dir, before, after }, signal) => {
+          const isKnown = knownRevsOf(owner, await sessionOf());
+          return await placesAt(dir, places, { left: before, right: after }, isKnown, signal);
+        },
       },
     });
   };
@@ -191,10 +209,7 @@ export const createChangeConversations = (conversations: AiConversations): Chang
       "DELETE ai/conversations/:id": {
         held: (owner, { params: [, id = ""] }) => conversations.remove(owner, id),
       },
-      "POST ai/conversations/:id/turns": {
-        held: (owner, { params: [, id = ""], body }) =>
-          conversations.reply(owner, id, replyBodyOf(body)),
-      },
+      "POST ai/conversations/:id/turns": { change: replyInConversation },
       "POST ai/conversations/:id/turns/:turn/stop": {
         held: (owner, { params: [, id = "", turn = ""] }) => conversations.stop(owner, id, turn),
       },
@@ -222,7 +237,8 @@ export const githubAiHandlers = (
           const { res, url, params, body, snapshot, openSession } = request;
           const owner = ownerOf(request);
           const asked = { res, url, id: idOf(request), params, body, snapshot, host };
-          const session = async (): Promise<Session> => (await openSession()).session;
+          let opened: ReturnType<typeof openSession> | null = null;
+          const session = async (): Promise<Session> => (await (opened ??= openSession())).session;
           answerRoute(
             res,
             "held" in serve

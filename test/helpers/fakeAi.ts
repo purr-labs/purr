@@ -118,7 +118,7 @@ const place = z.strictObject({
 
 type FeatureOptions = Partial<Pick<Feature, "limits" | "unwatched">>;
 
-/** Asks about one line. */
+/** Asks about one line, and may ask about another one later. */
 export const lineFeature = (options: FeatureOptions = {}): Feature =>
   defineFeature({
     id: "line",
@@ -127,6 +127,11 @@ export const lineFeature = (options: FeatureOptions = {}): Feature =>
       instructions: `Explain code in "${title}".`,
       prompt: `What does ${path}:${String(line)} do?`,
     }),
+    followUp: async ({ follow }, { path, line }, question) => {
+      const [found] = await follow([{ path, right: { from: line, to: line } }]);
+      const subject = { path: found?.path ?? path, line: found?.right?.from ?? line };
+      return { subject, prompt: `About ${subject.path}:${String(subject.line)}: ${question}` };
+    },
     unwatched: { stopAfterMs: 60_000 },
     ...options,
   });

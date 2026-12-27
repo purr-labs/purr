@@ -190,8 +190,11 @@ const quote = async (
 export const ask = defineFeature({
   id: "ask",
   subject,
-  begin: async ({ repo, title, description, follow }, { places: asked, ...rest }, question) => {
-    const { signal } = new AbortController();
+  begin: async (
+    { repo, title, description, follow, signal },
+    { places: asked, ...rest },
+    question,
+  ) => {
     const places = await follow(asked);
     let about: string[];
     if (places.length > 0) {
@@ -212,6 +215,11 @@ export const ask = defineFeature({
         question ?? "Explain these lines.",
       ].join("\n\n"),
     };
+  },
+  followUp: async ({ repo, follow, signal }, { places: asked, ...rest }, question) => {
+    const places = await follow(asked);
+    const about = await quote(repo, places, signal);
+    return { subject: { places, ...rest }, prompt: [...about, question].join("\n\n") };
   },
   limits: { steps: 40, ms: 5 * 60_000, chars: 300_000, tokens: 300_000, turns: 30 },
   unwatched: "runs-on",

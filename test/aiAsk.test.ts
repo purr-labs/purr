@@ -248,6 +248,28 @@ void test("the whole change needs a question", async (t) => {
   assert.doesNotMatch(prompt, /<code>/);
 });
 
+void test("a follow-up quotes the lines it brings, and nothing else of the change", async (t) => {
+  const repo = change(t);
+  const { followUp } = ask.read({ places: [right("same.ts", 1), left("gone.ts", 1)] });
+  const { prompt, subject } = await followUp(contextOf(repo, "Described."), "And these?");
+  const revs = { left: repo.before, right: repo.after };
+  assert.deepEqual(subject, {
+    places: [
+      { ...right("same.ts", 1), revs },
+      { ...left("gone.ts", 1), revs },
+    ],
+  });
+  const quoted = await asked(repo, [right("same.ts", 1), left("gone.ts", 1)], "And these?");
+  assert.ok(quoted.endsWith(`\n\n${prompt}`));
+  assert.match(prompt, /<code>/);
+  assert.doesNotMatch(prompt, /titled|Described/);
+  const alone = { places: [right("same.ts", 9)] };
+  await assert.rejects(
+    async () => await ask.read(alone).followUp(contextOf(repo), "?"),
+    refusedWith(/no line 9/),
+  );
+});
+
 void test("the description is material", async (t) => {
   const repo = change(t);
   const opening = await ask

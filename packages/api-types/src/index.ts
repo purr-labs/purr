@@ -5863,6 +5863,8 @@ export interface AiReplyBody {
   /** As `AiStartBody.start`. */
   start: string;
   text: string;
+  /** What else of the change it is about, in the shape of the feature's own subject. */
+  subject?: unknown;
 }
 
 export interface AiStarted {

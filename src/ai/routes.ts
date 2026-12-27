@@ -63,6 +63,7 @@ const placesBody: z.ZodType<AiPlacesBody> = z.strictObject({
 const replyBody: z.ZodType<AiReplyBody> = z.strictObject({
   start: startId,
   text: question,
+  subject: z.unknown().optional(),
 });
 
 const settingsBody = z.strictObject({

@@ -516,6 +516,42 @@ void test("a start with lines from before a push is refused when that code chang
   assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
 });
 
+void test("a follow-up's lines are found in the version its conversation is about", async (t) => {
+  const { ai, s, show, push } = await askable(t, hello);
+  const first = await show();
+  const { conversation, ...turn } = await ok<AiStarted>(
+    await first.askAbout(onRight(1, s.base.oid, s.head.oid)),
+  );
+  await recordsOf(await first.stream({ conversation, ...turn }));
+  const next = await push("new\nline1\nline2\n", [s.head]);
+  const page = await show();
+  const bring = (line: number, start = newStart()) =>
+    page.send("POST", `/${conversation}/turns`, {
+      start,
+      text: " And this? ",
+      subject: { places: [onRight(line, s.base.oid, next.oid)] },
+    });
+  // That line came with the push.
+  await refusedAs(await bring(1), 409, "ai-lines-moved");
+  assert.equal(ai.prompts.length, 1);
+  const start = newStart();
+  const reply = await ok<AiStarted>(await bring(3, start));
+  assert.match(ai.prompts[1] ?? "", /2\tline2[^]*\n\nAnd this\?$/);
+  assert.deepEqual(await ok(await bring(3, start)), reply);
+  await refusedAs(await bring(2, start), 409, "ai-start-reused");
+  await recordsOf(await page.stream(reply));
+  const { turns } = await ok<AiConversation>(await page.send("GET", `/${conversation}`));
+  assert.deepEqual(
+    turns.map(({ question, subject }) => [question, subject]),
+    [
+      ["Why?", { places: [onRight(1, s.base.oid, s.head.oid)] }],
+      ["And this?", { places: [onRight(2, s.base.oid, s.head.oid)] }],
+    ],
+  );
+  const wrong = { start: newStart(), text: "?", subject: { places: [{ path: "file.txt" }] } };
+  assert.equal((await page.send("POST", `/${conversation}/turns`, wrong)).status, 400);
+});
+
 void test("a commit that left the pull request is answered with the whole of it, when asked", async (t) => {
   const { s, show, forcePush } = await askable(t);
   const next = await forcePush("new\nline1\n");
@@ -732,6 +768,27 @@ void test("a local change's conversation needs no account, and goes with its own
   assert.match(said, /read_file/);
   const { conversations } = await ok<AiConversationsPayload>(await page.send("GET", ""));
   assert.equal(conversations[0]?.running, started.turn);
+
+  // A reply is refused, and answers, as a pull request's does.
+  const bring = (line: number) =>
+    page.send("POST", `/${started.conversation}/turns`, {
+      start: newStart(),
+      text: "And?",
+      subject: { path: "file.txt", line },
+    });
+  await refusedAs(await bring(1), 409, "ai-turn-running");
+  await ok(await page.send("POST", `/${started.conversation}/turns/${started.turn}/stop`, {}));
+  await reader?.cancel();
+  await recordsOf(await page.stream(started));
+  const reply = await ok<AiStarted>(await bring(1));
+  assert.equal(reply.conversation, started.conversation);
+  assert.equal(ai.prompts[1], "About file.txt:1: And?");
+  await refusedAs(
+    await page.send("POST", "/none/turns", { start: newStart(), text: "?" }),
+    404,
+    "ai-conversation-gone",
+  );
+  assert.equal((await page.stream(reply)).status, 200);
 
   // Released while somebody follows: that waits for nobody, and ends it.
   await owners.release(localKey(LOCATOR));
