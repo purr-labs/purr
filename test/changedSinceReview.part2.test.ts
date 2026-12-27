@@ -882,23 +882,30 @@ void test("a line this PR removes after its file landed in the base stands out u
 });
 
 /** old.ts, reviewed at `a`, comes back from another branch as new.ts without its line 6. */
-const mergeRenamed = async (t: TestContext, prefix: string): Promise<{ s: Session; a: string }> => {
+const mergeRenamed = async (
+  t: TestContext,
+  prefix: string,
+  between?: (root: string) => void,
+): Promise<{ s: Session; a: string; mid: string }> => {
   const pr = setup(t, prefix);
   const root = pr.root;
   const body = Array.from({ length: 12 }, (_, i) => `line ${i}\n`);
   const base = pr.commit({ k: "k\n" }, "base");
   const a = pr.commit({ "old.ts": body.join("") });
   await pr.check(pr.at([base, a]), "old.ts");
+  between?.(root);
+  const mid = git(root, "rev-parse", "HEAD");
   git(root, "checkout", "-q", "-b", "side");
   // Rewritten far enough in one commit that git reads a removal and an add...
   const rewrite = pr.commit({ "old.ts": null, "new.ts": "other\n" });
   const side = pr.commit({ "new.ts": [...body.slice(0, 5), ...body.slice(6)].join("") });
-  git(root, "checkout", "-q", "--detach", a);
+  git(root, "checkout", "-q", "--detach", mid);
   const own = pr.commit({ k: "k2\n" });
   // ...while the merge, against its first parent, shows a rename.
   git(root, "-c", "user.name=t", "-c", "user.email=t@e.c", "merge", "-q", "--no-ff", "side");
   const merge = git(root, "rev-parse", "HEAD");
-  return { s: await pr.atResolved([base, a, rewrite, side, own, merge]), a };
+  const chain = [...new Set([base, a, mid, rewrite, side, own, merge])];
+  return { s: await pr.atResolved(chain), a, mid };
 };
 
 void test("a file another branch renamed is followed through the merge that takes it", async (t) => {
@@ -1071,4 +1078,128 @@ void test("another copy of a deleted line that the base added is not the deletio
     entries.flatMap((e) => e.groups.map((g) => g.rows)),
     [[right(3)]],
   );
+});
+
+/** What `f` lists on the right of the since view, for `f` reviewed at `versions[1]` and now `versions.at(-1)`. */
+const restoredRows = async (
+  t: TestContext,
+  versions: readonly [base: string, reviewed: string, head: string],
+  newBase?: string,
+): Promise<{ s: Session; a: string; rows: { side: string; start: number; end: number }[] }> => {
+  const lines = (text: string) =>
+    text
+      .split(" ")
+      .map((line) => `${line}\n`)
+      .join("");
+  const pr = setup(t, "purr-csr-restored-");
+  const base = pr.commit({ f: lines(versions[0]) }, "base");
+  const a = pr.commit({ f: lines(versions[1]) });
+  await pr.check(pr.at([base, a]), "f");
+  let s: Session;
+  if (newBase === undefined) s = pr.at([base, a, pr.commit({ f: lines(versions[2]) })]);
+  else {
+    git(pr.root, "checkout", "-q", "--detach", base);
+    const main = pr.commit({ f: lines(newBase) }, "main");
+    const head = pr.commit({ f: lines(versions[2]) });
+    const m = git(pr.root, "commit-tree", `${head}^{tree}`, "-p", a, "-p", main, "-m", "merge");
+    s = await pr.atResolved([main, a, m]);
+  }
+  const { entries } = await signalOf(s);
+  return { s, a, rows: entries.flatMap((e) => e.groups.flatMap((g) => g.rows)) };
+};
+
+void test("two like lines brought back both have to be reviewed", async (t) => {
+  const { s, a, rows } = await restoredRows(t, [
+    "send audit send log send",
+    "audit log send",
+    "send trace send done send finish",
+  ]);
+  assert.equal(rows.length, 2);
+  const markBack = async (line: number): Promise<void> => {
+    await applyReviewWrite(s, {
+      scope: `since:${a}`,
+      expectedHead: s.head,
+      changes: [{ path: "f", side: "RIGHT", start: line, end: line, on: true }],
+      mode: "shown",
+    });
+  };
+  await markBack(rows[0]!.start);
+  assert.equal((await signalOf(s)).entries.length, 1);
+  await markBack(rows[1]!.start);
+  assert.deepEqual((await signalOf(s)).entries, []);
+});
+
+void test("a line brought back stands though the base moved its other copy", async (t) => {
+  const { rows } = await restoredRows(
+    t,
+    ["send audit send log flush", "audit send log flush", "send trace log flush send"],
+    "send audit log flush send",
+  );
+  assert.equal(rows.length, 1);
+});
+
+void test("a deleted line the base rewrote into a copy of another one stands", async (t) => {
+  const { rows } = await restoredRows(
+    t,
+    ["oldSend audit send", "audit send", "send trace send done"],
+    "send audit send",
+  );
+  assert.equal(rows.length, 1);
+});
+
+void test("an empty statement brought back stands", async (t) => {
+  const { rows } = await restoredRows(t, ["if ; audit ;", "if audit ;", "if ; trace ; done"]);
+  assert.equal(rows.length, 1);
+});
+
+void test("undoing a check reports the file a merge continued it as", async (t) => {
+  const { s, a } = await mergeRenamed(t, "purr-csr-merge-undo-");
+  const check = (scope: string, path: string) =>
+    applyReviewWrite(s, {
+      scope,
+      expectedHead: scope === "head" ? s.head : scope,
+      changes: [],
+      files: [{ path, reviewed: true }],
+      mode: "shown",
+    });
+  s.state.marks = [];
+  await check("head", "new.ts");
+  await check(a, "old.ts");
+  const undone = await undoReviewWrite(s, undefined, "shown");
+  assert.deepEqual(
+    undone.views.filter((v) => v.scope === "head").map((v) => [v.path, v.reviewed]),
+    [["new.ts", true]],
+  );
+});
+
+void test("forgetting a file a merge continued forgets the acks of its earlier self", async (t) => {
+  const { s, mid } = await mergeRenamed(t, "purr-csr-merge-ack-", (root) => {
+    git(root, "update-index", "--chmod=+x", "old.ts");
+    git(root, "commit", "-q", "-m", "chmod");
+    git(root, "checkout", "-q", "-f", "HEAD");
+  });
+  await ensureScope(s, { kind: "commit", oid: mid });
+  const check = (scope: string, path: string, reviewed: boolean) =>
+    applyReviewWrite(s, {
+      scope,
+      expectedHead: scope === "head" ? s.head : scope,
+      changes: [],
+      files: [{ path, reviewed }],
+      mode: "shown",
+    });
+  await check(mid, "old.ts", true);
+  assert.equal(s.state.acks.length, 1);
+  await check("head", "new.ts", true);
+  await check("head", "new.ts", false);
+  assert.deepEqual(s.state.acks, []);
+});
+
+void test("copies the base added raise nothing when the file has not changed since the review", async (t) => {
+  // Head is the reviewed deletion on top of the new base, nothing more.
+  const { rows } = await restoredRows(
+    t,
+    ["send audit send", "top send", "top send extra send"],
+    "send audit send extra send",
+  );
+  assert.deepEqual(rows, []);
 });

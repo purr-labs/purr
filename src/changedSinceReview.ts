@@ -578,6 +578,8 @@ const compute = async (
   };
 
   interface RelatingFiles {
+    /** False when git could not answer for the since view: it says nothing then. */
+    known: boolean;
     /** The since view's file whose left side holds what was reviewed; null when none does. */
     left: { file: DiffFileInput; target: RelationTarget } | null;
     /** The one whose right side is the file at head. */
@@ -597,6 +599,7 @@ const compute = async (
         recordRelatesAtHead(inc, head, record, target) ? [{ file: info!.files[i]!, target }] : [],
       );
       return {
+        known: info !== null,
         left: relating.find(({ file }) => (file.oldBlob ?? ABSENT_BLOB) !== ABSENT_BLOB) ?? null,
         right: relating.find(({ file }) => file.status !== "removed") ?? null,
       };
@@ -700,48 +703,73 @@ const compute = async (
     return lines === null ? null : twinsIn(lines, n);
   };
 
-  /** Whether head line `n` is one `m`'s reviewed version did not hold. */
-  const newSince = async (
+  /** A blob's line numbers by text; built once per blob, since many reviews ask of one head. */
+  const placesOf = memoAsync(async (blob: string): Promise<ReadonlyMap<string, number[]>> => {
+    const places = new Map<string, number[]>();
+    ((await linesOf(blob)) ?? []).forEach((text, i) => {
+      const at = places.get(text);
+      if (at) at.push(i + 1);
+      else places.set(text, [i + 1]);
+    });
+    return places;
+  });
+
+  /** Whether the since view of `m`'s review shows head line `n` as added, as its own diff has it. */
+  const shownAdded = async (
     maps: ReturnType<typeof lineMaps>,
     m: Mark,
     H: string,
   ): Promise<(n: number) => boolean> => {
-    if (m.newBlob === ABSENT_BLOB) return () => true;
-    const toReviewed = maps.now(H, m.newBlob) ?? (await maps.get(H, m.newBlob));
-    return (n) => lineIn(toReviewed, n) === null;
+    const { known, right } = await relatingSinceFiles(m);
+    // A file the view does not list has not changed since the review.
+    if (known && !right) return () => false;
+    // Split into a removal and an add, the add has no left side.
+    const from = known ? (right?.file.oldBlob ?? ABSENT_BLOB) : m.newBlob;
+    if (from === ABSENT_BLOB) return () => true;
+    const map = maps.now(from, H) ?? (await maps.get(from, H));
+    if (map.status !== "mapped") return () => map.status === "absent";
+    return (n) => map.hunks.some((h) => n >= h.toStart && n < h.toStart + h.toCount);
   };
 
   /**
-   * Where a reviewed deletion of `m` that maps to head line `n` came back, or
-   * null when it did not: the reviewed version already held that line. A line
-   * map may pair `n` with any of several identical lines, so when another of
-   * them from the same pre-image is new, that is the one that came back.
-   * Brackets alone are too common to look past the run around `n`.
+   * Per head line in `back`, the head lines on which its return has to be
+   * looked at: none when it did not come back, `m`'s reviewed version having
+   * held it already. A line map may pair a line with any of several identical
+   * ones, so a line with copies is judged by the since view instead: every
+   * copy that view shows as added is asked for, since which one came back is
+   * unknown. The view's left side is the reviewed version with the base's
+   * later changes on it, so a copy the base added or moved is not asked for.
+   * Brackets alone are too common for that: only the run around them counts.
    */
   const cameBack = async (
     maps: ReturnType<typeof lineMaps>,
     m: Mark,
     H: string,
-  ): Promise<(n: number) => number | null> => {
-    const isNew = await newSince(maps, m, H);
-    const toOld = maps.now(H, m.oldBlob) ?? (await maps.get(H, m.oldBlob));
+    back: readonly number[],
+  ): Promise<number[][]> => {
+    if (back.length === 0 || m.newBlob === ABSENT_BLOB) return back.map((n) => [n]);
+    const toReviewed = maps.now(H, m.newBlob) ?? (await maps.get(H, m.newBlob));
+    const isNew = (n: number): boolean => lineIn(toReviewed, n) === null;
+    if (back.every(isNew)) return back.map((n) => [n]);
     const lines = (await linesOf(H)) ?? [];
-    const placesOf = new Map<string, number[]>();
-    lines.forEach((text, i) => {
-      if (isStructural(text)) return;
-      const places = placesOf.get(text);
-      if (places) places.push(i + 1);
-      else placesOf.set(text, [i + 1]);
-    });
-    return (n) => {
-      if (isNew(n)) return n;
-      const alike = placesOf.get(lines[n - 1] ?? "") ?? twinsIn(lines, n);
-      return (
-        alike
-          .filter((x) => isNew(x) && lineIn(toOld, x) !== null)
-          .toSorted((x, y) => Math.abs(x - n) - Math.abs(y - n))[0] ?? null
-      );
-    };
+    const places = placesOf.now(H) ?? (await placesOf.get(H));
+    let shown: ((n: number) => boolean) | undefined;
+    const added = new Map<string, number[]>();
+    const asked: number[][] = [];
+    for (const n of back) {
+      const text = lines[n - 1] ?? "";
+      const structural = isStructural(text);
+      const copies = structural ? [n, ...twinsIn(lines, n)] : (places.get(text) ?? []);
+      if (isNew(n)) asked.push([n]);
+      else if (copies.length < 2) asked.push([]);
+      else {
+        shown ??= await shownAdded(maps, m, H);
+        const now = (structural ? undefined : added.get(text)) ?? copies.filter(shown);
+        if (!structural) added.set(text, now);
+        asked.push(now);
+      }
+    }
+    return asked;
   };
 
   // Pass 1 (§5.4 step 1): per incarnation, the reviewed lines head took
@@ -793,10 +821,15 @@ const compute = async (
           if (map.status !== "absent") {
             const back: [number, number][] = [];
             walkRange(map.hunks, m.oldRange, (line, mapped) => back.push([line, mapped]));
-            const placeOf = back.length > 0 ? await cameBack(maps, m, H) : null;
-            for (const [line, mapped] of back) {
-              const now = placeOf?.(mapped) ?? null;
-              if (now !== null) items.push({ kind: "undone", mark: m, rank, line, now: [now] });
+            const asked = await cameBack(
+              maps,
+              m,
+              H,
+              back.map(([, mapped]) => mapped),
+            );
+            for (const [i, [line]] of back.entries()) {
+              const now = asked[i]!;
+              if (now.length > 0) items.push({ kind: "undone", mark: m, rank, line, now });
             }
             unmapped = unmappedIntervals(map.hunks, m.oldRange);
           }
@@ -868,20 +901,15 @@ const compute = async (
         continue;
       }
       if (rewrite.status !== "mapped") continue;
-      const isNew = await newSince(maps, w.mark, H);
-      const newIn = new Map<LineMapHunk, number[]>();
-      /** The head lines of a base rewrite the review had not seen; none unless head carries it whole. */
-      const newLinesOf = (h: LineMapHunk): number[] => {
-        let now = newIn.get(h);
-        if (!now) {
-          const whole = mapRange(toHead.hunks, [h.toStart, h.toStart + h.toCount - 1]);
-          now = whole.length === h.toCount ? whole.filter(isNew) : [];
-          newIn.set(h, now);
-        }
-        return now;
-      };
+      const newIn = memoAsync(async (h: LineMapHunk): Promise<number[]> => {
+        // Undone only when head carries the base's rewrite whole.
+        const whole = mapRange(toHead.hunks, [h.toStart, h.toStart + h.toCount - 1]);
+        if (whole.length !== h.toCount) return [];
+        return [...new Set((await cameBack(maps, w.mark, H, whole)).flat())];
+      });
       for (const lost of w.lines) {
         for (const gone of unmappedIntervals(toBp.hunks, lost)) {
+          const rewritten: [number, LineMapHunk][] = [];
           walkRange(toOb.hunks, gone, (line, atReviewedBase) => {
             const h = rewrite.hunks.find(
               (x) =>
@@ -889,12 +917,14 @@ const compute = async (
                 atReviewedBase >= x.fromStart &&
                 atReviewedBase < x.fromStart + x.fromCount,
             );
-            if (!h || h.toCount === 0) return;
-            const now = newLinesOf(h);
+            if (h && h.toCount > 0) rewritten.push([line, h]);
+          });
+          for (const [line, h] of rewritten) {
+            const now = newIn.now(h) ?? (await newIn.get(h));
             if (now.length > 0) {
               items.push({ kind: "undone", mark: w.mark, rank: w.rank, line, now });
             }
-          });
+          }
         }
       }
     }

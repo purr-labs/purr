@@ -16,6 +16,7 @@ import {
   sessionIncarnations,
   type Incarnations,
   type RelationTarget,
+  type RelatableRecord,
 } from "./incarnations.ts";
 import { sessionScopeOf, type Session } from "./review.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
@@ -62,15 +63,14 @@ const pathOf = (file: DiffFileInput): string => (file.path ?? file.oldPath)!;
  * another incarnation of the path.
  */
 export const ackRelates = (inc: Incarnations, ack: FileAck, target: RelationTarget): boolean =>
-  recordRelates(
-    inc,
-    {
-      path: ack.change.newPath ?? ack.change.oldPath ?? undefined,
-      markedAt: ack.markedAt ?? "",
-      identityAt: ack.identityAt,
-    },
-    target,
-  );
+  recordRelates(inc, ackRecord(ack), target);
+
+/** An ack's anchor, as relation reads it. */
+export const ackRecord = (ack: FileAck): RelatableRecord => ({
+  path: ack.change.newPath ?? ack.change.oldPath ?? undefined,
+  markedAt: ack.markedAt ?? "",
+  identityAt: ack.identityAt,
+});
 
 /**
  * The rule scopeCoverage uses to set `nothingToReview` (what countsForReview

@@ -4,9 +4,14 @@
 
 const WORD = /[\p{L}\p{N}_$]+/gu;
 const STRUCTURE = /^[\s()[\]{},;]*$/;
+const EMPTY_STATEMENT = /^[\s;]*;\s*$/;
 
-/** A blank line, or brackets and separators alone: nothing a reviewer reads on its own. */
-export const isStructural = (line: string): boolean => STRUCTURE.test(line);
+/**
+ * A blank line, or brackets and separators alone: nothing a reviewer reads on
+ * its own. A `;` by itself is a statement: it can be the whole body of an `if`.
+ */
+export const isStructural = (line: string): boolean =>
+  STRUCTURE.test(line) && !EMPTY_STATEMENT.test(line);
 
 /** A line's words; an operator alone on its line (`&&`, `!`) is one. */
 const wordsOf = (line: string): string[] =>

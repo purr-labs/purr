@@ -22,6 +22,7 @@ import type {
 } from "@purr/api-types";
 import { formatScope, HEAD_SCOPE, parseScope, type Scope } from "@purr/scope";
 import {
+  ackRecord,
   ackRelates,
   coverageCounts,
   fileReviewedAt,
@@ -39,6 +40,7 @@ import {
   fileIncarnation,
   identityAtHead,
   identityRevOf,
+  recordIdentity,
   recordRelatesAtHead,
   relationTarget,
   sessionIncarnations,
@@ -285,11 +287,13 @@ const viewsOf = async (
 
 /**
  * Reports { scope, path, reviewed, coverage } for every head and commit
- * candidate whose key is in paths. Used by Undo to report rows of restored files.
+ * candidate whose key is in paths, and for the head file a merge continued
+ * one of `records` as. Used by Undo to report rows of restored files.
  */
 const rowsForPaths = async (
   session: Session,
   paths: ReadonlySet<string>,
+  records: readonly RelatableRecord[],
   mode: WhitespaceMode,
 ): Promise<FileViewUpdate[]> => {
   if (paths.size === 0) return [];
@@ -299,10 +303,17 @@ const rowsForPaths = async (
     key: string;
     file: { additions: number; deletions: number };
   }[] = [];
+  const inc = await sessionIncarnations(session);
+  const continued = new Set<string>();
+  for (const record of records) {
+    const id = record.path && paths.has(record.path) ? recordIdentity(inc, record) : null;
+    if (id !== null) continued.add(identityAtHead(inc, session.head, id));
+  }
   const head = (await review.headShape(session)).files;
   for (const file of head) {
     const key = pathOf(file);
-    if (paths.has(key)) {
+    const id = fileIncarnation(inc, file, session);
+    if (paths.has(key) || (id !== null && continued.has(id))) {
       candidates.push({ scope: "head", scopeArg: undefined, key, file });
     }
   }
@@ -945,7 +956,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         identityAt?: string;
       }): boolean => forgotten.some((target) => forgets(record, target));
       draft.marks = draft.marks.filter((m) => !relatesToForgotten(m));
-      acks = acks.filter((a) => !forgotten.some((target) => ackRelates(inc, a, target)));
+      acks = acks.filter((a) => !forgotten.some((target) => forgets(ackRecord(a), target)));
       const kept = draftNames.filter((n) => !relatesToForgotten(n));
       if (kept.length !== draftNames.length) draftNames = kept;
     }
@@ -1382,6 +1393,7 @@ const undoReviewWriteNow = async (
   let committed = session.ledger.revision;
   let published = false;
   let paths: ReadonlySet<string> = new Set();
+  let records: readonly RelatableRecord[] = [];
   let before: CoverageRead = { coverage: new Map(), diffRead: true };
 
   if (prepared.kind === "unsafe") {
@@ -1399,6 +1411,11 @@ const undoReviewWriteNow = async (
       names: state.names ?? [],
     };
     paths = changedPathsOf(beforeRecords, prepared.restored);
+    records = [beforeRecords, prepared.restored].flatMap((set) => [
+      ...set.marks,
+      ...set.acks.map(ackRecord),
+      ...(set.names ?? []),
+    ]);
     const outcome = await session.ledger.publish({
       fields: {
         marks: prepared.restored.marks,
@@ -1423,7 +1440,7 @@ const undoReviewWriteNow = async (
       const remaining = stackDepth(key);
       const headChanges = prepared.kind === "ok" ? await headChangesSince(s, before, mode) : [];
       const location = prepared.kind === "ok" ? await locationNow(s, prepared.meta) : undefined;
-      const views = prepared.kind === "ok" ? await rowsForPaths(s, paths, mode) : [];
+      const views = prepared.kind === "ok" ? await rowsForPaths(s, paths, records, mode) : [];
       const identities: Record<string, string> = {};
       identities.head = await identityOf(s, undefined);
       for (const v of views) {
