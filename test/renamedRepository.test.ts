@@ -4,6 +4,8 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import type { MarkBatchResponse, UndoResult } from "@purr/api-types";
 
@@ -12,7 +14,7 @@ import { ghIdentity } from "./helpers/accountFakes.ts";
 import { withEnv } from "./helpers/env.ts";
 import { sessionsOf } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
-import { answerReviews } from "./helpers/multiAccountServer.ts";
+import { answerReviews, eventually } from "./helpers/multiAccountServer.ts";
 import { commitFile, initRepo, postJson, startPrServer } from "./helpers/prServer.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -135,4 +137,41 @@ void test("a review write made after the PR's repository was renamed can be undo
   const answer = (await undone.json()) as UndoResult;
   assert.equal(answer.undoTop, null);
   assert.deepEqual(sessionsOf(s.server)?.peek(s.ref)?.state.marks, []);
+});
+
+void test("an unmark GitHub has not taken stands after the PR's repository was renamed", async (t) => {
+  const { s, refresh } = await openedThenRenamed(t, "purr-renamed-viewed-");
+  const toggle = async (reviewed: boolean): Promise<void> => {
+    const res = await postJson(`${s.pr}/reviewed`, {
+      path: "file.txt",
+      commit: "head",
+      reviewed,
+      expectedHead: s.head.oid,
+    });
+    assert.equal(res.status, 200, await res.text());
+  };
+  const stateDir = process.env.PURR_STATE_DIR ?? "";
+  const record = join(stateDir, "octo__smoke__1.viewed.json");
+  await toggle(true);
+  await s.gh.idle();
+  // GitHub refuses the unmark, so it goes on showing the file Viewed; the other file was marked
+  // Viewed there.
+  s.gh.respondWhen("$input: UnmarkFileAsViewedInput!", { status: 502, body: "bad gateway" });
+  s.gh.respondAlways("viewerViewedState", viewedAnswer("VIEWED"));
+  await toggle(false);
+  await eventually(() => existsSync(record), "the unmark is owed on disk");
+  assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), {
+    version: 2,
+    owner: "U_octocat",
+    paths: ["file.txt"],
+  });
+
+  s.gh.respondAlways("$input: UnmarkFileAsViewedInput!", "{}");
+  await refresh();
+  const reviewed = (): (string | undefined)[] =>
+    (sessionsOf(s.server)?.peek(s.ref)?.state.marks ?? []).map((mark) => mark.path);
+  // One import takes both files or leaves one: with the other file's in, it has decided.
+  await eventually(() => reviewed().includes("other.txt"), "GitHub's Viewed flags are imported");
+  assert.deepEqual(reviewed(), ["other.txt"]);
+  await eventually(() => !existsSync(record), "the owed unmark is sent");
 });

@@ -136,9 +136,11 @@ export const reviewKey = (session: Session): ChangeKey => session.ledger.key;
 /**
  * What `session`'s owed-Viewed record is kept under, in memory and as its file's stem: the
  * `legacyKey` earlier versions named the file by, within one host's directory (`viewedFile`).
+ * The name its ledger was acquired by, which the pushes are queued under, not `session.repo`: a
+ * repository renamed since would leave the record where nothing looks for it.
  */
 export const viewedKey = (session: GitHubSession): string =>
-  legacyKeyOfSlug(session.repo, session.pr.number);
+  legacyKeyOfSlug(session.ledger.repo, session.ledger.number);
 
 type Shape = { status: FileStatus; path: string; oldPath?: string | null };
 
