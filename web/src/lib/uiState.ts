@@ -72,6 +72,7 @@ import {
   type StaleDays,
 } from "./prFilters.ts";
 import { isHeaderSafeId, isPrInvolvement, PROVIDER_CAPABILITY_NAMES } from "@purr/api-types";
+import type { SearchQuerySpec } from "@purr/search-query";
 
 import { clientFetch } from "./clientFetch.ts";
 import { normalizeGitHubLogins } from "@purr/github-refs";
@@ -124,6 +125,10 @@ export interface InspectorState {
   tab: InspectorTab;
 }
 
+/** Search's options over its text: a `SearchQuerySpec` without it. */
+export type SearchToggles = Readonly<Omit<SearchQuerySpec, "text">>;
+export const NO_TOGGLES: SearchToggles = { matchCase: false, wholeWord: false, regex: false };
+
 /** App-wide persisted state: display prefs, plus the open-tab session itself. */
 export interface GlobalUiState {
   /** Also mirrored to localStorage for the pre-paint snippet; this is the truth. */
@@ -157,6 +162,8 @@ export interface GlobalUiState {
   railHeight: number;
   searchMode: SearchMode;
   searchCtx: number;
+  /** Search's options, for every tab; all off at first. */
+  searchToggles?: SearchToggles;
   /** The Inspector pane's width in pixels (280–720px, default 320); replaces conversationWidth. */
   inspectorWidth: number;
   /** Seeded open/tab for a PR seen for the first time. */
@@ -698,6 +705,16 @@ const set = <T, K extends keyof T>(target: Partial<T>, key: K, value: T[K] | und
   if (value !== undefined) target[key] = value;
 };
 
+const asSearchToggles = (value: unknown): SearchToggles | undefined => {
+  if (!isRecord(value)) return undefined;
+  const { matchCase, wholeWord, regex } = value;
+  return typeof matchCase === "boolean" &&
+    typeof wholeWord === "boolean" &&
+    typeof regex === "boolean"
+    ? { matchCase, wholeWord, regex }
+    : undefined;
+};
+
 const LEGACY_REVIEW_IDS = ["approved", "changesRequested", "reviewRequired", "noReview"] as const;
 
 /** The validated global state. Absent/invalid keys are simply missing. */
@@ -722,6 +739,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "railHeight", asFiniteNumber(raw.railHeight));
   set(out, "searchMode", asGuarded(raw.searchMode, isSearchMode));
   set(out, "searchCtx", asFiniteNumber(raw.searchCtx));
+  set(out, "searchToggles", asSearchToggles(raw.searchToggles));
   const inspectorWidth =
     asFiniteNumber(raw.inspectorWidth) ?? asFiniteNumber(raw.conversationWidth);
   set(out, "inspectorWidth", inspectorWidth);

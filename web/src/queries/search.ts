@@ -23,11 +23,15 @@ import { scopedRepoApi } from "./repoRead.ts";
 import { type ReadScope } from "../lib/prRef.ts";
 import { commitTabScope } from "../lib/readScope.tsx";
 
-/** The query, mode, context, path and whitespace parameters both routes share. */
+/** The parameters both routes share: all but the revision. */
 const searchParamsOf = (p: SearchParams, head: Record<string, string> = {}): URLSearchParams => {
-  const params = new URLSearchParams({ ...head, q: p.q, mode: p.mode });
+  const params = new URLSearchParams({ ...head, q: p.query.text, mode: p.mode });
+  if (p.query.matchCase) params.set("case", "1");
+  if (p.query.wholeWord) params.set("word", "1");
+  if (p.query.regex) params.set("regex", "1");
   if (p.mode === "context") params.set("ctx", String(p.ctx));
-  if (p.path !== null) params.set("path", p.path);
+  if (p.include !== "") params.set("include", p.include);
+  if (p.exclude !== "") params.set("exclude", p.exclude);
   if (p.mode !== "repo" && p.hideWhitespace) params.set("ws", "hide");
   return params;
 };
@@ -119,7 +123,7 @@ export const useSearch = (
     if (query === null) return searchDisabledQueryOptions();
     return {
       ...query,
-      enabled: enabled && p.q.length > 0,
+      enabled: enabled && p.query.text !== "",
       placeholderData: keepPreviousData,
     };
   }, [commitScope, commitRepoPath, commitOid, commitParent, pr, snapshotId, p, enabled]);

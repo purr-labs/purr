@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import { MAX_QUERY_LENGTH } from "@purr/search-query";
+import { MAX_QUERY_LENGTH, plainQuery } from "@purr/search-query";
 
 import { conversationFind } from "../lib/conversationFind.ts";
 import { matchTexts, TextMatchError, type TextMatches } from "../lib/textMatch.ts";
@@ -85,7 +85,7 @@ beforeEach(() => resetUi({ booted: true, conversationOpen: true, scope: "head" }
 
 afterEach(() => {
   act(() => conversationFind.close());
-  conversationFind.typed("");
+  conversationFind.typed(plainQuery(""));
   vi.mocked(matchTexts).mockReset();
   vi.restoreAllMocks();
 });
@@ -175,14 +175,14 @@ describe("ConversationFindBar", () => {
     fireEvent.compositionStart(input());
     type("retryに");
     expect(input().value).toBe("retryに");
-    expect(conversationFind.getSnapshot().query).toBe("retry");
+    expect(conversationFind.getSnapshot().query).toEqual(plainQuery("retry"));
     // WebKit's keydown for the key that ends a composition doesn't say it is part of one.
     fireEvent.keyDown(input(), { key: "Enter" });
     expect(status()).toBe("1 of 2");
     fireEvent.keyDown(input(), { key: "Escape" });
     expect(bar()).toBeTruthy();
     fireEvent.compositionEnd(input());
-    expect(conversationFind.getSnapshot().query).toBe("retryに");
+    expect(conversationFind.getSnapshot().query).toEqual(plainQuery("retryに"));
     await waitFor(() => expect(status()).toBe("No matches"));
     expect(within(bar()).getByRole("status").title).toBe("No matches");
   });

@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { flakyGit } from "./helpers/flakyGit.ts";
 import { execFileSync } from "node:child_process";
@@ -15,8 +15,6 @@ import {
   parseCtx,
   parseMode,
   parseQuery,
-  parseSearchPath,
-  pathMatches,
   runSearch,
   scopePathsOf,
   openMatching,
@@ -26,22 +24,28 @@ import {
 } from "../src/diffSearch.ts";
 import { grepAtRev, parseDiff, rawDiffOrNull } from "../src/git.ts";
 import { withEnv } from "./helpers/env.ts";
+import { recordGitLaunches } from "./helpers/gitSpawnLog.ts";
 import type { DiffFile } from "@purr/api-types";
-import { MAX_QUERY_LENGTH } from "@purr/search-query";
-import { matchSpans } from "@purr/search-query";
+import {
+  literalPathPattern,
+  matchSpans,
+  MAX_QUERY_LENGTH,
+  plainQuery,
+  type SearchQuerySpec,
+} from "@purr/search-query";
 
-/** The first match of query `raw` in `text`, as the shared query language reads it. */
-const firstMatch = (raw: string, text: string) =>
-  matchSpans(parseQuery(raw).query, text, 1)[0] ?? null;
+/** The first match of `query` in `text`, as the shared query language reads it. */
+const firstMatch = (query: string | SearchQuerySpec, text: string) =>
+  matchSpans(parseQuery(query).query, text, 1)[0] ?? null;
 
-/** `searchDiff`'s results for query `raw`, matched the way a search matches them. */
+/** `searchDiff`'s results for `query`, matched the way a search matches them. */
 const diffResults = async (
   files: DiffFile[],
-  raw: string,
+  query: string | SearchQuerySpec,
   mode: "diff" | "context",
   ctx: number,
 ) => {
-  const matching = openMatching(parseQuery(raw));
+  const matching = openMatching(parseQuery(query));
   try {
     return (await searchDiff(files, matching, mode, ctx)).results;
   } finally {
@@ -49,9 +53,9 @@ const diffResults = async (
   }
 };
 
-/** `searchRepo` for query `raw`, matched the way a search matches it. */
-const repoSearch = async (raw: string, scope: { rev: string; dir: string }) => {
-  const parsed = parseQuery(raw);
+/** `searchRepo` for `query`, matched the way a search matches it. */
+const repoSearch = async (query: string | SearchQuerySpec, scope: { rev: string; dir: string }) => {
+  const parsed = parseQuery(query);
   const matching = openMatching(parsed);
   try {
     return await searchRepo(parsed, matching, scope);
@@ -113,32 +117,6 @@ void test("parseCtx defaults and validates its bounds", () => {
   assert.throws(() => parseCtx(String(MAX_CONTEXT + 1)), SearchQueryError);
   assert.throws(() => parseCtx("3.5"), SearchQueryError);
   assert.throws(() => parseCtx("abc"), SearchQueryError);
-});
-
-void test("parseSearchPath reads one trailing slash as a folder", () => {
-  assert.deepEqual(parseSearchPath("src/app/"), { path: "src/app", folder: true });
-  assert.deepEqual(parseSearchPath("src/app/x.ts"), { path: "src/app/x.ts", folder: false });
-  assert.deepEqual(parseSearchPath("/src/app/"), { path: "src/app", folder: true });
-  assert.equal(parseSearchPath(null), null);
-  assert.equal(parseSearchPath(""), null);
-});
-
-void test("parseSearchPath rejects empty, dot and dot-dot segments", () => {
-  for (const bad of ["/", "src//app/", "src/app//", "./src", "src/./app", "src/../x", "a\0b"]) {
-    assert.throws(() => parseSearchPath(bad), SearchQueryError, bad);
-  }
-});
-
-void test("pathMatches: a folder matches at a segment boundary only", () => {
-  const folder = { path: "src/app", folder: true };
-  assert.equal(pathMatches("src/app/x.ts", folder), true);
-  assert.equal(pathMatches("src/app/deep/y.ts", folder), true);
-  assert.equal(pathMatches("src/apple.ts", folder), false);
-  assert.equal(pathMatches("src/app", folder), true);
-  assert.equal(pathMatches(null, folder), false);
-  const file = { path: "src/app/x.ts", folder: false };
-  assert.equal(pathMatches("src/app/x.ts", file), true);
-  assert.equal(pathMatches("src/app/x.tsx", file), false);
 });
 
 /* ---------------------------------------------------------- searchDiff */
@@ -435,12 +413,12 @@ const TRICKY_QUERIES = [
 ];
 
 /** Every line of `root`'s files a query matches, by a plain JS scan: the answer searchRepo must give. */
-const jsScan = (files: Record<string, string>, raw: string): string[] => {
+const jsScan = (files: Record<string, string>, query: string | SearchQuerySpec): string[] => {
   return Object.entries(files).flatMap(([path, content]) =>
     content
       .split("\n")
       .slice(0, -1)
-      .flatMap((text, i) => (firstMatch(raw, text) ? [`${path}:${i + 1}`] : [])),
+      .flatMap((text, i) => (firstMatch(query, text) ? [`${path}:${i + 1}`] : [])),
   );
 };
 
@@ -510,13 +488,63 @@ void test("searchRepo finds exactly what a JS scan finds, for every query", asyn
   }
 });
 
+void test("searchRepo finds exactly what a JS scan finds, with every combination of options", async (t) => {
+  const root = tmpDir(t, "purr-grep-options-");
+  shell(root, "git init -q -b main");
+  const files = { "tricky.txt": `${TRICKY_LINES.join("\n")}\n` };
+  writeFileSync(join(root, "tricky.txt"), files["tricky.txt"]);
+  const rev = commitAll(root);
+  const texts = [
+    "kelvin",
+    "Kelvin",
+    "foo",
+    "CAFÉ",
+    "café",
+    "getname|foo",
+    "/foo/",
+    "/CAFÉ/i",
+    "ab",
+  ];
+  for (const text of [...texts, "😀", "[ab]+c", String.raw`(ab)\1`, "(paren)"]) {
+    for (let bits = 0; bits < 8; bits++) {
+      const spec: SearchQuerySpec = {
+        text,
+        matchCase: (bits & 1) !== 0,
+        wholeWord: (bits & 2) !== 0,
+        regex: (bits & 4) !== 0,
+      };
+      const { results } = await repoSearch(spec, { rev, dir: root });
+      assert.deepEqual(
+        results.map((r) => `${r.path}:${r.line}`),
+        jsScan(files, spec),
+        JSON.stringify(spec),
+      );
+    }
+  }
+});
+
+void test("a query's options reach the matching of a diff, in the worker and out of it", async () => {
+  const [file] = parseDiff(
+    "diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1,3 @@\n+foobar\n+Foo\n+foo\n",
+  );
+  const lines = async (options: Partial<SearchQuerySpec>) =>
+    (await diffResults([file!], { ...plainQuery("foo"), ...options }, "diff", 0)).map(
+      (r) => r.line,
+    );
+  for (const regex of [false, true]) {
+    assert.deepEqual(await lines({ regex }), [1, 2, 3]);
+    assert.deepEqual(await lines({ regex, matchCase: true }), [1, 3]);
+    assert.deepEqual(await lines({ regex, wholeWord: true }), [2, 3]);
+    assert.deepEqual(await lines({ regex, matchCase: true, wholeWord: true }), [3]);
+  }
+});
+
 void test("runSearch answers the revisions it searched", async (t) => {
   const { root, base, head } = buildFixture(t);
   const response = await runSearch(gitSources(base, head, root), {
     q: "before",
     mode: "diff",
     ctx: null,
-    path: null,
   });
   assert.deepEqual(response.revs, { left: base, right: head });
 });
@@ -527,7 +555,6 @@ void test("runSearch mode=repo flags whether each hit's file is in the scope's d
     q: "const",
     mode: "repo",
     ctx: null,
-    path: null,
   });
   const touched = results.find((r) => r.path === "touched.ts");
   const untouched = results.find((r) => r.path === "untouched.ts");
@@ -551,7 +578,6 @@ void test("runSearch mode=repo still returns grep matches without blobs when blo
     q: "const",
     mode: "repo",
     ctx: null,
-    path: null,
   });
   assert.equal(results.length, 3);
   const touched = results.find((r) => r.path === "touched.ts");
@@ -568,7 +594,6 @@ void test("runSearch mode=repo marks matches on lines the scope's diff adds", as
     q: "const",
     mode: "repo",
     ctx: null,
-    path: null,
   });
   const at = (path: string, line: number) =>
     results.find((r) => r.path === path && r.line === line);
@@ -586,12 +611,12 @@ void test("runSearch mode=repo still returns matches, unmarked, when the diff ca
       throw new Error("git diff failed");
     },
   };
-  const { results } = await runSearch(sources, { q: "const", mode: "repo", ctx: null, path: null });
+  const { results } = await runSearch(sources, { q: "const", mode: "repo", ctx: null });
   assert.equal(results.length, 3);
   assert.ok(results.every((r) => r.added === undefined));
 });
 
-void test("runSearch filters every mode by path, renames by either name", async (t) => {
+void test("runSearch filters every mode by file, renames by either name", async (t) => {
   const root = tmpDir(t, "purr-diffsearch-path-");
   const commit = (m: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${m}'`);
@@ -608,29 +633,294 @@ void test("runSearch filters every mode by path, renames by either name", async 
   commit("head");
   const head = shell(root, "git rev-parse HEAD").trim();
   const sources = gitSources(base, head, root);
-  const diff = await runSearch(sources, { q: "word", mode: "diff", ctx: null, path: "src/app/" });
+  const diff = await runSearch(sources, {
+    q: "word",
+    mode: "diff",
+    ctx: null,
+    include: "./src/app/",
+  });
   assert.deepEqual([...new Set(diff.results.map((r) => r.path))], ["lib/new.ts"]);
   const apple = await runSearch(sources, {
     q: "word",
     mode: "diff",
     ctx: null,
-    path: "src/apple.ts",
+    include: "./src/apple.ts",
   });
   assert.deepEqual([...new Set(apple.results.map((r) => r.path))], ["src/apple.ts"]);
-  const repo = await runSearch(sources, { q: "word", mode: "repo", ctx: null, path: "src/" });
+  const repo = await runSearch(sources, { q: "word", mode: "repo", ctx: null, include: "./src/" });
   assert.deepEqual(
     repo.results.map((r) => r.path),
+    ["lib/new.ts", "src/apple.ts"],
+  );
+  const file = await runSearch(sources, {
+    q: "word",
+    mode: "repo",
+    ctx: null,
+    include: "./src/apple.ts",
+  });
+  assert.deepEqual(
+    file.results.map((r) => r.path),
     ["src/apple.ts"],
   );
 });
 
-void test("runSearch rejects a bad path before touching git", async (t) => {
-  const { root, base, head } = buildFixture(t);
-  await assert.rejects(
-    () =>
-      runSearch(gitSources(base, head, root), { q: "x", mode: "diff", ctx: null, path: "a//b" }),
-    SearchQueryError,
+void test("runSearch mode=repo includes and excludes a renamed file by either name", async (t) => {
+  const root = tmpDir(t, "purr-diffsearch-rename-");
+  shell(root, "git init -q -b main && mkdir -p src/app lib");
+  const keep = Array.from({ length: 10 }, (_, i) => `const keep${i} = 1;`).join("\n");
+  writeFileSync(join(root, "src/app/old.ts"), `${keep}\nconst word = 1;\n`);
+  writeFileSync(join(root, "lib/other.ts"), "const word = 0;\n");
+  const before = commitAll(root);
+  shell(root, "git mv src/app/old.ts lib/new.ts");
+  const after = commitAll(root);
+
+  const paths = async (
+    [base, head]: [string, string],
+    filter: { include?: string; exclude?: string },
+  ): Promise<string[]> => {
+    const { results, total } = await runSearch(gitSources(base, head, root), {
+      q: "word",
+      mode: "repo",
+      ctx: null,
+      ...filter,
+    });
+    assert.equal(total, results.length);
+    return results.map((r) => r.path);
+  };
+  const out: [string, string] = [before, after];
+  assert.deepEqual(await paths(out, { include: "src/app/" }), ["lib/new.ts"]);
+  assert.deepEqual(await paths(out, { exclude: "src/app/" }), ["lib/other.ts"]);
+  const back: [string, string] = [after, before];
+  assert.deepEqual(await paths(back, { include: "lib/new.ts" }), ["src/app/old.ts"]);
+  assert.deepEqual(await paths(back, { exclude: "lib/new.ts" }), ["lib/other.ts"]);
+  assert.deepEqual(await paths(back, { include: "src/app/" }), ["src/app/old.ts"]);
+});
+
+/** Runs a whole-tree search; also answers the paths it had git read (null: every file). */
+const narrowedSearch = async (
+  launches: ReturnType<typeof recordGitLaunches>,
+  sources: SearchSources,
+  filter: { include?: string; exclude?: string },
+) => {
+  const from = launches.length;
+  const { results, total } = await runSearch(sources, {
+    q: "word",
+    mode: "repo",
+    ctx: null,
+    ...filter,
+  });
+  const greps = launches.slice(from).filter(({ args }) => args.includes("grep"));
+  assert.equal(greps.length, 1);
+  const { args } = greps[0]!;
+  const end = args.indexOf("--");
+  return {
+    found: results.map((r) => `${r.path}:${r.line}`),
+    total,
+    paths: end === -1 ? null : args.slice(end + 1).toSorted(),
+  };
+};
+
+void test("runSearch mode=repo has git read only the files a literal Include names", async (t) => {
+  const root = tmpDir(t, "purr-diffsearch-narrow-");
+  shell(root, "git init -q -b main && mkdir -p src/app lib 'a[b]' ab");
+  const keep = (name: string) =>
+    Array.from({ length: 10 }, (_, i) => `const ${name}${i} = 1;`).join("\n");
+  writeFileSync(join(root, "src/app/out.ts"), `${keep("out")}\nword\n`);
+  writeFileSync(join(root, "lib/in.ts"), `${keep("in")}\nword\n`);
+  writeFileSync(join(root, "src/app/stay.ts"), "word\n");
+  writeFileSync(join(root, "a[b]/*.ts"), "word\n");
+  writeFileSync(join(root, "ab/x.ts"), "word\n");
+  const base = commitAll(root);
+  shell(root, "git mv src/app/out.ts lib/out.ts && git mv lib/in.ts src/app/in.ts");
+  const head = commitAll(root);
+  const sources = gitSources(base, head, root);
+  const launches = recordGitLaunches(t);
+  const search = (filter: Parameters<typeof narrowedSearch>[2]) =>
+    narrowedSearch(launches, sources, filter);
+  const literal = (...paths: string[]) => paths.map((path) => `:(literal)${path}`);
+
+  const file = { found: ["src/app/stay.ts:1"], total: 1, paths: literal("src/app/stay.ts") };
+  assert.deepEqual(await search({ include: "./src/app/stay.ts" }), file);
+  // A folder: also what was renamed out of it, by its name now.
+  const folder = {
+    found: ["lib/out.ts:11", "src/app/in.ts:11", "src/app/stay.ts:1"],
+    total: 3,
+    paths: literal("lib/out.ts", "src/app"),
+  };
+  assert.deepEqual(await search({ include: "./src/app/" }), folder);
+  assert.deepEqual(await search({ include: "src/app" }), folder);
+  assert.deepEqual(await search({ include: "./src/app/", exclude: "*n.ts" }), {
+    found: ["lib/out.ts:11", "src/app/stay.ts:1"],
+    total: 2,
+    paths: literal("lib/out.ts", "src/app"),
+  });
+  // Names git would otherwise read as patterns.
+  for (const path of ["a[b]/", "a[b]/*.ts"]) {
+    assert.deepEqual(await search({ include: literalPathPattern(path) }), {
+      found: ["a[b]/*.ts:1"],
+      total: 1,
+      paths: literal(path.replace(/\/$/, "")),
+    });
+  }
+  assert.deepEqual(
+    (await search({ include: "./{ab,lib}/" })).paths,
+    literal("ab", "lib", "src/app/in.ts"),
   );
+  // Anything that isn't one anchored path reads the whole tree.
+  for (const include of ["", "./", "ab", "ab/", "./ab, *.md", "./ab/*", "./ab, ./a[b]"]) {
+    assert.equal((await search({ include })).paths, null, include);
+  }
+  assert.equal((await search({ exclude: "./ab" })).paths, null);
+  // A name git may not read as we wrote it.
+  for (const include of ["./ab/x.ts,./\0", "./ab/x.ts,./\uFFFD", "./ab/x.ts,./e\u0301"]) {
+    const { found, paths } = await search({ include });
+    assert.deepEqual({ found, paths }, { found: ["ab/x.ts:1"], paths: null });
+  }
+});
+
+void test("runSearch mode=repo reads the whole tree when the names to narrow to are too many", async (t) => {
+  const root = tmpDir(t, "purr-diffsearch-narrow-many-");
+  shell(root, "git init -q -b main && mkdir old");
+  for (let i = 0; i < 80; i++) writeFileSync(join(root, `old/${i}`), `word ${i}\n`);
+  const base = commitAll(root);
+  shell(root, `git mv old ${"n".repeat(100)}`);
+  const head = commitAll(root);
+  const { total, paths } = await narrowedSearch(
+    recordGitLaunches(t),
+    gitSources(base, head, root),
+    { include: "./old/" },
+  );
+  assert.deepEqual({ total, paths }, { total: 80, paths: null });
+});
+
+void test("narrowing what git reads never changes what a search finds", async (t) => {
+  let seed = 23;
+  const random = (): number => {
+    seed = (seed * 1103515245 + 12345) % 2 ** 31;
+    return seed / 2 ** 31;
+  };
+  const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+  const names = ["a", "b", "a b ", "[a]", "*", "{a,b}", "!a", "\\a", ":a", "é"];
+  const randomPath = (): string =>
+    Array.from({ length: 1 + Math.floor(random() * 3) }, () => pick(names)).join("/");
+  const launches = recordGitLaunches(t);
+  let narrowed = 0;
+  let renamed = 0;
+  for (let tree = 0; tree < 6; tree++) {
+    const root = tmpDir(t, "purr-diffsearch-narrow-random-");
+    shell(root, "git init -q -b main");
+    const write = (path: string, text: string): boolean => {
+      try {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), text, { flag: "wx" });
+        return true;
+      } catch {
+        return false; // a file stands where this path needs a folder, or the reverse
+      }
+    };
+    const files = Array.from({ length: 25 }, () => randomPath()).filter((path, i) =>
+      write(path, `${Array.from({ length: 8 }, (_, n) => `line ${i} ${n}`).join("\n")}\nword\n`),
+    );
+    const base = commitAll(root);
+    for (const file of files.filter(() => random() < 0.4)) {
+      const text = readFileSync(join(root, file), "utf8");
+      const to = randomPath();
+      if (write(to, text)) {
+        rmSync(join(root, file));
+        renamed += 1;
+      }
+    }
+    const head = commitAll(root);
+    const sources = gitSources(base, head, root);
+    for (let i = 0; i < 25; i++) {
+      const entries = Array.from({ length: 1 + Math.floor(random() * 3) }, () =>
+        literalPathPattern(pick([pick(files), randomPath(), `${randomPath()}/`])),
+      );
+      const include = entries.join(", ");
+      const exclude = random() < 0.3 ? literalPathPattern(randomPath()) : "";
+      const narrow = await narrowedSearch(launches, sources, { include, exclude });
+      // A pattern that matches no file here, but isn't a literal path.
+      const whole = await narrowedSearch(launches, sources, {
+        include: `${include}, none*`,
+        exclude,
+      });
+      const label = JSON.stringify({ include, exclude, files });
+      assert.notEqual(narrow.paths, null, label);
+      assert.equal(whole.paths, null, label);
+      assert.deepEqual(narrow.found, whole.found, label);
+      assert.equal(narrow.total, whole.total, label);
+      if (narrow.total > 0) narrowed += 1;
+    }
+  }
+  assert.ok(narrowed > 40 && renamed > 10, `${narrowed} searches found lines, ${renamed} renames`);
+});
+
+void test("runSearch filters files before it counts and caps, in every mode", async (t) => {
+  const root = tmpDir(t, "purr-diffsearch-filter-cap-");
+  shell(root, "git init -q -b main && mkdir -p gen src");
+  writeFileSync(join(root, "gen/a.ts"), "");
+  writeFileSync(join(root, "src/b.ts"), "");
+  const base = commitAll(root);
+  const many = Array.from({ length: MAX_RESULTS + 100 }, (_, i) => `const word${i} = 1;`);
+  writeFileSync(join(root, "gen/a.ts"), `${many.join("\n")}\n`);
+  writeFileSync(join(root, "src/b.ts"), "const word = 1;\n");
+  const head = commitAll(root);
+  for (const mode of ["diff", "context", "repo"]) {
+    for (const filter of [{ include: "src" }, { exclude: "gen" }]) {
+      const { results, total } = await runSearch(gitSources(base, head, root), {
+        q: "word",
+        mode,
+        ctx: null,
+        ...filter,
+      });
+      const label = `${mode} ${JSON.stringify(filter)}`;
+      assert.deepEqual(
+        results.map((r) => r.path),
+        ["src/b.ts"],
+        label,
+      );
+      assert.equal(total, 1, label);
+    }
+  }
+});
+
+void test("runSearch rejects a malformed pattern before touching git", async () => {
+  const untouched = async (): Promise<never> => assert.fail("read a diff");
+  const sources: SearchSources = {
+    left: "none",
+    right: "none",
+    changedFiles: untouched,
+    contextFiles: untouched,
+    scopePaths: untouched,
+  };
+  for (const mode of ["diff", "context", "repo"]) {
+    for (const filter of [{ include: "{a,b" }, { exclude: "[" }]) {
+      await assert.rejects(
+        () => runSearch(sources, { q: "x", mode, ctx: null, ...filter }),
+        SearchQueryError,
+      );
+    }
+  }
+});
+
+void test("runSearch takes a filled-in path full of pattern characters literally", async (t) => {
+  const root = tmpDir(t, "purr-diffsearch-literal-");
+  shell(root, "git init -q -b main && mkdir -p 'app/[slug]' app/s");
+  writeFileSync(join(root, "app/[slug]/a,{b}.ts"), "const word = 1;\n");
+  writeFileSync(join(root, "app/s/a,{b}.ts"), "const word = 1;\n");
+  const rev = commitAll(root);
+  for (const path of ["app/[slug]/", "app/[slug]/a,{b}.ts"]) {
+    const { results } = await runSearch(gitSources(rev, rev, root), {
+      q: "word",
+      mode: "repo",
+      ctx: null,
+      include: literalPathPattern(path),
+    });
+    assert.deepEqual(
+      results.map((r) => r.path),
+      ["app/[slug]/a,{b}.ts"],
+    );
+  }
 });
 
 void test("runSearch mode=diff finds only the changed line, scoped to base..head", async (t) => {
@@ -639,7 +929,6 @@ void test("runSearch mode=diff finds only the changed line, scoped to base..head
     q: "before",
     mode: "diff",
     ctx: null,
-    path: null,
   });
   assert.equal(total, results.length);
   assert.deepEqual(
@@ -654,7 +943,6 @@ void test("runSearch mode=context also reaches an adjacent unchanged line", asyn
     q: "keepme",
     mode: "context",
     ctx: "3",
-    path: null,
   });
   assert.deepEqual(
     results.map((r) => [r.path, r.kind]),
@@ -668,7 +956,6 @@ void test("runSearch mode=repo finds a match git grep sees, even in an untouched
     q: "REPO_ONLY_TOKEN",
     mode: "repo",
     ctx: null,
-    path: null,
   });
   assert.deepEqual(
     results.map((r) => [r.path, r.line, r.kind, r.side]),
@@ -682,7 +969,6 @@ void test("runSearch mode=repo supports a /regex/ query", async (t) => {
     q: "/REPO_.*_TOKEN/",
     mode: "repo",
     ctx: null,
-    path: null,
   });
   assert.equal(results.length, 1);
   assert.equal(results[0]?.path, "untouched.ts");
@@ -698,7 +984,6 @@ void test("runSearch mode=repo finds /\\d+/ in files outside the diff, highlight
     q: "/\\d+/",
     mode: "repo",
     ctx: null,
-    path: null,
   });
   const match = results.find((r) => r.path === "untouched.ts");
   assert.ok(match, "REPO_ONLY_TOKEN = 42 should match /\\d+/");
@@ -718,7 +1003,6 @@ void test("runSearch mode=repo rejects an invalid JS regex with a SearchQueryErr
         q: "/(unclosed/",
         mode: "repo",
         ctx: null,
-        path: null,
       }),
     SearchQueryError,
   );
@@ -728,15 +1012,15 @@ void test("runSearch rejects bad params before touching git", async (t) => {
   const { root, base, head } = buildFixture(t);
   const sources = gitSources(base, head, root);
   await assert.rejects(
-    () => runSearch(sources, { q: null, mode: "diff", ctx: null, path: null }),
+    () => runSearch(sources, { q: null, mode: "diff", ctx: null }),
     SearchQueryError,
   );
   await assert.rejects(
-    () => runSearch(sources, { q: "x", mode: "bogus", ctx: null, path: null }),
+    () => runSearch(sources, { q: "x", mode: "bogus", ctx: null }),
     SearchQueryError,
   );
   await assert.rejects(
-    () => runSearch(sources, { q: "x", mode: "diff", ctx: "-1", path: null }),
+    () => runSearch(sources, { q: "x", mode: "diff", ctx: "-1" }),
     SearchQueryError,
   );
 });
@@ -759,7 +1043,6 @@ void test("runSearch caps results at MAX_RESULTS and flags truncation", async (t
     q: "capword",
     mode: "diff",
     ctx: null,
-    path: null,
   });
   assert.equal(results.length, MAX_RESULTS);
   assert.equal(total, MAX_RESULTS + 50);
@@ -776,7 +1059,6 @@ void test("runSearch mode=diff throws when git diff fails", async (t: TestContex
         q: "before",
         mode: "diff",
         ctx: null,
-        path: null,
       }),
     /git diff failed/i,
   );
@@ -796,7 +1078,6 @@ void test("runSearch mode=repo regex honors case sensitivity: /Foo/ vs /Foo/i", 
     q: "/Foo/",
     mode: "repo",
     ctx: null,
-    path: null,
   });
   assert.equal(sensitive.results.length, 0);
 
@@ -804,7 +1085,6 @@ void test("runSearch mode=repo regex honors case sensitivity: /Foo/ vs /Foo/i", 
     q: "/Foo/i",
     mode: "repo",
     ctx: null,
-    path: null,
   });
   assert.equal(insensitive.results.length, 1);
   assert.equal(insensitive.results[0]?.text, "only lowercase foo here");

@@ -1,7 +1,11 @@
 import type { SearchMode, SessionPayload } from "@purr/api-types";
-import type { QueryProblem } from "@purr/search-query";
+import {
+  pathPatternProblemText,
+  type PathPatternProblem,
+  type QueryProblem,
+} from "@purr/search-query";
+import { ApiError } from "../api.ts";
 import { sessionHasCommit, sinceScopeOf } from "./scope.ts";
-import type { DirNode, TreeNode } from "./tree.ts";
 
 export const LINE_LABELS: Record<SearchMode, string> = {
   diff: "Changed lines",
@@ -15,63 +19,6 @@ export const MODES = Object.keys(LINE_LABELS) as SearchMode[];
 /** The search path the view implies: its folder, or its file; none at the root. */
 export const viewSearchPath = (path: string | null, dir: string | null): string | null =>
   dir !== null ? (dir === "" ? null : `${dir}/`) : path;
-
-/** `src/app/x.ts` → [`src/app/`, `src/`]; `src/app/` → [`src/`]. Nearest first. */
-export const ancestorsOf = (searchPath: string): string[] => {
-  const parts = searchPath.replace(/\/$/, "").split("/");
-  const out: string[] = [];
-  for (let n = parts.length - 1; n >= 1; n--) out.push(`${parts.slice(0, n).join("/")}/`);
-  return out;
-};
-
-const dirs = (nodes: TreeNode[]): DirNode[] => nodes.flatMap((n) => (n.kind === "dir" ? [n] : []));
-
-/**
- * The folders the sidebar's own tree shows directly under `folder` ("" = the
- * root). `buildTree` compresses a single-child chain into one node keyed by
- * its full path ("src/app"), so a folder that only a chain passes through
- * ("src") lists that chain's node, and the root lists the chain, as the
- * sidebar does.
- */
-export const subfoldersOf = (tree: TreeNode[], folder: string): string[] => {
-  let level = dirs(tree);
-  if (folder !== "") {
-    for (;;) {
-      const exact = level.find((n) => n.key === folder);
-      if (exact) {
-        level = dirs(exact.children);
-        break;
-      }
-      const through = level.filter((n) => n.key.startsWith(`${folder}/`));
-      if (through.length > 0) {
-        level = through;
-        break;
-      }
-      const parent = level.find((n) => folder.startsWith(`${n.key}/`));
-      if (!parent) return [];
-      level = dirs(parent.children);
-    }
-  }
-  return level.map((n) => `${n.key}/`);
-};
-
-/** The folder a search path names: itself for a folder (`src/app/` → `src/app`), a file's parent, "" for the root or no path. */
-export const folderOf = (searchPath: string | null): string => {
-  if (searchPath === null) return "";
-  if (searchPath.endsWith("/")) return searchPath.slice(0, -1);
-  const slash = searchPath.lastIndexOf("/");
-  return slash === -1 ? "" : searchPath.slice(0, slash);
-};
-
-/**
- * The path crumb's menu: the path's ancestors, nearest first, then "All files" (null),
- * then the folders directly under its folder in the sidebar's own tree. With no path,
- * only the root's folders.
- */
-export const pathMenuEntries = (tree: TreeNode[], searchPath: string | null): (string | null)[] => [
-  ...(searchPath === null ? [] : [...ancestorsOf(searchPath), null]),
-  ...subfoldersOf(tree, folderOf(searchPath)),
-];
 
 /**
  * The revision crumb's menu: the view's own scope first when no other entry names it
@@ -93,17 +40,24 @@ export const revisionMenuEntries = (
   ];
 };
 
-/** "changed lines · All changes · src/app/": the three axes a search ran over. */
+/** The most of a file filter a summary repeats: the field shows it all. */
+const MAX_FILTER_LABEL = 60;
+
+const filterLabel = (filter: string): string =>
+  filter.length > MAX_FILTER_LABEL ? `${filter.slice(0, MAX_FILTER_LABEL - 1)}…` : filter;
+
+/** "changed lines · All changes · src/app/ · not *.md": the axes a search ran over. */
 export const axesLabel = (
   mode: SearchMode,
   ctx: number,
   revisionLabel: string,
-  searchPath: string | null,
+  { include, exclude }: { include: string; exclude: string },
 ): string =>
   [
     `${LINE_LABELS[mode].toLowerCase()}${mode === "context" ? ` ±${ctx}` : ""}`,
     revisionLabel,
-    ...(searchPath === null ? [] : [searchPath]),
+    ...(include === "" ? [] : [filterLabel(include)]),
+    ...(exclude === "" ? [] : [`not ${filterLabel(exclude)}`]),
   ].join(" · ");
 
 /**
@@ -123,9 +77,31 @@ export const queryProblemText = (
         hint: "Search for text within a single line.",
       };
 
+/** What search says of why it can't run, or was refused. */
+export interface SearchRefusal {
+  readonly sentence: string;
+  readonly hint?: string;
+}
+
+const asSentence = (reason: string): string => reason.charAt(0).toUpperCase() + reason.slice(1);
+
+/** A malformed file pattern, as search refuses it. */
+export const pathProblemRefusal = (problem: PathPatternProblem): SearchRefusal => ({
+  sentence: asSentence(pathPatternProblemText({ ...problem, entry: filterLabel(problem.entry) })),
+});
+
+/**
+ * The reason the server gave for refusing a search (a 400: more file patterns than it matches);
+ * null for any other failure.
+ */
+export const serverRefusal = (error: unknown): SearchRefusal | null =>
+  error instanceof ApiError && error.status === 400
+    ? { sentence: asSentence(error.message) }
+    : null;
+
 /** What a search that ran out of time adds: it stopped, and what might let it finish. */
 export const TIMED_OUT_NOTE = "the regex took too long, so the search stopped";
-const TIMED_OUT_HINT = "a simpler regex or a folder may let it finish";
+const TIMED_OUT_HINT = "a simpler regex, or fewer files under Files…, may let it finish";
 
 /**
  * The summary line over a result list: `shown` of `total` matches, all of them unless
@@ -140,9 +116,7 @@ export const summaryText = (
   const count = `${total} match${total === 1 ? "" : "es"}`;
   const capped = total > shown ? ` — showing the first ${shown}` : "";
   if (timedOut) return `${count} before ${TIMED_OUT_NOTE}${capped} · ${axes} · ${TIMED_OUT_HINT}`;
-  return capped
-    ? `${count}${capped} · ${axes} · narrow it with a folder or a /regex/`
-    : `${count} · ${axes}`;
+  return capped ? `${count}${capped} · ${axes} · narrow it with Files…` : `${count} · ${axes}`;
 };
 
 /** The empty state's line: no matches, or none before the search ran out of time. */
@@ -161,15 +135,15 @@ export type SearchStatus = "idle" | "unsearchable" | "searching" | "failed" | "e
  */
 export const searchStatus = (s: {
   query: string;
-  /** The query can't be searched (`queryProblem`), so it never was. */
+  /** The query (`queryProblem`) or a file pattern can't be searched, or the server refused it. */
   unsearchable: boolean;
   isError: boolean;
   isPending: boolean;
   stale: boolean;
   resultCount: number;
 }): SearchStatus => {
-  if (s.query === "") return "idle";
   if (s.unsearchable) return "unsearchable";
+  if (s.query === "") return "idle";
   if (s.isError) return "failed";
   if (s.stale || s.isPending) return "searching";
   return s.resultCount === 0 ? "empty" : "results";

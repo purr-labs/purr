@@ -416,7 +416,13 @@ describe("restoring the saved session", () => {
 
   it("restores global display prefs alongside the session", async () => {
     const { useUi } = await bootStore({
-      global: { view: "split", wrap: false, treeView: true, searchCtx: 9 },
+      global: {
+        view: "split",
+        wrap: false,
+        treeView: true,
+        searchCtx: 9,
+        searchToggles: { matchCase: true, wholeWord: false, regex: true },
+      },
       prs: {},
       session: {},
     });
@@ -425,6 +431,7 @@ describe("restoring the saved session", () => {
     expect(state.wrap).toBe(false);
     expect(state.treeView).toBe(true);
     expect(state.searchCtx).toBe(9);
+    expect(state.searchToggles).toEqual({ matchCase: true, wholeWord: false, regex: true });
   });
 });
 

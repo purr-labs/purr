@@ -1,4 +1,4 @@
-// Runs a `/regex/` search query's matching in a worker, against a deadline.
+// Runs a regex search query's matching in a worker, against a deadline.
 //
 // Why a worker (AGENTS.md §7): a JS regex can backtrack catastrophically, and
 // `RegExp` has no way to stop a match once it has started. Run on the server's
@@ -18,7 +18,7 @@
 // search.
 import { Worker } from "node:worker_threads";
 
-import type { MatchSpan } from "@purr/search-query";
+import type { MatchSpan, SearchQuerySpec } from "@purr/search-query";
 import type { RegexSearchJob, RegexSearchReply } from "./regexSearchWorker.ts";
 
 /** How long one regex search may match before it stops with what it found. */
@@ -49,7 +49,7 @@ export interface RegexMatcher {
 
 export interface RegexSearchService {
   /** A matcher for the validated query `q`, its deadline running from now. */
-  open(q: string, signal?: AbortSignal): RegexMatcher;
+  open(q: SearchQuerySpec, signal?: AbortSignal): RegexMatcher;
   terminate(): Promise<void>;
 }
 

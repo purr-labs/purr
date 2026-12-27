@@ -461,17 +461,25 @@ with the merge box at the foot of it.
   hash carries `commit=from..to` so range views deep-link. `[`/`]` collapse a
   range to its first/last commit; a plain click returns to one commit.
 - Search (`s`) in three modes: the PR's changed lines, changed lines plus
-  nearby context (the adjacency is a number you set inline), or the whole
-  repo at the PR head (`git grep`). Plain text by default, `/regex/` for
-  patterns (repo mode runs git's POSIX ERE; common escapes like `\d` are
-  translated). It opens in a panel docked below the diff, with a height you can
-  drag; `s` again goes back to its input and Escape closes it. Results group by
-  file on the left. `↑`/`↓` or a click selects one and shows it on the right with
-  the lines around it, while the diff stays where it is; a narrow panel shows
-  the list alone. Enter or a double-click goes to the line, widening the diff
-  context when it is an unchanged one, and a result outside the diff opens as
-  the whole file. `⌘↵` or a ⌘-click opens it in a split. The panel stays open
-  afterwards.
+  nearby context (the adjacency is a number you set inline), or the whole repo
+  at the PR head. Plain text in any case by default; three buttons in the input
+  match case, match whole words only, and read the text as a JavaScript regex.
+  They are remembered. With the regex button off, `/regex/` is still a
+  case-sensitive regex and `/regex/i` a case-insensitive one. **Files…** shows
+  two fields, for the files to include and to exclude. The first search in a
+  tab includes the file or folder you are viewing; **All files** clears that.
+  Both take comma-separated patterns, matched case-sensitively: `*.ts` or
+  `dist` matches a name in any folder, `src/` everything under a folder,
+  `./src` only the one at the root, and `*`, `**`, `?`, `[…]` and `{a,b}` work.
+  A backslash makes the next character plain. So is a leading `!`: to leave
+  files out, use Exclude. A renamed file counts under both its names. Search
+  opens in a panel docked below the diff, with a height you can drag; `s` again
+  goes back to its input and Escape closes it. Results group by file on the
+  left. `↑`/`↓` or a click selects one and shows it on the right with the lines
+  around it, while the diff stays where it is; a narrow panel shows the list
+  alone. Enter or a double-click goes to the line, widening the diff context
+  when it is an unchanged one, and a result outside the diff opens as the whole
+  file. `⌘↵` or a ⌘-click opens it in a split. The panel stays open afterwards.
 - Files sort by path (default) or by diff size, in both flat and tree modes;
   the active sort shows a ↑/↓ arrow and clicking it again flips the
   direction. Flat view groups each directory into a single section whatever

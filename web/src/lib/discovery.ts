@@ -227,6 +227,15 @@ export interface ReleaseHighlight {
 
 export const RELEASES: readonly ReleaseHighlight[] = [
   {
+    id: "release-search-controls",
+    version: "0.9.0",
+    date: "Dec 2026",
+    title: "Narrow a search",
+    description:
+      "Match case, whole words or a regular expression with the buttons in the search input, and choose the files to include and exclude under Files….",
+    shortcutIds: ["pr.search"],
+  },
+  {
     id: "release-docked-search",
     version: "0.9.0",
     date: "Dec 2026",

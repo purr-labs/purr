@@ -444,6 +444,29 @@ describe("findController", () => {
     expect(f.handOff).toHaveBeenCalledWith({ query: "zzz", path: "a.ts" });
   });
 
+  it("a newer navigation cancels the pending reveal, and the one a pause in typing would start", () => {
+    const f = fakeEnv(sourcesOf(["needle", "other"]));
+    const c = createFindController(f.env);
+    c.open("needle");
+    const { id } = c.getSnapshot().reveal!;
+    c.navigated();
+    expect(c.isPending(id, "doc-1")).toBe(false);
+
+    c.typed("other");
+    c.navigated();
+    f.fireTimers();
+    f.runFrames();
+    // The query still runs, and the bar stays: only the diff isn't moved.
+    expect(c.getSnapshot()).toMatchObject({ open: true, query: "other" });
+    expect(c.getSnapshot().current?.line).toBe(2);
+    expect(c.getSnapshot().reveal?.state).not.toBe("pending");
+
+    c.typed("needle");
+    f.fireTimers();
+    f.runFrames();
+    expect(c.getSnapshot().reveal?.state).toBe("pending");
+  });
+
   it("dispose revokes, clears the tail and cancels scheduled work", () => {
     const f = fakeEnv(sourcesOf(["needle"]));
     const c = createFindController(f.env);

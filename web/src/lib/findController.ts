@@ -6,6 +6,7 @@
 import { useSyncExternalStore } from "react";
 import type { Side } from "@purr/api-types";
 
+import { onNavStart } from "../navTransaction.ts";
 import { prKey } from "../queries.ts";
 import { useUi } from "../store.ts";
 import {
@@ -92,6 +93,8 @@ export interface FindController {
   searchWholeFile: () => void;
   /** A user scroll gesture: revoke a pending reveal (immediate clock only). */
   gesture: () => void;
+  /** The reader went elsewhere: no reveal asked for before may move the pane off it. */
+  navigated: () => void;
   /** The pane finished restoring `docId`'s place. */
   placeRestored: (docId: string) => void;
   isPending: (id: number, docId: string) => boolean;
@@ -156,6 +159,8 @@ export const createFindController = (env: FindEnv): FindController => {
   let seatFirst = false;
   let cancelDebounceTimer: (() => void) | null = null;
   let commitDue = false;
+  /** Whether the query being typed reveals its match once it commits. */
+  let revealTyped = true;
   let cancelScheduled: (() => void) | null = null;
   let pendingInit: { docId: string; cancel: () => void } | null = null;
   let disposed = false;
@@ -293,12 +298,13 @@ export const createFindController = (env: FindEnv): FindController => {
     endInit();
     work.query = work.draft;
     refresh();
-    seat(true);
+    seat(revealTyped);
     publish();
   };
 
   const restartDebounce = (): void => {
     cancelDebounce();
+    revealTyped = true;
     if (work.composing) return;
     cancelDebounceTimer = env.timer(() => {
       cancelDebounceTimer = null;
@@ -441,6 +447,13 @@ export const createFindController = (env: FindEnv): FindController => {
       revoke();
       schedule();
     },
+    navigated: () => {
+      if (disposed) return;
+      revealTyped = false;
+      if (work.reveal?.state !== "pending") return;
+      revoke();
+      schedule();
+    },
     placeRestored: (docId) => {
       if (disposed || pendingInit?.docId !== docId) return;
       endInit();
@@ -483,7 +496,11 @@ export const createFindController = (env: FindEnv): FindController => {
 const controllers = new Map<string, FindController>();
 let watching = false;
 
-/** Disposes controllers whose panel closed, and all of them when the PR changes. */
+/**
+ * Disposes controllers whose panel closed, and all of them when the PR changes; tells them of
+ * each navigation command, after which no earlier reveal may move a diff. A find's own steps are not
+ * commands, nor is the place a pane restores at boot or on a tab switch.
+ */
 const watchPanels = (): void => {
   if (watching) return;
   watching = true;
@@ -493,6 +510,9 @@ const watchPanels = (): void => {
     queueMicrotask(() => {
       if (!getFindSurface(COMMIT_MAIN_PANEL_ID)) disposeFindController(COMMIT_MAIN_PANEL_ID);
     });
+  });
+  onNavStart(() => {
+    for (const controller of controllers.values()) controller.navigated();
   });
   let pr = useUi.getState().pr;
   useUi.subscribe((state) => {

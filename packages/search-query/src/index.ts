@@ -4,11 +4,26 @@
  * and the find bar (web/src/lib/find.ts) both read queries with it, so a
  * query carried from one to the other means the same thing.
  *
- * Plain text is a case-insensitive substring. `/like this/` is a
- * case-sensitive JS regex, `/like this/i` a case-insensitive one.
+ * With every option off, plain text is a case-insensitive substring,
+ * `/like this/` a case-sensitive JS regex and `/like this/i` a
+ * case-insensitive one. `SearchQuerySpec` holds the options.
  */
 
 import { RegExpParser, type AST } from "@eslint-community/regexpp";
+
+export {
+  literalPathPattern,
+  MAX_PATH_ALTERNATIVES,
+  MAX_PATH_FILTER_LENGTH,
+  pathPatternAlternatives,
+  pathPatternProblem,
+  pathPatternProblemText,
+  pathPatternSegments,
+  pathPatternTokens,
+  splitPathPatterns,
+  unescapePathPattern,
+  type PathPatternProblem,
+} from "./pathPatterns.ts";
 
 /** A query wrapped like `/this/` or `/this/i` is a regex; anything else is a substring. */
 const REGEX_WRAP = /^\/(.*)\/(i?)$/s;
@@ -21,11 +36,41 @@ export interface MatchSpan {
   end: number;
 }
 
-export type SearchQuery =
-  | { kind: "substring"; text: string; folded: string }
-  | { kind: "regex"; pattern: string; ignoreCase: boolean; regex: RegExp };
+/** A query as typed, with its options: what every matcher, worker and key takes. */
+export interface SearchQuerySpec {
+  readonly text: string;
+  /** Has no effect on `/…/` typed with `regex` off: the slashes already say. */
+  readonly matchCase: boolean;
+  /** No `\w` character (ASCII letter, digit or `_`) directly before or after a match. */
+  readonly wholeWord: boolean;
+  /** The whole text is the pattern, slashes included. */
+  readonly regex: boolean;
+}
 
-/** Thrown by `parseSearchQuery` for a `/…/` query that isn't a valid regex. */
+/** `text` with every option off. */
+export const plainQuery = (text: string): SearchQuerySpec => ({
+  text,
+  matchCase: false,
+  wholeWord: false,
+  regex: false,
+});
+
+/** Equal for equal specs, and only for those. */
+export const querySpecKey = ({ text, matchCase, wholeWord, regex }: SearchQuerySpec): string =>
+  JSON.stringify([text, matchCase, wholeWord, regex]);
+
+export type SearchQuery =
+  | { kind: "substring"; text: string; folded: string; matchCase: boolean; wholeWord: boolean }
+  | {
+      kind: "regex";
+      /** The user's own pattern; `regex` may hold more (`wholeWord`). */
+      pattern: string;
+      ignoreCase: boolean;
+      wholeWord: boolean;
+      regex: RegExp;
+    };
+
+/** Thrown by `parseSearchQuery` for a regex query that isn't a valid regex. */
 export class InvalidRegexError extends Error {}
 
 /**
@@ -64,17 +109,26 @@ export const compileSearchRegex = (pattern: string, flags: string): RegExp => {
   }
 };
 
-/** Reads a typed query; throws `InvalidRegexError` for a `/…/` that doesn't compile. */
-export const parseSearchQuery = (raw: string): SearchQuery => {
-  const wrapped = REGEX_WRAP.exec(raw);
-  if (!wrapped) return { kind: "substring", text: raw, folded: foldCase(raw) };
-  const pattern = wrapped[1] ?? "";
-  const ignoreCase = wrapped[2] === "i";
+/** Reads a query (a string is `plainQuery(it)`); throws `InvalidRegexError` for a regex that doesn't compile. */
+export const parseSearchQuery = (query: string | SearchQuerySpec): SearchQuery => {
+  const spec = typeof query === "string" ? plainQuery(query) : query;
+  const { text, matchCase, wholeWord } = spec;
+  const wrapped = spec.regex ? null : REGEX_WRAP.exec(text);
+  if (!spec.regex && !wrapped) {
+    return { kind: "substring", text, folded: foldCase(text), matchCase, wholeWord };
+  }
+  const pattern = wrapped ? (wrapped[1] ?? "") : text;
+  const ignoreCase = wrapped ? wrapped[2] === "i" : !matchCase;
+  const flags = ignoreCase ? "gi" : "g";
+  // Alone first, also for whole word: `a)(b` is an error the wrapping would hide.
+  const regex = compileSearchRegex(pattern, flags);
   return {
     kind: "regex",
     pattern,
     ignoreCase,
-    regex: compileSearchRegex(pattern, ignoreCase ? "gi" : "g"),
+    wholeWord,
+    // Adds no capturing group, so the pattern's own references keep their numbers.
+    regex: wholeWord ? compileSearchRegex(String.raw`(?<!\w)(?:${pattern})(?!\w)`, flags) : regex,
   };
 };
 
@@ -132,20 +186,23 @@ export type QueryProblem =
   /** Every match would hold a line break, and search reads one line at a time. */
   | { kind: "line-break" };
 
-/** Why `raw` can't be searched, or null when it can. The one check search and find both make. */
-export const queryProblem = (raw: string): QueryProblem | null => {
+/** Why `spec` can't be searched, or null when it can. The one check search and find both make. */
+export const queryProblem = (spec: string | SearchQuerySpec): QueryProblem | null => {
   let query: SearchQuery;
   try {
-    query = parseSearchQuery(raw);
+    query = parseSearchQuery(spec);
   } catch (error) {
     if (error instanceof InvalidRegexError) return { kind: "invalid-regex", reason: error.message };
     throw error;
   }
-  if (query.kind === "substring") return raw.includes("\n") ? { kind: "line-break" } : null;
+  if (query.kind === "substring") return query.text.includes("\n") ? { kind: "line-break" } : null;
   // A pattern the parser can't read can't be vouched for as a problem.
   const ast = regexAst(query.pattern);
   return ast?.alternatives.every(needsLineBreak) ? { kind: "line-break" } : null;
 };
+
+/** Whether a `\w` character, as a regex reads one, is at `index` of `text`. */
+const isWordAt = (text: string, index: number): boolean => /\w/.test(text.charAt(index));
 
 /**
  * The non-overlapping matches of `query` in `text`, in order, at most
@@ -159,15 +216,16 @@ export const matchSpans = (
 ): MatchSpan[] => {
   const spans: MatchSpan[] = [];
   if (query.kind === "substring") {
-    const needle = query.folded;
+    const needle = query.matchCase ? query.text : query.folded;
     if (needle === "") return spans;
-    const haystack = foldCase(text);
-    for (
-      let at = haystack.indexOf(needle);
-      at !== -1 && spans.length < limit;
-      at = haystack.indexOf(needle, at + needle.length)
-    ) {
-      spans.push({ start: at, end: at + needle.length });
+    const haystack = query.matchCase ? text : foldCase(text);
+    let at = haystack.indexOf(needle);
+    while (at !== -1 && spans.length < limit) {
+      const end = at + needle.length;
+      // Of `text`, not `haystack`: folding makes the Kelvin sign a "k".
+      const rejected = query.wholeWord && (isWordAt(text, at - 1) || isWordAt(text, end));
+      if (!rejected) spans.push({ start: at, end });
+      at = haystack.indexOf(needle, rejected ? at + 1 : end);
     }
     return spans;
   }

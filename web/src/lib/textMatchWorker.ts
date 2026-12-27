@@ -1,11 +1,16 @@
-// A `/regex/` query's matching in the browser, off the main thread: a pattern that
+// A regex query's matching in the browser, off the main thread: a pattern that
 // backtracks catastrophically can only be stopped by ending the thread that runs it.
 // See textMatch.ts.
-import { matchSpans, parseSearchQuery, type MatchSpan } from "@purr/search-query";
+import {
+  matchSpans,
+  parseSearchQuery,
+  type MatchSpan,
+  type SearchQuerySpec,
+} from "@purr/search-query";
 
 export interface TextMatchJob {
-  /** The query as typed (`/re/` or `/re/i`), already found searchable. */
-  readonly query: string;
+  /** Already found searchable. */
+  readonly query: SearchQuerySpec;
   readonly texts: readonly string[];
 }
 

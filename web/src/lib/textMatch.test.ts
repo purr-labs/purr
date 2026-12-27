@@ -1,4 +1,6 @@
+import { plainQuery } from "@purr/search-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
 import { CLIENT_REGEX_DEADLINE_MS, matchTexts, TextMatchError } from "./textMatch.ts";
 import type { TextMatchJob, TextMatchReply } from "./textMatchWorker.ts";
 
@@ -28,7 +30,7 @@ afterEach(() => {
 describe("matchTexts", () => {
   it("matches plain text without a worker", async () => {
     const createWorker = vi.fn();
-    const r = await matchTexts("foo", ["a Foo", "x"], { createWorker });
+    const r = await matchTexts(plainQuery("foo"), ["a Foo", "x"], { createWorker });
     expect(r).toEqual({ spans: [[{ start: 2, end: 5 }], []], timedOut: false });
     expect(createWorker).not.toHaveBeenCalled();
   });
@@ -36,16 +38,31 @@ describe("matchTexts", () => {
   it("answers no matches for an empty query or one queryProblem names, without a worker", async () => {
     const createWorker = vi.fn();
     for (const query of ["", "/(/", "/a\\nb/", "a\nb"]) {
-      const r = await matchTexts(query, ["(a\nb", "x"], { createWorker });
+      const r = await matchTexts(plainQuery(query), ["(a\nb", "x"], { createWorker });
       expect(r).toEqual({ spans: [[], []], timedOut: false });
     }
     expect(createWorker).not.toHaveBeenCalled();
   });
 
+  it("reads a plain query's options without a worker, and sends a regex's to one", async () => {
+    const { fake, createWorker } = setup();
+    const query = { ...plainQuery("Foo"), matchCase: true, wholeWord: true };
+    const r = await matchTexts(query, ["foo Foobar Foo"], { createWorker });
+    expect(r).toEqual({ spans: [[{ start: 11, end: 14 }]], timedOut: false });
+    expect(fake.jobs).toEqual([]);
+
+    const regex = { ...query, regex: true };
+    void matchTexts(regex, ["Foo"], { createWorker });
+    expect(fake.jobs).toEqual([{ query: regex, texts: ["Foo"] }]);
+    const bad = matchTexts({ ...regex, text: "a)(b" }, ["a)(b"], { createWorker });
+    await expect(bad).resolves.toEqual({ spans: [[]], timedOut: false });
+    expect(fake.jobs).toHaveLength(1);
+  });
+
   it("answers what the worker found for every text, and ends the worker", async () => {
     const { fake, createWorker } = setup();
-    const result = matchTexts("/a+/", ["aa", "b"], { createWorker });
-    expect(fake.jobs).toEqual([{ query: "/a+/", texts: ["aa", "b"] }]);
+    const result = matchTexts(plainQuery("/a+/"), ["aa", "b"], { createWorker });
+    expect(fake.jobs).toEqual([{ query: plainQuery("/a+/"), texts: ["aa", "b"] }]);
     fake.reply({ index: 0, spans: [{ start: 0, end: 2 }] });
     fake.reply({ index: 1, spans: [] });
     expect(fake.terminate).not.toHaveBeenCalled();
@@ -59,7 +76,7 @@ describe("matchTexts", () => {
 
   it("keeps what a regex found before its deadline, and ends the worker", async () => {
     const { fake, createWorker } = setup();
-    const result = matchTexts("/a+/", ["aa", "slow"], { createWorker, deadlineMs: 20 });
+    const result = matchTexts(plainQuery("/a+/"), ["aa", "slow"], { createWorker, deadlineMs: 20 });
     fake.reply({ index: 0, spans: [{ start: 0, end: 2 }] });
     await expect(result).resolves.toEqual({
       spans: [[{ start: 0, end: 2 }], []],
@@ -71,7 +88,7 @@ describe("matchTexts", () => {
   it("gives a regex CLIENT_REGEX_DEADLINE_MS unless told otherwise", async () => {
     vi.useFakeTimers();
     const { fake, createWorker } = setup();
-    const result = matchTexts("/a+/", ["slow"], { createWorker });
+    const result = matchTexts(plainQuery("/a+/"), ["slow"], { createWorker });
     await vi.advanceTimersByTimeAsync(CLIENT_REGEX_DEADLINE_MS - 1);
     expect(fake.terminate).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
@@ -81,7 +98,10 @@ describe("matchTexts", () => {
   it("ends the worker and rejects when aborted", async () => {
     const { fake, createWorker } = setup();
     const controller = new AbortController();
-    const result = matchTexts("/a+/", ["aa"], { createWorker, signal: controller.signal });
+    const result = matchTexts(plainQuery("/a+/"), ["aa"], {
+      createWorker,
+      signal: controller.signal,
+    });
     const reason = new Error("superseded");
     controller.abort(reason);
     await expect(result).rejects.toBe(reason);
@@ -92,14 +112,18 @@ describe("matchTexts", () => {
     const createWorker = vi.fn();
     const reason = new Error("superseded");
     const signal = AbortSignal.abort(reason);
-    await expect(matchTexts("/a+/", ["aa"], { createWorker, signal })).rejects.toBe(reason);
-    await expect(matchTexts("a", ["aa"], { createWorker, signal })).rejects.toBe(reason);
+    await expect(matchTexts(plainQuery("/a+/"), ["aa"], { createWorker, signal })).rejects.toBe(
+      reason,
+    );
+    await expect(matchTexts(plainQuery("a"), ["aa"], { createWorker, signal })).rejects.toBe(
+      reason,
+    );
     expect(createWorker).not.toHaveBeenCalled();
   });
 
   it.each(["error", "messageerror"])("ends the worker and rejects on %s", async (type) => {
     const { fake, createWorker } = setup();
-    const result = matchTexts("/a+/", ["aa"], { createWorker });
+    const result = matchTexts(plainQuery("/a+/"), ["aa"], { createWorker });
     fake.dispatchEvent(new Event(type));
     await expect(result).rejects.toBeInstanceOf(TextMatchError);
     expect(fake.terminate).toHaveBeenCalledOnce();
@@ -109,7 +133,7 @@ describe("matchTexts", () => {
     const createWorker = () => {
       throw new Error("blocked");
     };
-    await expect(matchTexts("/a+/", ["aa"], { createWorker })).rejects.toBeInstanceOf(
+    await expect(matchTexts(plainQuery("/a+/"), ["aa"], { createWorker })).rejects.toBeInstanceOf(
       TextMatchError,
     );
   });
@@ -119,7 +143,7 @@ describe("matchTexts", () => {
     fake.postMessage = () => {
       throw new Error("not cloneable");
     };
-    await expect(matchTexts("/a+/", ["aa"], { createWorker })).rejects.toBeInstanceOf(
+    await expect(matchTexts(plainQuery("/a+/"), ["aa"], { createWorker })).rejects.toBeInstanceOf(
       TextMatchError,
     );
     expect(fake.terminate).toHaveBeenCalledOnce();
@@ -130,7 +154,7 @@ describe("textMatchWorker", () => {
   it("posts every match of each text in turn, then that it is done", async () => {
     const post = vi.spyOn(self, "postMessage").mockImplementation(() => {});
     await import("./textMatchWorker.ts");
-    const job: TextMatchJob = { query: "/a+/", texts: ["aa b a", "b"] };
+    const job: TextMatchJob = { query: plainQuery("/a+/"), texts: ["aa b a", "b"] };
     self.dispatchEvent(new MessageEvent("message", { data: job }));
     expect(post.mock.calls.map(([reply]) => reply)).toEqual([
       {
@@ -141,6 +165,18 @@ describe("textMatchWorker", () => {
         ],
       },
       { index: 1, spans: [] },
+      { done: true },
+    ]);
+  });
+
+  it("matches by the job's options", async () => {
+    const post = vi.spyOn(self, "postMessage").mockImplementation(() => {});
+    await import("./textMatchWorker.ts");
+    const query = { text: "foo|foobar", matchCase: true, wholeWord: true, regex: true };
+    const job: TextMatchJob = { query, texts: ["Foo foobar"] };
+    self.dispatchEvent(new MessageEvent("message", { data: job }));
+    expect(post.mock.calls.map(([reply]) => reply)).toEqual([
+      { index: 0, spans: [{ start: 4, end: 10 }] },
       { done: true },
     ]);
   });

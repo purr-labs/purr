@@ -14,19 +14,22 @@ import {
   matchSpans,
   MAX_QUERY_LENGTH,
   parseSearchQuery,
+  plainQuery,
   queryProblem,
   type MatchSpan,
   type SearchQuery,
+  type SearchQuerySpec,
 } from "@purr/search-query";
 import { findUsesQuery } from "@purr/symbols";
-import { grepPatternArgs, prefilterFor } from "./searchPrefilter.ts";
+import { parsePathFilter, type PathFilter } from "./pathFilter.ts";
+import { grepIgnoresCase, grepPatternArgs, prefilterFor } from "./searchPrefilter.ts";
 import {
   regexSearchService,
   SearchTimedOutError,
   type RegexSearchService,
 } from "./regexSearchService.ts";
 
-/** Thrown for a bad `q` (one `queryProblem` names), `mode`, or `ctx` — mapped to an HTTP 400. */
+/** Thrown for a bad `q` (one `queryProblem` names), `mode`, `ctx`, or file filter — mapped to an HTTP 400. */
 export class SearchQueryError extends Error {}
 
 export const MAX_RESULTS = 500;
@@ -36,31 +39,31 @@ const BATCH_CHARS = 1 << 20;
 export const DEFAULT_CONTEXT = 3;
 export const MAX_CONTEXT = 50;
 
-/** A validated query: as typed, and as the shared query language reads it. */
+/** A validated query: as asked, and as the shared query language reads it. */
 export interface ParsedQuery {
-  raw: string;
+  spec: SearchQuerySpec;
   query: SearchQuery;
 }
 
 /**
- * Validates and compiles the `q` param in the shared query language
- * (`@purr/search-query`): case-insensitive substring by default, `/re/` a
- * case-sensitive regex, `/re/i` a case-insensitive one. Lines are matched
+ * Validates and compiles a query in the shared query language
+ * (`@purr/search-query`); a string has every option off. Lines are matched
  * against it through `openMatching`.
  */
-export const parseQuery = (raw: string | null): ParsedQuery => {
-  if (raw === null || raw === "") throw new SearchQueryError("q is required");
-  if (raw.length > MAX_QUERY_LENGTH) {
+export const parseQuery = (query: string | SearchQuerySpec | null): ParsedQuery => {
+  const spec = typeof query === "string" ? plainQuery(query) : query;
+  if (spec === null || spec.text === "") throw new SearchQueryError("q is required");
+  if (spec.text.length > MAX_QUERY_LENGTH) {
     throw new SearchQueryError(`q must be at most ${MAX_QUERY_LENGTH} characters`);
   }
-  const problem = queryProblem(raw);
+  const problem = queryProblem(spec);
   if (problem?.kind === "invalid-regex") {
     throw new SearchQueryError(`invalid regex: ${problem.reason}`);
   }
   if (problem?.kind === "line-break") {
     throw new SearchQueryError("search matches one line at a time, so a line break never matches");
   }
-  return { raw, query: parseSearchQuery(raw) };
+  return { spec, query: parseSearchQuery(spec) };
 };
 
 /** How one search's lines are matched against its query (`openMatching`). */
@@ -82,12 +85,12 @@ export interface Matching {
  * `regex`'s worker against a deadline from now; the matcher's signal aborts at it.
  */
 export const openMatching = (
-  { raw, query }: ParsedQuery,
+  { spec, query }: ParsedQuery,
   signal?: AbortSignal,
   regex: RegexSearchService = regexSearchService(),
 ): Matching => {
   if (query.kind === "regex") {
-    const matcher = regex.open(raw, signal);
+    const matcher = regex.open(spec, signal);
     return {
       match: (texts) => matcher.match(texts),
       signal: matcher.signal,
@@ -174,35 +177,6 @@ export const parseCtx = (raw: string | null): number => {
   return value;
 };
 
-/** A validated search path: a file, or a folder matched at segment boundaries. */
-export interface SearchPath {
-  path: string;
-  folder: boolean;
-}
-
-/**
- * Validates the `path` param. One trailing `/` marks a folder; a leading `/`
- * is dropped. Empty, `.` and `..` segments and NUL are rejected, so nothing
- * odd reaches a pathspec. Null or empty means "all files".
- */
-export const parseSearchPath = (raw: string | null): SearchPath | null => {
-  if (raw === null || raw === "") return null;
-  const folder = raw.endsWith("/");
-  const path = (folder ? raw.slice(0, -1) : raw).replace(/^\/+/, "");
-  if (path === "" || path.includes("\0")) throw new SearchQueryError(`invalid path: ${raw}`);
-  if (path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) {
-    throw new SearchQueryError(`invalid path: ${raw}`);
-  }
-  return { path, folder };
-};
-
-/** Whether repo path `name` lies at `at`: equal, or under it when it's a folder. */
-export const pathMatches = (name: string | null | undefined, at: SearchPath): boolean => {
-  if (!name) return false;
-  if (name === at.path) return true;
-  return at.folder && name.startsWith(`${at.path}/`);
-};
-
 /**
  * Searches a parsed diff's lines. In `diff` mode only add/del lines are
  * candidates; in `context` mode, context lines within `ctx` positions of the
@@ -274,6 +248,55 @@ function* diffCandidates(
   }
 }
 
+/** The files a whole-tree search reads: those `filter` takes, by their names on both sides. */
+export interface RepoFileFilter {
+  filter: PathFilter;
+  /** Each changed file's old name, by its path at the searched rev (`scopePathsOf`). */
+  oldPaths: ReadonlyMap<string, string | null>;
+}
+
+/** The records of the files `files` takes. A file's records come together, so each is asked about once. */
+async function* recordsWithin(
+  records: AsyncIterable<git.GrepRecord>,
+  { filter, oldPaths }: RepoFileFilter,
+): AsyncGenerator<git.GrepRecord> {
+  let path: string | undefined;
+  let taken = false;
+  for await (const record of records) {
+    if (record.path !== path) {
+      path = record.path;
+      taken = filter.matches([path, oldPaths.get(path)]);
+    }
+    if (taken) yield record;
+  }
+}
+
+/** The most characters of paths put on git's command line; Windows allows 32,767 in all. */
+const MAX_NARROWING_CHARS = 8000;
+
+/**
+ * Whether git finds `path` as we write it. Not with a NUL, which no argument holds; nor with
+ * U+FFFD, which stands for bytes that aren't UTF-8; nor decomposed, since git on macOS may
+ * compose its arguments.
+ */
+const isGitArgument = (path: string): boolean =>
+  !/[\0\uFFFD]/.test(path) && path === path.normalize("NFC");
+
+/**
+ * Paths holding every file `files` takes, to spare git the rest of the tree: an Include of
+ * literal paths, and the names now of files it takes by their old one. Undefined when it
+ * isn't that, or git can't be given them. The records are still filtered.
+ */
+const narrowingPaths = ({ filter, oldPaths }: RepoFileFilter): string[] | undefined => {
+  if (filter.literalPaths === null) return undefined;
+  const renamed = [...oldPaths].flatMap(([path, oldPath]) =>
+    !filter.matches([path]) && filter.matches([path, oldPath]) ? [path] : [],
+  );
+  const paths = [...new Set([...filter.literalPaths, ...renamed])];
+  const chars = paths.reduce((sum, path) => sum + git.literalPathspec(path).length + 1, 0);
+  return chars <= MAX_NARROWING_CHARS && paths.every(isGitArgument) ? paths : undefined;
+};
+
 export interface RepoSearchScope {
   rev: string;
   dir?: string;
@@ -287,21 +310,22 @@ export interface RepoSearchScope {
  * which of them match — so a query means the same here as in every other
  * mode, whatever git and platform run it. git's output waits while a batch is
  * matched, and git stops with the matching's signal (a regex search's
- * deadline included).
+ * deadline included). Lines of files `files` leaves out are never matched.
  */
 export const searchRepo = (
   { query }: ParsedQuery,
   matching: Matching,
-  { rev, dir, paths }: Omit<RepoSearchScope, "signal">,
-): Promise<{ results: SearchResult[]; total: number; timedOut: boolean }> =>
-  collectMatches(
-    git.grepRecordsAtRev(rev, grepPatternArgs(prefilterFor(query)), {
-      // A case-sensitive regex is the only query git grep should match by case.
-      ignoreCase: query.kind === "substring" || query.ignoreCase,
-      ...(dir !== undefined ? { dir } : {}),
-      ...(paths !== undefined ? { paths } : {}),
-      ...(matching.signal !== undefined ? { signal: matching.signal } : {}),
-    }),
+  { rev, dir, files }: { rev: string; dir?: string; files?: RepoFileFilter },
+): Promise<{ results: SearchResult[]; total: number; timedOut: boolean }> => {
+  const paths = files && narrowingPaths(files);
+  const records = git.grepRecordsAtRev(rev, grepPatternArgs(prefilterFor(query)), {
+    ignoreCase: grepIgnoresCase(query),
+    ...(dir !== undefined ? { dir } : {}),
+    ...(paths !== undefined ? { paths } : {}),
+    ...(matching.signal !== undefined ? { signal: matching.signal } : {}),
+  });
+  return collectMatches(
+    files === undefined ? records : recordsWithin(records, files),
     matching,
     ({ path, line, text }, span): SearchResult => ({
       path,
@@ -312,6 +336,7 @@ export const searchRepo = (
       kind: "repo",
     }),
   );
+};
 
 const ASCII_WORD_EDGES_RE = /^[A-Za-z0-9_](?:[\s\S]*[A-Za-z0-9_])?$/;
 
@@ -348,8 +373,8 @@ export interface SearchSources {
   changedFiles: () => Promise<DiffFile[]>;
   /** The scope's diff at `-U<ctx>`, for `context` mode with a positive `ctx`. */
   contextFiles: (ctx: number) => Promise<DiffFile[]>;
-  /** The paths of the scope's diff (each file's `path ?? oldPath`), for `inDiff`. */
-  scopePaths: () => Promise<ReadonlySet<string>>;
+  /** The files of the scope's diff, as `scopePathsOf` reads them. */
+  scopePaths: () => Promise<ReadonlyMap<string, string | null>>;
   /** Resolves right-side blob oids for `paths` (for `repo` mode results). */
   blobsAtRight?: (paths: readonly string[]) => Promise<Record<string, string>>;
 }
@@ -440,11 +465,34 @@ export const commitSearchSourcesFor = async (
 };
 
 export interface SearchOptions {
-  q: string | null;
+  /** A string has every option off. */
+  q: string | SearchQuerySpec | null;
   mode: string | null;
   ctx: string | null;
-  path: string | null;
+  /** Files to include and exclude, as comma-separated patterns (`parsePathFilter`). */
+  include?: string | null;
+  exclude?: string | null;
 }
+
+/** The search a request asks for: the parameters both search routes take. */
+export const searchOptionsOf = (params: URLSearchParams): SearchOptions => {
+  const text = params.get("q");
+  return {
+    q:
+      text === null
+        ? null
+        : {
+            text,
+            matchCase: params.get("case") === "1",
+            wholeWord: params.get("word") === "1",
+            regex: params.get("regex") === "1",
+          },
+    mode: params.get("mode"),
+    ctx: params.get("ctx"),
+    include: params.get("include"),
+    exclude: params.get("exclude"),
+  };
+};
 
 /** Each file's added line numbers (new side), by the file's new path. */
 export const addedLinesOf = (files: readonly DiffFile[]): Map<string, Set<number>> => {
@@ -462,17 +510,17 @@ export const addedLinesOf = (files: readonly DiffFile[]): Map<string, Set<number
   return added;
 };
 
-/** The paths a diff lists (each file's `path ?? oldPath`): what `inDiff` asks about. */
-export const scopePathsOf = (files: readonly DiffFile[]): Set<string> =>
-  new Set(
-    files.flatMap((f) => {
+/**
+ * The paths a diff lists (each file's `path ?? oldPath`), which `inDiff` asks about, each
+ * with the file's old name: a file filter reads both names of a rename.
+ */
+export const scopePathsOf = (files: readonly DiffFile[]): Map<string, string | null> =>
+  new Map(
+    files.flatMap((f): [string, string | null][] => {
       const name = f.path ?? f.oldPath;
-      return name ? [name] : [];
+      return name ? [[name, f.oldPath]] : [];
     }),
   );
-
-const withinPath = (files: DiffFile[], at: SearchPath | null): DiffFile[] =>
-  at === null ? files : files.filter((f) => pathMatches(f.path, at) || pathMatches(f.oldPath, at));
 
 /**
  * Runs a validated search and caps the results, counting them all. `signal` stops it,
@@ -490,7 +538,7 @@ export const runSearch = async (
   const parsed = parseQuery(options.q);
   const parsedMode = parseMode(options.mode);
   const parsedCtx = parseCtx(options.ctx);
-  const at = parseSearchPath(options.path);
+  const filter = parsePathFilter(options.include ?? null, options.exclude ?? null);
   const revs = { left: sources.left, right: sources.right };
   const matched = async (
     search: (matching: Matching) => Promise<{
@@ -508,15 +556,17 @@ export const runSearch = async (
   };
 
   if (parsedMode === "repo") {
+    // Loaded before the matching opens: its deadline is for the lines, not for the diff.
+    const files = filter ? { filter, oldPaths: await sources.scopePaths() } : undefined;
     const [{ results, total, timedOut }, inScope, addedLines] = await Promise.all([
       matched((matching) =>
         searchRepo(parsed, matching, {
           rev: sources.right,
           ...(sources.dir !== undefined ? { dir: sources.dir } : {}),
-          ...(at ? { paths: [at.path] } : {}),
+          ...(files ? { files } : {}),
         }),
       ),
-      sources.scopePaths(),
+      files?.oldPaths ?? sources.scopePaths(),
       // Which matches the diff adds; without the diff, none are marked.
       sources
         .changedFiles()
@@ -555,12 +605,13 @@ export const runSearch = async (
   // A zero radius needs exactly the changed rows: those of the changed-lines
   // load (a positive context), never a `-U0` diff, whose edit script can
   // place a change elsewhere (design 2026-12-09 §4.1).
-  const files =
+  const all =
     parsedMode === "context" && parsedCtx > 0
       ? await sources.contextFiles(parsedCtx)
       : await sources.changedFiles();
+  const files = filter ? all.filter((f) => filter.matches([f.path, f.oldPath])) : all;
   const { results, total, timedOut } = await matched((matching) =>
-    searchDiff(withinPath(files, at), matching, parsedMode, parsedCtx),
+    searchDiff(files, matching, parsedMode, parsedCtx),
   );
   return { results, total, revs, ...(timedOut ? { timedOut: true as const } : {}) };
 };

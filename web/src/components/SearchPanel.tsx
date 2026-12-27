@@ -15,28 +15,35 @@ import {
 import { X } from "lucide-react";
 import type { FileView, SearchMode, SearchResponse, SearchResult } from "@purr/api-types";
 import { languageFor } from "@purr/highlight";
-import { queryProblem, type QueryProblem } from "@purr/search-query";
+import { pathPatternProblem, queryProblem } from "@purr/search-query";
 
 import { jumpToSearchResult } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
-import { fileInScope, filesInScope } from "../lib/files.ts";
+import { fileInScope } from "../lib/files.ts";
 import { scopeCrumbLabel } from "../lib/scope.ts";
 import {
   axesLabel,
   LINE_LABELS,
   MODES,
-  pathMenuEntries,
+  pathProblemRefusal,
   queryProblemText,
   revisionMenuEntries,
   searchStatus,
+  serverRefusal,
   noMatchesText,
   summaryText,
+  type SearchRefusal,
   type SearchStatus,
 } from "../lib/searchSheet.ts";
 import { codeResultId, isLeftResult, resultLineHtml, resultRowKind } from "../lib/searchResults.ts";
-import { buildTree } from "../lib/tree.ts";
-import { searchTabKey, selectSearch, selectSearchMode, type SearchTab } from "../lib/searchTabs.ts";
+import {
+  searchTabKey,
+  selectSearch,
+  selectSearchMode,
+  selectSearchToggles,
+  type SearchTab,
+} from "../lib/searchTabs.ts";
 import { useBlobHighlight, type HighlightRepoRef } from "../lib/useBlobHighlight.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useCommitDetail, useSearch, useSession } from "../queries.ts";
@@ -52,10 +59,11 @@ import {
 import { css, sva } from "styled-system/css";
 import { Button, IconButton, Kbd, Segmented } from "@/ui";
 import { formatChord, matchesShortcut, shortcutText } from "../lib/shortcuts.ts";
-import { CommitIcon, FileIcon, FolderIcon } from "./icons.tsx";
+import { CommitIcon } from "./icons.tsx";
 import { DockPane } from "./DockPane.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { SearchFileFilters, SearchOptionToggles } from "./SearchControls.tsx";
 import { SearchCodePreview } from "./SearchCodePreview.tsx";
 import { SearchCrumbMenu } from "./SearchCrumbMenu.tsx";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
@@ -88,6 +96,13 @@ const searchInputRowClass = css({
   minWidth: "[0]",
 });
 
+const searchInputFieldClass = css({
+  position: "relative",
+  display: "flex",
+  flex: "[1]",
+  minWidth: "[0]",
+});
+
 const searchInputClass = css({
   flex: "[1]",
   minWidth: "[0]",
@@ -99,7 +114,9 @@ const searchInputClass = css({
   borderColor: "border.muted",
   borderRadius: "control",
   paddingBlock: "2",
-  paddingInline: "4",
+  paddingInlineStart: "4",
+  // oxlint-disable-next-line @pandacss/prefer-token -- the room the three toggles take over it
+  paddingInlineEnd: "[78px]",
 });
 
 const searchBodyClass = css({
@@ -160,49 +177,6 @@ const searchCrumbsClass = css({
   gap: "2",
   minWidth: "[0]",
   fontSize: "caption",
-});
-
-const crumbSepClass = css({
-  color: "text.muted",
-  userSelect: "none",
-  fontSize: "caption",
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-});
-
-const clearPathBtnClass = css({
-  position: "relative",
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: "2",
-  paddingBlock: "0",
-  paddingInline: "2",
-  borderRadius: "sm",
-  height: "[20px]",
-  whiteSpace: "nowrap",
-  maxWidth: "[280px]",
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  border: "none",
-  background: "transparent",
-  color: "text.muted",
-  font: "[inherit]",
-  fontSize: "caption",
-  cursor: "pointer",
-  "&:hover": {
-    background: "control.bg",
-    color: "text",
-  },
-});
-
-const clearPathIconClass = css({
-  display: "inline-block",
-  flex: "none",
-  verticalAlign: "[-0.125em]",
-  // oxlint-disable-next-line @pandacss/prefer-token -- 0.3em icon gap preserves .mark-icon geometry
-  paddingInlineEnd: "[0.3em]",
 });
 
 const searchEmptyClass = css({
@@ -433,7 +407,6 @@ const ctxOnChange = (event: ChangeEvent<HTMLInputElement>): void => {
 
 interface SearchStatusLineProps {
   status: SearchStatus;
-  problem?: QueryProblem | null;
   error?: unknown;
   hasResults?: boolean;
   axes: string;
@@ -449,7 +422,6 @@ interface SearchStatusLineProps {
 // oxlint-disable-next-line typescript/consistent-return
 export const SearchStatusLine = ({
   status,
-  problem = null,
   error,
   hasResults = false,
   axes,
@@ -463,16 +435,9 @@ export const SearchStatusLine = ({
   switch (status) {
     case "idle":
       return <div className={searchEmptyClass}>Type to search.</div>;
-    case "unsearchable": {
-      if (problem === null) return null;
-      const text = queryProblemText(problem, "Search");
-      return (
-        <div className={searchEmptyClass}>
-          {text.sentence}
-          {text.hint && <div>{text.hint}</div>}
-        </div>
-      );
-    }
+    case "unsearchable":
+      // `SearchRefusalLine` says why.
+      return null;
     case "searching":
       return <LoadingLine text="Searching…" className={searchEmptyClass} />;
     case "failed":
@@ -508,6 +473,23 @@ export const SearchStatusLine = ({
       return <div className={searchSummaryClass}>{summary}</div>;
   }
 };
+
+/**
+ * Why a search can't run, or was refused. Always there, empty when it can: a screen reader hears
+ * what appears in a live region, not one that appears with its text.
+ */
+const SearchRefusalLine = ({
+  id,
+  refusal,
+}: {
+  id: string;
+  refusal: SearchRefusal | null;
+}): ReactNode => (
+  <div id={id} role="status" aria-live="polite" className={refusal ? searchEmptyClass : undefined}>
+    {refusal?.sentence}
+    {refusal?.hint && <div>{refusal.hint}</div>}
+  </div>
+);
 
 interface SearchGroupProps {
   group: Group;
@@ -722,18 +704,16 @@ export const SearchPanel = (): ReactNode => {
 };
 
 const setSearchScope = (scope: string): void => updateSearch({ scope });
-const setSearchPath = (path: string | null): void => updateSearch({ path });
 
 /**
- * The search panel, docked below the diff: searches the scope and path the view showed when the
- * tab's search first opened, which can be widened or narrowed from the crumbs.
+ * The search panel, docked below the diff: searches the scope, and the file or folder, the view
+ * showed when the tab's search first opened, which its controls widen and narrow.
  * Selecting a result (arrow keys, a click) only previews it; opening one (Enter, a double-click)
  * switches the view to the searched scope and leaves the panel open. A failed refresh disables
  * the earlier results.
  *
  * In a commit tab it searches that commit (its diff, and the tree at it):
- * the revision is the commit, the folders are the ones it changes, and a
- * result opens in the commit's diff or as the file at the commit.
+ * the revision is the commit, and a result opens in the commit's diff or as the file at the commit.
  */
 const OpenSearchPanel = ({
   tab,
@@ -742,8 +722,9 @@ const OpenSearchPanel = ({
   tab: SearchTab;
   focusedFor: RefObject<number>;
 }): ReactNode => {
-  const { query, selected, scope: currentScope, path: currentPath } = tab;
+  const { query, selected, scope: currentScope, include, exclude } = tab;
   const mode = useUi(selectSearchMode);
+  const toggles = useUi(selectSearchToggles);
   const ctx = useUi((state) => state.searchCtx);
   const focusNonce = useUi((state) => state.searchFocusNonce);
   const height = useUi((state) => state.searchDockHeight);
@@ -759,14 +740,27 @@ const OpenSearchPanel = ({
     activeCommit?.parent ?? "first",
   ).data;
 
-  // What is searched. A new query waits for typing to pause, and what changed with it (a prefill's
-  // path and mode, or a prefill's mode ending) waits too: the old query never runs with them.
+  // What is searched. New text, in the query or a file filter, waits for typing to pause, and what
+  // changed with it (a prefill's mode, or a prefill's mode and options ending) waits too: the old
+  // query never runs with them. Everything else is searched at once.
+  const [typing, setTyping] = useState(false);
   const wanted = useMemo(
-    () => ({ q: query.trim(), mode, scope: currentScope, path: currentPath }),
-    [query, mode, currentScope, currentPath],
+    () => ({
+      query: { ...toggles, text: query.trim() },
+      mode,
+      scope: currentScope,
+      include,
+      exclude,
+    }),
+    [query, toggles, mode, currentScope, include, exclude],
   );
-  const settled = useDebouncedValue(wanted, SEARCH_DEBOUNCE_MS);
-  const searched = settled.q === wanted.q ? wanted : settled;
+  const settled = useDebouncedValue(wanted, typing ? SEARCH_DEBOUNCE_MS : 0);
+  const searched =
+    settled.query.text === wanted.query.text &&
+    settled.include === include &&
+    settled.exclude === exclude
+      ? wanted
+      : settled;
 
   useEffect(() => {
     if (focusedFor.current === focusNonce) return;
@@ -774,14 +768,26 @@ const OpenSearchPanel = ({
     inputRef.current?.focus();
   }, [focusNonce, focusedFor]);
 
-  // A query that can't run is never sent; the status line says why.
-  const problem = searched.q ? queryProblem(searched.q) : null;
+  // A search that can't run is never sent; the status line says why.
+  const badQuery = searched.query.text ? queryProblem(searched.query) : null;
+  const badInclude = pathPatternProblem(searched.include);
+  const badExclude = pathPatternProblem(searched.exclude);
+  const badPattern = badInclude ?? badExclude;
+  const sendable = badQuery === null && badPattern === null;
   const params = useMemo(
     () => ({ ...searched, ctx, hideWhitespace }),
     [searched, ctx, hideWhitespace],
   );
-  const search = useSearch(params, problem === null);
-  const results = problem ? [] : (search.data?.results ?? []);
+  const search = useSearch(params, sendable);
+  // The server refuses some searches too. Not one it answered before: that is a failed refresh.
+  const problem = badQuery
+    ? queryProblemText(badQuery, "Search")
+    : badPattern
+      ? pathProblemRefusal(badPattern)
+      : search.data === undefined
+        ? serverRefusal(search.error)
+        : null;
+  const results = sendable ? (search.data?.results ?? []) : [];
   const revs = search.data?.revs ?? null;
   const isRepoGrouped = useMemo(
     () => searched.mode === "repo" && results.some((r) => r.inDiff !== undefined),
@@ -839,6 +845,7 @@ const OpenSearchPanel = ({
   );
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
+  const reasonId = useId();
   const optionId = useCallback((index: number) => `${listId}-${index}`, [listId]);
   // Groups remount (invisible, observing afresh) when the response changes.
   // The key is the response's content, so a refetch that returns the same
@@ -846,15 +853,6 @@ const OpenSearchPanel = ({
   const resultSetKey = useMemo(() => JSON.stringify(search.data ?? null), [search.data]);
 
   const commitFiles = activeCommit ? (commitDetail?.files ?? null) : null;
-  const tree = useMemo(
-    () =>
-      activeCommit
-        ? buildTree(commitFiles ?? [])
-        : session
-          ? buildTree(filesInScope(session, viewScope))
-          : [],
-    [activeCommit, commitFiles, session, viewScope],
-  );
   const fileOf = useCallback(
     (path: string): FileView | null =>
       activeCommit
@@ -884,22 +882,22 @@ const OpenSearchPanel = ({
         label: labelOf(scope),
         checked: scope === currentScope,
       }));
-  const axes = axesLabel(searched.mode, ctx, labelOf(searched.scope), searched.path);
+  const axes = axesLabel(searched.mode, ctx, labelOf(searched.scope), searched);
   const canWidenScope = activeCommit === null && currentScope !== "head";
-  const canWidenPath = currentPath !== null;
+  const canWidenPath = include !== "" || exclude !== "";
   const timedOut = search.data?.timedOut === true;
   const summary = summaryText(results.length, search.data?.total ?? results.length, axes, timedOut);
 
   const status = searchStatus({
-    query: searched.q,
+    query: searched.query.text,
     unsearchable: problem !== null,
     isError: search.isError,
     isPending: search.isPending,
     stale: search.isPlaceholderData,
     resultCount: results.length,
   });
-  // Results of an earlier query, shown while typing settles or the next ones load, can't be used.
-  const actionable = status === "results" && searched.q === wanted.q;
+  // Results of an earlier search, shown while typing settles or the next ones load, can't be used.
+  const actionable = status === "results" && searched === wanted;
 
   const select = useCallback(
     (index: number): void => {
@@ -911,12 +909,12 @@ const OpenSearchPanel = ({
 
   // The last selection found among the results, and the search it was found in.
   const lastSelected = useRef<{ params: typeof params; index: number } | null>(null);
-  // Keeps one result selected. Another query starts from its first; otherwise the selection stays
+  // Keeps one result selected. Another text starts from its first; otherwise the selection stays
   // while its result exists. When a refetch loses it, the one now nearest its place takes over.
   useLayoutEffect(() => {
     if (!actionable) return;
     const last = lastSelected.current;
-    const sameQuery = last === null || last.params.q === params.q;
+    const sameQuery = last === null || last.params.query.text === params.query.text;
     if (sameQuery && selectedIndex >= 0) {
       lastSelected.current = { params, index: selectedIndex };
       return;
@@ -946,6 +944,9 @@ const OpenSearchPanel = ({
     if (actionable) select(index);
     inputRef.current?.focus({ preventScroll: true });
   };
+
+  /** After a button that goes away once pressed, so the panel's keys still work. */
+  const focusInput = (): void => inputRef.current?.focus();
 
   // The first result stands in for the render before one is selected.
   const previewed = orderedResults[Math.max(selectedIndex, 0)];
@@ -991,31 +992,39 @@ const OpenSearchPanel = ({
       <header className={searchHeaderClass}>
         <div className={searchControlsClass}>
           <div className={searchInputRowClass}>
-            <input
-              {...NO_AUTOCORRECT}
-              ref={inputRef}
-              className={searchInputClass}
-              type="search"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={results.length > 0}
-              aria-controls={results.length > 0 ? listId : undefined}
-              aria-activedescendant={selectedIndex >= 0 ? optionId(selectedIndex) : undefined}
-              placeholder="Search…"
-              value={query}
-              onChange={(event) => {
-                const next = event.target.value;
-                // Another query ends a prefill's mode; a space the search trims off doesn't.
-                const same = next.trim() === query.trim();
-                updateSearch({ query: next, ...(same ? {} : { modeOverride: null }) });
-              }}
-              onKeyDown={onQueryKeyDown}
-            />
+            <div className={searchInputFieldClass}>
+              <input
+                {...NO_AUTOCORRECT}
+                ref={inputRef}
+                className={searchInputClass}
+                type="search"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={results.length > 0}
+                aria-controls={results.length > 0 ? listId : undefined}
+                aria-activedescendant={selectedIndex >= 0 ? optionId(selectedIndex) : undefined}
+                placeholder="Search…"
+                value={query}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  // Another query ends a prefill's mode and options; a space the search trims off
+                  // doesn't.
+                  const same = next.trim() === query.trim();
+                  setTyping(true);
+                  updateSearch({
+                    query: next,
+                    ...(same ? {} : { modeOverride: null, toggleOverride: null }),
+                  });
+                }}
+                onKeyDown={onQueryKeyDown}
+              />
+              <SearchOptionToggles />
+            </div>
             {/* Its own button, not the input's tooltip: that would open whenever the panel takes
             focus, and the first Escape would close it instead of the panel. */}
             <Tooltip
               layer="popover"
-              content="Case-insensitive substring by default. Wrap in /regex/ for a case-sensitive JavaScript regex, /regex/i for case-insensitive — the same in every mode."
+              content="Case-insensitive text by default; the buttons in the input change that. With the regex button off, /regex/ is a case-sensitive JavaScript regex and /regex/i a case-insensitive one — the same in every mode."
             >
               <IconButton
                 variant="ghost"
@@ -1053,7 +1062,6 @@ const OpenSearchPanel = ({
               ariaLabel={`Search revision: ${revisionLabel}`}
               icon={<CommitIcon />}
               text={revisionLabel}
-              wide
               heading="Search in"
               hint="Opening a result switches the view to it."
               items={revisionItems}
@@ -1061,41 +1069,33 @@ const OpenSearchPanel = ({
                 if (activeCommit === null) setSearchScope(key);
               }}
             />
-            <span className={crumbSepClass}>/</span>
-            <SearchCrumbMenu
-              ariaLabel={`Search path: ${currentPath ?? "All files"}`}
-              icon={
-                currentPath !== null && !currentPath.endsWith("/") ? <FileIcon /> : <FolderIcon />
-              }
-              text={currentPath ?? "All files"}
-              items={pathMenuEntries(tree, currentPath).map((entry) => ({
-                key: entry ?? "",
-                label: entry ?? "All files",
-                icon: <FolderIcon />,
-              }))}
-              onChoose={(key) => setSearchPath(key === "" ? null : key)}
-            />
-            {currentPath !== null && (
-              <button
-                type="button"
-                className={clearPathBtnClass}
-                aria-label="Clear the folder: search all files"
-                onClick={() => setSearchPath(null)}
-              >
-                <X size={12} className={clearPathIconClass} aria-hidden="true" />
-                all files
-              </button>
-            )}
           </div>
+          <SearchFileFilters
+            include={include}
+            exclude={exclude}
+            // The reason shown is the query's while that is refused.
+            invalid={badQuery ? null : badInclude ? "include" : badExclude ? "exclude" : null}
+            reasonId={reasonId}
+            onType={(change) => {
+              setTyping(true);
+              updateSearch(change);
+            }}
+            onSubmit={() => setTyping(false)}
+            onAllFiles={() => {
+              setTyping(false);
+              updateSearch({ include: "" });
+              focusInput();
+            }}
+          />
         </div>
         <Button variant="ghost" size="sm" aria-label="Close search" onClick={closeSearch}>
           <X size={14} aria-hidden="true" />
         </Button>
       </header>
       <div className={searchBodyClass}>
+        <SearchRefusalLine id={reasonId} refusal={problem} />
         <SearchStatusLine
           status={status}
-          problem={problem}
           error={search.error}
           hasResults={results.length > 0}
           axes={axes}
@@ -1103,8 +1103,15 @@ const OpenSearchPanel = ({
           timedOut={timedOut}
           canWidenScope={canWidenScope}
           canWidenPath={canWidenPath}
-          onWidenScope={() => setSearchScope("head")}
-          onWidenPath={() => setSearchPath(null)}
+          onWidenScope={() => {
+            setSearchScope("head");
+            focusInput();
+          }}
+          onWidenPath={() => {
+            setTyping(false);
+            updateSearch({ include: "", exclude: "" });
+            focusInput();
+          }}
         />
         {results.length > 0 && (
           <div className={searchColumnsClass}>

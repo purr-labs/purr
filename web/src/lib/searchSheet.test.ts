@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildTree } from "./tree.ts";
-import { makeCommit, makeFile, makeLastReview, makeSession } from "../test/fixtures.tsx";
+import { makeCommit, makeLastReview, makeSession } from "../test/fixtures.tsx";
 import {
   axesLabel,
-  folderOf,
   MODES,
-  pathMenuEntries,
   revisionMenuEntries,
   queryProblemText,
   searchStatus,
@@ -15,50 +12,6 @@ import {
 describe("MODES", () => {
   it("exports diff, context, repo in order", () => {
     expect(MODES).toEqual(["diff", "context", "repo"]);
-  });
-});
-
-describe("folderOf", () => {
-  it("returns empty string for null", () => {
-    expect(folderOf(null)).toBe("");
-  });
-
-  it("returns empty string for a root file", () => {
-    expect(folderOf("x.ts")).toBe("");
-  });
-
-  it("returns parent folder for a nested file", () => {
-    expect(folderOf("src/app/x.ts")).toBe("src/app");
-  });
-
-  it("returns itself without trailing slash for a folder", () => {
-    expect(folderOf("src/app/")).toBe("src/app");
-  });
-});
-
-describe("pathMenuEntries", () => {
-  it("lists ancestors, null ('All files'), and subfolders for a nested path", () => {
-    const tree = buildTree([
-      makeFile("src/app/x.ts"),
-      makeFile("src/app/deep/y.ts"),
-      makeFile("src/other/z.ts"),
-    ]);
-    expect(pathMenuEntries(tree, "src/app/")).toEqual(["src/", null, "src/app/deep/"]);
-  });
-
-  it("lists top-level folders with no path", () => {
-    const tree = buildTree([
-      makeFile("src/app/x.ts"),
-      makeFile("src/app/deep/y.ts"),
-      makeFile("src/other/z.ts"),
-    ]);
-    expect(pathMenuEntries(tree, null)).toEqual(["src/"]);
-  });
-
-  it("handles compressed chains at root and from parent", () => {
-    const tree = buildTree([makeFile("src/app/x.ts"), makeFile("src/app/y.ts")]);
-    expect(pathMenuEntries(tree, null)).toEqual(["src/app/"]);
-    expect(pathMenuEntries(tree, "src/")).toEqual([null, "src/app/"]);
   });
 });
 
@@ -115,23 +68,36 @@ describe("revisionMenuEntries", () => {
 
 describe("axesLabel", () => {
   it("formats with context and path", () => {
-    expect(axesLabel("context", 3, "All changes", "src/app/")).toBe(
+    expect(axesLabel("context", 3, "All changes", { include: "src/app/", exclude: "" })).toBe(
       "+ context ±3 · All changes · src/app/",
     );
   });
 
   it("formats without context and with path", () => {
-    expect(axesLabel("diff", 0, "All changes", "src/app/")).toBe(
+    expect(axesLabel("diff", 0, "All changes", { include: "src/app/", exclude: "" })).toBe(
       "changed lines · All changes · src/app/",
     );
   });
 
+  it("names the files left out, and shortens a long filter", () => {
+    expect(axesLabel("diff", 0, "All changes", { include: "*.ts", exclude: "dist" })).toBe(
+      "changed lines · All changes · *.ts · not dist",
+    );
+    expect(axesLabel("diff", 0, "All changes", { include: "", exclude: "a".repeat(100) })).toBe(
+      `changed lines · All changes · not ${"a".repeat(59)}…`,
+    );
+  });
+
   it("formats without context and without path", () => {
-    expect(axesLabel("diff", 0, "All changes", null)).toBe("changed lines · All changes");
+    expect(axesLabel("diff", 0, "All changes", { include: "", exclude: "" })).toBe(
+      "changed lines · All changes",
+    );
   });
 
   it("formats repo mode without path", () => {
-    expect(axesLabel("repo", 0, "1 · c1", null)).toBe("whole tree · 1 · c1");
+    expect(axesLabel("repo", 0, "1 · c1", { include: "", exclude: "" })).toBe(
+      "whole tree · 1 · c1",
+    );
   });
 });
 
@@ -148,16 +114,16 @@ describe("summaryText", () => {
 
   it("formats capped matches with the full count", () => {
     expect(summaryText(50, 1234, axes)).toBe(
-      "1234 matches — showing the first 50 · changed lines · All changes · narrow it with a folder or a /regex/",
+      "1234 matches — showing the first 50 · changed lines · All changes · narrow it with Files…",
     );
   });
 
   it("says a search that ran out of time counts only what it found", () => {
     expect(summaryText(50, 1234, axes, true)).toBe(
-      "1234 matches before the regex took too long, so the search stopped — showing the first 50 · changed lines · All changes · a simpler regex or a folder may let it finish",
+      "1234 matches before the regex took too long, so the search stopped — showing the first 50 · changed lines · All changes · a simpler regex, or fewer files under Files…, may let it finish",
     );
     expect(summaryText(1, 1, axes, true)).toBe(
-      "1 match before the regex took too long, so the search stopped · changed lines · All changes · a simpler regex or a folder may let it finish",
+      "1 match before the regex took too long, so the search stopped · changed lines · All changes · a simpler regex, or fewer files under Files…, may let it finish",
     );
   });
 });
@@ -191,6 +157,19 @@ describe("searchStatus", () => {
         query: "/a\\nb/",
         unsearchable: true,
         isError: true,
+        isPending: true,
+        stale: false,
+        resultCount: 0,
+      }),
+    ).toBe("unsearchable");
+  });
+
+  it("returns unsearchable for a malformed file pattern before there is a query", () => {
+    expect(
+      searchStatus({
+        query: "",
+        unsearchable: true,
+        isError: false,
         isPending: true,
         stale: false,
         resultCount: 0,

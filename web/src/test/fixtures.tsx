@@ -888,6 +888,7 @@ const initialUi = (): Partial<UiState> => ({
   sinceNotice: null,
   searchMode: "diff",
   searchCtx: 3,
+  searchToggles: { matchCase: false, wholeWord: false, regex: false },
   toast: null,
   lightboxImage: null,
   booted: true,
