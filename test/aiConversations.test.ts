@@ -1311,10 +1311,11 @@ void test("a model that never lets go does not keep purr from quitting", async (
 
 void test("a model that does not let go of a stopped answer keeps neither its place nor its conversation", async (t) => {
   const late = Promise.withResolvers<void>();
+  let said = 0;
   const deafUntil = (letsGo: Promise<void>): Script =>
     async function* () {
       await letsGo;
-      yield says("Too late.");
+      for (; said < 5; said += 1) yield says("Too late.");
     };
   const deaf = deafUntil(new Promise(() => {}));
   const { ai, askMore, conversations, owner, request } = world(
@@ -1332,6 +1333,7 @@ void test("a model that does not let go of a stopped answer keeps neither its pl
   // That it lets go after all, later, changes nothing.
   late.resolve();
   await sleep(10);
+  assert.equal(said, 0, "nor is it listened to");
   assert.deepEqual(records, [{ seq: 1, kind: "end", outcome: "stopped" }]);
   assert.equal(ai.closed, 1);
   assert.equal(owner.held, 0);

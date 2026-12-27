@@ -920,12 +920,13 @@ export const createAiConversations = (options: {
         try {
           // Read to its end even once stopped: only that says nothing of the turn runs any more.
           for await (const event of events) {
+            if (isAbandoned) return;
             turn.answeredBy = answeredBy(conversation);
             emit(conversation, turn, event);
           }
         } finally {
           // It can change what it answers with at any time: from here on, not for this answer.
-          turn.answeredBy = answeredBy(conversation);
+          if (!isAbandoned) turn.answeredBy = answeredBy(conversation);
         }
         // The answer is whole: from here on it can no longer take too much time.
         clearTimeout(deadline);
