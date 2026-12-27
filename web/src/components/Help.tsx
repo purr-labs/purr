@@ -12,7 +12,6 @@ import {
   visibleReleases,
 } from "../lib/discovery.ts";
 import { buildHelpSections, shortcutText } from "../lib/shortcuts.ts";
-import { useAiReady } from "../queries/ai.ts";
 import { CachedAuthContext } from "../queries/auth.ts";
 import { navigateUnreviewed } from "../reviewNavigation.ts";
 import {
@@ -385,9 +384,7 @@ export const Help = (): ReactNode => {
 
   // Derived from the canonical shortcut registry (`lib/shortcuts.ts`), so Help, tooltips and
   // runtime handlers share one source of truth, for the provider the host's column describes.
-  const sections = buildHelpSections(useContext(CachedAuthContext)?.capabilities, {
-    aiReady: useAiReady(),
-  });
+  const sections = buildHelpSections(useContext(CachedAuthContext)?.capabilities);
   const releases = visibleReleases();
   const unseenCount = unseenReleases(seenReleaseIds).length;
 

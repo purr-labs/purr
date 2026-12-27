@@ -19,6 +19,7 @@ import { toggleChangedSymbolsMenu } from "../components/ChangedSymbolsMenu.tsx";
 import { openComposer } from "../components/DiffPane.tsx";
 import { runExplain } from "../ask.ts";
 import { actingChoicesOf, hasPendingWrites } from "../queries/acting.ts";
+import { isAiReady } from "../queries/ai.ts";
 import { prKey } from "../queries/keys.ts";
 import { goBack, goForward, navigateUnreviewed } from "../reviewNavigation.ts";
 import {
@@ -205,6 +206,17 @@ export const STANDALONE_COMMANDS = [
           ? "Open a pull request first"
           : "Wait for this PR's writes to finish",
     run: openActiveIdentityMenu,
+  },
+  {
+    id: "ai.explain",
+    section: "Comments",
+    order: 25,
+    title: "Explain selected lines with AI",
+    detail: "or the focused line",
+    keywords: ["ask", "question", "claude", "codex", "copilot", "openai", "anthropic"],
+    scope: "diff",
+    listed: isAiReady,
+    run: runExplain,
   },
   {
     id: "conversation.find",
@@ -500,11 +512,6 @@ export const COMMAND_HANDLERS = {
     title: "Add private note on focused line",
     keywords: ["note", "private", "line", "reminder"],
     run: runLineNote,
-  },
-  "pr.explainLines": {
-    title: "Explain selected lines with AI",
-    keywords: ["ai", "ask", "explain", "claude", "codex", "copilot", "openai", "anthropic"],
-    run: runExplain,
   },
   "pr.toggleInbox": {
     title: "Toggle Review Inbox",

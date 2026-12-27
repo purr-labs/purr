@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { askAbout, runExplain } from "./ask.ts";
+import { filterPaletteCommands } from "./lib/commandPalette.ts";
 import { aiProviderKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi, type UiState } from "./store.ts";
@@ -97,6 +98,33 @@ describe("runExplain", () => {
   it("asks nothing, and shows how to set it up, without AI", async () => {
     expect(await explain({ focusLine: "RIGHT:12" }, false)).toEqual([]);
     expect(useUi.getState().inspector).toEqual({ open: true, tab: "ask" });
+  });
+});
+
+describe("the palette's command", () => {
+  const GATE = {
+    activeModal: null,
+    drawerOpen: false,
+    lightboxOpen: false,
+    prReady: true,
+    hasPr: true,
+    inCommitTab: false,
+    activePanelKind: undefined,
+  };
+  const found = () => filterPaletteCommands("explain", GATE).find(({ id }) => id === "ai.explain");
+
+  it("is there once AI is set up, and asks", async () => {
+    showRows("src/widget.ts");
+    await explain({ focusLine: "RIGHT:12" }, false);
+    expect(found()).toBeUndefined();
+    queryClient.setQueryData(aiProviderKey(), CLAUDE);
+    expect(found()?.title).toBe("Explain selected lines with AI");
+    expect(found()?.chordsText()).toEqual([]);
+    void found()?.run();
+    await vi.waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(1));
+    useUi.setState({ focusLine: null });
+    void found()?.run();
+    expect(useUi.getState().toast?.message).toBe("Click a line first");
   });
 });
 
