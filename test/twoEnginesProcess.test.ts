@@ -71,12 +71,16 @@ const reviewedIn = async (answer: Response): Promise<string[]> => {
   return headFiles.filter(({ reviewed }) => reviewed).map(({ path }) => path);
 };
 
-for (const host of HOSTS) {
-  const other = otherThan(host);
-  void test(`a PR of ${host} is one process's, and ${other}'s of that name another's`, async (t) => {
-    const two = await startTwoEngines(t, { order: host === HOSTS[0] ? "as-listed" : "reversed" });
+const CASES = HOSTS.flatMap((host) =>
+  (["as-listed", "reversed"] as const).map((order) => ({ host, other: otherThan(host), order })),
+);
+for (const { host, other, order } of CASES) {
+  const [firstEngine, lastEngine] = order === "as-listed" ? HOSTS : HOSTS.toReversed();
+  const name = `a PR of ${host} is one process's, and ${other}'s of that name another's`;
+  void test(`${name} (${firstEngine} first)`, async (t) => {
+    const two = await startTwoEngines(t, { order });
     const first = Number(new URL(two.base).port);
-    const second = await startSecond(t, two, [other, host]);
+    const second = await startSecond(t, two, [lastEngine, firstEngine]);
 
     await two.open(host);
     await refusedFor(await second.session(host), first);

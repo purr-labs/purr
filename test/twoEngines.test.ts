@@ -979,12 +979,12 @@ for (const host of HOSTS) {
   inBothOrders(`a PR of ${host} that can't be let go keeps none of the other's`, async (two, t) => {
     await two.open();
     const logged = t.mock.method(console, "error", () => {});
-    // The other's PR is let go last: work of its own is still to end as the server closes.
-    const worked = two.owners.forHost(other).get("octo/smoke", 1)?.admit();
-    assert.ok(worked);
     const owner = two.fileOf(host, ".owner.json");
     rmSync(owner);
     mkdirSync(owner);
+    // The other's PR is let go last: work of its own is still to end as the server closes.
+    const worked = two.owners.forHost(other).get("octo/smoke", 1)?.admit();
+    assert.ok(worked);
 
     const closing = two.close();
     try {
