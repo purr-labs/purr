@@ -59,11 +59,7 @@ import {
   asUndoBody,
 } from "./writeBodies.ts";
 import type { HostAnswers } from "./hostAnswers.ts";
-import {
-  forgetOlderReviewPaging,
-  keepOlderReviewPaging,
-  resolveRequestScopes,
-} from "./requestScopes.ts";
+import { forgetOlderReviewPaging, resolveRequestScopes } from "./requestScopes.ts";
 import { relationContext } from "./changeArtifacts.ts";
 import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
@@ -4939,15 +4935,8 @@ export const createEngine = async (
     }
     deleteKeys(pendingReviewWaiters, owns);
     deleteKeys(pendingReviewLocks, owns);
-    if (ctx === identities.default) {
-      pendingResolution = null;
-      const others = openSessionsBesides(ctx);
-      keepOlderReviewPaging(others);
-    } else {
-      for (const { entry } of openEntriesOf(ctx)) {
-        forgetOlderReviewPaging(entry.session);
-      }
-    }
+    if (ctx === identities.default) pendingResolution = null;
+    forgetOlderReviewPaging(ctx.account);
     deleteKeys(inFlightReviewRefreshes, owns);
     deleteKeys(lastCompletedFingerprints, owns);
     deleteKeys(rollupRefreshFailing, owns);
