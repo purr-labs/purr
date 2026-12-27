@@ -466,7 +466,7 @@ void test("nothing is sent once the owner went while the start was prepared", as
       return { repo, title: "", description: "", follow };
     },
   });
-  await assert.rejects(conversations.start(leaving), refusal("ai-conversation-gone"));
+  await assert.rejects(conversations.start(leaving), refusal("ai-interrupted"));
   assert.equal(ai.opened.length, 0);
 });
 
@@ -678,7 +678,7 @@ for (const [what, end] of Object.entries({
     };
     const refused = assert.rejects(
       all.conversations.start(all.request({ prepare })),
-      refusal("ai-conversation-gone"),
+      refusal("ai-interrupted"),
     );
     const signal = await reading.promise;
     end(all);
@@ -715,7 +715,7 @@ void test("a start given up while its provider is looked up reads nothing of the
         },
       }),
     ),
-    refusal("ai-conversation-gone"),
+    refusal("ai-interrupted"),
   );
   await looking.promise;
   owner.standing = false;
@@ -731,7 +731,7 @@ for (const [what, end] of Object.entries(ENDS)) {
     const all = await answeredOnce(t);
     // Its lines are never found: it is not that which ends it.
     const { asked, reading } = slowly(1);
-    const refused = assert.rejects(all.reply(asked), refusal("ai-conversation-gone"));
+    const refused = assert.rejects(all.reply(asked), refusal("ai-interrupted"));
     const signal = await reading;
     end(all.all);
     await refused;
@@ -749,7 +749,7 @@ for (const [what, end] of Object.entries(ENDS)) {
     };
     const refused = assert.rejects(
       all.conversations.start(all.request({ prepare })),
-      refusal("ai-conversation-gone"),
+      refusal("ai-interrupted"),
     );
     const signal = await reading.promise;
     end(all);
@@ -763,7 +763,7 @@ for (const [what, end] of Object.entries(ENDS)) {
 void test("a follow-up is given up when its conversation is deleted while its lines are read", async (t) => {
   const { ai, conversations, owner, conversation, reply, request } = await answeredOnce(t);
   const { asked, reading } = slowly(1);
-  const refused = assert.rejects(reply(asked), refusal("ai-conversation-gone"));
+  const refused = assert.rejects(reply(asked), refusal("ai-interrupted"));
   // Another one's preparation goes on.
   const { prepare } = request();
   const ready = Promise.withResolvers<void>();
@@ -788,7 +788,7 @@ void test("a follow-up is given up when its conversation is deleted while its li
 void test("an account that changed unnoticed while lines were read asks nothing", async (t) => {
   const { ai, owner, reply } = await answeredOnce(t);
   const { asked, reading, found } = slowly(1);
-  const refused = assert.rejects(reply(asked), refusal("ai-conversation-gone"));
+  const refused = assert.rejects(reply(asked), refusal("ai-interrupted"));
   await reading;
   owner.standing = false;
   found();
@@ -1676,9 +1676,9 @@ void test("closing ends every turn and waits for the models, but not forever", a
   assert.equal(outcomeOf(watched.records), "stopped");
   assert.equal(ai.closed, 1);
   late.resolve();
-  await assert.rejects(starting, refusal("ai-conversation-gone"));
+  await assert.rejects(starting, refusal("ai-interrupted"));
   assert.equal(ai.opened.length, 1);
-  await assert.rejects(conversations.start(request()), refusal("ai-conversation-gone"));
+  await assert.rejects(conversations.start(request()), refusal("ai-interrupted"));
 
   // Without ceilings of its own: purr exits this long after it was asked to, done or not.
   const stuck: Script = async function* () {
@@ -1786,7 +1786,7 @@ void test("a provider that no longer stands stops its answers, which stay to be 
       return await prepare(new AbortController().signal);
     },
   });
-  await assert.rejects(conversations.start(late), refusal("ai-conversation-gone"));
+  await assert.rejects(conversations.start(late), refusal("ai-interrupted"));
   assert.equal(ai.prompts.length, asked);
 });
 
@@ -1913,7 +1913,7 @@ void test("deleting all an account asked in a change leaves other changes and ot
   const running = await conversations.start(request());
   const { ended } = watch(conversations, owner, running);
   const hanging = askMore(idle.conversation, { open: () => new Promise<never>(() => {}) });
-  const refused = assert.rejects(hanging, refusal("ai-conversation-gone"));
+  const refused = assert.rejects(hanging, refusal("ai-interrupted"));
   conversations.removeAll(owner);
   await refused;
   assert.equal(await ended, "cut");

@@ -123,8 +123,8 @@ export interface SavedConversations {
   trim: (change: string, mayGo: (id: string) => boolean) => void;
   /** This and the next two throw when something is left; none keeps what else can go. */
   remove: (owner: SavedOwner, id: string) => void;
-  /** All that `owner` asked in its change. */
-  removeAll: (owner: SavedOwner) => void;
+  /** All that `owner` asked in its change, `but` for some. */
+  removeAll: (owner: SavedOwner, but?: ReadonlySet<string>) => void;
   /** All that anybody asked in `change`. */
   removeChange: (change: string) => void;
   /** Says that `change` is open here, or was until now: its week has not begun. */
@@ -448,7 +448,7 @@ export const createSavedConversations = (options: {
       const made = headOf(conversation, of);
       if (made === null) continue;
       heads.push(made);
-      writeHead(folder, id, made);
+      writeHead(folder, id, () => made);
     }
     return heads;
   };
@@ -508,10 +508,10 @@ export const createSavedConversations = (options: {
     }
   };
 
-  const writeHead = (folder: string, id: string, head: SavedHead | null): void => {
+  const writeHead = (folder: string, id: string, make: () => SavedHead | null): void => {
     const path = join(folder, `${id}${HEAD}`);
     try {
-      writeJson(path, head);
+      writeJson(path, make());
     } catch (error) {
       complain("could not write the head", path, error);
     }
@@ -697,7 +697,7 @@ export const createSavedConversations = (options: {
         writeJson(join(changeFolder, MARK), { change: owner.change, closedAt: null });
       }
       writeJson(path, conversation);
-      writeHead(folder, id, headOf(conversation, stateOf(path) ?? ""));
+      writeHead(folder, id, () => headOf(conversation, stateOf(path) ?? ""));
     },
     trim: (change, mayGo) => {
       const all = accountFoldersIn(folderOf(change))
@@ -714,10 +714,11 @@ export const createSavedConversations = (options: {
     remove: (owner, id) => {
       if (ID.test(id)) removeIn(accountFolder(owner), id);
     },
-    removeAll: (owner) => {
+    removeAll: (owner, but) => {
       const folder = accountFolder(owner);
       const failures: unknown[] = [];
       for (const id of idsIn(folder)) {
+        if (but?.has(id)) continue;
         try {
           if (tryReadIn(folder, id) !== "later") removeIn(folder, id);
         } catch (error) {

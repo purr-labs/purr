@@ -6100,6 +6100,11 @@ export type AiRefusalCode =
   | "ai-view-changed"
   /** No such conversation or turn on this change, any more. */
   | "ai-conversation-gone"
+  /**
+   * Its change, account, answerer or purr itself went while it was prepared, so it began nothing;
+   * what the start id began before, if anything, is still there.
+   */
+  | "ai-interrupted"
   /** It takes no more replies (`AiConversationSummary.over`). */
   | "ai-conversation-over"
   | "ai-version-gone"

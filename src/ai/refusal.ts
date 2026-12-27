@@ -10,6 +10,10 @@ const REFUSALS: Readonly<Record<AiRefusalCode, { status: number; message: string
   "ai-unknown-feature": { status: 404, message: "purr has no such AI feature" },
   "ai-view-changed": { status: 409, message: "The change moved on; look at it again and retry" },
   "ai-conversation-gone": { status: 404, message: "This conversation has ended" },
+  "ai-interrupted": {
+    status: 409,
+    message: "This was interrupted, so nothing new was asked. Try again.",
+  },
   "ai-conversation-over": { status: 409, message: "This conversation takes no more replies" },
   "ai-version-gone": {
     status: 409,

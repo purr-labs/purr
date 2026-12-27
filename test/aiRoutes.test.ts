@@ -671,7 +671,7 @@ void test("a pull request is let go though a follow-up of it is still prepared, 
   const reply = page.send("POST", `/${started.conversation}/turns`, asked);
   await reading.promise;
   await owners.release(githubKey(legacyKey(s.ref)));
-  await refusedAs(await reply, 404, "ai-conversation-gone");
+  await refusedAs(await reply, 409, "ai-interrupted");
   assert.equal(ai.prompts.length, 1);
   answerBuildAs(s.gh, s.ref.number, s.head.oid, "octocat");
   const again = await pageOf(s.pr, s.server);
@@ -821,7 +821,7 @@ void test("a local change's conversation needs no account, and goes with its own
   assert.deepEqual(kept?.last, { turn: reply.turn, outcome: "stopped" });
   await eventually(() => ai.closed === 1, "the model let go");
   // Opened again, it has them.
-  await refusedAs(await waiting, 404, "ai-conversation-gone");
+  await refusedAs(await waiting, 409, "ai-interrupted");
   const again = await ok<AiConversationsPayload>(await page.send("GET", ""));
   assert.deepEqual(
     again.conversations.map(({ id, last, running }) => [id, last, running]),

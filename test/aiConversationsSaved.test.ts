@@ -275,22 +275,73 @@ void test("a start whose conversation does not open for a while is not told that
   await assert.rejects(conversations.start(asked), refusal("ai-conversation-gone"));
 });
 
+void test("a start sent again while its change is let go is not told that it is gone", async (t) => {
+  const { ai, conversations, owner, repo, request } = world(t, [hello, hello], {
+    ceilings: { conversations: 1, standingMs: 5 },
+  });
+  const asked = request();
+  const started = await conversations.start(asked);
+  await watch(conversations, owner, started).ended;
+  await watch(conversations, owner, await conversations.start(request())).ended;
+  assert.ok(!inMemory(conversations, owner).includes(started.conversation));
+  const interrupted = refusal("ai-interrupted");
+  const hanging = { ...asked, open: () => new Promise<never>(() => {}) };
+  // The change goes to another purr, or is closed.
+  let refused = assert.rejects(conversations.start(hanging), interrupted);
+  await sleep(5);
+  conversations.releasing(owner.saved.change);
+  await refused;
+  // Its binding is over while it opens, whatever that says of it, or was before.
+  refused = assert.rejects(conversations.start(hanging), interrupted);
+  await sleep(5);
+  owner.standing = false;
+  await refused;
+  await assert.rejects(conversations.start(asked), interrupted);
+  owner.standing = true;
+  const lapses = async () => {
+    owner.standing = false;
+    return repo.dir;
+  };
+  const reply = { start: newStart(), text: "And?", open: lapses };
+  await assert.rejects(conversations.reply(owner, started.conversation, reply), interrupted);
+  await assert.rejects(conversations.reply(owner, started.conversation, reply), interrupted);
+  owner.standing = true;
+  assert.deepEqual(await conversations.start(asked), started);
+  assert.equal(ai.prompts.length, 2);
+});
+
+void test("a follow-up of a damaged conversation is not told that it is gone", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const before = await quit(t);
+  const { askMore, dir } = world(t, [hello], { after: before });
+  const { conversation } = before.started;
+  const name = readdirSync(dir, { recursive: true, encoding: "utf8" }).find((path) =>
+    path.endsWith(`${conversation}.json`),
+  );
+  writeFileSync(join(dir, name!), "damaged");
+  await assert.rejects(askMore(conversation), /could not read a saved/);
+});
+
 void test("of all that are deleted, one that cannot be keeps none of the others", async (t) => {
   let stuck = "";
+  let isOnce = false;
   const { ai, conversations, files, owner, request } = world(
     t,
     [talksUntilStopped, talksUntilStopped],
     {
       saved: (kept) => {
         const remove: SavedConversations["remove"] = (by_, id) => {
-          if (id === stuck) throw new Error("in use");
+          if (id === stuck) {
+            if (isOnce) stuck = "";
+            throw new Error("in use");
+          }
           kept.remove(by_, id);
         };
         return {
           ...kept,
           remove,
-          removeAll: (whose) => {
-            for (const { id } of kept.list(whose)) remove(whose, id);
+          removeAll: (whose, but) => {
+            for (const { id } of kept.list(whose)) if (!but?.has(id)) remove(whose, id);
           },
         };
       },
@@ -312,6 +363,14 @@ void test("of all that are deleted, one that cannot be keeps none of the others"
     left,
   );
   assert.notEqual(second.conversation, stuck);
+  // Nor is it deleted behind the back of its answer when it can be a moment later.
+  isOnce = true;
+  assert.throws(() => conversations.removeAll(owner), /in use/);
+  assert.equal(stuck, "");
+  assert.ok(files.read(owner.saved, first.conversation));
+  assert.equal(conversations.read(owner, first.conversation).turns[0]?.state, "running");
+  conversations.removeAll(owner);
+  assert.deepEqual(files.list(owner.saved), []);
 });
 
 void test("another command answers the next question, told what was said to the one before", async (t) => {
@@ -417,7 +476,7 @@ void test("another account sees none of them, and they are there when the first 
   // Nor does the first, through a binding that is over.
   assert.deepEqual(conversations.list(owner), []);
   assert.throws(() => conversations.read(owner, conversation), gone);
-  await assert.rejects(askMore(conversation), gone);
+  await assert.rejects(askMore(conversation), refusal("ai-interrupted"));
 
   const back = ownerOf(owner.saved.change);
   await until(() => conversations.list(back)[0]?.last === "stopped", "it stopped");
@@ -719,11 +778,11 @@ void test("what is still prepared for a change is given up before that is let go
   const ready = Promise.withResolvers<void>();
   const hanging = () => new Promise<never>(() => {});
   const { prepare } = request();
-  const gone = refusal("ai-conversation-gone");
+  const interrupted = refusal("ai-interrupted");
   const refused = [
-    assert.rejects(askMore(conversation, { open: hanging }), gone),
-    assert.rejects(conversations.start(request({ open: hanging })), gone),
-    assert.rejects(conversations.start(request({ prepare: hanging })), gone),
+    assert.rejects(askMore(conversation, { open: hanging }), interrupted),
+    assert.rejects(conversations.start(request({ open: hanging })), interrupted),
+    assert.rejects(conversations.start(request({ prepare: hanging })), interrupted),
   ];
   const others = conversations.start(
     request({
@@ -762,10 +821,10 @@ void test("what was given up while the change opened reads none of its files aft
   await watch(conversations, owner, { conversation, turn }).ended;
   const opened = Promise.withResolvers<string>();
   const open = () => opened.promise;
-  const gone = refusal("ai-conversation-gone");
+  const interrupted = refusal("ai-interrupted");
   const refused = [
-    assert.rejects(askMore(conversation, { open }), gone),
-    assert.rejects(conversations.start(request({ open })), gone),
+    assert.rejects(askMore(conversation, { open }), interrupted),
+    assert.rejects(conversations.start(request({ open })), interrupted),
   ];
   await conversations.release(owner.saved.change);
   await Promise.all(refused);
@@ -981,7 +1040,7 @@ void test("deleting stops a follow-up that is being prepared for a saved one", a
         return repo.dir;
       },
     }),
-    refusal("ai-conversation-gone"),
+    refusal("ai-interrupted"),
   );
   await reading.promise;
   conversations.remove(owner, conversation);

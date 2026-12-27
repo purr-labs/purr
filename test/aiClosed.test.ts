@@ -273,7 +273,7 @@ void test("a question still being prepared when the PR is closed is never asked"
   const starting = page.send("POST", page.at, page.asking({ feature: "slow" }));
   await reading;
   await here.tabs();
-  await refusedAs(await starting, 404, "ai-conversation-gone");
+  await refusedAs(await starting, 409, "ai-interrupted");
   assert.deepEqual(here.ai.prompts, []);
 });
 
@@ -506,7 +506,7 @@ void test("delete all for this PR leaves other PRs", async (t) => {
   const starting = page.send("POST", page.at, page.asking({ feature: "slow" }));
   await reading;
   await ok(await page.send("DELETE", ""));
-  await refusedAs(await starting, 404, "ai-conversation-gone");
+  await refusedAs(await starting, 409, "ai-interrupted");
   assert.equal((await following.text().catch(() => "")).includes('"end"'), false);
   assert.deepEqual(await listOf(page), []);
   assert.equal((await listOf(other)).length, 1);
@@ -529,7 +529,7 @@ void test("delete all saved questions stops and deletes everything", async (t) =
   await reading;
   const deleted = await ok<AiDeletedPayload>(await everything(page, here.origin));
   assert.deepEqual(deleted, { left: 0, unread: 0 });
-  await refusedAs(await starting, 404, "ai-conversation-gone");
+  await refusedAs(await starting, 409, "ai-interrupted");
   await eventually(() => here.ai.closed === 2, "both models let go");
   for (const one of [page, other]) assert.deepEqual(await listOf(one), []);
   await here.quit();

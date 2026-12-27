@@ -718,17 +718,17 @@ export const createAiConversations = (options: {
   /**
    * Begins a turn with what `prepare` answers, unless what it is for is gone by then: a
    * conversation, an account, a key, the change or purr itself. It is told so as soon as that is
-   * known, and nothing is awaited between the last look and the turn.
+   * known, and nothing is awaited between the last look and the turn. Never that it is gone for
+   * good, whatever the last read said: the page would forget a start id that was paid for.
    */
   const whenPrepared = async (
     { owner, conversation, stands: isStanding }: Omit<Preparation, "controller">,
     prepare: (signal: AbortSignal) => Promise<() => AiStarted>,
   ): Promise<AiStarted> => {
     const controller = new AbortController();
-    const gone = Promise.withResolvers<never>();
-    controller.signal.addEventListener("abort", () =>
-      gone.reject(new AiRefusedError("ai-conversation-gone")),
-    );
+    const given = Promise.withResolvers<never>();
+    const interrupted = (): Error => new AiRefusedError("ai-interrupted");
+    controller.signal.addEventListener("abort", () => given.reject(interrupted()));
     const preparation: Preparation = {
       owner,
       conversation,
@@ -736,16 +736,17 @@ export const createAiConversations = (options: {
       controller,
     };
     preparations.add(preparation);
+    const isOver = (): boolean => controller.signal.aborted || !preparation.stands();
     const looking = setInterval(() => {
       if (!preparation.stands()) controller.abort();
     }, ceilings.standingMs);
     const release = owner.hold();
     try {
-      const begin = await Promise.race([gone.promise, prepare(controller.signal)]);
-      if (controller.signal.aborted || !preparation.stands()) {
-        throw new AiRefusedError("ai-conversation-gone");
-      }
+      const begin = await Promise.race([given.promise, prepare(controller.signal)]);
+      if (isOver()) throw interrupted();
       return begin();
+    } catch (error) {
+      throw isOver() ? interrupted() : error;
     } finally {
       clearInterval(looking);
       preparations.delete(preparation);
@@ -1092,7 +1093,7 @@ export const createAiConversations = (options: {
     dir: string,
     signal: AbortSignal,
   ): Promise<ConversationState> => {
-    const file = saved.read(owner.saved, id);
+    const file = saved.isThere(owner.saved, id) ? saved.read(owner.saved, id) : null;
     if (file === null) throw new AiRefusedError("ai-conversation-gone");
     const { subject, view, sides, instructions, answerer, over, seen, usedAt } = file;
     const why = over ?? whyNot(answerer.provider);
@@ -1291,8 +1292,11 @@ export const createAiConversations = (options: {
     return null;
   };
 
-  const mustStand = (owner: ConversationOwner): void => {
-    if (closed || !owner.stands()) throw new AiRefusedError("ai-conversation-gone");
+  const mustStand = (
+    owner: ConversationOwner,
+    code: "ai-conversation-gone" | "ai-interrupted" = "ai-conversation-gone",
+  ): void => {
+    if (closed || !owner.stands()) throw new AiRefusedError(code);
   };
 
   /**
@@ -1401,7 +1405,7 @@ export const createAiConversations = (options: {
 
   return {
     start: async (request) => {
-      mustStand(request.owner);
+      mustStand(request.owner, "ai-interrupted");
       const { owner, start, feature, subject, question = null, view } = request;
       const key = startKey(owner, start);
       // Whichever snapshot of the change showed it: the resolution says which versions it is of.
@@ -1416,7 +1420,7 @@ export const createAiConversations = (options: {
       return await onlyOnce(key, about, (begins) => begin(request, answerer, { ...about, begins }));
     },
     reply: async (owner, id, request) => {
-      mustStand(owner);
+      mustStand(owner, "ai-interrupted");
       const { start, text, more, open } = request;
       const key = startKey(owner, start);
       const asked = digest([id, text, more?.subject ?? null]);
@@ -1448,26 +1452,25 @@ export const createAiConversations = (options: {
     removeAll: (owner) => {
       mustStand(owner);
       giveUp((preparation) => isSameOwner(preparation.owner, owner));
-      const failures: unknown[] = [];
-      const attempt = (remove: () => void): void => {
-        try {
-          remove();
-        } catch (error) {
-          failures.push(error);
-        }
-      };
-      // One by one: one whose file went must not be written again because another's did not.
+      /** Those that stay in memory, whose files then stay too: they would be written again. */
+      const stuck = new Map<string, unknown>();
       for (const conversation of conversations.values()) {
         if (!isSameOwner(conversation.owner, owner)) continue;
-        attempt(() => {
+        try {
           saved.remove(owner.saved, conversation.id);
-          conversation.changed = false;
-          drop(conversation);
-        });
+        } catch (error) {
+          stuck.set(conversation.id, error);
+          continue;
+        }
+        conversation.changed = false;
+        drop(conversation);
       }
-      attempt(() => saved.removeAll(owner.saved));
-      changed(owner.saved.change);
-      if (failures.length > 0) throw failures[0];
+      try {
+        saved.removeAll(owner.saved, new Set(stuck.keys()));
+      } finally {
+        changed(owner.saved.change);
+      }
+      for (const error of stuck.values()) throw error;
     },
     list: (owner) => {
       if (closed || !owner.stands()) return [];

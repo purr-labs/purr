@@ -338,6 +338,22 @@ void test("a conversation is saved, and deleted, whatever becomes of its head", 
   store.write(PR, conversationOf(1, { usedAt: 9 }));
   assert.equal(store.read(PR, idOf(1))?.usedAt, 9);
   assert.match(errors(), /could not write the head/);
+  // Nor when it cannot even be made.
+  let reads = 0;
+  const failing = {
+    ...conversationOf(1, { usedAt: 10 }),
+    get seen(): string | null {
+      reads += 1;
+      if (reads > 1) throw new Error("EIO");
+      return null;
+    },
+  };
+  store.write(PR, failing);
+  assert.equal(reads, 2);
+  assert.equal(store.read(PR, idOf(1))?.usedAt, 10);
+  // One that is to stay does.
+  store.removeAll(PR, new Set([idOf(1)]));
+  assert.ok(store.read(PR, idOf(1)));
   // One that cannot go does not keep the others, whichever comes first.
   store.write(PR, conversationOf(2));
   store.write(PR, conversationOf(3));
