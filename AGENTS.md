@@ -11,6 +11,9 @@ Purr is a lightning-fast GitHub pull request review tool designed for **commit-b
 
 - **Stack:**
   - **Backend:** Bun >= 1.4.3 running TypeScript directly (`src/server.ts`, `bin/purr.ts`). No transpilation step. Bun is also the package manager, script runner and test runner; nothing in the dev loop, the gates or the hooks needs Node.
+  - **Server Layers:** Two. The top layer (`src/server.ts`, `src/installRoutes.ts`) holds what the install has once: the HTTP server, the routes that span hosts, the local changes, storage. Below it, one engine per host (`createEngine`, `src/engine.ts`) holds that host's client, account, sessions, poller and outbox. `src/launch.ts` makes the engines' options.
+    - **An engine never reads another**, and knows of nothing above it. The top layer asks an engine only through `Engine` (`HostAnswers` for the install's routes) and gives it a request by the host the change names: never by order, by default or by which one is active.
+    - **Where new code belongs:** what one host answers goes in the engine or below it; what joins several hosts' answers, or needs no host, goes in the top layer, where one host's failure costs the others nothing (`askEach`). `test/engineBoundary.test.ts` checks the imports.
   - **Frontend:** React 19 + Vite (`web/src/`), styled with zero-runtime Panda CSS 2.5 (`panda.config.ts`, `@pandacss/vite`) and sealed `@/ui` primitives (`web/src/ui/index.ts`). Fast, standalone Single Page Application served by the local backend.
   - **State & Queries:** Zustand (`web/src/store.ts`) for UI state, TanStack React Query (`web/src/queries.ts`) for server queries.
   - **Desktop:** Tauri v2 shell (`desktop/`, Rust) running the server as a Bun sidecar (`src/desktopMain.ts`), bundled by `scripts/build-desktop-sidecar.ts`.
