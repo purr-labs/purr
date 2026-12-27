@@ -11,6 +11,7 @@
 
 import { RegExpParser, type AST } from "@eslint-community/regexpp";
 
+export { excerptAround, splitLines, type ArtifactContext, type Excerpt } from "./excerpt.ts";
 export {
   literalPathPattern,
   MAX_PATH_ALTERNATIVES,
@@ -182,12 +183,18 @@ export const regexAst = (pattern: string): AST.Pattern | null => {
 
 /** Why a typed query can't be searched. */
 export type QueryProblem =
+  /** Longer than `MAX_QUERY_LENGTH`. */
+  | { kind: "too-long" }
   | { kind: "invalid-regex"; reason: string }
   /** Every match would hold a line break, and search reads one line at a time. */
   | { kind: "line-break" };
 
 /** Why `spec` can't be searched, or null when it can. The one check search and find both make. */
 export const queryProblem = (spec: string | SearchQuerySpec): QueryProblem | null => {
+  // First: no pattern past the limit is ever compiled.
+  if ((typeof spec === "string" ? spec : spec.text).length > MAX_QUERY_LENGTH) {
+    return { kind: "too-long" };
+  }
   let query: SearchQuery;
   try {
     query = parseSearchQuery(spec);

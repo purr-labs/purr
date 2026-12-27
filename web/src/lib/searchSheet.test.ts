@@ -3,6 +3,7 @@ import { makeCommit, makeLastReview, makeSession } from "../test/fixtures.tsx";
 import {
   axesLabel,
   MODES,
+  PR_MODES,
   revisionMenuEntries,
   queryProblemText,
   searchStatus,
@@ -12,6 +13,10 @@ import {
 describe("MODES", () => {
   it("exports diff, context, repo in order", () => {
     expect(MODES).toEqual(["diff", "context", "repo"]);
+  });
+
+  it("adds the discussion in a PR", () => {
+    expect(PR_MODES).toEqual([...MODES, "discussion"]);
   });
 });
 

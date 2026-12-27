@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ArtifactVersionRef } from "@purr/api-types";
+import type { ShownVersion } from "../../lib/artifacts.ts";
 
 /**
  * The version the reader shows for `current` (the version the row names now) of the artifact
@@ -14,7 +14,7 @@ import type { ArtifactVersionRef } from "@purr/api-types";
  * before. Here rather than in the reader's keyed body so the switcher's bar, which outlives an
  * artifact switch, takes its title from the same commit as the content.
  */
-export const useShownVersion = (key: string, current: ArtifactVersionRef): ArtifactVersionRef => {
+export const useShownVersion = (key: string, current: ShownVersion): ShownVersion => {
   // The version the row names now (`current`), and the one the reader shows (`shown`).
   //
   // Why an effect plus a transition (AGENTS.md §7's written reason): spec §7 keeps artifacts off

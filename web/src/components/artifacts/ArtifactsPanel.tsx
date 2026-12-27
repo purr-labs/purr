@@ -3,11 +3,13 @@
 // its locator), so what is open and the filter start afresh for each PR. While an artifact is
 // open, the list folds into the switcher's bar and the reader takes the rest of the height.
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { css, sva } from "styled-system/css";
 import {
   ARTIFACTS_UNAVAILABLE_CODE,
   type ArtifactSummary,
+  type ArtifactsPayload,
   type SessionPayload,
 } from "@purr/api-types";
 
@@ -17,6 +19,8 @@ import {
   answeredForOtherHead,
   groupArtifacts,
   openArtifactOf,
+  pinnedSelectionOf,
+  selectionIn,
   selectionOf,
   type ArtifactSelection,
   type OpenArtifact,
@@ -25,8 +29,9 @@ import { openInBrowser } from "../../lib/openInBrowser.ts";
 import { prPagePath } from "../../lib/prRef.ts";
 import { useArtifacts } from "../../queries/artifacts.ts";
 import { useWebUrl } from "../../queries/auth.ts";
+import { artifactsNewestKey } from "../../queries/keys.ts";
 import { useSessionFlag } from "../../queries/session.ts";
-import { clearArtifactsOpenKey, selectDescribedPr, useUi } from "../../store.ts";
+import { clearArtifactsOpenKey, selectDescribedPr, toast, useUi } from "../../store.ts";
 import { isResponseRefusal, patHintOf, ResponseRefusalText } from "../ResponseRefusal.tsx";
 import { LoadingLine } from "../Spinner.tsx";
 import { ArtifactList, NO_ARTIFACT_FILTER, type ArtifactFilter } from "./ArtifactList.tsx";
@@ -104,8 +109,24 @@ export const ArtifactsPanel = (): ReactNode => {
 
   // A Conversation card row's request to open one artifact (consumed once, below).
   const request = useUi((state) => state.artifactsOpenRequest);
+  // An unanswered one goes with the panel, whatever takes it off the screen, and never opens later.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      const unanswered = useUi.getState().artifactsOpenRequest;
+      // Asked a moment later: StrictMode mounts the panel again at once.
+      queueMicrotask(() => {
+        if (mounted.current || useUi.getState().artifactsOpenRequest !== unanswered) return;
+        clearArtifactsOpenKey();
+      });
+    };
+  }, []);
   // A request made on another PR (left unanswered when the user moved on) is not this panel's.
   const requestedKey = request !== null && request.locator === pr?.locator ? request.key : null;
+  const fingerprint = request?.fingerprint;
+  const client = useQueryClient();
   const foreignRequest = request !== null && requestedKey === null;
 
   const artifactsPage = pr ? webUrl?.(`${prPagePath(pr)}/artifacts`) : undefined;
@@ -140,9 +161,9 @@ export const ArtifactsPanel = (): ReactNode => {
   // pick its row as soon as the list has it. A list that lacks it may be older than the
   // discovery answer the card row came from (a list cached on an earlier visit, refetched as the
   // tab mounts), so the key is cleared only once a read made since the tab mounted has settled
-  // without it (a row gone upstream leaves the tab's default, with no notice), or failed, so it
-  // can't surprise a later load. Clearing the store is the one side effect, so this is an effect
-  // and not a render-time adjustment.
+  // without it (a row gone upstream leaves the tab's default, with no notice), or failed. A search
+  // result's request outlives a failure, for Retry; it goes with the panel (above). Clearing the store is the
+  // one side effect, so this is an effect and not a render-time adjustment.
   useEffect(() => {
     if (foreignRequest) {
       clearArtifactsOpenKey();
@@ -150,10 +171,36 @@ export const ArtifactsPanel = (): ReactNode => {
     }
     if (requestedKey === null || placeholder) return;
     const row = data?.artifacts.find((artifact) => artifact.key === requestedKey);
-    if (row !== undefined) setPick(selectionOf(row));
-    else if (!isFetchedAfterMount) return; // a fresher answer is on its way
+    if (row === undefined && !isFetchedAfterMount) return; // a fresher answer is on its way
+    if (fingerprint === undefined) {
+      if (row !== undefined) setPick(selectionOf(row));
+    } else {
+      if (data === undefined) return;
+      // What the search went by: it names the matched version when this scope's list doesn't.
+      const searched =
+        pr &&
+        client
+          .getQueryData<ArtifactsPayload>(artifactsNewestKey(pr))
+          ?.artifacts.find((artifact) => artifact.key === requestedKey);
+      const known = row ?? searched;
+      if (known) {
+        setPick(pinnedSelectionOf(searched ? [known, searched] : [known], fingerprint));
+      } else {
+        toast("The version that matched is no longer available");
+        setPick("closed");
+      }
+    }
     clearArtifactsOpenKey();
-  }, [foreignRequest, requestedKey, data, placeholder, isFetchedAfterMount]);
+  }, [
+    foreignRequest,
+    requestedKey,
+    fingerprint,
+    data,
+    placeholder,
+    isFetchedAfterMount,
+    pr,
+    client,
+  ]);
 
   let body: ReactNode;
   let switcher: ((title: string) => ReactNode) | null = null;
@@ -194,11 +241,9 @@ export const ArtifactsPanel = (): ReactNode => {
       // Not while a card row's request is pending: it names what opens instead.
       if (first !== null && requestedKey === null) setPick(selectionOf(first));
     } else if (pick !== "closed") {
-      if (pick.newestIn !== null && pick.newestIn !== scope) {
-        // A "View latest version" pick lasts only for the scope it was made in.
-        setPick({ ...pick, newestIn: null });
-      }
-      open = openArtifactOf(pick, data.artifacts, scope);
+      const here = selectionIn(pick, scope);
+      if (here !== pick) setPick(here);
+      open = openArtifactOf(here, data.artifacts, scope);
     }
     // Above the full list, or above the switcher's bar while the list is folded: always in
     // sight, since they say the list (and the bar's "n of m") is out of date or incomplete.

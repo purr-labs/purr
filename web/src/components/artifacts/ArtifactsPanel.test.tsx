@@ -3,7 +3,13 @@
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { ARTIFACTS_UNAVAILABLE_CODE, type ArtifactsPayload } from "@purr/api-types";
+import {
+  ARTIFACTS_UNAVAILABLE_CODE,
+  ARTIFACT_VERSION_GONE_CODE,
+  type ArtifactContentPayload,
+  type ArtifactSummary,
+  type ArtifactsPayload,
+} from "@purr/api-types";
 
 import {
   fixtureRef,
@@ -19,9 +25,15 @@ import {
 } from "../../test/fixtures.tsx";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { queryClient } from "../../queryClient.ts";
-import { artifactsKey, authKey, diffKey, sessionKey } from "../../queries/keys.ts";
+import {
+  artifactContentKey,
+  artifactsKey,
+  authKey,
+  diffKey,
+  sessionKey,
+} from "../../queries/keys.ts";
 import { OfflineError } from "../../api.ts";
-import { setActivePanelPath, useUi } from "../../store.ts";
+import { openArtifact, setActivePanelPath, useUi } from "../../store.ts";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
 
 const C = "c1f7f3f".padEnd(40, "0");
@@ -790,6 +802,192 @@ describe("ArtifactsPanel", () => {
       await act(async () => {});
       expect(screen.getByRole("button", { name: "Switch artifact: Two, 1 of 4" })).toBeTruthy();
       expect(readerTitle()).toBe("Two");
+    });
+  });
+
+  describe("opened from a search result", () => {
+    /** Version `n`: "Report vN" for commit N, holding "Body N". */
+    const version = (n: number, relation: "this-commit" | "other-commit" = "other-commit") =>
+      makeArtifactVersion({
+        fingerprint: `f${n}`,
+        title: `Report v${n}`,
+        relation,
+        revision: `${n}`.repeat(40),
+        updatedAt: `2026-03-0${n}T00:00:00Z`,
+      });
+    const content = (n: number): ArtifactContentPayload => ({
+      key: "art1",
+      fingerprint: `f${n}`,
+      version: n,
+      tooLarge: false,
+      format: "markdown",
+      body: `Body ${n}`,
+    });
+    const other = makeArtifact({
+      key: "art0",
+      number: 0,
+      selected: makeArtifactVersion({ fingerprint: "f0", title: "Other" }),
+    });
+    /** The commit's own version is 1; the newest, which the search read, is `newest`. */
+    const report = (newest: number, own = 1): ArtifactSummary =>
+      makeArtifact({
+        key: "art1",
+        selected: version(own, "this-commit"),
+        newest: version(newest),
+      });
+    const listed = (rows: ArtifactSummary[], overrides: Partial<ArtifactsPayload> = {}) =>
+      makeArtifactsPayload(rows, { commit: OLD, displayedHead: HEAD, ...overrides });
+
+    /** Every request is refused as `refusals` says, by a part of its URL; others stay open. */
+    const refuse = (refusals: Record<string, unknown> = {}): void => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL) => {
+          const url = input instanceof Request ? input.url : String(input);
+          const part = Object.keys(refusals).find((candidate) => url.includes(candidate));
+          return part === undefined
+            ? new Promise<Response>(() => {})
+            : Promise.resolve(
+                new Response(JSON.stringify(refusals[part]), {
+                  status: 409,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+        }),
+      );
+    };
+
+    const open = (
+      head: ArtifactsPayload,
+      { newest, fingerprint = "f2" }: { newest?: ArtifactsPayload; fingerprint?: string } = {},
+    ): void => {
+      client.setQueryData(authKey(), makeAuth());
+      renderWithData(<ArtifactsPanel />, {
+        client,
+        artifacts: {
+          byScope: { head },
+          content: [content(1), content(2), content(3)],
+          ...(newest ? { newest } : {}),
+        },
+      });
+      act(() => openArtifact("art1", fingerprint));
+    };
+    const poll = (list: ArtifactsPayload): void =>
+      act(() => void client.setQueryData(artifactsKey(fixtureRef, "head"), list));
+    const settle = (): Promise<void> =>
+      act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    const viewLatest = () => screen.queryByRole("button", { name: "View latest version" });
+
+    it("shows the version that matched, not the commit's own", async () => {
+      refuse();
+      open(listed([other, report(2)]));
+      expect(await screen.findByText("Body 2")).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 4, name: "Report v2" })).toBeTruthy();
+      expect(viewLatest()).toBeNull();
+      expect(useUi.getState().artifactsOpenRequest).toBeNull();
+    });
+
+    it("keeps it when a poll brings a newer one, without claiming its old relation", async () => {
+      refuse();
+      const atHead = { commit: HEAD };
+      const judged = { ...report(2), newest: { ...version(2), commitsBehind: 4 } };
+      open(listed([judged], atHead));
+      expect(await screen.findByText("Body 2")).toBeTruthy();
+      expect(screen.getByText("(4 commits behind)")).toBeTruthy();
+      poll(listed([report(3)], atHead));
+      await settle();
+      expect(screen.queryByText(/commits behind/)).toBeNull();
+      expect(screen.getByText("Body 2")).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 4, name: "Report v2" })).toBeTruthy();
+      expect(screen.getByText("2222222")).toBeTruthy();
+      fireEvent.click(viewLatest()!);
+      expect(await screen.findByText("Body 3")).toBeTruthy();
+    });
+
+    it("keeps it on another commit", async () => {
+      refuse();
+      open(listed([report(2)]));
+      expect(await screen.findByText("Body 2")).toBeTruthy();
+      client.setQueryData(artifactsKey(fixtureRef, OLD), listed([report(3)]));
+      act(() => useUi.setState({ scope: OLD }));
+      await settle();
+      expect(screen.getByText("Body 2")).toBeTruthy();
+    });
+
+    it("shows a version only the searched list still names, by its own title", async () => {
+      refuse();
+      open(listed([report(3)]), { newest: listed([report(2)]) });
+      expect(await screen.findByText("Body 2")).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 4, name: "Report v2" })).toBeTruthy();
+    });
+
+    it("shows a version no list names, and claims nothing else about it", async () => {
+      refuse();
+      client.setQueryData(artifactContentKey(fixtureRef, "art1", "f8", null), {
+        ...content(8),
+        body: "Long line\n".repeat(8000),
+      });
+      open(listed([report(3, 3)]), { fingerprint: "f8" });
+      // Neither its size nor its title is known: the newest version's aren't its own.
+      expect(await screen.findByRole("button", { name: "Show all" })).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 4 }).textContent).not.toContain("Report v3");
+      expect(screen.getByText("Version 8")).toBeTruthy();
+      const reader = screen.getByRole("region", { name: "Open artifact" });
+      expect(within(reader).queryByText("PR-wide")).toBeNull();
+      expect(within(reader).queryByText("Current commit")).toBeNull();
+    });
+
+    it("says so when that version has gone, and offers the latest", async () => {
+      refuse({ "fingerprint=f9": { code: ARTIFACT_VERSION_GONE_CODE, error: "gone" } });
+      open(listed([report(3)]), { fingerprint: "f9" });
+      expect(
+        await screen.findByText("The version that matched is no longer available"),
+      ).toBeTruthy();
+      expect(screen.queryByText(/^Body/)).toBeNull();
+      // One offer, not the newer version's notice too.
+      fireEvent.click(screen.getByRole("button", { name: "View latest version" }));
+      expect(await screen.findByText("Body 3")).toBeTruthy();
+      expect(screen.queryByText("The version that matched is no longer available")).toBeNull();
+    });
+
+    it("follows the commit again once a row is picked", async () => {
+      refuse();
+      open(listed([other, report(2)]));
+      expect(await screen.findByText("Body 2")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /^Switch artifact/ }));
+      const all = await screen.findByRole("dialog", { name: "All artifacts" });
+      fireEvent.click(within(all).getByRole("button", { name: /Report v1/ }));
+      expect(await screen.findByText("Body 1")).toBeTruthy();
+      expect(viewLatest()).not.toBeNull();
+    });
+
+    it("says a deleted artifact was deleted rather than opening another", async () => {
+      refuse();
+      open(listed([other]), { newest: listed([report(2)]) });
+      // The scope's list, read again since the tab opened, lacks it too.
+      await act(async () => {
+        answerWith(200, listed([other]));
+        await client.refetchQueries({ queryKey: artifactsKey(fixtureRef, "head") });
+      });
+      expect(await screen.findByText("This artifact was deleted.")).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 4, name: "Report v2" })).toBeTruthy();
+    });
+
+    it("opens nothing in place of one no list names", async () => {
+      refuse();
+      open(listed([other]));
+      await act(async () => {
+        answerWith(200, listed([other]));
+        await client.refetchQueries({ queryKey: artifactsKey(fixtureRef, "head") });
+      });
+      await waitFor(() =>
+        expect(useUi.getState().toast?.message).toBe(
+          "The version that matched is no longer available",
+        ),
+      );
+      expect(screen.queryByRole("region", { name: "Open artifact" })).toBeNull();
     });
   });
 

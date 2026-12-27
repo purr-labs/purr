@@ -151,20 +151,20 @@ describe("matchTexts", () => {
 });
 
 describe("textMatchWorker", () => {
-  it("posts every match of each text in turn, then that it is done", async () => {
+  it("posts every match of each text that has one, in turn, then that it is done", async () => {
     const post = vi.spyOn(self, "postMessage").mockImplementation(() => {});
     await import("./textMatchWorker.ts");
-    const job: TextMatchJob = { query: plainQuery("/a+/"), texts: ["aa b a", "b"] };
+    const job: TextMatchJob = { query: plainQuery("/a+/"), texts: ["b", "aa b a", "", "ba"] };
     self.dispatchEvent(new MessageEvent("message", { data: job }));
     expect(post.mock.calls.map(([reply]) => reply)).toEqual([
       {
-        index: 0,
+        index: 1,
         spans: [
           { start: 0, end: 2 },
           { start: 5, end: 6 },
         ],
       },
-      { index: 1, spans: [] },
+      { index: 3, spans: [{ start: 1, end: 2 }] },
       { done: true },
     ]);
   });

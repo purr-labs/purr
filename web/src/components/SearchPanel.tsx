@@ -13,11 +13,11 @@ import {
   type RefObject,
 } from "react";
 import { X } from "lucide-react";
-import type { FileView, SearchMode, SearchResponse, SearchResult } from "@purr/api-types";
+import type { FileView, SearchResponse, SearchResult } from "@purr/api-types";
 import { languageFor } from "@purr/highlight";
 import { pathPatternProblem, queryProblem } from "@purr/search-query";
 
-import { jumpToSearchResult } from "../actions.ts";
+import { jumpToSearchResult, openDiscussionResult } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { fileInScope } from "../lib/files.ts";
@@ -26,6 +26,7 @@ import {
   axesLabel,
   LINE_LABELS,
   MODES,
+  PR_MODES,
   pathProblemRefusal,
   queryProblemText,
   revisionMenuEntries,
@@ -36,7 +37,13 @@ import {
   type SearchRefusal,
   type SearchStatus,
 } from "../lib/searchSheet.ts";
-import { codeResultId, isLeftResult, resultLineHtml, resultRowKind } from "../lib/searchResults.ts";
+import {
+  codeResultId,
+  isLeftResult,
+  resultLineHtml,
+  resultRowKind,
+  resultSource,
+} from "../lib/searchResults.ts";
 import {
   searchTabKey,
   selectSearch,
@@ -44,8 +51,10 @@ import {
   selectSearchToggles,
   type SearchTab,
 } from "../lib/searchTabs.ts";
+import type { PanelMode } from "../lib/uiState.ts";
 import { useBlobHighlight, type HighlightRepoRef } from "../lib/useBlobHighlight.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
+import { useSelectedInView } from "../lib/useSelectedInView.ts";
 import { useCommitDetail, useSearch, useSession } from "../queries.ts";
 import {
   closeSearch,
@@ -60,6 +69,7 @@ import { css, sva } from "styled-system/css";
 import { Button, IconButton, Kbd, Segmented } from "@/ui";
 import { formatChord, matchesShortcut, shortcutText } from "../lib/shortcuts.ts";
 import { CommitIcon } from "./icons.tsx";
+import { DiscussionMode, type ActiveOption, type ResultKeys } from "./DiscussionMode.tsx";
 import { DockPane } from "./DockPane.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -379,6 +389,20 @@ const BACKGROUND_HIGHLIGHT = { priority: "background" } as const;
 const resultSign = (kind: SearchResult["kind"]): string =>
   kind === "add" ? "+" : kind === "del" ? "−" : "";
 
+const responseKeys = new WeakMap<SearchResponse, number>();
+let lastResponseKey = 0;
+
+/**
+ * A React key for one answer. TanStack keeps the answer itself through a refetch that returns the
+ * same, so that keeps its key too.
+ */
+const responseKey = (response: SearchResponse | undefined): number => {
+  if (response === undefined) return 0;
+  const key = responseKeys.get(response) ?? ++lastResponseKey;
+  responseKeys.set(response, key);
+  return key;
+};
+
 interface Group {
   path: string;
   results: SearchResult[];
@@ -557,7 +581,7 @@ const SearchGroup = ({
   );
   const scopeFile = useMemo(() => fileOf(group.path), [fileOf, group.path]);
   const generated = Boolean(scopeFile?.generated);
-  const leftPath = delResult ? (delResult.oldPath ?? (scopeFile?.oldPath || group.path)) : null;
+  const leftPath = delResult && revs ? resultSource(delResult, revs).path : null;
   const leftBlob = delResult?.blob ?? "";
   const rightBlob = rightResult?.blob ?? "";
 
@@ -677,30 +701,32 @@ const SearchGroup = ({
   );
 };
 
-/** Scrolls `list`, and nothing around it, the least that shows `row`; to its top for the first. */
-const showInList = (list: HTMLElement, row: HTMLElement, first: boolean): void => {
-  if (first) {
-    list.scrollTop = 0;
-    return;
-  }
-  const view = list.getBoundingClientRect();
-  const box = row.getBoundingClientRect();
-  if (box.top < view.top) list.scrollTop += box.top - view.top;
-  else if (box.bottom > view.bottom) list.scrollTop += box.bottom - view.bottom;
-};
+const NO_OPTION: ActiveOption = { expanded: false, id: undefined };
 
 /**
  * The active tab's search (s), while it is open. Another tab, or another commit in the same tab,
  * mounts its own panel, so no result, placeholder or half-typed query of one shows in the other.
  */
-export const SearchPanel = (): ReactNode => {
+export const SearchPanel = ({
+  onActivate = openDiscussionResult,
+}: {
+  /** Opens a discussion result. */
+  onActivate?: typeof openDiscussionResult;
+} = {}): ReactNode => {
   const key = useUi(searchTabKey);
   const tab = useUi(selectSearch);
   // The last `openSearch` the panel took focus for: coming back to a tab whose panel is open
   // mounts one too, and must leave focus where it is.
   const focusedFor = useRef(useUi.getState().searchFocusNonce);
   if (key === null || !tab?.open) return null;
-  return <OpenSearchPanel key={`${key} ${tab.target ?? ""}`} tab={tab} focusedFor={focusedFor} />;
+  return (
+    <OpenSearchPanel
+      key={`${key} ${tab.target ?? ""}`}
+      tab={tab}
+      focusedFor={focusedFor}
+      onActivate={onActivate}
+    />
+  );
 };
 
 const setSearchScope = (scope: string): void => updateSearch({ scope });
@@ -718,11 +744,13 @@ const setSearchScope = (scope: string): void => updateSearch({ scope });
 const OpenSearchPanel = ({
   tab,
   focusedFor,
+  onActivate,
 }: {
   tab: SearchTab;
   focusedFor: RefObject<number>;
+  onActivate: typeof openDiscussionResult;
 }): ReactNode => {
-  const { query, selected, scope: currentScope, include, exclude } = tab;
+  const { query, selected, selectedFor, scope: currentScope, include, exclude } = tab;
   const mode = useUi(selectSearchMode);
   const toggles = useUi(selectSearchToggles);
   const ctx = useUi((state) => state.searchCtx);
@@ -741,7 +769,7 @@ const OpenSearchPanel = ({
   ).data;
 
   // What is searched. New text, in the query or a file filter, waits for typing to pause, and what
-  // changed with it (a prefill's mode, or a prefill's mode and options ending) waits too: the old
+  // changed with it (a prefill's mode, or its options ending) waits too: the old
   // query never runs with them. Everything else is searched at once.
   const [typing, setTyping] = useState(false);
   const wanted = useMemo(
@@ -768,15 +796,21 @@ const OpenSearchPanel = ({
     inputRef.current?.focus();
   }, [focusNonce, focusedFor]);
 
+  // The discussion has its own search, results and selection (`DiscussionMode`), and no files.
+  const inDiscussion = searched.mode === "discussion";
+  const codeMode = searched.mode === "discussion" ? "diff" : searched.mode;
+  const discussionKeys = useRef<ResultKeys | null>(null);
+  const [discussionOption, setDiscussionOption] = useState(NO_OPTION);
+
   // A search that can't run is never sent; the status line says why.
   const badQuery = searched.query.text ? queryProblem(searched.query) : null;
-  const badInclude = pathPatternProblem(searched.include);
-  const badExclude = pathPatternProblem(searched.exclude);
+  const badInclude = inDiscussion ? null : pathPatternProblem(searched.include);
+  const badExclude = inDiscussion ? null : pathPatternProblem(searched.exclude);
   const badPattern = badInclude ?? badExclude;
-  const sendable = badQuery === null && badPattern === null;
+  const sendable = !inDiscussion && badQuery === null && badPattern === null;
   const params = useMemo(
-    () => ({ ...searched, ctx, hideWhitespace }),
-    [searched, ctx, hideWhitespace],
+    () => ({ ...searched, mode: codeMode, ctx, hideWhitespace }),
+    [searched, codeMode, ctx, hideWhitespace],
   );
   const search = useSearch(params, sendable);
   // The server refuses some searches too. Not one it answered before: that is a failed refresh.
@@ -784,7 +818,7 @@ const OpenSearchPanel = ({
     ? queryProblemText(badQuery, "Search")
     : badPattern
       ? pathProblemRefusal(badPattern)
-      : search.data === undefined
+      : !inDiscussion && search.data === undefined
         ? serverRefusal(search.error)
         : null;
   const results = sendable ? (search.data?.results ?? []) : [];
@@ -847,10 +881,9 @@ const OpenSearchPanel = ({
   const listId = useId();
   const reasonId = useId();
   const optionId = useCallback((index: number) => `${listId}-${index}`, [listId]);
-  // Groups remount (invisible, observing afresh) when the response changes.
-  // The key is the response's content, so a refetch that returns the same
-  // results keeps the groups, their focus and their highlighting.
-  const resultSetKey = useMemo(() => JSON.stringify(search.data ?? null), [search.data]);
+  // Groups remount (invisible, observing afresh) when the response changes. A refetch that returns
+  // the same results keeps the groups, their focus and their highlighting.
+  const resultSetKey = responseKey(search.data);
 
   const commitFiles = activeCommit ? (commitDetail?.files ?? null) : null;
   const fileOf = useCallback(
@@ -882,7 +915,7 @@ const OpenSearchPanel = ({
         label: labelOf(scope),
         checked: scope === currentScope,
       }));
-  const axes = axesLabel(searched.mode, ctx, labelOf(searched.scope), searched);
+  const axes = axesLabel(codeMode, ctx, labelOf(searched.scope), searched);
   const canWidenScope = activeCommit === null && currentScope !== "head";
   const canWidenPath = include !== "" || exclude !== "";
   const timedOut = search.data?.timedOut === true;
@@ -897,14 +930,16 @@ const OpenSearchPanel = ({
     resultCount: results.length,
   });
   // Results of an earlier search, shown while typing settles or the next ones load, can't be used.
-  const actionable = status === "results" && searched === wanted;
+  const actionable = !inDiscussion && status === "results" && searched === wanted;
 
   const select = useCallback(
     (index: number): void => {
       const result = orderedResults[index];
-      if (result) updateSearch({ selected: codeResultId(result) });
+      if (result) {
+        updateSearch({ selected: codeResultId(result), selectedFor: params.query.text });
+      }
     },
-    [orderedResults],
+    [orderedResults, params],
   );
 
   // The last selection found among the results, and the search it was found in.
@@ -914,8 +949,7 @@ const OpenSearchPanel = ({
   useLayoutEffect(() => {
     if (!actionable) return;
     const last = lastSelected.current;
-    const sameQuery = last === null || last.params.query.text === params.query.text;
-    if (sameQuery && selectedIndex >= 0) {
+    if (selectedFor === params.query.text && selectedIndex >= 0) {
       lastSelected.current = { params, index: selectedIndex };
       return;
     }
@@ -923,16 +957,16 @@ const OpenSearchPanel = ({
     const index = refetched ? Math.min(last.index, orderedResults.length - 1) : 0;
     lastSelected.current = { params, index };
     select(index);
-  }, [actionable, params, selected, selectedIndex, orderedResults, select]);
+  }, [actionable, params, selected, selectedFor, selectedIndex, orderedResults, select]);
 
-  useLayoutEffect(() => {
-    if (!actionable || selectedIndex < 0) return;
-    const list = resultsRef.current;
-    const row = document.getElementById(optionId(selectedIndex));
-    if (list && row) showInList(list, row, selectedIndex === 0);
-    // Only a new selection or search scrolls: a refetch leaves the list where the reader put it.
-    // oxlint-disable-next-line react/exhaustive-deps
-  }, [actionable, params, selected]);
+  const press = useSelectedInView(resultsRef, {
+    rowId: selectedIndex >= 0 ? optionId(selectedIndex) : undefined,
+    first: selectedIndex === 0,
+    selected,
+    search: params,
+    rows: orderedResults,
+    usable: actionable,
+  });
 
   const openResult = (index: number, { split }: { split: boolean }): void => {
     const result = orderedResults[index];
@@ -941,12 +975,27 @@ const OpenSearchPanel = ({
   };
 
   const selectRow = (index: number): void => {
-    if (actionable) select(index);
+    const result = orderedResults[index];
+    if (actionable && result) {
+      press(codeResultId(result));
+      select(index);
+    }
     inputRef.current?.focus({ preventScroll: true });
   };
 
   /** After a button that goes away once pressed, so the panel's keys still work. */
-  const focusInput = (): void => inputRef.current?.focus();
+  const focusInput = useCallback((): void => inputRef.current?.focus({ preventScroll: true }), []);
+
+  const openSelected = (options: { split: boolean }): void => {
+    if (inDiscussion) discussionKeys.current?.open(options);
+    else openResult(selectedIndex, options);
+  };
+  const option: ActiveOption = inDiscussion
+    ? discussionOption
+    : {
+        expanded: results.length > 0,
+        id: selectedIndex >= 0 ? optionId(selectedIndex) : undefined,
+      };
 
   // The first result stands in for the render before one is selected.
   const previewed = orderedResults[Math.max(selectedIndex, 0)];
@@ -954,13 +1003,15 @@ const OpenSearchPanel = ({
   const onQueryKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
+      const by = event.key === "ArrowDown" ? 1 : -1;
+      if (inDiscussion) discussionKeys.current?.move(by);
       if (!actionable) return;
-      const next = selectedIndex + (event.key === "ArrowDown" ? 1 : -1);
+      const next = selectedIndex + by;
       select(Math.max(0, Math.min(next, orderedResults.length - 1)));
     } else if (matchesShortcut(event, "search.openResult")) {
       event.preventDefault();
       event.stopPropagation();
-      openResult(selectedIndex, { split: false });
+      openSelected({ split: false });
     }
   };
 
@@ -974,7 +1025,7 @@ const OpenSearchPanel = ({
     if (matchesShortcut(event, "search.openResultSplit")) {
       event.preventDefault();
       event.stopPropagation();
-      openResult(selectedIndex, { split: true });
+      openSelected({ split: true });
     }
   };
 
@@ -1000,20 +1051,20 @@ const OpenSearchPanel = ({
                 type="search"
                 role="combobox"
                 aria-autocomplete="list"
-                aria-expanded={results.length > 0}
-                aria-controls={results.length > 0 ? listId : undefined}
-                aria-activedescendant={selectedIndex >= 0 ? optionId(selectedIndex) : undefined}
+                aria-expanded={option.expanded}
+                aria-controls={option.expanded ? listId : undefined}
+                aria-activedescendant={option.id}
                 placeholder="Search…"
                 value={query}
                 onChange={(event) => {
                   const next = event.target.value;
-                  // Another query ends a prefill's mode and options; a space the search trims off
-                  // doesn't.
+                  // Another query ends a prefill's options, not its mode; a space the search trims
+                  // off ends neither.
                   const same = next.trim() === query.trim();
                   setTyping(true);
                   updateSearch({
                     query: next,
-                    ...(same ? {} : { modeOverride: null, toggleOverride: null }),
+                    ...(same ? {} : { toggleOverride: null }),
                   });
                 }}
                 onKeyDown={onQueryKeyDown}
@@ -1036,12 +1087,15 @@ const OpenSearchPanel = ({
               />
             </Tooltip>
           </div>
-          <Segmented<SearchMode>
+          <Segmented<PanelMode>
             size="mini"
             aria-label="Search lines"
             value={mode}
             onValueChange={setSearchMode}
-            options={MODES.map((value) => ({ value, label: LINE_LABELS[value] }))}
+            options={(activeCommit ? MODES : PR_MODES).map((value) => ({
+              value,
+              label: LINE_LABELS[value],
+            }))}
           />
           {mode === "context" && (
             <label className={searchCtxClass}>
@@ -1057,36 +1111,40 @@ const OpenSearchPanel = ({
               lines
             </label>
           )}
-          <div className={searchCrumbsClass}>
-            <SearchCrumbMenu
-              ariaLabel={`Search revision: ${revisionLabel}`}
-              icon={<CommitIcon />}
-              text={revisionLabel}
-              heading="Search in"
-              hint="Opening a result switches the view to it."
-              items={revisionItems}
-              onChoose={(key) => {
-                if (activeCommit === null) setSearchScope(key);
-              }}
-            />
-          </div>
-          <SearchFileFilters
-            include={include}
-            exclude={exclude}
-            // The reason shown is the query's while that is refused.
-            invalid={badQuery ? null : badInclude ? "include" : badExclude ? "exclude" : null}
-            reasonId={reasonId}
-            onType={(change) => {
-              setTyping(true);
-              updateSearch(change);
-            }}
-            onSubmit={() => setTyping(false)}
-            onAllFiles={() => {
-              setTyping(false);
-              updateSearch({ include: "" });
-              focusInput();
-            }}
-          />
+          {mode !== "discussion" && (
+            <>
+              <div className={searchCrumbsClass}>
+                <SearchCrumbMenu
+                  ariaLabel={`Search revision: ${revisionLabel}`}
+                  icon={<CommitIcon />}
+                  text={revisionLabel}
+                  heading="Search in"
+                  hint="Opening a result switches the view to it."
+                  items={revisionItems}
+                  onChoose={(key) => {
+                    if (activeCommit === null) setSearchScope(key);
+                  }}
+                />
+              </div>
+              <SearchFileFilters
+                include={include}
+                exclude={exclude}
+                // The reason shown is the query's while that is refused.
+                invalid={badQuery ? null : badInclude ? "include" : badExclude ? "exclude" : null}
+                reasonId={reasonId}
+                onType={(change) => {
+                  setTyping(true);
+                  updateSearch(change);
+                }}
+                onSubmit={() => setTyping(false)}
+                onAllFiles={() => {
+                  setTyping(false);
+                  updateSearch({ include: "" });
+                  focusInput();
+                }}
+              />
+            </>
+          )}
         </div>
         <Button variant="ghost" size="sm" aria-label="Close search" onClick={closeSearch}>
           <X size={14} aria-hidden="true" />
@@ -1094,65 +1152,85 @@ const OpenSearchPanel = ({
       </header>
       <div className={searchBodyClass}>
         <SearchRefusalLine id={reasonId} refusal={problem} />
-        <SearchStatusLine
-          status={status}
-          error={search.error}
-          hasResults={results.length > 0}
-          axes={axes}
-          summary={summary}
-          timedOut={timedOut}
-          canWidenScope={canWidenScope}
-          canWidenPath={canWidenPath}
-          onWidenScope={() => {
-            setSearchScope("head");
-            focusInput();
-          }}
-          onWidenPath={() => {
-            setTyping(false);
-            updateSearch({ include: "", exclude: "" });
-            focusInput();
-          }}
-        />
-        {results.length > 0 && (
-          <div className={searchColumnsClass}>
-            <div
-              ref={resultsRef}
-              id={listId}
-              role="listbox"
-              aria-label="Search results"
-              className={searchResultsClass}
-            >
-              <Fragment key={resultSetKey}>
-                {sections.map((section) => (
-                  <Fragment key={section.key}>
-                    {section.label !== null && (
-                      <div className={searchSectionLabelClass} data-search-section={section.key}>
-                        {section.label}
-                      </div>
-                    )}
-                    {section.groups.map((group) => (
-                      <SearchGroup
-                        key={`${section.key}:${group.path}`}
-                        group={group}
-                        revs={revs}
-                        fileOf={fileOf}
-                        repoRef={repoRef}
-                        resultsRef={resultsRef}
-                        placeholder={search.isPlaceholderData}
-                        actionable={actionable}
-                        selectedIndex={selectedIndex}
-                        indexOfResult={indexOfResult}
-                        optionId={optionId}
-                        onSelect={selectRow}
-                        onOpen={openResult}
-                      />
+        {inDiscussion ? (
+          <DiscussionMode
+            query={searched.query}
+            searchable={badQuery === null}
+            settled={searched === wanted}
+            selected={selected}
+            selectedFor={selectedFor}
+            listId={listId}
+            keys={discussionKeys}
+            onActiveOption={setDiscussionOption}
+            focusInput={focusInput}
+            onActivate={(row, options) => onActivate(row, searched.query, options)}
+          />
+        ) : (
+          <>
+            <SearchStatusLine
+              status={status}
+              error={search.error}
+              hasResults={results.length > 0}
+              axes={axes}
+              summary={summary}
+              timedOut={timedOut}
+              canWidenScope={canWidenScope}
+              canWidenPath={canWidenPath}
+              onWidenScope={() => {
+                setSearchScope("head");
+                focusInput();
+              }}
+              onWidenPath={() => {
+                setTyping(false);
+                updateSearch({ include: "", exclude: "" });
+                focusInput();
+              }}
+            />
+            {results.length > 0 && (
+              <div className={searchColumnsClass}>
+                <div
+                  ref={resultsRef}
+                  id={listId}
+                  role="listbox"
+                  aria-label="Search results"
+                  className={searchResultsClass}
+                >
+                  <Fragment key={resultSetKey}>
+                    {sections.map((section) => (
+                      <Fragment key={section.key}>
+                        {section.label !== null && (
+                          <div
+                            className={searchSectionLabelClass}
+                            data-search-section={section.key}
+                          >
+                            {section.label}
+                          </div>
+                        )}
+                        {section.groups.map((group) => (
+                          <SearchGroup
+                            key={`${section.key}:${group.path}`}
+                            group={group}
+                            revs={revs}
+                            fileOf={fileOf}
+                            repoRef={repoRef}
+                            resultsRef={resultsRef}
+                            placeholder={search.isPlaceholderData}
+                            actionable={actionable}
+                            selectedIndex={selectedIndex}
+                            indexOfResult={indexOfResult}
+                            optionId={optionId}
+                            onSelect={selectRow}
+                            onOpen={openResult}
+                          />
+                        ))}
+                      </Fragment>
                     ))}
                   </Fragment>
-                ))}
-              </Fragment>
-            </div>
-            {previewed && revs && <SearchCodePreview result={previewed} revs={revs} />}
-          </div>
+                </div>
+                {previewed && revs && <SearchCodePreview result={previewed} revs={revs} />}
+              </div>
+            )}
+          </>
         )}
       </div>
       <footer className={searchKeysClass}>
@@ -1160,7 +1238,7 @@ const OpenSearchPanel = ({
           <Kbd>{`${formatChord({ key: "ArrowUp" })}${formatChord({ key: "ArrowDown" })}`}</Kbd> move
         </span>
         <span>
-          <Kbd>{shortcutText("search.openResult")}</Kbd> open in diff
+          <Kbd>{shortcutText("search.openResult")}</Kbd> {inDiscussion ? "open" : "open in diff"}
         </span>
         <span>
           <Kbd>{shortcutText("search.openResultSplit")}</Kbd> open in split

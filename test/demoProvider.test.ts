@@ -12,7 +12,9 @@ import {
   CLIENT_PROTOCOL_HEADER,
   DEMO_PROVIDER,
   newOperationId,
+  type ArtifactSearchPayload,
 } from "@purr/api-types";
+import { plainQuery } from "@purr/search-query";
 import {
   ARTIFACT_FRAME_CSP,
   FRAME_HELPER_SCRIPT,
@@ -221,6 +223,25 @@ interface ListedArtifact {
 }
 const listed = async (base: string, tail: string): Promise<ListedArtifact[]> =>
   (await get(base, tail)).artifacts ?? [];
+
+void test("the demo's artifacts are searched, and loaded, on its own change", async (t) => {
+  ownStorage(t);
+  const { base } = await serve(t);
+  const rows = await listed(base, "/artifacts/newest");
+  const versions = rows.map(({ key, newest }) => ({ key, fingerprint: newest.fingerprint }));
+  assert.ok(versions.length > 0);
+  const ask = async (route: string): Promise<ArtifactSearchPayload> => {
+    const res = await post(base, `/artifacts/${route}`, { versions, query: plainQuery("e") });
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
+    return JSON.parse(text) as ArtifactSearchPayload;
+  };
+  const found = await ask("search");
+  assert.ok(found.total > 0);
+  assert.deepEqual(found.notSearched, []);
+  assert.deepEqual(await ask("load"), found);
+});
 
 void test("demo artifacts list at head and at commit 0", async (t) => {
   ownStorage(t);

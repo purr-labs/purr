@@ -94,7 +94,10 @@ export const DISABLED_REVIEW_QUERY_OPTIONS = {
 };
 
 /* oxlint-disable @tanstack/query/no-rest-destructuring */
-export const useReview = (): UseQueryResult<ReviewPayload> => {
+/** `readOnMount: false` reads the review only when none is held: for a view that must not ask GitHub again. */
+export const useReview = ({
+  readOnMount = true,
+}: { readOnMount?: boolean } = {}): UseQueryResult<ReviewPayload> => {
   const reviewFromContext = useContext(ReviewContext);
   const pr = useRoutedPr();
   const account = useActivePrRevision(pr);
@@ -105,9 +108,10 @@ export const useReview = (): UseQueryResult<ReviewPayload> => {
         ? {
             ...reviewQuery(pr, account),
             enabled: account !== undefined,
+            ...(readOnMount ? {} : { refetchOnMount: false }),
           }
         : DISABLED_REVIEW_QUERY_OPTIONS,
-    [isEnabled, pr?.locator, account],
+    [isEnabled, pr?.locator, account, readOnMount],
   );
   const queryResult = useQuery(queryOptions);
   const displayed = useReviewProjection(

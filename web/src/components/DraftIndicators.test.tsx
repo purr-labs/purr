@@ -1086,9 +1086,11 @@ describe("text typed on one revision of a file and opened on another", () => {
       fireEvent.change(name(), { target: { value: "half typed" } });
     };
     let posts: unknown[];
+    let answered: Promise<void>;
 
     beforeEach(() => {
       posts = [];
+      answered = Promise.resolve();
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: string, init?: RequestInit) => {
@@ -1096,6 +1098,7 @@ describe("text typed on one revision of a file and opened on another", () => {
             return new Response("{}", { status: 404 });
           }
           posts.push(JSON.parse(init.body));
+          await answered;
           return new Response(JSON.stringify(emptyNotes), {
             headers: { "content-type": "application/json" },
           });
@@ -1124,6 +1127,71 @@ describe("text typed on one revision of a file and opened on another", () => {
       await waitFor(() => expect(useUi.getState().noteForm).toBeNull());
       expect(posts).toEqual([saved]);
       expect(useUi.getState().unfinishedNotes).toEqual({});
+      const elsewhere = opened !== null && now !== opened;
+      expect(useUi.getState().toast?.message ?? "").toBe(
+        elsewhere
+          ? "Note saved on the version of the file you opened it on, not the one shown now. It's in Notes."
+          : "",
+      );
+    });
+
+    describe("while the request runs", () => {
+      const body = (): HTMLInputElement => screen.getByPlaceholderText("Note (optional)");
+      /** Sends the note on line 8, does `meanwhile`, then lets the answer land. */
+      const send = async (meanwhile: () => void): Promise<void> => {
+        let answer = (): void => {};
+        answered = new Promise((resolve) => (answer = resolve));
+        typeNote("blob-1");
+        fireEvent.click(add());
+        await waitFor(() => expect(posts).toEqual([saved]));
+        act(meanwhile);
+        await act(async () => {
+          answer();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+      };
+
+      it("leaves the form of another line open", async () => {
+        await send(() => openNoteForm("RIGHT", 7));
+        expect(useUi.getState().noteForm).toMatchObject({ line: 7 });
+        expect(name().value).toBe("");
+        expect(useUi.getState().unfinishedNotes).toEqual({});
+      });
+
+      it("stays open with what was typed after it was sent", async () => {
+        await send(() => void fireEvent.change(body(), { target: { value: "and why" } }));
+        expect(useUi.getState().noteForm).toMatchObject({ line: 8 });
+        expect([name().value, body().value]).toEqual(["half typed", "and why"]);
+      });
+
+      it("closes also when it was closed and opened again on the same text", async () => {
+        await send(() => {
+          useUi.setState({ noteForm: null });
+          openNoteForm("RIGHT", 8);
+        });
+        expect(useUi.getState().noteForm).toBeNull();
+      });
+    });
+
+    it("asks for a name when only details are given, and closes with neither", async () => {
+      typeNote("blob-1");
+      const body = screen.getByPlaceholderText<HTMLInputElement>("Note (optional)");
+      fireEvent.change(name(), { target: { value: " " } });
+      fireEvent.change(body, { target: { value: "why two?" } });
+      fireEvent.click(add());
+      expect(screen.getByRole("alert").textContent).toBe("Give the note a name to add it.");
+      expect(document.activeElement).toBe(name());
+      expect(body.value).toBe("why two?");
+      fireEvent.change(name(), { target: { value: "half typed" } });
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.click(add());
+      await waitFor(() => expect(posts).toEqual([{ ...saved, note: "why two?" }]));
+      await waitFor(() => expect(useUi.getState().noteForm).toBeNull());
+
+      act(() => openNoteForm("RIGHT", 8));
+      fireEvent.keyDown(name(), { key: "Enter" });
+      expect(useUi.getState().noteForm).toBeNull();
+      expect(posts).toHaveLength(1);
     });
 
     it.each([
@@ -1137,7 +1205,9 @@ describe("text typed on one revision of a file and opened on another", () => {
       });
       if (rowsToo) await swapped("blob-2 head-2");
       const alert = await screen.findByRole("alert");
-      expect(alert.textContent).toContain("This file changed while you were writing");
+      // Only the commit is known to have changed.
+      expect(alert.textContent).toContain("The diff moved to another commit");
+      expect(alert.textContent).not.toMatch(/file changed/i);
       expect(add().disabled).toBe(true);
       await act(async () => void fireEvent.keyDown(name(), { key: "Enter" }));
       expect(posts).toEqual([]);

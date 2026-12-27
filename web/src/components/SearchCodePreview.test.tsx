@@ -19,6 +19,7 @@ import {
   makeSession,
   resetUi,
 } from "../test/fixtures.tsx";
+import { layOutResults, ROW_PX, scrollList } from "../test/resultList.ts";
 import { SearchCodePreview } from "./SearchCodePreview.tsx";
 import { SearchPanel } from "./SearchPanel.tsx";
 
@@ -65,6 +66,7 @@ const pass = (ms: number): Promise<void> =>
 
 let requested: URL[] = [];
 let linesFail = false;
+let lineText = (line: number): string => `line ${line}`;
 const linesRequests = (): URL[] => requested.filter((url) => url.pathname.endsWith("/lines"));
 const lastLines = (): Record<string, string> => {
   const url = linesRequests().at(-1)!;
@@ -77,7 +79,7 @@ const answer = (url: URL): Response => {
   }
   const from = Number(url.searchParams.get("from"));
   const to = Number(url.searchParams.get("to"));
-  const lines = Array.from({ length: to - from + 1 }, (_, i) => `line ${from + i}`);
+  const lines = Array.from({ length: to - from + 1 }, (_, i) => lineText(from + i));
   return new Response(
     JSON.stringify({ rev: url.searchParams.get("rev"), path: "p", from, to, lines }),
     { status: 200 },
@@ -91,6 +93,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   requested = [];
   linesFail = false;
+  lineText = (line) => `line ${line}`;
   ManualResizeObserver.live.clear();
   vi.stubGlobal("ResizeObserver", ManualResizeObserver);
   vi.stubGlobal(
@@ -281,6 +284,62 @@ describe("SearchCodePreview", () => {
     expect(screen.getByRole("group", { name: "Code" }).scrollTop).toBe(150);
     box.mockRestore();
   });
+
+  it("centres another match of the same line", async () => {
+    const at = (matchStart: number): SearchResult =>
+      makeSearchResult({
+        path: "a.txt",
+        line: 40,
+        text: "match, and match",
+        matchStart,
+        matchEnd: matchStart + 5,
+      });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function boxOf(
+      this: Element,
+    ) {
+      if (this.tagName !== "MARK") return new DOMRect(0, 0, 400, 200);
+      return new DOMRect(0, this.previousSibling?.textContent ? 640 : 90, 20, 20);
+    });
+    const tree = (result: SearchResult) => (
+      <QueryClientProvider client={queryClient}>
+        <SearchCodePreview result={result} revs={REVS} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(tree(at(0)));
+    sizePreview(500);
+    await pass(0);
+    const code = screen.getByRole("group", { name: "Code" });
+    expect(code.scrollTop).toBe(0);
+    rerender(tree(at(11)));
+    await pass(200);
+    expect(preview().querySelector("mark")!.previousSibling!.textContent).toBe("match, and ");
+    expect(code.scrollTop).toBe(550);
+  });
+
+  it("shows an excerpt of a very long line, uncoloured, around the match or from its start", async () => {
+    const far = 500_000;
+    const long = `${"a<b;".repeat(far / 4)}needle${"c>d;".repeat(far / 4)}`;
+    lineText = (line) => (line === 40 || line === 41 ? long : `line ${line}`);
+    renderPreview(
+      makeSearchResult({
+        path: "a.ts",
+        line: 40,
+        text: long,
+        matchStart: far,
+        matchEnd: far + 6,
+      }),
+    );
+    sizePreview(500);
+    await pass(0);
+    const [matched, after] = [40, 41].map((line) =>
+      preview().querySelector(`[data-preview-line="${line}"]`)!,
+    );
+    expect(matched!.querySelector("mark")!.textContent).toBe("needle");
+    expect(matched!.textContent).toMatch(/^40….*a<b;needlec>d;.*…$/);
+    expect(after!.textContent).toMatch(/^41a<b;a<b;.*…$/);
+    expect(after!.textContent.length).toBeLessThan(1100);
+    expect(previewLines()[0]).toBe("28line 28");
+  });
 });
 
 describe("selecting and opening results", () => {
@@ -358,7 +417,7 @@ describe("selecting and opening results", () => {
           searchKey(
             fixtureRef,
             "snap",
-            paramsOf(url.searchParams.get("q") ?? "", mode === "repo" ? "repo" : "diff"),
+            paramsOf(url.searchParams.get("q") ?? "", mode === "context" ? "context" : "diff"),
           ),
         );
         if (cached === undefined) return new Promise<Response>(() => {});
@@ -405,6 +464,30 @@ describe("selecting and opening results", () => {
     arrow("ArrowDown");
     expect(screen.getByRole("listbox", { name: "Search results" }).scrollTop).toBe(50);
     expect(screen.getByTestId("diff").scrollTop).toBe(0);
+  });
+
+  it.each([
+    ["the first row of a list scrolled slightly", 40, 10],
+    ["a row cut by the list's top edge", 80, 30],
+    ["a row cut by the list's bottom edge", 280, 30],
+  ])("a double-click on %s lands on it: the list doesn't move", async (_name, line, top) => {
+    const opened = jump();
+    await openWith(responseOf(...Array.from({ length: 11 }, (_, i) => (i + 1) * 40)));
+    const list = layOutResults(100).list();
+    arrow("ArrowDown");
+    arrow("ArrowDown");
+    scrollList(list, top);
+    fireEvent.click(option(line), { detail: 1 });
+    expect(selectedText()).toEqual([`needle ${line}`]);
+    expect(list.scrollTop).toBe(top);
+    fireEvent.doubleClick(option(line), { detail: 2 });
+    expect(opened.mock.calls[0]![0]).toEqual(resultAt(line));
+    // The keyboard still brings its row in view.
+    arrow("ArrowDown");
+    arrow("ArrowUp");
+    const at = (line / 40 - 1) * ROW_PX;
+    expect(list.scrollTop).toBeLessThanOrEqual(at);
+    expect(list.scrollTop + 100).toBeGreaterThanOrEqual(at + ROW_PX);
   });
 
   it.each([
@@ -489,21 +572,32 @@ describe("selecting and opening results", () => {
   it("keeps the selection in another mode only where the result exists", async () => {
     await openWith(responseOf(40, 80, 120));
     seed(
-      makeSearchResponse([{ ...resultAt(7), kind: "repo" }, resultAt(80)], { revs: REVS }),
+      makeSearchResponse([{ ...resultAt(7), kind: "context" }, resultAt(80)], { revs: REVS }),
       "needle",
-      "repo",
+      "context",
     );
     arrow("ArrowDown");
-    fireEvent.click(screen.getByRole("radio", { name: "Whole tree" }));
+    fireEvent.click(screen.getByRole("radio", { name: "+ Context" }));
     await pass(300);
     expect(selectedText()).toEqual(["needle 80"]);
     fireEvent.click(screen.getByRole("radio", { name: "Changed lines" }));
     await pass(300);
     arrow("ArrowDown");
     expect(selectedText()).toEqual(["needle 120"]);
-    fireEvent.click(screen.getByRole("radio", { name: "Whole tree" }));
+    fireEvent.click(screen.getByRole("radio", { name: "+ Context" }));
     await pass(300);
     expect(selectedText()).toEqual(["needle 7"]);
+  });
+
+  it("starts at the first result when a query typed before closing is searched after it", async () => {
+    await openWith(responseOf(40, 80));
+    seed(responseOf(40, 80), "needles");
+    arrow("ArrowDown");
+    type("needles");
+    act(() => closeSearch());
+    act(() => openSearch());
+    await pass(300);
+    expect(selectedText()).toEqual(["needle 40"]);
   });
 
   it("keeps the selection when the panel closes and opens again", async () => {
@@ -527,7 +621,11 @@ describe("selecting and opening results", () => {
     render(tree);
     act(() => {
       openSearch();
-      updateSearch({ query: "needle", selected: codeResultId(resultAt(80)) });
+      updateSearch({
+        query: "needle",
+        selected: codeResultId(resultAt(80)),
+        selectedFor: "needle",
+      });
     });
     await pass(300);
     expect(selectedText()).toEqual(["needle 80"]);

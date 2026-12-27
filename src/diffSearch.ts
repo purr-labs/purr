@@ -53,10 +53,10 @@ export interface ParsedQuery {
 export const parseQuery = (query: string | SearchQuerySpec | null): ParsedQuery => {
   const spec = typeof query === "string" ? plainQuery(query) : query;
   if (spec === null || spec.text === "") throw new SearchQueryError("q is required");
-  if (spec.text.length > MAX_QUERY_LENGTH) {
+  const problem = queryProblem(spec);
+  if (problem?.kind === "too-long") {
     throw new SearchQueryError(`q must be at most ${MAX_QUERY_LENGTH} characters`);
   }
-  const problem = queryProblem(spec);
   if (problem?.kind === "invalid-regex") {
     throw new SearchQueryError(`invalid regex: ${problem.reason}`);
   }
@@ -110,12 +110,12 @@ export const openMatching = (
  * off included, and says so (`timedOut`); the lines not read yet are left, which stops
  * their source.
  */
-const collectMatches = async <L extends { text: string }>(
+export const collectMatches = async <L extends { text: string }, R>(
   lines: Iterable<L> | AsyncIterable<L>,
   matching: Matching,
-  toResult: (line: L, span: MatchSpan) => SearchResult,
-): Promise<{ results: SearchResult[]; total: number; timedOut: boolean }> => {
-  const results: SearchResult[] = [];
+  toResult: (line: L, span: MatchSpan) => R,
+): Promise<{ results: R[]; total: number; timedOut: boolean }> => {
+  const results: R[] = [];
   let total = 0;
   const record = (batch: readonly L[], spans: readonly (MatchSpan | null)[]): void => {
     batch.forEach((line, index) => {

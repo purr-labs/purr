@@ -3,6 +3,7 @@ import { getAccountRevision, revisionOfPr } from "../api.ts";
 // Hierarchical shapes: ["pr", prKey, area, ...], ["repo", repoKeyOf(repoPath), area, ...], ["global", area, ...]
 
 import type {
+  ArtifactSearchBody,
   DependencyChangeItem,
   LineHistoryStart,
   PrInvolvement,
@@ -110,6 +111,7 @@ export type KeyArea =
   | "commit-checks"
   | "artifacts"
   | "artifact-content"
+  | "artifact-search"
   | "merge"
   | "merge-operations"
   | "annotations"
@@ -250,7 +252,11 @@ export const keyArea = (queryKey: readonly unknown[]): KeyArea | null => {
       if (sub === "insight") return "dependency-insight";
       return null;
     }
-    if (tag === "artifacts") return queryKey[3] === "content" ? "artifact-content" : "artifacts";
+    if (tag === "artifacts") {
+      const sub = queryKey[3];
+      if (sub === "content") return "artifact-content";
+      return sub === "search" ? "artifact-search" : "artifacts";
+    }
     if (tag === "repo") {
       const sub = queryKey[4];
       return typeof sub === "string" ? (TAG_TO_AREA[sub] ?? null) : null;
@@ -662,6 +668,20 @@ export const artifactContentKey = (
     key,
     fingerprint,
     incarnation ?? "none",
+  ] as const);
+/** A search of `versions` for `spec`, under the binding incarnation `incarnation` (null: none). */
+export const artifactSearchKey = (
+  ref: PrLocated | string,
+  incarnation: string | null,
+  versions: ArtifactSearchBody["versions"],
+  spec: SearchQuerySpec,
+) =>
+  accountKey([
+    ...artifactsPrefix(ref),
+    "search",
+    incarnation ?? "none",
+    versions.map(({ key, fingerprint }) => [key, fingerprint] as const),
+    querySpecKey(spec),
   ] as const);
 export const artifactsDisabledKey = () => ["pr", "none", "artifacts"] as const;
 
