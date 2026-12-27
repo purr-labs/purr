@@ -117,6 +117,18 @@ export const askEach = <T extends HostAnswers, A>(
 };
 
 /**
+ * Runs `end` for every host as the server ends. Unlike `askEach`, the only host's failure is
+ * logged too: the caller has more to end after it, the PRs' locks among it.
+ */
+export const endEach = <T extends HostAnswers>(
+  hosts: HostRegistry<T>,
+  what: string,
+  end: (host: T) => void,
+): void => {
+  for (const host of hosts.all()) askGuarded(host.host, what, () => end(host));
+};
+
+/**
  * How `id` is served: whether it needs an account, the capabilities it is served (the one
  * answer every ref, session payload, route gate and narrowing reads), and its provider's name.
  * A local change is described by its provider's column (`LocalChanges.describe`); a PR, by its
