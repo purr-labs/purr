@@ -459,7 +459,11 @@ describe("going on with it", () => {
     });
     showOpen();
     await screen.findByText(/earlier version of the change/);
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: /widget/ }).disabled).toBe(true);
+    const place = screen.getByRole("button", { name: /widget/ });
+    expect(place.getAttribute("aria-disabled")).toBe("true");
+    const { path, focusLine } = useUi.getState();
+    fireEvent.click(place);
+    expect(useUi.getState()).toMatchObject({ path, focusLine });
     expect(box()).toBeTruthy();
   });
 

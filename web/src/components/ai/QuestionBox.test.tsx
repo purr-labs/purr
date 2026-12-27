@@ -162,7 +162,7 @@ describe("after a push", () => {
       add(RETRY, "Why?");
       await waitFor(() => expect(chips()).toEqual([`src/retry.ts:40-52${said}`]));
       expect(button("Ask").disabled).toBe(true);
-      expect(button("src/retry.ts:40-52").disabled).toBe(true);
+      expect(button("src/retry.ts:40-52").getAttribute("aria-disabled")).toBe("true");
       fireEvent.keyDown(box(), { key: "Enter" });
       expect(starts()).toEqual([]);
       fireEvent.click(button("Remove src/retry.ts:40-52"));

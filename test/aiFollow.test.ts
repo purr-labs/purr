@@ -147,6 +147,21 @@ void test("the base renames it too", async (t) => {
   assert.deepEqual(await follow("exact", both), { ...both, path: "z.ts" });
 });
 
+void test("a push pairs the file with another one: a removed line stays its own file's", async (t) => {
+  // `c.ts` was `a.ts`, and is `b.ts` after the push. Both have a line 10.
+  const b = numbered(40, "other");
+  const base = { "a.ts": file(LINES), "b.ts": file(b) };
+  const { follow } = pushed(t, [
+    base,
+    { "a.ts": null, "c.ts": file(LINES.with(9, "ten")) },
+    base,
+    { "a.ts": null, "b.ts": null, "c.ts": file(b.with(9, "ten")) },
+  ]);
+  const removed = { path: "c.ts", left: lines(10) };
+  assert.deepEqual(await follow("exact", removed), { path: "a.ts", left: lines(10) });
+  assert.deepEqual(await follow("nearest", removed), { path: "a.ts", left: lines(10) });
+});
+
 void test("another file that has the old name by now is never followed into", async (t) => {
   const long = numbered(100);
   const { follow } = pushed(t, [

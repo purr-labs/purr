@@ -26,8 +26,8 @@ const nameClass = css({
   color: "inherit",
   font: "[inherit]",
   cursor: "pointer",
-  "&:hover:not(:disabled)": { color: "accent" },
-  "&:disabled": { cursor: "default" },
+  "&:hover:not([aria-disabled])": { color: "accent" },
+  "&[aria-disabled]": { cursor: "default" },
 });
 
 // The folder gives way first, so that what is cut is never the file or its lines.
@@ -39,6 +39,14 @@ const folderClass = css({
 });
 
 const linesClass = css({ minWidth: "[0]", overflow: "hidden", textOverflow: "ellipsis" });
+
+/** The two parts of a place's name, in a flex row on one line. */
+export const PlaceText = ({ folder, lines }: { folder: string; lines: string }): ReactNode => (
+  <>
+    <span className={folderClass}>{folder}</span>
+    <span className={linesClass}>{lines}</span>
+  </>
+);
 
 export interface ShownPlace {
   place: AiAskedPlace;
@@ -76,11 +84,13 @@ export const Places = ({
                 type="button"
                 className={nameClass}
                 aria-label={name}
-                disabled={to === null}
-                onClick={() => void jump(() => to)}
+                // Not `disabled`: the tooltip would wrap it in a box that does not shrink.
+                aria-disabled={to === null || undefined}
+                onClick={() => {
+                  if (to !== null) void jump(() => to);
+                }}
               >
-                <span className={folderClass}>{folder}</span>
-                <span className={linesClass}>{lines}</span>
+                <PlaceText folder={folder} lines={lines} />
               </button>
             </Tooltip>
             {lost}

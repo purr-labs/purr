@@ -18,6 +18,7 @@ import {
   type AiOwner,
 } from "../../queries/ai.ts";
 import { ButtonProgress } from "../Spinner.tsx";
+import { PlaceText } from "./Places.tsx";
 import { QuestionMenu } from "./QuestionMenu.tsx";
 
 const listRecipe = sva({
@@ -78,14 +79,6 @@ const titleClass = css({
   whiteSpace: "nowrap",
 });
 
-// The folder gives way first, so that what is cut is never the file or its lines.
-const folderClass = css({
-  flexShrink: "9999",
-  minWidth: "[0]",
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-});
-
 /** What is worth knowing of how the last answer ended, whether or not it was seen. */
 const ENDED: Readonly<Record<AiOutcome, string | null>> = {
   done: null,
@@ -112,12 +105,14 @@ const About = ({ subject, isOlder }: { subject: unknown; isOlder: boolean }): Re
   const { folder, lines } = first ? placeName(first) : { folder: "", lines: "Whole pull request" };
   return (
     <span className={classes.place}>
-      <span className={folderClass}>{folder}</span>
-      <span className={titleClass}>
-        {lines}
-        {more.length > 0 && ` and ${String(more.length)} more`}
-        {isOlder && " · earlier version"}
-      </span>
+      <PlaceText
+        folder={folder}
+        lines={[
+          lines,
+          more.length > 0 ? ` and ${String(more.length)} more` : "",
+          isOlder ? " · earlier version" : "",
+        ].join("")}
+      />
     </span>
   );
 };
