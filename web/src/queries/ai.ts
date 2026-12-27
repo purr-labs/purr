@@ -156,6 +156,8 @@ export const useLookAgain = (
 ): UseMutationResult<AiOptionsPayload, Error, AiOptionsAsked> => {
   const client = useQueryClient();
   return useMutation({
+    // Of this machine's settings: an account change ends none, nor those that wait for one.
+    mutationKey: aiSettingsWriteKey(),
     networkMode: "always",
     // One after the other, also when the row was closed meanwhile: the last answer is the newest.
     scope: { id: JSON.stringify(aiOptionsOfKey(provider, command)) },

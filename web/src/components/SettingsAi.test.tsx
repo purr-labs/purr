@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { aiOptionsQuery, type AiSettingsChange } from "../queries/ai.ts";
+import { removeResetMutations } from "../queries/acting.ts";
 import { aiSettingsKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import {
@@ -561,7 +562,7 @@ describe("Settings → AI", () => {
     },
   );
 
-  it("asks again one after the other, whatever became of the row meanwhile", async () => {
+  it("asks again one after the other, whatever became of the row and account meanwhile", async () => {
     const row = await open("claude-code");
     const again = async (): Promise<void> =>
       void fireEvent.click(await screen.findByRole("button", { name: "Look again" }));
@@ -577,6 +578,7 @@ describe("Settings → AI", () => {
     fireEvent.click(head);
     await waitFor(() => expect(server.of("POST", "options")).toHaveLength(3));
     await again();
+    act(() => removeResetMutations(true, () => true));
     server.next("options", () => second.promise);
     await act(async () => first.resolve(telling("older")));
     await waitFor(() => expect(server.of("POST", "options")).toHaveLength(4));

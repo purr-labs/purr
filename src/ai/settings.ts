@@ -107,14 +107,18 @@ const VERSION = 2;
 /**
  * What is saved by id. Each entry is read by itself, once it is asked for. One this purr cannot
  * read, as a later one may write, stays in the file until the user sets it anew here, and what it
- * is about is not used meanwhile: to take it for none would start or ask something else.
+ * is about is not used meanwhile: to take it for none would start or ask something else. So an
+ * entry with anything in it that this purr does not know cannot be read either.
  */
 const byId = z.record(z.string(), z.unknown()).catch({});
 
-const savedChoice = z.object({ model: z.string().optional(), effort: z.string().optional() });
+const savedChoice = z.strictObject({ model: z.string().optional(), effort: z.string().optional() });
 /** The user's own command of an agent, and the one they confirmed (`isConfirmed`). */
-const savedAgent = z.object({ command: z.string().optional(), confirmed: z.string().optional() });
-const savedAnswerer = z.object({
+const savedAgent = z.strictObject({
+  command: z.string().optional(),
+  confirmed: z.string().optional(),
+});
+const savedAnswerer = z.strictObject({
   provider: providerId,
   model: z.string().nullable(),
   effort: z.string().nullable(),
@@ -157,11 +161,11 @@ const providerIn = ({ provider }: Saved): AiProviderId | null =>
 
 /** What is chosen for a provider; null when this purr cannot read it. */
 const choiceIn = ({ choices }: Saved, id: AiProviderId): z.infer<typeof savedChoice> | null =>
-  savedChoice.safeParse(choices[id] ?? {}).data ?? null;
+  choices[id] === undefined ? {} : (savedChoice.safeParse(choices[id]).data ?? null);
 
 /** What is set of an agent; null when this purr cannot read it. */
 const agentIn = ({ agents }: Saved, id: AiAgentId): z.infer<typeof savedAgent> | null =>
-  savedAgent.safeParse(agents[id] ?? {}).data ?? null;
+  agents[id] === undefined ? {} : (savedAgent.safeParse(agents[id]).data ?? null);
 
 /** The id of `vendor`'s key, when one is saved. */
 const keyIn = ({ keys }: Saved, vendor: AiVendor): string | undefined =>
