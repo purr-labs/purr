@@ -137,13 +137,21 @@ const isReadersClone = (dir: string): boolean => {
 /** Whether the directory `dir` is itself a clone: one purr made, or the reader's. */
 const isClone = (dir: string): boolean => isPurrBareClone(dir) || isReadersClone(dir);
 
-/** Whether `dir` is among the files of a clone of the reader's that is under a clone root. */
-const isInReadersClone = (dir: string): boolean =>
-  Object.values(cloneRoots()).some((root) =>
+/**
+ * Whether the place `dir` is among the files of a clone of the reader's that is under a clone
+ * root. What is there is then the reader's, a bare repository included. Never so on github.com,
+ * where only an owner's directory is above, and purr's clones in it are purr's whatever else it
+ * holds.
+ */
+export const isInReadersClone = (dir: string): boolean => {
+  const id = cloneIdAt(dir);
+  if (!id || isDefaultHost(id.host)) return false;
+  return Object.values(cloneRoots()).some((root) =>
     namesBelow(root, dir)?.some(
       (_, depth, names) => depth > 0 && isReadersClone(join(root, ...names.slice(0, depth))),
     ),
   );
+};
 
 /**
  * Whether removing `dir` would remove a clone kept inside it, purr's or the reader's. It guards
@@ -185,7 +193,7 @@ const isInsideClone = (dir: string): boolean =>
  */
 export const cloneDirFor = (id: CloneId): string => {
   const { usual, separate } = clonePlaces(id);
-  if (isPurrBareClone(separate)) return separate;
+  if (isPurrBareClone(separate) || isInReadersClone(usual)) return separate;
   if (isPurrBareClone(usual)) return usual;
   if (canNest(id) || isInsideClone(usual)) return separate;
   // The reader's own clone in the slot is refused where it is; what it holds is its own.
@@ -212,20 +220,13 @@ export const placesOnDisk = (): ClonePlace[] =>
     });
 
 /**
- * Every clone purr made, under both roots. A clone whose eviction was cut short is still one,
- * under the name it was given for its removal.
- */
-export const clonesOnDisk = (): ClonePlace[] =>
-  placesOnDisk().filter(({ dir }) => isPurrBareClone(dir) && !isInReadersClone(dir));
-
-/**
  * Whether a place really is its repository's slot, not a directory that only has the shape of one.
  *
  * It is when purr's clone is there. Without one, a server's place can also be the inside of
  * another clone, so it is none. A github.com place can also be the directory of an owner on
  * another server: it is a slot only when its owner cannot be a server's name with a dot or a
- * port, and it is the reader's clone or holds no clone. What is among the files of the reader's
- * clone is the reader's, a bare repository included.
+ * port, and it is the reader's clone or holds no clone. What is among the reader's files is none
+ * (`isInReadersClone`).
  */
 export const isCloneSlot = ({ dir, id }: ClonePlace): boolean => {
   if (isInReadersClone(dir)) return false;

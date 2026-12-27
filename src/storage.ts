@@ -39,6 +39,7 @@ import {
   cloneIdAt,
   containsOtherClone,
   isCloneSlot,
+  isInReadersClone,
   isWhereItsPathSays,
   placesOnDisk,
   type CloneId,
@@ -355,8 +356,12 @@ const entryNames = ({
   ...(isDefaultHost(host) ? {} : { host }),
 });
 
-/** Whether a place holds what is left of an eviction that was cut short. */
-const isLeftover = ({ id }: ClonePlace): boolean => EVICTING_LEFTOVER_PATTERN.test(id.repo);
+/**
+ * Whether a place holds what is left of an eviction that was cut short. Something of that name
+ * among the files of the reader's own clone is the reader's.
+ */
+const isLeftover = ({ dir, id }: ClonePlace): boolean =>
+  EVICTING_LEFTOVER_PATTERN.test(id.repo) && !isInReadersClone(dir);
 
 /** A directory inside such a leftover, which goes with it. */
 const isInsideLeftover = ({ id }: ClonePlace): boolean => EVICTING_LEFTOVER_PATTERN.test(id.owner);

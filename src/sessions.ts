@@ -124,7 +124,13 @@ const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
     ? { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number }
     : null;
 
-import { cloneDirFor, clonePlaces, containsOtherClone, type CloneId } from "./cloneLayout.ts";
+import {
+  cloneDirFor,
+  clonePlaces,
+  containsOtherClone,
+  isInReadersClone,
+  type CloneId,
+} from "./cloneLayout.ts";
 import { isManagedCloneDir, isPurrBareClone, repoGitDir } from "./hostStorage.ts";
 import { refuseDuringCooldown } from "./githubBudget.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
@@ -335,10 +341,12 @@ export const cacheCloneAt = (dir: string, id: CloneId, deps: ResolveDeps): Promi
           );
         }
         // A purr bare clone whose origin is definitely a different GitHub repo; replace it,
-        // unless another clone is inside. Asked here, with nothing awaited before the removal.
+        // unless another clone is inside, or it is among the reader's files after all. Asked here,
+        // with nothing awaited before the removal.
         destination();
-        if (containsOtherClone(dir)) {
-          // Only a link in the cache can bring the separate place here; it has no other to go to.
+        if (isInReadersClone(dir) || containsOtherClone(dir)) {
+          // Only a link in the cache, or a clone the reader made in `_clones`, can bring the
+          // separate place here; it has no other to go to.
           if (dir === separate) {
             throw new UnmanagedCloneError(
               dir,

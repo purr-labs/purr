@@ -19,7 +19,6 @@ import {
   cloneDirFor,
   cloneIdAt,
   clonePlaces,
-  clonesOnDisk,
   containsOtherClone,
   isCloneSlot,
   isWhereItsPathSays,
@@ -344,39 +343,39 @@ void test("a clone whose contents cannot be listed is never replaced", async (t)
   });
 });
 
-void test("clonesOnDisk finds purr's clones under both roots, and nothing inside or beyond them", (t) => {
+void test("every slot is found under both roots, and nothing inside a clone or beyond a link", (t) => {
   const cache = useCache(t);
-  assert.deepEqual(clonesOnDisk(), [], "no cache yet");
-  const smoke = github("octo", "smoke");
-  const outer = makeBareSlot(clonePlaces(OUTER).usual);
-  const inner = makeBareSlot(clonePlaces(INNER).usual);
-  const real = clonePlaces(smoke).usual;
-  mkdirSync(join(real, ".."), { recursive: true });
-  execFileSync("git", ["init", "-q", "--bare", real]);
-  const apart: CloneId = { host: "corp", owner: "o", repo: "r" };
-  makeBareSlot(clonePlaces(apart).separate);
+  const slotsOnDisk = () => placesOnDisk().filter(isCloneSlot);
+  assert.deepEqual(slotsOnDisk(), [], "no cache yet");
+  const slot = (id: CloneId, place: "usual" | "separate" = "usual") => ({
+    dir: clonePlaces(id)[place],
+    id,
+  });
+  const smoke = slot(github("octo", "smoke"));
+  const apart = slot({ host: "corp", owner: "o", repo: "r" }, "separate");
+  for (const { dir } of [slot(OUTER), slot(INNER), apart]) makeBareSlot(dir);
+  mkdirSync(join(smoke.dir, ".."), { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", smoke.dir]);
+  // On github.com an empty slot is one too, and so is the reader's own clone.
+  const empty = slot(github("octo", "empty"));
+  mkdirSync(empty.dir);
+  const own = slot(github("octo", "own"));
+  mkdirSync(join(own.dir, ".git"), { recursive: true });
 
-  // None of these is a clone purr made: a place inside a clone, an empty slot, the reader's own
-  // clone, a bare repository among its files, a link to one, a clone where no name leads.
-  mkdirSync(join(real, "refs", "heads"), { recursive: true });
-  mkdirSync(join(cache, "repos", "octo", "empty"));
-  mkdirSync(join(cache, "repos", "octo", "own", ".git"), { recursive: true });
-  makeBareSlot(join(cache, "repos", "octo", "own", "fixture"));
-  symlinkSync(real, join(cache, "repos", "octo", "linked"));
+  // None of these is a slot: a place inside a clone, a bare repository among the reader's files, a
+  // link to a clone or to an owner's directory, a clone where no name leads.
+  mkdirSync(join(smoke.dir, "refs", "heads"), { recursive: true });
+  makeBareSlot(join(own.dir, "fixture"));
+  symlinkSync(smoke.dir, join(cache, "repos", "octo", "linked"));
   symlinkSync(join(cache, "repos", "octo"), join(cache, "repos", "alias"));
   makeBareSlot(join(cache, "repos", "github.com", "o", "r"));
 
-  const found = clonesOnDisk().toSorted((a, b) => (a.dir < b.dir ? -1 : 1));
+  const byDir = (a: { dir: string }, b: { dir: string }): number => (a.dir < b.dir ? -1 : 1);
   assert.deepEqual(
-    found,
-    [
-      { dir: outer, id: OUTER },
-      { dir: inner, id: INNER },
-      { dir: real, id: smoke },
-      { dir: clonePlaces(apart).separate, id: apart },
-    ].toSorted((a, b) => (a.dir < b.dir ? -1 : 1)),
+    slotsOnDisk().toSorted(byDir),
+    [slot(OUTER), slot(INNER), smoke, empty, own, apart].toSorted(byDir),
   );
-  assert.equal(containsOtherClone(real), false, "a clone's own directories are not clones");
+  assert.equal(containsOtherClone(smoke.dir), false, "a clone's own directories are not clones");
   assert.equal(containsOtherClone(join(cache, "repos", "octo", "linked")), false);
 });
 
@@ -399,6 +398,72 @@ void test("a clone root may itself be a link: its clones are found, and nested o
   assert.deepEqual([outer, inner, apart].map(containsOtherClone), [true, false, false]);
   assert.ok([outer, inner, apart].every(isWhereItsPathSays));
   assert.equal(cloneDirFor(OUTER), outer);
+});
+
+void test("a bare repository among the files of the reader's own clone is never used or replaced", async (t) => {
+  for (const host of ["corp", "ghe.example", "corp:8443"]) {
+    for (const readers of ["own", "."]) {
+      for (const remote of ["own/fixture", "own/renamed"]) {
+        const cache = useCache(t);
+        const id: CloneId = { host, owner: "own", repo: "fixture" };
+        const { usual, separate } = clonePlaces(id);
+        mkdirSync(join(cache, "repos", host, readers, ".git"), { recursive: true });
+        makeBareSlot(usual);
+        const remotes = { [usual]: remote, [separate]: "own/fixture" };
+        const label = `${host} ${readers} ${remote}`;
+        assert.deepEqual(
+          await openClone(id, remotes),
+          { dir: separate, cloned: [separate], removed: [] },
+          label,
+        );
+        assert.ok(existsSync(join(usual, "HEAD")), label);
+        assert.deepEqual(await openClone(id, remotes), { dir: separate, cloned: [], removed: [] });
+      }
+    }
+  }
+});
+
+void test("a clone that turns out to be among the reader's files is not removed", async (t) => {
+  const cache = useCache(t);
+  const id: CloneId = { host: "ghe.example", owner: "own", repo: "fixture" };
+  const { usual, separate } = clonePlaces(id);
+  makeBareSlot(usual);
+  const removed: string[] = [];
+  const dir = await cacheCloneAt(cloneDirFor(id), id, {
+    host: id.host,
+    account: fakeAccount(),
+    scope: createDisposerScope(),
+    cwd: () => "/work/elsewhere",
+    remoteRepoOf: (at) => {
+      if (at !== usual) return null;
+      mkdirSync(join(cache, "repos", "ghe.example", "own", ".git"));
+      return "own/renamed";
+    },
+    savedSessions: () => [],
+    exists: existsSync,
+    clone: (_repo, at) => void makeBareSlot(at),
+    remove: (at) => void removed.push(at),
+  });
+  assert.deepEqual([dir, removed], [separate, []]);
+});
+
+void test("on github.com a repository in an owner's directory changes nothing", async (t) => {
+  const cache = useCache(t);
+  const smoke = github("octo", "smoke");
+  const { usual } = clonePlaces(smoke);
+  makeBareSlot(usual);
+  mkdirSync(join(cache, "repos", "octo", ".git"));
+  assert.ok(isCloneSlot({ dir: usual, id: smoke }));
+  assert.deepEqual(await openClone(smoke, { [usual]: "octo/smoke" }), {
+    dir: usual,
+    cloned: [],
+    removed: [],
+  });
+  assert.deepEqual(await openClone(smoke, { [usual]: "octo/renamed" }), {
+    dir: usual,
+    cloned: [usual],
+    removed: [usual],
+  });
 });
 
 void test("two processes creating the pair at once end with two whole clones", async (t) => {

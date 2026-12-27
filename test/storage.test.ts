@@ -1495,6 +1495,16 @@ void test("a cache whose repos directory is a link is listed, evicted and reaped
   );
 });
 
+void test("what looks like a leftover among the reader's files is not reaped", (t) => {
+  const { cache } = useTempDirs(t);
+  const own = join(cache, "repos", "octo", "own");
+  mkdirSync(join(own, ".git"), { recursive: true });
+  const kept = makeEvictingLeftover(cache, "octo/own", "x");
+  assert.deepEqual(reapEvicting(), []);
+  assert.ok(existsSync(join(kept, "HEAD")));
+  assert.equal(scanCache().totalBytes, sizeOfDir(own), "its bytes are the reader's clone's");
+});
+
 void test("assertEvictable refuses a clone reached through a link in the cache", (t) => {
   const { cache } = useTempDirs(t);
   const dir = makeClone(cache, "octo", "smoke", daysAgo(40));
