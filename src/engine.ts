@@ -752,7 +752,12 @@ export const reconcilePendingComments = (
  * can lag behind `reviewThreads`, and dropping there would erase the
  * just-created comment from the response.
  */
-const EMPTY_REVIEW: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
+const emptyReview = (): ReviewPayload => ({
+  pending: null,
+  threads: [],
+  conversation: [],
+  timeline: [],
+});
 
 export const outboxStoreFor = (sessionOrHost: GitHubSession | string): string =>
   storageRoot(
@@ -797,7 +802,7 @@ export const offlineReviewPayload = (
   adopted?: ReviewPayload,
 ): ReviewPayload => {
   const cached = narrowSavedReviewPayload(
-    currentProcessReview(adopted ?? storedReview(session, reviews) ?? EMPTY_REVIEW),
+    currentProcessReview(adopted ?? storedReview(session, reviews) ?? emptyReview()),
     capabilities,
   );
   const curState = session.account?.state();

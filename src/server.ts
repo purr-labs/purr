@@ -35,7 +35,8 @@ import type { MergeService } from "./mergeService.ts";
 import * as store from "./state.ts";
 import * as uiStateStore from "./uiState.ts";
 import type { MergeHold } from "./appDispatch.ts";
-import { cacheDir as getCacheDir, type PrRef } from "./sessions.ts";
+import { cacheDir } from "./hostStorage.ts";
+import type { PrRef } from "@purr/github-refs";
 import type { MergeOpReconciler } from "./mergeOpReconciler.ts";
 import type { StorageJanitor } from "./storage.ts";
 import { MoveService } from "./moveService.ts";
@@ -601,7 +602,7 @@ export const startServer = async ({
       }),
       cache: createTtlCache({
         now: () => Date.now(),
-        dir: join(getCacheDir(), "dependencies"),
+        dir: join(cacheDir(), "dependencies"),
         scope: serverScope,
       }),
       now: () => Date.now(),
