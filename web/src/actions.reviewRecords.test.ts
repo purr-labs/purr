@@ -70,6 +70,7 @@ const offerAnUndo = async (): Promise<void> => {
       views: [],
       transactionId: "tx-1",
       blocked: [],
+      removedLines: 0,
     },
   });
   await setReviewed("src/widget.ts", true);
@@ -94,6 +95,7 @@ const stubSlowSession = (session: SessionPayload, transactionId: string): (() =>
     views: [],
     transactionId,
     blocked: [],
+    removedLines: 0,
   };
   vi.stubGlobal(
     "fetch",

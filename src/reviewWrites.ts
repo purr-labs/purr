@@ -597,6 +597,8 @@ interface PreparedWrite {
   changedPaths: Set<string>;
   /** The rows the answer reports, as they are before the write (spec §2.4 `before`). */
   before: FileViewUpdate[];
+  /** Lines removed since their review that this write's file checks acknowledge. */
+  removedLines: number;
   preparedIdentities: Record<string, string>;
 }
 
@@ -949,6 +951,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     const ackIds = new Set(
       acknowledging.flatMap((a) => (a.target.incarnation === null ? [] : [a.target.incarnation])),
     );
+    let removedLines = 0;
     if (ackIds.size > 0) {
       const standing = await standingItemsOf(session, draft.marks, ackIds);
       const added: Mark[] = [];
@@ -980,6 +983,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
           }
         }
         for (const [blob, lines] of goneByBlob) {
+          removedLines += lines.length;
           for (const range of runs(lines)) {
             added.push({
               id: randomUUID(),
@@ -1051,6 +1055,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
             ),
       changedPaths,
       before,
+      removedLines,
       preparedIdentities: await (async () => {
         const map: Record<string, string> = {};
         const writtenScopeKey = marks.scopeKeyOf(scope);
@@ -1282,6 +1287,7 @@ const answerReviewWrite = async (
           views,
           transactionId,
           blocked: [...blocked],
+          removedLines: prepared.removedLines,
           identities,
           mode,
         },

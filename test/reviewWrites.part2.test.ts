@@ -378,6 +378,7 @@ void test("a pure deletion stands with head covered; a check in All changes ackn
   const body = (await res.json()) as ReviewedResult;
   assert.notEqual(body.transactionId, "");
   assert.deepEqual(body.blocked, []);
+  assert.equal(body.removedLines, 1);
   assert.equal(await headEntry(s, "a.ts"), undefined);
   assert.equal((await headFile(s, "a.ts")).reviewed, true);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response

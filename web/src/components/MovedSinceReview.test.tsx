@@ -933,6 +933,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         views: [],
         transactionId: "tx-123",
         blocked: [],
+        removedLines: 0,
         committed: 1,
         at: 1,
         epoch: 1,

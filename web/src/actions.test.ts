@@ -758,6 +758,7 @@ describe("setReviewed advance in tree mode", () => {
             views: [],
             transactionId: "t1",
             blocked: [],
+            removedLines: 0,
             reviewed: true,
             summary: {
               total: 3,
@@ -853,6 +854,7 @@ describe("implicit viewed sync", () => {
         views: [],
         transactionId: "t1",
         blocked: [],
+        removedLines: 0,
         reviewed: true,
         headChanged: true,
         summary: {
@@ -871,6 +873,34 @@ describe("implicit viewed sync", () => {
     expect(useUi.getState().toast?.message).toBe("Marked reviewed");
   });
 
+  it("setReviewed names the removed lines the check covered", async () => {
+    vi.useFakeTimers();
+    stubFetch({
+      "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+      "/reviewed": {
+        path: "src/widget.ts",
+        views: [],
+        transactionId: "t1",
+        blocked: [],
+        removedLines: 4,
+        reviewed: true,
+        headChanged: true,
+        summary: {
+          total: 2,
+          reviewed: 2,
+          remaining: 0,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
+          carryOver: null,
+        },
+      },
+    });
+    await setReviewed("src/widget.ts", true);
+    expect(useUi.getState().toast?.message).toBe("Marked reviewed, including 4 removed lines");
+  });
+
   it("toasts a failure once the delayed status check reports the pushed path failed", async () => {
     vi.useFakeTimers();
     stubFetch({
@@ -885,6 +915,7 @@ describe("implicit viewed sync", () => {
         views: [],
         transactionId: "t1",
         blocked: [],
+        removedLines: 0,
         reviewed: true,
         headChanged: true,
         summary: {
@@ -917,6 +948,7 @@ describe("implicit viewed sync", () => {
             views: [],
             transactionId: "t1",
             blocked: [],
+            removedLines: 0,
             reviewed: true,
             headChanged: false,
             summary: {
@@ -945,6 +977,7 @@ describe("implicit viewed sync", () => {
       views: [],
       transactionId: "t1",
       blocked: [],
+      removedLines: 0,
       reviewed: true,
       headChanged: true,
       summary: {
@@ -1004,6 +1037,7 @@ describe("implicit viewed sync", () => {
         views: [],
         transactionId: "t2",
         blocked: [],
+        removedLines: 0,
       },
       "/session": makeSession({
         summary: {
@@ -1044,6 +1078,7 @@ describe("implicit viewed sync", () => {
         views: [],
         transactionId: "t2",
         blocked: [],
+        removedLines: 0,
       },
       "/session": makeSession({
         summary: {
@@ -1090,6 +1125,7 @@ describe("implicit viewed sync", () => {
         views: [],
         transactionId: "t9",
         blocked: [],
+        removedLines: 0,
       },
     });
     vi.stubGlobal("fetch", spy);
@@ -1118,6 +1154,7 @@ describe("implicit viewed sync", () => {
         views: [],
         transactionId: "t1",
         blocked: [],
+        removedLines: 0,
         reviewed: true,
         headChanged: false,
         summary,
@@ -1168,6 +1205,7 @@ describe("implicit viewed sync", () => {
         views: [],
         transactionId: "t2",
         blocked: [],
+        removedLines: 0,
       },
       "/session": makeSession({
         summary: {
@@ -1457,6 +1495,7 @@ describe("file checks apply the server's per-view updates", () => {
         ],
         transactionId: "t1",
         blocked: [],
+        removedLines: 0,
       },
       "/range?from=aaaa11&to=cccc33": rangeView([widget({ reviewed: true })]),
     });
@@ -1489,6 +1528,7 @@ describe("file checks apply the server's per-view updates", () => {
       views: [],
       transactionId: "t1",
       blocked: [],
+      removedLines: 0,
     });
     const pending = setReviewed("src/widget.ts", true);
     // The reviewer moves to a range view while the check is in flight.
@@ -1530,6 +1570,7 @@ describe("file checks apply the server's per-view updates", () => {
                     ],
                     transactionId: "t1",
                     blocked: [],
+                    removedLines: 0,
                   }),
               });
           }),
@@ -1558,6 +1599,7 @@ describe("file checks apply the server's per-view updates", () => {
         views: [],
         transactionId: "t1",
         blocked: [],
+        removedLines: 0,
       },
       "/session": makeSession({ summary }),
     });
@@ -1582,6 +1624,7 @@ describe("file checks apply the server's per-view updates", () => {
         views: [],
         transactionId: "txn-42",
         blocked: [],
+        removedLines: 0,
       },
       "/review/undo": { undone: true, summary },
       "/session": sessionWithViews(),
@@ -1613,6 +1656,7 @@ describe("file checks apply the server's per-view updates", () => {
         views: [],
         transactionId: "t1",
         blocked: [],
+        removedLines: 0,
       },
     });
     await setReviewed("src/widget.ts", true);
@@ -1630,6 +1674,7 @@ describe("file checks apply the server's per-view updates", () => {
         views: [],
         transactionId: "",
         blocked: [],
+        removedLines: 0,
       },
     });
     await setReviewed("src/widget.ts", true);
@@ -1734,6 +1779,7 @@ describe("file checks apply the server's per-view updates", () => {
       views: [],
       transactionId: "t-marks",
       blocked: [],
+      removedLines: 0,
       at: revision,
       epoch: 1,
       committed: revision,
@@ -1867,6 +1913,7 @@ describe("file checks apply the server's per-view updates", () => {
                 views: [],
                 transactionId: "t1",
                 blocked: [],
+                removedLines: 0,
               }),
           ],
         ]),
@@ -1906,6 +1953,7 @@ describe("file checks apply the server's per-view updates", () => {
       views: [],
       transactionId: "t-marks",
       blocked: [],
+      removedLines: 0,
       at: 2,
       epoch: 1,
       committed: 2,
@@ -1920,6 +1968,7 @@ describe("file checks apply the server's per-view updates", () => {
       views: [],
       transactionId: "t-check",
       blocked: [],
+      removedLines: 0,
       at: 2,
       epoch: 1,
       committed: 2,
@@ -2017,6 +2066,7 @@ describe("file checks apply the server's per-view updates", () => {
       views: [],
       transactionId,
       blocked: [],
+      removedLines: 0,
     });
     const batchAnswer = (newLines: number[]) => ({
       base: "base-sha",
@@ -2027,6 +2077,7 @@ describe("file checks apply the server's per-view updates", () => {
       views: [],
       transactionId: "t-marks",
       blocked: [],
+      removedLines: 0,
     });
     beforeEach(() => resetActionLatches());
 
@@ -2259,6 +2310,7 @@ describe("file checks apply the server's per-view updates", () => {
         views: [],
         transactionId: "tf",
         blocked: [],
+        removedLines: 0,
       });
       await check;
 
@@ -2319,6 +2371,7 @@ describe("file checks apply the server's per-view updates", () => {
         views: [],
         transactionId,
         blocked: ["src/widget.ts"],
+        removedLines: 0,
       });
 
       it("a folder check opens the panel on exactly the files the answer names", async () => {
@@ -2481,6 +2534,7 @@ describe("file checks apply the server's per-view updates", () => {
                   committed: 2,
                   transactionId: "t1",
                   blocked: [],
+                  removedLines: 0,
                 }),
             ],
           ]),
@@ -2573,6 +2627,7 @@ describe("file checks apply the server's per-view updates", () => {
         })),
         transactionId,
         blocked: [],
+        removedLines: 0,
       });
 
       it("a refresh adopted while a check is pending keeps the check showing", async () => {
@@ -2772,6 +2827,7 @@ describe("file checks apply the server's per-view updates", () => {
           ],
           transactionId: "t1",
           blocked: [],
+          removedLines: 0,
         });
         await marking;
         expect(reviewedOf("src/widget.ts")).toBe(true);
@@ -2834,6 +2890,7 @@ describe("file checks apply the server's per-view updates", () => {
                     views: [],
                     transactionId: "T2",
                     blocked: [],
+                    removedLines: 0,
                   },
             ),
         ],
@@ -2917,6 +2974,7 @@ describe("file checks apply the server's per-view updates", () => {
       views: [],
       transactionId,
       blocked: [],
+      removedLines: 0,
     });
     const marksResponse = {
       base: "base-sha",
@@ -2927,6 +2985,7 @@ describe("file checks apply the server's per-view updates", () => {
       views: [],
       transactionId: "t-marks",
       blocked: [],
+      removedLines: 0,
     };
     const twoFileRange = (otherReviewed: boolean) =>
       rangeView([widget(), makeFile("src/other.ts", { reviewed: otherReviewed })]);
@@ -3108,6 +3167,7 @@ describe("file checks apply the server's per-view updates", () => {
       before: [headView(path, !reviewed, !reviewed ? 4 : 0)],
       transactionId,
       blocked: [],
+      removedLines: 0,
       committed: revision,
       at: revision,
       epoch: 1,
@@ -3180,6 +3240,7 @@ describe("file checks apply the server's per-view updates", () => {
                 views: [headView("src/other.ts", true, 4)],
                 transactionId: "t2",
                 blocked: [],
+                removedLines: 0,
                 committed: 2,
                 at: 2,
                 epoch: 1,
@@ -3403,6 +3464,7 @@ describe("file checks apply the server's per-view updates", () => {
               views: [],
               transactionId: "t-marks",
               blocked: [],
+              removedLines: 0,
               committed: 3,
               at: 3,
               epoch: 1,
@@ -3537,6 +3599,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         transactionId: "line1",
         blocked: [],
+        removedLines: 0,
         committed: 2,
         at: 2,
         epoch: 1,
@@ -3618,6 +3681,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         transactionId: "line1",
         blocked: [],
+        removedLines: 0,
         committed: 2,
         at: 2,
         epoch: 1,
@@ -3821,6 +3885,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         transactionId: "line1",
         blocked: [],
+        removedLines: 0,
         committed: 2,
         at: 2,
         epoch: 1,
@@ -3888,6 +3953,7 @@ describe("file checks apply the server's per-view updates", () => {
           summary,
           transactionId: "line1",
           blocked: [],
+          removedLines: 0,
           committed: 2,
           at: 2,
           epoch: 1,
@@ -4117,6 +4183,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         transactionId: "line1",
         blocked: [],
+        removedLines: 0,
         committed: 2,
         at: 2,
         epoch: 1,
@@ -4185,6 +4252,7 @@ describe("file checks apply the server's per-view updates", () => {
           summary,
           transactionId: "line1",
           blocked: [],
+          removedLines: 0,
           committed: 2,
           at: 2,
           epoch: 1,
@@ -4253,6 +4321,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         transactionId: "line1",
         blocked: [],
+        removedLines: 0,
         committed: 2,
         at: 2,
         epoch: 1,
@@ -4317,6 +4386,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         transactionId: "line1",
         blocked: [],
+        removedLines: 0,
         committed: 2,
         at: 2,
         epoch: 1,
@@ -4381,6 +4451,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         transactionId: id,
         blocked: [],
+        removedLines: 0,
         committed: revision,
         at: revision,
         epoch: 1,
@@ -5166,6 +5237,7 @@ describe("file checks apply the server's per-view updates", () => {
         views: [],
         transactionId: "t1",
         blocked: [],
+        removedLines: 0,
       },
     });
     vi.stubGlobal("fetch", spy);
@@ -5215,6 +5287,7 @@ describe("file checks apply the server's per-view updates", () => {
         ],
         transactionId: "t1",
         blocked: [],
+        removedLines: 0,
       },
     });
     vi.stubGlobal("fetch", spy);
@@ -5268,6 +5341,7 @@ describe("mid-flight tab switch", () => {
       ],
       transactionId: "t1",
       blocked: [],
+      removedLines: 0,
       reviewed: true,
       headChanged: false,
       summary: {
@@ -5878,6 +5952,7 @@ describe("since-my-review scope", () => {
         ],
         transactionId: "t1",
         blocked: [],
+        removedLines: 0,
         reviewed: true,
         headChanged: true,
         summary: {
@@ -6913,6 +6988,7 @@ describe("review inbox actions", () => {
               views: [],
               transactionId: "tx-check-1",
               blocked: [],
+              removedLines: 0,
             }),
         });
       }
@@ -6986,6 +7062,7 @@ describe("review inbox actions", () => {
               views: [],
               transactionId: "tx-prior",
               blocked: [],
+              removedLines: 0,
             }),
         });
       }
@@ -9361,6 +9438,7 @@ const markBatchResponse = (newLines: number[]) => ({
       ],
       transactionId: "t1",
       blocked: [],
+      removedLines: 0,
     }),
 });
 
@@ -9431,6 +9509,7 @@ describe("marks actions", () => {
       ],
       transactionId: "t1",
       blocked: [],
+      removedLines: 0,
       committed: 2,
       at: 2,
       epoch: 1,
@@ -9571,6 +9650,7 @@ describe("marks actions", () => {
                     epoch: 1,
                     transactionId: "t1",
                     blocked: [],
+                    removedLines: 0,
                   }),
               });
           }),
@@ -9616,6 +9696,7 @@ describe("marks actions", () => {
                 views: [],
                 transactionId: "t1",
                 blocked: [],
+                removedLines: 0,
               }),
           });
         }
@@ -9656,6 +9737,7 @@ describe("marks actions", () => {
               views: [],
               transactionId: "t1",
               blocked: [],
+              removedLines: 0,
             }),
         });
       });
@@ -9767,6 +9849,7 @@ describe("marks actions", () => {
               views: [],
               transactionId: "t1",
               blocked: [],
+              removedLines: 0,
             }),
         });
       }),
@@ -9813,6 +9896,7 @@ describe("marks actions", () => {
               views: [],
               transactionId: "t1",
               blocked: [],
+              removedLines: 0,
             }),
         });
       }),
@@ -9848,6 +9932,7 @@ describe("marks actions", () => {
               views: [],
               transactionId: "t1",
               blocked: [],
+              removedLines: 0,
             }),
         });
       }),
@@ -9903,6 +9988,7 @@ describe("marks actions", () => {
               views: [],
               transactionId: "t1",
               blocked: [],
+              removedLines: 0,
             }),
         });
       }),
@@ -9960,6 +10046,7 @@ describe("marks actions", () => {
               views: [],
               transactionId: "t1",
               blocked: [],
+              removedLines: 0,
             }),
         });
       }),
@@ -10066,6 +10153,7 @@ describe("marks actions", () => {
                 ],
                 transactionId: "t1",
                 blocked: [],
+                removedLines: 0,
               }),
           });
         }
@@ -10193,6 +10281,7 @@ describe("marks actions", () => {
                 committed: 2,
                 transactionId: "t1",
                 blocked: [],
+                removedLines: 0,
               }),
           });
         }
@@ -10258,6 +10347,7 @@ describe("marks actions", () => {
                 epoch: 1,
                 transactionId: "t1",
                 blocked: [],
+                removedLines: 0,
               }),
           });
         }
@@ -10354,6 +10444,7 @@ describe("marks actions", () => {
         views: [],
         transactionId: "t1",
         blocked: [],
+        removedLines: 0,
         committed: 2,
         at: 2,
         epoch: 1,
@@ -10395,6 +10486,7 @@ describe("marks actions", () => {
         views: [],
         transactionId: "t2",
         blocked: [],
+        removedLines: 0,
         committed: 1,
         at: 1,
         epoch: 1,
@@ -10463,6 +10555,17 @@ describe("marks actions", () => {
       expect(state.flashLine).toBe("LEFT:1");
     });
 
+    it("openChangedSince aims at the since view's line, and at the file without one", () => {
+      const group = { ...entry.groups[0]!, rows: [{ side: "LEFT" as const, start: 9, end: 9 }] };
+      resetUi({ path: "README.md", scope: "head", booted: true });
+      openChangedSince(group);
+      expect(useUi.getState().focusLine).toBe("LEFT:1");
+      resetUi({ path: "README.md", scope: "head", booted: true });
+      openChangedSince({ ...group, viewPath: null, viewRows: [] });
+      expect(useUi.getState().path).toBe("src/widget.ts");
+      expect(useUi.getState().focusLine).toBeNull();
+    });
+
     it("markRenameReviewed sends POST marks/batch with names and head path", async () => {
       const response: MarkBatchResponse = {
         base: "aaaa11",
@@ -10483,6 +10586,7 @@ describe("marks actions", () => {
         views: [],
         transactionId: "t1",
         blocked: [],
+        removedLines: 0,
         committed: 1,
         at: 1,
         epoch: 1,
@@ -10813,6 +10917,7 @@ describe("views under local writes and failures", () => {
     views: [],
     transactionId: "t1",
     blocked: [],
+    removedLines: 0,
   });
   const viewFile = () =>
     readSession(fixtureRef)?.ranges?.[VIEW]?.files.find((file) => file.path === "src/widget.ts");

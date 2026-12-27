@@ -766,3 +766,211 @@ void test("an entry with no All-changes row survives unchecking another file", a
     [["f", null]],
   );
 });
+
+/** Marks `lines` of f reviewed at head on the new side, as ticking those lines does. */
+const markLines = async (s: Session, path: string, start: number, end = start): Promise<void> => {
+  await applyReviewWrite(s, {
+    scope: "head",
+    expectedBase: s.base,
+    expectedHead: s.head,
+    changes: [{ path, side: "RIGHT", start, end, on: true }],
+    mode: "shown",
+  });
+};
+
+void test("a line the reviewed version already held is not restored, whichever copy git kept", async (t) => {
+  const pr = setup(t, "purr-csr-kept-");
+  const base = pr.commit({ f: "a\n}\nb\n}\nc\n}\nd\n" }, "base");
+  const a = pr.commit({ f: "a\n}\nNEW\n}\nd\n" });
+  await pr.check(pr.at([base, a]), "f");
+  const b = pr.commit({ f: "a\n}\nOTHER\nx\n}\nc\nd\n" });
+  const s = pr.at([base, a, b]);
+  // `c` came back; the `}` above it (line 5) was there all along.
+  const groups = (await signalOf(s)).entries.flatMap((e) => e.groups);
+  assert.deepEqual(
+    groups.map((g) => g.rows),
+    [[left(3), right(6)]],
+  );
+});
+
+void test("a duplicate brought back stands on the copy that is new", async (t) => {
+  const pr = setup(t, "purr-csr-twin-back-");
+  const base = pr.commit({ f: "x\nx\n" }, "base");
+  const a = pr.commit({ f: "x\n" });
+  await pr.check(pr.at([base, a]), "f");
+  const b = pr.commit({ f: "y\nx\nx\n" });
+  const s = pr.at([base, a, b]);
+  assert.deepEqual(
+    (await signalOf(s)).entries.flatMap((e) => e.groups.map((g) => g.viewRows)),
+    [[right(2)]],
+  );
+});
+
+void test("a rewrite of a deleted region by the base restores only the lines the review did not have", async (t) => {
+  const pr = setup(t, "purr-csr-base-kept-");
+  const root = pr.root;
+  const base = pr.commit({ f: "top\nold one\nold two\nend\n" }, "base");
+  git(root, "branch", "-M", "main");
+  git(root, "checkout", "-q", "-b", "pr");
+  const a = pr.commit({ f: "top\nshared line\nend\n" });
+  await pr.check(pr.at([base, a]), "f");
+  git(root, "checkout", "-q", "main");
+  const moved = pr.commit({ f: "top\nshared line\nfrom the base\nend\n" }, "main rewrites it");
+  git(root, "checkout", "-q", "pr");
+  git(root, "-c", "user.name=t", "-c", "user.email=t@e.c", "merge", "-q", "-X", "theirs", "main");
+  const merge = git(root, "rev-parse", "HEAD");
+  const b = pr.commit({ f: "top\nshared line\nfrom the base\nend\n", g: "g\n" });
+  const s = await pr.atResolved([moved, a, merge, b]);
+  const groups = (await signalOf(s)).entries.flatMap((e) => e.groups);
+  assert.deepEqual(
+    groups.map((g) => g.rows),
+    [[right(3)]],
+  );
+});
+
+/** `n`, added and reviewed in the PR, lands in the base through another branch and is merged back. */
+const landed = async (
+  t: TestContext,
+  prefix: string,
+  inBase: string,
+  after: Commit,
+): Promise<Session> => {
+  const pr = setup(t, prefix);
+  const root = pr.root;
+  const base = pr.commit({ k: "k\n" }, "base");
+  git(root, "branch", "-M", "main");
+  git(root, "checkout", "-q", "-b", "pr");
+  const a = pr.commit({ n: "one\ntwo\nthree\n" });
+  await pr.check(pr.at([base, a]), "n");
+  git(root, "checkout", "-q", "main");
+  const main = pr.commit({ n: inBase }, "the parent lands");
+  git(root, "checkout", "-q", "pr");
+  git(root, "-c", "user.name=t", "-c", "user.email=t@e.c", "merge", "-q", "-X", "theirs", "main");
+  const merge = git(root, "rev-parse", "HEAD");
+  const b = pr.commit(after);
+  return pr.atResolved([main, a, merge, b]);
+};
+
+void test("a reviewed file that landed in the base is not removed", async (t) => {
+  // The base's copy grew, and lost a line there: the base's doing, not this PR's.
+  const s = await landed(t, "purr-csr-landed-", "one\nthree\nfour\n", { k: "k2\n" });
+  assert.deepEqual((await signalOf(s)).entries, []);
+});
+
+void test("a line this PR removes after its file landed in the base stands out until reviewed", async (t) => {
+  const s = await landed(t, "purr-csr-landed-cut-", "one\ntwo\nthree\nfour\n", {
+    n: "one\nthree\nfour\n",
+  });
+  const { entries } = await signalOf(s);
+  assert.deepEqual(
+    entries.map((e) => [e.headPath, e.status, e.lines]),
+    [["n", "changed", 1]],
+  );
+  await applyReviewWrite(s, {
+    scope: "head",
+    expectedHead: s.head,
+    changes: [],
+    files: [{ path: "n", reviewed: true }],
+    mode: "shown",
+  });
+  assert.deepEqual((await signalOf(s)).entries, []);
+});
+
+void test("a file another branch renamed is followed through the merge that takes it", async (t) => {
+  const pr = setup(t, "purr-csr-merge-rename-");
+  const root = pr.root;
+  const body = Array.from({ length: 12 }, (_, i) => `line ${i}\n`);
+  const base = pr.commit({ k: "k\n" }, "base");
+  const a = pr.commit({ "old.ts": body.join("") });
+  await pr.check(pr.at([base, a]), "old.ts");
+  git(root, "checkout", "-q", "-b", "side");
+  // Rewritten far enough in one commit that git reads a removal and an add...
+  const rewrite = pr.commit({ "old.ts": null, "new.ts": "other\n" });
+  const side = pr.commit({ "new.ts": [...body.slice(0, 5), ...body.slice(6)].join("") });
+  git(root, "checkout", "-q", "--detach", a);
+  const own = pr.commit({ k: "k2\n" });
+  // ...while the merge, against its first parent, shows a rename.
+  git(root, "-c", "user.name=t", "-c", "user.email=t@e.c", "merge", "-q", "--no-ff", "side");
+  const s = await pr.atResolved([base, a, rewrite, side, own, git(root, "rev-parse", "HEAD")]);
+  assert.deepEqual(
+    (await signalOf(s)).entries.map((e) => [e.headPath, e.status, e.groups.map((g) => g.viewRows)]),
+    [["new.ts", "changed", [[left(6)]]]],
+  );
+});
+
+const GUARDED = `function open(id) {
+  const session = read(id);
+  if (!session) {
+    throw new Error("no session");
+  }
+  if (Date.now() - session.issuedAt > MAX_AGE) {
+    log("session expired", id);
+    throw new Error("session expired");
+  }
+  return session;
+}
+`;
+
+void test("reviewing a changed line does not clear the removal git put in its hunk", async (t) => {
+  const pr = setup(t, "purr-csr-hunk-");
+  const base = pr.commit({ k: "k\n" }, "base");
+  const a = pr.commit({ f: GUARDED });
+  await pr.check(pr.at([base, a]), "f");
+  const b = pr.commit({
+    f: `function open(id) {
+  const session = read(id);
+  if (!session) {
+    throw new Error(\`no session for \${id}\`);
+  }
+  return session;
+}
+`,
+  });
+  const s = pr.at([base, a, b]);
+  await markLines(s, "f", 4);
+  const { entries } = await signalOf(s);
+  // The message was rewritten and is reviewed; the expiry check is gone.
+  assert.deepEqual(
+    entries.flatMap((e) => e.groups.map((g) => g.rows)),
+    [[left(6, 8)]],
+  );
+});
+
+void test("a blank line removed with a block goes once the block's removal is reviewed", async (t) => {
+  const pr = setup(t, "purr-csr-blank-");
+  const base = pr.commit({ k: "k\n" }, "base");
+  const a = pr.commit({ f: "top\none\ntwo\n\nend\n" });
+  await pr.check(pr.at([base, a]), "f");
+  const b = pr.commit({ f: "top\nend\n" });
+  const s = pr.at([base, a, b]);
+  await signalOf(s);
+  const removal = async (start: number, end: number): Promise<number[]> => {
+    await applyReviewWrite(s, {
+      scope: `since:${a}`,
+      expectedHead: b,
+      changes: [{ path: "f", side: "LEFT", start, end, on: true }],
+      mode: "shown",
+    });
+    return (await signalOf(s)).entries.map((e) => e.lines);
+  };
+  assert.deepEqual(await removal(2, 2), [2]);
+  assert.deepEqual(await removal(3, 3), []);
+});
+
+void test("a reviewed file rewritten under a new name shows its removed lines on the old one", async (t) => {
+  const pr = setup(t, "purr-csr-renamed-rewrite-");
+  const body = Array.from({ length: 20 }, (_, i) => `line ${i}\n`);
+  const base = pr.commit({ k: "k\n" }, "base");
+  const a = pr.commit({ "old.ts": body.join("") });
+  await pr.check(pr.at([base, a]), "old.ts");
+  const moved = pr.commit({ "old.ts": null, "new.ts": body.join("") });
+  // Too little is left for git to call it a rename from the review to head,
+  // so the since view lists new.ts as added and then old.ts as removed.
+  const rewritten = [...body.slice(0, 4), ...body.map((_, i) => `text ${i} anew\n`)];
+  const b = pr.commit({ "new.ts": rewritten.join("") });
+  const { entries } = await signalOf(pr.at([base, a, moved, b]));
+  assert.deepEqual(
+    entries.map((e) => [e.headPath, e.groups.map((g) => [g.viewPath, g.viewRows])]),
+    [["new.ts", [["old.ts", [left(5, 20)]]]]],
+  );
+});

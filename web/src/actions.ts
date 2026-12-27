@@ -2328,6 +2328,12 @@ const standingDetail = (summary: ReviewSummary, path: string): string => {
   return `${plural(lines, "line", "lines")} changed since your review`;
 };
 
+/** `marked`, naming the removed lines a check covered: All changes does not show them. */
+const withRemovedLines = (marked: string, removedLines: number): string =>
+  removedLines > 0
+    ? `${marked}, including ${plural(removedLines, "removed line", "removed lines")}`
+    : marked;
+
 /**
  * What a check's answer tells the reviewer (pending-optimism spec §3.3).
  * When a standing entry still blocks files it checked, the toast says what
@@ -2382,7 +2388,14 @@ const landedReviewed = (
   if (reviewed) {
     const blocked = result.blocked;
     const remainder = blocked[0] === undefined ? "" : standingDetail(result.summary, blocked[0]);
-    landedCheck(pr, "Marked reviewed", remainder, blocked, result.transactionId, undoInfo);
+    landedCheck(
+      pr,
+      withRemovedLines("Marked reviewed", result.removedLines),
+      remainder,
+      blocked,
+      result.transactionId,
+      undoInfo,
+    );
   } else {
     offerUndo(pr, "Marked unreviewed", result.transactionId, undoInfo);
   }
@@ -2863,7 +2876,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
         const blockedCount = result.blocked.length;
         landedCheck(
           pr,
-          `Marked ${files} reviewed`,
+          withRemovedLines(`Marked ${files} reviewed`, result.removedLines),
           result.transactionId === ""
             ? `${plural(blockedCount, "file", "files")} changed since your review`
             : `${blockedCount} of them still changed since your review`,
@@ -5160,7 +5173,8 @@ type SinceGroup = ChangedSinceReviewEntry["groups"][number];
 export const openChangedSince = (group: SinceGroup, path: string = group.path): void => {
   void jump(() => {
     closeSinceNotice();
-    const first = group.rows[0];
+    // The since view's own lines: a replayed view numbers them differently.
+    const first = group.viewRows[0];
     return {
       kind: "diff",
       scope: group.since,
