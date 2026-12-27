@@ -63,6 +63,8 @@ void test("of a question that is too long its end is told too, where the reader'
     const told = retold(said, "Go on.");
     assert.match(told, /Question:\nThe change is titled: X\n/);
     assert.match(told, /\nw{20000} Why\?\n/);
+    // The block the cut is in no longer says whose text follows.
+    assert.match(told, /What follows may begin inside a text that somebody else wrote/);
     assert.ok(told.length < MAX_RETOLD_CHARS + 200);
   }
 });

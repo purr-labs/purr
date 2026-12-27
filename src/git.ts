@@ -2785,6 +2785,30 @@ export const copiesWithin = async (
 };
 
 /**
+ * Who wrote each of `commits` and its message, in their order; at most `maxBytes` of them all. Reads
+ * no diff, stops with `signal` and fetches nothing: a commit the clone lacks is
+ * `RevisionMissingError`.
+ */
+export const commitTexts = async (
+  commits: readonly string[],
+  maxBytes: number,
+  options: WalkOptions,
+): Promise<{ oid: string; author: string; message: string }[]> => {
+  if (commits.length === 0) return [];
+  const args = gitArgv({
+    pins: LOG_PINS,
+    options: ["log", "--no-walk=unsorted", "--format=%H%x00%an%x00%B%x00"],
+    revs: commits,
+  });
+  const fields = (await walkText(args, commits, maxBytes, options)).split("\0");
+  // Git's formatter stops at NUL, so no message can add a field.
+  return Array.from({ length: Math.floor(fields.length / 3) }, (_, index) => {
+    const [oid = "", author = "", message = ""] = fields.slice(index * 3, index * 3 + 3);
+    return { oid: oid.trim(), author, message };
+  });
+};
+
+/**
  * The files `base..head` changes and how much, `filesInRange` and `numstatInRange` in one. Stops
  * with `signal`, and fetches nothing: a revision the clone lacks is `RevisionMissingError`.
  */

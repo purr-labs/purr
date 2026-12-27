@@ -138,6 +138,30 @@ describe("an explanation", () => {
     await waitFor(() => expect(useUi.getState().path).toBe("src/widget.ts"));
   });
 
+  it("says what was read of what people said", async () => {
+    await asking();
+    const read = [
+      ["read_comments", "", "Read the comments"],
+      ["read_review_threads", "", "Read the review comments"],
+      ["read_review_threads", "src/a.ts", "Read the review comments on src/a.ts"],
+      ["read_commits", "", "Read the commit messages"],
+      ["read_artifact", "", "Listed the artifacts"],
+      ["read_artifact", "The spec", "Read “The spec”"],
+    ] as const;
+    await send(
+      ...read.map(([tool, label], index) => ({
+        kind: "activity" as const,
+        id: String(index),
+        tool,
+        label,
+        state: "done" as const,
+      })),
+      { kind: "end", outcome: "done" },
+    );
+    await screen.findByText("Looked at 6 places");
+    for (const [, , shown] of read) expect(screen.getByText(shown)).toBeTruthy();
+  });
+
   it("has no link and asks for no colours in what is still being written", async () => {
     await asking();
     const highlights = () =>

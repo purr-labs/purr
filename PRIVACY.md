@@ -81,10 +81,14 @@ there: that sends the one you test a short made-up question and nothing of your
 code. Opening the settings of an agent you have installed starts that agent, to
 read which models it has; it may contact its own provider as it starts. When you
 ask, the provider you chose receives the lines you ask about with
-the change around them, the pull request's title and description, your
-questions, and whatever the model reads to answer: files of that repository,
-the list of files the pull request changes, and their diffs. Follow-up questions
-send the earlier ones and their answers too.
+the change around them, the pull request's title and description, its author's
+comments, the comments on those lines, the first line of its commit messages,
+the names of its artifacts, and your questions. It also receives whatever the
+model reads to answer: files of that repository, the list of files the pull
+request changes and their diffs, and every comment, review, commit message and
+artifact of the pull request, with who wrote it. A comment or review you have
+not sent is not among them. Follow-up questions send the earlier ones and their
+answers too.
 purr sends this from your computer straight to the provider, or gives it to the
 agent you have installed. None of it reaches us, and it is not part of the usage
 data above.
@@ -92,11 +96,13 @@ data above.
 What the provider does with it is up to your agreement with them, including how
 long they keep it. An agent you have installed may also keep the conversation in
 its own history. purr limits most agents to its own tools, which read only that
-repository. Settings → AI says when it cannot, and asks you first.
+repository and what people said about the pull request. Settings → AI says when
+it cannot, and asks you first.
 
-Your questions, the answers, the code quoted in them and the pull request's title
-and description are also saved on your computer, in `ai/conversations/` in purr's state directory, normally
-`~/.local/state/purr/`. purr deletes them about a week after you close their
+Your questions, the answers, and what was sent with a question (the code quoted
+in it, the pull request's title, description and comments, as listed above) are
+also saved on your computer, in `ai/conversations/` in purr's state directory,
+normally `~/.local/state/purr/`. purr deletes them about a week after you close their
 pull request. You can delete them sooner: one, or all of a pull request, in the
 Ask AI tab, and every one in Settings → AI. That last one cannot delete those of
 a pull request that another running purr has open; it says so when any are left.

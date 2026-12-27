@@ -51,7 +51,7 @@ import type {
   Side,
 } from "@purr/api-types";
 
-import { isPrRev } from "@purr/scope";
+import { isPrRev, threadAnchor } from "@purr/scope";
 
 import { mapLine } from "./lineMap.ts";
 import { scopeRevs } from "./scope.ts";
@@ -248,90 +248,23 @@ export const headPathOf = (session: AnchorSession, scope: string, scopePath: str
 };
 
 /**
- * The start of a real range on the SAME side as the anchor, else null. GitHub
- * reports `startLine` as null or as `line` itself for single-line threads,
- * and a range whose start is on the OTHER side (observed live) has no
- * contiguous span on either, so it renders as its end line only.
- */
-const sameSideStart = (
-  start: number | null,
-  end: number,
-  startSide: Side | null,
-  side: Side,
-): number | null =>
-  start !== null && start !== end && (startSide === null || startSide === side)
-    ? Math.min(start, end)
-    : null;
-
-/**
- * A thread's anchor, or null when it has none a diff could host: a FILE
- * thread, an outdated LEFT thread (its base-at-the-time blob is not
- * knowable), an outdated thread with no original commit (a synthetic one),
- * or one whose original commit a force-push removed from the PR.
+ * A thread's anchor, or null when it has none a diff could host (`threadAnchor`): its lines, in
+ * the blob they are numbered in, by the name the file has there.
  */
 export const anchorSource = (
   thread: ReviewThreadPayload,
   session: AnchorSession,
 ): AnchorSource | null => {
-  if (thread.subjectType === "FILE") return null;
-  if (!thread.isOutdated && thread.line !== null) {
-    const startLine = sameSideStart(thread.startLine, thread.line, thread.startSide, thread.side);
-    if (thread.side === "RIGHT") {
-      // GitHub numbers a live thread's `line` in its root comment's `commit`
-      // — head, except for a comment posted at an earlier commit, until the
-      // next push moves it. A commit the PR no longer has means head.
-      const rev =
-        // `typeof`: a review payload cached before `commit` existed has none.
-        typeof thread.commit === "string" && isPrRev(session, thread.commit, session.sinceRevs)
-          ? thread.commit
-          : session.head;
-      return {
-        rev,
-        path: rev === session.head ? thread.path : pathAtScope(session, rev, thread.path),
-        side: "RIGHT",
-        line: thread.line,
-        startLine,
-        exactOnly: false,
-      };
-    }
-    // A LEFT line is numbered in the file's PRE-image at the PR base — for a
-    // renamed file that blob lives under the OLD path, not `thread.path`.
-    const headFile = session.headFiles.find((file) => file.path === thread.path);
-    return {
-      rev: session.base,
-      path: headFile?.oldPath ?? thread.path,
-      side: "LEFT",
-      line: thread.line,
-      startLine,
-      exactOnly: false,
-    };
+  const anchor = threadAnchor(thread, session, (rev) => isPrRev(session, rev, session.sinceRevs));
+  if (anchor === null) return null;
+  const { rev, side, line, startLine, isOriginal: exactOnly } = anchor;
+  if (side === "RIGHT") {
+    // A later rename gives the thread its head path.
+    return { rev, path: pathAtScope(session, rev, thread.path), side, line, startLine, exactOnly };
   }
-  // `isPrRev` — a revision the server maps lines for — fails for an
-  // `originalCommit` a force-push removed from the PR: its blob is gone, so
-  // the thread is unplaceable outright rather than a request that 400s.
-  if (
-    thread.side === "RIGHT" &&
-    thread.originalCommit !== null &&
-    thread.originalLine !== null &&
-    isPrRev(session, thread.originalCommit, session.sinceRevs)
-  ) {
-    return {
-      rev: thread.originalCommit,
-      // The blob at the ORIGINAL commit lives under the file's name AS OF
-      // that commit — a later rename gives the thread its head path.
-      path: pathAtScope(session, thread.originalCommit, thread.path),
-      side: "RIGHT",
-      line: thread.originalLine,
-      startLine: sameSideStart(
-        thread.originalStartLine,
-        thread.originalLine,
-        thread.startSide,
-        thread.side,
-      ),
-      exactOnly: true,
-    };
-  }
-  return null;
+  // For a renamed file the base's blob lives under the OLD path, not `thread.path`.
+  const headFile = session.headFiles.find((file) => file.path === thread.path);
+  return { rev, path: headFile?.oldPath ?? thread.path, side, line, startLine, exactOnly };
 };
 
 /**

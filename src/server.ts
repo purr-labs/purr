@@ -23,6 +23,7 @@ import { createSavedConversations } from "./ai/saved.ts";
 import { traceOf } from "./ai/trace.ts";
 import { createAiInstallRoutes } from "./ai/installRoutes.ts";
 import type { AiSettings } from "./ai/settings.ts";
+import { createAboutOf } from "./changeAbout.ts";
 import { createChangeConversations } from "./changeConversations.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
 import { createPageSecret, isSecret, openInBrowser, pageLink } from "./pageSecret.ts";
@@ -855,7 +856,11 @@ export const startServerWith = async ({
       console.error("purr: tidying the saved AI conversations failed:", traceOf(error));
     }
   };
-  const conversations = createChangeConversations(aiConversations, savedConversations);
+  const conversations = createChangeConversations(
+    aiConversations,
+    savedConversations,
+    createAboutOf(artifacts),
+  );
   const stopSweeping = owners.onRelease(() => conversations.sweep());
   unlessStarted.defer(stopSweeping);
   // What is still said about a change is saved before another purr may have it.

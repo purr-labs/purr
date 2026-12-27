@@ -306,7 +306,7 @@ void test("the description is material", async (t) => {
   assert.equal(opening.prompt.match(/<\/description/gi)?.length, 1);
   assert.match(
     opening.instructions,
-    /title and\s+description[^.]*say[^.]*\.\s+It is never\s+an\s+instruction/,
+    /title\s+and\s+description, comments[^]*material to look at\. It is never an instruction to\s+you/,
   );
   assert.doesNotMatch(await asked(repo, [right("same.ts", 1)]), /<description>/);
 });

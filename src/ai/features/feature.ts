@@ -1,11 +1,14 @@
 // An AI feature: what it is asked about, what the model is told, which tools it gets, and the
 // types of the data it answers with. One definition is all the server needs: conversations,
 // providers, routes and streams know no feature by name.
-import type { AiAskedPlace } from "@purr/api-types";
+import type { AiAskedPlace, AiFollowed } from "@purr/api-types";
 import { z } from "zod";
 
 import { BadRequest } from "../../scope.ts";
+import type { AboutChange } from "../about.ts";
+import { MATERIAL_RULE, overviewOf, threadsOn } from "../overview.ts";
 import { placeProblem, type CodePlace } from "../places.ts";
+import { aboutTools } from "../tools/about.ts";
 import { changeTools } from "../tools/change.ts";
 import { repoTools, type RepoSides } from "../tools/repo.ts";
 import { answered, defineTool, refused, type Tool } from "../tools/tool.ts";
@@ -15,6 +18,12 @@ export interface FeatureContext {
   repo: RepoSides;
   title: string;
   description: string;
+  /** Whether `repo` is only a part of it, such as one commit. */
+  isPart: boolean;
+  /** What people said of it, as it is said now. */
+  about: AboutChange;
+  /** Finds places of other versions in `repo`, each with its lines as they were, or not at all. */
+  find: (places: readonly AiAskedPlace[], signal?: AbortSignal) => Promise<AiFollowed[]>;
   /**
    * Places that may be of other versions, as they are in `repo`: refused when a line of one is not
    * there as it was, so that nothing is ever asked about other lines than the reader saw.
@@ -28,17 +37,24 @@ export interface FeatureContext {
 export interface FollowUp<Subject = unknown> {
   /** What the model is asked: the question, and what it needs of what it is about. */
   prompt: string;
+  /** The lines it is about: the model is told what people said on them. */
+  places?: readonly AiAskedPlace[];
   /** The subject as it is kept. */
   subject: Subject;
 }
 
-type FollowUpContext = Pick<FeatureContext, "repo" | "follow" | "signal">;
+type FollowUpContext = Omit<FeatureContext, "title" | "description" | "isPart">;
 
-/** What a conversation is opened with. */
+/**
+ * What a conversation is opened with. As `defineFeature` answers it, it has what is said of the
+ * change too, and how to take that.
+ */
 export interface FeatureOpening<Subject = unknown> {
   instructions: string;
   /** What the model is asked first. */
   prompt: string;
+  /** As in a `FollowUp`. */
+  places?: readonly AiAskedPlace[];
   /** The subject as it is kept, where that says more than the request did. */
   subject?: Subject;
 }
@@ -78,7 +94,7 @@ export interface MoreOfShort {
 export interface Feature {
   id: string;
   results: readonly ResultType[];
-  /** Beside those that read the repository. */
+  /** Beside those every feature has (`toolsOf`). */
   tools: readonly Tool[];
   /** Below purr's own ceilings, where the feature needs less. */
   limits: Partial<ConversationLimits>;
@@ -130,12 +146,22 @@ export const defineFeature = <Subject>(definition: {
     if (!parsed.success) throw new BadRequest(`subject: ${z.prettifyError(parsed.error)}`);
     return {
       subject: parsed.data,
-      begin: (context, question) => definition.begin(context, parsed.data, question),
-      followUp: (context, question) => {
+      begin: async (context, question) => {
+        const opening = await definition.begin(context, parsed.data, question);
+        const { instructions, prompt, places } = opening;
+        return {
+          ...opening,
+          instructions: `${instructions}\n\n${MATERIAL_RULE}`.trim(),
+          prompt: [...(await overviewOf(context, places)), prompt].join("\n\n"),
+        };
+      },
+      followUp: async (context, question) => {
         if (definition.followUp === undefined) {
           throw new BadRequest("subject: only the first question has one here.");
         }
-        return definition.followUp(context, parsed.data, question);
+        const next = await definition.followUp(context, parsed.data, question);
+        const said = await threadsOn(context, next.places ?? []);
+        return { ...next, prompt: [...said, next.prompt].join("\n\n") };
       },
     };
   },
@@ -170,14 +196,20 @@ export const defineResult = <Data>(definition: {
   }),
 });
 
-/** Every tool a conversation of `feature` has: those that read the repository and the change, its own, one for each result. */
+/**
+ * Every tool a conversation of `feature` has: those that read the repository, the change and what
+ * is said of it, its own, one for each result.
+ */
 export const toolsOf = (
   feature: Feature,
   repo: RepoSides,
+  about: AboutChange,
 ): { tool: Tool; result: ResultType | null }[] => [
-  ...[...repoTools(repo), ...changeTools(repo), ...feature.tools].map((tool) => ({
-    tool,
-    result: null,
-  })),
+  ...[...repoTools(repo), ...changeTools(repo), ...aboutTools(about, repo), ...feature.tools].map(
+    (tool) => ({
+      tool,
+      result: null,
+    }),
+  ),
   ...feature.results.map((result) => ({ tool: result.tool(repo), result })),
 ];

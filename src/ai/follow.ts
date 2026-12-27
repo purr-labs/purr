@@ -189,15 +189,25 @@ export const followPlaces = async (
   return followed;
 };
 
-/** `places` as they are in `to`, every line as it was; refused when one of them is not. */
-export const placesAt = async (
-  dir: string,
-  places: readonly AiAskedPlace[],
-  to: ViewRevs,
-  isKnown: KnownRev,
-  signal?: AbortSignal,
-): Promise<AiAskedPlace[]> =>
-  (await followPlaces(dir, places, to, "exact", isKnown, signal)).map((followed) => {
-    if ("lost" in followed) throw new AiRefusedError("ai-lines-moved");
-    return followed.place;
+/**
+ * What `path` of version `until` was called in the earlier `from`; null when it was not there, or
+ * when more than one file could be the one it was.
+ */
+export const nameBefore = async (
+  from: string,
+  until: string,
+  path: string,
+  options: WalkOptions,
+): Promise<string | null> => {
+  if (from === until) return path;
+  const file = (await movesWithin(from, until, options)).find((one) => one.path === path);
+  if (file === undefined || file.status === "modified") return path;
+  return file.status === "renamed" ? file.oldPath : null;
+};
+
+/** The places `followed` found; refused when one of them was not. */
+export const allFound = (followed: readonly AiFollowed[]): AiAskedPlace[] =>
+  followed.map((one) => {
+    if ("lost" in one) throw new AiRefusedError("ai-lines-moved");
+    return one.place;
   });

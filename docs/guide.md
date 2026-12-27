@@ -555,7 +555,12 @@ who calls the code and which cases it misses.
 
 The answer appears in the Ask AI tab. The model reads the rest of the repository
 as it needs to, at the versions under review, and what the pull request changes
-in other files. Places it names in the code become links into the diff or the
+in other files. It is also told what people said: the description, the author's
+comments and the comments on the lines you ask about come with your question, and
+it can read every other comment and review, the commit messages and the pull
+request's artifacts, such as a spec. What is very long comes to it in parts, and
+what purr could not read it is told is missing. Comments you have not sent yet stay with
+you. Places it names in the code become links into the diff or the
 file, where purr finds them. You can ask follow-up questions, add lines to them
 in the same way, and stop an answer at any time.
 
@@ -592,8 +597,8 @@ turning AI off, is about the conversations you start after it.
 
 **What an agent can do.** What a pull request says is read by the model, and a
 hostile one could try to give it orders. With purr's own commands, Claude Code,
-Codex, Copilot and OpenCode get only purr's tools, which read that repository
-and nothing else. Antigravity, Cursor, custom agents and any command you edit
+Codex, Copilot and OpenCode get only purr's tools, which read that repository and
+what people said about the pull request, and nothing else. Antigravity, Cursor, custom agents and any command you edit
 cannot be limited that way: they may be able to read your files and run
 commands. purr shows you such a command and asks before it uses it.
 

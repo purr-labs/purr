@@ -345,14 +345,14 @@ const AgentDetail = ({ info, inUse }: { info: AiAgentInfo; inUse: boolean }): Re
       )}
       {restricted && !edited ? (
         <Text as="div" size="caption" tone="muted">
-          purr gives {name} only its own tools, which read this pull request's repository.
+          purr gives {name} only its own tools, which read the pull request and its repository.
           {checkedWith !== null &&
             ` This was tried with version ${checkedWith}; a later one could behave differently.`}
         </Text>
       ) : (
         <Text as="div" size="caption" tone="warning">
-          purr cannot limit what this command does. Text in a pull request could talk the agent into
-          reading your files or running commands as you.
+          purr cannot limit what this command does. Text in a pull request, such as a comment, could
+          talk the agent into reading your files or running commands as you.
           {!mayStart && typed !== "" && (
             // In full, however long: this is what is allowed.
             <Text as="div" size="caption" mono data-ai-command="">
@@ -713,8 +713,9 @@ export const SettingsAi = (): ReactNode => {
           </>
         )}
         <Text as="div" size="caption" tone="muted">
-          Your questions, the lines they are about, the pull request's title and description, and
-          what is read to answer go to the one you choose. purr itself receives none of it.{" "}
+          Your questions, the lines they are about, the pull request's title and description, what
+          people said about it, its artifacts, and what is read to answer go to the one you choose.
+          purr itself receives none of it.{" "}
           <a href="/legal/PRIVACY.md" target="_blank" rel="noreferrer" className={linkClass}>
             What this means
           </a>

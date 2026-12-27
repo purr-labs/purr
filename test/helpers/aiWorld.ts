@@ -23,6 +23,7 @@ import {
   type SavedLimits,
 } from "../../src/ai/saved.ts";
 import type { RepoSides } from "../../src/ai/tools/repo.ts";
+import { aboutOf } from "./aiAbout.ts";
 import {
   aborted,
   fakeAi,
@@ -54,6 +55,7 @@ export const repository = (t: TestContext) => {
 export const ownerOf = (change = "octo/smoke#1", account = "U_octocat") => {
   const owner = {
     saved: { change, account },
+    about: aboutOf(),
     standing: true as boolean,
     held: 0,
     stands: (): boolean => owner.standing,
@@ -79,7 +81,7 @@ let starts = 0;
 export const newStart = (): string => `start-${String(++starts).padStart(8, "0")}`;
 
 /** For places that are of the conversation's own versions. */
-export const follow: FeatureContext["follow"] = async (places) => [...places];
+export const find: FeatureContext["find"] = async (places) => places.map((place) => ({ place }));
 
 /** The engines of each test: closed before the folders they write to are deleted. */
 const engines = new WeakMap<TestContext, Pick<AiConversations, "close">[]>();
@@ -156,7 +158,7 @@ export const world = (
     // Its own: the same question of the same view would join the one being answered.
     view: { snapshotId: "snapshot", resolution: `resolution-${String(starts)}`, scope: null },
     open: async () => repo.dir,
-    prepare: async () => ({ repo, title: "Two is 2", description: "", follow }),
+    prepare: async () => ({ repo, title: "Two is 2", description: "", find }),
     ...changes,
   });
   const choose = (answerer: AiAnswerer): void => {
@@ -230,6 +232,12 @@ export const until = async (done: () => boolean, what: string): Promise<void> =>
     await sleep(5);
   }
 };
+
+/** What every feature's first prompt begins with here. */
+export const TITLED = "The change is titled: Two is 2\n\n";
+
+/** What the model is asked first, unless the request says otherwise. */
+export const FIRST = `${TITLED}What does src/a.ts:2 do?`;
 
 export const hello: Script = async function* () {
   yield says("Hel");

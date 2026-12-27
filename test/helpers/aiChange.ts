@@ -4,8 +4,10 @@ import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 
 import type { FeatureContext } from "../../src/ai/features/feature.ts";
-import { placesAt } from "../../src/ai/follow.ts";
+import type { AboutChange } from "../../src/ai/about.ts";
+import { allFound, followPlaces } from "../../src/ai/follow.ts";
 import type { RepoSides } from "../../src/ai/tools/repo.ts";
+import { aboutOf } from "./aiAbout.ts";
 import { builderGit } from "./fixtureGit.ts";
 import { tmpDir } from "./tmp.ts";
 
@@ -44,17 +46,27 @@ export const changeOf = (t: TestContext, before: Files, after: Files): RepoSides
 };
 
 /** `repo` as a feature is asked about it, by a page that may name both its versions. */
-export const contextOf = (repo: RepoSides, description = ""): FeatureContext => ({
-  repo,
-  title: "Spell numbers",
-  description,
-  signal: new AbortController().signal,
-  follow: async (places) => {
-    const known = [repo.before, repo.after];
-    const isKnown = async (rev: string) => (known.includes(rev) ? rev : null);
-    return await placesAt(repo.dir, places, { left: repo.before, right: repo.after }, isKnown);
-  },
-});
+export const contextOf = (
+  repo: RepoSides,
+  description = "",
+  about: AboutChange = aboutOf(),
+): FeatureContext => {
+  const known = [repo.before, repo.after];
+  const isKnown = async (rev: string) => (known.includes(rev) ? rev : null);
+  const sides = { left: repo.before, right: repo.after };
+  const find: FeatureContext["find"] = async (places, signal) =>
+    await followPlaces(repo.dir, places, sides, "exact", isKnown, signal);
+  return {
+    repo,
+    title: "Spell numbers",
+    description,
+    isPart: false,
+    about,
+    signal: new AbortController().signal,
+    find,
+    follow: async (places) => allFound(await find(places)),
+  };
+};
 
 const LONG = numbered(1000);
 

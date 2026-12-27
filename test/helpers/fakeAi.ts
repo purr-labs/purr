@@ -4,6 +4,9 @@
 import { z } from "zod";
 
 import { createAiConversations } from "../../src/ai/conversations.ts";
+import { createArtifactService } from "../../src/artifacts/service.ts";
+import { createDisposerScope } from "../../src/cache.ts";
+import { createAboutOf } from "../../src/changeAbout.ts";
 import { defineFeature, defineResult, type Feature } from "../../src/ai/features/feature.ts";
 import type {
   AiProvider,
@@ -173,5 +176,6 @@ export const noConversations = (): ChangeConversations => {
       saved,
     }),
     saved,
+    createAboutOf(createArtifactService({ scope: createDisposerScope() })),
   );
 };

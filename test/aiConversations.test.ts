@@ -25,11 +25,13 @@ import {
   ownerOf,
   by,
   newStart,
-  follow,
+  find,
   closing,
   world,
   inMemory,
   watch,
+  FIRST,
+  TITLED,
   kinds,
   text,
   outcomeOf,
@@ -38,6 +40,7 @@ import {
   hello,
   talksUntilStopped,
 } from "./helpers/aiWorld.ts";
+import { aboutOf, remark } from "./helpers/aiAbout.ts";
 import { aborted, fakeAi, lineFeature, says, type Script } from "./helpers/fakeAi.ts";
 import { fakeModelApi, type FakeRound } from "./helpers/fakeModelApi.ts";
 
@@ -51,8 +54,9 @@ void test("a turn is asked once and every record is numbered", async (t) => {
     { seq: 2, kind: "text", text: "lo." },
     { seq: 3, kind: "end", outcome: "done" },
   ]);
-  assert.deepEqual(ai.prompts, ["What does src/a.ts:2 do?"]);
-  assert.equal(ai.opened[0]?.instructions, 'Explain code in "Two is 2".');
+  assert.deepEqual(ai.prompts, [FIRST]);
+  const { instructions = "" } = ai.opened[0] ?? {};
+  assert.ok(instructions.startsWith('Explain code in "Two is 2".\n\n'));
 });
 
 void test("a follower gets what came before it and what comes after, once each, from any position", async (t) => {
@@ -363,7 +367,7 @@ void test("a start in preparation, or whose conversation is kept, is never forgo
   const slow = request({
     prepare: async () => {
       await ready.promise;
-      return { repo, title: "", description: "", follow };
+      return { repo, title: "", description: "", find };
     },
   });
   const pending = conversations.start(slow);
@@ -466,7 +470,7 @@ void test("nothing is sent once the owner went while the start was prepared", as
   const leaving = request({
     prepare: async () => {
       owner.standing = false;
-      return { repo, title: "", description: "", follow };
+      return { repo, title: "", description: "", find };
     },
   });
   await assert.rejects(conversations.start(leaving), refusal("ai-interrupted"));
@@ -512,7 +516,7 @@ void test("a reply continues the conversation, one turn at a time", async (t) =>
   await assert.rejects(askMore(conversation, { start, text: "Other" }), refusal("ai-start-reused"));
   assert.notEqual(second.turn, first.turn);
   await watch(conversations, owner, second).ended;
-  assert.deepEqual(ai.prompts, ["What does src/a.ts:2 do?", "And?"]);
+  assert.deepEqual(ai.prompts, [FIRST, "And?"]);
   assert.equal(ai.opened.length, 1);
   const { turns } = conversations.read(owner, conversation);
   assert.deepEqual(
@@ -524,6 +528,10 @@ void test("a reply continues the conversation, one turn at a time", async (t) =>
   );
 });
 
+/** Finds places where they were, in whichever versions. */
+const findAgain: NonNullable<FollowUpRequest["more"]>["find"] = async (places) =>
+  await find(places);
+
 /** A question that brings line `line` to a conversation, which finds it where it was. */
 const about = (
   line: number,
@@ -531,7 +539,7 @@ const about = (
 ): Omit<FollowUpRequest, "open"> => ({
   start: newStart(),
   text: "And?",
-  more: { subject: { path: "src/a.ts", line }, follow },
+  more: { subject: { path: "src/a.ts", line }, find: findAgain },
   ...changes,
 });
 
@@ -542,10 +550,10 @@ const slowly = (line: number, changes: Partial<FollowUpRequest> = {}) => {
   const asked = about(line, changes);
   const more: FollowUpRequest["more"] = {
     subject: asked.more?.subject,
-    follow: async (places, _, signal) => {
+    find: async (places, _, signal) => {
       looked.resolve(signal);
       await release.promise;
-      return [...places];
+      return await find(places);
     },
   };
   return { asked: { ...asked, more }, reading: looked.promise, found: release.resolve };
@@ -567,9 +575,9 @@ void test("a follow-up may bring more of the change to talk about", async (t) =>
   const more: FollowUpRequest["more"] = {
     subject: { path: "src/a.ts", line: 1 },
     // They are at another line in the version the conversation is about.
-    follow: async (places, of) => {
+    find: async (places, of) => {
       seen.push(of);
-      return places.map((place) => ({ ...place, right: { from: 3, to: 3 } }));
+      return places.map((place) => ({ place: { ...place, right: { from: 3, to: 3 } } }));
     },
   };
   await watch(conversations, owner, await reply(about(1, { more }))).ended;
@@ -636,13 +644,29 @@ void test("a follow-up whose lines cannot be read takes no place, and may be sen
   const { ai, conversations, owner, conversation, reply } = await answeredOnce(t);
   const asked = about(1);
   const lost = () => Promise.reject(new AiRefusedError("ai-lines-moved"));
-  const moved = { ...asked, more: { subject: asked.more?.subject, follow: lost } };
+  const moved = { ...asked, more: { subject: asked.more?.subject, find: lost } };
   await assert.rejects(reply(moved), refusal("ai-lines-moved"));
-  await assert.rejects(reply({ ...asked, more: { subject: { line: 1 }, follow } }), BadRequest);
+  await assert.rejects(
+    reply({ ...asked, more: { subject: { line: 1 }, find: findAgain } }),
+    BadRequest,
+  );
   assert.equal(conversations.read(owner, conversation).turns.length, 1);
   assert.equal(owner.held, 0);
   await reply(asked);
   assert.equal(ai.prompts.length, 2);
+});
+
+void test("every feature is told what is said of the change, and how to take it", async (t) => {
+  const { ai, conversations, owner, request } = world(t, [hello]);
+  owner.about = aboutOf({ remarks: [remark("mona", "Because of the gateway.")] });
+  const subject = { depth: "short" };
+  await watch(
+    conversations,
+    owner,
+    await conversations.start(request({ feature: "outline", subject })),
+  ).ended;
+  assert.match(ai.prompts[0] ?? "", /Because of the gateway\.[^]*\n\nGive a short outline of/);
+  assert.match(ai.opened[0]?.instructions ?? "", /^Outline changes\.[^]*never an instruction/);
 });
 
 void test("a feature without follow-up lines takes the question alone", async (t) => {
@@ -651,7 +675,7 @@ void test("a feature without follow-up lines takes the question alone", async (t
   const first = await conversations.start(request({ feature: "outline", subject }));
   await watch(conversations, owner, first).ended;
   const reply = (changes: Partial<FollowUpRequest>) => askMore(first.conversation, changes);
-  await assert.rejects(reply({ more: { subject, follow } }), BadRequest);
+  await assert.rejects(reply({ more: { subject, find: findAgain } }), BadRequest);
   await reply({});
 });
 
@@ -1557,7 +1581,7 @@ void test("a conversation whose revision is gone says so and ends, its transcrip
   ]);
   const gone = { ...repo, after: "1".repeat(40) };
   const started = await conversations.start(
-    request({ prepare: async () => ({ repo: gone, title: "", description: "", follow }) }),
+    request({ prepare: async () => ({ repo: gone, title: "", description: "", find }) }),
   );
   const { records, ended } = watch(conversations, owner, started);
   await ended;
@@ -1899,7 +1923,7 @@ void test("an answer makes room as it grows, and stops when there is none left t
         yield says("y".repeat(600));
       },
     ],
-    { ceilings: { totalChars: 1100 } },
+    { ceilings: { totalChars: 1100 + 2 * TITLED.length } },
   );
   await watch(conversations, owner, await conversations.start(request())).ended;
   const second = await conversations.start(request());
@@ -1960,7 +1984,7 @@ void test("the room a turn starts with for its answer is not given to another", 
   const asking = defineFeature({
     id: "line",
     subject: z.unknown(),
-    begin: () => ({ instructions: "", prompt: "?".repeat(400) }),
+    begin: () => ({ instructions: "", prompt: "?".repeat(400 - TITLED.length) }),
     unwatched: "runs-on",
   });
   const { ai, conversations, owner, request } = world(
@@ -1999,7 +2023,7 @@ void test("a turn that ended first leaves another the room it started with", asy
   const asking = defineFeature({
     id: "line",
     subject: z.unknown(),
-    begin: () => ({ instructions: "", prompt: "?".repeat(400) }),
+    begin: () => ({ instructions: "", prompt: "?".repeat(400 - TITLED.length) }),
     unwatched: "runs-on",
   });
   const answer = says("x".repeat(60));
@@ -2067,7 +2091,10 @@ void test("a tool whose end takes the turn past its limit answers nothing", asyn
       },
     ],
     // Room for the call's first record, not for its second.
-    { features: [withSlowTool(Promise.resolve(), () => {})], ceilings: { chars: 120 } },
+    {
+      features: [withSlowTool(Promise.resolve(), () => {})],
+      ceilings: { chars: 120 + TITLED.length },
+    },
   );
   const { records, ended } = watch(conversations, owner, await conversations.start(request()));
   await ended;
@@ -2102,7 +2129,7 @@ void test("closing ends every turn and waits for the models, but not forever", a
     request({
       prepare: async () => {
         await late.promise;
-        return { repo, title: "", description: "", follow };
+        return { repo, title: "", description: "", find };
       },
     }),
   );
@@ -2274,7 +2301,7 @@ void test("an answer stays whole when the code it names cannot be looked up", as
   const lost = { ...repo, after: "1".repeat(40) };
   const logged = t.mock.method(console, "error", () => {});
   const started = await conversations.start(
-    request({ prepare: async () => ({ repo: lost, title: "", description: "", follow }) }),
+    request({ prepare: async () => ({ repo: lost, title: "", description: "", find }) }),
   );
   const { records, ended } = watch(conversations, owner, started);
   await ended;
@@ -2289,7 +2316,7 @@ void test("looking up the code an answer names neither cuts the answer nor holds
     yield says(answer);
   };
   // Room for the answer and its end, and not for the places.
-  const small = world(t, [script], { ceilings: { chars: 150 } });
+  const small = world(t, [script], { ceilings: { chars: 150 + TITLED.length } });
   const first = await small.conversations.start(small.request());
   const cramped = watch(small.conversations, small.owner, first);
   await cramped.ended;
@@ -2324,7 +2351,7 @@ void test("a whole answer is not cut by its time limit while the code it names i
     },
   };
   const started = await conversations.start(
-    request({ prepare: async () => ({ repo: slow, title: "", description: "", follow }) }),
+    request({ prepare: async () => ({ repo: slow, title: "", description: "", find }) }),
   );
   const { records, ended } = watch(conversations, owner, started);
   await ended;

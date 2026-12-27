@@ -17,6 +17,7 @@ import type {
   AiAnsweredBy,
   AiAnswerer,
   AiAskedPlace,
+  AiFollowed,
   AiConversation,
   AiConversationSummary,
   AiOutcome,
@@ -44,6 +45,8 @@ import {
   type ProviderSession,
 } from "./providers/provider.ts";
 import { BadRequest } from "../scope.ts";
+import type { AboutChange } from "./about.ts";
+import { allFound } from "./follow.ts";
 import { saidIn, savedAs, type Said } from "./providers/retold.ts";
 import { providerId } from "./answerer.ts";
 import { placesIn } from "./places.ts";
@@ -74,7 +77,12 @@ export interface ConversationOwner {
   stands: () => boolean;
   /** Keeps it from being let go for lack of use, until the answer is called. */
   hold: () => () => void;
+  /** Reads what is said of the change, as whom it belongs to, for as long as it is held. */
+  about: AboutChange;
 }
+
+/** The change as a start finds it: the rest of what a feature is told comes from its owner. */
+type PreparedChange = Pick<FeatureContext, "repo" | "title" | "description" | "find">;
 
 export interface StartRequest {
   owner: ConversationOwner;
@@ -93,7 +101,7 @@ export interface StartRequest {
    * The view asked about, checked to be the one the page showed. Its revisions are what the
    * conversation keeps, so a change that moves on after this is no reason to refuse it.
    */
-  prepare: (signal: AbortSignal) => Promise<Omit<FeatureContext, "signal">>;
+  prepare: (signal: AbortSignal) => Promise<PreparedChange>;
 }
 
 interface GoOnRequest extends Pick<StartRequest, "start" | "open"> {
@@ -111,12 +119,12 @@ export interface FollowUpRequest extends Pick<StartRequest, "start" | "open"> {
   /** What else of the change it is about. */
   more?: {
     subject: unknown;
-    /** `FeatureContext.follow`, to the versions of `repo`, which are the conversation's. */
-    follow: (
+    /** `FeatureContext.find`, in the versions of `repo`, which are the conversation's. */
+    find: (
       places: readonly AiAskedPlace[],
       repo: RepoSides,
       signal: AbortSignal,
-    ) => Promise<AiAskedPlace[]>;
+    ) => Promise<AiFollowed[]>;
   };
 }
 
@@ -1114,8 +1122,8 @@ export const createAiConversations = (options: {
 
   /** `state` with a session, which knows what was `said` before. */
   const openedAs = (state: ConversationState, said: readonly Said[]): Conversation => {
-    const { feature, repo, instructions, provider } = state;
-    const tools = toolsOf(feature, repo).map((tool) => turnTool(state, tool));
+    const { feature, repo, owner, instructions, provider } = state;
+    const tools = toolsOf(feature, repo, owner.about).map((tool) => turnTool(state, tool));
     return Object.assign(state, { session: provider.open({ instructions, tools, said }) });
   };
 
@@ -1171,7 +1179,12 @@ export const createAiConversations = (options: {
         provider = asks;
         signal.throwIfAborted();
         const context = await request.prepare(signal);
-        const opening = await beginFeature({ ...context, signal }, question);
+        const { find } = context;
+        const follow = async (places: readonly AiAskedPlace[]) => allFound(await find(places));
+        const opening = await beginFeature(
+          { ...context, isPart: view.scope !== null, about: owner.about, follow, signal },
+          question,
+        );
         const { instructions, prompt, subject = given } = opening;
         return () => {
           const state: ConversationState = {
@@ -1297,9 +1310,13 @@ export const createAiConversations = (options: {
             if (question === null) return { prompt: goOnWith(turns), subject: null };
             const brought = "text" in request ? request.more : undefined;
             if (brought === undefined) return { prompt: question, subject: null };
-            const follow = (places: readonly AiAskedPlace[]) =>
-              brought.follow(places, repo, signal);
-            return await feature.read(brought.subject).followUp({ repo, follow, signal }, question);
+            const find = (places: readonly AiAskedPlace[], enough = signal) =>
+              brought.find(places, repo, enough);
+            const follow = async (places: readonly AiAskedPlace[]) => allFound(await find(places));
+            const { about } = owner;
+            return await feature
+              .read(brought.subject)
+              .followUp({ repo, about, find, follow, signal }, question);
           };
           const { prompt, subject } = await followUp();
           const isUnlimited = "goOn" in request;

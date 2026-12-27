@@ -147,6 +147,88 @@ export const prCommitOf = (commits: readonly PrCommitRef[], rev: string): string
   return parent !== undefined && commits.some((commit) => commit.oid === parent) ? parent : null;
 };
 
+/** What a review thread says of the lines it was written on (`ReviewThreadPayload`). */
+export interface AnchoredThread {
+  subjectType: "LINE" | "FILE";
+  side: "LEFT" | "RIGHT";
+  startSide: "LEFT" | "RIGHT" | null;
+  isOutdated: boolean;
+  line: number | null;
+  startLine: number | null;
+  commit: string | null;
+  originalLine: number | null;
+  originalStartLine: number | null;
+  originalCommit: string | null;
+}
+
+/** The lines a thread is on, by the numbers they have in one of the PR's own versions. */
+export interface ThreadAnchor {
+  rev: string;
+  side: "LEFT" | "RIGHT";
+  /** The last line of its range. */
+  line: number;
+  /** The first, or null for a single line. */
+  startLine: number | null;
+  /** Whether these are the lines it was written on, which are no longer in the PR's head. */
+  isOriginal: boolean;
+}
+
+/**
+ * The start of a real range on the SAME side as the anchor, else null. GitHub
+ * reports `startLine` as null or as `line` itself for single-line threads,
+ * and a range whose start is on the OTHER side (observed live) has no
+ * contiguous span on either, so it is its end line only.
+ */
+const sameSideStart = (
+  start: number | null,
+  end: number,
+  { side, startSide }: AnchoredThread,
+): number | null =>
+  start !== null && start !== end && (startSide === null || startSide === side)
+    ? Math.min(start, end)
+    : null;
+
+/**
+ * Where a thread's line numbers hold, or null when that is nowhere: a FILE
+ * thread, an outdated LEFT thread (its base-at-the-time blob is not
+ * knowable), an outdated thread with no original commit (a synthetic one),
+ * or one whose original commit a force-push removed from the PR.
+ * `isRev`: whether a commit is one of the PR's own (`isPrRev`).
+ */
+export const threadAnchor = (
+  thread: AnchoredThread,
+  { base, head }: { base: string; head: string },
+  isRev: (rev: string) => boolean,
+): ThreadAnchor | null => {
+  const { side, line, originalCommit, originalLine } = thread;
+  if (thread.subjectType === "FILE") return null;
+  if (!thread.isOutdated && line !== null) {
+    const startLine = sameSideStart(thread.startLine, line, thread);
+    // A LEFT line is numbered in the file's PRE-image at the PR base.
+    if (side === "LEFT") return { rev: base, side, line, startLine, isOriginal: false };
+    // GitHub numbers a live thread's `line` in its root comment's `commit`
+    // — head, except for a comment posted at an earlier commit, until the
+    // next push moves it. A commit the PR no longer has means head.
+    // `typeof`: a review payload cached before `commit` existed has none.
+    const { commit } = thread;
+    const rev = typeof commit === "string" && isRev(commit) ? commit : head;
+    return { rev, side, line, startLine, isOriginal: false };
+  }
+  // `isRev` — a revision the server maps lines for — fails for an
+  // `originalCommit` a force-push removed from the PR: its blob is gone, so
+  // the thread is unplaceable outright rather than a request that 400s.
+  if (
+    side === "RIGHT" &&
+    originalCommit !== null &&
+    originalLine !== null &&
+    isRev(originalCommit)
+  ) {
+    const startLine = sameSideStart(thread.originalStartLine, originalLine, thread);
+    return { rev: originalCommit, side, line: originalLine, startLine, isOriginal: true };
+  }
+  return null;
+};
+
 /**
  * The persistent checklist a review record belongs to. Unlike a Scope, a
  * context never moves with head for fixed comparisons: a commit or range is
