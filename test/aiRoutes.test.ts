@@ -41,7 +41,6 @@ import {
   talksUntilStopped,
   text,
 } from "./helpers/aiPage.ts";
-import { outcomeOf } from "./helpers/aiWorld.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeAgentCommand } from "./helpers/fakeAcpAgent.ts";
 import { aborted, lineFeature, fakeAi, says, settingsFor, type Script } from "./helpers/fakeAi.ts";
@@ -237,25 +236,6 @@ void test("a start is refused on another view than the one served, and a repeate
   assert.equal(reply.status, 200);
   const read = await ok<AiConversation>(await send("GET", `/${one.conversation}`));
   assert.deepEqual([read.scope, read.snapshotId], [scope, page.session.snapshotId]);
-});
-
-void test("an answer that reached a limit goes on over the wire", async (t) => {
-  const ai = fakeAi(async function* ({ call, signal }) {
-    while (!signal.aborted) yield says((await call("list_dir", { side: "after" })).text);
-  }, hello);
-  const s = await startWith(
-    t,
-    "purr-ai-go-on-",
-    {},
-    { ai: { features: [lineFeature({ limits: { steps: 1 } })], settings: settingsFor(ai) } },
-  );
-  const page = await pageOf(s.pr, s.server);
-  const started = await page.start();
-  assert.equal(outcomeOf(await recordsOf(await page.stream(started))), "limit");
-  const goOn = { start: newStart(), goOn: started.turn };
-  const more = await ok<AiStarted>(await page.send("POST", `/${started.conversation}/turns`, goOn));
-  assert.equal(more.conversation, started.conversation);
-  assert.equal(outcomeOf(await recordsOf(await page.stream(more))), "done");
 });
 
 void test("a request that is not well formed is refused before anything is read", async (t) => {

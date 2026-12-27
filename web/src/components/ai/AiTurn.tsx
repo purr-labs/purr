@@ -184,18 +184,17 @@ const KeepGoing = ({ conversation, turn }: { conversation: string; turn: string 
     mutationFn: () => keepGoing(conversation, turn),
   });
   return (
-    <Flex css={{ alignItems: "center", gap: "3" }}>
-      {error !== null && (
+    <Flex css={{ alignItems: "center", justifyContent: "space-between", gap: "3" }}>
+      {error === null ? (
+        <Text size="caption" tone="muted">
+          It can go on without a limit on steps, time or tokens.
+        </Text>
+      ) : (
         <Text size="caption" tone="danger" role="alert">
           {aiErrorText(error)}
         </Text>
       )}
-      <Button
-        size="sm"
-        title="Goes on without a limit on steps, time or tokens"
-        disabled={isPending}
-        onClick={() => mutate()}
-      >
+      <Button size="sm" disabled={isPending} onClick={() => mutate()}>
         <ButtonProgress busy={isPending} idleLabel="Keep going" busyLabel="Asking…" />
       </Button>
     </Flex>
@@ -211,7 +210,7 @@ export const AiTurnView = ({
   owner: AiOwner;
   conversation: AiConversation;
   turn: AiTurn;
-  /** Whether the conversation takes more, and this is its last answer. */
+  /** Whether this is the last answer, and the server says that it can go on. */
   canGoOn: boolean;
 }): ReactNode => {
   const { transcript, error, followAgain } = useAiTurn(owner, conversation.id, turn);
@@ -305,17 +304,11 @@ export const AiTurnView = ({
         </Flex>
       )}
       {!running && (
-        <Flex css={{ alignItems: "center", justifyContent: "space-between", gap: "3" }}>
-          <Text size="caption" tone="muted">
-            {[ended, name, modelName, effortName, usage && tokens(usage)]
-              .filter(Boolean)
-              .join(" · ")}
-          </Text>
-          {canGoOn && outcome === "limit" && (
-            <KeepGoing conversation={conversation.id} turn={turn.id} />
-          )}
-        </Flex>
+        <Text as="div" size="caption" tone="muted">
+          {[ended, name, modelName, effortName, usage && tokens(usage)].filter(Boolean).join(" · ")}
+        </Text>
       )}
+      {!running && canGoOn && <KeepGoing conversation={conversation.id} turn={turn.id} />}
     </Stack>
   );
 };

@@ -169,6 +169,7 @@ export const noConversations = (): ChangeConversations => {
       answerer: () => null,
       provider: async () => null,
       whyNot: () => "AI is not set up.",
+      isShown: () => false,
       saved,
     }),
     saved,

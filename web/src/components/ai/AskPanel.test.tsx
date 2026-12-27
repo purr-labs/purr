@@ -487,10 +487,10 @@ describe("going on with it", () => {
     expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
   });
 
-  it("nor does one in a conversation that takes no more", async () => {
+  it("nor does one the server says cannot", async () => {
     server.conversation = makeConversation({
-      over: "This was the last answer.",
       last: "limit",
+      canGoOn: false,
       turns: [
         {
           id: "t1",
@@ -507,7 +507,6 @@ describe("going on with it", () => {
       ],
     });
     showOpen();
-    await screen.findByText("This was the last answer.");
     await screen.findByText("Too long.");
     expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
   });

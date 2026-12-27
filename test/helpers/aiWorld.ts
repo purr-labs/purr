@@ -122,6 +122,7 @@ export const world = (
     saved?: (files: SavedConversations) => SavedConversations;
     whyNot?: (provider: string) => string | null;
     now?: () => number;
+    isShown?: (change: string) => boolean;
   } = {},
 ) => {
   closing(t);
@@ -141,6 +142,7 @@ export const world = (
     provider: async ({ provider }) => asked[provider]?.provider ?? null,
     whyNot: options.whyNot ?? (() => null),
     saved: options.saved?.(files) ?? files,
+    isShown: options.isShown ?? (() => true),
     ...(options.ceilings ? { ceilings: options.ceilings } : {}),
     ...(options.now ? { now: options.now } : {}),
   });

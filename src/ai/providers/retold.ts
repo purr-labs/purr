@@ -31,6 +31,12 @@ export const saidIn = (
   turns: readonly { prompt: string; records: readonly AiTurnRecord[] }[],
 ): Said[] => turns.map(({ prompt, records }) => ({ prompt, answer: answerIn(records) }));
 
+/** `asked` in `room`: how it begins and, longer, how it ends, where the reader's own words are. */
+const shortened = (asked: string, room: number): string =>
+  asked.length <= room
+    ? asked
+    : `${asked.slice(0, room / 3)}\n\n(The middle is left out.)\n\n${asked.slice((-room * 2) / 3)}`;
+
 /** `prompt` after what was `said` before it, of which the latest is told when it is too long. */
 export const retold = (said: readonly Said[], prompt: string): string => {
   if (said.length === 0) return prompt;
@@ -41,10 +47,10 @@ export const retold = (said: readonly Said[], prompt: string): string => {
     const room = MAX_RETOLD_CHARS - told.length;
     if (part.length > room) {
       cut = "\n\n(The beginning is left out.)";
-      // Of the last answer at least its end, which is what a reply is most likely about.
-      if (told !== "") break;
-      const question = asked.slice(0, room / 4);
-      told = `Question:\n${question}\n\nThe end of your answer:\n${answer.slice(-room / 2)}\n\n`;
+      if (room < MAX_RETOLD_CHARS / 2) break;
+      // Of an answer at least its end, which is what a reply is most likely about.
+      const question = shortened(asked, (room * 3) / 8);
+      told = `Question:\n${question}\n\nThe end of your answer:\n${answer.slice(-room / 2)}\n\n${told}`;
       break;
     }
     told = part + told;

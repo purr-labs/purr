@@ -805,6 +805,12 @@ export const startServerWith = async ({
     exclusively: async (change, use) => await owners.exclusively(change, use),
     setDown: (change) => aiConversations.setDown(change),
   });
+  /** The changes this purr's windows have a tab of, by their locators. */
+  const leasedChanges = (): string[] =>
+    [...owners.leasedKeys()].flatMap((key) => {
+      const locator = locatorOfKey(key);
+      return locator === null ? [] : [locator];
+    });
   const aiConversations = createAiConversations({
     features: ai?.features ?? [],
     answerer: (feature) => ai?.settings.answerer(feature) ?? null,
@@ -812,6 +818,7 @@ export const startServerWith = async ({
     whyNot: (provider) => (ai ? ai.settings.whyNot(provider) : "AI is not set up."),
     saved: savedConversations,
     changed: (change) => eventBroker.publishAiChanged({ locator: change }),
+    isShown: (change) => leasedChanges().includes(change),
     ...(ai?.now === undefined ? {} : { now: ai.now }),
   });
   /** `change` is open here, or was until now: the week until its questions go has not begun. */
@@ -831,11 +838,7 @@ export const startServerWith = async ({
         uiStateStore.tabLocators(uiStateStore.load(instance).sessions[instance] ?? {}),
       );
     },
-    leased: () =>
-      [...owners.leasedKeys()].flatMap((key) => {
-        const locator = locatorOfKey(key);
-        return locator === null ? [] : [locator];
-      }),
+    leased: leasedChanges,
     mark: markOpen,
     onClosed: (change) => aiConversations.closed(change),
   });

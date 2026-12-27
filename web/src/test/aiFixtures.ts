@@ -99,6 +99,7 @@ export const makeConversation = (over: Partial<AiConversation> = {}): AiConversa
   scope: null,
   resolution: makeSession().identities.head,
   revs: { left: "a".repeat(40), right: "b".repeat(40) },
+  canGoOn: false,
   turns: [],
   ...over,
 });
@@ -183,6 +184,7 @@ export const fakeAiServer = (): FakeAiServer => {
           turn.state = "ended";
           conversation.last = record.outcome;
           conversation.isNew = true;
+          conversation.canGoOn = record.outcome === "limit";
         }
         for (const { of, to } of followers) {
           if (of !== turn) continue;
@@ -209,6 +211,7 @@ export const fakeAiServer = (): FakeAiServer => {
     const id = `t${String(conversation.turns.length + 1)}`;
     conversation.last = null;
     conversation.isNew = false;
+    conversation.canGoOn = false;
     conversation.turns = [
       ...conversation.turns,
       { id, question, subject, answeredBy: BY_CLAUDE, state: "running", records: [], lastSeq: 0 },

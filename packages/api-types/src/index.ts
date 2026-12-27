@@ -5809,6 +5809,8 @@ export interface AiConversationsPayload {
 /** `GET ai/conversations/:id`: the whole conversation at one moment. */
 export interface AiConversation extends Omit<AiConversationSummary, "running"> {
   turns: AiTurn[];
+  /** Whether a limit stopped the last answer, and it can go on (`AiGoOnBody`). */
+  canGoOn: boolean;
 }
 
 /** `POST ai/conversations?snapshot=`. */

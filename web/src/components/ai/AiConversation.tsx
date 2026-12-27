@@ -99,7 +99,7 @@ export const AiConversationView = ({
   boxRef?: Ref<HTMLTextAreaElement>;
 }): ReactNode => {
   const isReady = useAiReady();
-  const { id, turns, over, isNew } = conversation;
+  const { id, turns, over, isNew, canGoOn } = conversation;
   const { state, error, lookAgain } = useAiViewState(owner, conversation);
   const last = turns.at(-1);
   const { mutate: see } = useSeenAi(owner);
@@ -138,7 +138,7 @@ export const AiConversationView = ({
               owner={owner}
               conversation={conversation}
               turn={turn}
-              canGoOn={turn === last && over === null && isReady}
+              canGoOn={turn === last && canGoOn && isReady}
             />
           </div>
         ))}

@@ -25,6 +25,7 @@ import { startServer, type PurrServer } from "../src/server.ts";
 import {
   aiOf,
   hello,
+  newStart,
   ok,
   pageOf,
   recordsOf,
@@ -32,7 +33,7 @@ import {
   talksUntilStopped,
 } from "./helpers/aiPage.ts";
 import { withEnv } from "./helpers/env.ts";
-import { fakeAi, lineFeature, type Script } from "./helpers/fakeAi.ts";
+import { fakeAi, lineFeature, says, type Script } from "./helpers/fakeAi.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import {
@@ -169,7 +170,7 @@ const STOPPED = { seq: 2, kind: "end", outcome: "stopped" };
 /** Whether the turn still runs a while after what could have stopped it. */
 const goesOn = async (page: Page, { turn }: AiStarted): Promise<void> => {
   await sleep(60);
-  assert.equal((await listOf(page))[0]?.running, turn);
+  assert.ok((await listOf(page)).some(({ running }) => running === turn));
 };
 
 /** A question that is never ready to be asked, and when it began to be. */
@@ -263,6 +264,39 @@ void test("a window that lost its connection", async (t) => {
   assert.equal((await listOf(page))[0]?.running, started.turn, "its stream keeps the lease");
   drop();
   assert.deepEqual(await ended, STOPPED);
+});
+
+void test("an answer without a limit goes on only while a window has its PR", async (t) => {
+  const looksOn: Script = async function* ({ call, signal }) {
+    yield says("So far.");
+    while (!signal.aborted) await call("list_dir", { side: "after" });
+  };
+  const here = await purr(t, place(t), {
+    owners: createPrOwners({ leaseGraceMs: 300 }),
+    scripts: [looksOn, talksUntilStopped, looksOn, talksUntilStopped],
+    features: [lineFeature({ limits: { steps: 1 } })],
+  });
+  const drop = await here.connects("a");
+  await here.shows("a", ONE);
+  // Its tab stays in the list of those to open again, as when only the browser is closed.
+  await here.tabs(ONE);
+  const page = await here.page();
+  const goOn = ({ conversation, turn }: AiStarted) =>
+    page.send("POST", `/${conversation}/turns`, { start: newStart(), goOn: turn });
+  const first = await answeredOn(page);
+  const more = await ok<AiStarted>(await goOn(first));
+  const ended = endOf(page, more);
+  const second = await answeredOn(page);
+  const bounded = await page.start();
+  await sleep(400);
+  await goesOn(page, more);
+  drop();
+  assert.deepEqual(await ended, { seq: 2, kind: "end", outcome: "unwatched" });
+  // Nor does one begin by then.
+  await refusedAs(await goOn(second), 409, "ai-interrupted");
+  assert.equal(here.ai.prompts.length, 4);
+  // One with limits ends by itself.
+  await goesOn(page, bounded);
 });
 
 void test("a question still being prepared when the PR is closed is never asked", async (t) => {

@@ -202,6 +202,8 @@ export interface ConversationCeilings extends ConversationLimits {
   standingMs: number;
   /** How often a running answer is saved, when something was added to it. */
   savingMs: number;
+  /** How long a stopped turn waits for its model to let go, before it ends without that. */
+  stopMs: number;
   /** How long closing waits for the models to let go. */
   closeMs: number;
 }
@@ -219,6 +221,8 @@ const CEILINGS: ConversationCeilings = {
   placesMs: 3000,
   standingMs: 2000,
   savingMs: 5000,
+  // An agent is told to stop, then killed: that takes it a second or two.
+  stopMs: 5000,
   // Below `SHUTDOWN_GRACE_MS`, when purr exits whatever still runs.
   closeMs: 1500,
 };
@@ -237,9 +241,18 @@ const REVISION_GONE = new AiRefusedError("ai-version-gone").message;
 /** Failures of what was chosen to answer: it will not come back for this conversation. */
 const LASTING_FAILURES: readonly string[] = ["no-model", "no-effort"];
 
-/** Asks for the rest of an answer that a limit stopped. */
-const GO_ON =
-  "You were stopped before you had finished. Go on from there and finish your answer. The reader still has what you wrote, so don't repeat it.";
+/**
+ * Asks for the rest of the last answer in `turns`, which a limit stopped. It names the question:
+ * a model that starts again may be told only a part of what was asked.
+ */
+const goOnWith = (turns: readonly Pick<Turn, "question">[]): string => {
+  const question = turns.findLast((turn) => turn.question !== null)?.question;
+  return [
+    "You were stopped before you had finished your answer.",
+    ...(question ? [`The question was:\n${question}`] : []),
+    "Go on from there and finish it. The reader still has what you wrote, so don't repeat it.",
+  ].join("\n\n");
+};
 
 /** How many start ids that joined a turn are saved with it, after its own. */
 const SAVED_JOINS = 20;
@@ -262,6 +275,8 @@ interface Turn {
   outcome: AiOutcome | null;
   /** Whether it goes on without the limits that keep an answer's cost down (`limitsIn`). */
   isUnlimited: boolean;
+  /** Whether it used more tokens than it may: it can end by itself, but does nothing more. */
+  isSpent: boolean;
   steps: number;
   chars: number;
   /**
@@ -427,6 +442,7 @@ const limitsIn = ({ limits }: ConversationState, { isUnlimited }: Turn): Convers
 const turnFrom = (saved: SavedTurn): Turn => ({
   ...saved,
   isUnlimited: false,
+  isSpent: false,
   state: "ended",
   followers: new Set(),
   stopping: new AbortController(),
@@ -509,12 +525,17 @@ export const createAiConversations = (options: {
   /** Why a provider, by its id, cannot be asked now; null when it can. */
   whyNot: (provider: string) => string | null;
   saved: SavedConversations;
+  /**
+   * Whether a window has `change` open now, or had a moment ago. An answer without a limit goes on
+   * only while one does; that a tab is saved, to be there next time, is not enough.
+   */
+  isShown: (change: string) => boolean;
   /** What a list of `change`'s conversations shows of them is another by now. */
   changed?: (change: string) => void;
   ceilings?: Partial<ConversationCeilings>;
   now?: () => number;
 }): AiConversations => {
-  const { saved, whyNot, changed = () => {}, now = Date.now } = options;
+  const { saved, whyNot, isShown, changed = () => {}, now = Date.now } = options;
   const ceilings = { ...CEILINGS, ...options.ceilings };
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: live conversations, the least recently used first; left with their owner or provider, by `totalChars` and `conversations`, and on close
   const conversations = new Map<string, Conversation>();
@@ -608,9 +629,9 @@ export const createAiConversations = (options: {
    */
   const emit = (conversation: ConversationState, turn: Turn, part: AiPart): boolean => {
     if (!standing(conversation) || turn.state !== "running") return false;
+    if (part.kind !== "usage" && isSpent(conversation, turn)) return false;
     const { size } = nextRecord(turn, part);
-    const limits = limitsIn(conversation, turn);
-    let room = turn.chars + size <= limits.chars;
+    let room = turn.chars + size <= conversation.limits.chars;
     // Inside the turn's own room it takes nothing from the others, whatever they hold by now.
     const fits = (): boolean =>
       heldBy(conversation) + size <= turn.room || held(conversation, size) <= ceilings.totalChars;
@@ -620,10 +641,21 @@ export const createAiConversations = (options: {
       return false;
     }
     push(conversation, turn, part);
-    if (part.kind === "usage" && tokensOf(part) > limits.tokens) {
-      limit(conversation, turn, "The answer used too many tokens, so it was stopped.");
+    if (part.kind === "usage") {
+      turn.isSpent = tokensOf(part) > limitsIn(conversation, turn).tokens;
     }
     return true;
+  };
+
+  /**
+   * Stops a running turn that used up its tokens and goes on: many only say what they used once
+   * they are done, and an answer that is whole by then is not one that was stopped.
+   */
+  const isSpent = (conversation: ConversationState, turn: Turn): boolean => {
+    if (turn.isSpent) {
+      limit(conversation, turn, "The answer used too many tokens, so it was stopped.");
+    }
+    return turn.isSpent;
   };
 
   const push = (conversation: ConversationState, turn: Turn, part: Unnumbered): void => {
@@ -822,16 +854,22 @@ export const createAiConversations = (options: {
           ms,
         )
       : undefined;
-    const looking = setInterval(() => standing(conversation), ceilings.standingMs);
+    const looking = setInterval(() => {
+      if (standing(conversation) && isUnlimited && !isShown(conversation.owner.saved.change)) {
+        stopTurn(turn, "unwatched");
+      }
+    }, ceilings.standingMs);
     const saving = setInterval(() => {
       if (conversation.changed) save(conversation);
     }, ceilings.savingMs);
+    let overdue: NodeJS.Timeout | undefined;
     let isAbandoned = false;
     let isEnded = false;
     const end = (): void => {
       isEnded = true;
       clearTimeout(deadline);
       clearTimeout(turn.unwatched);
+      clearTimeout(overdue);
       clearInterval(looking);
       clearInterval(saving);
       release();
@@ -843,6 +881,31 @@ export const createAiConversations = (options: {
       end();
       track(letGo(conversation.session));
     };
+    /** Ends the turn for those who follow it, and in its file. */
+    const conclude = (): void => {
+      end();
+      // Cuts its followers when its owner went and nothing noticed: they are not told how it ended.
+      standing(conversation);
+      turn.state = "ended";
+      turn.outcome ??= "done";
+      push(conversation, turn, { kind: "end", outcome: turn.outcome });
+      turn.followers.clear();
+      conversation.running = null;
+      save(conversation);
+    };
+    /** Goes without a model that does not let go; the conversation goes on from its file. */
+    const overrun = (): void => {
+      if (conversation.gone) return conversation.abandon();
+      isAbandoned = true;
+      conclude();
+      leave(conversation);
+      busy.delete(conversation);
+      changed(conversation.owner.saved.change);
+      track(letGo(conversation.session));
+    };
+    turn.stopping.signal.addEventListener("abort", () => {
+      overdue = setTimeout(overrun, ceilings.stopMs);
+    });
     watch(conversation, turn);
     try {
       const events: AsyncIterable<ProviderEvent> = conversation.session.turn({
@@ -867,15 +930,7 @@ export const createAiConversations = (options: {
       fail(conversation, turn, error);
     }
     if (isAbandoned) return;
-    end();
-    // Cuts its followers when its owner went and nothing noticed: they are not told how it ended.
-    standing(conversation);
-    turn.state = "ended";
-    turn.outcome ??= "done";
-    push(conversation, turn, { kind: "end", outcome: turn.outcome });
-    turn.followers.clear();
-    conversation.running = null;
-    save(conversation);
+    conclude();
     if (!stands(conversation)) leave(conversation);
     changed(conversation.owner.saved.change);
     if (conversation.gone) await letGo(conversation.session);
@@ -905,6 +960,7 @@ export const createAiConversations = (options: {
       stopping: new AbortController(),
       outcome: null,
       isUnlimited,
+      isSpent: false,
       steps: 0,
       chars: about.prompt.length,
       room: heldBy(conversation) + roomFor(about.prompt),
@@ -968,14 +1024,15 @@ export const createAiConversations = (options: {
     const keep = (turn: Turn, { type, version }: ResultType, data: unknown): ToolAnswer => {
       conversation.results += 1;
       const id = `${type}-${String(conversation.results)}`;
-      const isShown = emit(conversation, turn, { kind: "result", id, type, version, data });
-      return isShown ? { ...answered(savedAs(id)), data } : OVER;
+      const isKept = emit(conversation, turn, { kind: "result", id, type, version, data });
+      return isKept ? { ...answered(savedAs(id)), data } : OVER;
     };
     return {
       ...tool,
       call: async (input, signal) => {
         const turn = conversation.running;
         if (!standing(conversation) || turn?.state !== "running") return OVER;
+        if (isSpent(conversation, turn)) return OVER;
         turn.steps += 1;
         const { steps } = limitsIn(conversation, turn);
         if (turn.steps > steps) {
@@ -1205,7 +1262,7 @@ export const createAiConversations = (options: {
             throw new BadRequest("That answer was not stopped by a limit, or already went on.");
           }
           const followUp = async (): Promise<FollowUp> => {
-            if ("goOn" in request) return { prompt: GO_ON, subject: null };
+            if ("goOn" in request) return { prompt: goOnWith(turns), subject: null };
             const { text, more } = request;
             if (more === undefined) return { prompt: text, subject: null };
             const follow = (places: readonly AiAskedPlace[]) => more.follow(places, repo, signal);
@@ -1217,6 +1274,10 @@ export const createAiConversations = (options: {
           return () => {
             makeRoom(prompt, state);
             const conversation = there ?? openedAs(state, saidIn(turns));
+            // The window that asked may have been closed since.
+            if (isUnlimited && !isShown(owner.saved.change)) {
+              throw new AiRefusedError("ai-interrupted");
+            }
             const turn = { start, asked, question, subject, prompt, isUnlimited };
             return beginTurn(conversation, turn);
           };
@@ -1409,6 +1470,18 @@ export const createAiConversations = (options: {
     over: head.over ?? whyNot(head.answerer.provider),
   });
 
+  /** A conversation as a page reads it. No `limits` are known when its feature is gone. */
+  const readOf = (
+    head: Head,
+    turns: readonly Turn[],
+    limits: ConversationLimits | null,
+  ): AiConversation => {
+    const summary = summaryOf(head);
+    const { over, last } = summary;
+    const takesMore = over === null && limits !== null && turns.length < limits.turns;
+    return { ...summary, turns: turns.map(shown), canGoOn: takesMore && last === "limit" };
+  };
+
   /**
    * Lets go of the conversations `is` holds of: resolves once their models did, or `late` does,
    * and none is in memory or can be written any more.
@@ -1537,11 +1610,12 @@ export const createAiConversations = (options: {
     read: (owner, id) => {
       const conversation = inMemory(owner, id);
       if (conversation !== null) {
-        return { ...summaryOf(headOf(conversation)), turns: conversation.turns.map(shown) };
+        return readOf(headOf(conversation), conversation.turns, conversation.limits);
       }
       const file = findSaved(owner, id);
       const turns = file.turns.map(turnFrom);
-      return { ...summaryOf(headOfFile(file)), turns: turns.map(shown) };
+      const feature = options.features.find(({ id: one }) => one === file.feature);
+      return readOf(headOfFile(file), turns, feature === undefined ? null : limitsOf(feature));
     },
     seen: (owner, id, turn) => {
       const conversation = inMemory(owner, id);

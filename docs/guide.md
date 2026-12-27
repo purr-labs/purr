@@ -557,7 +557,8 @@ in the same way, and stop an answer at any time.
 
 To keep a runaway answer from costing you, purr stops one after 100 steps (a file
 read or a search each count as one), 5 minutes or 300,000 tokens. **Keep going**
-has it go on from there, without those limits.
+has it go on from there without those limits, for as long as a purr window has
+the pull request open.
 
 The tab lists the questions you asked in the pull request, with a mark on those
 whose answer you have not seen. An answer goes on while you look at something
