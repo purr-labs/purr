@@ -815,11 +815,13 @@ export const startServerWith = async ({
     ...(ai?.now === undefined ? {} : { now: ai.now }),
   });
   /** `change` is open here, or was until now: the week until its questions go has not begun. */
-  const markOpen = async (change: string): Promise<void> => {
+  const markOpen = async (change: string): Promise<boolean> => {
     try {
       await savedConversations.opened(change);
+      return true;
     } catch (error) {
       console.error("purr: marking AI conversations as open failed:", traceOf(error));
+      return false;
     }
   };
   const openChanges = createOpenChanges({
@@ -834,12 +836,8 @@ export const startServerWith = async ({
         const locator = locatorOfKey(key);
         return locator === null ? [] : [locator];
       }),
-    onListed: markOpen,
-    // Marked too: another purr that lost sight of it may have begun its week before.
-    onClosed: async (change) => {
-      aiConversations.closed(change);
-      await markOpen(change);
-    },
+    mark: markOpen,
+    onClosed: (change) => aiConversations.closed(change),
   });
   /** Those open in any purr, or null: a list lost from the file is still known to its own purr. */
   const openAnywhere = (): ReadonlySet<string> | null => {
@@ -848,6 +846,7 @@ export const startServerWith = async ({
   };
   const tidyConversations = async (): Promise<void> => {
     try {
+      await openChanges.settle();
       await savedConversations.tidy(openAnywhere);
     } catch (error) {
       console.error("purr: tidying the saved AI conversations failed:", traceOf(error));
@@ -1327,7 +1326,8 @@ export const startServerWith = async ({
   server.close = (callback?: (err?: Error) => void): Server => {
     const conversationsClosed = aiConversations.close();
     // What is open now stays so until purr runs again, for all another one knows.
-    const marked = Promise.allSettled([...openChanges.here()].map(markOpen));
+    // Those closed a moment ago, whose mark is not made yet, too.
+    const marked = openChanges.settle();
     eventBroker.close();
     endEach(hosts, "stop", (engine) => engine.stop());
     void localChanges.close();

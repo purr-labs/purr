@@ -491,7 +491,7 @@ export const createAiConversations = (options: {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: live conversations, the least recently used first; left with their owner or provider, by `totalChars` and `conversations`, and on close
   const conversations = new Map<string, Conversation>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: conversations with a turn, each until its model let go, even once it left
-  const busy = new Set<ConversationState>();
+  const busy = new Set<Conversation>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: what each start id began, the oldest first; those whose conversation is gone bounded by `starts`
   const starts = new Map<string, Start>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: turns and closing sessions, each until it settles
@@ -511,7 +511,7 @@ export const createAiConversations = (options: {
   };
 
   /** Every conversation that takes up memory or reads a clone, the least recently used first. */
-  const all = (): Set<ConversationState> => new Set([...conversations.values(), ...busy]);
+  const all = (): Set<Conversation> => new Set([...conversations.values(), ...busy]);
 
   /**
    * What all of them hold, each with a turn at least the room that started with, once `growing`
@@ -555,9 +555,9 @@ export const createAiConversations = (options: {
   /** Makes room for a new conversation of `change` among those it may keep. */
   const trim = (change: string): void => {
     try {
-      // They go by when they were used last, which the files are to know.
+      // They go by when they were used last, which the files are to know. One that runs stays.
       for (const one of conversations.values()) {
-        if (one.owner.saved.change === change && one.changed) save(one);
+        if (one.owner.saved.change === change && one.changed && one.running === null) save(one);
       }
       saved.trim(change, (id) => {
         const conversation = conversations.get(id);
@@ -678,8 +678,10 @@ export const createAiConversations = (options: {
     if (running === null) return forget(conversation);
     cut(running);
     leave(conversation);
-    // Its session is let go once the turn ends (`run`).
+    // Its session is let go once the turn ends (`run`), or when that takes too long.
     stopTurn(running, "stopped");
+    const timer = setTimeout(() => conversation.abandon(), ceilings.closeMs);
+    void conversation.ran.finally(() => clearTimeout(timer));
   };
 
   /**
@@ -786,7 +788,9 @@ export const createAiConversations = (options: {
       if (conversation.changed) save(conversation);
     }, ceilings.savingMs);
     let isAbandoned = false;
+    let isEnded = false;
     const end = (): void => {
+      isEnded = true;
       clearTimeout(deadline);
       clearTimeout(turn.unwatched);
       clearInterval(looking);
@@ -794,9 +798,10 @@ export const createAiConversations = (options: {
       release();
     };
     conversation.abandon = () => {
+      busy.delete(conversation);
+      if (isAbandoned || isEnded) return;
       isAbandoned = true;
       end();
-      busy.delete(conversation);
       track(letGo(conversation.session));
     };
     watch(conversation, turn);
@@ -1339,19 +1344,21 @@ export const createAiConversations = (options: {
     late: Promise<void>,
   ): Promise<void> => {
     giveUp((preparation) => is(preparation.owner));
-    const leaving = [...conversations.values()].filter(({ owner }) => is(owner));
+    // Those that were deleted while they ran, too: they are only not in memory any more.
+    const leaving = [...all()].filter(({ owner }) => is(owner));
     for (const { running } of leaving) if (running !== null) stopTurn(running, "stopped");
     await Promise.race([Promise.all(leaving.map(({ ran }) => ran)), late]);
     for (const conversation of leaving) {
-      if (conversation.gone) continue;
-      if (conversation.running === null) {
-        forget(conversation);
-        continue;
+      if (!conversation.gone) {
+        if (conversation.running === null) {
+          forget(conversation);
+          continue;
+        }
+        // Its model did not let go in time, and may never. How it ended is known all the same.
+        cut(conversation.running);
+        conversation.changed = true;
+        leave(conversation);
       }
-      // Its model did not let go in time, and may never. How it ended is known all the same.
-      cut(conversation.running);
-      conversation.changed = true;
-      leave(conversation);
       conversation.abandon();
     }
   };

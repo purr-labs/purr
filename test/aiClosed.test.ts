@@ -405,6 +405,37 @@ void test("a tab lost from ui-state.json deletes nothing", async (t) => {
   }
 });
 
+for (const isLeaseLast of [true, false]) {
+  const order = isLeaseLast ? "its tab, then its window" : "its window, then its tab";
+  void test(`purr that quits right after a change is closed (${order}) resets its week`, async (t) => {
+    const there = place(t);
+    const { clock } = there;
+    const here = await purr(t, there);
+    await here.tabs(ONE);
+    await here.shows("a", ONE);
+    await answeredOn(await here.page());
+    const other = await purr(t, there, { shell: "desktop" });
+    writeFileSync(uiStateFile(), JSON.stringify({ version: 2, sessions: {} }));
+    await other.tidy();
+    clock.now += 6 * DAY;
+    if (isLeaseLast) await here.tabs();
+    else await here.shows("a");
+    const lock = await tryLock(join(stateDir(), "ai", "conversations", "marks.lock"));
+    assert.ok(lock);
+    // What closes it is under way when purr quits, and its mark waits for the lock.
+    const closed = isLeaseLast ? here.shows("a") : here.tabs().catch(() => {});
+    await sleep(30);
+    const quitting = here.quit();
+    await sleep(50);
+    lock.close();
+    await Promise.all([closed, quitting]);
+    clock.now += 2 * DAY;
+    await other.tidy();
+    await other.tidy();
+    assert.equal((await listOf(await other.page())).length, 1);
+  });
+}
+
 void test("the week begins when a change is closed, whoever took it for closed before", async (t) => {
   const there = place(t);
   const { clock } = there;

@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { AiProviderId, AiStarted } from "@purr/api-types";
 
 import type { ReplyRequest, StartRequest } from "../src/ai/conversations.ts";
-import { ProviderError } from "../src/ai/providers/provider.ts";
+import { ProviderError, type ProviderEvent } from "../src/ai/providers/provider.ts";
 import { tryLock } from "../src/prLock.ts";
 import type { SavedConversations } from "../src/ai/saved.ts";
 import {
@@ -513,6 +513,52 @@ void test("a model that never lets go keeps no change, and what it says later is
   ]);
   assert.equal(first.files.read(owner.saved, started.conversation)?.turns.length, 2);
   assert.equal(now.conversations.read(owner, started.conversation).turns[0]?.state, "ended");
+});
+
+void test("a question deleted while its model never lets go frees its place all the same", async (t) => {
+  const never = async function* (): AsyncGenerator<ProviderEvent> {
+    yield says("Hello");
+    await new Promise<never>(() => {});
+  };
+  const deleted = async (closeMs: number) => {
+    const here = world(t, [never, hello], { ceilings: { closeMs, running: 1 } });
+    const { conversations, owner } = here;
+    const started = await conversations.start(here.request());
+    const { records } = watch(conversations, owner, started);
+    await until(() => records.length === 1, "the first words");
+    conversations.remove(owner, started.conversation);
+    return here;
+  };
+  const isFree = async ({ ai, conversations, owner, request }: World): Promise<void> => {
+    assert.deepEqual([ai.closed, owner.held, conversations.dirs().size], [1, 0, 0]);
+    await watch(conversations, owner, await conversations.start(request())).ended;
+    assert.equal(ai.closed, 1, "once");
+  };
+  // By itself, while the change stays open.
+  const first = await deleted(30);
+  assert.equal(first.owner.held, 1, "not at once: it may still let go");
+  await until(() => first.ai.closed === 1, "its session is ended");
+  await isFree(first);
+  // Not later than the change is let go.
+  const second = await deleted(150);
+  await second.conversations.release(second.owner.saved.change);
+  await isFree(second);
+  await sleep(200);
+  assert.equal(second.ai.closed, 1, "and not again");
+});
+
+void test("a new question writes nothing of an answer that runs", async (t) => {
+  const { conversations, files, owner, request } = world(t, [talksUntilStopped, hello], {
+    ceilings: { savingMs: 60_000 },
+  });
+  const started = await conversations.start(request());
+  const { records } = watch(conversations, owner, started);
+  await until(() => records.length === 1, "the first words");
+  const saidIn = () => files.read(owner.saved, started.conversation)?.turns[0]?.records ?? [];
+  assert.equal(text(saidIn()), "");
+  const other = request({ subject: { path: "src/a.ts", line: 1 } });
+  await watch(conversations, owner, await conversations.start(other)).ended;
+  assert.equal(text(saidIn()), "");
 });
 
 void test("what is still prepared for a change is given up before that is let go", async (t) => {

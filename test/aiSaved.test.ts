@@ -371,6 +371,19 @@ void test("a start is found by who asked it, and one that cannot be looked for i
   assert.deepEqual(store.begunBy(PR, "start-3"), found);
   rmSync(pathOf(1, ".head.json"));
   assert.deepEqual(store.begunBy(PR, "start-3"), found);
+  store.write(
+    PR,
+    conversationOf(1, {
+      turns: [turnOf(), turnOf({ id: "turn-2", starts: ["start-2", "start-3"] })],
+    }),
+  );
+  // Nor does one count that is another conversation's.
+  const foreign = JSON.parse(readFileSync(pathOf(1, ".head.json"), "utf8"));
+  writeFileSync(
+    pathOf(1, ".head.json"),
+    JSON.stringify({ ...foreign, id: idOf(2), starts: ["start-4"] }),
+  );
+  assert.deepEqual(store.begunBy(PR, "start-3"), found);
   // A file that does not open may be the one, whether its head says so or there is none.
   chmodSync(pathOf(1), 0);
   assert.throws(() => store.begunBy(PR, "start-5"), /could not read/);
@@ -653,6 +666,31 @@ void test("everything goes, but what another purr has open or may have, which is
     { left: 0, unread: 0 },
     "nothing was ever saved",
   );
+});
+
+void test("a folder that says it is another change's is that one's to nobody", async (t) => {
+  const size = JSON.stringify(conversationOf(1)).length;
+  const { elsewhere, clock, store, ids, pathOf, closedAt } = world(t, { limits: { bytes: size } });
+  const errors = logged(t);
+  store.write(PR, conversationOf(1));
+  store.write(OTHER_PR, conversationOf(2));
+  const markOf = (index: number) => join(pathOf(index), "../../change.json");
+  const own = readFileSync(markOf(1), "utf8");
+  writeFileSync(markOf(1), JSON.stringify({ ...JSON.parse(own), change: OTHER_PR.change }));
+  elsewhere.add(PR.change);
+  assert.deepEqual(await store.removeEverything(), { left: 0, unread: 1 });
+  assert.deepEqual([ids(), ids(OTHER_PR)], [[idOf(1)], []]);
+  // Neither for its size, nor after the week of the one it names.
+  store.write(OTHER_PR, conversationOf(2));
+  for (let week = 0; week < 3; week += 1) {
+    await store.tidy(open());
+    clock.now += 8 * DAY;
+  }
+  assert.deepEqual([ids(), ids(OTHER_PR)], [[idOf(1)], []]);
+  assert.notEqual(errors(), "");
+  await store.opened(PR.change);
+  assert.equal(readFileSync(markOf(1), "utf8"), own);
+  assert.equal(closedAt(), null);
 });
 
 void test("what a purr left half deleted is deleted by the next", async (t) => {

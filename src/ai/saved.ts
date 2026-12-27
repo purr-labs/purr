@@ -402,9 +402,10 @@ export const createSavedConversations = (options: {
   const accountFolder = ({ change, account }: SavedOwner): string =>
     join(folderOf(change), digest(account ?? ""));
 
+  /** Null also for the mark of another change: whoever has that one need not have this folder's. */
   const readMark = (folder: string): Mark | null => {
     const mark = readJson(join(folder, MARK), markFile);
-    return mark === "later" ? null : mark;
+    return mark === null || mark === "later" || folderOf(mark.change) !== folder ? null : mark;
   };
 
   const idsIn = (folder: string): string[] =>
@@ -479,11 +480,11 @@ export const createSavedConversations = (options: {
   const begunBy = (owner: SavedOwner, start: string): SavedStart | null => {
     const folder = accountFolder(owner);
     for (const id of idsIn(folder)) {
-      const head = readJson(join(folder, `${id}${HEAD}`), headFile);
-      const known = head === null || head === "later" ? null : head;
-      const isNamed = known?.starts.includes(start) === true;
-      if (known !== null && !isNamed && known.of === stateOf(join(folder, `${id}${FULL}`)))
-        continue;
+      const read = readJson(join(folder, `${id}${HEAD}`), headFile);
+      const head = read === "later" ? null : read;
+      const isNamed = head?.starts.includes(start) === true;
+      const isWhole = head?.id === id && head.of === stateOf(join(folder, `${id}${FULL}`));
+      if (isWhole && !isNamed) continue;
       const conversation = readIn(folder, id);
       if (conversation === null || conversation === "later") {
         // It was asked, and is not there to answer with.
