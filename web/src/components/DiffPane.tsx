@@ -1069,6 +1069,7 @@ import {
   cleanupGutterDrag,
   gutterGestureProps,
   isGutterCaptureElement,
+  isGutterDragElsewhere,
   isGutterDragging,
   markGutterDragMoved,
   setGutterDragComposerOpener,
@@ -6318,6 +6319,7 @@ const UnifiedRow = memo(function UnifiedRow({
       return;
     }
     if (event.buttons === 1) {
+      if (isGutterDragElsewhere(path)) return;
       if (!isGutterDragging())
         startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget), {
           path,

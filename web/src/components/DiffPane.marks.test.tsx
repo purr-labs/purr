@@ -776,6 +776,8 @@ describe("DiffPane marks shading & interactions", () => {
         // The rows of another file count its lines, not these.
         moveOver(cell(3, "src/widget.ts"));
         expect(useUi.getState().lineSelection).toEqual(selected);
+        fireEvent.mouseEnter(cell(3, "src/widget.ts"), { buttons: 1 });
+        expect(useUi.getState().lineSelection).toEqual(selected);
         cleanupGutterDrag();
       }
     },
