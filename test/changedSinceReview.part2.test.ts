@@ -1100,7 +1100,7 @@ const restoredRows = async (
   else {
     git(pr.root, "checkout", "-q", "--detach", base);
     const main = pr.commit({ f: lines(newBase) }, "main");
-    const head = pr.commit({ f: lines(versions[2]) });
+    const head = versions[2] === newBase ? main : pr.commit({ f: lines(versions[2]) });
     const m = git(pr.root, "commit-tree", `${head}^{tree}`, "-p", a, "-p", main, "-m", "merge");
     s = await pr.atResolved([main, a, m]);
   }
@@ -1319,14 +1319,48 @@ void test("only a reviewed order that was undone lists the lines around it", asy
   for (const [versions, expected] of [
     // The line put back has a copy, so which of the two moved is not known.
     [["} c }", "c } }", "} c }"], [right(2)]],
+    // The bracket alone shows as moved, past a line that has a copy.
+    [["c } c", "} c c", "c } c"], [right(2)]],
     // `send` moved past `a` too: new in the pull request, so its diff has it.
     [["b b b send a", "b b send b a", "b b b a send"], []],
-    // The added `send` stood on that side of the others when reviewed.
-    [["b b b send a", "b b send b a", "send b b b send a"], []],
-    // Only a blank line moved ("" between two spaces is one).
-    [["b  log", "b log ", "b a  log"], []],
+    // The `c` that moved stood above that `}` when reviewed, too.
+    [["} c } c b b", "} c b } c b", "} c c b } b"], []],
+    // The pull request's own rewrite is in its diff.
+    [["pay log pay", "log pay", "pay log(user)"], []],
+    // A blank line ("" between two spaces is one) can end a command.
+    [["deploy  --dry-run", "deploy --dry-run ", "deploy  --dry-run"], [right(3)]],
   ] as const) {
     const { rows } = await restoredRows(t, versions);
     assert.deepEqual(rows, expected, versions.join(" | "));
+  }
+});
+
+void test("a base that moved and edited a line back across a reviewed one stands until seen", async (t) => {
+  const { s, a, rows } = await restoredRows(
+    t,
+    [
+      "transfer(); authorize(); transfer();",
+      "authorize(); transfer();",
+      "transfer(); authorize(user);",
+    ],
+    "transfer(); authorize(user);",
+  );
+  assert.deepEqual(rows, [right(2)]);
+  await applyReviewWrite(s, {
+    scope: `since:${a}`,
+    expectedHead: s.head,
+    changes: [{ path: "f", side: "RIGHT", start: 2, end: 2, on: true }],
+    mode: "shown",
+  });
+  assert.deepEqual((await signalOf(s)).entries, []);
+});
+
+void test("a line the base rewrote is asked for from either side, without its neighbours", async (t) => {
+  for (const [base, reviewed, head, expected] of [
+    ["log log log a send", "log a log log send", "log log(q) a send log", 2],
+    ["send a send a", "a send a", "send a(x) send(x) a", 2],
+  ] as const) {
+    const { rows } = await restoredRows(t, [base, reviewed, head], head);
+    assert.deepEqual(rows, [right(expected)], head);
   }
 });

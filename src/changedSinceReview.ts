@@ -513,6 +513,46 @@ const blobOf = (it: Item): string => (it.kind === "gone" ? it.mark.newBlob : it.
 const rangeOf = (start: number, count: number): number[] =>
   Array.from({ length: count }, (_, i) => start + i);
 
+/** How many of the ascending `xs` are below `x`. */
+const countBelow = (xs: readonly number[], x: number): number => {
+  let [low, high] = [0, xs.length];
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (xs[mid]! < x) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+};
+
+/** Changed lines of a displayed diff with no unchanged line between them. */
+interface ChangeRun {
+  /** The unchanged or earlier new-side line right above the run; 0 at the top. */
+  after: number;
+  removed: string[];
+  added: { line: number; text: string }[];
+}
+
+/** A file's change runs, top to bottom. */
+const changeRuns = (file: DiffFileInput): ChangeRun[] => {
+  const runs: ChangeRun[] = [];
+  for (const hunk of file.hunks) {
+    let last = hunk.newStart - 1;
+    let run: ChangeRun | null = null;
+    for (const { type, newNumber, text } of hunk.lines) {
+      if (type === "add" || type === "del") {
+        if (!run) {
+          run = { after: last, removed: [], added: [] };
+          runs.push(run);
+        }
+        if (type === "del") run.removed.push(text);
+        else if (newNumber !== null) run.added.push({ line: newNumber, text });
+      } else run = null;
+      if (newNumber !== null) last = newNumber;
+    }
+  }
+  return runs;
+};
+
 const note = (seen: Map<string, Set<number>>, blob: string, line: number): void => {
   const lines = seen.get(blob);
   if (lines) lines.add(line);
@@ -739,6 +779,52 @@ const compute = async (
     return added;
   };
 
+  /** The lines All changes shows as added to the file at blob `H`; null when git could not answer. */
+  const addedInPr = memoAsync(async (H: string): Promise<ReadonlySet<number> | null> => {
+    const load = await scopeDiffLoad(session, await scopeRevs(session, "head"), "shown");
+    if (!load.cached) complete = false;
+    if (scopeDiffFailed(load)) return null;
+    const file = load.files.find((f) => f.blob === H);
+    return file ? changedLinesOf(file).add : new Set();
+  });
+
+  /**
+   * For a head line, the base's lines on one side of it that rewrite lines the
+   * reviewed version had on the other, as the since view shows it: a base that
+   * moved and edited a line restores an order as surely as one that moved it.
+   * Lines the pull request adds are left out, its own diff showing those.
+   */
+  const rewrittenAcross = memoAsync(async (file: DiffFileInput) => {
+    const inPr = await addedInPr.get(file.blob ?? ABSENT_BLOB);
+    const runs = changeRuns(file);
+    const across = new Map<number, number[]>();
+    /** The added lines of `to` that lines removed in `from` went into. */
+    const landed = (from: ChangeRun | undefined, to: ChangeRun | undefined): number[] => {
+      if (!from || !to || from.removed.length === 0) return [];
+      const added = to.added.filter(({ line }) => !inPr?.has(line));
+      if (added.length === 0) return [];
+      const texts = added.map(({ text }) => text);
+      const dropped = droppedLines(from.removed, texts);
+      const carried = from.removed.filter((text, i) => !isStructural(text) && !dropped.has(i));
+      if (carried.length === 0) return [];
+      const unrelated = droppedLines(texts, carried, 0);
+      return added
+        .filter(({ text }, i) => !isStructural(text) && !unrelated.has(i))
+        .map(({ line }) => line);
+    };
+    return (n: number): number[] => {
+      const next = runs.findIndex((run) => run.after >= n);
+      const at = next < 0 ? runs.length : next;
+      let lines = across.get(at);
+      if (!lines) {
+        const [above, below] = [runs[at - 1], runs[at]];
+        lines = [...landed(above, below), ...landed(below, above)];
+        across.set(at, lines);
+      }
+      return lines;
+    };
+  });
+
   /**
    * For a head line the reviewed version held: the lines head takes from
    * before the review that stood on its other side when reviewed. Putting two
@@ -759,23 +845,34 @@ const compute = async (
       fromOld.status === "same" ||
       (fromOld.status === "mapped" &&
         !fromOld.hunks.some((h) => n >= h.toStart && n < h.toStart + h.toCount));
-    let moved: { at: number; places: number[] }[] | undefined;
+    const moved = (
+      inView ? [...inView] : lines.map((_, i) => i + 1).filter((x) => !lineIn(toReviewed, x))
+    ).flatMap((at) => {
+      const places = isOld(at) ? reviewed.get(lines[at - 1] ?? "") : undefined;
+      return places ? [{ at, first: places[0]!, last: places.at(-1)! }] : [];
+    });
+    const ascending = (xs: number[]): number[] => xs.toSorted((x, y) => x - y);
+    const ats = ascending(moved.map(({ at }) => at));
+    const firsts = ascending(moved.map(({ first }) => first));
+    const lasts = ascending(moved.map(({ last }) => last));
+    // Keyed by all the answer depends on, so that the lines of a block that
+    // moved whole share one list instead of each holding a copy.
+    const crossed = new Map<string, number[]>();
     return (n) => {
-      const text = lines[n - 1] ?? "";
-      // A blank line has no place of its own to lose.
-      if (text.trim() === "") return [];
       const held = lineIn(toReviewed, n);
-      const was = held === null ? (reviewed.get(text) ?? []) : [held];
-      moved ??= (
-        inView ? [...inView] : lines.map((_, i) => i + 1).filter((x) => !lineIn(toReviewed, x))
-      ).flatMap((at) => {
-        const other = lines[at - 1] ?? "";
-        const places = other.trim() === "" || !isOld(at) ? undefined : reviewed.get(other);
-        return places ? [{ at, places }] : [];
-      });
-      return moved
-        .filter(({ at, places }) => places.some((p) => was.some((w) => (at < n ? p > w : p < w))))
-        .map(({ at }) => at);
+      const was = held === null ? (reviewed.get(lines[n - 1] ?? "") ?? []) : [held];
+      if (moved.length === 0 || was.length === 0) return [];
+      // Places ascend, so their ends tell whether any pair is crossed.
+      const [first, last] = [was[0]!, was.at(-1)!];
+      const key = `${countBelow(ats, n)} ${countBelow(lasts, first + 1)} ${countBelow(firsts, last)}`;
+      let across = crossed.get(key);
+      if (!across) {
+        across = moved
+          .filter((x) => (x.at < n ? x.last > first : x.first < last))
+          .map(({ at }) => at);
+        crossed.set(key, across);
+      }
+      return across;
     };
   };
 
@@ -806,6 +903,7 @@ const compute = async (
     const isShown = (n: number): boolean => (inView ? inView.has(n) : isNew(n));
     const shownCopies = new Map<string, number[]>();
     const swapped = await swappedAround(maps, m, H, inView);
+    const across = inView && right ? await rewrittenAcross.get(right.file) : null;
     return back.map((n) => {
       if (isNew(n) && isShown(n)) return [n];
       const text = lines[n - 1] ?? "";
@@ -825,7 +923,7 @@ const compute = async (
       if (around.length > 0) return around;
       // Nothing shown: with the reviewed version itself on the view's left, the
       // line was there. With the base's changes on it too, that is not known.
-      return isNew(n) && !exact ? [n] : [];
+      return isNew(n) && !exact ? [n] : (across?.(n) ?? []);
     });
   };
 
@@ -1164,6 +1262,9 @@ const compute = async (
       return dropped.has(it.line - hunk.fromStart);
     };
 
+    /** `everyCovered` for the lines an item asks for; the items of one moved block share a list. */
+    const askedCovered = memoAsync(everyCovered);
+
     // An item whose blob git cannot read raises nothing (§5.1). Items that
     // clear are kept aside: a line one of whose duplicates cleared is not
     // listed (changed-since-noise spec §2).
@@ -1178,7 +1279,7 @@ const compute = async (
     for (const it of items) {
       if (it.kind === "undone") {
         if ((await linesOf(H)) === null) continue;
-        if (await everyCovered(it.now)) cleared.push(it);
+        if (askedCovered.now(it.now) ?? (await askedCovered.get(it.now))) cleared.push(it);
         else standing.push(it);
         continue;
       }

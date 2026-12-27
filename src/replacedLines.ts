@@ -19,7 +19,7 @@ const wordsOf = (line: string): string[] =>
 
 /**
  * The indices of `gone` lines that `arrived` has nothing for. A line is
- * carried over when more than half its words are among the arrived ones, each
+ * carried over when more than `share` of its words are among the arrived ones, each
  * arrived word standing in once, so a wrapped or joined line still counts.
  * New lines merely being there replace nothing: a check removed beside an
  * unrelated addition is dropped. A structural line is never dropped on its own.
@@ -27,6 +27,7 @@ const wordsOf = (line: string): string[] =>
 export const droppedLines = (
   gone: readonly string[],
   arrived: readonly string[],
+  share = 0.5,
 ): ReadonlySet<number> => {
   const left = new Map<string, number>();
   for (const word of arrived.flatMap(wordsOf)) left.set(word, (left.get(word) ?? 0) + 1);
@@ -49,7 +50,7 @@ export const droppedLines = (
   const dropped = new Set<number>();
   for (const { at, words } of lines) {
     const carried = carriedOf(words);
-    if (carried.length * 2 <= words.length) dropped.add(at);
+    if (carried.length <= words.length * share) dropped.add(at);
     else for (const word of carried) left.set(word, left.get(word)! - 1);
   }
   return dropped;
