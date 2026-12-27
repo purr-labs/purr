@@ -5710,9 +5710,9 @@ export interface AiPlace {
 
 /**
  * How a turn ended: the model finished, the reader stopped it, nobody was watching, it reached
- * a limit, or it failed.
+ * a limit, it failed, or purr itself ended.
  */
-export type AiOutcome = "done" | "stopped" | "unwatched" | "limit" | "failed";
+export type AiOutcome = "done" | "stopped" | "unwatched" | "limit" | "failed" | "cut";
 
 /**
  * One NDJSON record of a turn's stream. `seq` rises within the turn, and `?after=` follows on
