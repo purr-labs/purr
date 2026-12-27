@@ -254,6 +254,7 @@ describe("Help content", () => {
     expect(RULES).toEqual([
       "Reviewing a line counts in every view.",
       'When a push removes or undoes something you reviewed, All changes lists it under "changed since review" until you review that change.',
+      "Lines a push removed after you reviewed them show folded where the code was; Removed hides and shows them.",
       "u undoes your last review action; press it again to go further back.",
     ]);
   });

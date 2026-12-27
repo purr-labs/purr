@@ -18,6 +18,7 @@ import {
   type DisplayRow,
   type FileRemovals,
   type ShownSpot,
+  spotCount,
 } from "./removals.ts";
 
 const ctx = (oldNumber: number, newNumber: number): DiffLine => ({
@@ -231,6 +232,19 @@ describe("placeRemovals", () => {
     expect(here.map((spot) => ids([spot]))).toEqual([["x", "y"], ["z"]]);
     expect(here.map((spot) => spot.owned)).toEqual([true, false]);
     expect(new Set(here.map((spot) => spot.key)).size).toBe(2);
+  });
+
+  it("counts a file's spots without its hunks", () => {
+    expect(
+      spotCount([
+        item("x", place(R(12), L(13))),
+        item("y", place(R(12), L(13))),
+        item("z", place(R(12), null)),
+        item("w", place(R(31), null)),
+        item("not removed", place(R(33), null), { kind: "check" }),
+      ]),
+    ).toBe(3);
+    expect(spotCount([])).toBe(0);
   });
 });
 

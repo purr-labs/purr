@@ -13,6 +13,7 @@ import {
   type RefObject,
 } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import type { DiffHunk, RemovalItem, RemovedTextPayload } from "@purr/api-types";
 
 import {
@@ -23,6 +24,7 @@ import {
   removalRowsSignature,
   removedLineKey,
   removedLinesText,
+  spotCount,
   type FileRemovals,
   type RemovalKey,
   type RemovalRow,
@@ -71,6 +73,32 @@ export const useShowsRemovedLines = (path: string | null): boolean => {
   );
   const { items } = useFileRemovals(path ?? "", isShown);
   return items.some(({ kind }) => kind === "removed");
+};
+
+/** By file, how many folded lines its diff has for code taken away since its review, if any. */
+export const useSpotCounts = (): ReadonlyMap<string, number> => {
+  const entries = useSession().data?.summary.changedSinceReview;
+  const counts = useMemo(() => {
+    const byPath = new Map<string, number>();
+    for (const { headPath, items } of entries ?? []) {
+      const spots = spotCount(items);
+      if (headPath !== null && spots > 0) byPath.set(headPath, spots);
+    }
+    return byPath;
+  }, [entries]);
+  const shown = useUi(
+    useShallow((state) =>
+      state.scope === "head"
+        ? [...counts.keys()].filter(
+            (path) => showsSource(state, path) && showsRemovals(state, path),
+          )
+        : [],
+    ),
+  );
+  return useMemo(
+    () => new Map(shown.map((path) => [path, counts.get(path) ?? 0])),
+    [shown, counts],
+  );
 };
 
 const NO_KEYS: ReadonlySet<string> = new Set();

@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement, Profiler, type ReactElement, type ReactNode } from "react";
-import type { BlobPayload, DiffResponse, ReviewPayload, SessionPayload } from "@purr/api-types";
+import type {
+  BlobPayload,
+  DiffResponse,
+  RemovalItem,
+  ReviewPayload,
+  SessionPayload,
+} from "@purr/api-types";
 
 import { moveFile, pickFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, SECTION_HEAD_ATTRIBUTE, type PanelLayout } from "../lib/panels.ts";
@@ -11,10 +17,11 @@ import { beginNav, openRequest, resetNav } from "../navTransaction.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { diffBodyHeight } from "../lib/sectionEstimate.ts";
 import { runLineComment, runLineNote } from "../lib/commandPalette.ts";
-import { MIN_SECTION_HEIGHT } from "../lib/sectionVirtualizer.ts";
+import { MIN_SECTION_HEIGHT, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import {
   checkAnnotationsKey,
   diffKey,
+  diffShapeQuery,
   marksKey,
   marksPrefix,
   movesKey,
@@ -44,7 +51,7 @@ import {
   resetUi,
   seedSession,
 } from "../test/fixtures.tsx";
-import { openSplitPanel, setActivePanel, useUi } from "../store.ts";
+import { openSplitPanel, setActivePanel, toggleShowRemoved, useUi } from "../store.ts";
 import { DiffPane, openComposer } from "./DiffPane.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
 import { iconText } from "../test/iconText.ts";
@@ -117,6 +124,48 @@ const folderSession = (): SessionPayload =>
       makeFile("README.md", { additions: 1, deletions: 0 }),
     ],
   });
+
+/** `lines` reviewed lines gone from above `line` of the new file. */
+const removalAt = (id: string, line: number, lines = 1): RemovalItem => ({
+  id,
+  version: `${id}-v1`,
+  kind: "removed",
+  count: lines,
+  left: lines,
+  done: [],
+  firstLine: `${id} says 1`,
+  placements: [
+    {
+      key: `RIGHT:${line}`,
+      above: { side: "RIGHT", line },
+      headLine: line,
+      owner: null,
+      look: [],
+      done: [],
+      left: lines,
+    },
+  ],
+});
+
+/** The folder's session, with what a later push took from its files. */
+const sessionWithRemovals = (removed: Record<string, RemovalItem[]>): SessionPayload => {
+  const session = folderSession();
+  return {
+    ...session,
+    summary: {
+      ...session.summary,
+      changedSinceReview: Object.entries(removed).map(([path, items]) => ({
+        path,
+        headPath: path,
+        status: "changed",
+        lines: items.reduce((sum, item) => sum + item.left, 0),
+        groups: [],
+        fileId: `base:${path}`,
+        items,
+      })),
+    },
+  };
+};
 
 const seedDiff = (path: string): void => {
   const diff = smallDiff(path);
@@ -450,6 +499,73 @@ describe("FolderDiff", () => {
       fetchSpy.mock.calls.filter(([url]) => typeof url === "string" && url.includes("/diff")),
     ).toEqual([]);
   });
+
+  it("shows a section's removed lines among its rows", async () => {
+    renderFolder();
+    act(() =>
+      seedSession(
+        queryClient,
+        fixtureRef,
+        sessionWithRemovals({ "src/widget.ts": [removalAt("gone", 8, 3)] }),
+      ),
+    );
+    await waitFor(() =>
+      expect(sectionFor("src/widget.ts").textContent).toContain(
+        "3 lines you reviewed were removed here",
+      ),
+    );
+    expect(sectionFor("src/other.ts").textContent).not.toContain("removed here");
+  });
+
+  // What the estimate comes from: the file's churn, its shape, or its cached diff.
+  it.each(["churn", "shape", "diff"])(
+    "counts a folded line for each spot in a section that never showed, from its %s",
+    async (source) => {
+      const heightOf = (path: string): number =>
+        Number.parseInt(
+          sectionFor(path).querySelector<HTMLElement>(".file-section-placeholder")!.style.height,
+          10,
+        );
+      renderFolder();
+      const byChurn = heightOf("src/tail.ts");
+      if (source === "shape") {
+        const { queryKey } = diffShapeQuery(fixtureRef, "unbound", "head", "head-sha", true);
+        act(() => {
+          queryClient.setQueryData(queryKey, {
+            files: [{ path: "src/tail.ts", regions: [100, 9, 100, 9], lengths: [18] }],
+          });
+        });
+      }
+      if (source === "diff") {
+        const long = smallDiff("src/tail.ts");
+        long.files[0]!.hunks[0]!.lines.push(
+          ...Array.from({ length: 40 }, (_, i) => ({
+            type: "context",
+            oldNumber: 6 + i,
+            newNumber: 9 + i,
+            text: `line ${9 + i}`,
+          })),
+        );
+        const key = diffKey(fixtureRef, "unbound", "head", "src/tail.ts", 3, true);
+        act(() => {
+          queryClient.setQueryData(key, long);
+        });
+      }
+      if (source !== "churn") {
+        await waitFor(() => expect(heightOf("src/tail.ts")).not.toBe(byChurn));
+      }
+      const before = heightOf("src/tail.ts");
+      const removed = sessionWithRemovals({
+        // Two gone from one place share a line.
+        "src/tail.ts": [removalAt("one", 8, 5), removalAt("two", 8), removalAt("three", 20)],
+      });
+      act(() => seedSession(queryClient, fixtureRef, removed));
+      await waitFor(() => expect(heightOf("src/tail.ts")).toBe(before + 2 * ROW_HEIGHT));
+
+      act(() => toggleShowRemoved());
+      expect(heightOf("src/tail.ts")).toBe(before);
+    },
+  );
 
   // A section's placeholder stands in for its BODY, measured as the body
   // itself by the pane's place keeper (lib/placeKeeper.ts): never the header,

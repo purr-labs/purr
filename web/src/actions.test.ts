@@ -1108,6 +1108,26 @@ describe("implicit viewed sync", () => {
     expect(useUi.getState().toast?.message).toBe("Marked 2 files reviewed");
   });
 
+  it("bulkSetReviewed names the removed lines the check covered", async () => {
+    const summary = makeSession().summary;
+    stubFetch({
+      "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+      "/reviewed/bulk": {
+        summary,
+        syncPaths: [],
+        views: [],
+        transactionId: "t2",
+        blocked: [],
+        removedLines: 4,
+      },
+      "/session": makeSession(),
+    });
+    await bulkSetReviewed(["src/a.ts", "src/b.ts"], true);
+    expect(useUi.getState().toast?.message).toBe(
+      "Marked 2 files reviewed, including 4 removed lines",
+    );
+  });
+
   it("a bulk check whose session re-read fails still offers its Undo", async () => {
     // No /session route: the re-read after the write fails.
     const spy = fakeFetchSpy({

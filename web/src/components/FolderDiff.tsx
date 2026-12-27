@@ -45,6 +45,7 @@ import {
   MIN_SECTION_HEIGHT,
   nearIndices,
   OVERSCAN_PX,
+  ROW_HEIGHT,
   sectionHeightEstimate,
 } from "../lib/sectionVirtualizer.ts";
 import { diffBodyHeight, shapeBodyHeight } from "../lib/sectionEstimate.ts";
@@ -86,6 +87,7 @@ import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { MoveStatusBanner } from "./MoveMarkers.tsx";
 import { NothingToReview } from "./NothingToReview.tsx";
+import { useSpotCounts } from "./RemovalRows.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
 import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
@@ -523,6 +525,7 @@ const FolderDiffInner = ({
     [pr, queryClient, snapshotId, scope, context, hideWhitespace, shapes],
   );
   const diffArrivals = useDiffArrivals(pr, snapshotId);
+  const spotCounts = useSpotCounts();
   const prevEstimatesRef = useRef<ReadonlyMap<string, number>>(new Map());
   const estimates = useMemo(() => {
     const map = new Map<string, number>();
@@ -532,6 +535,8 @@ const FolderDiffInner = ({
         map.set(file.path, gatedSectionEstimate());
         continue;
       }
+      // Neither the diff nor its shape has the lines a later push removed: one folded row a spot.
+      const foldedRows = (spotCounts.get(file.path) ?? 0) * ROW_HEIGHT;
       const sectionChars = wrapChars?.[isOneSidedFile(file.path) ? "oneSided" : "twoSided"] ?? null;
       const cached = pr
         ? queryClient
@@ -543,7 +548,7 @@ const FolderDiffInner = ({
       if (cached) {
         map.set(
           file.path,
-          Math.max(MIN_SECTION_HEIGHT, diffBodyHeight(cached, view, sectionChars)),
+          Math.max(MIN_SECTION_HEIGHT, diffBodyHeight(cached, view, sectionChars) + foldedRows),
         );
         continue;
       }
@@ -551,11 +556,14 @@ const FolderDiffInner = ({
       if (shape) {
         map.set(
           file.path,
-          Math.max(MIN_SECTION_HEIGHT, shapeBodyHeight(shape, context, view, sectionChars)),
+          Math.max(
+            MIN_SECTION_HEIGHT,
+            shapeBodyHeight(shape, context, view, sectionChars) + foldedRows,
+          ),
         );
         continue;
       }
-      map.set(file.path, sectionHeightEstimate(file, false));
+      map.set(file.path, sectionHeightEstimate(file, false) + foldedRows);
     }
     const prev = prevEstimatesRef.current;
     if (map.size === prev.size) {
@@ -584,6 +592,7 @@ const FolderDiffInner = ({
     queryClient,
     diffArrivals,
     isOneSidedFile,
+    spotCounts,
   ]);
 
   const sectionIds = useMemo(() => {

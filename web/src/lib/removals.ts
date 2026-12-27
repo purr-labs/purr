@@ -156,6 +156,10 @@ export const allSpots = ({ inHunk, inGap }: FileRemovals): ShownSpot[] => [
   ...[...inGap.values()].flat(),
 ];
 
+/** How many spots `items` have, wherever they are: the folded lines they add to their file. */
+export const spotCount = (items: readonly RemovalItem[]): number =>
+  allSpots(placeRemovals([], "", items)).length;
+
 /** The spots a tick of hunk `hunk` covers: the ones that belong to a changed line of it. */
 export const ownedSpots = ({ inHunk }: FileRemovals, hunk: number): ShownSpot[] =>
   [...(inHunk.get(hunk)?.values() ?? [])].flat().filter(({ owned }) => owned);
