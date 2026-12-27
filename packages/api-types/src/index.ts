@@ -5445,6 +5445,15 @@ export interface MarkChange {
   on: boolean;
 }
 
+/** The GET removed-text response: what a removed item said (`RemovalItem`). */
+export interface RemovedTextPayload {
+  id: string;
+  /** The item's `count` lines. */
+  lines: string[];
+  /** The same lines highlighted, as `HighlightPayload.lines`; null when the file has none. */
+  html: string[] | null;
+}
+
 /** One item of the changed-since signal a write reviews: all of it, one place, or some lines. */
 export interface ItemWrite {
   /** The `fileId` of the item's entry. */
@@ -5744,6 +5753,7 @@ export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
   "GET lines",
   "GET history",
   "GET blob",
+  "GET removed-text",
   "GET highlight",
   "POST highlight/bulk",
   "GET symbols",

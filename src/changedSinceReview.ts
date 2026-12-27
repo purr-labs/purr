@@ -1503,6 +1503,37 @@ export const removalsOf = async (
   return computed?.runs ?? null;
 };
 
+/** Where a removed item's lines are read: a run of a blob, and a commit and path that hold it. */
+export interface RemovedTextSource {
+  blob: string;
+  start: number;
+  count: number;
+  at: { rev: string; path: string } | null;
+}
+
+/** The source of the removal `id` of the signal as it is now; null when no such removal stands. */
+export const removedTextSource = async (
+  session: Session,
+  id: string,
+): Promise<RemovedTextSource | null> => {
+  const { entries } = await changedSinceReview(session);
+  const fileId = entries.find(({ items }) => items.some((item) => item.id === id))?.fileId;
+  if (fileId === undefined) return null;
+  const file = (await removalsOf(session, session.state.marks, new Set([fileId])))?.get(fileId);
+  const run = file?.runs.find(({ item }) => item.id === id);
+  if (!run || run.item.kind === "back" || run.item.kind === "check") return null;
+  const { blob, start } = run.source;
+  // The blob is one some review read, not always the review of the item's own lines.
+  const commits = new Set(session.pr.commits.map((c) => c.oid));
+  const read = session.state.marks.find((m) => m.newBlob === blob && commits.has(m.markedAt));
+  return {
+    blob,
+    start,
+    count: run.item.count,
+    at: read?.path === undefined ? null : { rev: read.markedAt, path: read.path },
+  };
+};
+
 const rowsOf = (side: Side, lines: number[]): { side: Side; start: number; end: number }[] =>
   mergeIntervals(lines.map((n): [number, number] => [n, n])).map(([start, end]) => ({
     side,
