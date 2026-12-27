@@ -42,6 +42,8 @@ export const parseRemovalKey = (key: string): ParsedRemovalKey | null => {
   return line ? { kind: "line", id: line[1]!, at: line[2]!, line: Number(line[3]) } : null;
 };
 
+export const isRemovalKey = (key: string): key is RemovalKey => parseRemovalKey(key) !== null;
+
 /** The key of the line of the diff that the row `key` is at: a removal's is the one it goes above. */
 export const codeKeyOf = (key: string): string => parseRemovalKey(key)?.at ?? key;
 

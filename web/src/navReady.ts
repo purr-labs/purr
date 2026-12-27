@@ -4,7 +4,12 @@ import { queryClient } from "./queryClient.ts";
 // revisions. Data that is invalidated, mid-refresh, a placeholder, failed or
 // at other revisions is not ready, and is never read as "nothing left".
 
-import type { DiffResponse, FileView, MarksPayload } from "@purr/api-types";
+import type {
+  ChangedSinceReviewEntry,
+  DiffResponse,
+  FileView,
+  MarksPayload,
+} from "@purr/api-types";
 
 import { ApiError } from "./api.ts";
 import { effectiveView, isMarkdownFilename } from "./lib/diff.ts";
@@ -12,7 +17,8 @@ import { isInflight, refreshKey, whenSettled } from "./lib/inflight.ts";
 import { buildMarkdownDiff, buildRenderedNavModel } from "./lib/markdownDiff.ts";
 import { composeMarks, pendingFor } from "./lib/pendingReview.ts";
 import { reviewModel } from "./lib/reviewModels.ts";
-import { effectiveCoverage, rowOrder, targetKeys } from "./lib/reviewProgress.ts";
+import { placeRemovals, spotOfKey } from "./lib/removals.ts";
+import { effectiveCoverage, removalRows, rowOrder, targetKeys } from "./lib/reviewProgress.ts";
 import type { FileData } from "./lib/reviewNav.ts";
 import { fetchedScopeQuery, isFetchedScope } from "./lib/scope.ts";
 import { prBlobQuery } from "./queries/blob.ts";
@@ -135,7 +141,12 @@ const fileOf = (diff: DiffResponse, file: FileView) =>
  * verdict they were derived under: a held `n` walks the same files press after
  * press, and the derivation (split pairing included) is the walk's real cost.
  */
-const derived = new WeakMap<DiffResponse, WeakMap<MarksPayload, Map<string, FileData>>>();
+const derived = new WeakMap<
+  DiffResponse,
+  WeakMap<MarksPayload, Map<string, { items: RemovedItems; data: FileData }>>
+>();
+
+type RemovedItems = ChangedSinceReviewEntry["items"] | undefined;
 
 const diffDefOf = (i: NavInputs, path: string) => {
   const session = queryClient.getQueryData(sessionQuery(i.pr).queryKey);
@@ -143,8 +154,15 @@ const diffDefOf = (i: NavInputs, path: string) => {
   return diffQuery(i.pr, snapshotId, i.scope, path, i.context, i.hideWhitespace);
 };
 
-/** One file's navigation data, if every piece of it is ready now. */
-export const fileData = (i: NavInputs, file: FileView): FileData => {
+/**
+ * One file's navigation data, if every piece of it is ready now. `removed` is what its rows show a
+ * later push took away, if they do.
+ */
+export const fileData = (
+  i: NavInputs,
+  file: FileView,
+  removed?: Pick<ChangedSinceReviewEntry, "fileId" | "items">,
+): FileData => {
   const diff = freshDiff(diffDefOf(i, file.path));
   const stored = freshMarks(i.pr, i.scope);
   if (!diff || !stored) return { state: "unloaded" };
@@ -167,10 +185,10 @@ export const fileData = (i: NavInputs, file: FileView): FileData => {
     : "raw";
   const key = `${i.view}|${mdMode}|${file.path}|${String(file.reviewed)}`;
   const hit = byKey.get(key);
-  if (hit) return hit;
-  const result = deriveFileData(i, file, diff, marks);
+  if (hit && hit.items === removed?.items) return hit.data;
+  const result = deriveFileData(i, file, diff, marks, removed);
   // Only a ready answer is worth keeping: an unready one is retried.
-  if (result.state === "ready") byKey.set(key, result);
+  if (result.state === "ready") byKey.set(key, { items: removed?.items, data: result });
   return result;
 };
 
@@ -179,10 +197,11 @@ const deriveFileData = (
   file: FileView,
   diff: DiffResponse,
   marks: MarksPayload,
+  removed?: Pick<ChangedSinceReviewEntry, "fileId" | "items">,
 ): FileData => {
   const shown = fileOf(diff, file);
-  if (!shown) {
-    // The diff has no rows for the file at all: hide-whitespace emptied it.
+  // The diff has no rows for the file at all: hide-whitespace emptied it.
+  if (!shown && !removed) {
     return { state: "ready", rows: [], targets: [], whitespaceOnly: diff.whitespaceOnly };
   }
   const coverage = effectiveCoverage({
@@ -190,9 +209,20 @@ const deriveFileData = (
     marks,
     fileReviewed: file.reviewed,
     path: file.path,
-    hunks: shown.hunks,
+    hunks: shown?.hunks ?? [],
   });
   if (coverage.state !== "ready") return { state: "unloaded" };
+
+  if (!shown || removed) {
+    const rowsOf = shown ?? { hunks: [] };
+    const placed = placeRemovals(rowsOf.hunks, removed?.fileId ?? "", removed?.items ?? []);
+    return {
+      state: "ready",
+      ...removalRows(rowsOf, i.view, placed, coverage.coverage),
+      whitespaceOnly: diff.whitespaceOnly,
+      spotOf: (key) => spotOfKey(placed, key)?.key,
+    };
+  }
 
   if (
     isMarkdownFilename(file.path) &&

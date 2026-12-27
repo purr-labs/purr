@@ -2,6 +2,8 @@
 // files in sidebar order. No DOM, store or queries — the controller in
 // actions.ts supplies each file's facts and data and lands on the answer.
 
+import { codeKeyOf, isRemovalKey } from "./removals.ts";
+
 /** One file of the view, as the server and the client's own queued writes describe it. */
 export interface NavFile {
   path: string;
@@ -11,8 +13,12 @@ export interface NavFile {
   lineless: boolean;
   /** Behind "Load diff" and not loaded: a file target, never fetched. */
   gated: boolean;
-  /** Reviewed lines a later push took away still stand out. */
+  /** A later push's changes to reviewed lines still stand out, and none of the file's rows shows them. */
   outstanding: boolean;
+  /** Its rows have spots a later push took reviewed lines from, so it has rows even if `lineless`. */
+  hasRemovals?: boolean;
+  /** All it has left are such spots, and the view hides them: never a stop. */
+  removedOnly?: boolean;
   /** A marks write for this path is still queued: its rows decide. */
   queued: boolean;
   /** Every change in the file is whitespace: never a stop. */
@@ -29,6 +35,8 @@ export type FileData =
       targets: readonly string[];
       /** Hide-whitespace hid every change the file has. */
       whitespaceOnly: boolean;
+      /** The spot that `key`, a line of removed code, shows under when it is open. */
+      spotOf?: (key: string) => string | undefined;
     }
   | { state: "unloaded" };
 
@@ -42,7 +50,9 @@ export type NavResult =
   | { kind: "line"; path: string; key: string; wrapped: boolean }
   | { kind: "file"; path: string; wrapped: boolean }
   | { kind: "need"; path: string }
-  | { kind: "none"; reason: "reviewed" | "not-shown" | "only" };
+  | { kind: "none"; reason: "reviewed" | "not-shown" | "only" }
+  /** `path` is the first of the `files`. */
+  | { kind: "none"; reason: "removed-only"; files: number; path: string };
 
 const FILE = "FILE";
 
@@ -65,7 +75,7 @@ const fileStop = (rows: number): Stop => ({ key: FILE, at: rows });
 
 /** A file's stops in forward order, by the precedence of spec §2.2. */
 const stopsOf = (file: NavFile, getFile: (path: string) => FileData): Stops => {
-  if (file.nothingToReview) return { kind: "stops", stops: [], hidden: false };
+  if (file.nothingToReview || file.removedOnly) return { kind: "stops", stops: [], hidden: false };
   if (file.queued) {
     const data = getFile(file.path);
     if (data.state !== "ready") return { kind: "need" };
@@ -73,11 +83,13 @@ const stopsOf = (file: NavFile, getFile: (path: string) => FileData): Stops => {
     return { kind: "stops", stops, hidden: stops.length === 0 };
   }
   if (file.reviewed) return { kind: "stops", stops: [], hidden: false };
-  if (file.lineless || file.gated) return { kind: "stops", stops: [fileStop(0)], hidden: false };
+  if (file.gated || (file.lineless && !file.hasRemovals)) {
+    return { kind: "stops", stops: [fileStop(0)], hidden: false };
+  }
   const data = getFile(file.path);
   if (data.state !== "ready") return { kind: "need" };
   const stops = rowStops(data);
-  if (file.outstanding)
+  if (file.outstanding || file.lineless)
     return { kind: "stops", stops: [...stops, fileStop(data.rows.length)], hidden: false };
   if (stops.length > 0) return { kind: "stops", stops, hidden: false };
   if (data.whitespaceOnly) return { kind: "stops", stops: [], hidden: true };
@@ -88,14 +100,41 @@ const stopsOf = (file: NavFile, getFile: (path: string) => FileData): Stops => {
   return { kind: "stops", stops: [fileStop(data.rows.length)], hidden: false };
 };
 
-/** Where `from` sits among a file's rows: a row index, or "after everything" for a file stop. */
-const startIndex = (from: Position, getFile: (path: string) => FileData): number => {
-  if (from.kind !== "row") return Number.POSITIVE_INFINITY;
+/** Where a line that went above the row `key` was: just before it, or before the first row past it. */
+const indexBefore = (rows: readonly string[], key: string): number => {
+  const exact = rows.indexOf(key);
+  if (exact !== -1) return exact - 0.5;
+  const [side, line] = key.split(":");
+  const past = rows.findIndex((row) => {
+    const [rowSide, rowLine] = row.split(":");
+    return rowSide === side && Number(rowLine) > Number(line);
+  });
+  return (past === -1 ? rows.length : past) - 0.5;
+};
+
+/**
+ * Where `from` sits among a file's rows: a row index, one between two rows, or "after everything"
+ * for a file stop. `key` is the stop it stands on.
+ */
+const startOf = (
+  from: Position,
+  getFile: (path: string) => FileData,
+  direction: 1 | -1,
+): { at: number; key: string | null } => {
+  if (from.kind !== "row") return { at: Number.POSITIVE_INFINITY, key: null };
+  const { key } = from;
   const data = getFile(from.path);
-  if (data.state !== "ready") return -1;
-  const i = data.rows.indexOf(from.key);
+  if (data.state !== "ready") return { at: -1, key };
+  const at = data.rows.indexOf(key);
+  if (at !== -1) return { at, key };
   // A vanished row: before the file's first row.
-  return i === -1 ? -1 : i;
+  if (!isRemovalKey(key)) return { at: -1, key };
+  const spot = data.spotOf?.(key);
+  const spotAt = spot === undefined ? -1 : data.rows.indexOf(spot);
+  // Among the lines of an open removal: its folded row is behind the reader.
+  if (spotAt !== -1) return { at: spotAt + 0.5, key: direction === 1 ? spot! : null };
+  // Reviewed, and gone with its rows: from where it was.
+  return { at: indexBefore(data.rows, codeKeyOf(key)), key: null };
 };
 
 export const nextTarget = (
@@ -108,12 +147,13 @@ export const nextTarget = (
   if (n === 0) return { kind: "none", reason: "reviewed" };
   const originIndex =
     from.kind === "none" ? -1 : files.findIndex((file) => file.path === from.path);
-  const startAt = startIndex(from, getFile);
+  const { at: startAt, key: startKey } = startOf(from, getFile, direction);
+  const isInclusive = from.kind === "row" && from.inclusive && from.key === startKey;
   // A file stop "is" the position when the position is that file target.
   const isStart = (path: string, stop: Stop): boolean =>
     from.kind === "file"
       ? path === from.path && stop.key === FILE
-      : from.kind === "row" && path === from.path && stop.key === from.key;
+      : from.kind === "row" && path === from.path && stop.key === startKey;
 
   let hidden = false;
   let sawStart = false;
@@ -129,7 +169,7 @@ export const nextTarget = (
     for (const stop of ordered) {
       if (isStart(file.path, stop)) {
         sawStart = true;
-        if (!(from.kind === "row" && from.inclusive)) continue;
+        if (!isInclusive) continue;
       }
       if (part === "all") return stop;
       // Position within the origin file: rows by index, FILE after every row.
@@ -138,9 +178,9 @@ export const nextTarget = (
         // From a file target: every row stop is "before" it going forward, "after" it going back.
         after = stop.key === FILE ? false : direction === -1;
       } else if (direction === 1) {
-        after = from.kind === "row" && from.inclusive ? stop.at >= startAt : stop.at > startAt;
+        after = isInclusive ? stop.at >= startAt : stop.at > startAt;
       } else {
-        after = from.kind === "row" && from.inclusive ? stop.at <= startAt : stop.at < startAt;
+        after = isInclusive ? stop.at <= startAt : stop.at < startAt;
       }
       if (part === "after" ? after : !after) return stop;
     }
@@ -185,5 +225,10 @@ export const nextTarget = (
     if (wrapHit) return wrapHit;
   }
   if (sawStart) return { kind: "none", reason: "only" };
+  const removedOnly = files.filter((file) => file.removedOnly);
+  const [first] = removedOnly;
+  if (first) {
+    return { kind: "none", reason: "removed-only", files: removedOnly.length, path: first.path };
+  }
   return { kind: "none", reason: hidden ? "not-shown" : "reviewed" };
 };

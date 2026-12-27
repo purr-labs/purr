@@ -14,7 +14,13 @@ import type {
 } from "@purr/api-types";
 
 import type { WhitespaceMarks } from "./blockDiff.ts";
-import { linesLeft, type ShownSpot } from "./removals.ts";
+import {
+  linesLeft,
+  placedInPairs,
+  type FileRemovals,
+  type PlacedSpots,
+  type ShownSpot,
+} from "./removals.ts";
 import { effectiveView, splitPairs, whitespaceMarks } from "./diff.ts";
 
 /** A file's covered line numbers: new-side numbers of additions, old-side of deletions. */
@@ -311,37 +317,75 @@ const rowKey = (l: DiffLine): string | null => {
   return null;
 };
 
+type RowsFile = Pick<DiffFile, "hunks"> & Partial<Pick<DiffFile, "whitespace">>;
+
+/** A hunk's rows as the view shows them, each by its lines' keys. Split: a pair's LEFT, then its RIGHT. */
+const hunkRows = (
+  { lines }: DiffHunk,
+  view: "unified" | "split",
+  whitespace: WhitespaceMarks,
+  placed?: PlacedSpots,
+): { keys: string[][]; spots?: PlacedSpots } => {
+  if (view === "unified") {
+    return {
+      keys: lines.map((line) => [rowKey(line)].filter((key) => key !== null)),
+      spots: placed,
+    };
+  }
+  const pairs = splitPairs(lines, whitespace);
+  return {
+    keys: pairs.map(({ left, right }) => [
+      ...(left && left.oldNumber !== null ? [`LEFT:${String(left.oldNumber)}`] : []),
+      ...(right && right.newNumber !== null ? [`RIGHT:${String(right.newNumber)}`] : []),
+    ]),
+    spots: placed && placedInPairs(lines, pairs, placed),
+  };
+};
+
 /**
  * Every displayed row a reader's place can sit on, in display order: context
  * rows included, so a start on any row (a context line, a covered line) has a
  * position among the targets. Unified: one key per line. Split: each pair's
  * LEFT row, then its RIGHT row.
  */
-export const rowOrder = (
-  file: Pick<DiffFile, "hunks"> & Partial<Pick<DiffFile, "whitespace">>,
-  view: "unified" | "split",
-): string[] => {
+export const rowOrder = (file: RowsFile, view: "unified" | "split"): string[] => {
   const effective = effectiveView(view, file);
-  const out: string[] = [];
-  if (effective === "unified") {
-    for (const h of file.hunks) {
-      for (const l of h.lines) {
-        const key = rowKey(l);
-        if (key !== null) out.push(key);
-      }
-    }
-    return out;
-  }
   const whitespace = whitespaceMarks({ whitespace: file.whitespace });
-  for (const h of file.hunks) {
-    for (const pair of splitPairs(h.lines, whitespace)) {
-      if (pair.left && pair.left.oldNumber !== null)
-        out.push(`LEFT:${String(pair.left.oldNumber)}`);
-      if (pair.right && pair.right.newNumber !== null)
-        out.push(`RIGHT:${String(pair.right.newNumber)}`);
+  return file.hunks.flatMap((hunk) => hunkRows(hunk, effective, whitespace).keys.flat());
+};
+
+/**
+ * `rowOrder` and `targetKeys` with the spots a later push took code from among them, each a stop
+ * while it has lines left. One right beside a line still to review, in a hunk whose tick covers
+ * both, is reached with that line.
+ */
+export const removalRows = (
+  file: RowsFile,
+  view: "unified" | "split",
+  { inHunk, inGap }: FileRemovals,
+  coverage: Coverage,
+): { rows: string[]; targets: string[] } => {
+  const effective = effectiveView(view, file);
+  const whitespace = whitespaceMarks({ whitespace: file.whitespace });
+  const isTarget = new Set(targetKeys(file, coverage, view));
+  const rows: string[] = [];
+  const addSpots = (spots: readonly ShownSpot[] = [], beside: readonly string[] = []): void => {
+    const isReachedBeside = beside.some((key) => isTarget.has(key));
+    for (const spot of spots) {
+      rows.push(spot.key);
+      if (linesLeft(spot) > 0 && !(spot.owned && isReachedBeside)) isTarget.add(spot.key);
     }
-  }
-  return out;
+  };
+  file.hunks.forEach((hunk, index) => {
+    addSpots(inGap.get(index));
+    const { keys, spots } = hunkRows(hunk, effective, whitespace, inHunk.get(index));
+    for (let row = 0; row <= keys.length; row++) {
+      addSpots(spots?.get(row), [...(keys[row - 1] ?? []), ...(keys[row] ?? [])]);
+      rows.push(...(keys[row] ?? []));
+    }
+  });
+  addSpots(inGap.get(file.hunks.length));
+  return { rows, targets: rows.filter((key) => isTarget.has(key)) };
 };
 
 /** A file's unreviewed changed lines as `SIDE:number` keys, in displayed order. */

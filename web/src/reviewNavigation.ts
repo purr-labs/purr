@@ -4,13 +4,14 @@ import { queryClient } from "./queryClient.ts";
 // (navTransaction.ts) over ready data (navReady.ts) and the pure walk
 // (lib/reviewNav.ts). Landing goes through the existing jump plumbing.
 
-import type { DiffHunk, FileView, Side } from "@purr/api-types";
+import type { ChangedSinceReviewEntry, DiffHunk, FileView, Side } from "@purr/api-types";
 
 import {
   expandAncestors,
   focusCommitFileLine,
   getSessionNow,
   navOrderFiles,
+  openRemovedLines,
   returnToPrReview,
   selectCommitFile,
   selectFile,
@@ -31,7 +32,7 @@ import { isGated } from "./lib/largeDiff.ts";
 import { isInflight, refreshKey } from "./lib/inflight.ts";
 import { effectiveCoverage, hunkTargets } from "./lib/reviewProgress.ts";
 import { placeRows } from "./lib/panels.ts";
-import type { RemovalKey } from "./lib/removals.ts";
+import { codeKeyOf, isRemovalKey, type RemovalKey } from "./lib/removals.ts";
 import { nextTarget, type NavFile, type NavResult, type Position } from "./lib/reviewNav.ts";
 import { activePanelId, capturePlace, paneApi, paneKey, recordVisit } from "./navRegistry.ts";
 import {
@@ -67,6 +68,8 @@ import {
   setActivePanel,
   setActivePanelLocation,
   setActivePanelPath,
+  showsRemovals,
+  showsSource,
   toast,
   useUi,
   type NavCursor,
@@ -130,22 +133,54 @@ const inputs = (): NavInputs | null => {
   };
 };
 
+/** What a later push took from each file since its review, where the view's rows have a place for it. */
+const removalEntries = (scope: string): ReadonlyMap<string, ChangedSinceReviewEntry> => {
+  const entries = scope === "head" ? getSessionNow()?.summary.changedSinceReview : undefined;
+  const state = useUi.getState();
+  return new Map(
+    entries?.flatMap((entry) =>
+      entry.headPath !== null && removedLeft(entry) > 0 && showsSource(state, entry.headPath)
+        ? [[entry.headPath, entry] as const]
+        : [],
+    ),
+  );
+};
+
+const removedLeft = ({ items }: ChangedSinceReviewEntry): number =>
+  items.reduce((sum, { kind, left }) => sum + (kind === "removed" ? left : 0), 0);
+
 const toNavFile = (
   file: FileView,
   queued: ReadonlySet<string>,
   loaded: ReadonlySet<string>,
-): NavFile => ({
-  path: file.path,
-  reviewed: file.reviewed,
-  lineless: file.lineless === true,
-  gated: isGated(file, loaded),
-  outstanding: (file.coverage?.outstanding ?? 0) > 0,
-  queued: queued.has(file.path),
-  nothingToReview: file.nothingToReview === true,
-});
+  removed: ChangedSinceReviewEntry | undefined,
+): NavFile => {
+  const { covered = 0, total = 0, outstanding = 0 } = file.coverage ?? {};
+  const isLineless = file.lineless === true;
+  const isElsewhere = outstanding > (removed ? removedLeft(removed) : 0);
+  const hasRemovals = removed !== undefined && showsRemovals(useUi.getState(), file.path);
+  return {
+    path: file.path,
+    reviewed: file.reviewed,
+    lineless: isLineless,
+    gated: isGated(file, loaded),
+    outstanding: isElsewhere,
+    hasRemovals,
+    // A lineless file is itself something to review.
+    removedOnly: removed && !hasRemovals && !isElsewhere && !isLineless && covered === total,
+    queued: queued.has(file.path),
+    nothingToReview: file.nothingToReview === true,
+  };
+};
 
-/** The view's files in navigation order, with each one's facts. */
-const navFiles = (i: NavInputs): { files: FileView[]; nav: NavFile[] } => {
+/** The view's files in navigation order, with each one's facts, and the removals their rows show. */
+const navFiles = (
+  i: NavInputs,
+): {
+  files: FileView[];
+  nav: NavFile[];
+  removals: ReadonlyMap<string, ChangedSinceReviewEntry>;
+} => {
   const files = navOrderFiles();
   // Files a pending line write in this view touches: their rows decide
   // (spec §2.2). A pending file check is already in `reviewed`, composed on
@@ -156,7 +191,13 @@ const navFiles = (i: NavInputs): { files: FileView[]; nav: NavFile[] } => {
     ),
   );
   const loaded = useUi.getState().loadedLargeDiffs;
-  return { files, nav: files.map((file) => toNavFile(file, queued, loaded)) };
+  const removals = removalEntries(i.scope);
+  const nav = files.map((file) => toNavFile(file, queued, loaded, removals.get(file.path)));
+  return {
+    files,
+    nav,
+    removals: new Map([...removals].filter(([path]) => showsRemovals(useUi.getState(), path))),
+  };
 };
 
 /**
@@ -197,6 +238,16 @@ const startPosition = (captured?: Place | null): Position => {
         inclusive: false,
       };
     }
+    // Reviewed since the reader went to it, a removal is gone with its row: from where it was,
+    // while that is on screen.
+    const focused = state.focusLine;
+    if (
+      focused !== null &&
+      isRemovalKey(focused) &&
+      placeRows(context).some(({ key: row }) => row === codeKeyOf(focused))
+    ) {
+      return { kind: "row", path: state.path, key: focused, inclusive: false };
+    }
     const first = placeRows(context)[0];
     if (first) {
       return {
@@ -222,6 +273,7 @@ export type NavTarget =
 
 const targetOf = (result: Extract<NavResult, { kind: "line" | "file" }>): NavTarget => {
   if (result.kind === "file") return { kind: "file", path: result.path };
+  if (isRemovalKey(result.key)) return { kind: "removal", path: result.path, key: result.key };
   const [side, line] = result.key.split(":");
   return {
     kind: "line",
@@ -561,6 +613,21 @@ const NONE_TOASTS = {
   only: "This is the only unreviewed change",
 } as const;
 
+/** Nothing is left but lines the view hides: Show goes to the first of them. */
+const toastRemovedOnly = ({ files, path }: Extract<NavResult, { reason: "removed-only" }>): void =>
+  toast(
+    files === 1
+      ? "1 file left has removed lines only"
+      : `${files} files left have removed lines only`,
+    {
+      label: "Show",
+      run: () => {
+        const entry = removalEntries("head").get(path);
+        if (entry) openRemovedLines(entry);
+      },
+    },
+  );
+
 /** At most this many restarts when the data under a navigation changes (spec §3.3). */
 const MAX_RESTARTS = 2;
 
@@ -582,7 +649,7 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
     let result: NavResult | null = null;
     let restart = false;
     for (;;) {
-      const { files, nav } = navFiles(i);
+      const { files, nav, removals } = navFiles(i);
       const byPath = new Map(files.map((file) => [file.path, file]));
       // Where the walk starts is read once per pass: a capture measures the pane.
       const from = startPosition(tx.departure);
@@ -591,7 +658,7 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
           nav,
           (path) => {
             const file = byPath.get(path);
-            return file ? fileData(i, file) : { state: "unloaded" };
+            return file ? fileData(i, file, removals.get(path)) : { state: "unloaded" };
           },
           from,
           direction,
@@ -631,7 +698,8 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
     }
     if (!result) return "failed";
     if (result.kind === "none") {
-      toast(NONE_TOASTS[result.reason]);
+      if (result.reason === "removed-only") toastRemovedOnly(result);
+      else toast(NONE_TOASTS[result.reason]);
       return "failed";
     }
     if (result.wrapped) {

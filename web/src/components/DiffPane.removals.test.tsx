@@ -43,7 +43,7 @@ import {
   makeSession,
   resetUi,
 } from "../test/fixtures.tsx";
-import { toggleCurrentHunkReviewed } from "../actions.ts";
+import { openRemovedLines, toggleCurrentHunkReviewed } from "../actions.ts";
 import { runLineComment, runLineNote } from "../lib/commandPalette.ts";
 import { resetPendingReview } from "../lib/pendingReview.ts";
 import { queryClient } from "../queryClient.ts";
@@ -316,7 +316,12 @@ const frames = async (count: number): Promise<void> => {
 const open = async (
   shown: RemovalItem[],
   scope = "head",
-  { marks = emptyMarks, on }: { marks?: MarksPayload; on?: QueryClient } = {},
+  {
+    marks = emptyMarks,
+    on,
+    diff = DIFF,
+    panelId,
+  }: { marks?: MarksPayload; on?: QueryClient; diff?: DiffResponse; panelId?: string } = {},
 ): Promise<void> => {
   items = shown;
   client =
@@ -340,12 +345,12 @@ const open = async (
   client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, marks);
   client.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
   for (const hidden of [true, false]) {
-    client.setQueryData(diffKey(fixtureRef, "unbound", scope, PATH, 3, hidden), DIFF);
+    client.setQueryData(diffKey(fixtureRef, "unbound", scope, PATH, 3, hidden), diff);
   }
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  render(<DiffPane />, { wrapper });
+  render(<DiffPane panelId={panelId} />, { wrapper });
   pane = document.querySelector<HTMLElement>(".diff")!;
   Object.defineProperty(pane, "clientHeight", { configurable: true, value: PANE.height });
   Object.defineProperty(pane, "clientWidth", { configurable: true, value: PANE.width });
@@ -692,6 +697,37 @@ describe("the reader's line", () => {
     act(() => setGestureActiveForTesting(false));
     await frames(8);
     expect(removedLines()).toHaveLength(100);
+  });
+});
+
+describe("in a file with no rows of its own", () => {
+  const hiddenOnly: DiffResponse = { ...DIFF, whitespaceOnly: true, files: [] };
+  const renamedOnly: DiffResponse = {
+    ...DIFF,
+    files: [{ ...DIFF.files[0]!, status: "renamed", oldPath: "src/old.ts", hunks: [] }],
+  };
+
+  it.each([
+    ["Only whitespace changes (hidden)", hiddenOnly],
+    ["File renamed without changes", renamedOnly],
+  ])("they show under what else there is to say: %s", async (note, diff) => {
+    const panelId = useUi.getState().panels.active;
+    await open([removal("many", 3, above(62))], "head", { diff, panelId });
+    expect(screen.getByText(note)).toBeTruthy();
+    expect(heads()).toHaveLength(1);
+    await click(heads()[0]!);
+    expect(removedLines()).toHaveLength(3);
+    act(() => toggleShowRemoved());
+    await frames(4);
+    expect(screen.getByText(note)).toBeTruthy();
+    expect(heads()).toEqual([]);
+    // A link to them brings them back, and lands.
+    const [entry] = sessionWith(items).summary.changedSinceReview;
+    act(() => openRemovedLines(entry!));
+    await frames(8);
+    expect(heads()).toHaveLength(1);
+    expect(useUi.getState().revealRequest).toBeNull();
+    expect(pane.querySelector("tr.removal-spot.focus")).not.toBeNull();
   });
 });
 

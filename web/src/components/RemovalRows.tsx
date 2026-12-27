@@ -39,7 +39,14 @@ import { inRemovedSelection } from "../lib/lineSelection.ts";
 import { MoveLaneAcross } from "./MoveLaneCell.tsx";
 import { lineHtml } from "../lib/useBlobHighlight.ts";
 import { useRemovedTexts, useSession } from "../queries.ts";
-import { focusOnRow, selectRemovedLine, toggleRemoval, useUi } from "../store.ts";
+import {
+  focusOnRow,
+  selectRemovedLine,
+  showsRemovals,
+  showsSource,
+  toggleRemoval,
+  useUi,
+} from "../store.ts";
 
 const NO_ITEMS: readonly RemovalItem[] = [];
 
@@ -51,6 +58,19 @@ export const useFileRemovals = (
   const entries = useSession().data?.summary.changedSinceReview;
   const entry = enabled ? entries?.find(({ headPath }) => headPath === path) : undefined;
   return { fileId: entry?.fileId ?? "", items: entry?.items ?? NO_ITEMS };
+};
+
+/** Whether the diff of `path`, as the pane shows it, has rows for code taken away since its review. */
+export const useShowsRemovedLines = (path: string | null): boolean => {
+  const isShown = useUi(
+    (state) =>
+      path !== null &&
+      state.scope === "head" &&
+      showsSource(state, path) &&
+      showsRemovals(state, path),
+  );
+  const { items } = useFileRemovals(path ?? "", isShown);
+  return items.some(({ kind }) => kind === "removed");
 };
 
 const NO_KEYS: ReadonlySet<string> = new Set();

@@ -966,6 +966,7 @@ import {
   RemovalsContext,
   RemovalTableRow,
   useFileRemovals,
+  useShowsRemovedLines,
   useOpenRemovals,
   useRemovalsView,
   type RemovalColumns,
@@ -8524,6 +8525,17 @@ const IndentationKeptNote = (): ReactNode => (
   </div>
 );
 
+const RENAMED_ONLY_TEXT = "File renamed without changes";
+const WHITESPACE_ONLY_TEXT = "Only whitespace changes (hidden)";
+
+const FileNote = ({ text }: { text: string }): ReactNode => (
+  <PlaceBlock>
+    <div data-scope-context-banner="" className={scopeContextBannerRecipe()} role="note">
+      <span>{text}</span>
+    </div>
+  </PlaceBlock>
+);
+
 export const ModeChangedNote = ({
   oldMode,
   newMode,
@@ -8912,6 +8924,7 @@ const DiffFileContent = ({
   isPlaceholderData,
   targetAnchor,
   loading,
+  showsRemovedLines = false,
   session,
   noteGroups,
   marksPayload,
@@ -8943,6 +8956,8 @@ const DiffFileContent = ({
   isPlaceholderData: boolean;
   targetAnchor?: string | null;
   loading: ReactNode;
+  /** The rows have code a later push took away among them. */
+  showsRemovedLines?: boolean;
   session?: SessionWithRanges;
   noteGroups: Map<string, NotePayload[]>;
   marksPayload?: MarksPayload;
@@ -8994,7 +9009,17 @@ const DiffFileContent = ({
     </PlaceBlock>
   ) : null;
 
-  if (activeFile.status === "renamed" && !activeFile.binary && activeFile.hunks.length === 0) {
+  const isPureRename =
+    activeFile.status === "renamed" && !activeFile.binary && activeFile.hunks.length === 0;
+  // Said above the removals, where they are the only rows.
+  const noRowsNote =
+    !showsRemovedLines || activeFile.hunks.length > 0 ? null : isPureRename ? (
+      <FileNote text={RENAMED_ONLY_TEXT} />
+    ) : activeFile.whitespace === "hidden" ? (
+      <FileNote text={WHITESPACE_ONLY_TEXT} />
+    ) : null;
+
+  if (isPureRename && !showsRemovedLines) {
     if (isMarkdown && markdownMode === "rendered") {
       return (
         <BlameGutterContext.Provider value={blameGutter}>
@@ -9076,7 +9101,7 @@ const DiffFileContent = ({
         )}
         <EmptyState>
           <Text size="body" tone="muted">
-            File renamed without changes
+            {RENAMED_ONLY_TEXT}
           </Text>
         </EmptyState>
       </PlacementsProvider>
@@ -9324,6 +9349,7 @@ const DiffFileContent = ({
                       </PlaceBlock>
                     )}
                     {modeChangedNote}
+                    {noRowsNote}
                     {moveStatusBanner}
                     {fileThreads}
                     {(isSvg || isMarkdown || (isMermaid && mermaidMode !== "rendered")) &&
@@ -9603,6 +9629,28 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
   );
 });
 
+/** The file that hiding whitespace leaves no row of, and so no entry in its diff. */
+const fileWithoutRows = (
+  session: SessionWithRanges | undefined,
+  scope: string,
+  path: string,
+): DiffFile => {
+  const listed = session ? fileInScope(session, scope, path) : null;
+  return {
+    oldPath: listed?.oldPath ?? path,
+    path: listed?.path ?? path,
+    oldBlob: null,
+    newBlob: listed?.blob ?? null,
+    status: listed?.status ?? "modified",
+    binary: false,
+    hunks: [],
+    displayPath: path,
+    additions: 0,
+    deletions: 0,
+    whitespace: "hidden",
+  };
+};
+
 /**
  * Whether a file with no entry in its diff is still drawn as rows: a Markdown file whose only
  * changes are hidden whitespace, which rendered view draws from its blobs.
@@ -9612,28 +9660,6 @@ const drawsHiddenMarkdown = (
   whitespaceOnly: boolean,
   mode: RenderedDiffViewMode,
 ): boolean => whitespaceOnly && mode === "rendered" && isMarkdownFilename(path);
-
-/** That file, from what the session knows of it: its diff has no entry to draw it from. */
-const hiddenMarkdownFile = (
-  session: SessionWithRanges | undefined,
-  scope: string,
-  path: string,
-): DiffFile => {
-  const sessionFile = session ? fileInScope(session, scope, path) : null;
-  return {
-    oldPath: sessionFile?.oldPath ?? path,
-    path: sessionFile?.path ?? path,
-    oldBlob: null,
-    newBlob: sessionFile?.blob ?? null,
-    status: sessionFile?.status ?? "modified",
-    binary: false,
-    hunks: [],
-    displayPath: path,
-    additions: 0,
-    deletions: 0,
-    whitespace: "hidden",
-  };
-};
 
 /**
  * One file's diff body: the empty/binary/whitespace states plus the actual
@@ -9680,9 +9706,19 @@ export const FileDiffBody = memo(function FileDiffBody({
   // While a new file's diff loads, `diff.data` is the previous file's
   // (keepPreviousData). Rendering that under the new file's header would show
   // the wrong hunks, so mismatched placeholder data never falls back to [0].
-  const file =
+  const listedFile =
     diff.data?.files?.find((entry) => entry.displayPath === path) ??
     (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
+  const scope = useUi((state) => state.scope);
+  // Code a later push took away shows even where the diff has no other row to draw.
+  const showsRemovedLines = useShowsRemovedLines(path);
+  const isWithoutRows =
+    showsRemovedLines && !diff.isPlaceholderData && (diff.data?.whitespaceOnly ?? false);
+  const bareWithRemovals = useMemo(
+    () => (isWithoutRows ? fileWithoutRows(session, scope, path) : null),
+    [isWithoutRows, session, scope, path],
+  );
+  const file = listedFile ?? bareWithRemovals;
   const oneSided = isOneSided(file);
   const effective = effectiveView(view, file);
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
@@ -9708,7 +9744,6 @@ export const FileDiffBody = memo(function FileDiffBody({
   useLayoutEffect(() => {
     if (diff.data !== undefined && !holdRows) shownRows.current = true;
   });
-  const scope = useUi((state) => state.scope);
   // The revs of the diff these rows come from: everything drawn on them (the
   // blame gutter, move markers, placements, highlighting) is read at these,
   // not at the scope's current revs, which a push moves before the diff
@@ -10122,17 +10157,16 @@ export const FileDiffBody = memo(function FileDiffBody({
       </PlacementsProvider>
     );
   }
-  // `file` is only ever from `diff.data`; the second test narrows it for `diffRevs`.
+  // `file` is only ever there with `diff.data`; the second test narrows it for `diffRevs`.
   if (!file || !diff.data) {
     if (diff.data && whitespaceOnly && isMarkdownFilename(path)) {
-      const syntheticMdFile = hiddenMarkdownFile(session, scope, path);
       if (drawsHiddenMarkdown(path, whitespaceOnly, markdownMode)) {
         return (
           <BlameGutterContext.Provider value={blameGutter}>
             <FilePathContext.Provider value={path}>
               <RowRevsContext.Provider value={rowIdentity}>
                 <MarkdownDiffView
-                  file={syntheticMdFile}
+                  file={fileWithoutRows(session, scope, path)}
                   revs={diff.data.revs}
                   source={null}
                   scope={scope}
@@ -10167,7 +10201,7 @@ export const FileDiffBody = memo(function FileDiffBody({
               aria-label="Markdown diff view"
             />
           </div>
-          <EmptyState>Only whitespace changes (hidden)</EmptyState>
+          <EmptyState>{WHITESPACE_ONLY_TEXT}</EmptyState>
         </PlacementsProvider>
       );
     }
@@ -10177,7 +10211,7 @@ export const FileDiffBody = memo(function FileDiffBody({
         {moveStatusBanner}
         {fileThreads}
         <EmptyState>
-          {whitespaceOnly ? "Only whitespace changes (hidden)" : "No textual diff for this file"}
+          {whitespaceOnly ? WHITESPACE_ONLY_TEXT : "No textual diff for this file"}
         </EmptyState>
       </PlacementsProvider>
     );
@@ -10230,6 +10264,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       isPlaceholderData={diff.isPlaceholderData}
       targetAnchor={targetAnchor}
       loading={loading}
+      showsRemovedLines={showsRemovedLines}
       session={session}
       noteGroups={noteGroups}
       marksPayload={marksPayload}
@@ -11306,6 +11341,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     [dir, path, queryClient, session.data?.snapshotId],
   );
 
+  const showsRemovedLines = useShowsRemovedLines(path);
   const handleActivate = useCallback(() => {
     if (panelId && useUi.getState().panels.active !== panelId && dir === null) {
       setActivePanel(panelId);
@@ -11327,7 +11363,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       dir={dir}
       hasContent={hasContent}
       isCollapsed={dir === null && gate.collapsed}
-      hasFileRows={file !== null || drawsHidden}
+      hasFileRows={
+        file !== null || drawsHidden || ((diff.data?.whitespaceOnly ?? false) && showsRemovedLines)
+      }
       isPlaceholderData={diff.isPlaceholderData}
       findDoc={findDoc}
       findReady={findReady}
@@ -11364,7 +11402,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
               <LostNoteForm
                 path={path}
                 fetched={!gate.collapsed}
-                file={file ?? (drawsHidden ? hiddenMarkdownFile(session.data, scope, path) : null)}
+                file={file ?? (drawsHidden ? fileWithoutRows(session.data, scope, path) : null)}
               />
             )}
             <FolderMovesContext.Provider value={movesContextValue}>
