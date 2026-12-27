@@ -106,7 +106,6 @@ interface Row {
 const PR_GATE = {
   activeModal: null,
   drawerOpen: false,
-  searchPanelOpen: false,
   lightboxOpen: false,
   prReady: true,
   hasPr: true,

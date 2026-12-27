@@ -189,6 +189,8 @@ export const SessionContext = createContext<SessionContextValue>(undefined);
 
 const selectSnapshotId = (s: SessionPayload): string => s.snapshotId ?? "unbound";
 
+const selectRepo = (s: SessionPayload): string => s.repo;
+
 /** The repository and head commit a PR's relative images are read at, joined by a NUL. */
 const selectImageBase = (s: SessionPayload): string => `${s.repo}\u0000${s.head}`;
 
@@ -245,6 +247,14 @@ export const useSnapshotId = (
   pr: PrLocated | null,
   options?: { enabled?: boolean },
 ): string | undefined => useSessionSelect(pr, selectSnapshotId, options?.enabled ?? true);
+
+/**
+ * The repository `pr`'s session opened at, the only one its scoped repository routes answer for.
+ * After a rename or transfer that is not `pr.repoPath`, which keeps the name in the locator. Until
+ * the session is known, `pr.repoPath`. Observes the session without fetching it.
+ */
+export const useSessionRepo = (pr: PrTab | null): string | undefined =>
+  useSessionSelect(pr, selectRepo, false) ?? pr?.repoPath;
 
 /**
  * The binding incarnation `pr`'s session (its PR body, say) was read under; undefined until

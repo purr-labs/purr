@@ -36,6 +36,7 @@ import {
   toggleConversation,
   toggleSidebar,
   useUi,
+  toggleSearch,
 } from "../store.ts";
 import { Badge, type BadgeTone, Kbd, Pill, Tooltip } from "@/ui";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
@@ -62,6 +63,7 @@ import { Spinner } from "./Spinner.tsx";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { useActingLogin, useSignInScreen, useWebUrl } from "../queries/auth.ts";
 import { useElsewhere, type ElsewhereNotice } from "../queries/snapshot.ts";
+import { selectSearchOpen } from "../lib/searchTabs.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { isMacDesktopShell } from "../lib/shell.ts";
 import { hasDetails, prLabel, prPagePath, PR_LOADING_LABEL, type PrTab } from "../lib/prRef.ts";
@@ -711,7 +713,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const view = useUi((state) => state.view);
   const inspectorOpen = useUi((state) => state.inspector.open);
   const inspectorTab = useUi((state) => state.inspector.tab);
-  const searchPanelOpen = useUi((state) => state.searchPanelOpen);
+  const searchOpen = useUi(selectSearchOpen);
   const progressMode = useUi((state) => state.progressMode);
   const lastReviewRef = useUi((state) => state.lastReviewRef);
   const tabs = useUi((state) => state.tabs);
@@ -1336,9 +1338,9 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
             type="button"
             data-toggle=""
             className={toolbarBtnRecipe()}
-            aria-pressed={searchPanelOpen}
+            aria-pressed={searchOpen}
             aria-label="Search"
-            onClick={() => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))}
+            onClick={toggleSearch}
           >
             <SearchIcon />
           </button>

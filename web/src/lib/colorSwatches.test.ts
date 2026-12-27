@@ -1,7 +1,7 @@
 import { webUrl } from "@purr/github-refs";
 import { escapeHtmlWithSwatches, scanLineColors } from "@purr/highlight";
 import { describe, expect, it } from "vitest";
-import { resultLineHtml } from "../components/SearchPanel.tsx";
+import { resultLineHtml } from "./searchResults.ts";
 import { markdown, markdownFile } from "../markdown.ts";
 import { buildMarkdownDiff } from "./markdownDiff.ts";
 import { decodeHtmlText, htmlTextLength, markRanges, sliceHtml } from "./markRanges.ts";
@@ -153,7 +153,7 @@ describe("escapeHtmlWithSwatches & Markdown / Diff surfaces", () => {
         "notes.txt",
       ),
     ).toBe(
-      'color: <span class="color-swatch" style="--swatch-color:#ff0055"></span><mark>rgb(255, 0, 85)</mark>;',
+      'color: <span class="color-swatch" style="--swatch-color:#ff0055"></span><mark class="find-match">rgb(255, 0, 85)</mark>;',
     );
     expect(
       resultLineHtml(
@@ -166,7 +166,7 @@ describe("escapeHtmlWithSwatches & Markdown / Diff surfaces", () => {
         },
         "palette.ts",
       ),
-    ).toBe("this.<mark>#f0a</mark> = 1;");
+    ).toBe('this.<mark class="find-match">#f0a</mark> = 1;');
 
     const comment = markdown(
       "Switched `#0969da` to rgba(16, 185, 129, 0.5) in #123456 and [#ff0055](https://example.com) and www.example.com/#10b981",

@@ -64,6 +64,7 @@ import { queryClient } from "../queryClient.ts";
 import { DISCOVERY_HINTS, GUIDE_CARDS, RELEASES, visibleReleases } from "../lib/discovery.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { openExclusiveModal, openHelpTab, setActivePanelPath, useUi } from "../store.ts";
+import { selectSearchOpen } from "../lib/searchTabs.ts";
 import { App } from "../App.tsx";
 import { CommitRail } from "./CommitRail.tsx";
 import { DiffPane } from "./DiffPane.tsx";
@@ -356,12 +357,12 @@ describe("Global bindings", () => {
     expect(useUi.getState().sessionsMenuOpen).toBe(false);
   });
 
-  it("s toggles the search panel", async () => {
+  it("s opens the search panel", async () => {
     covers("s");
     await bootApp();
-    expect(useUi.getState().searchPanelOpen).toBe(false);
+    expect(selectSearchOpen(useUi.getState())).toBe(false);
     fireEvent.keyDown(document.body, { key: "s" });
-    expect(useUi.getState().searchPanelOpen).toBe(true);
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
   });
 
   it("d toggles the conversation pane", async () => {

@@ -464,9 +464,14 @@ with the merge box at the foot of it.
   nearby context (the adjacency is a number you set inline), or the whole
   repo at the PR head (`git grep`). Plain text by default, `/regex/` for
   patterns (repo mode runs git's POSIX ERE; common escapes like `\d` are
-  translated). Results group by file with the match highlighted; Enter or a
-  click jumps to the line — widening the diff context when the target is an
-  unchanged line — and results outside the diff say so instead of dead-ending.
+  translated). It opens in a panel docked below the diff, with a height you can
+  drag; `s` again goes back to its input and Escape closes it. Results group by
+  file on the left. `↑`/`↓` or a click selects one and shows it on the right with
+  the lines around it, while the diff stays where it is; a narrow panel shows
+  the list alone. Enter or a double-click goes to the line, widening the diff
+  context when it is an unchanged one, and a result outside the diff opens as
+  the whole file. `⌘↵` or a ⌘-click opens it in a split. The panel stays open
+  afterwards.
 - Files sort by path (default) or by diff size, in both flat and tree modes;
   the active sort shows a ↑/↓ arrow and clicking it again flips the
   direction. Flat view groups each directory into a single section whatever

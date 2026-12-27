@@ -2,7 +2,6 @@ import {
   createContext,
   Fragment,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -36,7 +35,7 @@ import { retryThreadPlacement } from "../actions.ts";
 import { isMarkdownFilename, isMermaidFilename, isSvgFilename } from "../lib/diff.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { fileInScope } from "../lib/files.ts";
-import { pushDismissible, useDismissible } from "../lib/dismissStack.ts";
+import { useDismissible } from "../lib/dismissStack.ts";
 import { shortcutText } from "../lib/shortcuts.ts";
 import {
   activeExpandedSymbols,
@@ -459,14 +458,10 @@ const HunkAncestorsMenuContent = ({
   triggerRef: React.RefObject<HTMLButtonElement | null>;
   onClose: () => void;
 }): ReactNode => {
-  useEffect(
-    () =>
-      pushDismissible(() => {
-        onClose();
-        triggerRef.current?.focus();
-      }),
-    [onClose, triggerRef],
-  );
+  useDismissible(true, () => {
+    onClose();
+    triggerRef.current?.focus();
+  });
 
   return (
     <MenuPortal>
@@ -602,14 +597,10 @@ const HunkMoreLeavesMenuContent = ({
     return extraExpanded.length > 0 ? [...extraExpanded, ...leaves] : leaves;
   }, [labelPaths, expandedIdSet, newOutline]);
 
-  useEffect(
-    () =>
-      pushDismissible(() => {
-        onClose();
-        triggerRef.current?.focus();
-      }),
-    [onClose, triggerRef],
-  );
+  useDismissible(true, () => {
+    onClose();
+    triggerRef.current?.focus();
+  });
 
   return (
     <MenuPortal>

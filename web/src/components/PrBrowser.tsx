@@ -3227,7 +3227,6 @@ const PrBrowserInner = (): ReactNode => {
       !canRunShortcutScope("browse", event, {
         activeModal: ui.activeModal,
         drawerOpen: ui.drawerOpen,
-        searchPanelOpen: ui.searchPanelOpen,
         lightboxOpen: ui.lightboxImage !== null,
         sessionsMenuOpen: ui.sessionsMenuOpen,
         prReady: false,

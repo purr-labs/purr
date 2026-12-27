@@ -64,7 +64,7 @@ import { Landing } from "./components/Landing.tsx";
 import { PrDock } from "./components/PrDock.tsx";
 import { PrSelector } from "./components/PrSelector.tsx";
 import { SessionTelemetry } from "./components/SessionTelemetry.tsx";
-import { SearchPanel } from "./components/SearchPanel.tsx";
+import { BottomDock } from "./components/BottomDock.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
 import { UsageNoticeDialog } from "./components/UsageNoticeDialog.tsx";
 import {
@@ -93,9 +93,6 @@ import { SignIn } from "./components/SignIn.tsx";
 import { BusyAnnouncer } from "./components/Spinner.tsx";
 import { CommitViewer } from "./components/CommitViewer.tsx";
 
-const LazyRabbitHoleDock = lazy(() =>
-  import("./components/RabbitHole.tsx").then((m) => ({ default: m.RabbitHoleDock })),
-);
 const LazyRabbitHolePeek = lazy(() =>
   import("./components/RabbitHole.tsx").then((m) => ({ default: m.RabbitHolePeek })),
 );
@@ -172,6 +169,9 @@ import {
   toggleSidebar,
   useUi,
   type UiState,
+  closeSearch,
+  dockOccupant,
+  openSearch,
 } from "./store.ts";
 import { hashPrText, resolvePr } from "./queries/resolve.ts";
 import { useTourFollow } from "./tourChange.ts";
@@ -750,7 +750,7 @@ const PR_OR_COMMIT_SHORTCUT_ACTIONS: ReadonlyArray<
   readonly [ShortcutId, () => void | Promise<void>]
 > = [
   ["pr.toggleView", toggleView],
-  ["pr.search", () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))],
+  ["pr.search", () => openSearch()],
   ["pr.focusFileFilter", () => document.getElementById("file-filter")?.focus()],
   ["pr.nextFile", () => moveFile(1)],
   ["pr.prevFile", () => moveFile(-1)],
@@ -877,10 +877,16 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
       }
       // 3. Diff-local transient state (`lineSelection`, `noteForm`, `blamePanelOpen`):
       //    peel first without kicking the Inspector off Inbox/Notes or closing FindBar.
-      if (ui.lineSelection !== null || ui.noteForm !== null || ui.blamePanelOpen) {
+      //    A note form of a trace that search covers can't be seen: it is left as it is.
+      const occupant = dockOccupant(ui);
+      const noteForm =
+        occupant === "search" && ui.noteForm?.panelId === "rabbit-hole" ? null : ui.noteForm;
+      if (ui.lineSelection !== null || noteForm !== null || ui.blamePanelOpen) {
+        // Handled: the find bar's own listener would close it on the same press.
+        event.preventDefault();
         useUi.setState({
           lineSelection: null,
-          noteForm: null,
+          ...(noteForm !== null ? { noteForm: null } : {}),
           blamePanelOpen: false,
         });
         return;
@@ -892,13 +898,21 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
         findController(activePid).close();
         return;
       }
-      // 5. CommitViewer Escape peel: SearchPanel first, then Rabbit Hole dock/peek,
-      //    then pinned snapshot sidebar (never mutating hidden PR inspector/drawer flags).
+      // 5. The bottom dock's visible occupant (Escape inside search never gets here: the panel
+      //    closes itself).
+      if (occupant === "search") {
+        event.preventDefault();
+        closeSearch();
+        return;
+      }
+      if (occupant === "rabbit") {
+        event.preventDefault();
+        closeRabbitHole();
+        return;
+      }
+      // 6. A commit tab: a floating trace, then the pinned snapshot sidebar (never mutating hidden
+      //    PR inspector/drawer flags).
       if (ui.activeCommit !== null) {
-        if (ui.searchPanelOpen) {
-          useUi.setState({ searchPanelOpen: false });
-          return;
-        }
         if (ui.rabbitHole !== null) {
           closeRabbitHole();
           return;
@@ -908,7 +922,7 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
         }
         return;
       }
-      // 6. Rabbit Hole dock/peek peels before Inspector tab reset.
+      // 7. A floating trace peels before the Inspector's tab resets.
       if (
         ui.rabbitHole !== null &&
         effectiveRabbitHolePlacement(ui.rabbitHolePlacement, ui.pr !== null, false) !== "inspector"
@@ -916,14 +930,13 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
         closeRabbitHole();
         return;
       }
-      // 7. PR Inspector sub-tabs (Inbox / Notes / Rabbit Hole -> Conversation) and remaining panel flags.
+      // 8. PR Inspector sub-tabs (Inbox / Notes / Rabbit Hole -> Conversation) and remaining panel flags.
       if (ui.inspector.open && ui.inspector.tab !== "convo") {
         setInspectorTab("convo");
       }
       useUi.setState({
         drawerOpen: false,
         notesPanelOpen: false,
-        searchPanelOpen: false,
         inboxOpen: false,
       });
       return;
@@ -959,11 +972,24 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
       matchesShortcut(event, "pr.changedSymbols") &&
       (ready || gate.inCommitTab) &&
       !signedOut &&
-      (Boolean(target?.closest("[data-symbols-menu]")) || (!typing && !hasBlockingOverlay(gate)))
+      (Boolean(target?.closest("[data-symbols-menu]")) ||
+        (!typing && !target?.closest("[data-search-panel]") && !hasBlockingOverlay(gate)))
     ) {
       if (toggleChangedSymbolsMenu()) {
         event.preventDefault();
       }
+      return;
+    }
+
+    // The panel refuses the review shortcuts, but `s` still goes back to its input.
+    if (
+      !typing &&
+      target?.closest("[data-search-panel]") &&
+      matchesShortcut(event, "pr.search") &&
+      !hasBlockingOverlay(gate)
+    ) {
+      event.preventDefault();
+      openSearch();
       return;
     }
 
@@ -1704,11 +1730,7 @@ const AppView = (): ReactNode => {
         {/* Keyed per PR: each tab gets its own Dockview instance, restored
               from its serialized layout when the tab is (re)activated. */}
         <PrDock key={pr.locator} prKey={pr.locator} />
-        {hasRabbitHole && (
-          <Suspense fallback={null}>
-            <LazyRabbitHoleDock />
-          </Suspense>
-        )}
+        <BottomDock />
       </section>
       {/* The Inspector is PR-level, so it sits OUTSIDE `.content`: the
             dock stays a diff-only surface, and toggling this column never
@@ -1741,7 +1763,6 @@ const AppView = (): ReactNode => {
       {content}
       <Keybar />
       {pr !== null && activeCommit === null && <ReviewBar />}
-      {(pr !== null || activeCommit !== null) && <SearchPanel />}
       {(pr !== null || activeCommit !== null) && hasRabbitHole && (
         <Suspense fallback={null}>
           <LazyRabbitHolePeek />

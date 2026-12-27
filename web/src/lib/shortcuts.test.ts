@@ -48,7 +48,6 @@ const openGate: ShortcutGateSnapshot = {
   signedOut: false,
   activeModal: null,
   drawerOpen: false,
-  searchPanelOpen: false,
   lightboxOpen: false,
   sessionsMenuOpen: false,
   prReady: true,
@@ -452,4 +451,20 @@ describe("shortcut registry & collision infrastructure", () => {
       }),
     ).toThrow(/max 6/);
   });
+});
+
+describe("the docked search panel", () => {
+  it.each(["pr", "prOrCommit", "code", "diff", "diffOrCommit", "definitionPeek"] as const)(
+    "is no place for a %s shortcut",
+    (scope) => {
+      const panel = document.createElement("div");
+      panel.dataset.searchPanel = "";
+      const inside = panel.appendChild(document.createElement("div"));
+      const outside = document.createElement("div");
+      const press = (target: HTMLElement): boolean =>
+        canRunShortcutScope(scope, { ...bare("x"), target }, openGate);
+      expect(press(outside)).toBe(true);
+      expect(press(inside)).toBe(false);
+    },
+  );
 });

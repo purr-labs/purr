@@ -322,7 +322,7 @@ import {
   fileDraftKey,
   focusConversationReply,
   focusOn,
-  lineDraftKey,
+  composerDraftKey,
   loadLargeDiff,
   markSeen,
   onTabClose,
@@ -336,6 +336,7 @@ import {
   draftOf,
   saveDraft,
   saveDraftFor,
+  sayTraceCommentKept,
   setActivePanelLocation,
   setActivePanelPath,
   setCommitActiveSurface,
@@ -357,6 +358,7 @@ import {
 } from "./store.ts";
 import { correspond, findOutlineSymbol, hunkLabel } from "@purr/symbols";
 import { COMMIT_MAIN_PANEL_ID, panelModelPath } from "./lib/reviewModels.ts";
+import { commitSearchKey, dropSearches, retargetSearch } from "./lib/searchTabs.ts";
 import { pickFocusedHunkSymbolId } from "./lib/symbolExpand.ts";
 import { commitDetailQuery, repoCommitDetailQuery } from "./queries/commits.ts";
 import { cachedActiveFileSymbols } from "./queries/symbols.ts";
@@ -1126,6 +1128,7 @@ export const openCommitSession = (
   useUi.setState((state) => ({
     activeCommit: commitRef,
     commitTabs: nextCommits,
+    searches: retargetSearch(state.searches, commitRef, { sameView: true }),
     commitBlobPanelId: null,
     commitActiveSurface: "diff",
     lastReviewRef: currentPr ?? state.lastReviewRef,
@@ -1292,6 +1295,7 @@ const replaceActiveCommit = (next: CommitRefPayload & { scope?: ReadScope }): vo
       commitTabs: current
         ? tabs.map((other) => (other.tab === tab ? shown : other))
         : [...tabs, shown],
+      searches: retargetSearch(state.searches, shown),
     };
   });
 };
@@ -1454,6 +1458,7 @@ export const closeCommitSession = (tab: CommitTab): void => {
     return {
       commitTabs: nextCommits,
       activeCommit: nextActive,
+      searches: dropSearches(state.searches, [commitSearchKey(tab.tab)]),
       ...(wasActive
         ? {
             commitBlobPanelId: nextBlob?.id ?? null,
@@ -1557,16 +1562,10 @@ const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
   const composer = state.composer;
   const keepLine =
     composer !== null &&
-    state.drafts[
-      composer.draftKey ??
-        lineDraftKey(
-          composer.path,
-          composer.side,
-          composer.line,
-          composer.startLine,
-          composer.startSide,
-        )
-    ] !== undefined;
+    // The trace starts again at its root in the new scope, so a composer on its rows closes; its
+    // text is a draft.
+    composer.panelId !== "rabbit-hole" &&
+    state.drafts[composerDraftKey(composer)] !== undefined;
   const session = getSession();
   const keepFile =
     state.fileComposerPath !== null &&
@@ -1656,6 +1655,7 @@ export const switchScope = (
   // Selecting the scope you are already in is a no-op, not a re-pick: it must
   // not shuffle inactive panels (or the active file) under the user.
   if (state.scope === scope) return;
+  sayTraceCommentKept();
   // Before the first file pick there is nothing to remember and nothing to
   // resolve against — `useFileBoot` owns the initial selection, including a
   // deep link's own `file=`/`dir=`, and re-resolving here would throw away the
@@ -2964,15 +2964,7 @@ const addCommentTo = async (
     };
   },
 ): Promise<CommentOutcome> => {
-  const targetKey =
-    target?.draftKey ??
-    lineDraftKey(
-      target ? (target.path ?? null) : path,
-      target ? target.side : side,
-      target ? target.line : line,
-      target ? target.startLine : startLine,
-      target ? target.startSide : startSide,
-    );
+  const targetKey = composerDraftKey(target ?? { path, side, line, startLine, startSide });
   try {
     const review = await mutateReview(
       pr,
@@ -3007,9 +2999,7 @@ const addCommentTo = async (
     const closes = settleSentDraft(pr, targetKey, body, () =>
       useUi.setState((state) => {
         const c = state.composer;
-        return c &&
-          (c.draftKey ?? lineDraftKey(c.path, c.side, c.line, c.startLine, c.startSide)) ===
-            targetKey
+        return c && composerDraftKey(c) === targetKey
           ? { composer: null, lineSelection: null }
           : {};
       }),
@@ -3040,6 +3030,7 @@ const addCommentTo = async (
           failedStartLine,
           failedStartSide,
           failedRightStartLine,
+          target?.draftKey,
         ),
     });
     return { posted: false, reason: failureText("Comment failed", error) };
@@ -3082,13 +3073,17 @@ export const addComment = (args: {
   body: string;
   mode?: CommentMode;
   path?: string | null;
+  /** Called by the request that ran, once it posted; never for a call that only joined it. */
+  onSaved?: () => void;
 }): Promise<CommentOutcome> => {
   const pr = activePr();
   // The anchor's file is the supplied target path or the ACTIVE panel's — the same value the request posts.
   const path = args.path ?? useUi.getState().path;
-  return runExclusive(commentKey(pr, path ?? "", args.side, args.line), () =>
-    addCommentTo(pr, path, args),
-  );
+  return runExclusive(commentKey(pr, path ?? "", args.side, args.line), async () => {
+    const outcome = await addCommentTo(pr, path, args);
+    if (outcome.posted) args.onSaved?.();
+    return outcome;
+  });
 };
 
 /**
@@ -3259,13 +3254,7 @@ export const addCommentAt = (
       .then(postAt, (error: unknown) => {
         failureToast("Comment failed", error, {
           label: "Show",
-          key: lineDraftKey(
-            targetPath,
-            target.side,
-            target.line,
-            target.startLine,
-            target.startSide,
-          ),
+          key: composerDraftKey({ ...target, path: targetPath }),
           run: () =>
             void jumpToFailedLineComment(
               pr,
@@ -3276,6 +3265,7 @@ export const addCommentAt = (
               target.startLine,
               target.startSide,
               target.rightStartLine,
+              target.draftKey,
             ),
         });
         return { posted: false, reason: failureText("Comment failed", error) };
@@ -4715,7 +4705,13 @@ export const createNote = (
   line: number,
   name: string,
   note?: string,
-  target?: { path?: string | null; blobSha?: string | null; scope?: string },
+  target?: {
+    path?: string | null;
+    blobSha?: string | null;
+    scope?: string;
+    /** Called by the request that ran, once it saved; never for a call that only joined it. */
+    onSaved?: () => void;
+  },
 ): Promise<void> => {
   const pr = activePr();
   const targetPath = target?.path ?? useUi.getState().path;
@@ -4736,15 +4732,20 @@ export const createNote = (
         return;
       }
       try {
-        await mutateNotes(pr, (suffix) =>
-          post<NotesPayload>(prUrl(pr, `/notes${suffix}`), {
+        // The write can also end without being sent, or with an answer nothing here can show.
+        let saved = false;
+        await mutateNotes(pr, async (suffix) => {
+          const notes = await post<NotesPayload>(prUrl(pr, `/notes${suffix}`), {
             blobSha,
             line,
             side,
             name,
             ...(note ? { note } : {}),
-          }),
-        );
+          });
+          saved = true;
+          return notes;
+        });
+        if (saved) target?.onSaved?.();
         if (isActive(pr)) closeNoteForm();
       } catch (error) {
         toast(`Note failed: ${message(error)}`);
@@ -5378,16 +5379,16 @@ export const jumpToDependencyItem = (item: DependencyChangeItem): void => {
 /* ---------------------------------------------------------------- blame */
 
 /**
- * Every OTHER fixed overlay panel (Notes/Search/Inbox all share the same
+ * Every OTHER fixed overlay panel (Notes/Inbox share the same
  * top-right position, and nothing today closes one when another opens —
  * see NIT (d) on the Blame layer's review). Opening Blame from the gutter
  * is the first of these that's reachable from deep inside the diff itself
  * while any of the others might already be up, so it's the one that closes
  * its siblings rather than stacking on top of them; the pre-existing
- * Notes/Search/Inbox mutual collision is untouched.
+ * Notes/Inbox mutual collision is untouched. Search stays open.
  */
 const closeOtherPanels = (): void => {
-  useUi.setState({ notesPanelOpen: false, searchPanelOpen: false, inboxOpen: false });
+  useUi.setState({ notesPanelOpen: false, inboxOpen: false });
 };
 
 /** Opens the Blame panel on a specific gutter line — the third line-actions
@@ -5476,16 +5477,7 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
   const prTab = pr ? pr.locator : null;
   const parsed = parseDraftKey(key);
   const closedComposer =
-    parsed?.kind === "line" &&
-    state.composer &&
-    (state.composer.draftKey ??
-      lineDraftKey(
-        state.composer.path,
-        state.composer.side,
-        state.composer.line,
-        state.composer.startLine,
-        state.composer.startSide,
-      )) === parsed.key
+    parsed?.kind === "line" && state.composer && composerDraftKey(state.composer) === parsed.key
       ? state.composer
       : null;
   const closedFileComposer =
@@ -5501,11 +5493,7 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
     useUi.setState((current) => {
       if (parsed.kind === "line") {
         const c = current.composer;
-        if (
-          c &&
-          (c.draftKey ?? lineDraftKey(c.path, c.side, c.line, c.startLine, c.startSide)) ===
-            parsed.key
-        ) {
+        if (c && composerDraftKey(c) === parsed.key) {
           return { composer: null, lineSelection: null };
         }
       } else if (parsed.kind === "file") {
@@ -5857,6 +5845,7 @@ export const jumpToFailedLineComment = async (
   startLine?: number,
   startSide?: Side,
   rightStartLine?: number,
+  draftKey?: string,
 ): Promise<void> => {
   const wasActive = isActive(pr);
   if (!wasActive) openTab(pr);
@@ -5879,6 +5868,7 @@ export const jumpToFailedLineComment = async (
               ...(startLine !== undefined ? { startLine } : {}),
               ...(startSide !== undefined ? { startSide } : {}),
               ...(rightStartLine !== undefined ? { rightStartLine } : {}),
+              ...(draftKey !== undefined ? { draftKey } : {}),
             },
             focusLine: `${side}:${line}`,
             lineSelection:
@@ -5955,7 +5945,7 @@ export const jumpToFailedFileComment = (pr: PrTab, path: string): void => {
 };
 
 /**
- * Jumps to a search result: `repo` hits outside the diff open as a blob
+ * Jumps to a search result, leaving search open: `repo` hits outside the diff open as a blob
  * snapshot at `revs.right`; diff hits open in `scope`, widening context
  * transiently for `context` and `repo` rows.
  */
@@ -5968,7 +5958,6 @@ export const jumpToSearchResult = (
   }: { scope: string; revs: { left: string; right: string }; split?: boolean },
 ): void => {
   void jump(() => {
-    useUi.setState({ searchPanelOpen: false });
     if (result.kind === "repo" && result.inDiff !== true) {
       return { kind: "blob", scope, path: result.path, rev: revs.right, line: result.line };
     }
