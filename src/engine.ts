@@ -2178,7 +2178,10 @@ export interface Engine extends HostAnswers {
 
   /** Opens the launch's PR, before the server listens. Rejects when the PR cannot be opened. */
   prepareLaunch(launch: Launch): Promise<LaunchOpened>;
-  /** Starts the outbox replay and the reach refresh: after `prepareLaunch`, before listening. */
+  /**
+   * Starts the outbox replay and the reach refresh: after `prepareLaunch`, before listening.
+   * Nothing once closed, as `listening`.
+   */
   start(): void;
   /** The server listens: the merges left unsettled are followed again. */
   listening(): void;
@@ -2186,7 +2189,10 @@ export interface Engine extends HostAnswers {
   stop(): void;
   /** Ends everything the engine holds. Safe to call again. */
   close(): void;
-  /** Stops following the PRs' ownership and the accounts, once every PR has been released. */
+  /**
+   * Stops following the PRs' ownership and the accounts, and protecting the host's clones, once
+   * every PR has been released.
+   */
   detach(): void;
 
   /** For tests only. */
@@ -2810,7 +2816,7 @@ export const createEngine = async (
   // Asked by storage at each plan and each deletion, so adding it here — before
   // `sessions.open` can run for the very first time, below — is enough for both
   // the routes and `src/launch.ts#launchWeb`'s later, deferred `storage.sweep()`.
-  storage?.addUser({
+  const stopProtectingClones = storage?.addUser({
     protectedDirs: () =>
       new Set([...(sessions.openDirs?.() ?? []), ...protectedCacheDirs(sessions, host)]),
   });
@@ -3736,7 +3742,6 @@ export const createEngine = async (
     account,
     scope: engineScope,
   });
-  /** The Mermaid render frame's document, built once from the web build's frame script. */
   /** The tokens of the asset URLs minted for PRs (`POST …/asset-urls`), this process's own. */
   const assetTokens = createAssetTokens();
   /** Each identity context's camo resolver (`camo.ts`), cached in its scope, built on first use. */
@@ -7917,9 +7922,11 @@ export const createEngine = async (
     }
   };
   let unsubscribeReplay = (): void => {};
+  let closed = false;
 
   /** What runs only once the launch's PR has been opened: replay, then the reach refresh. */
   const start = (): void => {
+    if (closed) return;
     // A fresh acquisition replays the PR's queued entries: a PR whose owner exited is replayed
     // by the next process to take it, even one that stays online.
     replayAcquired = (ledger) => {
@@ -8001,7 +8008,6 @@ export const createEngine = async (
     deviceFlow.dispose();
     inFlightReviewRefreshes.clear();
   };
-  let closed = false;
   // Never leak debounced viewed-sync timers or stale cache maps past the server
   // they were started for (tests close and discard many servers over a run).
   const close = (): void => {
@@ -8094,13 +8100,18 @@ export const createEngine = async (
     servePattern,
     prepareLaunch,
     start,
-    listening: () => mergeOps.start(),
+    listening: () => {
+      if (!closed) mergeOps.start();
+    },
     stop,
     close,
     detach: () => {
       stopAccountChanges();
       stopOwnerReleases();
       stopOwnerAcquires();
+      // Not in the engine's scope, which `close` ends before the PRs are released: until then
+      // their sessions, and the builds that hold them, still use their clones.
+      stopProtectingClones?.();
     },
     test: {
       sessions,

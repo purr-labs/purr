@@ -7,13 +7,20 @@ import { createArtifactService } from "../src/artifacts/service.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { createChangeOperations } from "../src/changeOperations.ts";
 import { createChangeServices } from "../src/changeServices.ts";
-import { createEngine, type Engine, type SharedServices } from "../src/engine.ts";
+import { clonePlaces } from "../src/cloneLayout.ts";
+import {
+  createEngine,
+  type Engine,
+  type EngineOptions,
+  type SharedServices,
+} from "../src/engine.ts";
 import { EventBroker } from "../src/events.ts";
 import { HighlightService } from "../src/highlightService.ts";
 import { createHighlightSides } from "../src/highlightSides.ts";
 import { MoveService } from "../src/moveService.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { changeKey, githubChangeRef, type ChangeRef } from "../src/providers/dispatch.ts";
+import { createStorageJanitor, type StorageUser } from "../src/storage.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -25,7 +32,7 @@ const onGitHub = githubChangeRef("github.com", PR);
 const onGhe = githubChangeRef(GHE, PR);
 
 /** What the process has once, as the server makes it. */
-const sharedServices = (t: TestContext): SharedServices => {
+const sharedServices = (t: TestContext, storage?: SharedServices["storage"]): SharedServices => {
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
   const owners = createPrOwners();
@@ -49,13 +56,18 @@ const sharedServices = (t: TestContext): SharedServices => {
       scope,
     }),
     operations: createChangeOperations({ owners, scope, unresolved: () => false }),
-    storage: undefined,
+    storage,
     localSubjects: {},
   };
 };
 
 /** An engine for `host`, the PRs it was told are let go, and its calls that end something. */
-const engineFor = async (t: TestContext, host: string, shared: SharedServices) => {
+const engineFor = async (
+  t: TestContext,
+  host: string,
+  shared: SharedServices,
+  options: Partial<EngineOptions> = {},
+) => {
   const gh = fakeGitHub(t, { host });
   const engine: Engine = await createEngine(
     {
@@ -64,6 +76,7 @@ const engineFor = async (t: TestContext, host: string, shared: SharedServices) =
       account: gh.account,
       identities: gh.identities,
       reachRefresh: false,
+      ...options,
     },
     shared,
   );
@@ -80,17 +93,23 @@ const engineFor = async (t: TestContext, host: string, shared: SharedServices) =
   });
   return {
     engine,
+    gh,
     dropped,
     pollerStops: t.mock.method(poller, "stop").mock,
     mergeStops: t.mock.method(mergeOps, "stop").mock,
+    mergeStarts: t.mock.method(mergeOps, "start").mock,
   };
 };
 
-const twoHosts = async (t: TestContext) => {
+const ownDirectories = (t: TestContext): void => {
   withEnv(t, {
     PURR_STATE_DIR: tmpDir(t, "purr-engines-state-"),
     PURR_CACHE_DIR: tmpDir(t, "purr-engines-cache-"),
   });
+};
+
+const twoHosts = async (t: TestContext) => {
+  ownDirectories(t);
   const shared = sharedServices(t);
   const github = await engineFor(t, "github.com", shared);
   const ghe = await engineFor(t, GHE, shared);
@@ -148,4 +167,48 @@ void test("stopping an engine ends its polling and leaves its merges to its clos
   assert.equal(github.mergeStops.callCount(), 0);
   github.engine.close();
   assert.equal(github.mergeStops.callCount(), 1);
+});
+
+void test("an engine's clones are left alone until its PRs are let go, and no longer", async (t) => {
+  ownDirectories(t);
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
+  t.after(() => storage.dispose());
+  const users = new Set<StorageUser>();
+  const addUser = storage.addUser.bind(storage);
+  t.mock.method(storage, "addUser", (user: StorageUser) => {
+    const remove = addUser(user);
+    users.add(user);
+    return () => {
+      users.delete(user);
+      remove();
+    };
+  });
+  const { engine } = await engineFor(t, GHE, sharedServices(t, storage));
+  // Its session of the PR is open, or being opened, all along.
+  t.mock.method(engine.test.sessions, "openRefs", () => [PR]);
+  const clone = clonePlaces({ host: GHE, owner: PR.owner, repo: PR.repo }).usual;
+  const leftAlone = (): boolean => [...users].some((user) => user.protectedDirs().has(clone));
+
+  assert.ok(leftAlone());
+  engine.stop();
+  engine.close();
+  assert.ok(leftAlone(), "the PR is let go only after the engine closes");
+  engine.detach();
+  assert.equal(users.size, 0);
+});
+
+void test("an engine that closed starts nothing", async (t) => {
+  ownDirectories(t);
+  const { engine, gh, mergeStarts } = await engineFor(t, "github.com", sharedServices(t), {
+    reachRefresh: true,
+  });
+  const followed = t.mock.method(gh.connectivity, "onTransition");
+  const refreshed = t.mock.method(gh.identities, "onCreated");
+
+  engine.close();
+  engine.start();
+  engine.listening();
+  assert.equal(followed.mock.callCount(), 0, "no replay waits for the connection");
+  assert.equal(refreshed.mock.callCount(), 0, "no reach refresh follows the identities");
+  assert.equal(mergeStarts.callCount(), 0);
 });
