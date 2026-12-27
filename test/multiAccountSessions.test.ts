@@ -36,6 +36,7 @@ import { answerReviews, pullRequest } from "./helpers/multiAccountServer.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
 import { located } from "./helpers/wireKeys.ts";
 import { viewedTarget } from "./helpers/viewedTarget.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 const hubot = { login: "hubot", userId: "U_hubot" };
 
@@ -448,8 +449,11 @@ void test("a discard on a bound session is recorded and reconciled in its identi
   const bound = identitiesOf(server)?.contextFor({ userId: hubot.userId });
   assert.ok(bound);
   const key = "octo/smoke#1";
-  assert.ok(dispatchOf(gh, bound.github).pendingDiscards.has(key), "recorded in hubot's slice");
-  assert.equal(dispatchOf(gh, gh.github).pendingDiscards.has(key), false);
+  assert.ok(
+    dispatchOf(gh, bound.github).pendingDiscards.has(githubKey(key)),
+    "recorded in hubot's slice",
+  );
+  assert.equal(dispatchOf(gh, gh.github).pendingDiscards.has(githubKey(key)), false);
 
   // The cached answer is reconciled against the same slice.
   entry.reviewPayload = unreconciled;

@@ -132,7 +132,7 @@ void test("a server that owns a PR again reads the owed record another owner wro
   // Another owner owes a sync for other.ts.
   const other = createPrOwners();
   t.after(() => other.closeAll());
-  await other.acquire("octo/smoke", 1);
+  await other.forHost("github.com").acquire("octo/smoke", 1);
   const elsewhere = createViewedSync({ github, owns: (k) => other.holds(githubKey(k)) });
   t.after(() => elsewhere.stop());
   await elsewhere.pushViewedChanges(
@@ -145,7 +145,7 @@ void test("a server that owns a PR again reads the owed record another owner wro
   assert.deepEqual(record(), { version: 2, owner: "U_octocat", paths: ["other.ts"] });
 
   // The server owns the PR again: its controller reads the record anew.
-  await owners.acquire("octo/smoke", 1);
+  await owners.forHost("github.com").acquire("octo/smoke", 1);
   served.viewedSync.loadOwed(key);
   assert.equal(served.viewedSync.keepsLocalDecision(key, "other.ts"), true);
 });

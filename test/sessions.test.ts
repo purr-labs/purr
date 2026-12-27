@@ -38,7 +38,7 @@ import type { GitHubSession } from "../src/review.ts";
 import type { PullRequest } from "../src/github.ts";
 import type { ReviewPayload, ReviewThreadPayload } from "@purr/api-types";
 import type { Ledger } from "../src/ledger.ts";
-import { createPrOwners, OwnedElsewhereError } from "../src/prOwners.ts";
+import { createPrOwners, OwnedElsewhereError, type HostOwners } from "../src/prOwners.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { tryLock } from "../src/prLock.ts";
 import * as store from "../src/state.ts";
@@ -66,7 +66,11 @@ beforeEach((t) => {
 });
 
 /** The manager under test, on its own owner registry (a temp state directory, no file locks). */
-const createSessionManager: typeof createManager = (openFn, cache, owners) =>
+const createSessionManager = (
+  openFn: Parameters<typeof createManager>[0],
+  cache?: Parameters<typeof createManager>[1],
+  owners: HostOwners = testOwners().forHost("github.com"),
+): ReturnType<typeof createManager> =>
   createManager(
     async (ref, ledger, previous) => adopt(await openFn(ref, ledger, previous), ledger),
     cache?.load
@@ -81,7 +85,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
           },
         }
       : cache,
-    owners ?? testOwners(),
+    owners,
     {
       capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
@@ -1270,7 +1274,7 @@ void test("a restored session with the default transport forbidden still rereads
     {
       load: (_r, l) => ({ outcome: "restored", session: adopt(rawSession, l), viewerStale: false }),
     },
-    testOwners(),
+    testOwners().forHost("github.com"),
     {
       capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
@@ -1342,7 +1346,7 @@ void test("rebuild carries app scopeDeps with injected connectivity across adopt
         viewerStale: false,
       }),
     },
-    testOwners(),
+    testOwners().forHost("github.com"),
     {
       capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
@@ -1414,7 +1418,7 @@ void test("custom-openFn rebuild with session.deps.connectivity.isOnline() === f
         viewerStale: false,
       }),
     },
-    testOwners(),
+    testOwners().forHost("github.com"),
     { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope: currentGh.scope },
   );
 
@@ -1501,7 +1505,7 @@ void test("open acquires the PR before building, and the session serves the stat
       return fakeSession(ref, ledger);
     },
     undefined,
-    createPrOwners({ tryLock }),
+    createPrOwners({ tryLock }).forHost("github.com"),
   );
   const entry = await manager.open({ owner: "octo", repo: "smoke", number: 1 });
   assert.equal(built?.epoch, 3);
@@ -1522,20 +1526,25 @@ void test("a session restored from the disk cache serves the freshly acquired st
         viewerStale: false,
       }),
     },
-    owners,
+    owners.forHost("github.com"),
   );
   const entry = await manager.open({ owner: "octo", repo: "smoke", number: 1 });
-  assert.equal(entry.session.state, owners.get("octo/smoke", 1)?.state);
+  assert.equal(entry.session.state, owners.forHost("github.com").get("octo/smoke", 1)?.state);
 });
 
 void test("a session built on another ledger is refused, not served", async (t) => {
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
-  const manager = createManager((ref) => fakeSession(ref), undefined, createPrOwners({ tryLock }), {
-    capabilities: PROVIDER_COLUMNS.github,
-    youLogins: () => undefined,
-    github: currentGh.github,
-    connectivity: currentGh.connectivity,
-  });
+  const manager = createManager(
+    (ref) => fakeSession(ref),
+    undefined,
+    createPrOwners({ tryLock }).forHost("github.com"),
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: currentGh.github,
+      connectivity: currentGh.connectivity,
+    },
+  );
   await assert.rejects(
     manager.open({ owner: "octo", repo: "smoke", number: 1 }),
     /built on another ledger/,
@@ -1548,7 +1557,7 @@ void test("a rebuild reuses the PR's ledger", async (t) => {
   const manager = createSessionManager(
     (ref, ledger) => (ledgers.push(ledger), fakeSession(ref, ledger)),
     undefined,
-    createPrOwners({ tryLock }),
+    createPrOwners({ tryLock }).forHost("github.com"),
   );
   const ref = { owner: "octo", repo: "smoke", number: 1 };
   await manager.open(ref);
@@ -1560,12 +1569,12 @@ void test("a rebuild reuses the PR's ledger", async (t) => {
 void test("a PR another process owns fails to open, naming that owner", async (t) => {
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
   const elsewhere = createPrOwners({ tryLock, info: () => ({ port: 4999, cwd: "/elsewhere" }) });
-  await elsewhere.acquire("octo/smoke", 1);
+  await elsewhere.forHost("github.com").acquire("octo/smoke", 1);
   t.after(() => elsewhere.closeAll());
   const manager = createSessionManager(
     (ref, ledger) => fakeSession(ref, ledger),
     undefined,
-    createPrOwners({ tryLock }),
+    createPrOwners({ tryLock }).forHost("github.com"),
   );
   await assert.rejects(
     manager.open({ owner: "octo", repo: "smoke", number: 1 }),
@@ -1582,7 +1591,7 @@ void test("an open attaches its session to the ledger, and a rebuild publishes i
       return fakeSession(ref, ledger);
     },
     undefined,
-    createPrOwners({ tryLock }),
+    createPrOwners({ tryLock }).forHost("github.com"),
   );
   const ref = { owner: "octo", repo: "smoke", number: 1 };
   const opened = await manager.open(ref);
@@ -1622,7 +1631,7 @@ void test("rebuild uses the build's side-read decision", async () => {
       return next;
     },
     undefined,
-    testOwners(),
+    testOwners().forHost("github.com"),
     {
       capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
@@ -1738,7 +1747,7 @@ void test("a saved review answer is narrowed on restore: no pending review where
           reviewPayload: savedReviewWithPending(),
         }),
       },
-      testOwners(),
+      testOwners().forHost("github.com"),
       { capabilities, youLogins: () => undefined, scope: createDisposerScope() },
     );
     const { reviewPayload } = await manager.open(REF);
@@ -1777,7 +1786,7 @@ void test("a saved pull request is mapped again on restore, under the provider's
           return rehomed(saved, ledger);
         },
       },
-      testOwners(),
+      testOwners().forHost("github.com"),
       { capabilities, youLogins: () => undefined, scope: createDisposerScope() },
     );
     return (await manager.open(REF)).session.pr.draft;

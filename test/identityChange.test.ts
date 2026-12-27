@@ -2087,7 +2087,7 @@ void test("M1: an open blocked in warmMergeCommits drops viewer state and sets v
         viewerStale: false,
       }),
     },
-    undefined,
+    testOwners().forHost("github.com"),
     {
       capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
@@ -3428,7 +3428,7 @@ void test("Refresh provenance: switch while merge warming is pending drops viewe
         saved.push({ login: session.viewerLogin, context });
       },
     },
-    testOwners(),
+    testOwners().forHost("github.com"),
     {
       capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
@@ -3478,7 +3478,7 @@ void test("Refresh provenance: switch while swap waits at ledger gate drops view
         saved.push({ login: session.viewerLogin, context });
       },
     },
-    testOwners(),
+    testOwners().forHost("github.com"),
     {
       capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
@@ -3603,7 +3603,7 @@ const crossingHarness = async (t: TestContext) => {
           context,
         ),
     },
-    testOwners(),
+    testOwners().forHost("github.com"),
     {
       capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,

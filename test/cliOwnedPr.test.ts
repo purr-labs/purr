@@ -65,7 +65,7 @@ void test("opening a PR a window owns from the CLI reads it and saves nothing", 
       updatedAt: "2026-09-01T00:09:00Z",
     }),
   );
-  const ledger = await ledgerForCli(createPrOwners({ tryLock }), "octo/smoke", 1);
+  const ledger = await ledgerForCli(createPrOwners({ tryLock }), "octo/smoke", 1, "github.com");
   const session = await openSessionFor({
     capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/smoke",

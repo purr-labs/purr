@@ -172,7 +172,7 @@ void test("an owed Viewed record survives eviction and reopen", async (t) => {
   // This process owns the PR (no session yet); an unmark whose push fails is owed on disk.
   await show(s, 1, [s.ref]);
   await bodyOf<PrActingPayload>(await getActing(s, s.ref));
-  await owners.acquire("octo/smoke", 1);
+  await owners.forHost("github.com").acquire("octo/smoke", 1);
   await viewedSync.pushViewedChanges(
     key,
     viewedTarget("PR_1"),

@@ -7,7 +7,7 @@ const [stateDir = "", repo = "", number = "1"] = process.argv.slice(2);
 process.env.PURR_STATE_DIR = stateDir;
 const owners = createPrOwners();
 try {
-  const ledger = await owners.acquire(repo, Number(number));
+  const ledger = await owners.forHost("github.com").acquire(repo, Number(number));
   console.log(JSON.stringify({ held: true, epoch: ledger.epoch }));
   process.stdin.on("data", (data) => {
     if (String(data).trim() !== "release") return;

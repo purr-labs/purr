@@ -92,7 +92,7 @@ void test("a process without the PR's lock neither writes nor removes its owed-V
   const other = await otherProcessOwns(t, stateDir);
   const owners = createPrOwners();
   t.after(() => owners.closeAll());
-  await assert.rejects(owners.acquire("o/r", 1), OwnedElsewhereError);
+  await assert.rejects(owners.forHost("github.com").acquire("o/r", 1), OwnedElsewhereError);
   const sync = await controller(t, owners);
 
   // Create: nothing lands on disk.
@@ -112,7 +112,7 @@ void test("a process without the PR's lock neither writes nor removes its owed-V
 
   // Once this process owns the PR, the same controller writes and removes it.
   await release(other);
-  await owners.acquire("o/r", 1);
+  await owners.forHost("github.com").acquire("o/r", 1);
   const owner = await controller(t, owners);
   await failPush(owner, "d.ts");
   assert.deepEqual(JSON.parse(readFileSync(recordOf(stateDir), "utf8")).paths, ["d.ts"]);
@@ -124,7 +124,7 @@ void test("an owed-Viewed record survives 60 days offline and the storage sweep"
   const stateDir = useDirs(t);
   const owners = createPrOwners();
   t.after(() => owners.closeAll());
-  await owners.acquire("o/r", 1);
+  await owners.forHost("github.com").acquire("o/r", 1);
   const sync = await controller(t, owners);
   await failPush(sync, "a.ts");
   assert.equal(existsSync(recordOf(stateDir)), true);
@@ -141,7 +141,7 @@ void test("an owed-Viewed record survives 60 days offline and the storage sweep"
   assert.equal(existsSync(recordOf(stateDir)), true, "60 days on, the record stays");
   const next = createPrOwners();
   t.after(() => next.closeAll());
-  await next.acquire("o/r", 1);
+  await next.forHost("github.com").acquire("o/r", 1);
   const restarted = await controller(t, next);
   restarted.loadOwed(KEY);
   assert.equal(restarted.keepsLocalDecision(KEY, "a.ts"), true, "the local unmark still stands");
@@ -178,7 +178,7 @@ void test("a pending Viewed push keeps the PR owned until its failure is owed on
   const stateDir = useDirs(t);
   const owners = createPrOwners();
   t.after(() => owners.closeAll());
-  const ledger = await owners.acquire("o/r", 1);
+  const ledger = await owners.forHost("github.com").acquire("o/r", 1);
   const sync = await controller(t, owners);
   // The server's release hook.
   owners.onRelease(() => sync.released(KEY));
@@ -222,7 +222,7 @@ void test("a process that owns the PR again reads the record another owner wrote
   const syncA = await controller(t, a);
   a.onRelease(() => syncA.released(KEY));
 
-  await a.acquire("o/r", 1);
+  await a.forHost("github.com").acquire("o/r", 1);
   syncA.loadOwed(KEY);
   assert.equal(existsSync(recordOf(stateDir)), false, "nothing owed yet");
   await a.release(githubKey(KEY));
@@ -230,11 +230,11 @@ void test("a process that owns the PR again reads the record another owner wrote
   // Another process owns the PR and owes a sync for b.ts.
   const b = createPrOwners();
   t.after(() => b.closeAll());
-  await b.acquire("o/r", 1);
+  await b.forHost("github.com").acquire("o/r", 1);
   await failPush(await controller(t, b), "b.ts");
   await b.release(githubKey(KEY));
 
-  await a.acquire("o/r", 1);
+  await a.forHost("github.com").acquire("o/r", 1);
   syncA.loadOwed(KEY);
   assert.equal(syncA.keepsLocalDecision(KEY, "b.ts"), true, "b.ts's unmark is protected");
   await failPush(syncA, "c.ts");
@@ -252,7 +252,7 @@ void test("a reconciliation begun under an earlier ownership settles nothing und
   t.after(() => a.closeAll());
   const syncA = await controller(t, a);
   a.onRelease(() => syncA.released(KEY));
-  await a.acquire("o/r", 1);
+  await a.forHost("github.com").acquire("o/r", 1);
   syncA.loadOwed(KEY);
 
   const answer = Promise.withResolvers<void>();
@@ -262,10 +262,10 @@ void test("a reconciliation begun under an earlier ownership settles nothing und
   // Another owner owes x.ts again, then A owns the PR again.
   const b = createPrOwners();
   t.after(() => b.closeAll());
-  await b.acquire("o/r", 1);
+  await b.forHost("github.com").acquire("o/r", 1);
   await failPush(await controller(t, b), "x.ts");
   await b.release(githubKey(KEY));
-  await a.acquire("o/r", 1);
+  await a.forHost("github.com").acquire("o/r", 1);
   syncA.loadOwed(KEY);
 
   answer.resolve();
@@ -285,14 +285,14 @@ void test("owning the PR again resends only what the reloaded record owes, not a
   a.onRelease(() => syncA.released(KEY));
 
   // A fails to unmark a.ts, then lets the PR go.
-  await a.acquire("o/r", 1);
+  await a.forHost("github.com").acquire("o/r", 1);
   await failPush(syncA, "a.ts");
   await a.release(githubKey(KEY));
 
   // B marks a.ts viewed, which settles the owed sync and clears the record.
   const b = createPrOwners();
   t.after(() => b.closeAll());
-  await b.acquire("o/r", 1);
+  await b.forHost("github.com").acquire("o/r", 1);
   const syncB = await controller(t, b);
   syncB.loadOwed(KEY);
   await syncB.pushViewedChanges(
@@ -304,7 +304,7 @@ void test("owning the PR again resends only what the reloaded record owes, not a
   await b.release(githubKey(KEY));
 
   // A owns the PR again and unmarks c.ts: only c.ts goes out.
-  await a.acquire("o/r", 1);
+  await a.forHost("github.com").acquire("o/r", 1);
   syncA.loadOwed(KEY);
   const sent: [string, boolean][] = [];
   await syncA.pushViewedChanges(
@@ -324,7 +324,7 @@ for (const cancel of ["stop", "forget"] as const) {
     const owners = createPrOwners();
     // Not awaited: a held admission must fail the test, not hang its teardown.
     t.after(() => void owners.closeAll());
-    const ledger = await owners.acquire("o/r", 1);
+    const ledger = await owners.forHost("github.com").acquire("o/r", 1);
     const sync = await controller(t, owners);
     const started = Promise.withResolvers<void>();
     const answer = Promise.withResolvers<void>();

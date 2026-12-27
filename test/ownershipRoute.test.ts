@@ -61,7 +61,7 @@ void test("a request for a PR being released answers owner_changed; once release
   const owners = createPrOwners({ tryLock });
   const server = await startPrServer(t, { ...fixture(t), owners });
   assert.equal((await fetch(`${server.pr}/session`)).status, 200);
-  const ledger = owners.get("octo/smoke", 1);
+  const ledger = owners.forHost("github.com").get("octo/smoke", 1);
   assert.ok(ledger);
   const running = ledger.admit(); // a request still being answered
   const releasing = owners.release(ledger.key);
@@ -88,7 +88,7 @@ void test("a note saved after its PR was released is refused and leaves the next
   const owners = createPrOwners({ tryLock });
   const server = await startPrServer(t, { ...fixture(t), owners });
   assert.equal((await fetch(`${server.pr}/session`)).status, 200);
-  const stale = owners.get("octo/smoke", 1)!;
+  const stale = owners.forHost("github.com").get("octo/smoke", 1)!;
   await owners.release(stale.key);
   server.answerOpen();
   assert.equal((await fetch(`${server.pr}/session`)).status, 200);
@@ -143,11 +143,11 @@ void test("a request abandoned while its PR is opening is not left admitted", as
   await asked;
   await new Promise((resolve) => setTimeout(resolve, 50));
   gate.resolve();
-  for (let i = 0; i < 100 && owners.get("octo/smoke", 1) === undefined; i++) {
+  for (let i = 0; i < 100 && owners.forHost("github.com").get("octo/smoke", 1) === undefined; i++) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   // The build (which holds its own admission) finishes, then nothing should be left.
-  const ledger = owners.get("octo/smoke", 1);
+  const ledger = owners.forHost("github.com").get("octo/smoke", 1);
   const admitted = (): number => ledger?.admitted ?? 0;
   for (let i = 0; i < 100 && admitted() > 0; i++) {
     await new Promise((resolve) => setTimeout(resolve, 50));

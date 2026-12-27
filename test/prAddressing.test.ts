@@ -145,7 +145,7 @@ void test("spec §5.3: open session on o/old#7, warm caches; rename o/old -> o/n
 
   const gh = fakeGitHub(t);
   const owners = createPrOwners();
-  const ledger = await owners.acquire("o/old", 7);
+  const ledger = await owners.forHost("github.com").acquire("o/old", 7);
 
   // Warm session caches on o/old#7
   gh.respondWhen(

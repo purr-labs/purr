@@ -658,7 +658,7 @@ void test("a locator this server does not serve is refused with its own status a
 
 void test("the terminal's status opens a registered local change through its provider, and sync refuses it", async (t) => {
   const r = await registered(t);
-  const owners = createPrOwners({ host: "github.com" });
+  const owners = createPrOwners();
   t.after(() => owners.closeAll());
   const deps = {
     github: r.gh.github,
@@ -880,7 +880,7 @@ void test("a provider whose lookup fails answers the request with a 500", async 
 
 void test("the terminal's commands as the CLI calls them, with no local provider, resolve a locator first", async (t) => {
   const r = await registered(t);
-  const owners = createPrOwners({ host: "github.com" });
+  const owners = createPrOwners();
   t.after(() => owners.closeAll());
   // What GitHub is asked to open: stopped there, the argument is what matters.
   const asked: (string | undefined)[] = [];
