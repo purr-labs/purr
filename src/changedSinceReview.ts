@@ -31,12 +31,14 @@ import {
   type RelationTarget,
 } from "./incarnations.ts";
 import {
+  changedLinesOf,
   getBlobLineMap,
   peekBlobLineMap,
   mapLine,
   mapRange,
   mergeIntervals,
   prefetchScopeDiff,
+  scopeDiffFailed,
   scopeDiffLoad,
   scopeRevs,
   unmappedIntervals,
@@ -556,6 +558,8 @@ const compute = async (
     files: DiffFileInput[];
     claimed: Set<string>;
     targets: RelationTarget[];
+    /** Git could not diff it: no files then means nothing about the PR. */
+    failed: boolean;
   }
   const sinceInfoCache = new Map<string, SinceInfo | null>();
   const getSinceInfo = async (rev: string): Promise<SinceInfo | null> => {
@@ -563,11 +567,12 @@ const compute = async (
     if (info !== undefined) return info;
     try {
       const revs = await scopeRevs(session, `since:${rev}`);
-      const { files, cached } = await scopeDiffLoad(session, revs, "shown");
-      if (!cached) complete = false;
+      const load = await scopeDiffLoad(session, revs, "shown");
+      const { files } = load;
+      if (!load.cached) complete = false;
       const claimed = claimedPaths(files);
       const targets = files.map((f) => relationTarget(inc, f, revs, claimed));
-      info = { revs, files, claimed, targets };
+      info = { revs, files, claimed, targets, failed: scopeDiffFailed(load) };
       sinceInfoCache.set(rev, info);
       return info;
     } catch {
@@ -599,7 +604,7 @@ const compute = async (
         recordRelatesAtHead(inc, head, record, target) ? [{ file: info!.files[i]!, target }] : [],
       );
       return {
-        known: info !== null,
+        known: info !== null && !info.failed,
         left: relating.find(({ file }) => (file.oldBlob ?? ABSENT_BLOB) !== ABSENT_BLOB) ?? null,
         right: relating.find(({ file }) => file.status !== "removed") ?? null,
       };
@@ -714,32 +719,35 @@ const compute = async (
     return places;
   });
 
-  /** Whether the since view of `m`'s review shows head line `n` as added, as its own diff has it. */
-  const shownAdded = async (
-    maps: ReturnType<typeof lineMaps>,
-    m: Mark,
-    H: string,
-  ): Promise<(n: number) => boolean> => {
+  const addedIn = new Map<DiffFileInput, ReadonlySet<number>>();
+  /**
+   * The head lines the since view of `m`'s review shows as added, read off the
+   * diff it displays: that is aligned for reading, so git's own line map can
+   * pick other copies of a line, which nobody could then mark. Null when git
+   * could not answer.
+   */
+  const addedInView = async (m: Mark): Promise<ReadonlySet<number> | null> => {
     const { known, right } = await relatingSinceFiles(m);
+    if (!known) return null;
     // A file the view does not list has not changed since the review.
-    if (known && !right) return () => false;
-    // Split into a removal and an add, the add has no left side.
-    const from = known ? (right?.file.oldBlob ?? ABSENT_BLOB) : m.newBlob;
-    if (from === ABSENT_BLOB) return () => true;
-    const map = maps.now(from, H) ?? (await maps.get(from, H));
-    if (map.status !== "mapped") return () => map.status === "absent";
-    return (n) => map.hunks.some((h) => n >= h.toStart && n < h.toStart + h.toCount);
+    if (!right) return new Set();
+    let added = addedIn.get(right.file);
+    if (!added) {
+      added = changedLinesOf(right.file).add;
+      addedIn.set(right.file, added);
+    }
+    return added;
   };
 
   /**
    * Per head line in `back`, the head lines on which its return has to be
    * looked at: none when it did not come back, `m`'s reviewed version having
    * held it already. A line map may pair a line with any of several identical
-   * ones, so a line with copies is judged by the since view instead: every
-   * copy that view shows as added is asked for, since which one came back is
-   * unknown. The view's left side is the reviewed version with the base's
-   * later changes on it, so a copy the base added or moved is not asked for.
-   * Brackets alone are too common for that: only the run around them counts.
+   * ones, so unless the since view shows this very line as added, a line with
+   * copies asks for every copy that view does: which one came back is unknown.
+   * The view's left side is the reviewed version with the base's later changes
+   * on it, so a copy the base added or moved is not asked for. Brackets alone
+   * are too common for that: only the run around them counts.
    */
   const cameBack = async (
     maps: ReturnType<typeof lineMaps>,
@@ -750,26 +758,30 @@ const compute = async (
     if (back.length === 0 || m.newBlob === ABSENT_BLOB) return back.map((n) => [n]);
     const toReviewed = maps.now(H, m.newBlob) ?? (await maps.get(H, m.newBlob));
     const isNew = (n: number): boolean => lineIn(toReviewed, n) === null;
-    if (back.every(isNew)) return back.map((n) => [n]);
     const lines = (await linesOf(H)) ?? [];
     const places = placesOf.now(H) ?? (await placesOf.get(H));
-    let shown: ((n: number) => boolean) | undefined;
-    const added = new Map<string, number[]>();
-    const asked: number[][] = [];
-    for (const n of back) {
+    const inView = await addedInView(m);
+    const { right } = await relatingSinceFiles(m);
+    const exact = inView !== null && right?.file.oldBlob === m.newBlob;
+    const isShown = (n: number): boolean => (inView ? inView.has(n) : isNew(n));
+    const shownCopies = new Map<string, number[]>();
+    return back.map((n) => {
+      if (isNew(n) && isShown(n)) return [n];
       const text = lines[n - 1] ?? "";
-      const structural = isStructural(text);
-      const copies = structural ? [n, ...twinsIn(lines, n)] : (places.get(text) ?? []);
-      if (isNew(n)) asked.push([n]);
-      else if (copies.length < 2) asked.push([]);
+      let copies: number[] | undefined;
+      if (isStructural(text)) copies = [n, ...twinsIn(lines, n)].filter(isShown);
       else {
-        shown ??= await shownAdded(maps, m, H);
-        const now = (structural ? undefined : added.get(text)) ?? copies.filter(shown);
-        if (!structural) added.set(text, now);
-        asked.push(now);
+        copies = shownCopies.get(text);
+        if (!copies) {
+          const all = places.get(text) ?? [];
+          copies = all.length > 1 ? all.filter(isShown) : [];
+          shownCopies.set(text, copies);
+        }
       }
-    }
-    return asked;
+      // Nothing shown: with the reviewed version itself on the view's left, the
+      // line was there. With the base's changes on it too, that is not known.
+      return copies.length === 0 && isNew(n) && !exact ? [n] : copies;
+    });
   };
 
   // Pass 1 (§5.4 step 1): per incarnation, the reviewed lines head took
@@ -1032,22 +1044,35 @@ const compute = async (
       const known = coveredAt.get(n);
       if (known !== undefined) return known;
       let hit = false;
-      const headLines = lineCache.peek(session, H)?.value;
-      const twins = headLines ? twinsIn(headLines, n) : await twinsOf(H, n);
-      search: for (const x of [n, ...(twins ?? [])]) {
-        for (const r of relatedNew) {
-          const map = maps.now(H, r.newBlob) ?? (await maps.get(H, r.newBlob));
-          if (within(r.newRange, lineIn(map, x))) {
-            hit = true;
-            break search;
-          }
+      for (const r of relatedNew) {
+        const map = maps.now(H, r.newBlob) ?? (await maps.get(H, r.newBlob));
+        if (within(r.newRange, lineIn(map, n))) {
+          hit = true;
+          break;
         }
       }
       coveredAt.set(n, hit);
       return hit;
     };
+    /**
+     * Whether `lines` are all reviewed. A diff may pick any line of a run of
+     * identical ones, so a reviewed neighbour stands in for one that is not,
+     * but each for one only: a run needs as many reviewed as are asked for.
+     */
     const everyCovered = async (lines: readonly number[]): Promise<boolean> => {
-      for (const n of lines) if (!(coveredAt.get(n) ?? (await covered(n)))) return false;
+      const asked = new Set(lines);
+      const spent = new Set<number>();
+      for (const n of asked) {
+        if (coveredAt.get(n) ?? (await covered(n))) continue;
+        let standIn: number | undefined;
+        for (const x of (await twinsOf(H, n)) ?? []) {
+          if (asked.has(x) || spent.has(x) || !(coveredAt.get(x) ?? (await covered(x)))) continue;
+          standIn = x;
+          break;
+        }
+        if (standIn === undefined) return false;
+        spent.add(standIn);
+      }
       return true;
     };
     /**
@@ -1201,7 +1226,8 @@ const compute = async (
         );
         const undoneRows = rowsOf(
           "RIGHT",
-          undone.flatMap((it) => it.now),
+          // Copies of one line share their list: each list once.
+          [...new Set(undone.map((it) => it.now))].flat(),
         );
         const viewLeft: number[] = [];
         if (left) {

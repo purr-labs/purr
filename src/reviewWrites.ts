@@ -990,14 +990,14 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
           ...(a.obs ? { nameId: a.obs.id } : {}),
         };
         const goneByBlob = new Map<string, number[]>();
-        const undone: number[] = [];
+        const undone = new Set<number>();
         for (const it of found.items) {
           if (it.kind === "gone") {
             const lines = goneByBlob.get(it.mark.newBlob);
             if (lines) lines.push(it.line);
             else goneByBlob.set(it.mark.newBlob, [it.line]);
           } else {
-            undone.push(...it.now);
+            for (const n of it.now) undone.add(n);
           }
         }
         for (const [blob, lines] of goneByBlob) {
@@ -1013,7 +1013,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
             });
           }
         }
-        for (const range of runs(undone)) {
+        for (const range of runs([...undone])) {
           added.push({
             id: randomUUID(),
             oldBlob: found.H,

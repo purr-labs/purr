@@ -1203,3 +1203,100 @@ void test("copies the base added raise nothing when the file has not changed sin
   );
   assert.deepEqual(rows, []);
 });
+
+void test("copies are asked for where the since view shows them, not where git's map does", async (t) => {
+  const block = (name: string) => Array.from({ length: 20 }, (_, i) => `  ${name}${i};`);
+  const file = (lines: string[]) => lines.map((line) => `${line}\n`).join("");
+  const A = block("a");
+  const B = block("b");
+  const C = block("c");
+  const send = "  send;";
+  const original = file([send, ...A, send, ...B, send, ...C]);
+  const pr = setup(t, "purr-csr-displayed-");
+  const base = pr.commit({ f: original }, "base");
+  // Re-indented as well, which the displayed diff sees through.
+  const a = pr.commit({ f: file([...A, ...B, send, ...C].map((line) => line.trim())) });
+  await pr.check(pr.at([base, a]), "f");
+  const b = pr.commit({ f: original, g: "g\n" });
+  const s = pr.at([base, a, b]);
+  assert.ok((await signalOf(s)).entries.length > 0);
+  await pr.check(s, "f", `since:${a}`);
+  assert.deepEqual((await signalOf(s)).entries, []);
+});
+
+void test("adjacent copies brought back each have to be reviewed", async (t) => {
+  const { s, a, rows } = await restoredRows(t, [
+    "send audit send send",
+    "audit send",
+    "send trace send send done",
+  ]);
+  assert.deepEqual(rows, [right(3, 4)]);
+  for (const [line, listed] of [
+    [3, 1],
+    [4, 0],
+  ] as const) {
+    await applyReviewWrite(s, {
+      scope: `since:${a}`,
+      expectedHead: s.head,
+      changes: [{ path: "f", side: "RIGHT", start: line, end: line, on: true }],
+      mode: "shown",
+    });
+    assert.equal((await signalOf(s)).entries.length, listed);
+  }
+});
+
+void test("a since diff git could not read hides no restored line", async (t) => {
+  const pr = setup(t, "purr-csr-since-fails-");
+  const base = pr.commit({ f: "send\naudit\nsend\n" }, "base");
+  const a = pr.commit({ f: "audit\nsend\n" });
+  await pr.check(pr.at([base, a]), "f");
+  const s = pr.at([base, a, pr.commit({ f: "send\ntrace\nsend\ndone\n" })]);
+  await headShape(s);
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ --unified=1\\ *" });
+  gits.fail();
+  await ensureSignalScopes(s);
+  assert.equal((await changedSinceReview(s)).entries.length, 1);
+  gits.heal();
+  assert.equal((await changedSinceReview(s)).entries.length, 1);
+});
+
+/** Whether a file check in the since view leaves nothing listed for `f`; asserts something was. */
+const clearsInView = async (
+  t: TestContext,
+  versions: readonly [base: string, reviewed: string, head: string],
+): Promise<boolean> => {
+  const { s, a, rows } = await restoredRows(t, versions);
+  assert.ok(rows.length > 0);
+  await applyReviewWrite(s, {
+    scope: `since:${a}`,
+    expectedHead: s.head,
+    changes: [],
+    files: [{ path: "f", reviewed: true }],
+    mode: "shown",
+  });
+  return (await signalOf(s)).entries.length === 0;
+};
+
+// The displayed diff pairs lines for reading, so it and git's line map can
+// call different lines new. What is asked for has to be markable (both found
+// by comparing random files).
+
+void test("a line git's map calls new and the since view shows unchanged is not asked for", async (t) => {
+  // "" is a blank line: git keeps it and moves `three`, the view the reverse.
+  const cleared = await clearsInView(t, [
+    "x one two three  ",
+    "one two  three ",
+    "x one two three  ",
+  ]);
+  assert.equal(cleared, true);
+});
+
+void test("of copies git and the since view pair differently, the ones shown are asked for", async (t) => {
+  const body = "s1 s2 s3 s4 s5";
+  const cleared = await clearsInView(t, [
+    `send;  send; a b send; ${body} t1 t2 t3 }`,
+    ` b send; ${body} new t1 t2 t3 }`,
+    `send;   send; a b ${body} other t1 t2 t3 }`,
+  ]);
+  assert.equal(cleared, true);
+});
