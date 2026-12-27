@@ -182,7 +182,7 @@ export class UnmanagedCloneError extends Error {
 /** Everything `resolveRepoDir` touches, injectable so tests need no git or gh. */
 export interface ResolveDeps {
   cwd: () => string;
-  remoteRepoOf: (dir: string) => string | null | Promise<string | null>;
+  remoteRepoOf: (dir: string, host: string) => string | null | Promise<string | null>;
   savedSessions: () => SessionSummary[];
   exists: (dir: string) => boolean;
   clone: (repo: string, dir: string) => void | Promise<void>;
@@ -241,12 +241,12 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export const resolveRepoDir = async (ref: PrRef, deps: ResolveDeps): Promise<string> => {
   const repo = `${ref.owner}/${ref.repo}`;
   const cwd = deps.cwd();
-  if (sameRepo(await deps.remoteRepoOf(repoGitDir(cwd)), repo)) return cwd;
+  if (sameRepo(await deps.remoteRepoOf(repoGitDir(cwd), deps.host), repo)) return cwd;
   for (const saved of deps.savedSessions()) {
     if (!sameRepo(saved.repo, repo) || !saved.repoPath) continue;
     if (
       deps.exists(saved.repoPath) &&
-      sameRepo(await deps.remoteRepoOf(repoGitDir(saved.repoPath)), repo)
+      sameRepo(await deps.remoteRepoOf(repoGitDir(saved.repoPath), deps.host), repo)
     ) {
       return saved.repoPath;
     }
@@ -324,7 +324,7 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
             `${dir} is not a bare clone purr created — refusing to overwrite`,
           );
         }
-        const remote = await deps.remoteRepoOf(repoGitDir(dir));
+        const remote = await deps.remoteRepoOf(repoGitDir(dir), deps.host);
         if (sameRepo(remote, repo)) return;
         if (remote === null) {
           throw new UnmanagedCloneError(
@@ -613,9 +613,11 @@ export const createOpenFn =
 
     const policy: HistoryPolicy = deepen ? (historyPolicy?.() ?? "after-open") : "eager";
     const eager = policy === "eager";
+    const cloneUrl = (cloneRepo: string): string =>
+      cloneRemoteUrl?.(cloneRepo) ?? git.remoteUrlFor(cloneRepo, host);
     const eagerClone = async (cloneRepo: string, cloneDir: string): Promise<void> => {
       if (!gh) throw new Error("eager clone requires github");
-      const canonicalUrl = cloneRemoteUrl?.(cloneRepo) ?? `https://${host}/${cloneRepo}.git`;
+      const canonicalUrl = cloneUrl(cloneRepo);
       let lease: Lease | null = null;
       try {
         lease = await gh.account.lease();
@@ -651,14 +653,12 @@ export const createOpenFn =
       account: acct,
       scope: ownerScope,
       savedSessions: () => store.listSessions(host),
-      remoteRepoOf: (d) => git.remoteRepoOf(d, host),
       // The fast phase: an empty bare repo (milliseconds) that
       // `fetchPullRequest` then fills with just this PR's commits, instead of
       // the whole repository up front.
       clone: eager
         ? eagerClone
-        : (cloneRepo, cloneDir) =>
-            git.initCacheClone(cloneRepo, cloneDir, cloneRemoteUrl?.(cloneRepo)),
+        : (cloneRepo, cloneDir) => git.initCacheClone(cloneRepo, cloneDir, cloneUrl(cloneRepo)),
       // The cap-only sweep exists for the moment bytes land. Under the shallow
       // path that is when the DEEPEN JOB finishes, not here — an `init` writes
       // a config file and nothing else.

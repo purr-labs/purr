@@ -136,7 +136,7 @@ void test("initCacheClone writes exactly the url without credential helpers, and
 
   // The path remote is laid out as `.../github.com/<owner>/<repo>.git`, so
   // `remoteRepoOf` resolves it exactly as it would a real GitHub url.
-  assert.equal(await remoteRepoOf(dir), `${fixture.owner}/${fixture.repo}`);
+  assert.equal(await remoteRepoOf(dir, "github.com"), `${fixture.owner}/${fixture.repo}`);
 
   // A fresh init is NOT shallow (it is empty) — which is precisely why
   // `depthLimited` cannot just be `isShallowRepository`.

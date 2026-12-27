@@ -532,20 +532,21 @@ void test("cacheCloneAt replaces real purr bare clone when remote is definitely 
   assert.deepEqual(deps.cloned, [`o/r -> ${slotDir}`]);
 });
 
-void test("GH_HOST round-trip: initCacheClone origin is recognized by remoteRepoOf and reused by cacheCloneAt", async (t) => {
-  withEnv(t, { GH_HOST: "ghe.example.com" });
+void test("Enterprise round-trip: initCacheClone origin is recognized by remoteRepoOf and reused by cacheCloneAt", async (t) => {
+  const host = "ghe.example.com";
   const cache = tmpDir(t, "purr-cache-ghe-");
   const slotDir = join(cache, "repos", "myowner", "myrepo");
   mkdirSync(join(cache, "repos", "myowner"), { recursive: true });
 
-  const { initCacheClone, remoteRepoOf } = await import("../src/git.ts");
-  await initCacheClone("myowner/myrepo", slotDir);
+  const { initCacheClone, remoteRepoOf, remoteUrlFor } = await import("../src/git.ts");
+  await initCacheClone("myowner/myrepo", slotDir, remoteUrlFor("myowner/myrepo", host));
 
-  assert.equal(await remoteRepoOf(slotDir), "myowner/myrepo");
+  assert.equal(await remoteRepoOf(slotDir, host), "myowner/myrepo");
 
   const deps = makeDeps({
     exists: (dir) => existsSync(dir),
-    remoteRepoOf: (dir) => remoteRepoOf(dir),
+    host,
+    remoteRepoOf,
   });
 
   await cacheCloneAt(slotDir, "myowner/myrepo", deps);

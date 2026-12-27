@@ -6653,6 +6653,7 @@ export const startServer = async ({
   const buildFileSymbolsPayload = async (
     dir: string,
     {
+      change,
       leftRev,
       rightRev,
       diffFile,
@@ -6661,6 +6662,8 @@ export const startServer = async ({
       knownRevs,
       onFormattingComplete,
     }: {
+      /** Whose cached moves are read. */
+      change: ChangeRef;
       leftRev: string;
       rightRev: string;
       diffFile:
@@ -6729,6 +6732,7 @@ export const startServer = async ({
               baseRev: leftRev,
               headRev: rightRev,
               whitespaceMode,
+              prRef: change,
             },
             { allowIncomplete: true },
           )
@@ -9595,6 +9599,7 @@ export const startServer = async ({
         diff.files.find((f) => f.path === path || f.oldPath === path || f.displayPath === path) ??
         diff.files[0];
       const payload = await buildFileSymbolsPayload(dir, {
+        change,
         leftRev: diff.revs.left === git.EMPTY_TREE_SHA ? "" : diff.revs.left,
         rightRev: diff.revs.right,
         diffFile,
@@ -11203,6 +11208,7 @@ export const startServer = async ({
       }
       const scopeParam = scopes.raw["query.commit"] ?? "head";
       return buildFileSymbolsPayload(entry.session.dir, {
+        change: entry.id,
         leftRev: resolved.left === git.EMPTY_TREE_SHA ? "" : resolved.left,
         rightRev: resolved.right,
         diffFile,
@@ -15239,7 +15245,8 @@ export const startServer = async ({
               const cwd = process.cwd();
               if (
                 (await git.insideRepo()) &&
-                (await git.remoteRepoOf(cwd))?.toLowerCase() === `${owner}/${repo}`
+                (await git.remoteRepoOf(cwd, account.host().host))?.toLowerCase() ===
+                  `${owner}/${repo}`
               ) {
                 selected = cwd;
               } else {

@@ -483,7 +483,7 @@ void test("a cache clone's init starts in GitHub's own directory, local process 
   writeFileSync(join(cache, "repos", "blocked"), "");
   const blocked = join(cache, "repos", "blocked", "widgets");
   await assert.rejects(
-    () => initCacheClone("blocked/widgets", blocked),
+    () => initCacheClone("blocked/widgets", blocked, "https://github.com/blocked/widgets.git"),
     (error: unknown) =>
       error instanceof GitError &&
       error.message.startsWith(`git init -q --bare ${blocked} exited `),

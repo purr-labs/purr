@@ -180,7 +180,7 @@ export interface SessionFileOps {
   renameSync: (oldPath: string, newPath: string) => void;
   unlinkSync: (path: string) => void;
   mkdirSync: (path: string, options: { recursive: boolean }) => void;
-  remoteRepoOf: (dir: string) => string | null | Promise<string | null>;
+  remoteRepoOf: (dir: string, host: string) => string | null | Promise<string | null>;
   hasCommit: (oid: string, dir: string) => boolean | Promise<boolean>;
 }
 
@@ -770,7 +770,7 @@ export const loadSession = async (
   const gitDir = repoGitDir(dir);
 
   try {
-    const remote = await deps.remoteRepoOf(gitDir);
+    const remote = await deps.remoteRepoOf(gitDir, host);
     if (!sameRepo(remote, repo)) {
       return { outcome: "unrestorable", reason: "origin" };
     }

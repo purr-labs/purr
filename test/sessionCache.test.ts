@@ -1668,7 +1668,9 @@ void test("a restored session drops a bot author URL that is not on the configur
     unlinkSync,
     mkdirSync,
     readdirSync,
-    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    // The clone's origin is on the account's host: read for any other, it is no repository.
+    remoteRepoOf: (d, host) =>
+      d === cloneDir && host === "ghe.example:8443" ? "octo/widget" : null,
     hasCommit: () => true,
     owner: { scope: createDisposerScope(), account },
   };
