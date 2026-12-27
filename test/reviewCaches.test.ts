@@ -1313,6 +1313,7 @@ void test("principal change keeps the shared review and drops the viewer review"
     },
   };
   const payload = await reviewPayload(session, false, {
+    pendingDiscards: new Map(),
     capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,

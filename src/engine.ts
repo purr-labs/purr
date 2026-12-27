@@ -694,18 +694,16 @@ export const dropStalePendingComments = (payload: ReviewPayload): ReviewPayload 
 export const PENDING_DISCARD_WINDOW_MS = 30_000;
 
 /**
- * One entry per PR the user has discarded a pending review on — bounded in
- * practice: an entry is pruned by `isRecentPendingDiscard` as soon as it's
- * read past the window, and any actively-reviewed PR is read constantly.
+ * Records that WE just discarded the pending review for `key` (a PR's
+ * `reviewKey`) in `discards`, the discarding identity's own. One entry per
+ * PR — bounded in practice: an entry is pruned by `isRecentPendingDiscard` as
+ * soon as it's read past the window, and any actively-reviewed PR is read
+ * constantly.
  */
-/** Records that WE just discarded the pending review for `key` (a PR's `reviewKey`). */
-// oxlint-disable-next-line purr/no-adhoc-state -- controller: fallback pending comment discards
-const fallbackPendingDiscards = new Map<ChangeKey, number>();
-
 export const recordPendingDiscard = (
   key: ChangeKey,
+  discards: Map<ChangeKey, number>,
   now: number = Date.now(),
-  discards: Map<ChangeKey, number> = fallbackPendingDiscards,
 ): void => {
   discards.set(key, now);
 };
@@ -719,8 +717,8 @@ export const recordPendingDiscard = (
  */
 export const isRecentPendingDiscard = (
   key: ChangeKey,
+  discards: Map<ChangeKey, number>,
   now: number = Date.now(),
-  discards: Map<ChangeKey, number> = fallbackPendingDiscards,
 ): boolean => {
   const at = discards.get(key);
   if (at === undefined) return false;
@@ -740,10 +738,10 @@ export const isRecentPendingDiscard = (
 export const reconcilePendingComments = (
   payload: ReviewPayload,
   key: ChangeKey,
+  discards: Map<ChangeKey, number>,
   now: number = Date.now(),
-  discards: Map<ChangeKey, number> = fallbackPendingDiscards,
 ): ReviewPayload =>
-  isRecentPendingDiscard(key, now, discards) ? dropStalePendingComments(payload) : payload;
+  isRecentPendingDiscard(key, discards, now) ? dropStalePendingComments(payload) : payload;
 
 /**
  * The whole comment picture for a PR, fetched fresh from GitHub — pending
@@ -860,7 +858,8 @@ export const reviewPayload = async (
     github: GitHub;
     connectivity: Connectivity;
     reviews?: ReviewCaches;
-    pendingDiscards?: Map<ChangeKey, number>;
+    /** The reader's own recent discards (see `recordPendingDiscard`). */
+    pendingDiscards: Map<ChangeKey, number>;
     mergeOutbox?: boolean;
     /** The server's signed-in owners (see `offlineReviewPayload`). */
     signedIn: SignedInSet;
@@ -871,7 +870,7 @@ export const reviewPayload = async (
   const gh = deps.github;
   const conn = deps.connectivity;
   const reviews = deps.reviews;
-  const discards = deps.pendingDiscards ?? fallbackPendingDiscards;
+  const discards = deps.pendingDiscards;
   // Known-offline: answer from the fallback immediately rather than spending
   // three gh timeouts per read — the poller (and any other gh call) is the
   // reconnect probe that flips this back.
@@ -929,7 +928,7 @@ export const reviewPayload = async (
     await mergeThreadOriginalCommits(session, payload.threads);
   }
   const reconciled = reconcile
-    ? reconcilePendingComments(payload, reviewKey(session), undefined, discards)
+    ? reconcilePendingComments(payload, reviewKey(session), discards)
     : payload;
   // Outbox entries still waiting (a replay in flight, or kept with a
   // syncError) stay visible as local comments even in a fresh online read.
@@ -5492,7 +5491,6 @@ export const createEngine = async (
           const reconciled = reconcilePendingComments(
             entry.reviewPayload,
             key,
-            undefined,
             servedAs(entry.session).dispatch.pendingDiscards,
           );
           return {
@@ -5849,11 +5847,7 @@ export const createEngine = async (
           // comments if they linger in reviewThreads for a beat (read-after-
           // write lag, observed live) — without this evidence, a later plain GET
           // racing another client's pending review must not strip anything.
-          recordPendingDiscard(
-            reviewKey(session),
-            undefined,
-            servedAs(session).dispatch.pendingDiscards,
-          );
+          recordPendingDiscard(reviewKey(session), servedAs(session).dispatch.pendingDiscards);
           return acknowledgeAndReadReview(entry, ref, lease!, true);
         }),
     },

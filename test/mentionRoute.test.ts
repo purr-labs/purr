@@ -50,6 +50,7 @@ const fakeSession = (
 /** The review read a mention list needs without a server: no outbox rows (no set of owners). */
 const reviewOf = (session: GitHubSession) =>
   reviewPayload(session, false, {
+    pendingDiscards: new Map(),
     capabilities: PROVIDER_COLUMNS.github,
     github: session.deps!.github!,
     connectivity: session.deps!.connectivity!,

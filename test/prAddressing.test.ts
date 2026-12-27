@@ -801,6 +801,7 @@ void test("a session rebuilt after its repository moved serves the new location:
   assert.equal(rebuilt.head, moved);
 
   const payload = await reviewPayload(rebuilt, false, {
+    pendingDiscards: new Map(),
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: { has: () => true },

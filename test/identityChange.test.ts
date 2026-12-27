@@ -2906,6 +2906,7 @@ void test("review caches: generation fence discards payload if account generatio
   gh.github.listTimeline = async () => [];
 
   await reviewPayload(session, false, {
+    pendingDiscards: new Map(),
     capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
@@ -2948,6 +2949,7 @@ void test("review caches: two successive successful reads then offline fallback 
 
   // First read: empty comments
   const first = await reviewPayload(session, false, {
+    pendingDiscards: new Map(),
     capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
@@ -2961,6 +2963,7 @@ void test("review caches: two successive successful reads then offline fallback 
   // Second read: contains a new comment (must overwrite!)
   comments = [conversationComment("IC_123", "new comment")];
   const second = await reviewPayload(session, false, {
+    pendingDiscards: new Map(),
     capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
@@ -3009,6 +3012,7 @@ void test("review caches: a generation change keeps the shared part, clears the 
   gh.github.listTimeline = async () => [];
 
   const adopted = await reviewPayload(session, false, {
+    pendingDiscards: new Map(),
     capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
@@ -3064,6 +3068,7 @@ void test("review caches: close during an outstanding read does not store or thr
   gh.github.listTimeline = async () => [];
 
   await reviewPayload(session, false, {
+    pendingDiscards: new Map(),
     capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,

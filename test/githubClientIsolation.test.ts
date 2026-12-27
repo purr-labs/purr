@@ -303,16 +303,10 @@ void test("isolation: same-PR discards and merges are isolated between two conte
   const dispatchB = getOrCreateAppDispatch(fakeB.github, fakeB.connectivity, { owns: () => true });
 
   // 1. Discards isolation
-  recordPendingDiscard(githubKey("octo/repo#1"), Date.now(), dispatchA.pendingDiscards);
+  recordPendingDiscard(githubKey("octo/repo#1"), dispatchA.pendingDiscards);
 
-  assert.equal(
-    isRecentPendingDiscard(githubKey("octo/repo#1"), Date.now(), dispatchA.pendingDiscards),
-    true,
-  );
-  assert.equal(
-    isRecentPendingDiscard(githubKey("octo/repo#1"), Date.now(), dispatchB.pendingDiscards),
-    false,
-  );
+  assert.equal(isRecentPendingDiscard(githubKey("octo/repo#1"), dispatchA.pendingDiscards), true);
+  assert.equal(isRecentPendingDiscard(githubKey("octo/repo#1"), dispatchB.pendingDiscards), false);
 
   const sampleThread = {
     id: "T1",
@@ -358,7 +352,6 @@ void test("isolation: same-PR discards and merges are isolated between two conte
   const reconciledA = reconcilePendingComments(
     samplePayload,
     githubKey("octo/repo#1"),
-    Date.now(),
     dispatchA.pendingDiscards,
   );
   assert.equal(reconciledA.threads.length, 0);
@@ -367,7 +360,6 @@ void test("isolation: same-PR discards and merges are isolated between two conte
   const reconciledB = reconcilePendingComments(
     samplePayload,
     githubKey("octo/repo#1"),
-    Date.now(),
     dispatchB.pendingDiscards,
   );
   assert.equal(reconciledB.threads.length, 1);
