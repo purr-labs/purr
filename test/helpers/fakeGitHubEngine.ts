@@ -165,6 +165,11 @@ export interface FakeGhOptions {
 }
 
 export interface FakeGitHubEngine extends FakeGh {
+  /**
+   * Takes the network away (`true`) or gives it back: while it is gone every request fails as one
+   * GitHub never answered, whatever rule would match (it is still recorded).
+   */
+  unplug: (gone: boolean) => void;
   httpTransport: (opts: {
     account: Account;
     isCurrent?: (lease: Lease) => boolean;
@@ -479,6 +484,7 @@ export const createFakeGitHubEngine = ({
   const rejectedFingerprints = new Set<string>();
   // oxlint-disable-next-line purr/no-adhoc-state -- test fake: the GraphQL quota a test set
   let graphqlQuota: { trigger: string; allowed: number; left: number | null } | null = null;
+  let unplugged = false;
   let callCounter = 0;
   let inFlight = 0;
 
@@ -556,6 +562,8 @@ export const createFakeGitHubEngine = ({
           authFingerprint,
         };
         recordedRequests.push(recorded);
+
+        if (unplugged) throw new GitHubNetworkError("fake: network error");
 
         if (graphqlQuota !== null && request.endpoint === "graphql") {
           if (graphqlQuota.left === null) {
@@ -927,6 +935,9 @@ export const createFakeGitHubEngine = ({
     },
     rejectToken: (token: string): void => {
       rejectedFingerprints.add(fingerprint(token));
+    },
+    unplug: (gone: boolean): void => {
+      unplugged = gone;
     },
     limitGraphqlAfter: (trigger: string, allowed: number): void => {
       graphqlQuota = { trigger, allowed, left: null };

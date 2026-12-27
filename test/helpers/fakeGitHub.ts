@@ -21,6 +21,8 @@ export type FakeGitHubOptions = FakeGhOptions & {
   connectivity?: Connectivity;
   login?: string;
   host?: string;
+  /** The account's token; `token_<login>` by default. */
+  token?: string;
   secrets?: SecretStore;
   settings?: SettingsStore;
   fetchViewer?: (lease: Lease) => Promise<Viewer>;
@@ -62,6 +64,7 @@ export const fakeGitHub = (t?: TestContext, options: FakeGitHubOptions = {}): Fa
   const account = engine.fakeAccount({
     ...(options.login ? { login: options.login } : {}),
     ...(options.host ? { host: options.host } : {}),
+    ...(options.token ? { token: options.token } : {}),
     secrets: options.secrets,
     settings: options.settings,
     fetchViewer: options.fetchViewer,

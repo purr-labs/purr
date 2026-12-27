@@ -246,7 +246,7 @@ export const prReadAnswer = (
   number: number,
   headOid: string,
   author = "author",
-  options?: { isPrivate?: boolean },
+  options?: { isPrivate?: boolean; host?: string },
 ): string =>
   rawPrResponse({
     ...(options?.isPrivate !== undefined ? { isPrivate: options.isPrivate } : {}),
@@ -254,7 +254,7 @@ export const prReadAnswer = (
     number,
     title: `PR ${number}`,
     body: "",
-    url: `https://github.com/octo/smoke/pull/${number}`,
+    url: `https://${options?.host ?? "github.com"}/octo/smoke/pull/${number}`,
     author: { login: author },
     baseRefName: "main",
     headRefName: `feature-${number}`,
