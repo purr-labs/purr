@@ -19,6 +19,8 @@ import { useUi, type RestoreIntent } from "../store.ts";
 import { holdPanes, registerPaneHold } from "./paneHolds.ts";
 import { LAYOUT_CORRECTION_MS } from "./readerPlace.ts";
 import { useReaderPlace, type ReaderPlace, type ReaderPlaceOptions } from "./useReaderPlace.ts";
+import type { DrawnRows } from "./nearestPlace.ts";
+import { NO_REMOVALS } from "./removals.ts";
 
 const renderReaderPlace = (overrides: Partial<ReaderPlaceOptions> = {}) => {
   const container = { current: document.createElement("div") };
@@ -1435,5 +1437,48 @@ describe("useReaderPlace", () => {
     } finally {
       window.requestAnimationFrame = origRaf;
     }
+  });
+});
+
+describe("a push that renumbers a file's rows", () => {
+  const drawn = (...added: number[]): DrawnRows => ({
+    hunks: [
+      {
+        header: "",
+        oldStart: 1,
+        newStart: 1,
+        lines: [
+          ...added.map((n) => ({
+            type: "add" as const,
+            oldNumber: null,
+            newNumber: n,
+            text: "new",
+          })),
+          ...Array.from({ length: 20 }, (_, i) => ({
+            type: "context" as const,
+            oldNumber: i + 1,
+            newNumber: i + 1 + added.length,
+            text: `line ${i + 1}`,
+          })),
+        ],
+      },
+    ],
+    removals: NO_REMOVALS,
+  });
+  const focusAfterPushTo = (path: string, over: Partial<ReaderPlaceOptions>): string | null => {
+    useUi.setState({ focusLine: "RIGHT:10", activeCommit: null });
+    const { result } = renderReaderPlace({ focusLine: "RIGHT:10", ...over });
+    act(() => void result.current.holdNearest(path, drawn(1), drawn()));
+    return useUi.getState().focusLine;
+  };
+
+  it("moves the focus with its line in the file it is in, and in no other", () => {
+    expect(focusAfterPushTo("a.ts", { focusSectionPath: "a.ts" })).toBe("RIGHT:11");
+    expect(focusAfterPushTo("b.ts", { focusSectionPath: "a.ts" })).toBe("RIGHT:10");
+    expect(focusAfterPushTo("a.ts", { focusSectionPath: null })).toBe("RIGHT:11");
+  });
+
+  it("leaves it alone from a pane that does not have it", () => {
+    expect(focusAfterPushTo("a.ts", { active: false })).toBe("RIGHT:10");
   });
 });

@@ -13,14 +13,12 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 
-import type { DiffHunk } from "@purr/api-types";
-
 import { registerPane } from "../navRegistry.ts";
 import { ackRequest, cancelNav } from "../navTransaction.ts";
-import { useUi, type RestoreIntent } from "../store.ts";
+import { followReader, useUi, type RestoreIntent } from "../store.ts";
 import type { RestoreAnchor } from "./visitList.ts";
 import { cssEscape } from "./cssEscape.ts";
-import { followRows, nearestLeft, type DrawnRows } from "./nearestPlace.ts";
+import { followRows, keysNow, nearestLeft, type DrawnRows } from "./nearestPlace.ts";
 import {
   captureContextAnchors,
   panelAnchors,
@@ -176,12 +174,12 @@ export interface ReaderPlace {
    */
   rowsChanged: () => void;
   /**
-   * `path` now draws `drawn`, after `before` (against the same base) if the reader saw it: their
-   * rows, and the line in focus, go by the names a push gave them (`followRows`), and where none on
+   * `path` now draws `drawn`, after `before` (against the same base) if the reader saw it: where
+   * they are goes by the names a push gave its rows (`followReader`, `followRows`), and where none on
    * screen are left, the nearest one is held for them (`nearestLeft`). The key to be mounted, for
    * a row held under a new name, else null.
    */
-  holdNearest: (path: string, drawn: DrawnRows, before?: readonly DiffHunk[]) => string | null;
+  holdNearest: (path: string, drawn: DrawnRows, before?: DrawnRows) => string | null;
   /** Rows took a placeholder's place: a place read before they were there may name none of them. */
   rowsMounted: () => void;
   /** The last intent re-fetches data; align when it lands, even after the window. */
@@ -761,10 +759,10 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     [memoryKey, capture, restore],
   );
 
-  // Focus: the reader clicked a line. One that was only named anew is held where it is.
-  const followedFocusRef = useRef<string | null>(null);
+  // Focus: the reader clicked a line. One that a push only named anew, or took, is no such thing.
+  const followedFocusRef = useRef<{ line: string | null } | null>(null);
   useEffect(() => {
-    const isFollowed = focusLine !== null && followedFocusRef.current === focusLine;
+    const isFollowed = followedFocusRef.current?.line === focusLine;
     followedFocusRef.current = null;
     if (!hasContent || isFollowed) return;
     dispatchRef.current({ kind: "focus" });
@@ -888,15 +886,17 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     [],
   );
   const holdNearest = useCallback(
-    (path: string, drawn: DrawnRows, before?: readonly DiffHunk[]): string | null => {
+    (path: string, drawn: DrawnRows, before?: DrawnRows): string | null => {
+      const keyNow = before && keysNow(before, drawn);
+      if (keyNow && active) {
+        const focus = useUi.getState().focusLine;
+        followReader(path, (focusSectionPath ?? path) === path, keyNow);
+        const line = useUi.getState().focusLine;
+        if (line !== focus) followedFocusRef.current = { line };
+      }
       const place = restoreRef.current ? null : placeHere();
       if (!place) return null;
-      const followed = before ? followRows(place, path, before, drawn) : place;
-      const { focusLine: focus } = followed;
-      if (focus !== place.focusLine && useUi.getState().focusLine === place.focusLine) {
-        followedFocusRef.current = focus;
-        useUi.setState({ focusLine: focus });
-      }
+      const followed = keyNow ? followRows(place, path, keyNow) : place;
       const isHeld = followed.anchors !== place.anchors;
       const nearest = isHeld ? null : nearestLeft(followed, path, drawn.hunks);
       if (followed === place && !nearest) return null;
@@ -914,7 +914,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       panelAnchors.set(memoryKey, placeRef.current);
       return nearest?.key ?? (isHeld ? placeRowIn(followed, path, path) : null);
     },
-    [memoryKey, placeHere],
+    [memoryKey, placeHere, active, focusSectionPath],
   );
   // A jump (End, a scrollbar drag) is captured over placeholders, and rows of exactly their height
   // resize nothing. A pane with no place yet has its own ways to its first.

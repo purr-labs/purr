@@ -32,7 +32,16 @@ import {
   reviewKey,
   sessionKey,
 } from "../queries.ts";
-import { focusOn, setActivePanelPath, toggleRemoval, toggleShowRemoved, useUi } from "../store.ts";
+import {
+  beginLineSelection,
+  focusOn,
+  focusOnRow,
+  setActivePanelPath,
+  toggleRemoval,
+  toggleShowRemoved,
+  useUi,
+  type NavCursor,
+} from "../store.ts";
 import {
   emptyAnnotations,
   emptyMarks,
@@ -369,6 +378,12 @@ const removedLines = (): string[] =>
   [...pane.querySelectorAll("tr[data-removed-line]")].map(
     (row) => row.textContent?.replace(/^−/, "") ?? "",
   );
+/** The key of the folded row that says removal `id`'s first line. */
+const removalKeyAt = (id: string): string =>
+  heads()
+    .find((head) => head.textContent.includes(`${id} says`))!
+    .closest("tr")!
+    .getAttribute("data-removal-key")!;
 /** A removed line's first line-number cell. */
 const removedGutter = (row: HTMLTableRowElement): HTMLElement =>
   [...row.cells].find((cell) => !cell.matches("[data-blame-col]"))!;
@@ -774,38 +789,53 @@ describe("the reader's line", () => {
     }
   });
 
+  const [file] = DIFF.files;
+  /** `DIFF` with a line added after 65, or as a push leaves it without that. */
+  const diffAt = (isPushed: boolean): DiffResponse => ({
+    ...DIFF,
+    files: [
+      {
+        ...file!,
+        hunks: file!.hunks.map((hunk, at) =>
+          at === 0
+            ? hunk
+            : {
+                ...hunk,
+                lines: hunk.lines.flatMap((line): DiffLine[] => {
+                  const now =
+                    line.newNumber === null || line.newNumber <= 65 || isPushed
+                      ? line
+                      : { ...line, newNumber: line.newNumber + 1 };
+                  return line.newNumber === 65 && !isPushed
+                    ? [now, { type: "add", oldNumber: null, newNumber: 66, text: "kept" }]
+                    : [now];
+                }),
+              },
+        ),
+      },
+    ],
+  });
+  /** The push that takes that line, and leaves `items`. */
+  const pushed = async (): Promise<void> => {
+    act(() => {
+      client.setQueryData(
+        diffKey(fixtureRef, "after-the-push", "head", PATH, 3, true),
+        diffAt(true),
+      );
+      client.setQueryData(sessionKey(fixtureRef), {
+        ...sessionWith(items),
+        snapshotId: "after-the-push",
+      });
+    });
+    await frames(8);
+  };
+
   // A push that takes a line above it gives its number to the next one.
   it.each([
     ["the first on screen", false, false],
     ["in focus", true, false],
     ["in focus, just after the rows wrapped", true, true],
   ])("holds by what it is when it is %s", async (_how, isFocused, isSettling) => {
-    const [file] = DIFF.files;
-    /** `DIFF` with a line added after 65, or as a push leaves it without that. */
-    const diffAt = (isPushed: boolean): DiffResponse => ({
-      ...DIFF,
-      files: [
-        {
-          ...file!,
-          hunks: file!.hunks.map((hunk, at) =>
-            at === 0
-              ? hunk
-              : {
-                  ...hunk,
-                  lines: hunk.lines.flatMap((line): DiffLine[] => {
-                    const now =
-                      line.newNumber === null || line.newNumber <= 65 || isPushed
-                        ? line
-                        : { ...line, newNumber: line.newNumber + 1 };
-                    return line.newNumber === 65 && !isPushed
-                      ? [now, { type: "add", oldNumber: null, newNumber: 66, text: "kept" }]
-                      : [now];
-                  }),
-                },
-          ),
-        },
-      ],
-    });
     const rowSaying = (text: string): Element =>
       [...pane.querySelectorAll("tr[data-right-key]")].find((row) =>
         row.querySelector("[data-code-cell]")!.textContent.trim().endsWith(text),
@@ -821,21 +851,73 @@ describe("the reader's line", () => {
     const before = topOf(reading);
     // With no row for it, the lines below move up.
     items = isSettling ? [] : [removal("kept", 1, above(66))];
-    act(() => {
-      client.setQueryData(
-        diffKey(fixtureRef, "after-the-push", "head", PATH, 3, true),
-        diffAt(true),
-      );
-      client.setQueryData(sessionKey(fixtureRef), {
-        ...sessionWith(items),
-        snapshotId: "after-the-push",
-      });
-    });
-    await frames(8);
+    await pushed();
     expect(heads()).toHaveLength(items.length);
     expect(topOf(rowSaying(isFocused ? "line 95" : "line 90")) - before).toBe(0);
     // The keyboard goes on from the same line, not from the one that has its number now.
     expect(useUi.getState().focusLine).toBe(isFocused ? "RIGHT:95" : null);
+  });
+
+  describe("where the reader is goes on from the same line after a push", () => {
+    // "line 95" is line 96 until the push takes the line above it.
+    const openAt = async (): Promise<void> => {
+      await open([], "head", { diff: diffAt(false) });
+      act(() => beginLineSelection(PATH, "RIGHT", 96, false));
+      await frames(3);
+    };
+
+    it("a comment opens on it", async () => {
+      await openAt();
+      await pushed();
+      act(() => runLineComment());
+      expect(useUi.getState().composer).toMatchObject({ side: "RIGHT", line: 95 });
+    });
+
+    it("a selection of lines keeps those lines", async () => {
+      await openAt();
+      act(() => beginLineSelection(PATH, "RIGHT", 98, true));
+      await pushed();
+      expect(useUi.getState().lineSelection).toMatchObject({ anchor: 95, head: 97 });
+    });
+
+    it("n and p leave from it", async () => {
+      await openAt();
+      const { scope, panels } = useUi.getState();
+      const cursor = (path: string, line: number): NavCursor => ({
+        scope,
+        panelId: panels.active,
+        path,
+        target: { kind: "line", key: `RIGHT:${line}` },
+      });
+      act(() => useUi.setState({ navCursor: cursor(PATH, 96) }));
+      await pushed();
+      expect(useUi.getState().navCursor).toEqual(cursor(PATH, 95));
+    });
+
+    it("nothing holds a line that is gone, whatever has its number now", async () => {
+      await openAt();
+      act(() => beginLineSelection(PATH, "RIGHT", 66, false));
+      await pushed();
+      expect(useUi.getState()).toMatchObject({ focusLine: null, lineSelection: null });
+    });
+
+    it("another file's line, selection and cursor are left alone", async () => {
+      await openAt();
+      const selection = { path: "b.ts", side: "RIGHT", anchor: 96, head: 96 } as const;
+      act(() => useUi.setState({ lineSelection: selection }));
+      await pushed();
+      expect(useUi.getState().lineSelection).toEqual(selection);
+    });
+
+    it("a folded removal in focus stays in focus", async () => {
+      const kept = [removal("low", 1, above(97))];
+      await open(kept, "head", { diff: diffAt(false) });
+      act(() => focusOnRow(removalKeyAt("low"), PATH));
+      items = [removal("low", 1, above(96))];
+      await pushed();
+      expect(heads()).toHaveLength(1);
+      expect(useUi.getState().focusLine).toBe(removalKeyAt("low"));
+    });
   });
 
   it("holds inside an open removal when a push moves it", async () => {

@@ -11,6 +11,7 @@ import {
   isRemovalKey,
   parseRemovalKey,
   removedLineKey,
+  spotOfKey,
   type FileRemovals,
 } from "./removals.ts";
 
@@ -148,41 +149,51 @@ export interface DrawnRows {
   removals: FileRemovals;
 }
 
+/** The key a row goes by now; null for one that is gone. */
+export type KeyNow = (key: string) => string | null;
+
 /**
- * `place` with `path`'s rows, and the line in focus, named as they are in `after`, `before` being
- * the diff the reader saw against the same base: a push that adds or takes lines above a row changes
- * its number, and gives the old one to another; a line of an open removal is named by where the
- * removal stands. A row that is gone is left out; the rows are left as they were where none can be
- * followed. `place` itself when nothing's name changed.
+ * What a file's rows go by in `after`, `before` being what the reader saw against the same base: a
+ * push that adds or takes lines above a row changes its number, and gives the old one to another; a
+ * removal's rows are named by where it stands.
  */
-export const followRows = (
-  place: CapturedContext,
-  path: string,
-  before: readonly DiffHunk[],
-  after: DrawnRows,
-): CapturedContext => {
-  const lines = headLines(before, after.hunks);
+export const keysNow = (before: DrawnRows, after: DrawnRows): KeyNow => {
+  const lines = headLines(before.hunks, after.hunks);
   const isRenumbered = [...lines].some(([from, to]) => from !== to);
-  const removedLine = (key: string): string | null => {
-    const parsed = parseRemovalKey(key);
-    if (parsed?.kind !== "line") return null;
-    for (const { removals } of allSpots(after.removals)) {
-      for (const { item, place: at } of removals) {
-        if (item.id === parsed.id) return removedLineKey(item.id, at.key, parsed.line);
-      }
+  const removalNow = (key: string): string | null => {
+    const line = parseRemovalKey(key);
+    const known =
+      line?.kind === "line"
+        ? new Set([line.id])
+        : new Set(spotOfKey(before.removals, key)?.removals.map(({ item }) => item.id));
+    for (const spot of allSpots(after.removals)) {
+      const found = spot.removals.find(({ item }) => known.has(item.id));
+      if (!found) continue;
+      return line?.kind === "line" ? removedLineKey(line.id, found.place.key, line.line) : spot.key;
     }
     return null;
   };
   const drawnBase = new Set(after.hunks.flatMap((hunk) => hunk.lines.map((row) => row.oldNumber)));
-  /** The row's key now; null for one that is gone. */
-  const keyNow = (key: string): string | null => {
-    if (isRemovalKey(key)) return removedLine(key) ?? (isRenumbered ? null : key);
+  return (key) => {
+    if (isRemovalKey(key)) return removalNow(key) ?? (isRenumbered ? null : key);
     if (!isRenumbered) return key;
     const [side, number] = key.split(":");
     if (side === "LEFT") return drawnBase.has(Number(number)) ? key : null;
     const line = lines.get(Number(number));
     return line === undefined ? null : `RIGHT:${line}`;
   };
+};
+
+/**
+ * `place` with `path`'s rows, and the line in focus, by the keys they go by now. A row that is gone
+ * is left out; the rows are left as they were where none can be followed. `place` itself when
+ * nothing's key changed.
+ */
+export const followRows = (
+  place: CapturedContext,
+  path: string,
+  keyNow: KeyNow,
+): CapturedContext => {
   const isHere = (sectionPath: string | null): boolean => (sectionPath ?? path) === path;
   const { focusLine, focusedInView, focusedSectionPath } = place;
   const focusNow = focusLine !== null && isHere(focusedSectionPath) ? keyNow(focusLine) : focusLine;
@@ -197,8 +208,7 @@ export const followRows = (
   if (focusNow === focusLine && anchors === place.anchors) return place;
   return {
     ...place,
-    // One that is gone keeps its number, and holds nothing.
-    focusLine: focusNow ?? focusLine,
+    focusLine: focusNow,
     focusedInView: focusedInView && focusNow !== null,
     anchors,
   };

@@ -111,6 +111,7 @@ import {
 import {
   extendRemovedSelection,
   extendSelection,
+  followSelection,
   startSelection,
   type LineSelection,
 } from "./lib/lineSelection.ts";
@@ -3209,6 +3210,39 @@ const focusedOn = (
 /** Sets the focused gutter line, shared by click-to-focus and Notes-panel jumps. */
 export const focusOn = (side: Side, line: number, targetPath?: string, panelId?: string): void =>
   useUi.setState((state) => focusedOn(state, `${side}:${line}`, targetPath, panelId));
+
+/**
+ * `path`'s rows go by other keys now (a push renumbered them): what says where the reader is among
+ * them in the active panel follows its line, and lets go of one that is gone. `isFocused`: the line
+ * in focus is one of `path`'s.
+ */
+export const followReader = (
+  path: string,
+  isFocused: boolean,
+  keyNow: (key: string) => string | null,
+): void =>
+  useUi.setState((state) => {
+    // A commit's own view has the focus, and no push changes it.
+    if (state.activeCommit !== null) return state;
+    const { focusLine, lineSelection, navCursor } = state;
+    const focusNow = isFocused && focusLine !== null ? keyNow(focusLine) : focusLine;
+    const selectionNow =
+      lineSelection?.path === path && lineSelection.removal === undefined
+        ? followSelection(lineSelection, keyNow)
+        : lineSelection;
+    let cursorNow = navCursor;
+    if (navCursor?.path === path && navCursor.target.kind === "line") {
+      const key = keyNow(navCursor.target.key);
+      if (key === null) cursorNow = null;
+      else if (key !== navCursor.target.key) {
+        cursorNow = { ...navCursor, target: { kind: "line", key } };
+      }
+    }
+    if (focusNow === focusLine && selectionNow === lineSelection && cursorNow === navCursor) {
+      return state;
+    }
+    return { focusLine: focusNow, lineSelection: selectionNow, navCursor: cursorNow };
+  });
 
 /** `focusOn` by a row's key, which may be a removal's (`lib/removals.ts`). */
 export const focusOnRow = (key: string, path?: string, panelId?: string): void =>

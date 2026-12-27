@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { DiffHunk, RemovalItem } from "@purr/api-types";
 
-import { followRows as follow, nearestLeft } from "./nearestPlace.ts";
+import { followRows as follow, keysNow, nearestLeft } from "./nearestPlace.ts";
 import type { CapturedContext } from "./panels.ts";
-import { NO_REMOVALS, placeRemovals, removedLineKey, type FileRemovals } from "./removals.ts";
+import {
+  NO_REMOVALS,
+  placeRemovals,
+  removedLineKey,
+  spotKey,
+  type FileRemovals,
+} from "./removals.ts";
 
 const drawn = (...lines: number[]): DiffHunk[] => [
   {
@@ -91,7 +97,9 @@ describe("followRows", () => {
     from: readonly DiffHunk[],
     to: readonly DiffHunk[],
     removals: FileRemovals = NO_REMOVALS,
-  ): CapturedContext => follow(seen, path, from, { hunks: to, removals });
+    had: FileRemovals = NO_REMOVALS,
+  ): CapturedContext =>
+    follow(seen, path, keysNow({ hunks: from, removals: had }, { hunks: to, removals }));
   const keysOf = (followed: CapturedContext): string[] => followed.anchors.map(({ key }) => key);
   // Line 2 of the head was added, and 11 to 13 after base line 10; the push took line 2 away.
   const before = [
@@ -191,6 +199,7 @@ describe("followRows", () => {
     });
     expect(followRows(gone, "a", before, after)).toEqual({
       ...gone,
+      focusLine: null,
       focusedInView: false,
       anchors: [at(9, 21)],
     });
@@ -256,11 +265,24 @@ describe("followRows", () => {
       const { anchors } = followRows(seen, "a", before, hunks, removals);
       expect(anchors[0]).toEqual(line("x", 13, 1));
     }
+    // Its folded line, too.
+    const [had, has] = [
+      placeRemovals(before, "base:a", [item("x", 14)]),
+      placeRemovals(after, "base:a", [item("other", 9), item("x", 13)]),
+    ];
+    const folded = (above: number) => ({
+      key: spotKey("base:a", `RIGHT:${above}`, null),
+      sectionPath: "a",
+      offsetTop: 1,
+    });
+    expect(
+      followRows(place({ anchors: [folded(14)] }), "a", before, after, has, had).anchors,
+    ).toEqual([folded(13)]);
     const still = placeRemovals(before, "base:a", [item("x", 14), item("gone", 14)]);
     expect(followRows(seen, "a", before, before, still)).toBe(seen);
   });
 
-  it("leaves other files' rows alone, and drops a folded removal's, which is named by a line", () => {
+  it("leaves other files' rows alone, and drops a folded removal's that is gone", () => {
     const seen = place({
       anchors: [
         { key: "REMOVED:base:a@RIGHT:10@none", sectionPath: "a", offsetTop: 1 },

@@ -331,9 +331,9 @@ describe("RowModelHold: a session only when the code-row model changes", () => {
       rowsChanged: () => {
         sessions += 1;
       },
-      holdNearest: (_path: string, { hunks: model }: DrawnRows, before?: readonly DiffHunk[]) => {
+      holdNearest: (_path: string, { hunks: model }: DrawnRows, before?: DrawnRows) => {
         lookedAt.push(model[0]!.lines.length);
-        seen.push(before?.[0]!.lines.length);
+        seen.push(before?.hunks[0]!.lines.length);
         return null;
       },
     };

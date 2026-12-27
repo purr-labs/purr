@@ -645,7 +645,8 @@ export const captureContextAnchors = (
   const containerRect = containerEl.getBoundingClientRect();
   let focusedOffsetTop: number | null = null;
   let focusedInView = false;
-  let focusedSectionPath: string | null = null;
+  // Its file is known also while its row is not mounted.
+  let focusedSectionPath = currentFocusLine ? focusSectionPath : null;
 
   if (currentFocusLine) {
     // Scoped to the focus line's own file when one is known. Only a document

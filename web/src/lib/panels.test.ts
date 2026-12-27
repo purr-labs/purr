@@ -264,6 +264,16 @@ describe("captureContextAnchors", () => {
     expect(captured.focusedInView).toBe(false);
   });
 
+  it("keeps whose the focused line is while that file's rows are not mounted", () => {
+    const { container } = twoSectionDoc();
+    const captured = captureContextAnchors(container, "RIGHT:10", "first/far-above.ts");
+    expect(captured).toMatchObject({
+      focusLine: "RIGHT:10",
+      focusedSectionPath: "first/far-above.ts",
+      focusedInView: false,
+    });
+  });
+
   it("reports the focus out of view when its own section is scrolled away", () => {
     const { container } = twoSectionDoc();
     const captured = captureContextAnchors(container, "RIGHT:5", "first/far-above.ts");

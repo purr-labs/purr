@@ -1072,6 +1072,7 @@ import {
   withShortcut,
 } from "../lib/shortcuts.ts";
 import { useProgressiveMoves } from "../lib/moveContext.ts";
+import type { DrawnRows } from "../lib/nearestPlace.ts";
 import { rowModelSignature } from "../lib/rowModel.ts";
 import { deriveMoveCoverage, type MoveCoverageInfo } from "../lib/moveReview.ts";
 import {
@@ -3778,15 +3779,16 @@ export const RowModelHold = ({
     model: string;
     base: string | null;
     head: string | null;
-    hunks: readonly DiffHunk[];
+    drawn: DrawnRows;
   } | null>(null);
   useLayoutEffect(() => {
     const before = shown.current;
-    shown.current = { document, model, base, head, hunks };
+    const drawn = { hunks, removals };
+    shown.current = { document, model, base, head, drawn };
     const isSameDocument = before?.document === document;
     if (!reader || (isSameDocument && before.model === model && before.head === head)) return;
     const isSameBase = isSameDocument && before.base === base;
-    onHeld(reader.holdNearest(path, { hunks, removals }, isSameBase ? before.hunks : undefined));
+    onHeld(reader.holdNearest(path, drawn, isSameBase ? before.drawn : undefined));
     if (isSameDocument) reader.rowsChanged();
   }, [document, model, reader, path, base, head, hunks, removals, onHeld]);
   return null;
