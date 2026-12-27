@@ -404,13 +404,6 @@ const MAX_ASSET_BYTES = 25 * 1024 * 1024;
 /** Overall timeout (30 seconds) covering the asset fetch and body read. */
 const ASSET_TIMEOUT_MS = 30_000;
 
-let assetTimeoutMs = ASSET_TIMEOUT_MS;
-
-/** Test hook to override the asset read's timeout. */
-export const setAssetTimeoutForTests = (ms: number = ASSET_TIMEOUT_MS): void => {
-  assetTimeoutMs = ms;
-};
-
 type AssetFailure = { ok: false; status: number; error: string };
 
 type AssetResult =
@@ -1123,6 +1116,8 @@ export interface EngineOptions {
    * answering without it (the poller catches up on its next tick).
    */
   mergeAckTimeoutMs?: number;
+  /** Test hook: how long a proxied asset's fetch and body read may take in all. */
+  assetTimeoutMs?: number;
   /** Custom session opener; defaults to defaultOpen. Used by route tests. */
   openFn?: (
     ref: PrRef,
@@ -2208,6 +2203,7 @@ export const createEngine = async (
     openFn: explicitOpenFn,
     mergeOpStoreOptions,
     mergeAckTimeoutMs = MERGE_ACK_TIMEOUT_MS,
+    assetTimeoutMs = ASSET_TIMEOUT_MS,
     github: unadmittedRootGithub,
     connectivity,
     account: explicitAccount,

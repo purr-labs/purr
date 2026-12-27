@@ -23,7 +23,6 @@ import {
   asAttachmentFileBody,
   currentLeaseAuthorizer,
   isAllowedAssetRedirect,
-  setAssetTimeoutForTests,
   walkAssetRedirects,
 } from "../src/engine.ts";
 import { OFFLINE_MESSAGE } from "../src/errorAnswers.ts";
@@ -569,7 +568,7 @@ void test("the attachments route 400s for a repo purr is not reviewing, before c
  */
 const startAssetReads = async (
   t: TestContext,
-  opts: { gh?: FakeGitHub; account?: Account } = {},
+  opts: { gh?: FakeGitHub; account?: Account; assetTimeoutMs?: number } = {},
 ) => {
   const root = initRepo(t, "purr-asset-reads-");
   const baseCommit = commitFile(root, "file.txt", "line1\n", "base");
@@ -580,6 +579,7 @@ const startAssetReads = async (
     headOid: head.oid,
     commits: [{ oid: head.oid, headline: "head" }],
     ...(opts.gh ? { gh: opts.gh } : {}),
+    ...(opts.assetTimeoutMs !== undefined ? { assetTimeoutMs: opts.assetTimeoutMs } : {}),
     // Another host's PR clones from the same fixture origin (`initRepo` keeps it beside the clone).
     ...(opts.account
       ? {
@@ -1456,12 +1456,7 @@ void test("a minted asset read cancels and rejects upstream streaming body excee
 });
 
 void test("a minted asset read returns 504 when upstream fetch times out", async (t) => {
-  setAssetTimeoutForTests(50);
-  t.after(() => {
-    setAssetTimeoutForTests();
-  });
-
-  const s = await startAssetReads(t);
+  const s = await startAssetReads(t, { assetTimeoutMs: 50 });
   const base = s.base;
 
   const originalFetch = globalThis.fetch;
