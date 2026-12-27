@@ -1,10 +1,11 @@
-// What is said of a change outside its code: comments, reviews, commit messages, artifacts. A
-// feature is given a part of it up front (`overview.ts`), and its model reads the rest with tools
-// (`tools/about.ts`). The server says where it comes from; nothing here names a provider.
-import type { ArtifactFormat } from "@purr/api-types";
+// What is said of a change outside its code: comments, reviews, commit messages, artifacts, and the
+// pull requests it is stacked with. A feature is given a part of it up front (`overview.ts`), and
+// its model reads the rest with tools (`tools/about.ts`). The server says where it comes from; nothing here names a provider.
+import type { ArtifactFormat, PrGithubState } from "@purr/api-types";
 import { threadAnchor, type ThreadAnchor } from "@purr/scope";
 
 import type { SharedReview, SharedReviewThread } from "../prLayers.ts";
+import type { StackedChange } from "../providers/operations.ts";
 
 /** A text and whose it is: `author` is who opened the change. */
 export interface Remark {
@@ -59,6 +60,16 @@ export interface ArtifactEntry {
   by: string | undefined;
 }
 
+/** A pull request of the stack the change is in. */
+export interface StackEntry {
+  number: number;
+  title: string;
+  state: PrGithubState;
+  isDraft: boolean;
+  /** Whether it is the change itself. */
+  isThis: boolean;
+}
+
 /**
  * Reads what is said of one change, as it is said at the time. It outlives the request that made
  * it: its conversation asks it nothing once its owner is gone.
@@ -73,6 +84,13 @@ export interface AboutChange {
     list: () => Promise<{ artifacts: readonly ArtifactEntry[]; hasMore: boolean }>;
     /** Null when it is not there any more; `text` is null for one that cannot be read as text. */
     read: (key: string) => Promise<(ArtifactEntry & { text: string | null }) | null>;
+  };
+  /** Missing where the provider has none. */
+  stack?: {
+    /** From the bottom up; none when the change is in no stack. */
+    list: () => Promise<{ entries: readonly StackEntry[]; hasMore: boolean }>;
+    /** Another one of it, by its number; null when there is none by that number in it. */
+    read: (number: number, signal: AbortSignal) => Promise<StackedChange | null>;
   };
 }
 

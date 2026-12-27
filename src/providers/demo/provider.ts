@@ -980,6 +980,10 @@ const openDemoChange = async (
       requireCapability(capabilities, "nativeStacks");
       return [];
     },
+    stackedChange: async () => {
+      requireCapability(capabilities, "nativeStacks");
+      throw new Error("unreachable: the demo has no stack");
+    },
     // The demo's viewer, with no account behind it.
     viewer: async () => VIEWER,
     commitChecks: noChecks,

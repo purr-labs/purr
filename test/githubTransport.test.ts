@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { fetchGitHubTransport, AccountNotWritableError } from "../src/githubTransport.ts";
 import { AccountChangedError, type Lease } from "../src/account/account.ts";
 import type { HostProfile } from "../src/account/hostProfile.ts";
-import { GitHubAbortError, GitHubNetworkError, GitHubTimeoutError } from "../src/githubErrors.ts";
+import {
+  GitHubAbortError,
+  GitHubNetworkError,
+  GitHubTimeoutError,
+  GitHubTooLongError,
+} from "../src/githubErrors.ts";
 import { createGitHub } from "../src/github.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { createConnectivity } from "../src/connectivity.ts";
@@ -755,4 +760,39 @@ void test("mergeBaseFor drives real fetchGitHubTransport with query params and c
   const parsedUrl = new URL(seenUrl);
   assert.equal(parsedUrl.searchParams.get("per_page"), "1");
   assert.equal(parsedUrl.searchParams.get("page"), "2");
+});
+
+void test("an answer longer than its caller takes is given up as it comes", async () => {
+  let sent = 0;
+  let isCancelled = false;
+  const transport = fetchGitHubTransport({
+    isCurrent: () => true,
+    version: "0.2.0",
+    fetch: async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull: (stream) => {
+            sent += 1;
+            if (sent > 50) stream.close();
+            else stream.enqueue(new TextEncoder().encode("é".repeat(500)));
+          },
+          cancel: () => {
+            isCancelled = true;
+          },
+        }),
+      ),
+  });
+  const read = async (maxBytes: number) =>
+    await transport(makeMockLease(), {
+      method: "GET",
+      endpoint: "rest",
+      path: "/repos/o/r/pulls/1/files",
+      write: false,
+      maxBytes,
+    });
+  await assert.rejects(read(5000), GitHubTooLongError);
+  assert.ok(sent < 20, String(sent));
+  assert.equal(isCancelled, true);
+  sent = 0;
+  assert.equal((await read(50_000)).body, "é".repeat(25_000));
 });

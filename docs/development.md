@@ -235,13 +235,14 @@ answers in short and how a reader gets more), listed in `src/launch.ts`, and its
 revisions, and `conversations.ts` owns turns, limits, Stop and what followers
 get. `saved.ts` keeps conversations on disk, and `openChanges.ts` tells which
 pull requests are open here, which decides when the saved ones go.
-`about.ts` is what people said of a change, read through the server each time a
-model asks (`tools/about.ts`); `overview.ts` is what `defineFeature` puts
-before the first prompt of every feature. A tool keeps nothing between the parts
-of a long answer: each is read again, and refused when the text has changed. Any text somebody wrote goes into a prompt or an answer through
-`material.ts`, which says whose it is and lets it neither end its block nor open
-one. `answerer.ts` is who answers: a provider with its model and effort, one value in
-settings, in what starts a conversation and on every turn.
+`about.ts` is what people said of a change, and the stack it is in, read through
+the server each time a model asks (`tools/about.ts`); `overview.ts` is what
+`defineFeature` puts before the first prompt of every feature. A tool keeps
+nothing between the parts of a long answer: each is read again, and refused when
+the text has changed. Any text somebody wrote goes into a prompt or an answer
+through `material.ts`, which says whose it is and lets it neither end its block
+nor open one. `answerer.ts` is who answers: a provider with its model and effort,
+one value in settings, in what starts a conversation and on every turn.
 
 In the web app `queries/ai.ts` starts, follows, replies and stops, and
 `components/ai/AiConversation.tsx` shows a conversation as text, whatever the

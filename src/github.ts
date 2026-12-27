@@ -2047,6 +2047,9 @@ export type ConditionalResult<T> =
   | { kind: "modified"; headers: Headers; json: T; validator: string | null }
   | { kind: "not-modified"; headers: Headers };
 
+/** The longest answer about another pull request, or a page of its files, that is read. */
+const MAX_PULL_READ_BYTES = 10 * 1024 * 1024;
+
 export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   const connectivity = clientOptions.connectivity;
   const account = clientOptions.account;
@@ -2189,6 +2192,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       body: request.body,
       signal: request.signal,
       timeoutMs: request.timeoutMs,
+      maxBytes: request.maxBytes,
       ...(onPhase ? { onPhase } : {}),
     };
 
@@ -6408,6 +6412,47 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       }
     };
 
+    /** An optional read of pull request `number` of `repo`, at `tail` of its fixed path. */
+    const pullRead = async (
+      repo: string,
+      number: number,
+      tail: "" | "/files",
+      more: Pick<GitHubRequest, "signal" | "query">,
+    ): Promise<{ headers: Headers; json: unknown }> => {
+      if (!Number.isSafeInteger(number) || number < 1) throw new Error("not a pull request number");
+      const { owner, name } = splitRepo(repo);
+      const refused = discretionaryRefusal("core", true);
+      if (refused) throw refused;
+      return await rest<unknown>(await getLease(), {
+        method: "GET",
+        endpoint: "rest",
+        path: `/repos/${owner}/${name}/pulls/${number}${tail}`,
+        ...more,
+        write: false,
+        timeoutMs: 10_000,
+        maxBytes: MAX_PULL_READ_BYTES,
+      });
+    };
+
+    /** What pull request `number` says of itself, unvalidated. */
+    const pullSummary = async (
+      repo: string,
+      number: number,
+      signal?: AbortSignal,
+    ): Promise<unknown> => (await pullRead(repo, number, "", { signal })).json;
+
+    /** One page of up to 100 files pull request `number` changes, unvalidated. */
+    const pullFilesPage = async (
+      repo: string,
+      number: number,
+      page: number,
+      signal?: AbortSignal,
+    ): Promise<{ json: unknown; hasNext: boolean }> => {
+      const query = { per_page: 100, page };
+      const { headers, json } = await pullRead(repo, number, "/files", { query, signal });
+      return { json, hasNext: hasNextPageLink(headers.get("link")) };
+    };
+
     /** A GitHub user's public profile, or null when no such login exists. */
     const getUserProfile = async (login: string): Promise<UserProfilePayload | null> => {
       // Gated like every other discretionary call: during a rate-limit cooldown
@@ -7170,6 +7215,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       pullArtifactsPage,
       renderMarkdownHtml,
       pullArtifactHistoryPage,
+      pullSummary,
+      pullFilesPage,
       repoInvolvement,
       pullRequest,
       pullRequestLocated,

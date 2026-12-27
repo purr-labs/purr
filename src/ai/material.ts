@@ -15,6 +15,8 @@ const TAGS = [
   "artifact",
   "artifacts",
   "diff",
+  "stack",
+  "files",
 ] as const;
 
 type Tag = (typeof TAGS)[number];

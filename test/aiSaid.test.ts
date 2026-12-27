@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { MAX_ARTIFACT_BODY_BYTES } from "@purr/api-types";
 
 import { ask } from "../src/ai/features/ask.ts";
-import { sessionsOf } from "../src/server.ts";
+import { pollerOf, sessionsOf } from "../src/server.ts";
 import { ok, pageOf, recordsOf, text } from "./helpers/aiPage.ts";
 import { fakeAi, says, settingsFor, type Script } from "./helpers/fakeAi.ts";
 import { pullRequest, startWith } from "./helpers/multiAccountServer.ts";
@@ -88,6 +88,44 @@ interface Answers {
   timeline?: readonly object[];
 }
 
+/** GitHub's answer of who PR 1 is, in a stack of `numbers` from the bottom up. */
+const identity = (...numbers: readonly number[]) =>
+  JSON.stringify({
+    data: {
+      p0: {
+        pullRequest: {
+          title: "PR 1",
+          headRefOid: "1".repeat(40),
+          state: "OPEN",
+          isDraft: false,
+          author: user("author"),
+          stackEntry: numbers.length === 0 ? null : { position: numbers.indexOf(1) + 1 },
+          stack:
+            numbers.length === 0
+              ? null
+              : {
+                  number: 9,
+                  size: numbers.length,
+                  baseRefName: "main",
+                  entries: {
+                    nodes: numbers.map((number, index) => ({
+                      position: index + 1,
+                      pullRequest: {
+                        number,
+                        title: `Layer ${String(number)}`,
+                        state: "OPEN",
+                        isDraft: false,
+                        headRefName: `b${String(number)}`,
+                      },
+                    })),
+                  },
+                },
+        },
+      },
+      rateLimit: { cost: 1, remaining: 4900, resetAt: "2026-12-27T00:00:00Z" },
+    },
+  });
+
 const LINE_2 = [{ path: "file.txt", right: { from: 2, to: 2 } }];
 
 /** A PR, what GitHub answers of it, and a page that asks a model about it. */
@@ -99,6 +137,7 @@ const said = async (t: TestContext, ...scripts: Script[]) => {
     {},
     { ai: { features: [ask], settings: settingsFor(ai) } },
   );
+  s.gh.respondAlways("PrIdentityFields", identity());
   const answerWith = ({ comments = [], threads = [], timeline = [] }: Answers): void => {
     s.gh.respondAlways(
       "comments(first:100",
@@ -349,4 +388,179 @@ void test("signing out ends the reading with the conversation", async (t) => {
   await reading.promise;
   assert.equal(await over.promise, "This turn is over.");
   await (await started).text();
+});
+
+void test("another pull request is read only while it is in this one's stack", async (t) => {
+  const { ai, s, asks } = await said(t, async function* ({ call }) {
+    for (const number of [7, 1, 8]) {
+      yield says(`${(await call("read_stacked_pr", { number })).text}\n`);
+    }
+    yield says((await call("read_stacked_pr", { number: 7, path: "a.ts" })).text);
+  });
+  s.gh.respondAlways("PrIdentityFields", identity(7, 1));
+  s.gh.respondAlways("repos/octo/smoke/pulls/7", {
+    status: 200,
+    body: { title: "Layer 7", body: "Why.", state: "open", draft: true, user: user("hubot") },
+  });
+  s.gh.respondAlways("repos/octo/smoke/pulls/7/files", {
+    status: 200,
+    body: [
+      { filename: "a.ts", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+a" },
+    ],
+  });
+  const reads = (number: number): number =>
+    s.gh.requests().filter(({ path }) => path.includes(`/pulls/${String(number)}`)).length;
+  const first = await asks("What is below this?");
+  assert.match(
+    ai.prompts[0] ?? "",
+    /<stack>\n#7, open: Layer 7\n#1 \(this one\), open: Layer 1\n<\/stack>/,
+  );
+  assert.match(first, /#7, draft: Layer 7\n<description pr="#7" by="hubot">\nWhy\.\n/);
+  assert.match(first, /<files pr="#7">\nA \+1 -0 a\.ts\n<\/files>/);
+  assert.match(first, /#1 is not another pull request of this stack\./);
+  assert.match(first, /#8 is not another pull request of this stack\./);
+  assert.match(first, /<diff pr="#7" path="a\.ts">\n@@ -0,0 \+1 @@\n\+a\n<\/diff>/);
+  // Its text and one page of files, once for both questions about it.
+  assert.deepEqual([reads(7), reads(8)], [2, 0]);
+
+  // Taken out of the stack since: what purr still holds of it is not shown.
+  s.gh.respondAlways("PrIdentityFields", identity());
+  pollerOf(s.server)?.identityTier.invalidate(s.ref);
+  const second = await asks("What is below this?");
+  assert.match(second, /^#7 is not another pull request of this stack\./);
+  assert.doesNotMatch(second, /Why\./);
+
+  // Nor when nobody can tell.
+  pollerOf(s.server)?.identityTier.invalidate(s.ref);
+  s.gh.respondAlways("PrIdentityFields", { status: 502, body: {} });
+  const third = await asks("What is below this?");
+  assert.match(third, /^This could not be read now\./);
+  assert.equal(reads(7), 2);
+});
+
+void test("that it is in the stack is asked again when it was a while ago", async (t) => {
+  const { s, asks } = await said(t, async function* ({ call }) {
+    yield says((await call("read_stacked_pr", { number: 8 })).text);
+  });
+  s.gh.respondAlways("PrIdentityFields", identity(7, 1));
+  const asked = (): number =>
+    s.gh
+      .requests()
+      .filter((request) => JSON.stringify(request.body ?? "").includes("PrIdentityFields")).length;
+  await asks("Is 8 in it?");
+  await asks("Is it now?");
+  assert.equal(asked(), 1);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 90_000 });
+  await asks("And now?");
+  assert.equal(asked(), 2);
+});
+
+const LAYER_7 = {
+  status: 200,
+  body: { title: "Layer 7", body: "Why.", state: "open", draft: false, user: user("hubot") },
+};
+
+void test("a later part of another pull request is read only while it is in the stack too", async (t) => {
+  const patch = "+x\n".repeat(40_000);
+  const parts: string[] = [];
+  const { s, asks } = await said(t, async function* ({ call }) {
+    const input = { number: 7, path: "a.ts" };
+    parts.push((await call("read_stacked_pr", input)).text);
+    const next = /next: "([^"]+)"\.\]$/.exec(parts[0] ?? "")?.[1];
+    parts.push((await call("read_stacked_pr", { ...input, next })).text);
+    s.gh.respondAlways("PrIdentityFields", identity());
+    pollerOf(s.server)?.identityTier.invalidate(s.ref);
+    parts.push((await call("read_stacked_pr", { ...input, next })).text);
+    yield says("Read.");
+  });
+  s.gh.respondAlways("PrIdentityFields", identity(7, 1));
+  s.gh.respondAlways("repos/octo/smoke/pulls/7", LAYER_7);
+  s.gh.respondAlways("repos/octo/smoke/pulls/7/files", {
+    status: 200,
+    body: [{ filename: "a.ts", status: "added", additions: 1, deletions: 0, patch }],
+  });
+  await asks("What does it do?");
+  assert.match(parts[1] ?? "", /<diff pr="#7" path="a\.ts" continued>\n\+x\n/);
+  assert.equal(parts[2], "#7 is not another pull request of this stack.");
+});
+
+void test("nor when it is taken out while it is read", async (t) => {
+  const { s, asks } = await said(t, async function* ({ call }) {
+    yield says((await call("read_stacked_pr", { number: 7 })).text);
+  });
+  s.gh.respondAlways("PrIdentityFields", identity(7, 1));
+  s.gh.respondAlways("repos/octo/smoke/pulls/7", LAYER_7);
+  const files = s.gh.respondWhenGated("repos/octo/smoke/pulls/7/files", { status: 200, body: [] });
+  const answer = asks("What does it do?");
+  await files.reached();
+  s.gh.respondAlways("PrIdentityFields", identity());
+  pollerOf(s.server)?.identityTier.invalidate(s.ref);
+  files.release();
+  assert.equal(await answer, "#7 is not another pull request of this stack.");
+});
+
+/** A model that reads PR 7, held while GitHub answers what that says of itself. */
+const readingLayer = async (t: TestContext, ...scripts: Script[]) => {
+  const all = await said(
+    t,
+    async function* ({ call, signal }) {
+      yield says((await call("read_stacked_pr", { number: 7 }, signal)).text);
+    },
+    ...scripts,
+  );
+  const { s, show } = all;
+  s.gh.respondAlways("PrIdentityFields", identity(7, 1));
+  s.gh.respondAlways("repos/octo/smoke/pulls/7", LAYER_7);
+  s.gh.respondAlways("repos/octo/smoke/pulls/7/files", { status: 200, body: [] });
+  const summary = s.gh.respondWhenGated("repos/octo/smoke/pulls/7", LAYER_7);
+  const body = show.asking({ feature: "ask", subject: { places: [] }, question: "What is 7?" });
+  const started = await ok<{ conversation: string; turn: string }>(
+    await show.send("POST", show.at, body),
+  );
+  await summary.reached();
+  const filesAsked = () => s.gh.requests().filter(({ path }) => path.endsWith("/7/files")).length;
+  return { ...all, started, summary, filesAsked };
+};
+
+void test("a stopped question holds up no other, which reads for itself if it still may", async (t) => {
+  for (const isTakenOut of [false, true]) {
+    const asking = Promise.withResolvers<void>();
+    const second: Script = async function* ({ call }) {
+      const read = call("read_stacked_pr", { number: 7 });
+      asking.resolve();
+      yield says((await read).text);
+    };
+    const { s, show, asks, started, summary, filesAsked } = await readingLayer(t, second);
+    const other = asks("And what is 7?");
+    await asking.promise;
+    // Until it waits for what the first one asked GitHub.
+    await sleep(50);
+    if (isTakenOut) {
+      s.gh.respondAlways("PrIdentityFields", identity());
+      pollerOf(s.server)?.identityTier.invalidate(s.ref);
+    }
+    await ok(await show.send("POST", `/${started.conversation}/turns/${started.turn}/stop`, {}));
+    summary.release();
+    const summaries = () => s.gh.requests().filter(({ path }) => path.endsWith("/pulls/7")).length;
+    if (isTakenOut) {
+      assert.equal(await other, "#7 is not another pull request of this stack.");
+      assert.deepEqual([summaries(), filesAsked()], [1, 0]);
+    } else {
+      assert.match(await other, /Why\./);
+      assert.deepEqual([summaries(), filesAsked()], [2, 1]);
+    }
+  }
+});
+
+void test("once it is stopped, or somebody else signed in, GitHub is asked nothing more", async (t) => {
+  for (const ending of ["stop", "account"]) {
+    const { s, show, started, summary, filesAsked } = await readingLayer(t);
+    const at = `/${started.conversation}/turns/${started.turn}/stop`;
+    if (ending === "stop") await ok(await show.send("POST", at, {}));
+    else await s.gh.account.replaceUser("tok-other", { id: "U_other", login: "other" });
+    summary.release();
+    await sleep(50);
+    await s.gh.idle();
+    assert.equal(filesAsked(), 0, ending);
+  }
 });

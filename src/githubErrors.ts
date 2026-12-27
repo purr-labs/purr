@@ -47,6 +47,14 @@ export class GitHubTimeoutError extends Error {
   }
 }
 
+/** The answer is longer than the caller takes (`GitHubRequest.maxBytes`). */
+export class GitHubTooLongError extends Error {
+  constructor(message = "GitHub's answer is too long", options?: ErrorOptions) {
+    super(message, options);
+    this.name = "GitHubTooLongError";
+  }
+}
+
 export class RepositoryMovedError extends Error {
   constructor(message = "repository moved", options?: ErrorOptions) {
     super(message, options);

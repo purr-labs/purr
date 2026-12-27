@@ -714,8 +714,8 @@ export const SettingsAi = (): ReactNode => {
         )}
         <Text as="div" size="caption" tone="muted">
           Your questions, the lines they are about, the pull request's title and description, what
-          people said about it, its artifacts, and what is read to answer go to the one you choose.
-          purr itself receives none of it.{" "}
+          people said about it, its artifacts, the pull requests it is stacked with, and what is
+          read to answer go to the one you choose. purr itself receives none of it.{" "}
           <a href="/legal/PRIVACY.md" target="_blank" rel="noreferrer" className={linkClass}>
             What this means
           </a>

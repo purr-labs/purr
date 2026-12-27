@@ -1,7 +1,15 @@
 // What is said of a change, as a test says it.
 import type { ThreadAnchor } from "@purr/scope";
 
-import type { AboutChange, ArtifactEntry, Remark, Talk, TalkThread } from "../../src/ai/about.ts";
+import type {
+  AboutChange,
+  ArtifactEntry,
+  Remark,
+  StackEntry,
+  Talk,
+  TalkThread,
+} from "../../src/ai/about.ts";
+import type { StackedChange } from "../../src/providers/operations.ts";
 
 export const remark = (by: string, text: string, changes: Partial<Remark> = {}): Remark => ({
   by,
@@ -42,9 +50,30 @@ export const artifact = (key: string, title: string, text: string | null = "") =
   text,
 });
 
+/** Pull request `number` of a stack. */
+export const layer = (
+  number: number,
+  title: string,
+  changes: Partial<StackEntry> = {},
+): StackEntry => ({ number, title, state: "OPEN", isDraft: false, isThis: false, ...changes });
+
+export const stacked = (title: string, changes: Partial<StackedChange> = {}): StackedChange => ({
+  title,
+  author: "mona",
+  state: "OPEN",
+  isDraft: false,
+  description: "",
+  files: [],
+  hasMoreFiles: false,
+  ...changes,
+});
+
 interface Said extends Partial<Talk> {
   commits?: readonly string[];
   artifacts?: readonly (ArtifactEntry & { text: string | null })[];
+  stack?: readonly StackEntry[];
+  /** What the others of the stack are, by number. */
+  stacked?: Readonly<Record<number, StackedChange>>;
 }
 
 /** A change `mona` opened, of which this is said. */
@@ -72,6 +101,14 @@ export const aboutOf = (said: Said = {}): AboutChange => ({
         artifacts: {
           list: async () => ({ artifacts: said.artifacts ?? [], hasMore: false }),
           read: async (key) => said.artifacts?.find((one) => one.key === key) ?? null,
+        },
+      }),
+  ...(said.stack === undefined
+    ? {}
+    : {
+        stack: {
+          list: async () => ({ entries: said.stack ?? [], hasMore: false }),
+          read: async (number) => said.stacked?.[number] ?? null,
         },
       }),
 });

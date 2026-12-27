@@ -1234,6 +1234,10 @@ export const createLocalProvider = ({
         requireCapability(capabilities, "nativeStacks");
         throw new MergeWriteRefusedError("not_mergeable", "The change is in no stack.");
       },
+      stackedChange: async () => {
+        requireCapability(capabilities, "nativeStacks");
+        throw new Error("The change is in no stack.");
+      },
       queueExists: async () => {
         requireCapability(capabilities, "mergeQueue");
         return false;

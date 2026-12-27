@@ -28,6 +28,7 @@ import {
 } from "../../github.ts";
 import {
   GitHubAbortError,
+  GitHubTooLongError,
   GitHubApiError,
   GitHubNetworkError,
   GitHubTimeoutError,
@@ -55,6 +56,7 @@ import { z } from "zod";
 import { ArtifactsUnavailableError } from "../../artifacts/errors.ts";
 import { mapArtifact, mapArtifactVersion } from "./artifacts.ts";
 import { legacyKeyAsGivenOfSlug } from "./prKeys.ts";
+import { mapStackedFiles, mapStackedPull } from "./stackedChange.ts";
 import { narrowProviderData, narrowReviewThreads } from "../narrow.ts";
 import type {
   Change,
@@ -67,6 +69,7 @@ import type {
   MergeResultAnswer,
   MergeSubmission,
   NewLineComment,
+  StackedFile,
 } from "../operations.ts";
 import {
   ChangeReplacedError,
@@ -165,7 +168,14 @@ export type GitHubOperationsClient = Pick<
   | "getViewerLogin"
   | "pullArtifactsPage"
   | "pullArtifactHistoryPage"
+  | "pullSummary"
+  | "pullFilesPage"
 >;
+
+/** How many files are read of another change of a stack, in pages of 100. */
+const MAX_STACKED_FILE_PAGES = 3;
+/** And how much of their diffs is kept, all together. */
+const MAX_STACKED_PATCH_CHARS = 2_000_000;
 
 /** A merge box read, as the merge workflow takes it. */
 const mergeGateOf = (
@@ -797,6 +807,28 @@ export const githubChangeOperations = (
     rebaseStack: async (input) => {
       requireCapability(capabilities, "nativeStacks");
       return gh.rebaseStack(bound.repo, input);
+    },
+    stackedChange: async (number, signal) => {
+      requireCapability(capabilities, "nativeStacks");
+      const summary = mapStackedPull(await gh.pullSummary(bound.repo, number, signal));
+      const files: StackedFile[] = [];
+      let room = MAX_STACKED_PATCH_CHARS;
+      let hasMoreFiles = true;
+      for (let page = 1; hasMoreFiles && page <= MAX_STACKED_FILE_PAGES; page += 1) {
+        try {
+          const { json, hasNext } = await gh.pullFilesPage(bound.repo, number, page, signal);
+          for (const file of mapStackedFiles(json)) {
+            room -= file.patch?.length ?? 0;
+            files.push(room < 0 ? { ...file, patch: null } : file);
+          }
+          hasMoreFiles = hasNext;
+        } catch (error) {
+          // What it says of itself, and the files before these, are worth having without them.
+          if (!(error instanceof GitHubTooLongError)) throw error;
+          break;
+        }
+      }
+      return { ...summary, files, hasMoreFiles };
     },
     queueExists: async (branch) => {
       requireCapability(capabilities, "mergeQueue");

@@ -39,11 +39,13 @@ export interface AboutSource {
 export type AboutOf = (
   capabilities: ProviderCapabilities,
   served: () => Promise<AboutSource>,
+  /** How the stack it is in is read, where its provider has them. */
+  stack?: AboutChange["stack"],
 ) => AboutChange;
 
 export const createAboutOf =
   (artifacts: Pick<ArtifactService, "newest" | "source">): AboutOf =>
-  (capabilities, served) => {
+  (capabilities, served, stack) => {
     const talk = async (): Promise<Talk> => {
       const { session, review: read } = await served();
       // Without what only the reader sees: a review they have not sent, or a comment waiting to be.
@@ -118,5 +120,6 @@ export const createAboutOf =
             },
           }
         : {}),
+      ...(capabilities.nativeStacks && stack ? { stack } : {}),
     };
   };
