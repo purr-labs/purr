@@ -99,6 +99,15 @@ describe("restoreAnchor", () => {
     ).toEqual({ kind: "thread", sectionPath: null, id: "T1", offsetTop: -30 });
   });
 
+  it("with no row on screen, takes the one the headers cover, to go back under them", () => {
+    const covered = { key: "RIGHT:80", sectionPath: "a.ts", offsetTop: 14 };
+    expect(restoreAnchor(context({ covered, visibleSectionPath: "b.ts" }))).toEqual({
+      kind: "row",
+      ...covered,
+      covered: true,
+    });
+  });
+
   it("has no anchor when nothing is mounted (a file-start place)", () => {
     expect(restoreAnchor(context())).toBeNull();
   });

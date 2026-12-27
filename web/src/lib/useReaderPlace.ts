@@ -4,16 +4,20 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 
+import type { DiffHunk } from "@purr/api-types";
+
 import { registerPane } from "../navRegistry.ts";
 import { ackRequest, cancelNav } from "../navTransaction.ts";
 import { useUi, type RestoreIntent } from "../store.ts";
 import type { RestoreAnchor } from "./visitList.ts";
 import { cssEscape } from "./cssEscape.ts";
+import { nearestLeft } from "./nearestPlace.ts";
 import {
   captureContextAnchors,
   panelAnchors,
   queryLineElement,
   scrollMemory,
+  STICKY_TOLERANCE_PX,
   stickyTopEdge,
   type CapturedContext,
 } from "./panels.ts";
@@ -38,12 +42,15 @@ export const RESTORE_WINDOW_MS = 4000;
 const restoreContext = (context: CapturedContext, anchor: RestoreAnchor): CapturedContext => {
   if (anchor.kind === "focus") return context;
   if (anchor.kind === "thread") return { ...context, focusedInView: false };
+  const row = { key: anchor.key, sectionPath: anchor.sectionPath, offsetTop: anchor.offsetTop };
   return {
     ...context,
     focusedInView: false,
     thread: undefined,
     visibleSectionPath: null,
-    anchors: [{ key: anchor.key, sectionPath: anchor.sectionPath, offsetTop: anchor.offsetTop }],
+    nextSection: undefined,
+    anchors: anchor.covered ? [] : [row],
+    covered: anchor.covered ? row : undefined,
   };
 };
 
@@ -77,11 +84,13 @@ export const CONTEXT_CORRECTION_MS = 4000;
 export const LAYOUT_CORRECTION_MS = 600;
 
 /**
- * Computes the desired viewport-relative top offset for an anchor element,
- * clamping collapsed thread cards (whose negative `offsetTop` would otherwise
- * place the summary wholly above the viewport) and sticky section/hunk headers
- * (`stickyTopEdge`). Shared by `alignTargetInView` and `reconcile`'s restore
- * error check so alignment and convergence never disagree (AGENTS.md §5).
+ * Where the anchor element goes, from the pane's top: where it was, unless the sticky headers over
+ * it there (`stickyTopEdge`) would now cover it. They can be taller than they were (a
+ * toolbar that came), and an element can have shrunk (a collapsed thread, a line no longer
+ * wrapped): it then lands directly below them. A row that was already reaching out from under them
+ * stays where it was while any of it still shows, and one they covered whole (`stickyPx` null) goes
+ * back under them. Shared by `alignTargetInView` and `reconcile`'s restore error check so alignment
+ * and convergence never disagree (AGENTS.md §5).
  */
 const effectiveAnchorOffsetTop = (
   containerEl: HTMLElement,
@@ -89,15 +98,21 @@ const effectiveAnchorOffsetTop = (
   targetEl: Element,
   targetHeight: number,
   rawOffsetTop: number,
-  isThread: boolean,
+  stickyPx: number | null,
 ): { offsetTop: number; visibleTop: number } => {
-  const unclamped = isThread && rawOffsetTop + targetHeight <= 0 ? 0 : rawOffsetTop;
+  if (stickyPx === null) return { offsetTop: rawOffsetTop, visibleTop: containerRect.top };
+  // A section holds its own headers: nothing of it is under another's.
+  const isSection = targetEl.hasAttribute("data-section-path");
   const scopeEl = targetEl.closest("[data-section-path]") ?? containerEl;
-  const visibleTop = stickyTopEdge(scopeEl, containerRect, targetEl);
+  const visibleTop = isSection
+    ? containerRect.top
+    : stickyTopEdge(scopeEl, containerRect, targetEl);
   const minOffsetTop = visibleTop - containerRect.top;
-  const offsetTop =
-    minOffsetTop > 0 && unclamped >= 0 && unclamped < minOffsetTop ? minOffsetTop : unclamped;
-  return { offsetTop, visibleTop };
+  const wasWhole = rawOffsetTop >= stickyPx - STICKY_TOLERANCE_PX;
+  const covered = wasWhole
+    ? rawOffsetTop < minOffsetTop - STICKY_TOLERANCE_PX
+    : rawOffsetTop + targetHeight <= minOffsetTop;
+  return { offsetTop: covered ? minOffsetTop : rawOffsetTop, visibleTop };
 };
 
 export interface ReaderPlaceOptions {
@@ -125,6 +140,13 @@ export interface ReaderPlace {
    * settle. See `readerPlace.ts`'s `rows-changed`.
    */
   rowsChanged: () => void;
+  /**
+   * `path` now draws `hunks`: where that leaves none of the rows that were on screen, the nearest
+   * one is held for them (`nearestLeft`). Its key, to be mounted, else null.
+   */
+  holdNearest: (path: string, hunks: readonly DiffHunk[]) => string | null;
+  /** Rows took a placeholder's place: a place read before they were there may name none of them. */
+  rowsMounted: () => void;
   /** The last intent re-fetches data; align when it lands, even after the window. */
   awaitData: () => void;
   /** The awaited data has rendered. */
@@ -134,6 +156,11 @@ export interface ReaderPlace {
   release: () => void;
   onScroll: (scrollTop: number) => void;
   placeRef: { readonly current: CapturedContext | null };
+  /**
+   * The place, for a render to read: null while the document it draws is not the one the place was
+   * read in, whose place is only cleared once the new one is committed.
+   */
+  placeHere: () => CapturedContext | null;
   /** A correction session is open and has not lapsed (recycling waits it out). */
   inSession: () => boolean;
   /** The pane's clientWidth, from its one ResizeObserver; null before the first callback. */
@@ -187,7 +214,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       let targetEl: HTMLElement | null = null;
       let targetOffsetTop: number | null = null;
       let preserveExactOffset = false;
-      let isThreadTarget = false;
+      let wasCovered = false;
 
       // 1. Priority: line in focus ONLY IF IT WAS IN VIEW
       const focusTarget = (active ? useUi.getState().focusLine : null) ?? saved.focusLine;
@@ -220,7 +247,6 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
           targetEl = card;
           targetOffsetTop = saved.thread.offsetTop;
           preserveExactOffset = true;
-          isThreadTarget = true;
         }
       }
 
@@ -238,6 +264,16 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       }
 
       // 4. Priority: visible section in Folder View if no code row matched (e.g. section header/placeholder in view)
+      // The next one first, where only its header is on screen: the other's top is far above.
+      if (!targetEl && saved.nextSection) {
+        targetEl = container.current.querySelector<HTMLElement>(
+          `[data-section-path="${cssEscape(saved.nextSection.path)}"]`,
+        );
+        if (targetEl) {
+          targetOffsetTop = saved.nextSection.offsetTop;
+          preserveExactOffset = true;
+        }
+      }
       if (!targetEl && saved.visibleSectionPath) {
         const sectionEl = container.current.querySelector<HTMLElement>(
           `[data-section-path="${cssEscape(saved.visibleSectionPath)}"]`,
@@ -248,6 +284,21 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
             targetOffsetTop = saved.sectionOffsetTop;
             preserveExactOffset = true;
           }
+        }
+      }
+
+      // With no section to hold (a restore of this very row, a file on its own): the row under the
+      // headers, exactly where it was.
+      if (!targetEl && saved.covered) {
+        targetEl = queryLineElement(
+          container.current,
+          saved.covered.key,
+          saved.covered.sectionPath,
+        );
+        if (targetEl) {
+          targetOffsetTop = saved.covered.offsetTop;
+          preserveExactOffset = true;
+          wasCovered = true;
         }
       }
 
@@ -263,13 +314,13 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         const containerRect = container.current.getBoundingClientRect();
         if (preserveExactOffset && targetOffsetTop !== null && containerRect.height > 0) {
           const elRect = targetEl.getBoundingClientRect();
-          const { offsetTop: effectiveOffsetTop } = effectiveAnchorOffsetTop(
+          const { offsetTop: effectiveOffsetTop, visibleTop } = effectiveAnchorOffsetTop(
             container.current,
             containerRect,
             targetEl,
             elRect.height,
             targetOffsetTop,
-            isThreadTarget,
+            wasCovered ? null : (saved.stickyPx ?? 0),
           );
           const newOffset = elRect.top - containerRect.top;
           const delta = newOffset - effectiveOffsetTop;
@@ -279,11 +330,9 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
           // decide whether the geometry has settled; a residual near zero means
           // the anchor is where it was asked to be and the loop can stop.
           lastAlignDeltaRef.current = delta;
-          const scopeEl = targetEl.closest("[data-section-path]") ?? container.current;
+          // (Neither the pane nor the height of what sticks to its top moved with the scroll.)
           const afterRect = targetEl.getBoundingClientRect();
-          const cRect = container.current.getBoundingClientRect();
-          const afterVisibleTop = stickyTopEdge(scopeEl, cRect, targetEl);
-          if (afterRect.bottom <= afterVisibleTop || afterRect.top >= cRect.bottom) {
+          if (afterRect.bottom <= visibleTop || afterRect.top >= containerRect.bottom) {
             targetEl.scrollIntoView({ block: "center" });
             lastAlignDeltaRef.current = Infinity;
           }
@@ -389,7 +438,9 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
             element,
             elRect.height,
             anchor.offsetTop,
-            anchor.kind === "thread",
+            anchor.kind === "row" && anchor.covered
+              ? null
+              : (restoring.intent.place.context.stickyPx ?? 0),
           );
           const rawPx = elRect.top - nodeRect.top - desiredOffsetTop;
           if (Math.abs(rawPx) <= 0.5) {
@@ -473,20 +524,22 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     idleCaptureRef.current = null;
   };
 
+  const captureWhenIdle = useCallback((): void => {
+    if (idleCaptureRef.current !== null || typeof requestAnimationFrame === "undefined") return;
+    idleCaptureRef.current = requestAnimationFrame(() => {
+      idleCaptureRef.current = null;
+      // Through the rules: a session that opened meanwhile keeps its place.
+      dispatchRef.current({ kind: "settled" });
+    });
+  }, []);
+
   const dispatch = useCallback(
     (event: PlaceEvent): void => {
       const { state, command } = step(stateRef.current, event, now());
       stateRef.current = state;
       if (command === "capture" && event.kind === "content-resized") {
-        if (idleCaptureRef.current === null && typeof requestAnimationFrame !== "undefined") {
-          idleCaptureRef.current = requestAnimationFrame(() => {
-            idleCaptureRef.current = null;
-            // Through the rules: a session that opened meanwhile keeps its place.
-            dispatchRef.current({ kind: "settled" });
-          });
-        } else if (typeof requestAnimationFrame === "undefined") {
-          capture();
-        }
+        if (typeof requestAnimationFrame === "undefined") capture();
+        else captureWhenIdle();
       } else if (command === "capture") {
         cancelIdleCapture();
         capture();
@@ -522,7 +575,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         if (useUi.getState().navCursor !== null) useUi.setState({ navCursor: null });
       }
     },
-    [capture, alignTargetInView, runLoop, centreFocus, stopLoop, hasContent],
+    [capture, captureWhenIdle, alignTargetInView, runLoop, centreFocus, stopLoop, hasContent],
   );
   dispatchRef.current = dispatch;
 
@@ -575,6 +628,12 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
 
   // Navigation: a different document clears the place.
   const documentRef = useRef(options.documentKey);
+  const drawnDocumentRef = useRef(options.documentKey);
+  drawnDocumentRef.current = options.documentKey;
+  const placeHere = useCallback(
+    () => (documentRef.current === drawnDocumentRef.current ? placeRef.current : null),
+    [],
+  );
   useLayoutEffect(() => {
     if (documentRef.current === options.documentKey) return;
     documentRef.current = options.documentKey;
@@ -666,6 +725,23 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     () => dispatchRef.current({ kind: "rows-changed", windowMs: LAYOUT_CORRECTION_MS }),
     [],
   );
+  const holdNearest = useCallback(
+    (path: string, hunks: readonly DiffHunk[]): string | null => {
+      const place = restoreRef.current ? null : placeHere();
+      const nearest = place && nearestLeft(place, path, hunks);
+      if (!place || !nearest) return null;
+      // Last: a row spliced in around a thread is in no diff's rows, and may still be drawn.
+      placeRef.current = { ...place, anchors: [...place.anchors, nearest] };
+      panelAnchors.set(memoryKey, placeRef.current);
+      return nearest.key;
+    },
+    [memoryKey, placeHere],
+  );
+  // A jump (End, a scrollbar drag) is captured over placeholders, and rows of exactly their height
+  // resize nothing. A pane with no place yet has its own ways to its first.
+  const rowsMounted = useCallback(() => {
+    if (placeRef.current !== null) captureWhenIdle();
+  }, [captureWhenIdle]);
   const awaitData = useCallback(() => dispatchRef.current({ kind: "awaiting-data" }), []);
   const dataArrived = useCallback(
     () => dispatchRef.current({ kind: "data-arrived", windowMs: LAYOUT_CORRECTION_MS }),
@@ -702,15 +778,31 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       hold,
       extend,
       rowsChanged,
+      holdNearest,
+      rowsMounted,
       gesture,
       release,
       onScroll,
       awaitData,
       dataArrived,
       placeRef,
+      placeHere,
       inSession,
       paneWidthRef: widthRef,
     }),
-    [hold, extend, rowsChanged, gesture, release, onScroll, awaitData, dataArrived, inSession],
+    [
+      hold,
+      extend,
+      rowsChanged,
+      holdNearest,
+      rowsMounted,
+      gesture,
+      release,
+      onScroll,
+      awaitData,
+      dataArrived,
+      placeHere,
+      inSession,
+    ],
   );
 };

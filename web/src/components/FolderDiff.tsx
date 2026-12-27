@@ -50,7 +50,7 @@ import {
 import { diffBodyHeight, shapeBodyHeight } from "../lib/sectionEstimate.ts";
 import { isOneSided } from "../lib/diff.ts";
 import { cachedMonoCharPx } from "../lib/wrapEstimate.ts";
-import { queryLineElement } from "../lib/panels.ts";
+import { queryLineElement, SECTION_HEAD_ATTRIBUTE } from "../lib/panels.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { usePaneReveal } from "../lib/usePaneReveal.ts";
 import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
@@ -172,7 +172,7 @@ const SectionHeader = memo(function SectionHeader({
   panelId?: string;
 }): ReactNode {
   return (
-    <header className="file-section-head">
+    <header className="file-section-head" {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}>
       <button
         type="button"
         className="file-section-chevron"

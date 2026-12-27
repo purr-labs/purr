@@ -298,8 +298,29 @@ export interface CapturedContext {
   focusedSectionPath: string | null;
   visibleSectionPath?: string | null;
   sectionOffsetTop?: number | null;
+  /**
+   * The section after it, where its header is on screen and the visible one's has scrolled away: what
+   * to hold when a change leaves none of the rows that were on screen.
+   */
+  nextSection?: { path: string; offsetTop: number };
+  /**
+   * How much of the pane's top the sticky headers covered when the place was captured, in px. An
+   * offset from there down was a whole row's; one above it, a row reaching out from under them.
+   */
+  stickyPx?: number;
+  /** The rows on screen, those seen whole first: the reader's place is the first of them. */
   anchors: VisibleAnchor[];
+  /**
+   * Set when no row is on screen: the last one, which the sticky headers cover whole. It says where
+   * in the document the reader is (Back, `n` and `p`, find), not what they see, so alignment holds
+   * `visibleSectionPath` before it.
+   */
+  covered?: VisibleAnchor;
 }
+
+/** The rows that say where the reader is, the nearest first: those on screen, else the covered one. */
+export const placeRows = ({ anchors, covered }: CapturedContext): readonly VisibleAnchor[] =>
+  anchors.length === 0 && covered ? [covered] : anchors;
 
 /**
  * The first row of `path` that `place` names, by its key; null when it names none. The same number
@@ -311,7 +332,7 @@ export const placeRowIn = (
   path: string,
   shown: string | null,
 ): string | null =>
-  place.anchors.find(({ sectionPath }) => (sectionPath ?? shown) === path)?.key ?? null;
+  placeRows(place).find(({ sectionPath }) => (sectionPath ?? shown) === path)?.key ?? null;
 
 /** A `[data-section-path="…"]` prefix, CSS-escaped. */
 const sectionScope = (path: string): string => `[data-section-path="${cssEscape(path)}"]`;
@@ -335,7 +356,7 @@ const isPlaceholderTbody = (tbody: HTMLTableSectionElement): boolean => {
 };
 
 const isAuxiliaryRow = (row: HTMLTableRowElement): boolean =>
-  row.classList.contains("hunk-head") ||
+  row.hasAttribute("data-hunk-head") ||
   row.classList.contains("comment-row") ||
   row.hasAttribute("data-place-placeholder");
 
@@ -534,74 +555,61 @@ export const cleanPanelMemory = (prKeyStr: string): void => {
   }
 };
 
-interface StickyStackTokens {
-  fileSectionHeadH: number;
-  renderedRawToolbarH: number;
-  hunkHeadH: number;
-}
+/** Marks the head of a file's section that sticks to the pane's top (a folder's). */
+export const SECTION_HEAD_ATTRIBUTE = "data-section-head";
 
-const DEFAULT_STICKY_TOKENS: StickyStackTokens = {
-  fileSectionHeadH: 37,
-  renderedRawToolbarH: 36,
-  hunkHeadH: 28,
+const heightOf = (el: Element | null | undefined): number =>
+  el?.getBoundingClientRect().height ?? 0;
+
+/** The section's own head and the Rendered/Raw toolbar over the rows of `scopeEl`, in px. */
+const fileHeadsHeight = (scopeEl: ParentNode, containerRect: DOMRect): number => {
+  const first = scopeEl.firstElementChild;
+  const head = first?.hasAttribute(SECTION_HEAD_ATTRIBUTE) ? heightOf(first) : 0;
+  const toolbar = scopeEl.querySelector<HTMLElement>("[data-rendered-raw-toolbar]");
+  if (!toolbar) return head;
+  const rect = toolbar.getBoundingClientRect();
+  // A toolbar scrolled away with what it belongs to (a diagram over its source), or not reached.
+  const stuck =
+    rect.height > 0 && rect.bottom > containerRect.top && rect.top <= containerRect.top + head + 48;
+  return stuck ? head + rect.height : head;
 };
 
-const parsePxToken = (raw: string, fallback: number): number => {
-  const n = Number.parseFloat(raw.trim());
-  return Number.isFinite(n) && n > 0 ? n : fallback;
+const isHunkHead = (row: Element): boolean => row.hasAttribute("data-hunk-head");
+
+/** The hunk header over what `el` is or is in: the last one before its row. No geometry is read, and
+ * the rows passed are few: those of a chunk far above the reader are not in the document. */
+const hunkHeadOver = (el: Element): Element | null => {
+  for (let at: Element | null = el.closest("tr"); at;) {
+    if (isHunkHead(at)) return at;
+    const before: Element | null = at.previousElementSibling;
+    at = before ?? at.parentElement?.previousElementSibling?.lastElementChild ?? null;
+  }
+  return null;
 };
 
-const getStickyStackTokens = (): StickyStackTokens => {
-  if (typeof document === "undefined") return DEFAULT_STICKY_TOKENS;
-  const style = window.getComputedStyle(document.documentElement);
-  return {
-    fileSectionHeadH: parsePxToken(style.getPropertyValue("--file-section-head-h"), 37),
-    renderedRawToolbarH: parsePxToken(style.getPropertyValue("--rendered-raw-toolbar-h"), 36),
-    hunkHeadH: parsePxToken(style.getPropertyValue("--hunk-head-h"), 28),
-  };
-};
-
+/**
+ * Where the first row a reader can see whole starts: below the sticky headers over it (the file
+ * section's, the Rendered/Raw toolbar's and its hunk's). Each comes before the row in the
+ * document, so wherever the row is put, each is either stuck over that place or laid out above it:
+ * their heights add up whether or not they are stuck now. For `candidateRow`'s hunk, or the first
+ * hunk's header with none.
+ */
 export const stickyTopEdge = (
   scopeEl: ParentNode,
   containerRect: DOMRect,
   candidateRow?: Element | null,
 ): number => {
   if (containerRect.height <= 0) return containerRect.top;
-  const toolbar = scopeEl.querySelector<HTMLElement>("[data-rendered-raw-toolbar]");
-  if (!toolbar) return containerRect.top;
-  const tokens = getStickyStackTokens();
-  const inSection =
-    scopeEl instanceof HTMLElement
-      ? scopeEl.hasAttribute("data-section-path") || scopeEl.classList.contains("file-section")
-      : false;
-  const sectionHeadOffset = inSection ? tokens.fileSectionHeadH : 0;
-  const expectedToolbarTop = containerRect.top + sectionHeadOffset;
-  const tRect = toolbar.getBoundingClientRect();
-  if (
-    tRect.height <= 0 ||
-    tRect.bottom <= containerRect.top ||
-    tRect.top > expectedToolbarTop + 48
-  ) {
-    return containerRect.top;
-  }
-  const toolbarH = Math.max(tRect.height, tokens.renderedRawToolbarH);
-  let edge = Math.max(expectedToolbarTop + toolbarH, tRect.bottom);
-
-  const hunkId = candidateRow?.getAttribute("data-hunk-id") ?? null;
-  const headEl =
-    (hunkId !== null
-      ? scopeEl.querySelector<HTMLElement>(`tr[data-hunk-head="${hunkId}"]`)
-      : null) ??
-    (scopeEl instanceof Element ? (scopeEl.getElementsByClassName("hunk-head")[0] ?? null) : null);
-  if (headEl) {
-    const cRect = headEl.getBoundingClientRect();
-    if (cRect.height > 0 && cRect.top <= edge + 4) {
-      const hunkH = Math.max(cRect.height, tokens.hunkHeadH);
-      edge = Math.max(edge, cRect.bottom, edge + hunkH);
-    }
-  }
-  return edge;
+  const hunkHead = candidateRow
+    ? hunkHeadOver(candidateRow)
+    : scopeEl instanceof Element
+      ? scopeEl.querySelector("tr[data-hunk-head]")
+      : null;
+  return containerRect.top + fileHeadsHeight(scopeEl, containerRect) + heightOf(hunkHead);
 };
+
+/** How far a row may reach under a header and still count as whole: scrolling rounds to pixels. */
+export const STICKY_TOLERANCE_PX = 1;
 
 export const captureContextAnchors = (
   containerEl: HTMLElement,
@@ -786,32 +794,9 @@ export const captureContextAnchors = (
     };
   }
 
-  const visibleTop = stickyTopEdge(rowScope, containerRect);
-  let low = 0;
-  let high = rowCount - 1;
-  let firstVisible = rowCount;
-
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    const row = allRows[mid]!;
-    // A STUCK hunk header reports a top pinned to the scrollport rather than
-    // its own place in the flow (`position: sticky`, styles/diff.css), so it
-    // is not monotonic with its neighbours and can send the search the wrong
-    // way. Step off it to the nearest ordinary row instead of probing it.
-    const probe = row.classList.contains("hunk-head")
-      ? (allRows[mid + 1] ?? allRows[mid - 1] ?? row)
-      : row;
-    if (probe.getBoundingClientRect().bottom > visibleTop) {
-      firstVisible = mid;
-      high = mid - 1;
-    } else {
-      low = mid + 1;
-    }
-  }
-
   /**
-   * Rows whose top edge is at or below the viewport top come FIRST, ahead of
-   * one merely straddling that edge.
+   * Rows whose top edge clears the sticky headers come FIRST, ahead of one merely straddling that
+   * edge.
    *
    * `alignTargetInView` takes the first anchor it can still resolve, so this
    * ordering decides what "keep my place" means. A straddling row is a poor
@@ -820,25 +805,79 @@ export const captureContextAnchors = (
    * wrong — measured on a wrap toggle, the anchor row was held at -13px exactly
    * while the first readable line of the file the reader was actually on moved
    * 81px, because the content between the two re-wrapped. A partially visible
-   * row is still kept as a fallback, for when nothing is fully visible.
+   * row is still kept as a fallback, for when nothing is fully visible. A row
+   * the headers cover whole is not one the reader can see at all.
    */
+  const whole: VisibleAnchor[] = [];
   const partial: VisibleAnchor[] = [];
+  let stickyPx: number | undefined;
   // The first thing the reader sees decides whether a thread card holds their
   // place: a comment row reaching into the viewport top, or one that is the
   // first thing fully in view. A fully visible code row above it decides "no".
   let thread: ThreadAnchor | undefined;
   let threadDecided = false;
-  for (let i = firstVisible; i < rowCount; i++) {
-    const row = allRows[i]!;
-    const rect = row.getBoundingClientRect();
-    if (rect.top >= containerRect.bottom) {
-      break;
+  let covered: VisibleAnchor | undefined;
+
+  /** The last row of `rows` before `end`, if it still reaches below the pane's top. */
+  const lastCovered = (rows: HTMLCollectionOf<HTMLTableRowElement>, end: number): void => {
+    for (let i = end - 1; i >= 0; i--) {
+      const row = rows[i]!;
+      const key = row.getAttribute("data-right-key") ?? row.getAttribute("data-left-key");
+      if (!key) continue;
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom <= containerRect.top) return;
+      covered = {
+        key,
+        sectionPath: row.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null,
+        offsetTop: rect.top - containerRect.top,
+      };
+      return;
     }
-    if (rect.bottom > visibleTop) {
+  };
+
+  const scan = (scope: HTMLElement): void => {
+    const rows = scope.getElementsByTagName("tr");
+    const headsBottom = containerRect.top + fileHeadsHeight(scope, containerRect);
+    let low = 0;
+    let high = rows.length - 1;
+    let firstVisible = rows.length;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      const row = rows[mid]!;
+      // A STUCK hunk header reports a top pinned to the scrollport rather than
+      // its own place in the flow (`position: sticky`, styles/diff-canvas.css), so it
+      // is not monotonic with its neighbours and can send the search the wrong
+      // way. Step off it to the nearest ordinary row instead of probing it.
+      const probe = isHunkHead(row) ? (rows[mid + 1] ?? rows[mid - 1] ?? row) : row;
+      if (probe.getBoundingClientRect().bottom > headsBottom) {
+        firstVisible = mid;
+        high = mid - 1;
+      } else {
+        low = mid + 1;
+      }
+    }
+    const first = rows[firstVisible];
+    if (!first) {
+      lastCovered(rows, rows.length);
+      return;
+    }
+    // The hunk header over the rows scanned so far: each one replaces the last at the same place.
+    let visibleTop = headsBottom + heightOf(hunkHeadOver(first));
+    let i = firstVisible;
+    for (; i < rows.length; i++) {
+      const row = rows[i]!;
+      const rect = row.getBoundingClientRect();
+      if (rect.top >= containerRect.bottom) break;
+      if (isHunkHead(row)) {
+        visibleTop = headsBottom + rect.height;
+        continue;
+      }
+      if (rect.bottom <= visibleTop) continue;
+      const isWhole = rect.top >= visibleTop - STICKY_TOLERANCE_PX;
       const key = row.getAttribute("data-right-key") ?? row.getAttribute("data-left-key");
       if (!threadDecided) {
         if (row.classList.contains("comment-row")) {
-          const card = firstCardInView(row, containerRect);
+          const card = firstCardInView(row, visibleTop, containerRect.bottom);
           if (card) {
             thread = {
               id: card.getAttribute("data-thread-id") ?? "",
@@ -846,23 +885,68 @@ export const captureContextAnchors = (
                 row.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null,
               offsetTop: card.getBoundingClientRect().top - containerRect.top,
             };
+            stickyPx ??= visibleTop - containerRect.top;
             threadDecided = true;
-          } else if (rect.top >= visibleTop) {
+          } else if (isWhole) {
             threadDecided = true;
           }
-        } else if (key && rect.top >= visibleTop) {
+        } else if (key && isWhole) {
           threadDecided = true;
         }
       }
       if (!key) continue;
       const sectionPath =
         row.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null;
-      const anchor = { key, sectionPath, offsetTop: rect.top - containerRect.top };
-      if (rect.top >= visibleTop) anchors.push(anchor);
-      else partial.push(anchor);
+      stickyPx ??= visibleTop - containerRect.top;
+      (isWhole ? whole : partial).push({
+        key,
+        sectionPath,
+        offsetTop: rect.top - containerRect.top,
+      });
+    }
+    if (whole.length === 0 && partial.length === 0) lastCovered(rows, i);
+  };
+
+  scan(rowScope);
+  // A file whose last rows are under the headers, or half out from under them, is not the one
+  // being read: the first row seen whole is in the next.
+  const following = rowScope === containerEl ? null : rowScope.nextElementSibling;
+  let next = following;
+  while (whole.length === 0 && next instanceof HTMLElement) {
+    if (!next.hasAttribute("data-section-path")) break;
+    const top = next.getBoundingClientRect().top;
+    if (top >= containerRect.bottom) break;
+    scan(next);
+    if (whole.length > 0) {
+      visibleSectionPath = next.getAttribute("data-section-path");
+      sectionOffsetTop = top - containerRect.top;
+    }
+    next = next.nextElementSibling;
+  }
+  // The next file's header is what the reader sees of the sections here: this one's own top may be
+  // any distance above the pane. With no row on screen either (an image, a file still loading,
+  // collapsed ones), that next file is the visible one.
+  let nextSection: CapturedContext["nextSection"];
+  const nextPath =
+    following instanceof HTMLElement ? following.getAttribute("data-section-path") : null;
+  if (
+    following &&
+    nextPath !== null &&
+    sectionOffsetTop !== null &&
+    sectionOffsetTop < 0 &&
+    visibleSectionPath === rowScope.getAttribute("data-section-path")
+  ) {
+    const top = following.getBoundingClientRect().top;
+    if (top < containerRect.bottom) {
+      const offsetTop = top - containerRect.top;
+      if (thread || whole.length > 0 || partial.length > 0) {
+        nextSection = { path: nextPath, offsetTop };
+      } else {
+        visibleSectionPath = nextPath;
+        sectionOffsetTop = offsetTop;
+      }
     }
   }
-  anchors.push(...partial);
 
   return {
     ...(thread ? { thread } : {}),
@@ -872,15 +956,18 @@ export const captureContextAnchors = (
     focusedSectionPath,
     visibleSectionPath,
     sectionOffsetTop,
-    anchors,
+    ...(nextSection ? { nextSection } : {}),
+    ...(stickyPx === undefined ? {} : { stickyPx }),
+    anchors: [...whole, ...partial],
+    ...(covered && whole.length === 0 && partial.length === 0 ? { covered } : {}),
   };
 };
 
-/** The first thread card in a comment row that still reaches into the viewport. */
-const firstCardInView = (row: Element, containerRect: DOMRect): Element | null => {
+/** The first thread card in a comment row that still reaches between `top` and `bottom`. */
+const firstCardInView = (row: Element, top: number, bottom: number): Element | null => {
   for (const card of row.querySelectorAll("[data-thread-id]")) {
     const rect = card.getBoundingClientRect();
-    if (rect.bottom > containerRect.top && rect.top < containerRect.bottom) return card;
+    if (rect.bottom > top && rect.top < bottom) return card;
   }
   return null;
 };

@@ -6,7 +6,7 @@ import { createElement, Profiler, type ReactElement, type ReactNode } from "reac
 import type { BlobPayload, DiffResponse, ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import { moveFile, pickFile, toggleFolderView } from "../actions.ts";
-import { panelAnchors, type PanelLayout } from "../lib/panels.ts";
+import { panelAnchors, SECTION_HEAD_ATTRIBUTE, type PanelLayout } from "../lib/panels.ts";
 import { beginNav, openRequest, resetNav } from "../navTransaction.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { diffBodyHeight } from "../lib/sectionEstimate.ts";
@@ -1861,6 +1861,9 @@ describe("FolderDiff position preservation on display preference changes", () =>
 
     const header = document.querySelector(".file-section-head");
     expect(header).not.toBeNull();
+    // Read as covering the rows under it (`stickyTopEdge`) by its mark, first in its section.
+    expect(header!.parentElement!.firstElementChild).toBe(header);
+    expect(header!.hasAttribute(SECTION_HEAD_ATTRIBUTE)).toBe(true);
     expect(header!.querySelector("input[type='checkbox']")).toBeNull();
     const neutral = header!.querySelector("[data-nothing-to-review]");
     expect(neutral).not.toBeNull();

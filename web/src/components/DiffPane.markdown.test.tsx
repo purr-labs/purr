@@ -2223,7 +2223,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     }
   });
 
-  it("accounts for the full sticky stack (file header + .rendered-raw-toolbar + sticky hunk header) and CSS custom properties in single-file and Folder views (Round 8 Finding #3)", () => {
+  it("accounts for the full sticky stack (file header + .rendered-raw-toolbar + sticky hunk header) in single-file and Folder views (Round 8 Finding #3)", () => {
     seedMdBlobs();
     let paneEl: HTMLElement | null = null;
     const rectSpy = vi
@@ -2269,12 +2269,8 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       rectSpy.mockRestore();
     }
 
-    // Folder view (.file-section with data-section-path) + non-default CSS custom property metrics
-    try {
-      document.documentElement.style.setProperty("--file-section-head-h", "40px");
-      document.documentElement.style.setProperty("--rendered-raw-toolbar-h", "38px");
-      document.documentElement.style.setProperty("--hunk-head-h", "32px");
-
+    // Folder view: the file section's own head (40px) is over them all.
+    {
       const folderContainer = document.createElement("div");
       folderContainer.className = "diff";
       vi.spyOn(folderContainer, "getBoundingClientRect").mockReturnValue(
@@ -2283,6 +2279,9 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       const section = document.createElement("section");
       section.className = "file-section";
       section.setAttribute("data-section-path", MD_PATH);
+      const head = document.createElement("header");
+      head.setAttribute("data-section-head", "");
+      vi.spyOn(head, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 40));
       const toolbar = document.createElement("div");
       toolbar.setAttribute("data-rendered-raw-toolbar", "");
       vi.spyOn(toolbar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 40, 800, 38));
@@ -2290,6 +2289,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       const tbody = document.createElement("tbody");
       const hunkTr = document.createElement("tr");
       hunkTr.className = "hunk-head";
+      hunkTr.setAttribute("data-hunk-head", "");
       vi.spyOn(hunkTr, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 78, 800, 32));
       const coveredTr = document.createElement("tr");
       coveredTr.setAttribute("data-right-key", "RIGHT:9");
@@ -2302,7 +2302,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       vi.spyOn(visibleTr, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 112, 800, 20));
       tbody.append(hunkTr, coveredTr, visibleTr);
       table.appendChild(tbody);
-      section.append(toolbar, table);
+      section.append(head, toolbar, table);
       vi.spyOn(section, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 500));
       folderContainer.appendChild(section);
 
@@ -2310,21 +2310,10 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       const folderCaptured = captureContextAnchors(folderContainer, "RIGHT:9", MD_PATH);
       expect(folderCaptured.focusedInView).toBe(false);
       expect(folderCaptured.anchors[0]?.key).toBe("RIGHT:12");
-    } finally {
-      document.documentElement.style.removeProperty("--file-section-head-h");
-      document.documentElement.style.removeProperty("--rendered-raw-toolbar-h");
-      document.documentElement.style.removeProperty("--hunk-head-h");
     }
 
-    // 3. Class-driven CSS custom property shrink (no inline style change on documentElement)
-    //    and O(1) getBoundingClientRect reads across 50 hunk headers (Round 9 Findings #1 & #2)
-    const styleEl = document.createElement("style");
-    styleEl.textContent = `
-      :root { --rendered-raw-toolbar-h: 36px; --hunk-head-h: 28px; }
-      :root.compact-sticky { --rendered-raw-toolbar-h: 20px; --hunk-head-h: 16px; }
-    `;
-    document.head.appendChild(styleEl);
-
+    // 3. Headers that shrink are read as they are now, and O(1) getBoundingClientRect reads
+    //    across 50 hunk headers (Round 9 Findings #1 & #2)
     let rectReads = 0;
     let isCompact = false;
     const multiHunkSpy = vi
@@ -2365,15 +2354,12 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       // Constant O(1) rect reads (1 toolbar + 1 hunk-head = 2), even with 50 hunk headers
       expect(rectReads).toBe(2);
 
-      // Add root class without touching documentElement.style: must return 36 (20 + 16), not stale 64
-      document.documentElement.classList.add("compact-sticky");
+      // Smaller headers: must return 36 (20 + 16), not a stale 64
       isCompact = true;
       rectReads = 0;
       expect(stickyTopEdge(multiPane, new DOMRect(0, 0, 800, 600), targetRowEl)).toBe(36);
       expect(rectReads).toBe(2);
     } finally {
-      document.documentElement.classList.remove("compact-sticky");
-      styleEl.remove();
       multiHunkSpy.mockRestore();
     }
   });

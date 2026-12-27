@@ -1,7 +1,7 @@
 // Back/Forward history of navigation jumps: pure rules over a per-tab list,
 // modelled on the blame pane's visits (components/BlobPane.tsx).
 
-import type { CapturedContext } from "./panels.ts";
+import { placeRows, type CapturedContext } from "./panels.ts";
 
 /** Where a place is: which view, which panel, which document, which file. */
 export interface PlaceLocation {
@@ -14,12 +14,20 @@ export interface PlaceLocation {
 /**
  * The one thing a restore puts back exactly where it was: the focused line if
  * it was in view, else the thread card the reader was in, else the first
- * visible row. A focused line scrolled out of view is never the anchor.
+ * visible row, or with none the one under the headers. A focused line scrolled
+ * out of view is never the anchor.
  */
 export type RestoreAnchor =
   | { kind: "focus"; sectionPath: string | null; key: string; offsetTop: number }
   | { kind: "thread"; sectionPath: string | null; id: string; offsetTop: number }
-  | { kind: "row"; sectionPath: string | null; key: string; offsetTop: number };
+  | {
+      kind: "row";
+      sectionPath: string | null;
+      key: string;
+      offsetTop: number;
+      /** The sticky headers covered it (`CapturedContext.covered`): it goes back under them. */
+      covered?: boolean;
+    };
 
 /** A reading position inside a loaded diff, a file's start, or a pinned blob snapshot. */
 export type Place =
@@ -70,10 +78,15 @@ export const restoreAnchor = (c: CapturedContext): RestoreAnchor | null => {
       offsetTop: c.thread.offsetTop,
     };
   }
-  const first = c.anchors[0];
-  return first
-    ? { kind: "row", sectionPath: first.sectionPath, key: first.key, offsetTop: first.offsetTop }
-    : null;
+  const first = placeRows(c)[0];
+  if (!first) return null;
+  return {
+    kind: "row",
+    sectionPath: first.sectionPath,
+    key: first.key,
+    offsetTop: first.offsetTop,
+    ...(first === c.covered ? { covered: true } : {}),
+  };
 };
 
 const sameAnchor = (a: RestoreAnchor, b: RestoreAnchor): boolean => {

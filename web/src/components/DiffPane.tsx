@@ -1043,7 +1043,13 @@ import {
 } from "../lib/scope.ts";
 import { blameAgeBucket, exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
 import { LINE_BEFORE_NONE_TEXT } from "../lib/lineHistory.ts";
-import { activePanelPath, activatePanel, setLocation, setActiveLocation } from "../lib/panels.ts";
+import {
+  activePanelPath,
+  activatePanel,
+  placeRows,
+  setLocation,
+  setActiveLocation,
+} from "../lib/panels.ts";
 import { recordRender } from "../perfInstrumentation.ts";
 import {
   asHtmlElement,
@@ -3560,12 +3566,13 @@ const DeletedThreadIdContext = createContext<string | null>(null);
 
 /** The pane's reader-place hook, for the split divider's drag intent (see `SplitResizeHandle`). */
 export const ReaderPlaceContext = createContext<
-  | (Pick<ReaderPlace, "hold" | "extend" | "rowsChanged"> & Partial<Pick<ReaderPlace, "release">>)
+  | (Pick<ReaderPlace, "hold" | "extend" | "rowsChanged" | "holdNearest"> &
+      Partial<Pick<ReaderPlace, "release">>)
   | null
 >(null);
 
 /** The pane's chunk recycler (lib/chunkRecycler.ts); outside a pane, nothing recycles. */
-const ChunkRecyclerContext = createContext<ChunkRecycler>(NO_RECYCLING);
+export const ChunkRecyclerContext = createContext<ChunkRecycler>(NO_RECYCLING);
 
 /**
  * The pane's height registry (`lib/blockHeights.ts`): one measured height per
@@ -3621,15 +3628,21 @@ const DocumentRoot = ({ children }: { children: ReactNode }): ReactNode => {
  * first rows a body shows for a document (that is the document arriving,
  * which the restore positions: another file or scope in the same body is
  * navigation), and nothing while the model is what it was: a re-render, or a
- * refresh that brought no new rows.
+ * refresh that brought no new rows. A folder's section starts afresh when its
+ * rows were fetched: those left of the reader's are looked for then too.
  */
 export const RowModelHold = ({
   document,
+  path,
   hunks,
+  onHeld,
 }: {
   /** Which document the rows are of (scope and file): a new one starts afresh. */
   document: string;
+  path: string;
   hunks: readonly DiffHunk[];
+  /** The row to mount, held now that none of those on screen are left; null for none. */
+  onHeld: (key: string | null) => void;
 }): null => {
   const reader = useContext(ReaderPlaceContext);
   const model = useMemo(() => rowModelSignature(hunks), [hunks]);
@@ -3637,10 +3650,10 @@ export const RowModelHold = ({
   useLayoutEffect(() => {
     const before = shown.current;
     shown.current = { document, model };
-    if (before !== null && before.document === document && before.model !== model) {
-      reader?.rowsChanged();
-    }
-  }, [document, model, reader]);
+    if (!reader || (before?.document === document && before.model === model)) return;
+    onHeld(reader.holdNearest(path, hunks));
+    if (before?.document === document) reader.rowsChanged();
+  }, [document, model, reader, path, hunks, onHeld]);
   return null;
 };
 
@@ -5675,7 +5688,7 @@ const HunkHead = ({
   }, [isAllCovered]);
 
   return (
-    <tr className={`hunk-head${hunk.synthetic ? " synthetic" : ""}`} data-hunk-head={hunkId}>
+    <tr className={`hunk-head${hunk.synthetic ? " synthetic" : ""}`} data-hunk-head={hunkId ?? ""}>
       {/* No move lane here: a header is sticky, so an arrow passing it would leave a loose
           stroke while it is stuck. The arrow passes under the opaque header instead. */}
       <td colSpan={columns}>
@@ -6371,9 +6384,15 @@ export const RowChunk = ({
 }): ReactNode => {
   const recycler = useContext(ChunkRecyclerContext);
   const isTarget = targetAnchor ? keyInRanges(targetAnchor, ranges) : false;
-  // jsdom has no IntersectionObserver; everything mounts (tests see all rows).
+  // jsdom has no IntersectionObserver; everything mounts (tests see all rows). A display change
+  // slices a file into new chunks: the ones the reader's rows are now in start out mounted, or
+  // alignment would find none of those rows and leave the pane where it is.
   const [mounted, setMounted] = useState(
-    initiallyMounted || isTarget || typeof IntersectionObserver === "undefined",
+    () =>
+      initiallyMounted ||
+      isTarget ||
+      typeof IntersectionObserver === "undefined" ||
+      recycler.holdsPlace(path, ranges),
   );
   const mountedRef = useRef(mounted);
   mountedRef.current = mounted;
@@ -6515,7 +6534,8 @@ export const RowChunk = ({
     if (!mounted || !element || !io) return;
     io.unobserve(element);
     io.observe(element);
-  }, [mounted]);
+    recycler.mounted();
+  }, [mounted, recycler]);
   const measured = recycler.heightOf(id, heightLayout);
   const headDeduction = head
     ? measured !== undefined
@@ -8537,6 +8557,8 @@ const DiffFileContent = ({
   tableDataAttrs?: DiffTableDataAttrs;
   geometry: ReturnType<typeof useDiffTableGeometry>;
 }): ReactNode => {
+  /** The row `RowModelHold` holds in place of those on screen, mounted for alignment to find. */
+  const [heldRow, setHeldRow] = useState<string | null>(null);
   const {
     splitRatio,
     splitTableRef,
@@ -8801,7 +8823,7 @@ const DiffFileContent = ({
                       {effective === "split" ? (
                         <SplitRows
                           file={shown}
-                          targetAnchor={targetAnchor}
+                          targetAnchor={heldRow ?? targetAnchor}
                           placeholder={isPlaceholderData}
                           splitRatio={splitRatio}
                           noteGroups={noteGroups}
@@ -8810,7 +8832,7 @@ const DiffFileContent = ({
                       ) : (
                         <UnifiedRows
                           file={shown}
-                          targetAnchor={targetAnchor}
+                          targetAnchor={heldRow ?? targetAnchor}
                           placeholder={isPlaceholderData}
                           noteGroups={noteGroups}
                           oneSided={view === "split" ? oneSided : null}
@@ -8887,7 +8909,12 @@ const DiffFileContent = ({
             return (
               <DiffFileContext.Provider value={shown}>
                 <RowRevsContext.Provider value={rowIdentity}>
-                  <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
+                  <RowModelHold
+                    document={`${scope} ${path}`}
+                    path={path}
+                    hunks={shown.hunks}
+                    onHeld={setHeldRow}
+                  />
                   <MoveUI.MoveContext.Provider value={moveContextValue}>
                     {banner}
                     {blameNote}
@@ -10366,7 +10393,11 @@ const DiffViewport = ({
   });
 
   useEffect(
-    () => publishReaderAnchor(pane, () => reader.placeRef.current?.anchors[0] ?? null),
+    () =>
+      publishReaderAnchor(pane, () => {
+        const place = reader.placeRef.current;
+        return (place && placeRows(place)[0]) ?? null;
+      }),
     [pane, reader],
   );
 
@@ -10385,9 +10416,10 @@ const DiffViewport = ({
       hold: reader.hold,
       extend: reader.extend,
       rowsChanged: reader.rowsChanged,
+      holdNearest: reader.holdNearest,
       release: reader.release,
     }),
-    [reader.hold, reader.extend, reader.rowsChanged, reader.release],
+    [reader.hold, reader.extend, reader.rowsChanged, reader.holdNearest, reader.release],
   );
 
   const blockHeights = useMemo(createBlockHeights, []);
@@ -10396,9 +10428,11 @@ const DiffViewport = ({
       createChunkRecycler({
         inSession: reader.inSession,
         place: reader.placeRef,
+        placeHere: reader.placeHere,
         heights: blockHeights,
+        onMounted: reader.rowsMounted,
       }),
-    [reader.inSession, reader.placeRef, blockHeights],
+    [reader.inSession, reader.placeRef, reader.placeHere, reader.rowsMounted, blockHeights],
   );
   const placeKeeper = useMemo(
     () =>
@@ -10658,10 +10692,11 @@ const DiffViewport = ({
     };
   }, []);
 
+  const place = reader.placeRef.current;
   const targetAnchor =
     (active ? useUi.getState().focusLine : null) ??
-    reader.placeRef.current?.focusLine ??
-    reader.placeRef.current?.anchors[0]?.key ??
+    place?.focusLine ??
+    (place && placeRows(place)[0]?.key) ??
     null;
 
   const findOpen = useUi((s) => !!s.find[pane]?.open);

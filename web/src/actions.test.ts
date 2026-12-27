@@ -7912,6 +7912,34 @@ describe("switchScope location memory", () => {
     },
   );
 
+  it("folder and file view swap at the row the headers cover, with no other row on screen", () => {
+    selectFile("src/four.ts");
+    openFolderView("src");
+    const { pr, panels } = useUi.getState();
+    const memory = `${pr!.locator}|${panels.active}`;
+    const place = {
+      focusLine: null,
+      focusedOffsetTop: null,
+      focusedInView: false,
+      focusedSectionPath: null,
+      visibleSectionPath: "src/three.ts",
+      sectionOffsetTop: 30,
+      anchors: [],
+      covered: { key: "RIGHT:9", sectionPath: "src/four.ts", offsetTop: 10 },
+    };
+    try {
+      panelAnchors.set(memory, place);
+      useUi.setState({ focusLine: null });
+      closeFolderView();
+      expect(useUi.getState()).toMatchObject({ dir: null, focusLine: "RIGHT:9" });
+      useUi.setState({ focusLine: null });
+      openFolderView("src");
+      expect(useUi.getState()).toMatchObject({ dir: "src", focusLine: "RIGHT:9" });
+    } finally {
+      panelAnchors.delete(memory);
+    }
+  });
+
   it("a split of another file does not take the line read in this one", () => {
     selectFile("src/four.ts");
     const { pr, panels } = useUi.getState();
