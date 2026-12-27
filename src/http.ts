@@ -1,5 +1,6 @@
 // How the server reads a request's body and sends an answer, whichever route it is on: JSON, and
-// bytes that came from a change or a comment. Nothing here knows a change, a host or an account.
+// bytes that came from a change or a comment. Also which hostnames are this machine, which the Host
+// and Origin checks and the image rules share. Nothing here knows a change, its host or an account.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { BadRequest } from "./scope.ts";
@@ -121,6 +122,16 @@ export const readBody = async (req: IncomingMessage): Promise<unknown> => {
   } catch {
     throw new BadRequest("body must be valid JSON");
   }
+};
+
+/**
+ * Whether `hostname` is one of the addresses that actually mean "this
+ * machine, over loopback" — `localhost`, `127.0.0.0/8`, or `::1`.
+ */
+export const isLoopbackHostname = (hostname: string): boolean => {
+  const lower = hostname.toLowerCase();
+  if (lower === "localhost" || lower === "::1" || lower === "[::1]") return true;
+  return /^127(?:\.\d{1,3}){3}$/.test(lower);
 };
 
 /** Whether a request of `method` carries a body its route reads. */

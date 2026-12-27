@@ -302,10 +302,14 @@ const importsOf = (file: string): string[] => [...namesImportedBy(file).keys()];
 /** What a module that handles a change's requests is written with (`changeRoutes.ts`). */
 const HANDLER_TYPES = [
   "ChangeHandle",
+  "ChangeHost",
   "GitHubHandlers",
+  "GitHubRequest",
   "GitHubServe",
   "LocalHandlers",
+  "LocalRequest",
   "LocalServe",
+  "LocalWritten",
   "NeutralHandlers",
   "RouteChange",
   "*",
@@ -317,37 +321,63 @@ const handlesChanges = (file: string): boolean => {
   return names !== undefined && HANDLER_TYPES.some((name) => names.has(name));
 };
 
-// What one is served by, and what only a host has: its client, account, sessions and bindings.
+// What one is served by, and what only a host has: its client, transport, credentials, account,
+// sessions and bindings.
 const HOSTS = [
   "account/account.ts",
   "deepen.ts",
   "engine.ts",
+  "gitAuth.ts",
   "github.ts",
+  "githubTransport.ts",
   "identityContexts.ts",
   "poller.ts",
   "server.ts",
   "sessions.ts",
 ];
 
+const ofOneHost = (name: string): boolean =>
+  HOSTS.includes(name) || name.startsWith("providers/github/");
+
+/**
+ * What a module may take of a host's own: these names from this one file, no other name of it.
+ * An entry the module no longer takes fails, so the list only names what is used.
+ */
+const TAKEN: Readonly<Record<string, { from: string; names: readonly string[]; why: string }>> = {
+  "changeOperations.ts": {
+    from: "githubTransport.ts",
+    names: ["MutationAttempt", "createMutationAttempt", "runWithMutationAttempt"],
+    why: "whether a write's request was sent is the transport's to say; it settles the operation id",
+  },
+  "requestScopes.ts": {
+    from: "github.ts",
+    names: ["GitHub"],
+    why: "a type: the caller hands in the client older reviews are paged with, a local change none",
+  },
+};
+
+/** Asserts that `file` imports nothing of a host's own (`also` included) but what `TAKEN` names. */
+const assertNoHost = (file: string, also: readonly string[] = []): void => {
+  const taken = TAKEN[file];
+  const imports = [...namesImportedBy(file)].filter(
+    ([name]) => ofOneHost(name) || also.includes(name),
+  );
+  assert.deepEqual(
+    imports.map(([name, names]) => ({ from: name, names: [...names].toSorted() })),
+    taken === undefined ? [] : [{ from: taken.from, names: taken.names }],
+    file,
+  );
+};
+
 void test("the neutral handlers reach a host through the change alone: no server, engine, client or registry", () => {
   // `repoReads.ts` is made with them, and told which clone to read and how it is deepened.
   for (const file of [...NEUTRAL_SOURCES, "repoReads.ts"]) {
-    assert.deepEqual(
-      importsOf(file).filter((name) => [...HOSTS, "providers/localSessions.ts"].includes(name)),
-      [],
-      file,
-    );
+    assertNoHost(file, ["providers/localSessions.ts"]);
   }
 });
 
 void test("a local provider's changes are served with no server, engine, client or account", () => {
-  for (const file of LOCAL_SOURCES) {
-    assert.deepEqual(
-      importsOf(file).filter((name) => HOSTS.includes(name)),
-      [],
-      file,
-    );
-  }
+  for (const file of [...LOCAL_SOURCES, ...SHARED_SOURCES]) assertNoHost(file);
 });
 
 void test("every module that handles a change's requests is one the source scans read", () => {

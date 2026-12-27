@@ -8,18 +8,9 @@ import {
   type ContentSource,
 } from "@purr/api-types";
 import { assetEntry } from "@purr/github-refs";
+import { isLoopbackHostname } from "./http.ts";
 import { isRecord } from "./routeReads.ts";
 import { BadRequest } from "./scope.ts";
-
-/**
- * Whether `hostname` is one of the addresses that actually mean "this
- * machine, over loopback" — `localhost`, `127.0.0.0/8`, or `::1`.
- */
-export const isLoopbackHostname = (hostname: string): boolean => {
-  const lower = hostname.toLowerCase();
-  if (lower === "localhost" || lower === "::1" || lower === "[::1]") return true;
-  return /^127(?:\.\d{1,3}){3}$/.test(lower);
-};
 
 const effectivePort = (u: URL): string => u.port || (u.protocol === "https:" ? "443" : "80");
 

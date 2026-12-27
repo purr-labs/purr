@@ -31,21 +31,24 @@ type ArtifactOps = Pick<ChangeOperations, "artifactsPage" | "artifactHistoryPage
 /** What a read with no account is cached under: an epoch no account change moves. */
 const NO_ACCOUNT: CacheAccount = { generation: () => 0, registerScoped: () => () => {} };
 
-/** Every read is given the `account` serving it, or none for a change that needs none. */
+/**
+ * Every read is given the `account` serving it, or `undefined` for a change that needs none.
+ * Required, so a caller that forgets it does not cache a read no account change ends.
+ */
 export interface ArtifactService {
   /** Discovery: each artifact's newest version, judged against `ctx.commit` (the displayed head). */
   newest(
     ops: ArtifactOps,
     prKey: ChangeKey,
     ctx: RelationContext,
-    account?: CacheAccount,
+    account: CacheAccount | undefined,
   ): Promise<ArtifactsPayload>;
   /** The scope's list (`ctx.commit`'s versions) joined with each artifact's newest version. */
   scoped(
     ops: ArtifactOps,
     prKey: ChangeKey,
     ctx: RelationContext,
-    account?: CacheAccount,
+    account: CacheAccount | undefined,
   ): Promise<ArtifactsPayload>;
   /** The exact version `fingerprint` of artifact `key`; gone upstream is `ArtifactVersionGoneError`. */
   content(
@@ -55,7 +58,7 @@ export interface ArtifactService {
     key: string,
     fingerprint: string,
     mintPreview: (fingerprint: string, key: string) => string,
-    account?: CacheAccount,
+    account: CacheAccount | undefined,
   ): Promise<ArtifactContentPayload>;
   /**
    * The stored version `fingerprint` of PR `prKey` (the frame token's change), for the frame
@@ -70,7 +73,7 @@ export interface ArtifactService {
     ops: ArtifactOps,
     prKey: ChangeKey,
     onPage: (items: readonly ProviderArtifact[]) => Promise<void>,
-    account?: CacheAccount,
+    account: CacheAccount | undefined,
   ): Promise<void>;
 }
 
@@ -130,7 +133,7 @@ export const createArtifactService = (deps: {
     return answer.value;
   };
 
-  const newestList = (ops: ArtifactOps, prKey: ChangeKey, account?: CacheAccount) =>
+  const newestList = (ops: ArtifactOps, prKey: ChangeKey, account: CacheAccount | undefined) =>
     listOf(ops, prKey, "all", account);
 
   /**

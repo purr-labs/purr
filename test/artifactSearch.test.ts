@@ -426,10 +426,11 @@ void test("load matches each page before the next can evict it, in the order ask
       return ops.artifactsPage(...args);
     },
   };
-  await service.reload(watched, PR_A, async (items) => {
+  const onPage = async (items: readonly ProviderArtifact[]) => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     events.push(`done ${items.map((i) => i.id).join()}`);
-  });
+  };
+  await service.reload(watched, PR_A, onPage, undefined);
   assert.deepEqual(events, ["read 1", "done 1", "read 2", "done 2", "read 3", "done 3"]);
 
   const versions = pages.flat().map(versionOf).toReversed();

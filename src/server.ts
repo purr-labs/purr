@@ -20,6 +20,7 @@ import { IMMUTABLE_BYTES_CACHE } from "./repoReads.ts";
 import {
   MIME,
   carriesBody,
+  isLoopbackHostname,
   readBody,
   requestSignal,
   sendJson,
@@ -34,12 +35,7 @@ import {
   settleOperation,
 } from "./changeOperations.ts";
 import { WIRE_STATES, checksAnswer, sessionPayloadOf, wireReview } from "./sessionPayload.ts";
-import {
-  accountFreeAssetUrl,
-  asAssetUrlsBody,
-  classifyAssetUrl,
-  isLoopbackHostname,
-} from "./assetUrls.ts";
+import { accountFreeAssetUrl, asAssetUrlsBody, classifyAssetUrl } from "./assetUrls.ts";
 import {
   asCommentDeleteBody,
   asCommentEditBody,
