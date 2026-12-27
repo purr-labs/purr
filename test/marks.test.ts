@@ -27,7 +27,8 @@ import {
   sessionIncarnations,
   type RelationTarget,
 } from "../src/incarnations.ts";
-import { asMarkBatchBody, asMarkBody, asMarkChange, startServer } from "../src/server.ts";
+import { asMarkBatchBody, asMarkBody, asMarkChange } from "../src/writeBodies.ts";
+import { startServer } from "../src/server.ts";
 import { ABSENT_BLOB, load, type ReviewState } from "../src/state.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope } from "../src/cache.ts";

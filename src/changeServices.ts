@@ -26,7 +26,11 @@ import {
 } from "@purr/api-types";
 import type { FrameToken } from "./artifacts/frame.ts";
 import type { ArtifactService } from "./artifacts/service.ts";
-import { createChangeArtifacts, type SearchHeldArtifacts } from "./changeArtifacts.ts";
+import {
+  createChangeArtifacts,
+  type AnswerArtifactFrame,
+  type SearchHeldArtifacts,
+} from "./changeArtifacts.ts";
 import { createDependencyHandlers } from "./changeDependencies.ts";
 import { noteHandlers } from "./changeNotes.ts";
 import type { NeutralHandlers } from "./changeRoutes.ts";
@@ -42,6 +46,7 @@ import * as marks from "./marks.ts";
 import { movedSinceReview } from "./movedSinceReview.ts";
 import type { ChangeRef } from "./providers/dispatch.ts";
 import { createReadCollector, withReadCollector } from "./readCollector.ts";
+import { createRepoReads, type ServeRepoRead } from "./repoReads.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import {
@@ -93,7 +98,11 @@ export interface ChangeServices {
   readonly frameTokens: SignedTokens<FrameToken>;
   /** Searches the artifacts held of a change: no session is opened, nothing asked of its host. */
   readonly searchHeldArtifacts: SearchHeldArtifacts;
+  /** Answers a frame token's artifact version, once its change and incarnation are checked. */
+  readonly answerArtifactFrame: AnswerArtifactFrame;
   readonly repoRead: RepoReadServices;
+  /** Serves a read of a repository in one of its clones, for a change or for none. */
+  readonly serveRepoRead: ServeRepoRead;
   /** Has the highlighter remember the files a session's own diffs already named. */
   readonly rememberSessionShapes: (session: Session) => void;
 }
@@ -102,9 +111,11 @@ export const createChangeServices = (deps: ChangeServicesDeps): ChangeServices =
   const { moves: moveService, highlightSides } = deps;
   const { handlers: symbolHandlers, repoRead, rememberSessionShapes } = createChangeSymbols(deps);
   const { rememberDiffResponses, rememberSearchBlobs } = repoRead;
+  const serveRepoRead = createRepoReads({ repoRead, moves: moveService, highlightSides });
   const {
     handlers: artifactHandlers,
     frameTokens,
+    answerArtifactFrame,
     searchHeld: searchHeldArtifacts,
   } = createChangeArtifacts(deps.artifacts);
 
@@ -460,5 +471,13 @@ export const createChangeServices = (deps: ChangeServicesDeps): ChangeServices =
     ...createDependencyHandlers(deps.insightFor),
   };
 
-  return { handlers, frameTokens, searchHeldArtifacts, repoRead, rememberSessionShapes };
+  return {
+    handlers,
+    frameTokens,
+    answerArtifactFrame,
+    searchHeldArtifacts,
+    repoRead,
+    serveRepoRead,
+    rememberSessionShapes,
+  };
 };

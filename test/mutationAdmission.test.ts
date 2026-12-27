@@ -257,7 +257,7 @@ void test("default-bound responses keep the default revision", async (t) => {
 });
 
 void test("source-scan discipline: mutation handlers do not reference unadmittedRootGithub", () => {
-  const [server, ...neutral] = serverSources();
+  const [server, ...moved] = serverSources();
   assert.equal(server?.file, "server.ts");
   const serverTs = server.source;
 
@@ -267,8 +267,8 @@ void test("source-scan discipline: mutation handlers do not reference unadmitted
     "server.ts must name root client unadmittedRootGithub",
   );
 
-  // Extract the change routes' handler tables: a route both GitHub and a local change serve is in
-  // GitHub's and again in the local one. One a neutral handler serves is in the neutral files.
+  // The change routes' handler tables: GitHub's in `server.ts`, a local change's and the neutral
+  // ones in files of their own. A route both GitHub and a local change serve is in each one's.
   const prRoutesStart = serverTs.indexOf("const githubHandlers: GitHubHandlers = {");
   assert.ok(prRoutesStart !== -1, "the change route handler tables must exist");
   const prRoutesEnd = serverTs.indexOf(
@@ -278,7 +278,7 @@ void test("source-scan discipline: mutation handlers do not reference unadmitted
   assert.ok(prRoutesEnd !== -1, "routes table must exist");
   const prRoutesCode = [
     serverTs.slice(prRoutesStart, prRoutesEnd),
-    ...neutral.map(({ source }) => source),
+    ...moved.map(({ source }) => source),
   ].join("\n");
 
   // Extract MUTATION_ROUTES handlers from prRoutesCode

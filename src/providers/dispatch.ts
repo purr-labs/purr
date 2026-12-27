@@ -269,6 +269,10 @@ export interface LocalChangeOffer {
 /** The registered local providers, by name. */
 export type LocalProviders = ReadonlyMap<string, LocalProviderRegistration>;
 
+/** Local provider `provider` as the user reads it: its label, else its registered name. */
+export const providerLabel = (providers: LocalProviders, provider: string): string =>
+  providers.get(provider)?.label ?? provider;
+
 /**
  * A failure raised by a local provider's own code (its lookup, its change's open or fetch), with
  * the provider's error as `cause`: answered as that error is, and never taken for GitHub's.

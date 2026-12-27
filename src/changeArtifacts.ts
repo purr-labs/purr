@@ -1,23 +1,32 @@
 // The artifacts of a change, read through the provider operations its host names
 // (`ChangeHost.artifactRead`), and the preview tokens its HTML artifacts are framed by.
 
+import type { ServerResponse } from "node:http";
 import type {
   ArtifactContentPayload,
   ArtifactSearchBody,
   ArtifactSearchPayload,
   ArtifactsPayload,
 } from "@purr/api-types";
-import { isFrameToken } from "./artifacts/frame.ts";
+import {
+  ARTIFACT_FRAME_EXPIRED_HTML,
+  ARTIFACT_FRAME_HEADERS,
+  insertFrameHelper,
+  isFrameToken,
+  type FrameToken,
+} from "./artifacts/frame.ts";
 import { MAX_LISTED_ARTIFACTS } from "./artifacts/load.ts";
 import { loadAndSearchArtifacts, searchArtifacts } from "./artifacts/search.ts";
 import type { ArtifactService } from "./artifacts/service.ts";
+import type { RelationContext } from "./artifacts/summaries.ts";
 import {
   ARTIFACT_CONTENT_PATH_END,
   type NeutralHandlers,
   type RouteChange,
 } from "./changeRoutes.ts";
 import * as diffSearch from "./diffSearch.ts";
-import { changeKey, type ChangeRef } from "./providers/dispatch.ts";
+import { changeKey, type ChangeKey, type ChangeRef } from "./providers/dispatch.ts";
+import type { Session } from "./review.ts";
 import { isRecord, scopeFor } from "./routeReads.ts";
 import { BadRequest } from "./scope.ts";
 import { resolvedHeadScope } from "./scopeResolver.ts";
@@ -79,6 +88,24 @@ export type SearchHeldArtifacts = (
   signal: AbortSignal,
 ) => Promise<ArtifactSearchPayload>;
 
+/**
+ * What an artifact of `session`'s change is judged against, with `commit` as C, where the host's
+ * latest head is `upstreamHead` (null when nothing polls one).
+ */
+export const relationContext = (
+  session: Session,
+  commit: string,
+  upstreamHead: string | null,
+): RelationContext => ({
+  commit,
+  displayedHead: resolvedHeadScope(session).right,
+  sessionCommits: session.pr.commits.map((c) => c.oid),
+  commitsComplete: !session.commitsPaging,
+  upstreamHead,
+});
+
+export type AnswerArtifactFrame = ReturnType<typeof createChangeArtifacts>["answerArtifactFrame"];
+
 export const createChangeArtifacts = (artifacts: ArtifactService) => {
   /** The tokens HTML artifacts' frame URLs carry (`artifact-frame/:token`): purr's, never a host's. */
   const frameTokens = createSignedTokens(isFrameToken);
@@ -104,6 +131,26 @@ export const createChangeArtifacts = (artifacts: ArtifactService) => {
   const searchHeld: SearchHeldArtifacts = async (id, body, signal) => {
     const { versions, query } = asArtifactSearchBody(body);
     return await searchArtifacts(artifacts.body, changeKey(id), versions, query, signal);
+  };
+
+  /**
+   * Answers frame token `named` once its change (`change`, the request's own) and incarnation are
+   * checked: the stored version as a sandboxed document, or the expired page once the store no
+   * longer holds it. Nothing is asked of GitHub.
+   */
+  const answerArtifactFrame = (res: ServerResponse, change: ChangeKey, named: FrameToken): void => {
+    // Looked up in the token's own change only: another PR's version is "expired", like an
+    // evicted one, and never says it exists elsewhere.
+    const stored = artifacts.body(change, named.fingerprint);
+    // An omitted body (over the served limit) is never minted a token; were one asked for, it
+    // answers as gone rather than as an empty document.
+    if (stored === undefined || stored.id !== named.key || stored.omittedBody !== undefined) {
+      res.writeHead(410, { "content-type": "text/html; charset=utf-8", ...ARTIFACT_FRAME_HEADERS });
+      res.end(ARTIFACT_FRAME_EXPIRED_HTML);
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...ARTIFACT_FRAME_HEADERS });
+    res.end(insertFrameHelper(stored.body));
   };
 
   const handlers = {
@@ -170,5 +217,5 @@ export const createChangeArtifacts = (artifacts: ArtifactService) => {
     },
   } satisfies NeutralHandlers;
 
-  return { handlers, frameTokens, searchHeld };
+  return { handlers, frameTokens, answerArtifactFrame, searchHeld };
 };

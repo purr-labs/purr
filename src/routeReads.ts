@@ -112,6 +112,11 @@ export const requirePositiveInteger = (value: unknown, field: string): number =>
   return number;
 };
 
+export const requireBoolean = (value: unknown, field: string): boolean => {
+  if (typeof value !== "boolean") throw new BadRequest(`${field} must be a boolean`);
+  return value;
+};
+
 export const requireStringArray = (value: unknown, field: string): string[] => {
   if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) {
     throw new BadRequest(`${field} must be an array of strings`);

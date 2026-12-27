@@ -8,7 +8,7 @@ import test, { type TestContext } from "node:test";
 import { parentEntryOf } from "../src/parentMap.ts";
 import { commitShapes, warmMergeCommits } from "../src/review.ts";
 import { resolvedScope } from "../src/scopeResolver.ts";
-import { ALL_SCOPE_PARAMS, ensureScopesForRequest } from "../src/server.ts";
+import { ALL_SCOPE_PARAMS, ensureScopesForRequest } from "../src/requestScopes.ts";
 import { recordGitSpawns } from "./helpers/gitSpawnLog.ts";
 import { buildShapes } from "./helpers/prRelativeScenarios.ts";
 import { sessionFor } from "./helpers/sinceScenarios.ts";

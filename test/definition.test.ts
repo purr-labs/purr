@@ -31,7 +31,8 @@ import type {
   ServerOutlineSymbol,
 } from "../src/symbols/extract.ts";
 import { testGrammarsDir } from "./helpers/grammarsDir.ts";
-import { routeScopeParams, startServer } from "../src/server.ts";
+import { routeScopeParams } from "../src/requestScopes.ts";
+import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";

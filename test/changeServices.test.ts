@@ -1,6 +1,7 @@
 // The handlers any provider's change is served through, made with no server, engine or account:
 // what they answer, the host they ask through the change they are given (`ChangeHost`), and that
-// neither they nor anything they import knows the server.
+// neither they, nor the module local providers' changes are served in, nor anything these import
+// knows the server.
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -38,7 +39,12 @@ import * as review from "../src/review.ts";
 import { BindingGoneError } from "../src/scopedReadGuard.ts";
 import { sandboxProviders, TEST_PROVIDER } from "./helpers/localProvider.ts";
 import { withEnv } from "./helpers/env.ts";
-import { NEUTRAL_SOURCES } from "./helpers/serverSources.ts";
+import {
+  LOCAL_SOURCES,
+  NEUTRAL_SOURCES,
+  serverSources,
+  SHARED_SOURCES,
+} from "./helpers/serverSources.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const NAME = "alone";
@@ -248,64 +254,127 @@ void test("an artifact's content is not read under a host that has no binding to
 
 const SRC = join(import.meta.dirname, "../src");
 
+/** The name an import's `specifier` takes from its module; `*` for a namespace. */
+const nameTaken = (specifier: unknown): string => {
+  if (typeof specifier !== "object" || specifier === null) return "*";
+  const taken =
+    "imported" in specifier ? specifier.imported : "local" in specifier ? specifier.local : null;
+  const named = "type" in specifier && specifier.type !== "ImportNamespaceSpecifier";
+  return named && typeof taken === "object" && taken !== null && "name" in taken
+    ? String(taken.name)
+    : "*";
+};
+
 /**
- * The files of `src/` that `file` imports from, as `src/`-relative names: values and types alike,
- * whether by a statement, a re-export, `import()` or a type's `import("…")`.
+ * The files of `src/` that `file` imports from, as `src/`-relative names, each with the names it
+ * takes from there (`*`: any of them): values and types alike, whether by a statement, a
+ * re-export, `import()` or a type's `import("…")`.
  */
-const importsOf = (file: string): string[] => {
+const namesImportedBy = (file: string): Map<string, Set<string>> => {
   const parsed = parseSync(file, readFileSync(join(SRC, file), "utf8"), {
     lang: "ts",
     sourceType: "module",
   });
   assert.equal(parsed.errors.length, 0, `oxc parse errors in ${file}`);
-  const found = new Set<string>();
+  const found = new Map<string, Set<string>>();
   const walk = (node: unknown): void => {
     if (typeof node !== "object" || node === null) return;
     if ("type" in node && "source" in node && /^(Import|Export|TSImport)/.test(String(node.type))) {
       const { source } = node;
       if (typeof source === "object" && source !== null && "value" in source) {
         const name = String(source.value);
-        if (name.startsWith(".")) found.add(relative(SRC, join(SRC, dirname(file), name)));
+        if (name.startsWith(".")) {
+          const from = relative(SRC, join(SRC, dirname(file), name));
+          const names = found.get(from) ?? new Set<string>();
+          found.set(from, names);
+          const taken =
+            "specifiers" in node && Array.isArray(node.specifiers) ? node.specifiers : [];
+          for (const specifier of taken) names.add(nameTaken(specifier));
+          if (taken.length === 0) names.add("*");
+        }
       }
     }
     for (const inner of Object.values(node)) walk(inner);
   };
   walk(parsed.program);
-  return [...found];
+  return found;
 };
 
+const importsOf = (file: string): string[] => [...namesImportedBy(file).keys()];
+
+/** What a module that handles a change's requests is written with (`changeRoutes.ts`). */
+const HANDLER_TYPES = [
+  "ChangeHandle",
+  "GitHubHandlers",
+  "GitHubServe",
+  "LocalHandlers",
+  "LocalServe",
+  "NeutralHandlers",
+  "RouteChange",
+  "*",
+];
+
+/** Whether `file` handles a change's requests, by what it is written with, whatever its name. */
+const handlesChanges = (file: string): boolean => {
+  const names = file.endsWith(".ts") ? namesImportedBy(file).get("changeRoutes.ts") : undefined;
+  return names !== undefined && HANDLER_TYPES.some((name) => names.has(name));
+};
+
+// What one is served by, and what only a host has: its client, account, sessions and bindings.
+const HOSTS = [
+  "account/account.ts",
+  "deepen.ts",
+  "engine.ts",
+  "github.ts",
+  "identityContexts.ts",
+  "poller.ts",
+  "server.ts",
+  "sessions.ts",
+];
+
 void test("the neutral handlers reach a host through the change alone: no server, engine, client or registry", () => {
-  // What one is served by, and what only a host has: its client, account, sessions and bindings.
-  const HOSTS = [
-    "account/account.ts",
-    "deepen.ts",
-    "engine.ts",
-    "github.ts",
-    "identityContexts.ts",
-    "poller.ts",
-    "providers/localSessions.ts",
-    "server.ts",
-    "sessions.ts",
-  ];
-  for (const file of NEUTRAL_SOURCES) {
-    const imports = importsOf(file);
+  // `repoReads.ts` is made with them, and told which clone to read and how it is deepened.
+  for (const file of [...NEUTRAL_SOURCES, "repoReads.ts"]) {
     assert.deepEqual(
-      imports.filter((name) => HOSTS.includes(name)),
+      importsOf(file).filter((name) => [...HOSTS, "providers/localSessions.ts"].includes(name)),
       [],
-      file,
-    );
-    // A neutral module added later is listed above, so it is held to this too.
-    assert.deepEqual(
-      imports.filter((name) => /^change[A-Z]/.test(name) && !NEUTRAL_SOURCES.includes(name)),
-      imports.filter((name) => name === "changeRoutes.ts"),
       file,
     );
   }
 });
 
-void test("nothing the neutral handlers import, types included, leads back to the server", () => {
-  const cameFrom = new Map<string, string>([["changeServices.ts", ""]]);
-  const next = ["changeServices.ts"];
+void test("a local provider's changes are served with no server, engine, client or account", () => {
+  for (const file of LOCAL_SOURCES) {
+    assert.deepEqual(
+      importsOf(file).filter((name) => HOSTS.includes(name)),
+      [],
+      file,
+    );
+  }
+});
+
+void test("every module that handles a change's requests is one the source scans read", () => {
+  const listed = serverSources().map(({ file }) => file);
+  // Not vacuous: each module of handlers is known as one by what it imports.
+  assert.deepEqual(
+    [...NEUTRAL_SOURCES, ...LOCAL_SOURCES].filter((file) => !handlesChanges(file)),
+    [],
+  );
+  assert.deepEqual(
+    listed.flatMap((file) =>
+      importsOf(file)
+        .filter((name) => !listed.includes(name) && handlesChanges(name))
+        .map((name) => `${name}, imported by ${file}`),
+    ),
+    [],
+    "list these in test/helpers/serverSources.ts",
+  );
+});
+
+void test("nothing the handlers import, types included, leads back to the server", () => {
+  const roots = [...LOCAL_SOURCES, "changeServices.ts"];
+  const cameFrom = new Map<string, string>(roots.map((file) => [file, ""]));
+  const next = [...roots];
   for (let file = next.pop(); file !== undefined; file = next.pop()) {
     for (const name of importsOf(file)) {
       if (cameFrom.has(name)) continue;
@@ -315,7 +384,7 @@ void test("nothing the neutral handlers import, types included, leads back to th
   }
   // Not vacuous: the walk follows types (`changeRoutes.ts` names the client's) and values.
   assert.ok(cameFrom.has("github.ts") && cameFrom.has("git.ts"));
-  for (const file of NEUTRAL_SOURCES)
+  for (const file of [...NEUTRAL_SOURCES, ...SHARED_SOURCES])
     assert.ok(cameFrom.has(file), `${file} is not one of its modules`);
   for (const name of ["server.ts", "engine.ts", "launch.ts"]) {
     const path: string[] = [];

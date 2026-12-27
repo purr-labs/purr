@@ -9,7 +9,7 @@ import {
   requestScopes,
   routeScopeParams,
   scopesOfRequest,
-} from "../src/server.ts";
+} from "../src/requestScopes.ts";
 import { requireKnownRev, scopeFor } from "../src/routeReads.ts";
 import { entryStateOf, resolvedScope, createScopeDeps } from "../src/scopeResolver.ts";
 import * as review from "../src/review.ts";

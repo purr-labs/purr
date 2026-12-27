@@ -117,7 +117,7 @@ export const createLocalSessions = ({
   scope,
   onPublish,
 }: {
-  dispatch: ChangeDispatch;
+  dispatch: Pick<ChangeDispatch, "registrationOf">;
   /** Who owns which change: the same registry GitHub's PRs are owned through. */
   owners: PrOwners;
   /** The scope every local session's caches live in. */

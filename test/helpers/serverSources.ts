@@ -13,12 +13,32 @@ export const NEUTRAL_SOURCES: readonly string[] = [
   "changeDependencies.ts",
   "changeNotes.ts",
   "changeSymbols.ts",
+  "lineHistoryRoute.ts",
   "routeReads.ts",
+];
+
+/** The files of `src/` a local provider's changes are served in, its writes' handlers among them. */
+export const LOCAL_SOURCES: readonly string[] = ["localChanges.ts"];
+
+/**
+ * The files of `src/` every provider's route handlers are written with: a request's admission,
+ * scopes and body, its write's checks and operation id, its repo reads, and its answer.
+ */
+export const SHARED_SOURCES: readonly string[] = [
+  "assetUrls.ts",
+  "changeOperations.ts",
+  "changeRequests.ts",
+  "changeWrites.ts",
+  "http.ts",
+  "repoReads.ts",
+  "requestScopes.ts",
+  "sessionPayload.ts",
+  "writeBodies.ts",
 ];
 
 /** Each file a route is served in, `server.ts` first, with its text. */
 export const serverSources = (): { readonly file: string; readonly source: string }[] =>
-  ["server.ts", ...NEUTRAL_SOURCES].map((file) => ({
+  ["server.ts", ...NEUTRAL_SOURCES, ...LOCAL_SOURCES, ...SHARED_SOURCES].map((file) => ({
     file,
     source: readFileSync(join(SRC, file), "utf8"),
   }));

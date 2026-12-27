@@ -8,8 +8,7 @@ import { join } from "node:path";
 
 import { buildShapes, patchLines } from "./helpers/prRelativeScenarios.ts";
 import { sessionFor } from "./helpers/sinceScenarios.ts";
-import { ensureScopesForRequest, ALL_SCOPE_PARAMS } from "../src/server.ts";
-import { scopesOfRequest } from "../src/server.ts";
+import { ALL_SCOPE_PARAMS, ensureScopesForRequest, scopesOfRequest } from "../src/requestScopes.ts";
 import { rangeView, warmMergeCommits } from "../src/review.ts";
 import { ScopeNotResolvedError, resolvedScope } from "../src/scopeResolver.ts";
 import { requireKnownRev } from "../src/routeReads.ts";

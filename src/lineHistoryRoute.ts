@@ -13,8 +13,12 @@ import type {
   LineHistoryTop,
 } from "@purr/api-types";
 
-import type { CorrespondenceService } from "./correspondenceService.ts";
+import { requireSnapshot, type RouteChange } from "./changeRoutes.ts";
+import { correspondenceService, type CorrespondenceService } from "./correspondenceService.ts";
+import type { ChangeRef } from "./providers/dispatch.ts";
 import { responseErrorText } from "./responseErrors.ts";
+import { requireKnownPath, requireKnownRev, resolveRev } from "./routeReads.ts";
+import { BadRequest } from "./scope.ts";
 import {
   BlameConfigError,
   readIgnoreList,
@@ -307,4 +311,46 @@ const topOf = async (
     entry: result.kind === "entry" ? { ...result.entry, index: -1 } : null,
     ...facts,
   };
+};
+
+/**
+ * A line's history (blame through its commits), streamed: the same for every change, read in
+ * its session's clone against the snapshot the request was made on.
+ */
+export const lineHistoryRoute = async (
+  res: ServerResponse,
+  url: URL,
+  body: unknown,
+  id: ChangeRef,
+  change: RouteChange,
+  snapshot: string | null,
+): Promise<void> => {
+  const { session } = change;
+  // Checked once, before it streams.
+  requireSnapshot(snapshot, () => session.snapshotId);
+  try {
+    await change.host.prepareScopes(id, session, url, body, "GET line-history");
+    const known = await requireKnownRev(session, url.searchParams.get("rev"));
+    // The walk id hashes the start: one commit, one spelling (`B^` and B's parent's oid).
+    const rev = await resolveRev(session.dir, known);
+    if (!rev) throw new BadRequest(`unknown revision: ${known}`);
+    const path = await requireKnownPath(change, url.searchParams.get("path"));
+    let params: LineHistoryParams;
+    try {
+      params = parseLineHistoryParams(url, rev, path);
+    } catch (error) {
+      if (error instanceof LineHistoryParamError) throw new BadRequest(error.message);
+      throw error;
+    }
+    change.host.ensureHistory(session);
+    return await serveLineHistory(res, session, params, {
+      correspond: correspondenceService(),
+    });
+  } catch (error) {
+    // Blame can't run in this repository at all: the request's 400.
+    if (error instanceof BlameConfigError && !res.headersSent) {
+      throw new BadRequest(error.message);
+    }
+    throw error;
+  }
 };

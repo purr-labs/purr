@@ -12,6 +12,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { eventBlockedReason } from "../src/changeWrites.ts";
 import {
   asCommentDeleteBody,
   asCommentEditBody,
@@ -21,15 +22,12 @@ import {
   asReviewBodyBody,
   asReviewCommentBody,
   asReviewedBody,
-  asReviewerRequestBody,
   asSubmitBody,
   asThreadBody,
   asThreadReplyBody,
   asUndoBody,
-  BadRequest,
-  eventBlockedReason,
-  startServer,
-} from "../src/server.ts";
+} from "../src/writeBodies.ts";
+import { asReviewerRequestBody, BadRequest, startServer } from "../src/server.ts";
 import { requireRepoPath } from "../src/routeReads.ts";
 import { prApiPath } from "@purr/api-types";
 import { builtLocator } from "./helpers/builtKeys.ts";

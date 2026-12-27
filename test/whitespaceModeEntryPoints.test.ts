@@ -63,10 +63,10 @@ const ALLOWED_CURRENT_WHITESPACE_MODE: Record<string, Set<string>> = {
   ]),
   "src/changeServices.ts": new Set(["route:GET range"]),
   "src/changeNotes.ts": new Set(["route:GET marks"]),
+  // A local change's request: its mode, read once as the change is served.
+  "src/localChanges.ts": new Set(["fn:serve"]),
   "src/server.ts": new Set([
     "route:GET session",
-    // A change route's request: its mode, read once at the change route entry.
-    "fn:serveChange",
     "route:POST refresh",
     "route:GET /api/whitespace-mode",
     "route:PUT /api/whitespace-mode",

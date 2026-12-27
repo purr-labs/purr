@@ -4,7 +4,13 @@
 // here reads the server, so a module of handlers can be written against this one alone.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { CommitView, ProviderCapability, WhitespaceMode, WriteReceipt } from "@purr/api-types";
+import type {
+  CommitView,
+  ProviderCapabilities,
+  ProviderCapability,
+  WhitespaceMode,
+  WriteReceipt,
+} from "@purr/api-types";
 import type { Account, Lease } from "./account/account.ts";
 import type { RelationContext } from "./artifacts/summaries.ts";
 import type { CacheAccount } from "./cache.ts";
@@ -278,7 +284,7 @@ interface ChangeRouteEntry {
   /**
    * The capabilities it exists only with: for a change whose provider lacks one, it answers 404
    * `unsupported` before anything is resolved, read, opened or asked of any provider. A change is
-   * advertised a capability only where every route needing it is served (`describeChange`).
+   * advertised a capability only where every route needing it is served (`localCapabilities`).
    */
   readonly needs?: readonly ProviderCapability[];
   /** What its body can ask for beyond `needs` (a review-mode comment, an enqueue). */
@@ -618,6 +624,29 @@ export interface ChangeRouteCensus {
   readonly offeredWhen: OfferedWhen | undefined;
 }
 
+/** Whether a local change is served route `key`, by a neutral handler or its path's own. */
+const servedOnLocal = (
+  key: ChangeRouteKey,
+  by: { neutral: NeutralHandlers; local: LocalHandlers },
+): boolean => by.neutral[key] !== undefined || by.local[key]?.serve !== undefined;
+
+/**
+ * What a local change is served of its provider's `column`: it, less any capability some route
+ * needing it has no local handler for, so the client never offers a surface that would only fail.
+ */
+export const localCapabilities = (
+  column: ProviderCapabilities,
+  by: { neutral: NeutralHandlers; local: LocalHandlers },
+): ProviderCapabilities => {
+  const capabilities: Record<ProviderCapability, boolean> = { ...column };
+  for (const [key, { needs = [], bodyNeeds }] of ROUTES) {
+    if (servedOnLocal(key, by)) continue;
+    for (const name of needs) capabilities[name] = false;
+    if (bodyNeeds !== undefined) capabilities[bodyNeeds.capability] = false;
+  }
+  return capabilities;
+};
+
 /**
  * Every route and which paths the handler tables `by` serve it on, a neutral handler counting for
  * both. Refused when a route has a neutral handler and a provider's own, which would leave one of
@@ -634,7 +663,7 @@ export const changeRouteCensus = (by: {
       throw new Error(`change route ${key} has a neutral handler and a provider's own`);
     }
     const github = neutral || by.github[key] !== undefined;
-    const local = neutral || by.local[key]?.serve !== undefined;
+    const local = servedOnLocal(key, by);
     if (!github && !local) throw new Error(`change route ${key} has no handler`);
     return {
       key,

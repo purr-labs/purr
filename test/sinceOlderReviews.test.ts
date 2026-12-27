@@ -18,7 +18,7 @@ import {
 } from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { BadRequest, requireSince } from "../src/scope.ts";
-import { ensureScopesForRequest, ALL_SCOPE_PARAMS } from "../src/server.ts";
+import { ALL_SCOPE_PARAMS, ensureScopesForRequest } from "../src/requestScopes.ts";
 import { resolvedScope } from "../src/scopeResolver.ts";
 
 /** One page of `reviews(last:100,before:...)`, GitHub's own shape. */
