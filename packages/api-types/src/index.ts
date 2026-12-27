@@ -303,6 +303,8 @@ export interface RemovalPlacement {
   owner: { side: Side; line: number } | null;
   /** The head lines to look at here. Empty for removed lines. */
   look: [number, number][];
+  /** The ones of `look` that have been reviewed. */
+  done: [number, number][];
   /** What is left here: lines of `look`, or for removed lines the item's `left`. */
   left: number;
 }
@@ -5454,33 +5456,23 @@ export interface RemovedTextPayload {
   html: string[] | null;
 }
 
-interface ShownItem {
+/** One item of the changed-since signal a write reviews, as it was shown. */
+export interface ItemWrite {
   /** The `fileId` of the item's entry. */
   fileId: string;
   id: string;
   /** The item's `version` as it was shown. */
   version: string;
+  /**
+   * The `done` that was shown: the item's, or with `at` the place's. The write leaves these alone,
+   * as an Undo made since can have given them back.
+   */
+  done: [number, number][];
+  /** For code that came back, and only that: the `key` of the place reviewed. */
+  at?: string;
+  /** 1-based places in a `removed` item, for a part of it. */
+  lines?: [number, number][];
 }
-
-/**
- * One item of the changed-since signal a write reviews, as it was shown: an Undo made since can
- * have given it more to review, which the write then leaves.
- */
-export type ItemWrite = ShownItem &
-  (
-    | {
-        /** The item's `done` as it was shown: what the write leaves alone. */
-        done: [number, number][];
-        /** 1-based places in a `removed` item, for a part of it. */
-        lines?: [number, number][];
-      }
-    | {
-        /** The `key` of one place of a `back` or `check` item: that place's `look` lines. */
-        at: string;
-        /** The place's `left` as it was shown. */
-        left: number;
-      }
-  );
 
 /** The POST .../marks/batch request body. */
 export interface MarkBatchRequest {

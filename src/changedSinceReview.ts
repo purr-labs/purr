@@ -15,6 +15,7 @@ import type {
 } from "@purr/api-types";
 import { changedRowsOf, type ChangedRows } from "./changedRows.ts";
 import { recordReadIncomplete } from "./readCollector.ts";
+import { ALL_CONTEXT, parseContext } from "@purr/scope";
 import * as git from "./git.ts";
 import { historyGeneration } from "./historyGeneration.ts";
 import {
@@ -575,6 +576,12 @@ const compute = async (
   if (!dir) return { signal: NONE, complete: true, runs: new Map() };
   const rankOf = new Map((session.pr.commits ?? []).map((c, i) => [c.oid, i] as const));
   const isCandidate = (m: Mark): boolean => m.markedAt !== head && rankOf.has(m.markedAt);
+  /** The commit the view `m` was made in starts from, by its place in the PR; -1 for the base. */
+  const startOf = (m: Mark): number => {
+    const view = parseContext(m.context ?? ALL_CONTEXT);
+    const from = view?.kind === "since" ? view.oid : view?.kind === "pair" ? view.before : null;
+    return (from === null ? undefined : rankOf.get(from)) ?? -1;
+  };
   // Only a review from an earlier push of this PR can have lost lines to a later one.
   if (!marks.some(isCandidate)) return { signal: NONE, complete: true, runs: new Map() };
   const inc = await sessionIncarnations(session);
@@ -1085,8 +1092,23 @@ const compute = async (
     // An item clears once the change that took the line away is reviewed:
     // a gone line when some record of the file reviews its removal, an
     // undone deletion when some record reviews the line back — in any view,
-    // in any order, the item's own review included (§5.5). Equal lines
-    // beside each other can answer for one another (`twinReviewed`).
+    // in any order (§5.5). A record of another version than the reviewed one
+    // counts only when its view started there or later (`canTell`). Equal
+    // lines beside each other can answer for one another (`twinReviewed`).
+    const heldSince = new Map<string, number>();
+    for (const { newBlob, newRange, markedAt } of related) {
+      const rank = rankOf.get(markedAt);
+      if (newRange && rank !== undefined) {
+        heldSince.set(newBlob, Math.min(rank, heldSince.get(newBlob) ?? rank));
+      }
+    }
+    /**
+     * Whether `r`'s removals can be of a line `blob` was reviewed with. A view that starts before
+     * that version, as All changes does, shows the lines the version itself took away or never
+     * had: a line map may still pair one of those with an equal line of it.
+     */
+    const canTell = (r: Mark, blob: string): boolean =>
+      r.oldBlob === blob || startOf(r) >= (heldSince.get(blob) ?? Infinity);
     const relatedOld = related
       .filter(
         (r): r is Mark & { oldRange: [number, number] } =>
@@ -1106,6 +1128,7 @@ const compute = async (
       // hit: a file with many reviews of one line needs only the first map.
       let hit: Removal = null;
       for (const r of relatedOld) {
+        if (!canTell(r, blob)) continue;
         if (r.exact) {
           if (r.oldBlob !== blob || !within(r.oldRange, x)) continue;
           hit = "exact";
@@ -1153,6 +1176,7 @@ const compute = async (
       let hit: Removal = null;
       const blob = it.mark.newBlob;
       for (const m of removals) {
+        if (!canTell(m, blob)) continue;
         if (m.exact) {
           if (m.oldBlob !== blob || !within(m.oldRange, x)) continue;
           hit = "exact";
@@ -1285,20 +1309,24 @@ const compute = async (
     /** The lines of a blob that stand in for an equal one, and the line each answers for. */
     const standIns = new Map<string, Map<number, number>>();
     /**
-     * Whether an equal line beside `it` answers for it. A diff may pick any line of a run of
-     * equal ones, so one reviewed as removed that head still has stands in for one that is gone;
-     * but each for one only, and one that is itself gone was reviewed for itself.
+     * Whether an equal line beside `it` answers for it: a diff may pick any line of a run of equal
+     * ones. It does when it was reviewed as removed in a view that still showed `it` and head has
+     * it, or so git's line map says; and for one line only.
      */
     const twinReviewed = async (it: Item, twins: readonly number[]): Promise<boolean> => {
-      if (H === ABSENT_BLOB) return false;
       const blob = it.mark.newBlob;
+      if (H === ABSENT_BLOB || twins.length === 0) return false;
+      const own = related.filter((r) => r.oldBlob === blob && r.oldRange && !r.exact);
+      if (own.length === 0) return false;
       let taken = standIns.get(blob);
       if (!taken) standIns.set(blob, (taken = new Map()));
       for (const x of twins) {
-        if ((taken.get(x) ?? it.line) !== it.line) continue;
-        if ((await goneReviewed(it, x)) !== "ordinary" || (await lostHunk(blob, x))) continue;
-        taken.set(x, it.line);
-        return true;
+        if ((taken.get(x) ?? it.line) !== it.line || (await lostHunk(blob, x))) continue;
+        for (const r of own) {
+          if (!within(r.oldRange, x) || (await mapVia(blob, r.newBlob, it.line)) === null) continue;
+          taken.set(x, it.line);
+          return true;
+        }
       }
       return false;
     };

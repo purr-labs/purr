@@ -12,6 +12,7 @@ import type {
   FileStatus,
   FileViewUpdate,
   ItemWrite,
+  RemovalItem,
   RemovalPlacement,
   Mark,
   MarkBatchResponse,
@@ -675,29 +676,30 @@ const numbersIn = (ranges: [number, number][]): number[] =>
     .flatMap(([start, end]) => Array.from({ length: end - start + 1 }, (_, i) => start + i));
 
 /** What `wanted` names of `run`, had still to be reviewed when it was shown, and has to now. */
-const chosenOf = (run: RemovalRun, wanted: ItemWrite): Chosen => {
-  if ("at" in wanted) {
-    const place = run.item.placements.find((p) => p.key === wanted.at);
-    return { lines: [], picked: [], look: place && place.left > 0 ? numbersIn(place.look) : [] };
+const chosenOf = ({ item, evidence }: RemovalRun, wanted: ItemWrite): Chosen => {
+  const place = item.placements.find((p) => p.key === wanted.at);
+  const skipped = new Set(numbersIn([...wanted.done, ...(place?.done ?? [])]));
+  if (place) {
+    return { lines: [], picked: [], look: numbersIn(place.look).filter((n) => !skipped.has(n)) };
   }
-  const done = new Set(numbersIn(wanted.done));
-  const evidence = numbersIn(wanted.lines ?? [[1, run.item.count]]).flatMap((n) =>
-    done.has(n) ? [] : run.evidence.slice(n - 1, n),
-  );
-  const { lines } = standingOf([{ ...run, evidence }]);
-  return run.evidence[0]!.line.kind === "gone"
-    ? { lines: [], picked: lines, look: [] }
-    : { lines, picked: [], look: [] };
+  const picked = numbersIn(wanted.lines ?? [[1, item.count]]).flatMap((n) => {
+    const { line, standing } = evidence[n - 1]!;
+    return standing && !skipped.has(n) ? [line] : [];
+  });
+  return { lines: [], picked, look: [] };
 };
 
-/** Whether `run` still has what `wanted` names, with no more left to review in a place. */
-const isAsShown = ({ item }: RemovalRun, wanted: ItemWrite): boolean => {
-  if ("at" in wanted) {
-    return item.placements.some((p) => p.key === wanted.at && p.left <= wanted.left);
+/** Whether `item` has the lines, or the place and its lines, that `wanted` names. */
+const isAsShown = ({ count, placements }: RemovalItem, wanted: ItemWrite): boolean => {
+  const within =
+    (all: [number, number][]) =>
+    ([start, end]: [number, number]): boolean =>
+      start <= end && all.some(([first, last]) => start >= first && end <= last);
+  if (wanted.at === undefined) {
+    return [...wanted.done, ...(wanted.lines ?? [])].every(within([[1, count]]));
   }
-  return [...wanted.done, ...(wanted.lines ?? [])].every(
-    ([start, end]) => start >= 1 && start <= end && end <= item.count,
-  );
+  const place = placements.find((p) => p.key === wanted.at);
+  return place !== undefined && wanted.done.every(within(place.look));
 };
 
 /**
@@ -1068,7 +1070,10 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       throw new BadRequest("items only accepted in head scope");
     }
     const itemFiles = new Set(wantedItems.map((w) => w.fileId));
-    if (new Set(wantedItems.map((w) => `${w.fileId}\x1f${w.id}`)).size < wantedItems.length) {
+    if (
+      new Set(wantedItems.map((w) => [w.fileId, w.id, w.at ?? ""].join("\x1f"))).size <
+      wantedItems.length
+    ) {
       throw new BadRequest("a write cannot name an item twice");
     }
     for (const { incarnation } of forgotten) {
@@ -1095,14 +1100,13 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     const shown = itemFiles.size > 0 ? await itemsOver(state.marks) : null;
     for (const wanted of wantedItems) {
       const { run } = shown!(wanted);
-      if ("at" in wanted) {
-        if (run.evidence[0]!.line.kind === "gone") {
-          throw new BadRequest("only code that came back is reviewed place by place");
-        }
-      } else if (wanted.lines && run.item.kind !== "removed") {
+      if ((wanted.at === undefined) !== (run.evidence[0]!.line.kind === "gone")) {
+        throw new BadRequest("code that came back is reviewed by place, and only that");
+      }
+      if (wanted.lines && (run.item.kind !== "removed" || wanted.at !== undefined)) {
         throw new BadRequest("only a removal is reviewed line by line");
       }
-      if (!isAsShown(run, wanted)) throw staleItem(wanted);
+      if (!isAsShown(run.item, wanted)) throw staleItem(wanted);
     }
 
     const endpoints = new Map<string, Endpoint>();
@@ -1240,7 +1244,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         });
         if (!isCleared || cleared.place) continue;
         const { placements } = run.item;
-        const place = "at" in wanted ? placements.find((p) => p.key === wanted.at) : placements[0];
+        const place = placements.find((p) => p.key === wanted.at) ?? placements[0];
         const row = at ? destinationOf(place?.above ?? null, file.lineCount) : null;
         cleared.place = {
           location: { scope: HEAD_SCOPE, path: path ?? "", ...row },

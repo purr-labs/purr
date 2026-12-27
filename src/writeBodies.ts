@@ -375,22 +375,21 @@ const asItemWrite = (item: unknown, index: number): ItemWrite => {
       return [start, end];
     });
   };
-  const shown = { fileId: nameOf("fileId"), id: nameOf("id"), version: nameOf("version") };
+  const shown = {
+    fileId: nameOf("fileId"),
+    id: nameOf("id"),
+    version: nameOf("version"),
+    done: rangesOf("done"),
+  };
   if (item.at !== undefined) {
-    if (item.lines !== undefined || item.done !== undefined) {
+    if (item.lines !== undefined)
       throw new BadRequest(`${prefix} names a place or lines, not both`);
-    }
-    return {
-      ...shown,
-      at: nameOf("at"),
-      left: requirePositiveInteger(item.left, `${prefix}.left`),
-    };
+    return { ...shown, at: nameOf("at") };
   }
-  const done = rangesOf("done");
-  if (item.lines === undefined) return { ...shown, done };
+  if (item.lines === undefined) return shown;
   const lines = rangesOf("lines");
   if (lines.length === 0) throw new BadRequest(`${prefix}.lines must not be empty`);
-  return { ...shown, done, lines };
+  return { ...shown, lines };
 };
 
 export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {

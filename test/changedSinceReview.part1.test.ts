@@ -443,32 +443,38 @@ void test("a restored line reviewed as its identical neighbour clears", async (t
   assert.deepEqual((await changedSinceReview(pr.at([base, a, b]))).entries, []);
 });
 
-void test("a gone line whose identical neighbour's removal was reviewed clears", async (t) => {
-  const pr = setup(t, "purr-csr-gone-run-");
-  const base = pr.commit({ f: "a\nb\n" }, "base");
-  const a = pr.commit({ f: "a\n}\n}\nb\n" });
-  await pr.check(pr.at([base, a]), "f");
-  const b = pr.commit({ f: "a\n}\nb\n" });
-  const rows = (await changedSinceReview(pr.at([base, a, b]))).entries[0]?.groups[0]?.rows;
-  assert.equal(rows?.length, 1);
-  const line = rows[0]!.start;
-  assert.equal(rows[0]!.side, "LEFT");
-  assert.ok(line === 2 || line === 3);
-  const removalReviewed = (at: number): Mark => ({
-    id: `hand-${at}`,
-    oldBlob: blobAt(pr.root, a, "f"),
-    newBlob: blobAt(pr.root, b, "f"),
-    oldRange: [at, at],
-    newRange: null,
-    markedAt: b,
-    path: "f",
-    identityAt: b,
-  });
-  const reviewed = pr.state.marks;
-  pr.state.marks = [...reviewed, removalReviewed(1)];
-  assert.equal((await changedSinceReview(pr.at([base, a, b]))).entries.length, 1);
-  pr.state.marks = [...reviewed, removalReviewed(5 - line)];
-  assert.deepEqual((await changedSinceReview(pr.at([base, a, b]))).entries, []);
+void test("a gone line whose identical neighbour's removal was reviewed clears, if it still stood then", async (t) => {
+  // The first push takes the line above with the first of the equal lines, reviewed as such; the
+  // second puts it back, and its diff takes the last ones instead.
+  for (const [equal, afterFirst, afterSecond, standing] of [
+    [2, 1, 1, 0],
+    // Both were gone at the first push, and one was reviewed.
+    [2, 0, 1, 1],
+    // The other went at the second.
+    [2, 1, 0, 1],
+    // One reviewed line answers for one.
+    [3, 2, 1, 1],
+  ] as const) {
+    const pr = setup(t, "purr-csr-gone-run-");
+    const ticks = (n: number): string => "tick();\n".repeat(n);
+    const base = pr.commit({ f: "a\nb\n" }, "base");
+    const a = pr.commit({ f: `a\n${ticks(equal)}b\n` });
+    await pr.check(pr.at([base, a]), "f");
+    const b = pr.commit({ f: `${ticks(afterFirst)}b\n` });
+    const at = pr.at([base, a, b]);
+    const scope = `since:${a}`;
+    await resolve(at, scope);
+    const changes = [{ path: "f", ...left(1, 2), on: true }];
+    await applyReviewWrite(at, { scope, expectedHead: b, changes, mode: "shown" });
+    const c = pr.commit({ f: `a\n${ticks(afterSecond)}b\n` });
+    const { entries } = await signalOf(pr.at([base, a, b, c]));
+    const removed = entries.flatMap(({ items }) => items.filter((i) => i.kind === "removed"));
+    assert.equal(
+      removed.reduce((sum, item) => sum + item.left, 0),
+      standing,
+      `${String(equal)}, ${String(afterFirst)}, ${String(afterSecond)}`,
+    );
+  }
 });
 
 void test("head unchanged since the review keeps every reviewed deletion standing", async (t) => {

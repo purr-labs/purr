@@ -212,20 +212,25 @@ const placementsOf = async (
   if (run.kind === "removed" || run.kind === "rewritten") {
     const above = await rowAbove(run, input);
     const owner = input.H === ABSENT_BLOB ? null : (changed?.nearest(above, OWNER_REACH) ?? null);
-    return [{ ...placeAt(above, owner), look: [], left }];
+    return [{ ...placeAt(above, owner), look: [], done: [], left }];
   }
   // Lines of one block that moved share a list: each list once.
   const lists = new Set(run.positions.map((p) => (p.standing ?? p.items[0]!).now));
   const look = mergeIntervals([...lists].flat().map((n): [number, number] => [n, n]));
   return Promise.all(
     look.map(async ([start, end]) => {
-      let uncovered = 0;
-      for (let n = start; n <= end; n++) if (!(await input.isCovered(n))) uncovered++;
+      const covered: [number, number][] = [];
+      for (let n = start; n <= end; n++) if (await input.isCovered(n)) covered.push([n, n]);
       const above: RowRef = { side: "RIGHT", line: start };
       const owner = changed?.added.has(start)
         ? above
         : (changed?.nearest(above, OWNER_REACH) ?? null);
-      return { ...placeAt(above, owner), look: [[start, end]], left: uncovered };
+      return {
+        ...placeAt(above, owner),
+        look: [[start, end]],
+        done: mergeIntervals(covered),
+        left: end - start + 1 - covered.length,
+      };
     }),
   );
 };
