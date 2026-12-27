@@ -165,6 +165,8 @@ export interface HunkChunk<Row> {
   startRow: number;
   /** Index of the chunk's first row within its hunk or gap (the row before it is row `hunkOffset - 1`). */
   hunkOffset: number;
+  /** How many of the diff's rows its hunk has before this chunk: `hunkOffset` without removals'. */
+  codeOffset: number;
   ranges: ChunkRanges;
   /**
    * The chunk's React key: the lines it covers. A chunk carries state across
@@ -202,6 +204,7 @@ export const buildChunks = <Row>(
   const chunks: HunkChunk<Row>[] = [];
   let startRow = 0;
   const slice = (allRows: readonly Row[], hunkIndex: number, gap: number | null): void => {
+    let codeOffset = 0;
     chunkList(allRows, CHUNK_ROWS).forEach((rows, chunkIndex) => {
       const ranges = chunkRanges(rows.map(anchorsOf));
       let key = `${ranges.leftMin}-${ranges.leftMax}:${ranges.rightMin}-${ranges.rightMax}`;
@@ -219,10 +222,12 @@ export const buildChunks = <Row>(
         rows,
         startRow,
         hunkOffset: chunkIndex * CHUNK_ROWS,
+        codeOffset,
         ranges,
         key,
       });
       startRow += rows.length + (gap === null && chunkIndex === 0 ? 1 : 0);
+      codeOffset += rows.length - removed.length;
     });
   };
   const sliceGap = (index: number): void => {

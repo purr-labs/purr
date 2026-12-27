@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AuthPayload } from "@purr/api-types";
 
 import { undoLastReview } from "../actions.ts";
+import { removedLineKey } from "../lib/removals.ts";
 import { keybarItems, shortcutText } from "../lib/shortcuts.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { resetUndoStack } from "../lib/undoStack.ts";
@@ -140,6 +141,7 @@ describe("Keybar", () => {
       activeCommit: null,
       activeModal: null,
       lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 3, head: 6, removal: "r1" },
+      focusLine: removedLineKey("r1", "RIGHT:3", 6),
       inspector: { open: false, tab: "convo" },
       showKeybar: true,
     });

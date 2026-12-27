@@ -16,6 +16,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { DiffHunk, RemovalItem, RemovedTextPayload } from "@purr/api-types";
 
+import { RowRevsContext } from "../lib/rowRevs.ts";
 import {
   allSpots,
   isSpotOpen,
@@ -336,6 +337,7 @@ const RemovedLineRow = ({
   columns: RemovalColumns;
 }): ReactNode => {
   const { textOf, panelId } = useContext(RemovalsContext);
+  const rowRevs = useContext(RowRevsContext);
   const { item } = removal;
   const text = textOf(item);
   const key = removedLineKey(item.id, removal.place.key, line);
@@ -371,9 +373,11 @@ const RemovedLineRow = ({
               className="num del"
               data-side={side}
               data-reviewed={index === tickAt ? reviewed : undefined}
-              // A press selects the line, for the keyboard to mark; a drag marks what it covers.
+              // A press selects the line, for the keyboard to mark; a drag marks what it covers,
+              // in the revisions it started on.
               onPointerDown={(event) => {
                 if (event.button !== 0) return;
+                const pinned = rowRevs ?? undefined;
                 clearGutterClickSuppression();
                 startRemovalDrag(event.pointerId, asHtmlElement(event.currentTarget), {
                   id: item.id,
@@ -384,9 +388,9 @@ const RemovedLineRow = ({
                     void setRemovedLinesReviewed(
                       path,
                       { fileId: spot.fileId, item },
-                      from,
-                      to,
+                      { start: from, end: to },
                       panelId,
+                      pinned,
                     ).catch(() => {}),
                 });
               }}

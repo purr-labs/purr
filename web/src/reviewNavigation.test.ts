@@ -272,14 +272,15 @@ describe("n / p and lines a push removed", () => {
     const file = changed("a.ts", items);
     seedRemoved([file], { "a.ts": items });
     expect(await steps(1)).toEqual([spotAt("a.ts", 2)]);
+    const revs = { base: "base-sha", head: "head-sha" };
     addPending(pr, {
       scope: "head",
-      revs: { base: "B", head: "H" },
-      headRevs: { base: "B", head: "H" },
+      revs,
+      headRevs: revs,
       change: {
         kind: "lines",
         changes: [],
-        marks: { base: "B", head: "H", mode: "shown" },
+        marks: { ...revs, mode: "shown" },
         items: [{ fileId: "base:a.ts", id: "x", version: "v", done: [] }],
       },
     });

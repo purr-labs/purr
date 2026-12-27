@@ -14,13 +14,7 @@ import type {
 } from "@purr/api-types";
 
 import type { WhitespaceMarks } from "./blockDiff.ts";
-import {
-  linesLeft,
-  placedInPairs,
-  type FileRemovals,
-  type PlacedSpots,
-  type ShownSpot,
-} from "./removals.ts";
+import { linesLeft, placedInPairs, type FileRemovals, type ShownSpot } from "./removals.ts";
 import { effectiveView, splitPairs, whitespaceMarks } from "./diff.ts";
 
 /** A file's covered line numbers: new-side numbers of additions, old-side of deletions. */
@@ -226,11 +220,31 @@ export interface WriteBounds {
   end: number;
 }
 
+/** From the first to the last of `own` in each unbroken run of the ascending `numbers`. */
+const spansOver = (
+  numbers: readonly (number | null)[],
+  own: ReadonlySet<number>,
+): WriteBounds[] => {
+  const spans: WriteBounds[] = [];
+  let last: number | null = null;
+  let span: WriteBounds | null = null;
+  for (const n of numbers) {
+    if (n === null) continue;
+    if (last !== null && n > last + 1) span = null;
+    last = n;
+    if (!own.has(n)) continue;
+    if (span) span.end = n;
+    else spans.push((span = { start: n, end: n }));
+  }
+  return spans;
+};
+
 /**
  * The review write a gesture makes. It spans the gesture's bounds per side,
  * as marks always have (the server clips a span to the lines it changed,
  * whitespace-only changes the view hides included): `bounds` for a
- * selection, else the first to last line to review in `rows` (a hunk). Marked
+ * selection, else the first to last line to review in `rows` (a hunk), in
+ * parts where `rows` leave out a line between them. Marked
  * or unmarked by an explicit `intent`, or by the toggle rule (`toggleOn`) over
  * `rows`' lines to review under a known `coverage`. A side with nothing to
  * span writes nothing.
@@ -250,12 +264,9 @@ export const reviewWrite = (
   for (const side of ["RIGHT", "LEFT"] as const) {
     const type = side === "RIGHT" ? "add" : "del";
     const numberOf = (l: DiffLine) => (side === "RIGHT" ? l.newNumber : l.oldNumber);
-    const own = lines.filter((l) => l.type === type).map((l) => numberOf(l)!);
-    const span =
-      bounds[side] ??
-      (own.length > 0 ? { start: Math.min(...own), end: Math.max(...own) } : undefined);
-    if (!span) continue;
-    changes.push({ path, side, start: span.start, end: span.end, on });
+    const own = new Set(lines.filter((l) => l.type === type).map((l) => numberOf(l)!));
+    const spans = bounds[side] ? [bounds[side]] : spansOver(rows.map(numberOf), own);
+    for (const { start, end } of spans) changes.push({ path, side, start, end, on });
   }
   return { on, changes };
 };
@@ -319,27 +330,25 @@ const rowKey = (l: DiffLine): string | null => {
 
 type RowsFile = Pick<DiffFile, "hunks"> & Partial<Pick<DiffFile, "whitespace">>;
 
-/** A hunk's rows as the view shows them, each by its lines' keys. Split: a pair's LEFT, then its RIGHT. */
-const hunkRows = (
+type RowKeys = [first: string | null, second: string | null];
+
+/** Visits a hunk's rows as the view shows them, by their lines' keys. Split: a pair's LEFT, then its RIGHT. */
+const forEachRow = (
   { lines }: DiffHunk,
   view: "unified" | "split",
   whitespace: WhitespaceMarks,
-  placed?: PlacedSpots,
-): { keys: string[][]; spots?: PlacedSpots } => {
+  visit: (...keys: RowKeys) => void,
+): void => {
   if (view === "unified") {
-    return {
-      keys: lines.map((line) => [rowKey(line)].filter((key) => key !== null)),
-      spots: placed,
-    };
+    for (const line of lines) visit(rowKey(line), null);
+    return;
   }
-  const pairs = splitPairs(lines, whitespace);
-  return {
-    keys: pairs.map(({ left, right }) => [
-      ...(left && left.oldNumber !== null ? [`LEFT:${String(left.oldNumber)}`] : []),
-      ...(right && right.newNumber !== null ? [`RIGHT:${String(right.newNumber)}`] : []),
-    ]),
-    spots: placed && placedInPairs(lines, pairs, placed),
-  };
+  for (const { left, right } of splitPairs(lines, whitespace)) {
+    visit(
+      left && left.oldNumber !== null ? `LEFT:${String(left.oldNumber)}` : null,
+      right && right.newNumber !== null ? `RIGHT:${String(right.newNumber)}` : null,
+    );
+  }
 };
 
 /**
@@ -351,7 +360,14 @@ const hunkRows = (
 export const rowOrder = (file: RowsFile, view: "unified" | "split"): string[] => {
   const effective = effectiveView(view, file);
   const whitespace = whitespaceMarks({ whitespace: file.whitespace });
-  return file.hunks.flatMap((hunk) => hunkRows(hunk, effective, whitespace).keys.flat());
+  const out: string[] = [];
+  for (const hunk of file.hunks) {
+    forEachRow(hunk, effective, whitespace, (first, second) => {
+      if (first !== null) out.push(first);
+      if (second !== null) out.push(second);
+    });
+  }
+  return out;
 };
 
 /**
@@ -369,8 +385,12 @@ export const removalRows = (
   const whitespace = whitespaceMarks({ whitespace: file.whitespace });
   const isTarget = new Set(targetKeys(file, coverage, view));
   const rows: string[] = [];
-  const addSpots = (spots: readonly ShownSpot[] = [], beside: readonly string[] = []): void => {
-    const isReachedBeside = beside.some((key) => isTarget.has(key));
+  const addSpots = (
+    spots: readonly ShownSpot[] | undefined,
+    beside: readonly (string | null)[] = [],
+  ): void => {
+    if (!spots) return;
+    const isReachedBeside = beside.some((key) => key !== null && isTarget.has(key));
     for (const spot of spots) {
       rows.push(spot.key);
       if (linesLeft(spot) > 0 && !(spot.owned && isReachedBeside)) isTarget.add(spot.key);
@@ -378,11 +398,20 @@ export const removalRows = (
   };
   file.hunks.forEach((hunk, index) => {
     addSpots(inGap.get(index));
-    const { keys, spots } = hunkRows(hunk, effective, whitespace, inHunk.get(index));
-    for (let row = 0; row <= keys.length; row++) {
-      addSpots(spots?.get(row), [...(keys[row - 1] ?? []), ...(keys[row] ?? [])]);
-      rows.push(...(keys[row] ?? []));
-    }
+    const placed = inHunk.get(index);
+    const spots =
+      placed && effective === "split"
+        ? placedInPairs(hunk.lines, splitPairs(hunk.lines, whitespace), placed)
+        : placed;
+    let row = 0;
+    let before: RowKeys = [null, null];
+    forEachRow(hunk, effective, whitespace, (...keys) => {
+      addSpots(spots?.get(row), [...before, ...keys]);
+      for (const key of keys) if (key !== null) rows.push(key);
+      before = keys;
+      row += 1;
+    });
+    addSpots(spots?.get(row), before);
   });
   addSpots(inGap.get(file.hunks.length));
   return { rows, targets: rows.filter((key) => isTarget.has(key)) };

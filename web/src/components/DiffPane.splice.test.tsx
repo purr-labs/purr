@@ -341,12 +341,14 @@ describe("RowModelHold: a session only when the code-row model changes", () => {
       model: ReturnType<typeof hunks>,
       document = "head src/widget.ts",
       base = "base-blob",
+      head = "head-blob",
     ): ReactElement => (
       <ReaderPlaceContext.Provider value={reader}>
         <RowModelHold
           document={document}
           path="src/widget.ts"
           base={base}
+          head={head}
           hunks={model}
           onHeld={() => {}}
         />
@@ -370,5 +372,10 @@ describe("RowModelHold: a session only when the code-row model changes", () => {
     view.rerender(holding(hunks(141), "head src/other.ts"));
     view.rerender(holding(hunks(142), "head src/other.ts", "another-base"));
     expect(seen).toEqual([undefined, 100, undefined, 111, undefined]);
+    // A push whose rows measure the same: a line came in above and one as long went below.
+    sessions = 0;
+    view.rerender(holding(hunks(142), "head src/other.ts", "another-base", "pushed"));
+    expect(sessions).toBe(1);
+    expect(seen.at(-1)).toBe(113);
   });
 });

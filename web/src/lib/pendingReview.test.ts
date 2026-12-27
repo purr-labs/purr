@@ -618,6 +618,23 @@ describe("removals ticked while their write is out", () => {
     expect(itemsOf(rest)).toEqual([]);
   });
 
+  it("lines reviewed when it was ticked, and not any more, stand", () => {
+    // Another window took back lines 1 to 3.
+    const s = standing([item("x")]);
+    const whole = applyPendingReview(s, [tick(s, [write("x", { done: [[1, 3]] })])]);
+    expect(itemsOf(whole)).toEqual([["x", 3, [[4, 10]]]]);
+    expect(file(whole, "a.ts")).toMatchObject({ reviewed: false, coverage: { outstanding: 3 } });
+    const part = tick(s, [write("x", { done: [[1, 3]], lines: [[2, 5]] })]);
+    expect(itemsOf(applyPendingReview(s, [part]))).toEqual([["x", 8, [[4, 5]]]]);
+  });
+
+  it("one ticked at another head stays: its write will be refused", () => {
+    const s = standing([item("x")]);
+    const old = { base: "base-sha", head: "head-before" };
+    const late = tick(s, [write("x")], { revs: old, headRevs: old });
+    expect(itemsOf(applyPendingReview(s, [late]))).toEqual([["x", 10, []]]);
+  });
+
   it("one that is not as it was ticked stays: its write will be refused", () => {
     const s = standing([item("x", { version: "x-v2" })]);
     expect(applyPendingReview(s, [tick(s, [write("x")])])).toBe(s);

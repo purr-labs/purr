@@ -5090,6 +5090,10 @@ export const toggleLineMark = async (
   await writeOn(model, changes);
 };
 
+/** Whether `model`'s rows are still those of `pinned`, the revisions a drag started on. */
+const isPinnedTo = ({ revs }: ReviewModel, pinned?: { left: string; right: string }): boolean =>
+  !pinned || (revs?.left === pinned.left && revs?.right === pinned.right);
+
 /**
  * Marks or unmarks (`on`) a dragged range on one side of the displayed table:
  * the drag's intent, set where it started, over the range's lines to review.
@@ -5106,8 +5110,7 @@ export const setRangeReviewed = async (
   pinned?: { left: string; right: string },
 ): Promise<void> => {
   const model = displayedModel(panelId, path);
-  if (!model) return;
-  if (pinned && (model.revs?.left !== pinned.left || model.revs?.right !== pinned.right)) return;
+  if (!model || !isPinnedTo(model, pinned)) return;
   const span = model.lineSpan
     ? model.lineSpan(side, bounds)
     : { rows: rowsIn(model, side, bounds), bounds: { [side]: bounds } };
@@ -5150,18 +5153,20 @@ export const setSpotReviewed = async (
 
 /**
  * Reviews lines `from` to `to` of a removal in `path`'s displayed table. `item` is the removal as
- * its rows showed it: the server refuses the write if its lines are others by now.
+ * its rows showed it: the server refuses the write if its lines are others by now. `pinned` as in
+ * `setRangeReviewed`.
  */
 export const setRemovedLinesReviewed = async (
   path: string,
   { fileId, item }: { fileId: string; item: RemovalItem },
-  from: number,
-  to: number,
+  { start, end }: WriteBounds,
   panelId?: string,
+  pinned?: { left: string; right: string },
 ): Promise<void> => {
   flushActiveDrafts();
   const model = displayedModel(panelId, path);
-  if (model) await writeOn(model, [], partWrites(fileId, item, from, to));
+  if (!model || !isPinnedTo(model, pinned)) return;
+  await writeOn(model, [], partWrites(fileId, item, start, end));
 };
 
 /**
@@ -5231,7 +5236,7 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
     clearLineSelection();
     for (const { fileId, removals: shown } of allSpots(removals)) {
       const found = shown.find(({ item }) => item.id === lineSelection.removal);
-      if (found) return setRemovedLinesReviewed(path, { fileId, item: found.item }, start, end);
+      if (found) return setRemovedLinesReviewed(path, { fileId, item: found.item }, { start, end });
     }
     return;
   }

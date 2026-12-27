@@ -104,6 +104,15 @@ describe("nextTarget from code a push took away", () => {
     });
   });
 
+  it("goes on to the next one in the same gap once it is reviewed", () => {
+    const first = spotKey("f", "RIGHT:20", null);
+    const second = spotKey("f", "RIGHT:30", null);
+    const left = (targets: string[]): FileData => ready(["RIGHT:10", second, "RIGHT:40"], targets);
+    const all = left(["RIGHT:10", second, "RIGHT:40"]);
+    expect(next(all, first, 1)).toMatchObject({ key: second, wrapped: false });
+    expect(next(all, first, -1)).toMatchObject({ key: "RIGHT:10", wrapped: false });
+  });
+
   it("goes on from where it was once it is reviewed", () => {
     const code = ROWS;
     for (const key of [spot, line]) {

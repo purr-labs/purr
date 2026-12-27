@@ -948,6 +948,7 @@ import {
 import {
   displayAnchors,
   displayRows,
+  isRemovalRow,
   gapRows,
   linesAround,
   NO_REMOVALS,
@@ -3752,6 +3753,7 @@ export const RowModelHold = ({
   document,
   path,
   base,
+  head,
   hunks,
   onHeld,
 }: {
@@ -3760,6 +3762,8 @@ export const RowModelHold = ({
   path: string;
   /** The blob on the old side, whose lines say which row is which after a push. */
   base: string | null;
+  /** The blob on the new side: a push may leave rows of the same shape under other numbers. */
+  head: string | null;
   hunks: readonly DiffHunk[];
   /** The row to mount: held under another number, or now that none of those on screen are left. */
   onHeld: (key: string | null) => void;
@@ -3773,16 +3777,18 @@ export const RowModelHold = ({
     document: string;
     model: string;
     base: string | null;
+    head: string | null;
     hunks: readonly DiffHunk[];
   } | null>(null);
   useLayoutEffect(() => {
     const before = shown.current;
-    shown.current = { document, model, base, hunks };
-    if (!reader || (before?.document === document && before.model === model)) return;
-    const isSameBase = before?.document === document && before.base === base;
+    shown.current = { document, model, base, head, hunks };
+    const isSameDocument = before?.document === document;
+    if (!reader || (isSameDocument && before.model === model && before.head === head)) return;
+    const isSameBase = isSameDocument && before.base === base;
     onHeld(reader.holdNearest(path, { hunks, removals }, isSameBase ? before.hunks : undefined));
-    if (before?.document === document) reader.rowsChanged();
-  }, [document, model, reader, path, base, hunks, removals, onHeld]);
+    if (isSameDocument) reader.rowsChanged();
+  }, [document, model, reader, path, base, head, hunks, removals, onHeld]);
   return null;
 };
 
@@ -6916,7 +6922,7 @@ const splitAnchors = (pair: LinePair): RowAnchors => ({
 });
 
 /** A file's rows with its removals among them, in chunks; each hunk's first carries its head. */
-const chunksWithRemovals = <Row,>(
+const chunksWithRemovals = <Row extends object>(
   hunks: readonly DiffHunk[],
   rowsByHunk: readonly (readonly Row[])[],
   anchorsOf: (row: Row) => RowAnchors,
@@ -6924,11 +6930,17 @@ const chunksWithRemovals = <Row,>(
   open: ReadonlySet<string>,
   spotsOf: (hunk: number) => PlacedSpots | undefined,
 ): HunkChunk<DisplayRow<Row>>[] => {
-  const chunks = buildChunks<DisplayRow<Row>>(
-    rowsByHunk.map((rows, hunk) => displayRows(rows, spotsOf(hunk), open)),
-    displayAnchors(anchorsOf),
-    placed === NO_REMOVALS ? undefined : { keyOf: removalKeyOf, gaps: gapRows(placed, open) },
-  );
+  const chunks: HunkChunk<DisplayRow<Row>>[] =
+    placed === NO_REMOVALS
+      ? buildChunks(rowsByHunk, anchorsOf)
+      : buildChunks<DisplayRow<Row>>(
+          rowsByHunk.map((rows, hunk) => displayRows(rows, spotsOf(hunk), open)),
+          displayAnchors(anchorsOf),
+          {
+            keyOf: (row) => (isRemovalRow(row) ? removalKeyOf(row) : null),
+            gaps: gapRows(placed, open),
+          },
+        );
   for (const chunk of chunks) {
     const hunk = chunk.gap === null && chunk.hunkOffset === 0 ? hunks[chunk.hunkIndex] : undefined;
     if (hunk && !hunk.headless) chunk.head = hunk;
@@ -7074,9 +7086,9 @@ const UnifiedRows = memo(function UnifiedRows({
               path={path}
               columns={totalCols}
               estimate={chunkEstimate(chunk.rows, chunk.head !== null, (shown) =>
-                shown.kind === "code"
-                  ? estimateLineLines(shown.row)
-                  : removalRowLines(shown, wrapChars?.unified),
+                isRemovalRow(shown)
+                  ? removalRowLines(shown, wrapChars?.unified)
+                  : estimateLineLines(shown),
               )}
               ranges={chunk.ranges}
               id={chunkId(heightScope, path, chunk.key)}
@@ -7094,27 +7106,31 @@ const UnifiedRows = memo(function UnifiedRows({
                   />
                 ) : null
               }
-              render={() =>
-                chunk.rows.map((shown) =>
-                  shown.kind === "code" ? (
-                    row(
-                      shown.row,
-                      chunk.hunkIndex,
-                      shown.index,
-                      (firstRow[chunk.hunkIndex] ?? 0) + shown.index,
-                      file.hunks[chunk.hunkIndex]?.lines[shown.index - 1],
-                    )
-                  ) : (
-                    <RemovalTableRow
-                      key={removalKeyOf(shown)}
-                      row={shown}
-                      boundary={(firstRow[chunk.hunkIndex] ?? 0) + shown.index}
-                      path={path}
-                      columns={removalColumns}
-                    />
-                  ),
-                )
-              }
+              render={() => {
+                const first = firstRow[chunk.hunkIndex] ?? 0;
+                let next = chunk.codeOffset;
+                return chunk.rows.map((shown) => {
+                  if (isRemovalRow(shown)) {
+                    return (
+                      <RemovalTableRow
+                        key={removalKeyOf(shown)}
+                        row={shown}
+                        boundary={first + shown.index}
+                        path={path}
+                        columns={removalColumns}
+                      />
+                    );
+                  }
+                  const index = next++;
+                  return row(
+                    shown,
+                    chunk.hunkIndex,
+                    index,
+                    first + index,
+                    file.hunks[chunk.hunkIndex]?.lines[index - 1],
+                  );
+                });
+              }}
             />
           ))}
         </MoveLanesProvider>
@@ -7637,9 +7653,9 @@ const SplitRows = memo(function SplitRows({
               path={path}
               columns={totalCols}
               estimate={chunkEstimate(chunk.rows, chunk.head !== null, (shown) =>
-                shown.kind === "code"
-                  ? estimatePairLines(shown.row)
-                  : removalRowLines(shown, wrapChars?.left),
+                isRemovalRow(shown)
+                  ? removalRowLines(shown, wrapChars?.left)
+                  : estimatePairLines(shown),
               )}
               ranges={chunk.ranges}
               id={chunkId(heightScope, path, chunk.key)}
@@ -7657,27 +7673,31 @@ const SplitRows = memo(function SplitRows({
                   />
                 ) : null
               }
-              render={() =>
-                chunk.rows.map((shown) =>
-                  shown.kind === "code" ? (
-                    row(
-                      shown.row,
-                      chunk.hunkIndex,
-                      shown.index,
-                      (firstRow[chunk.hunkIndex] ?? 0) + shown.index,
-                      pairsByHunk[chunk.hunkIndex]?.[shown.index - 1],
-                    )
-                  ) : (
-                    <RemovalTableRow
-                      key={removalKeyOf(shown)}
-                      row={shown}
-                      boundary={(firstRow[chunk.hunkIndex] ?? 0) + shown.index}
-                      path={path}
-                      columns={removalColumns}
-                    />
-                  ),
-                )
-              }
+              render={() => {
+                const first = firstRow[chunk.hunkIndex] ?? 0;
+                let next = chunk.codeOffset;
+                return chunk.rows.map((shown) => {
+                  if (isRemovalRow(shown)) {
+                    return (
+                      <RemovalTableRow
+                        key={removalKeyOf(shown)}
+                        row={shown}
+                        boundary={first + shown.index}
+                        path={path}
+                        columns={removalColumns}
+                      />
+                    );
+                  }
+                  const index = next++;
+                  return row(
+                    shown,
+                    chunk.hunkIndex,
+                    index,
+                    first + index,
+                    pairsByHunk[chunk.hunkIndex]?.[index - 1],
+                  );
+                });
+              }}
             />
           ))}
         </MoveLanesProvider>
@@ -9346,6 +9366,7 @@ const DiffFileContent = ({
                     document={`${scope} ${path}`}
                     path={path}
                     base={shown.oldBlob}
+                    head={shown.newBlob}
                     hunks={shown.hunks}
                     onHeld={setHeldRow}
                   />

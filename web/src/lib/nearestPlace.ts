@@ -149,11 +149,11 @@ export interface DrawnRows {
 }
 
 /**
- * `place` with `path`'s rows named as they are in `after`, `before` being the diff the reader saw
- * against the same base: a push that adds or takes lines above a row changes its number, and gives
- * the old one to another; a line of an open removal is named by where the removal stands. A row that
- * is gone is left out. `place` itself when its rows' names are what they were, or none of them can
- * be followed.
+ * `place` with `path`'s rows, and the line in focus, named as they are in `after`, `before` being
+ * the diff the reader saw against the same base: a push that adds or takes lines above a row changes
+ * its number, and gives the old one to another; a line of an open removal is named by where the
+ * removal stands. A row that is gone is left out; the rows are left as they were where none can be
+ * followed. `place` itself when nothing's name changed.
  */
 export const followRows = (
   place: CapturedContext,
@@ -183,21 +183,23 @@ export const followRows = (
     const line = lines.get(Number(number));
     return line === undefined ? null : `RIGHT:${line}`;
   };
-  const isHere = ({ sectionPath }: VisibleAnchor): boolean => (sectionPath ?? path) === path;
-  const follow = (row: VisibleAnchor): VisibleAnchor[] => {
-    if (!isHere(row)) return [row];
-    const key = keyNow(row.key);
-    return key === null ? [] : [{ ...row, key }];
+  const isHere = (sectionPath: string | null): boolean => (sectionPath ?? path) === path;
+  const { focusLine, focusedInView, focusedSectionPath } = place;
+  const focusNow = focusLine !== null && isHere(focusedSectionPath) ? keyNow(focusLine) : focusLine;
+  const rows = place.anchors.map((row) => ({
+    row,
+    key: isHere(row.sectionPath) ? keyNow(row.key) : row.key,
+  }));
+  const isKept = rows.every(({ row, key }) => row.key === key);
+  const kept = rows.flatMap(({ row, key }) => (key === null ? [] : [{ ...row, key }]));
+  const anchors =
+    isKept || !kept.some(({ sectionPath }) => isHere(sectionPath)) ? place.anchors : kept;
+  if (focusNow === focusLine && anchors === place.anchors) return place;
+  return {
+    ...place,
+    // One that is gone keeps its number, and holds nothing.
+    focusLine: focusNow ?? focusLine,
+    focusedInView: focusedInView && focusNow !== null,
+    anchors,
   };
-  const { focusLine, focusedInView, focusedOffsetTop, focusedSectionPath } = place;
-  const focused: VisibleAnchor[] =
-    focusLine !== null && focusedInView && focusedOffsetTop !== null
-      ? [{ key: focusLine, sectionPath: focusedSectionPath, offsetTop: focusedOffsetTop }]
-      : [];
-  const seen = [...focused, ...place.anchors];
-  if (seen.every((row) => !isHere(row) || keyNow(row.key) === row.key)) return place;
-  const anchors = seen.flatMap(follow);
-  if (!anchors.some(isHere)) return place;
-  // The line in focus is known by its key of before, so it is held as a row.
-  return { ...place, focusedInView: focusedInView && focused.length === 0, anchors };
 };

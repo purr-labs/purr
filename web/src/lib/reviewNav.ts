@@ -100,13 +100,16 @@ const stopsOf = (file: NavFile, getFile: (path: string) => FileData): Stops => {
   return { kind: "stops", stops: [fileStop(data.rows.length)], hidden: false };
 };
 
-/** Where a line that went above the row `key` was: just before it, or before the first row past it. */
+/**
+ * Where a line that went above the row `key` was: just before it, or before the first row past it.
+ * A removal's row stands where the row it goes above does.
+ */
 const indexBefore = (rows: readonly string[], key: string): number => {
-  const exact = rows.indexOf(key);
+  const exact = rows.findIndex((row) => codeKeyOf(row) === key);
   if (exact !== -1) return exact - 0.5;
   const [side, line] = key.split(":");
   const past = rows.findIndex((row) => {
-    const [rowSide, rowLine] = row.split(":");
+    const [rowSide, rowLine] = codeKeyOf(row).split(":");
     return rowSide === side && Number(rowLine) > Number(line);
   });
   return (past === -1 ? rows.length : past) - 0.5;

@@ -6,6 +6,7 @@ import { buildChunks, CHUNK_ROWS, keyInRanges, type RowAnchors } from "./largeDi
 import {
   displayAnchors,
   displayRows,
+  isRemovalRow,
   gapRows,
   NO_REMOVALS,
   ownedSpots,
@@ -222,6 +223,12 @@ describe("placeRemovals", () => {
     expect(ids(ownedSpots(joined, 0))).toEqual(["a", "b"]);
   });
 
+  it("belongs to no hunk where its owner shows as unchanged: its whitespace is all that did", () => {
+    const beside = placeRemovals(HUNKS, FILE, [item("x", place(R(12), R(11)))]);
+    expect(layout(beside)).toEqual({ "0/2": ["x"] });
+    expect(ownedSpots(beside, 0)).toEqual([]);
+  });
+
   it("shares one spot between removals of one place and owner, and no others", () => {
     const spots = placeRemovals(HUNKS, FILE, [
       item("x", place(R(12), L(13))),
@@ -274,7 +281,7 @@ const chunksOf = (hunks: readonly DiffHunk[], placed: FileRemovals, open: Readon
   buildChunks<DisplayRow<DiffLine>>(
     hunks.map((h, i) => displayRows(h.lines, placed.inHunk.get(i), open)),
     displayAnchors(anchorsOf),
-    { keyOf: removalKeyOf, gaps: gapRows(placed, open) },
+    { keyOf: (row) => (isRemovalRow(row) ? removalKeyOf(row) : null), gaps: gapRows(placed, open) },
   );
 
 describe("display rows and their chunks", () => {
@@ -288,14 +295,11 @@ describe("display rows and their chunks", () => {
     ]);
     const { lines } = HUNKS[0]!;
     const spot = placed.inHunk.get(0)!.get(2)![0]!;
-    const kinds = (rows: DisplayRow<DiffLine>[]) =>
-      rows.map((row) =>
-        row.kind === "code"
-          ? row.index
-          : row.kind === "spot"
-            ? "spot"
-            : `${row.removal.item.id}${row.line}`,
-      );
+    const kinds = (rows: readonly DisplayRow<DiffLine>[]) =>
+      rows.map((row) => {
+        if (!isRemovalRow(row)) return lines.indexOf(row);
+        return row.kind === "spot" ? "spot" : `${row.removal.item.id}${row.line}`;
+      });
     expect(kinds(displayRows(lines, placed.inHunk.get(0), new Set()))).toEqual([
       0,
       1,
@@ -326,8 +330,26 @@ describe("display rows and their chunks", () => {
   it("shows what stood after the last row there", () => {
     const placed = placeRemovals(HUNKS, FILE, [item("x", place(R(17), R(13)))]);
     const rows = displayRows(HUNKS[0]!.lines, placed.inHunk.get(0), new Set());
-    expect(rows.at(-1)?.kind).toBe("spot");
+    expect(rows.at(-1)).toMatchObject({ kind: "spot" });
     expect(rows).toHaveLength(HUNKS[0]!.lines.length + 1);
+  });
+
+  it("takes a hunk nothing was removed from as it is", () => {
+    const { lines } = HUNKS[0]!;
+    expect(displayRows(lines, undefined, new Set())).toBe(lines);
+  });
+
+  it("says how many of the diff's rows stand before each chunk", () => {
+    const placed = placeRemovals(HUNKS, FILE, [long(place(R(12), L(13)))]);
+    const spot = placed.inHunk.get(0)!.get(2)![0]!;
+    const chunks = chunksOf(HUNKS, placed, new Set([spot.key])).filter((c) => c.hunkIndex === 0);
+    expect(chunks.length).toBeGreaterThan(2);
+    let before = 0;
+    for (const chunk of chunks) {
+      expect(chunk.codeOffset).toBe(before);
+      before += chunk.rows.filter((row) => !isRemovalRow(row)).length;
+    }
+    expect(before).toBe(HUNKS[0]!.lines.length);
   });
 
   it("cuts an open removal of thousands of lines into windowed chunks with keys of their own", () => {
@@ -363,7 +385,7 @@ describe("display rows and their chunks", () => {
     const top = [hunk(1, 1, [add(1), ctx(1, 2)])];
     const placed = placeRemovals(top, FILE, [item("x", place(R(1), R(1)))]);
     const [first] = chunksOf(top, placed, new Set());
-    expect(first?.rows[0]?.kind).toBe("spot");
+    expect(first?.rows[0]).toMatchObject({ kind: "spot" });
     expect(first).toMatchObject({ hunkIndex: 0, hunkOffset: 0, gap: null });
   });
 

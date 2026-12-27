@@ -523,7 +523,7 @@ describe("FolderDiff", () => {
     async (source) => {
       const heightOf = (path: string): number =>
         Number.parseInt(
-          sectionFor(path).querySelector<HTMLElement>(".file-section-placeholder")!.style.height,
+          sectionFor(path).querySelector<HTMLElement>("[data-place-placeholder]")!.style.height,
           10,
         );
       renderFolder();

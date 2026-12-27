@@ -177,7 +177,7 @@ export interface ReaderPlace {
   rowsChanged: () => void;
   /**
    * `path` now draws `drawn`, after `before` (against the same base) if the reader saw it: their
-   * rows are held under the names a push gave them (`followRows`), and where none of those on
+   * rows, and the line in focus, go by the names a push gave them (`followRows`), and where none on
    * screen are left, the nearest one is held for them (`nearestLeft`). The key to be mounted, for
    * a row held under a new name, else null.
    */
@@ -761,9 +761,12 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     [memoryKey, capture, restore],
   );
 
-  // Focus: the reader clicked a line.
+  // Focus: the reader clicked a line. One that was only named anew is held where it is.
+  const followedFocusRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!hasContent) return;
+    const isFollowed = focusLine !== null && followedFocusRef.current === focusLine;
+    followedFocusRef.current = null;
+    if (!hasContent || isFollowed) return;
     dispatchRef.current({ kind: "focus" });
   }, [focusLine, focusSectionPath, hasContent]);
 
@@ -886,27 +889,30 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   );
   const holdNearest = useCallback(
     (path: string, drawn: DrawnRows, before?: readonly DiffHunk[]): string | null => {
-      const seen = restoreRef.current ? null : placeHere();
-      if (!seen) return null;
-      const followed = before ? followRows(seen, path, before, drawn) : seen;
-      if (followed !== seen) {
-        placeRef.current = followed;
-        panelAnchors.set(memoryKey, followed);
-        return placeRowIn(followed, path, path);
+      const place = restoreRef.current ? null : placeHere();
+      if (!place) return null;
+      const followed = before ? followRows(place, path, before, drawn) : place;
+      const { focusLine: focus } = followed;
+      if (focus !== place.focusLine && useUi.getState().focusLine === place.focusLine) {
+        followedFocusRef.current = focus;
+        useUi.setState({ focusLine: focus });
       }
-      const nearest = nearestLeft(seen, path, drawn.hunks);
-      if (!nearest) return null;
+      const isHeld = followed.anchors !== place.anchors;
+      const nearest = isHeld ? null : nearestLeft(followed, path, drawn.hunks);
+      if (followed === place && !nearest) return null;
       // Last: a row spliced in around a thread is in no diff's rows, and may still be drawn.
-      placeRef.current = { ...seen, anchors: [...seen.anchors, nearest] };
+      placeRef.current = nearest
+        ? { ...followed, anchors: [...followed.anchors, nearest] }
+        : followed;
       // Also when the dock changes the pane's height before the rows are laid out.
       const uncut = uncutRef.current;
-      if (uncut) {
+      if (uncut && nearest) {
         const anchor = { ...nearest, offsetTop: nearest.offsetTop - uncut.shift };
         const anchors = [...uncut.place.anchors, anchor];
         uncutRef.current = { ...uncut, place: { ...uncut.place, anchors } };
       }
       panelAnchors.set(memoryKey, placeRef.current);
-      return nearest.key;
+      return nearest?.key ?? (isHeld ? placeRowIn(followed, path, path) : null);
     },
     [memoryKey, placeHere],
   );

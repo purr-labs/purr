@@ -365,15 +365,18 @@ const rangesOf = (places: ReadonlySet<number>): [number, number][] => {
   return ranges;
 };
 
-/** `item` once `write` has reviewed it, or a part of it; null when nothing of it is left. */
+/**
+ * `item` once `write` has reviewed it, or a part of it; null when nothing of it is left. As on the
+ * server, a line reviewed when the write was made (`write.done`) is not reviewed again by it.
+ */
 const itemAfter = (item: RemovalItem, write: ItemWrite): RemovalItem | null => {
   if (item.kind !== "removed" || item.id !== write.id || item.version !== write.version) {
     return item;
   }
-  if (!write.lines) return null;
   const done = placesIn(item.done);
   const before = done.size;
-  for (const n of placesIn(write.lines)) done.add(n);
+  const known = placesIn(write.done);
+  for (const n of placesIn(write.lines ?? [[1, item.count]])) if (!known.has(n)) done.add(n);
   const left = item.left - (done.size - before);
   if (left === item.left) return item;
   if (left <= 0) return null;
@@ -701,7 +704,7 @@ export const applyPendingReview = (
       continue;
     }
     if (change.kind === "lines") {
-      out = withEntriesReviewed(out, intent);
+      if (scopeHolds) out = withEntriesReviewed(out, intent);
       if (!change.changes.some((c) => !c.on)) continue;
       const edit = linesEdit(change.changes);
       if (sameRevs(scopeRevs(out, "head"), intent.headRevs)) {

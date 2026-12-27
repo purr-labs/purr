@@ -176,7 +176,7 @@ describe("DiffPane move arrows", () => {
       // The second is below the row the arrow ends on.
       expect(lines.map(drawn)).toEqual([["through@0"], ["through@0"], [], []]);
       // The folded line spans the table, as a banner does.
-      expect(drawn(document.querySelector("tr.removal-spot"))).toEqual([]);
+      expect(drawn(document.querySelector("tr[data-removal-key]"))).toEqual([]);
       // Every row of the diff keeps the piece it had.
       for (const [side, n] of between.filter(([of]) => view === "split" || of === "RIGHT")) {
         expect(drawn(laneOf(side, n)), `${side}:${n}`).toEqual(["through-down@0"]);

@@ -125,7 +125,12 @@ export const placeRemovals = (
       known.removals.push(removal);
       continue;
     }
-    const ownerHunk = owner === null ? null : (find(owner)?.hunk ?? null);
+    // One that shows as unchanged (only its whitespace did) is no line of its hunk's to review.
+    const ownerRow = owner && find(owner);
+    const ownerHunk =
+      ownerRow && hunks[ownerRow.hunk]!.lines[ownerRow.row]!.type !== "context"
+        ? ownerRow.hunk
+        : null;
     let row = (above && find(above)) ?? find({ side: "RIGHT", line: headLine });
     // Right after a hunk's last row: in that hunk if it belongs there, else in the gap below.
     if (row === null && ownerHunk !== null && hunkSpan(hunks[ownerHunk]!).nextNew === headLine) {
@@ -269,8 +274,11 @@ export type RemovalRow = {
   index: number;
 } & ({ kind: "spot" } | { kind: "removed-line"; removal: ShownRemoval; line: number });
 
-/** A table's row: one of the diff's, by its index in its hunk, or a removal's. */
-export type DisplayRow<Row> = { kind: "code"; row: Row; index: number } | RemovalRow;
+/** A table's row: one of the diff's, as it is, or a removal's. */
+export type DisplayRow<Row> = Row | RemovalRow;
+
+export const isRemovalRow = <Row extends object>(row: DisplayRow<Row>): row is RemovalRow =>
+  "spot" in row;
 
 const spotRows = (
   spots: readonly ShownSpot[],
@@ -290,20 +298,21 @@ const spotRows = (
   return rows;
 };
 
-/** A hunk's rows with its spots among them; `open` holds the keys of the open ones. */
-export const displayRows = <Row>(
+/** A hunk's rows with its spots among them, if it has any; `open` holds the keys of the open ones. */
+export const displayRows = <Row extends object>(
   rows: readonly Row[],
   placed: PlacedSpots | undefined,
   open: ReadonlySet<string>,
-): DisplayRow<Row>[] => {
+): readonly DisplayRow<Row>[] => {
+  if (!placed) return rows;
   const out: DisplayRow<Row>[] = [];
   const addSpots = (index: number): void => {
-    const spots = placed?.get(index);
+    const spots = placed.get(index);
     if (spots) for (const row of spotRows(spots, open, index)) out.push(row);
   };
   rows.forEach((row, index) => {
     addSpots(index);
-    out.push({ kind: "code", row, index });
+    out.push(row);
   });
   addSpots(rows.length);
   return out;
@@ -316,16 +325,15 @@ export const gapRows = (
 ): ReadonlyMap<number, RemovalRow[]> =>
   new Map([...inGap].map(([gap, spots]) => [gap, spotRows(spots, open, 0)]));
 
-export const removalKeyOf = (row: DisplayRow<unknown>): RemovalKey | null => {
-  if (row.kind === "code") return null;
-  if (row.kind === "spot") return row.spot.key;
-  return removedLineKey(row.removal.item.id, row.removal.place.key, row.line);
-};
+export const removalKeyOf = (row: RemovalRow): RemovalKey =>
+  row.kind === "spot"
+    ? row.spot.key
+    : removedLineKey(row.removal.item.id, row.removal.place.key, row.line);
 
 const NO_ANCHORS: RowAnchors = { left: null, right: null };
 
 /** A removal's rows have no line of either side to anchor to. */
 export const displayAnchors =
-  <Row>(anchorsOf: (row: Row) => RowAnchors) =>
+  <Row extends object>(anchorsOf: (row: Row) => RowAnchors) =>
   (row: DisplayRow<Row>): RowAnchors =>
-    row.kind === "code" ? anchorsOf(row.row) : NO_ANCHORS;
+    isRemovalRow(row) ? NO_ANCHORS : anchorsOf(row);

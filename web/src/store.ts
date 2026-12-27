@@ -114,7 +114,7 @@ import {
   startSelection,
   type LineSelection,
 } from "./lib/lineSelection.ts";
-import type { RemovalKey } from "./lib/removals.ts";
+import { parseRemovalKey, type RemovalKey } from "./lib/removals.ts";
 import { isMarkdownFilename, isMermaidFilename, isSvgFilename } from "./lib/diff.ts";
 import { underDir } from "./lib/folderView.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
@@ -4755,6 +4755,19 @@ useUi.subscribe(({ removalsRevealedFor: revealed, pr, panels }) => {
       dir === null ? path === revealed.path : underDir(revealed.path, dir),
     );
   if (!isOnScreen) useUi.setState({ removalsRevealedFor: null });
+});
+
+// Lines selected in a removal are what the keyboard marks: only while the reader is on one of
+// that removal's lines, and they show.
+useUi.subscribe((state) => {
+  const { lineSelection: selection, focusLine } = state;
+  if (selection?.removal === undefined) return;
+  const focused = focusLine === null ? null : parseRemovalKey(focusLine);
+  const isLive =
+    focused?.kind === "line" &&
+    focused.id === selection.removal &&
+    showsRemovals(state, selection.path);
+  if (!isLive) useUi.setState({ lineSelection: null });
 });
 
 useUi.subscribe((state, previous) => {

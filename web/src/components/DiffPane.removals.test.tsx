@@ -32,7 +32,7 @@ import {
   reviewKey,
   sessionKey,
 } from "../queries.ts";
-import { setActivePanelPath, toggleRemoval, toggleShowRemoved, useUi } from "../store.ts";
+import { focusOn, setActivePanelPath, toggleRemoval, toggleShowRemoved, useUi } from "../store.ts";
 import {
   emptyAnnotations,
   emptyMarks,
@@ -351,7 +351,7 @@ const open = async (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
   render(<DiffPane panelId={panelId} />, { wrapper });
-  pane = document.querySelector<HTMLElement>(".diff")!;
+  pane = document.querySelector<HTMLElement>("[data-diff-root]")!;
   Object.defineProperty(pane, "clientHeight", { configurable: true, value: PANE.height });
   Object.defineProperty(pane, "clientWidth", { configurable: true, value: PANE.width });
   Object.defineProperty(pane, "scrollHeight", {
@@ -366,14 +366,18 @@ const heads = (): HTMLButtonElement[] =>
     name: /you reviewed (was|were) removed here/,
   });
 const removedLines = (): string[] =>
-  [...pane.querySelectorAll("tr[data-removed-line] td.code:not(.empty)")].map(
-    (cell) => cell.textContent?.replace(/^−/, "") ?? "",
+  [...pane.querySelectorAll("tr[data-removed-line]")].map(
+    (row) => row.textContent?.replace(/^−/, "") ?? "",
   );
+/** A removed line's first line-number cell. */
+const removedGutter = (row: HTMLTableRowElement): HTMLElement =>
+  [...row.cells].find((cell) => !cell.matches("[data-blame-col]"))!;
 const click = async (element: Element): Promise<void> => {
   fireEvent.click(element);
   await frames(6);
 };
-const rowAt = (line: number): Element => pane.querySelector(`tr[data-right-key="RIGHT:${line}"]`)!;
+const rowAt = (line: number): HTMLElement =>
+  pane.querySelector<HTMLElement>(`tr[data-right-key="RIGHT:${line}"]`)!;
 const topOf = (element: Element): number => element.getBoundingClientRect().top;
 const readAt = async (element: Element, offset: number): Promise<void> => {
   pane.scrollTop += topOf(element) - offset;
@@ -458,9 +462,8 @@ describe.each(["unified", "split"] as const)("removed lines in %s view", (view) 
       false,
     ]);
     for (const row of rows) {
-      const numbers = [...row.querySelectorAll("td.num")];
-      expect(numbers.length).toBeGreaterThan(0);
-      expect(numbers.every((cell) => cell.textContent === "")).toBe(true);
+      // No line number in any cell: only the code has text.
+      expect([...row.cells].filter((cell) => cell.textContent !== "")).toHaveLength(1);
       const span = [...row.cells].reduce((sum, cell) => sum + cell.colSpan, 0);
       expect(span).toBe([...rowAt(14).querySelectorAll("td")].length);
     }
@@ -596,10 +599,40 @@ describe("removed lines", () => {
       useUi.setState({ blameGutterOpen: true });
     });
     await frames(4);
-    const named = (line: number): boolean =>
-      rowAt(line).querySelector(".blame-col-author") !== null;
     expect(rowAt(14).querySelector("[data-blame-oid]")).toBeTruthy();
-    expect(named(14)).toBe(false);
+    // Only the first line of a run names its author.
+    expect(within(pane).queryAllByTitle("octo")).not.toHaveLength(0);
+    expect(within(rowAt(14)).queryByTitle("octo")).toBeNull();
+  });
+
+  it("leave each line past them the line before it, in every chunk", async () => {
+    const session = sessionWith([]);
+    // The hunk's second chunk starts at line 108: the folded row took a place in its first.
+    await open([removal("four", 4, above(62))]);
+    act(() => {
+      client.setQueryData(
+        fileBlameKey(fixtureRef, session.snapshotId ?? "unbound", PATH, session.head),
+        {
+          path: PATH,
+          rev: session.head,
+          from: 1,
+          to: 159,
+          history: "full",
+          lines: Array.from({ length: 159 }, (_, i) => ({
+            line: i + 1,
+            oid: i + 1 < 109 ? "one" : "two",
+            short: i + 1 < 109 ? "one" : "two",
+            author: "octo",
+            authorTime: "2026-01-01T00:00:00Z",
+            summary: "a change",
+          })),
+        },
+      );
+      useUi.setState({ blameGutterOpen: true });
+    });
+    await frames(4);
+    expect(within(rowAt(108)).queryByTitle("octo")).toBeNull();
+    expect(within(rowAt(109)).queryByTitle("octo")).not.toBeNull();
   });
 
   it("stay apart in a gap, and one opened there shows the lines around it, under no heading", async () => {
@@ -679,13 +712,15 @@ describe("removed lines", () => {
     await click(heads()[0]!);
     act(() => useUi.setState({ find: { main: { open: true, query: "line 1", current: null } } }));
     await frames(6);
-    expect(rowAt(14).querySelector("mark.find-match")).toBeTruthy();
+    const found = (shown: Element, text: string): boolean =>
+      [...shown.querySelectorAll("mark")].some((mark) => mark.textContent === text);
+    expect(found(rowAt(14), "line 1")).toBe(true);
     act(() =>
       useUi.setState({ find: { main: { open: true, query: "four says", current: null } } }),
     );
     await frames(6);
     expect(removedLines()[0]).toBe("four says 1");
-    expect(pane.querySelector("mark.find-match")).toBeNull();
+    expect(found(pane, "four says")).toBe(false);
   });
 
   it("leave a comment being written on the row below as it was", async () => {
@@ -740,7 +775,11 @@ describe("the reader's line", () => {
   });
 
   // A push that takes a line above it gives its number to the next one.
-  it.each(["the first on screen", "in focus"])("holds by what it is when it is %s", async (how) => {
+  it.each([
+    ["the first on screen", false, false],
+    ["in focus", true, false],
+    ["in focus, just after the rows wrapped", true, true],
+  ])("holds by what it is when it is %s", async (_how, isFocused, isSettling) => {
     const [file] = DIFF.files;
     /** `DIFF` with a line added after 65, or as a push leaves it without that. */
     const diffAt = (isPushed: boolean): DiffResponse => ({
@@ -769,17 +808,19 @@ describe("the reader's line", () => {
     });
     const rowSaying = (text: string): Element =>
       [...pane.querySelectorAll("tr[data-right-key]")].find((row) =>
-        row.querySelector("td.code")!.textContent.trim().endsWith(text),
+        row.querySelector("[data-code-cell]")!.textContent.trim().endsWith(text),
       )!;
     await open([], "head", { diff: diffAt(false) });
     await readAt(rowSaying("line 90"), 0);
-    const reading = rowSaying(how === "in focus" ? "line 95" : "line 90");
-    if (how === "in focus") {
+    const reading = rowSaying(isFocused ? "line 95" : "line 90");
+    if (isFocused) {
       act(() => useUi.setState({ focusLine: "RIGHT:96" }));
       await frames(3);
     }
+    if (isSettling) act(() => useUi.setState(({ wrap }) => ({ wrap: !wrap })));
     const before = topOf(reading);
-    items = [removal("kept", 1, above(66))];
+    // With no row for it, the lines below move up.
+    items = isSettling ? [] : [removal("kept", 1, above(66))];
     act(() => {
       client.setQueryData(
         diffKey(fixtureRef, "after-the-push", "head", PATH, 3, true),
@@ -791,8 +832,10 @@ describe("the reader's line", () => {
       });
     });
     await frames(8);
-    expect(heads()).toHaveLength(1);
-    expect(topOf(rowSaying(how === "in focus" ? "line 95" : "line 90")) - before).toBe(0);
+    expect(heads()).toHaveLength(items.length);
+    expect(topOf(rowSaying(isFocused ? "line 95" : "line 90")) - before).toBe(0);
+    // The keyboard goes on from the same line, not from the one that has its number now.
+    expect(useUi.getState().focusLine).toBe(isFocused ? "RIGHT:95" : null);
   });
 
   it("holds inside an open removal when a push moves it", async () => {
@@ -800,7 +843,7 @@ describe("the reader's line", () => {
     await open([removal("x", 1, above(62)), removal("many", 100, above(70))]);
     await click(heads()[1]!);
     const lineSaying = (text: string): Element =>
-      [...pane.querySelectorAll("tr[data-removed-line]")].find((row) =>
+      [...pane.querySelectorAll<HTMLTableRowElement>("tr[data-removed-line]")].find((row) =>
         row.textContent.endsWith(text),
       )!;
     await readAt(lineSaying("many says 40"), 40);
@@ -858,7 +901,7 @@ describe("in a file with no rows of its own", () => {
     await frames(8);
     expect(heads()).toHaveLength(1);
     expect(useUi.getState().revealRequest).toBeNull();
-    expect(pane.querySelector("tr.removal-spot.focus")).not.toBeNull();
+    expect(pane.querySelector("tr[data-removal-key][data-pin]")).not.toBeNull();
   });
 });
 
@@ -1054,10 +1097,58 @@ describe("ticking", () => {
     );
   });
 
+  describe("lines selected in a removal", () => {
+    const gutterOf = (text: string): HTMLElement =>
+      removedGutter(
+        [...pane.querySelectorAll<HTMLTableRowElement>("tr[data-removed-line]")].find((row) =>
+          row.textContent.endsWith(text),
+        )!,
+      );
+    const shortcut = async (): Promise<void> => {
+      await act(async () => void toggleCurrentHunkReviewed());
+      await frames(2);
+    };
+    beforeEach(async () => {
+      await openHere([near, far]);
+      for (const head of heads()) await click(head);
+      await click(gutterOf("far says 2"));
+      expect(pane.querySelectorAll("[data-selected]")).toHaveLength(1);
+    });
+
+    it("are selected no more once the reader is on another removal, which the shortcut reviews", async () => {
+      await click(heads().find((head) => head.textContent.includes("four says"))!);
+      expect(pane.querySelectorAll("[data-selected]")).toHaveLength(0);
+      await shortcut();
+      expect(writes[0]!.body.items).toEqual([tick("four")]);
+    });
+
+    it("nor once the reader is on a line of another", async () => {
+      await click(gutterOf("four says 2").closest("tr")!);
+      expect(pane.querySelectorAll("[data-selected]")).toHaveLength(0);
+      expect(useUi.getState().lineSelection).toBeNull();
+    });
+
+    it("nor once it is folded: the shortcut reviews all of it", async () => {
+      await click(heads().find((head) => head.textContent.includes("far says"))!);
+      await shortcut();
+      expect(writes[0]!.body.items).toEqual([tick("far")]);
+    });
+
+    it("nor once the reader is on a line of the code, or removed lines are hidden", async () => {
+      act(() => focusOn("RIGHT", 15, PATH));
+      expect(useUi.getState().lineSelection).toBeNull();
+      await click(gutterOf("far says 2"));
+      expect(useUi.getState().lineSelection).not.toBeNull();
+      act(() => toggleShowRemoved());
+      expect(useUi.getState().lineSelection).toBeNull();
+      act(() => toggleShowRemoved());
+    });
+  });
+
   describe.each(["unified", "split"] as const)("part of a removal in %s view", (view) => {
     const ten = removal("ten", 10, above(11), { left: 8, done: [[1, 2]] });
     const gutter = (line: number): HTMLElement =>
-      pane.querySelectorAll("tr[data-removed-line]")[line - 1]!.querySelector("td.num")!;
+      removedGutter(pane.querySelectorAll<HTMLTableRowElement>("tr[data-removed-line]")[line - 1]!);
     const drag = async (from: number, to: number): Promise<void> => {
       fireEvent.pointerDown(gutter(from), { button: 0, pointerId: 1 });
       document.elementFromPoint = () => gutter(to);
@@ -1137,6 +1228,26 @@ describe("ticking", () => {
       writes[0]!.answer([], 8);
       await frames(4);
       expect(writes).toHaveLength(1);
+    });
+
+    it("a push during a drag marks nothing: the lines are not the ones it was over", async () => {
+      fireEvent.pointerDown(gutter(4), { button: 0, pointerId: 1 });
+      document.elementFromPoint = () => gutter(6);
+      fireEvent.pointerMove(window, { pointerId: 1 });
+      const pushed = sessionWith([ten]);
+      act(() => {
+        for (const hidden of [true, false]) {
+          queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", PATH, 3, hidden), {
+            ...DIFF,
+            revs: { ...DIFF.revs, right: "pushed-sha" },
+          });
+        }
+        queryClient.setQueryData(sessionKey(fixtureRef), { ...pushed, head: "pushed-sha" });
+      });
+      await frames(4);
+      fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
+      await frames(2);
+      expect(writes).toEqual([]);
     });
 
     it("takes no comment and no note", async () => {

@@ -157,9 +157,43 @@ describe("followRows", () => {
       focusedSectionPath: "a",
       anchors: [at(10, 1), at(14, 101)],
     });
-    const followed = followRows(focused, "a", before, after);
-    expect(followed.focusedInView).toBe(false);
-    expect(keysOf(followed)).toEqual(["RIGHT:13", "RIGHT:9", "RIGHT:13"]);
+    expect(followRows(focused, "a", before, after)).toEqual({
+      ...focused,
+      focusLine: "RIGHT:13",
+      anchors: [at(9, 1), at(13, 101)],
+    });
+  });
+
+  it("names the line in focus anew though it is off screen, or no row on screen is left", () => {
+    const away = place({
+      focusLine: "RIGHT:14",
+      focusedOffsetTop: -900,
+      focusedSectionPath: "a",
+      anchors: [at(10, 1)],
+    });
+    expect(followRows(away, "a", before, after)).toEqual({
+      ...away,
+      focusLine: "RIGHT:13",
+      anchors: [at(9, 1)],
+    });
+    const lost = { ...away, anchors: [at(2, 1)] };
+    expect(followRows(lost, "a", before, after)).toEqual({ ...lost, focusLine: "RIGHT:13" });
+    expect(followRows(away, "b", before, after)).toBe(away);
+  });
+
+  it("holds the rows by themselves once the line in focus is gone", () => {
+    const gone = place({
+      focusLine: "RIGHT:2",
+      focusedInView: true,
+      focusedOffsetTop: 1,
+      focusedSectionPath: "a",
+      anchors: [at(2, 1), at(10, 21)],
+    });
+    expect(followRows(gone, "a", before, after)).toEqual({
+      ...gone,
+      focusedInView: false,
+      anchors: [at(9, 21)],
+    });
   });
 
   it("tells added lines apart by those before and after them, or by a text of their own", () => {
