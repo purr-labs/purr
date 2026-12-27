@@ -34,6 +34,8 @@ export const resolveSshAlias = async (
   alias: string,
   runner: SshRunner = execFileAsync,
 ): Promise<string> => {
+  // ssh would read it as an option; git refuses such a host too.
+  if (alias.startsWith("-")) return alias;
   const { stdout } = await runner("ssh", ["-G", alias], {
     maxBuffer: 1024 * 1024,
   });
