@@ -25,7 +25,12 @@ import {
   type CloneId,
 } from "../src/cloneLayout.ts";
 import { isManagedCloneDir } from "../src/hostStorage.ts";
-import { resolveRepoDir, UnmanagedCloneError, type ResolveDeps } from "../src/sessions.ts";
+import {
+  cacheCloneAt,
+  resolveRepoDir,
+  UnmanagedCloneError,
+  type ResolveDeps,
+} from "../src/sessions.ts";
 import {
   applyPlan,
   EVICTING_PREFIX,
@@ -59,6 +64,8 @@ const nested = (a: string, b: string): boolean =>
 const openClone = async (
   id: CloneId,
   remotes: Record<string, string> = {},
+  /** Runs when a clone has been asked for and nothing of it is there yet. */
+  beforeClone: () => void = () => {},
 ): Promise<{ dir: string; cloned: string[]; removed: string[] }> => {
   const cloned: string[] = [];
   const removed: string[] = [];
@@ -71,6 +78,7 @@ const openClone = async (
     savedSessions: () => [],
     exists: existsSync,
     clone: (_repo, dir) => {
+      beforeClone();
       cloned.push(dir);
       makeBareSlot(dir);
     },
@@ -235,7 +243,100 @@ void test("a clone that appears inside while the remote is read stops the replac
   assert.deepEqual([dir, removed], [separate, []]);
 });
 
+void test("a clone in a place that can nest is replaced by one in the separate place", async (t) => {
+  for (const withOuter of [true, false]) {
+    useCache(t);
+    const outer = clonePlaces(OUTER).usual;
+    if (withOuter) makeBareSlot(outer);
+    const { usual, separate } = clonePlaces(INNER);
+    makeBareSlot(usual);
+    // Another process may choose the outer clone's place at the worst moment, the old inner one
+    // gone and the new one not made.
+    let chosen = "";
+    const opened = await openClone(INNER, { [usual]: "tools/renamed" }, () => {
+      chosen = cloneDirFor(OUTER);
+    });
+    assert.deepEqual(opened, { dir: separate, cloned: [separate], removed: [usual] });
+    assert.ok(!nested(chosen, separate), `${chosen} and ${separate}`);
+    assert.equal(existsSync(join(outer, "HEAD")), withOuter);
+    assert.equal(cloneDirFor(INNER), separate);
+  }
+});
+
+void test("a clone that can nest and vanished after it was chosen is made in the separate place", async (t) => {
+  useCache(t);
+  const { usual, separate } = clonePlaces(INNER);
+  makeBareSlot(usual);
+  const account = fakeAccount();
+  const cloned: string[] = [];
+  const dir = await cacheCloneAt(cloneDirFor(INNER), INNER, {
+    host: INNER.host,
+    account,
+    scope: createDisposerScope(),
+    cwd: () => "/work/elsewhere",
+    remoteRepoOf: () => null,
+    savedSessions: () => [],
+    exists: (at) => {
+      // Another process's cleanup, right before the slot is looked at.
+      rmSync(usual, { recursive: true, force: true });
+      return existsSync(at);
+    },
+    clone: (_repo, at) => void cloned.push(at),
+    remove: () => assert.fail("nothing is left to remove"),
+  });
+  assert.deepEqual([dir, cloned], [separate, [separate]]);
+});
+
+void test("containsOtherClone counts every clone inside, whatever the spelling of its place", (t) => {
+  const cache = useCache(t);
+  // Neither is a place `clonePlaces` gives, so `cloneIdAt` knows neither.
+  for (const inner of ["repos/Corp/tools/cli", "repos/a_b/tools/cli", "repos/corp/tools/-cli"]) {
+    const dir = makeBareSlot(join(cache, inner));
+    assert.equal(cloneIdAt(dir), null, inner);
+    assert.equal(containsOtherClone(join(dir, "..")), true, inner);
+  }
+  assert.equal(containsOtherClone(makeBareSlot(join(cache, "repos/Octo/smoke"))), false);
+});
+
+void test("containsOtherClone takes a directory by any path to it, and refuses one it cannot place", (t) => {
+  const cache = useCache(t);
+  const link = join(cache, "..", "linked-cache");
+  symlinkSync(cache, link);
+  const outer = makeBareSlot(clonePlaces(OUTER).usual);
+  makeBareSlot(clonePlaces(INNER).usual);
+  const single = makeBareSlot(clonePlaces(github("octo", "smoke")).usual);
+  const through = (dir: string): string => join(link, relative(cache, dir));
+
+  for (const [configured, spell] of [
+    [link, (dir: string) => dir],
+    [cache, through],
+    [link, through],
+  ] as const) {
+    withEnv(t, { PURR_CACHE_DIR: configured });
+    assert.equal(containsOtherClone(spell(outer)), true, spell(outer));
+    assert.equal(containsOtherClone(spell(single)), false, spell(single));
+  }
+  for (const dir of [cache, join(cache, ".."), join(cache, "moves"), tmpDir(t, "purr-away-")]) {
+    assert.equal(containsOtherClone(dir), true, dir);
+  }
+});
+
+void test("a separate place linked back to where clones nest is refused, not replaced", async (t) => {
+  const cache = useCache(t);
+  const { usual, separate } = clonePlaces(OUTER);
+  makeBareSlot(usual);
+  makeBareSlot(clonePlaces(INNER).usual);
+  mkdirSync(join(cache, "_clones"));
+  symlinkSync(join(cache, "repos"), join(cache, "_clones", "github.com"));
+  await assert.rejects(
+    () => openClone(OUTER, { [separate]: "corp/renamed", [usual]: "corp/renamed" }),
+    /may contain another clone — refusing to overwrite/,
+  );
+  assert.ok(existsSync(join(clonePlaces(INNER).usual, "HEAD")));
+});
+
 void test("a clone whose contents cannot be listed is never replaced", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("needs permissions");
   useCache(t);
   const { usual, separate } = clonePlaces(OUTER);
   makeBareSlot(usual);

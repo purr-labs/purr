@@ -357,7 +357,7 @@ void test("cacheCloneAt falls through to not-empty check when empty-dir removal 
   });
 
   await assert.rejects(
-    () => cacheCloneAt(slotDir, "o/r", deps),
+    () => cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps),
     (err: unknown) => {
       assert.ok(err instanceof UnmanagedCloneError);
       assert.match(err.message, /not a bare clone/);
@@ -379,7 +379,7 @@ void test("cacheCloneAt proceeds to clone when empty-slot removal throws ENOENT"
     },
   });
 
-  await cacheCloneAt(slotDir, "o/r", deps);
+  await cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps);
   assert.deepEqual(deps.cloned, [`o/r -> ${slotDir}`], "clone must be called");
 });
 
@@ -394,7 +394,15 @@ void test("cacheCloneAt clones where a linked slot leads, and refuses one leadin
 
   // Cold: nothing at the slot yet, so the clone would create it inside the namespace.
   const cold = makeDeps({ exists: (dir) => existsSync(dir) });
-  await assert.rejects(() => cacheCloneAt(join(cache, "repos", "o", "r"), "o/r", cold), refused);
+  await assert.rejects(
+    () =>
+      cacheCloneAt(
+        join(cache, "repos", "o", "r"),
+        { host: "github.com", owner: "o", repo: "r" },
+        cold,
+      ),
+    refused,
+  );
   assert.deepEqual([cold.cloned, cold.removed], [[], []]);
 
   // An empty slot there, and a purr-shaped clone of another repository there.
@@ -417,7 +425,12 @@ void test("cacheCloneAt clones where a linked slot leads, and refuses one leadin
       },
     });
     await assert.rejects(
-      () => cacheCloneAt(join(cache, "repos", "o", name), `o/${name}`, deps),
+      () =>
+        cacheCloneAt(
+          join(cache, "repos", "o", name),
+          { host: "github.com", owner: "o", repo: name },
+          deps,
+        ),
       refused,
       name,
     );
@@ -429,7 +442,11 @@ void test("cacheCloneAt clones where a linked slot leads, and refuses one leadin
   const owner = realpathSync(tmpDir(t, "purr-owner-"));
   symlinkSync(owner, join(cache, "repos", "p"));
   const linked = makeDeps({ exists: (dir) => existsSync(dir) });
-  await cacheCloneAt(join(cache, "repos", "p", "r"), "p/r", linked);
+  await cacheCloneAt(
+    join(cache, "repos", "p", "r"),
+    { host: "github.com", owner: "p", repo: "r" },
+    linked,
+  );
   assert.deepEqual(linked.cloned, [`p/r -> ${join(owner, "r")}`]);
 });
 
@@ -463,7 +480,7 @@ void test("cacheCloneAt refuses a non-bare clone (with .git dir) and the dir sti
   });
 
   await assert.rejects(
-    () => cacheCloneAt(slotDir, "o/r", deps),
+    () => cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps),
     (err: unknown) => {
       assert.ok(err instanceof UnmanagedCloneError);
       assert.equal(err.code, "clone_unmanaged");
@@ -485,7 +502,7 @@ void test("cacheCloneAt refuses a dir containing a .git file and the dir still e
   });
 
   await assert.rejects(
-    () => cacheCloneAt(slotDir, "o/r", deps),
+    () => cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps),
     (err: unknown) => {
       assert.ok(err instanceof UnmanagedCloneError);
       assert.equal(err.code, "clone_unmanaged");
@@ -507,7 +524,7 @@ void test("cacheCloneAt refuses when existing slot is bare clone but remoteRepoO
   });
 
   await assert.rejects(
-    () => cacheCloneAt(slotDir, "o/r", deps),
+    () => cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps),
     (err: unknown) => {
       assert.ok(err instanceof UnmanagedCloneError);
       assert.equal(err.code, "clone_unmanaged");
@@ -521,13 +538,14 @@ void test("cacheCloneAt refuses when existing slot is bare clone but remoteRepoO
 
 void test("cacheCloneAt replaces real purr bare clone when remote is definitely a different GitHub repo", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
+  withEnv(t, { PURR_CACHE_DIR: cache });
   const slotDir = makeBareSlot(join(cache, "repos", "o", "r"));
   const deps = makeDeps({
     exists: (dir) => existsSync(dir),
     remoteRepoOf: () => "other/repo",
   });
 
-  await cacheCloneAt(slotDir, "o/r", deps);
+  await cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps);
   assert.deepEqual(deps.removed, [slotDir]);
   assert.deepEqual(deps.cloned, [`o/r -> ${slotDir}`]);
 });
@@ -549,7 +567,7 @@ void test("Enterprise round-trip: initCacheClone origin is recognized by remoteR
     remoteRepoOf,
   });
 
-  await cacheCloneAt(slotDir, "myowner/myrepo", deps);
+  await cacheCloneAt(slotDir, { host, owner: "myowner", repo: "myrepo" }, deps);
   assert.deepEqual(deps.removed, [], "slot must not be removed");
   assert.deepEqual(deps.cloned, [], "slot must not be re-cloned");
 });
@@ -572,7 +590,7 @@ void test("a cache clone is reused when the reader's git config rewrites github.
   await initCacheClone("o/r", slotDir, remoteUrlFor("o/r", "github.com"));
 
   const deps = makeDeps({ exists: existsSync, remoteRepoOf });
-  await cacheCloneAt(slotDir, "o/r", deps);
+  await cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps);
   assert.deepEqual(deps.removed, [], "slot must not be removed");
   assert.deepEqual(deps.cloned, [], "slot must not be re-cloned");
 });

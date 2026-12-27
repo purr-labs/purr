@@ -124,7 +124,7 @@ const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
     ? { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number }
     : null;
 
-import { cloneDirFor, clonePlaces, containsOtherClone } from "./cloneLayout.ts";
+import { cloneDirFor, clonePlaces, containsOtherClone, type CloneId } from "./cloneLayout.ts";
 import { isManagedCloneDir, isPurrBareClone, repoGitDir } from "./hostStorage.ts";
 import { refuseDuringCooldown } from "./githubBudget.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
@@ -246,8 +246,8 @@ export const resolveRepoDir = async (ref: PrRef, deps: ResolveDeps): Promise<str
       return saved.repoPath;
     }
   }
-  const dir = cloneDirFor({ host: deps.host, owner: ref.owner, repo: ref.repo });
-  return await cacheCloneAt(dir, repo, deps);
+  const id: CloneId = { host: deps.host, owner: ref.owner, repo: ref.repo };
+  return await cacheCloneAt(cloneDirFor(id), id, deps);
 };
 
 interface CacheCloneFlight {
@@ -266,11 +266,12 @@ interface CacheCloneFlight {
 const cacheClones = new Map<string, CacheCloneFlight>();
 
 /**
- * Makes sure `repo`'s clone is at `dir` and answers the directory it is in: `dir`, or the
- * repository's separate place when `dir` holds an unusable clone that cannot be replaced
- * because another clone is inside it.
+ * Makes sure `id`'s clone is at `dir` (`cloneDirFor`'s answer) and answers the directory it is
+ * in: `dir`, or the repository's separate place when `dir` holds an unusable clone with another
+ * inside it, or when a new clone there could nest with another.
  */
-export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Promise<string> => {
+export const cacheCloneAt = (dir: string, id: CloneId, deps: ResolveDeps): Promise<string> => {
+  const repo = `${id.owner}/${id.repo}`;
   const account = deps.account;
   const curGen = account.generation();
   const running = cacheClones.get(dir);
@@ -280,7 +281,7 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
     }
     // A clone is currently running under a different account or an older generation:
     // wait for it to finish (ignoring its outcome), then re-check/clone exclusively under our own account/generation.
-    return running.promise.catch(() => {}).then(() => cacheCloneAt(dir, repo, deps));
+    return running.promise.catch(() => {}).then(() => cacheCloneAt(dir, id, deps));
   }
   // Where the slot really leads: refused before anything is removed or made there when a
   // link takes it into a local provider's storage. The clone is made at this canonical path.
@@ -294,6 +295,7 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
     }
     return target;
   };
+  const { separate } = clonePlaces(id);
   const work = (async () => {
     if (deps.exists(dir)) {
       const checkEmpty = deps.isEmptyDir ?? isEmptyDir;
@@ -324,7 +326,7 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
             `${dir} is not a bare clone purr created — refusing to overwrite`,
           );
         }
-        const remote = await deps.remoteRepoOf(repoGitDir(dir), deps.host);
+        const remote = await deps.remoteRepoOf(repoGitDir(dir), id.host);
         if (sameRepo(remote, repo)) return dir;
         if (remote === null) {
           throw new UnmanagedCloneError(
@@ -336,13 +338,22 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
         // unless another clone is inside. Asked here, with nothing awaited before the removal.
         destination();
         if (containsOtherClone(dir)) {
-          const [owner = "", name = ""] = repo.split("/");
-          // Never `dir` again: no clone's place is inside a separate one.
-          const { separate } = clonePlaces({ host: deps.host, owner, repo: name });
-          return await cacheCloneAt(separate, repo, deps);
+          // Only a link in the cache can bring the separate place here; it has no other to go to.
+          if (dir === separate) {
+            throw new UnmanagedCloneError(
+              dir,
+              `${dir} may contain another clone — refusing to overwrite`,
+            );
+          }
+          return await cacheCloneAt(separate, id, deps);
         }
         deps.remove(dir);
       }
+    }
+    // `dir` may have been chosen for the clone that was there, and nothing is there now. Where a
+    // new one goes is asked again: made in a place that can nest, it could end up inside another.
+    if (dir !== separate && cloneDirFor(id) === separate) {
+      return await cacheCloneAt(separate, id, deps);
     }
     const clone = deps.clone;
     if (!clone) throw new Error("resolveRepoDir requires a clone function");

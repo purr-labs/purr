@@ -74,8 +74,9 @@ export const storageRoot = (
 /**
  * The two directories purr's clones are under (`cloneLayout.ts` says which clone is where):
  * `repos` with each clone's usual place, and one for the clones that could nest there. No host's
- * cache directory can have the second name (a host name holds no `_`), and an older purr, which
- * looks for clones in `repos` alone, never touches it.
+ * cache directory can have the second name (a host name holds no `_`). An older purr looks for
+ * clones in `repos` alone: it can open one here through a saved `repoPath`, but never lists or
+ * removes it.
  */
 export const cloneRoots = (): { usual: string; separate: string } => ({
   usual: join(cacheDir(), "repos"),

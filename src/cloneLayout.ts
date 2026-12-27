@@ -9,12 +9,14 @@
 //
 // Only two kinds of name can nest: a server whose name has no dot and no port, and a github.com
 // owner that has one. GitHub allows no such owner, so among real names only that kind of server
-// is ever sent to the separate place, and every clone of github.com keeps its usual one. The
-// choice goes by the name alone, whether or not something overlaps today: two processes that
-// make both clones at once then never pick nesting directories, and need no lock.
+// is ever sent to the separate place by its name. That choice needs no look at the disk: two
+// processes that make both clones at once never pick nesting directories, and need no lock.
 //
 // Clones an older purr made stay where they are, nested ones included, which is why nothing is
-// removed or replaced before `containsOtherClone` was asked.
+// removed or replaced before `containsOtherClone` was asked. They are also the one exception to
+// the choice by name: a new clone of `corp/tools` on github.com goes to the separate place while
+// an older purr's `repos/corp/tools/cli` takes up its usual one. Every other clone of github.com
+// keeps its usual place.
 
 import { lstatSync, readdirSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -22,6 +24,7 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { isValidRepoSegment } from "@purr/github-refs";
 
 import { isValidHost, validateHost } from "./account/hostProfile.ts";
+import { canonicalPath } from "./canonicalPath.ts";
 import { cloneRoots, isDefaultHost, isPurrBareClone, storageRoot } from "./hostStorage.ts";
 
 /** A repository purr can hold a clone of. */
@@ -102,18 +105,23 @@ const readableSubdirectories = (dir: string): string[] => {
 /** A clone is never more names below a root than these: its host, owner and repository. */
 const DEEPEST_CLONE = 3;
 
-/** Every directory strictly inside `dir`, `depth` names below a root, that is some clone's place. */
-const placesInside = (
-  dir: string,
-  depth: number,
-  list: (dir: string) => string[],
-): { dir: string; id: CloneId }[] =>
+/** Every directory strictly inside `dir`, `depth` names below a root, as deep as a clone can be. */
+const directoriesInside = (dir: string, depth: number, list: (dir: string) => string[]): string[] =>
   depth >= DEEPEST_CLONE
     ? []
-    : list(dir).flatMap((child) => {
-        const id = cloneIdAt(child);
-        return [...(id ? [{ dir: child, id }] : []), ...placesInside(child, depth + 1, list)];
-      });
+    : list(dir).flatMap((child) => [child, ...directoriesInside(child, depth + 1, list)]);
+
+/**
+ * How many names below a clone root `dir` is, whichever path to it or to the root is given; the
+ * fewest when links make that more than one. Null when it is under no root.
+ */
+const depthOf = (dir: string): number | null => {
+  const roots = Object.values(cloneRoots());
+  const depths = [...roots, ...roots.map((root) => canonicalPath(root))].flatMap((root) =>
+    [dir, canonicalPath(dir)].flatMap((path) => namesBelow(root, path)?.length ?? []),
+  );
+  return depths.length > 0 ? Math.min(...depths) : null;
+};
 
 /**
  * Whether the directory `dir` is itself a clone: one purr made, or the reader's with its `.git`.
@@ -129,16 +137,16 @@ const isClone = (dir: string): boolean => {
 };
 
 /**
- * Whether removing `dir`, a directory under one of the clone roots, would remove a clone kept
- * inside it, purr's or one the reader put in a clone's place. True when that cannot be read. A
- * link is not followed: removing it leaves what it leads to.
+ * Whether removing `dir` would remove a clone kept inside it, purr's or the reader's. It guards
+ * deletions, so any clone inside counts, one whose place `cloneIdAt` does not know included, and
+ * the answer is true when `dir` cannot be read or is under no clone root. A link is not
+ * followed: removing it leaves what it leads to.
  */
 export const containsOtherClone = (dir: string): boolean => {
-  const roots = cloneRoots();
-  const names = namesBelow(roots.usual, dir) ?? namesBelow(roots.separate, dir);
-  if (!names) return false;
+  const depth = depthOf(dir);
+  if (depth === null) return true;
   try {
-    return placesInside(dir, names.length, subdirectories).some((place) => isClone(place.dir));
+    return directoriesInside(dir, depth, subdirectories).some(isClone);
   } catch {
     return true;
   }
@@ -170,7 +178,6 @@ export const cloneDirFor = (id: CloneId): string => {
   if (isPurrBareClone(separate)) return separate;
   if (isPurrBareClone(usual)) return usual;
   if (canNest(id) || isInsideClone(usual)) return separate;
-
   // The reader's own clone in the slot is refused where it is; what it holds is its own.
   return containsOtherClone(usual) && !isClone(usual) ? separate : usual;
 };
@@ -181,5 +188,8 @@ export const cloneDirFor = (id: CloneId): string => {
  */
 export const clonesOnDisk = (): { dir: string; id: CloneId }[] =>
   Object.values(cloneRoots())
-    .flatMap((root) => placesInside(root, 0, readableSubdirectories))
-    .filter((place) => isPurrBareClone(place.dir));
+    .flatMap((root) => directoriesInside(root, 0, readableSubdirectories))
+    .flatMap((dir) => {
+      const id = cloneIdAt(dir);
+      return id && isPurrBareClone(dir) ? [{ dir, id }] : [];
+    });
