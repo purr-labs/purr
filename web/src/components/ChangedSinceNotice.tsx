@@ -471,7 +471,7 @@ const SinceEntry = ({
       )}
       {entry.groups.map((group) => (
         <SinceGroup
-          key={group.since}
+          key={`${group.since}:${group.viewPath ?? ""}`}
           group={group}
           commits={commits}
           witnesses={witnesses}

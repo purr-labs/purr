@@ -244,6 +244,27 @@ export const buildIncarnations = (
   };
 };
 
+/**
+ * The incarnation `id` is at `head`: itself while it lives there, else what a
+ * merge continued it as. Coverage stays on `id`; the changed-since signal,
+ * and whatever a write decides about that signal, read this.
+ */
+export const identityAtHead = (inc: Incarnations, head: string, id: string): string =>
+  inc.pathAt(head, id) === null ? inc.continuedAs(id) : id;
+
+/** `recordRelates`, with both identities taken at `head` (`identityAtHead`). */
+export const recordRelatesAtHead = (
+  inc: Incarnations,
+  head: string,
+  record: RelatableRecord,
+  target: RelationTarget,
+): boolean => {
+  const id = recordIdentity(inc, record);
+  return id !== null && target.incarnation !== null
+    ? identityAtHead(inc, head, id) === identityAtHead(inc, head, target.incarnation)
+    : recordRelates(inc, record, target);
+};
+
 /** The base path a `base:<path>` incarnation names, or null for one a PR commit rooted. */
 export const basePathOf = (id: string): string | null =>
   id.startsWith(BASE_PREFIX) ? id.slice(BASE_PREFIX.length) : null;

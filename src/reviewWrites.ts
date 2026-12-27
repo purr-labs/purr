@@ -37,11 +37,13 @@ import { identityOf, resolutionOf, resolvedScope } from "./scopeResolver.ts";
 import {
   claimedPaths,
   fileIncarnation,
+  identityAtHead,
   identityRevOf,
-  recordRelates,
+  recordRelatesAtHead,
   relationTarget,
   sessionIncarnations,
   type Incarnations,
+  type RelatableRecord,
   type RelationTarget,
 } from "./incarnations.ts";
 import { ensureSignalScopes, standingItemsOf } from "./changedSinceReview.ts";
@@ -253,10 +255,11 @@ const viewsOf = async (
   }
   const views: FileViewUpdate[] = [];
   const seen = new Set<string>();
-  for (const [path, { target }] of affected) {
+  for (const [path, { target, headPaths }] of affected) {
     const candidateList: ViewCandidate[] = [
       ...((target.incarnation !== null ? byIncarnation.get(target.incarnation) : byKey.get(path)) ??
         []),
+      ...headPaths.flatMap((p) => byKey.get(p)?.filter((c) => c.scope === "head") ?? []),
       ...(byKey.get(path) ?? []),
       ...(target.oldPath !== null ? (byKey.get(target.oldPath) ?? []) : []),
     ];
@@ -676,7 +679,9 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
   const headPathsOf = (incarnation: string | null, fallback: string): string[] => {
     if (incarnation === null) return [fallback];
     const paths = new Set(
-      head.files.filter((h) => h.incarnation === incarnation).map((h) => pathOf(h.file)),
+      head.files
+        .filter((h) => h.incarnation === identityAtHead(inc, session.head, incarnation))
+        .map((h) => pathOf(h.file)),
     );
     return paths.size > 0 ? [...paths] : [fallback];
   };
@@ -804,6 +809,8 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     // record coverage relates to it, whatever view or revision made it, so
     // the changed-since entry it raised clears (uncheck-forgets spec §2).
     const forgotten: RelationTarget[] = [];
+    const forgets = (record: RelatableRecord, target: RelationTarget): boolean =>
+      recordRelatesAtHead(inc, session.head, record, target);
     // A check in All changes acknowledges what is left of its file's
     // changed-since entry, below (changed-since-noise spec §3).
     const acknowledging: {
@@ -874,7 +881,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         const file = diffFiles.find((f) => f.path === item.path);
         if (file) onAnchors.push(anchorOf(file));
       }
-      if (onAnchors.some((on) => forgotten.some((target) => recordRelates(inc, on, target)))) {
+      if (onAnchors.some((on) => forgotten.some((target) => forgets(on, target)))) {
         throw new BadRequest("a write cannot both uncheck a file and add review to it");
       }
     }
@@ -936,7 +943,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         path?: string;
         markedAt: string;
         identityAt?: string;
-      }): boolean => forgotten.some((target) => recordRelates(inc, record, target));
+      }): boolean => forgotten.some((target) => forgets(record, target));
       draft.marks = draft.marks.filter((m) => !relatesToForgotten(m));
       acks = acks.filter((a) => !forgotten.some((target) => ackRelates(inc, a, target)));
       const kept = draftNames.filter((n) => !relatesToForgotten(n));
@@ -1238,7 +1245,7 @@ const answerReviewWrite = async (
         const headPaths =
           incarnation !== null
             ? prepared.head.files
-                .filter((h) => h.incarnation === incarnation)
+                .filter((h) => h.incarnation === identityAtHead(prepared.inc, s.head, incarnation))
                 .map((h) => pathOf(h.file))
             : [path];
         for (const headPath of headPaths) if (standing.has(headPath)) blocked.add(headPath);

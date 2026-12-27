@@ -851,10 +851,15 @@ const landed = async (
   return pr.atResolved([main, a, merge, b]);
 };
 
-void test("a reviewed file that landed in the base is not removed", async (t) => {
-  // The base's copy grew, and lost a line there: the base's doing, not this PR's.
-  const s = await landed(t, "purr-csr-landed-", "one\nthree\nfour\n", { k: "k2\n" });
-  assert.deepEqual((await signalOf(s)).entries, []);
+void test("a reviewed file that landed in the base is not removed, but shows what the merge dropped", async (t) => {
+  const kept = await landed(t, "purr-csr-landed-", "one\ntwo\nthree\nfour\n", { k: "k2\n" });
+  assert.deepEqual((await signalOf(kept)).entries, []);
+  // Taking the base's copy lost a reviewed line: nothing else would say so.
+  const lost = await landed(t, "purr-csr-landed-lost-", "one\nthree\nfour\n", { k: "k2\n" });
+  assert.deepEqual(
+    (await signalOf(lost)).entries.map((e) => [e.path, e.status, e.groups.map((g) => g.viewRows)]),
+    [["n", "changed", [[left(2)]]]],
+  );
 });
 
 void test("a line this PR removes after its file landed in the base stands out until reviewed", async (t) => {
@@ -876,8 +881,9 @@ void test("a line this PR removes after its file landed in the base stands out u
   assert.deepEqual((await signalOf(s)).entries, []);
 });
 
-void test("a file another branch renamed is followed through the merge that takes it", async (t) => {
-  const pr = setup(t, "purr-csr-merge-rename-");
+/** old.ts, reviewed at `a`, comes back from another branch as new.ts without its line 6. */
+const mergeRenamed = async (t: TestContext, prefix: string): Promise<{ s: Session; a: string }> => {
+  const pr = setup(t, prefix);
   const root = pr.root;
   const body = Array.from({ length: 12 }, (_, i) => `line ${i}\n`);
   const base = pr.commit({ k: "k\n" }, "base");
@@ -891,7 +897,12 @@ void test("a file another branch renamed is followed through the merge that take
   const own = pr.commit({ k: "k2\n" });
   // ...while the merge, against its first parent, shows a rename.
   git(root, "-c", "user.name=t", "-c", "user.email=t@e.c", "merge", "-q", "--no-ff", "side");
-  const s = await pr.atResolved([base, a, rewrite, side, own, git(root, "rev-parse", "HEAD")]);
+  const merge = git(root, "rev-parse", "HEAD");
+  return { s: await pr.atResolved([base, a, rewrite, side, own, merge]), a };
+};
+
+void test("a file another branch renamed is followed through the merge that takes it", async (t) => {
+  const { s } = await mergeRenamed(t, "purr-csr-merge-rename-");
   assert.deepEqual(
     (await signalOf(s)).entries.map((e) => [e.headPath, e.status, e.groups.map((g) => g.viewRows)]),
     [["new.ts", "changed", [[left(6)]]]],
@@ -972,5 +983,92 @@ void test("a reviewed file rewritten under a new name shows its removed lines on
   assert.deepEqual(
     entries.map((e) => [e.headPath, e.groups.map((g) => [g.viewPath, g.viewRows])]),
     [["new.ts", [["old.ts", [left(5, 20)]]]]],
+  );
+});
+
+void test("one of two like lines brought back stands, though the other was there at review", async (t) => {
+  const pr = setup(t, "purr-csr-apart-back-");
+  const base = pr.commit({ f: "send();\naudit();\nsend();\n" }, "base");
+  const a = pr.commit({ f: "audit();\nsend();\n" });
+  await pr.check(pr.at([base, a]), "f");
+  const b = pr.commit({ f: "send();\ntrace();\nsend();\ndone();\n" });
+  const { entries } = await signalOf(pr.at([base, a, b]));
+  const rows = entries.flatMap((e) => e.groups.flatMap((g) => g.viewRows));
+  assert.equal(rows.filter((r) => r.side === "RIGHT").length, 1);
+});
+
+void test("a rewrite under a new name shows removed and restored lines each on its own file", async (t) => {
+  const pr = setup(t, "purr-csr-split-both-");
+  const body = Array.from({ length: 20 }, (_, i) => `line ${i}\n`);
+  const base = pr.commit({ "old.ts": body.join("") }, "base");
+  const reviewed = [body[0]!, "added\n", ...body.slice(2)];
+  const a = pr.commit({ "old.ts": reviewed.join("") });
+  await pr.check(pr.at([base, a]), "old.ts");
+  const moved = pr.commit({ "old.ts": null, "new.ts": reviewed.join("") });
+  const rewritten = [...body.slice(0, 4), ...body.map((_, i) => `text ${i} anew\n`)];
+  const b = pr.commit({ "new.ts": rewritten.join("") });
+  const { entries } = await signalOf(pr.at([base, a, moved, b]));
+  assert.deepEqual(
+    entries.flatMap((e) => e.groups.map((g) => [g.viewPath, g.viewRows])),
+    [
+      ["old.ts", [left(2)]],
+      ["new.ts", [right(2)]],
+    ],
+  );
+});
+
+void test("a write sees the file a merge continued: verdict, blocked and forgetting", async (t) => {
+  const { s, a } = await mergeRenamed(t, "purr-csr-merge-write-");
+  const file = (scope: string, path: string, reviewed: boolean) =>
+    applyReviewWrite(s, {
+      scope,
+      expectedHead: scope === "head" ? s.head : scope,
+      changes: [],
+      files: [{ path, reviewed }],
+      mode: "shown",
+    });
+  s.state.marks = [];
+  await file("head", "new.ts", true);
+  assert.deepEqual((await signalOf(s)).entries, []);
+  const { response, headChanges } = await file(a, "old.ts", true);
+  assert.deepEqual(response.blocked, ["new.ts"]);
+  assert.deepEqual(
+    response.views.filter((v) => v.scope === "head").map((v) => [v.path, v.reviewed]),
+    [["new.ts", false]],
+  );
+  assert.deepEqual(
+    headChanges.map((c) => [c.path, c.reviewed]),
+    [["new.ts", false]],
+  );
+  await file("head", "new.ts", false);
+  assert.deepEqual((await signalOf(s)).entries, []);
+});
+
+void test("another copy of a deleted line that the base added is not the deletion undone", async (t) => {
+  const pr = setup(t, "purr-csr-base-copy-");
+  const root = pr.root;
+  const base = pr.commit(
+    {
+      f: "send();\naudit();\nsend();\nstop();\nlog();\nflush();\n",
+    },
+    "base",
+  );
+  git(root, "branch", "-M", "main");
+  git(root, "checkout", "-q", "-b", "pr");
+  const a = pr.commit({ f: "top();\nsend();\nstop();\nlog();\nflush();\n" });
+  await pr.check(pr.at([base, a]), "f");
+  git(root, "checkout", "-q", "main");
+  const more = "send();\naudit();\nsend();\nstop();\nlog();\nflush();\nextra();\nsend();\n";
+  const main = pr.commit({ f: more }, "main calls it once more");
+  git(root, "checkout", "-q", "pr");
+  // With audit() back, git pairs the deleted first send() with the one kept.
+  const b = pr.commit({
+    f: "top();\nsend();\naudit();\nstop();\nlog();\nflush();\nextra();\nsend();\n",
+  });
+  const m = git(root, "commit-tree", `${b}^{tree}`, "-p", a, "-p", main, "-m", "merge");
+  const { entries } = await signalOf(await pr.atResolved([main, a, m]));
+  assert.deepEqual(
+    entries.flatMap((e) => e.groups.map((g) => g.rows)),
+    [[right(3)]],
   );
 });

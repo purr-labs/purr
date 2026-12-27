@@ -32,11 +32,16 @@ void test("lines joined into one, or one line wrapped over several, are replaced
   assert.deepEqual(dropped(["open(first, second)"], ["open(", "  first,", "  second,", ")"]), []);
 });
 
-void test("a rewrite into as many unlike lines replaces the old ones", () => {
-  assert.deepEqual(dropped(["alpha", "beta"], ["one", "two"]), []);
-  assert.deepEqual(dropped(["alpha", "beta", "gamma"], ["one", "two"]), [0, 1, 2]);
+void test("unrelated new lines replace nothing, however many", () => {
+  assert.deepEqual(
+    dropped(
+      ["checkPermission(user);", 'log("old", user);'],
+      ["recordVisit();", 'log("new", user);', "notify();"],
+    ),
+    [0],
+  );
 });
 
-void test("lines without words are never dropped", () => {
-  assert.deepEqual(dropped(["}", "", "});"], ["return 1;"]), []);
+void test("brackets and blank lines are never dropped, an operator is", () => {
+  assert.deepEqual(dropped(["}", "", "});", "!"], ["return 1;"]), [3]);
 });

@@ -342,8 +342,8 @@ void test("blocked never names a different file that reused a deleted file's pat
 void test("a rewritten reviewed line clears once its replacement is reviewed", async (t) => {
   const s = await scenario(t, [
     { "a.ts": "0\n" },
-    { "a.ts": "0\nA\nB\nC\n" },
-    { "a.ts": "0\nA\nX\nC\n" },
+    { "a.ts": "0\nA\nlet b = 1;\nC\n" },
+    { "a.ts": "0\nA\nlet b = 2;\nC\n" },
   ]);
   assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
   assert.ok(await headEntry(s, "a.ts"));
