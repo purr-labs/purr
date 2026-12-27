@@ -432,8 +432,8 @@ const pushTookLine = async (): Promise<void> => {
   await frames(8);
 };
 
-/** What Shift+R says once a push took its target. */
-const LOST = "A push changed what you were on. Click a line first";
+/** What Shift+R says once its target is another, or gone. */
+const LOST = "What you were on has changed. Click a line first";
 /** Shift+R. */
 const shortcut = async (): Promise<void> => {
   await act(async () => void toggleCurrentHunkReviewed());
