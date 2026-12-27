@@ -83,6 +83,13 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
   const first = await recordsOf(await page.stream(started));
   assert.equal(text(first), "1\tline1\n2\tline2 was 1\tline1");
   assert.equal(ai.opened[0]?.instructions.includes('"'), true);
+  const isNew = async () =>
+    (await ok<AiConversationsPayload>(await page.send("GET", ""))).conversations[0]?.isNew;
+  assert.equal(await isNew(), true);
+  const seen = `/${started.conversation}/seen`;
+  assert.equal((await page.send("POST", seen, {})).status, 400);
+  assert.equal((await page.send("POST", seen, { turn: started.turn })).status, 200);
+  assert.equal(await isNew(), false);
 
   const reply = await ok<AiStarted>(
     await page.send("POST", `/${started.conversation}/turns`, { start: newStart(), text: "Why?" }),
@@ -130,13 +137,6 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
       ["Why?", "ended"],
     ],
   );
-  const isNew = async () =>
-    (await ok<AiConversationsPayload>(await page.send("GET", ""))).conversations[0]?.isNew;
-  assert.equal(await isNew(), true);
-  const seen = `/${started.conversation}/seen`;
-  assert.equal((await page.send("POST", seen, {})).status, 400);
-  assert.equal((await page.send("POST", seen, { turn: reply.turn })).status, 200);
-  assert.equal(await isNew(), false);
   assert.equal((await page.send("DELETE", `/${started.conversation}`)).status, 200);
   await refusedAs(await page.send("GET", `/${started.conversation}`), 404, "ai-conversation-gone");
 });

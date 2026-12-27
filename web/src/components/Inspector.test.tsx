@@ -74,8 +74,8 @@ describe("Inspector", () => {
     expect(notesTab.textContent).toContain("3");
   });
 
-  it("has an Explain tab once AI is set up, or while it is the one shown", () => {
-    const tab = () => screen.queryByRole("tab", { name: "Explain" });
+  it("has an Ask AI tab once AI is set up, or while it is the one shown", () => {
+    const tab = () => screen.queryByRole("tab", { name: "Ask AI" });
     const { unmount } = renderWithData(<Inspector width={320} />);
     expect(tab()).toBeNull();
     act(() => setInspectorTab("ask"));

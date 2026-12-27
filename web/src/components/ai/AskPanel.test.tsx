@@ -248,13 +248,13 @@ describe("what is shown of several", () => {
     act(() => openQuestion("c2"));
     await screen.findByText("I am c2.");
     fireEvent.click(button("Back to questions"));
-    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
+    await screen.findByRole("list", { name: "Questions" });
   });
 
   it("stays the one opened while another is asked for", async () => {
     server.conversation = makeConversation({ over: "I am c1." });
     show();
-    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
+    await screen.findByRole("list", { name: "Questions" });
     const answer = Promise.withResolvers<Response>();
     server.next("conversations", () => answer.promise);
     act(() => explain(SUBJECT));

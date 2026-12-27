@@ -200,7 +200,7 @@ void test("closing the last session of a PR stops its answers", async (t) => {
   assert.deepEqual(await ended, STOPPED);
   await eventually(() => here.ai.closed === 1, "its model let go");
   const [kept] = await listOf(page);
-  assert.deepEqual([kept?.id, kept?.last, kept?.isNew], [started.conversation, "stopped", true]);
+  assert.deepEqual([kept?.id, kept?.last, kept?.isNew], [started.conversation, "stopped", false]);
   await goesOn(other, elsewhere);
 });
 

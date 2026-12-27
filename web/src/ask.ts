@@ -7,6 +7,7 @@ import {
   type AiConversation,
   type AiLines,
   type AiStarted,
+  type AiView,
 } from "@purr/api-types";
 
 import { getSessionNow, settleComposer } from "./actions.ts";
@@ -83,9 +84,11 @@ const asksOf = (pr: PrTab): Asks => {
   };
 };
 
-/** Shows a question in the tab, or the list of them. */
-export const openQuestion = (conversation: string | null): void => {
-  const { pr } = useUi.getState();
+/** Shows a question of `pr`, the tab on screen if none is named, or the list of them. */
+export const openQuestion = (
+  conversation: string | null,
+  pr: PrTab | null = useUi.getState().pr,
+): void => {
   if (pr) asksOf(pr).update((state) => ({ ...state, open: conversation, awaited: null }));
 };
 
@@ -101,31 +104,44 @@ const begin = async (pr: PrTab, start: AiStart): Promise<AiStarted> => {
   return started;
 };
 
+const askIn = async (
+  subject: AiAskSubject,
+  question: string | null,
+  { snapshotId, resolution, scope }: AiView,
+  from: Pick<AiStart, "from" | "draft">,
+): Promise<AiStarted> => {
+  const { pr } = useUi.getState();
+  if (!pr) throw new NotAskedError("No pull request is open.");
+  return await begin(pr, {
+    owner: ownerOf(pr),
+    binding: captureWriteBinding(prKey(pr)),
+    snapshotId,
+    body: {
+      start: crypto.randomUUID(),
+      feature: ASK,
+      subject,
+      ...(question === null ? {} : { question }),
+      resolution,
+      ...(scope === null || scope === HEAD_SCOPE ? {} : { scope }),
+    },
+    ...from,
+  });
+};
+
+/** Asks about what `scope` shows now. */
 const ask = async (
   subject: AiAskSubject,
   question: string | null,
   scope: string,
   from: Pick<AiStart, "from" | "draft">,
 ): Promise<AiStarted> => {
-  const { pr } = useUi.getState();
   const session = getSessionNow();
-  if (!pr || !session?.snapshotId) {
+  if (!session?.snapshotId) {
     throw new NotAskedError("This pull request is still loading. Try again in a moment.");
   }
-  return await begin(pr, {
-    owner: ownerOf(pr),
-    binding: captureWriteBinding(prKey(pr)),
-    snapshotId: session.snapshotId,
-    body: {
-      start: crypto.randomUUID(),
-      feature: ASK,
-      subject,
-      ...(question === null ? {} : { question }),
-      resolution: viewResolutionOf(session, scope),
-      ...(scope === HEAD_SCOPE ? {} : { scope }),
-    },
-    ...from,
-  });
+  const { snapshotId } = session;
+  const resolution = viewResolutionOf(session, scope);
+  return await askIn(subject, question, { snapshotId, resolution, scope }, from);
 };
 
 /**
@@ -142,6 +158,13 @@ export const askAbout = async (
   if (useUi.getState().pr?.locator === pr?.locator) setInspectorTab(ASK);
   return started;
 };
+
+/** Asks what was asked before once more, about where its code is now, in `view`, and shows that. */
+export const askAgain = (
+  subject: AiAskSubject,
+  question: string | null,
+  view: AiView,
+): Promise<AiStarted> => askIn(subject, question, view, { from: "again" });
 
 /** Asks what the lines of `subject` do. The tab is shown at once, and says how it goes. */
 export const explain = (subject: AiAskSubject, scope: string = useUi.getState().scope): void => {

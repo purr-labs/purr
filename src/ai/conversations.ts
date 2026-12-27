@@ -1333,7 +1333,7 @@ export const createAiConversations = (options: {
     answeredBy: head.answeredBy,
     ...head.view,
     last: head.last.outcome,
-    isNew: head.last.outcome !== null && head.seen !== head.last.turn,
+    isNew: ![null, "stopped"].includes(head.last.outcome) && head.seen !== head.last.turn,
     usedAt: head.usedAt,
     over: head.over ?? whyNot(head.answerer.provider),
   });

@@ -1,14 +1,14 @@
 // An AI conversation as one scrolling column and a box to go on with, whatever the feature: what
 // it is about and where it shows are the feature's (`AskPanel.tsx`).
-import { useEffect, useRef, type ReactNode } from "react";
-import { sva } from "styled-system/css";
+import { useEffect, useRef, type ReactNode, type Ref } from "react";
+import { css, sva } from "styled-system/css";
 import type { AiConversation, AiTurn } from "@purr/api-types";
 
 import { Notice } from "@/ui";
 import { viewStateOf } from "../../lib/aiPlaces.ts";
 import type { PrTab } from "../../lib/prRef.ts";
 import { useSession } from "../../queries.ts";
-import { useAiReady, useAiTurnRuns, type AiOwner } from "../../queries/ai.ts";
+import { useAiReady, useAiTurnRuns, useSeenAi, type AiOwner } from "../../queries/ai.ts";
 import { AiTurnView } from "./AiTurn.tsx";
 import { QuestionBox } from "./QuestionBox.tsx";
 
@@ -31,6 +31,24 @@ const conversationRecipe = sva({
 
 const classes = conversationRecipe();
 
+const noticeClass = css({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  gap: "3",
+  overflowWrap: "anywhere",
+});
+
+/** Why it does not simply go on, and what can be done instead. */
+const Stands = ({ why, children }: { why: string; children: ReactNode }): ReactNode => (
+  <Notice>
+    <div className={noticeClass}>
+      <span role="status">{why}</span>
+      {children}
+    </div>
+  </Notice>
+);
+
 /** The box to go on with, which waits for `last` to end. */
 const FollowUp = ({
   owner,
@@ -38,12 +56,14 @@ const FollowUp = ({
   conversation: { id, scope },
   isCurrent,
   last,
+  boxRef,
 }: {
   owner: AiOwner;
   pr: PrTab;
   conversation: AiConversation;
   isCurrent: boolean;
   last: AiTurn;
+  boxRef: Ref<HTMLTextAreaElement> | undefined;
 }): ReactNode => (
   <QuestionBox
     owner={owner}
@@ -52,6 +72,7 @@ const FollowUp = ({
     scope={scope}
     isCurrent={isCurrent}
     isBusy={useAiTurnRuns(owner, id, last)}
+    inputRef={boxRef}
   />
 );
 
@@ -59,16 +80,29 @@ export const AiConversationView = ({
   owner,
   pr,
   conversation,
+  again,
+  hint,
+  boxRef,
 }: {
   owner: AiOwner;
   pr: PrTab;
   conversation: AiConversation;
+  /** How to ask the same once more, for one that is over or about an earlier version. */
+  again: (isOlder: boolean) => ReactNode;
+  /** Said under the last answer. */
+  hint?: ReactNode;
+  boxRef?: Ref<HTMLTextAreaElement>;
 }): ReactNode => {
   const session = useSession().data;
   const isReady = useAiReady();
-  const { turns, over } = conversation;
+  const { id, turns, over, isNew } = conversation;
   const state = session === undefined ? "unknown" : viewStateOf(session, conversation);
   const last = turns.at(-1);
+  const { mutate: see } = useSeenAi(owner);
+  const unseen = isNew ? last?.id : undefined;
+  useEffect(() => {
+    if (unseen !== undefined) see({ conversation: id, turn: unseen });
+  }, [see, id, unseen]);
   // A question just asked is brought to the top; coming back to a conversation moves nothing.
   const seen = useRef(last?.id);
   const lastTurn = useRef<HTMLDivElement>(null);
@@ -80,10 +114,9 @@ export const AiConversationView = ({
   return (
     <>
       {state === "older" && (
-        <Notice role="status">
-          This is about an earlier version of the change. Select the lines again to ask about the
-          current one.
-        </Notice>
+        <Stands why="This is about an earlier version of the change.">
+          {over === null && isReady && again(true)}
+        </Stands>
       )}
       <div className={classes.turns} data-ai-turns="">
         {turns.map((turn) => (
@@ -91,8 +124,9 @@ export const AiConversationView = ({
             <AiTurnView owner={owner} conversation={conversation} turn={turn} />
           </div>
         ))}
+        {hint}
       </div>
-      {over !== null && <Notice role="status">{over}</Notice>}
+      {over !== null && <Stands why={over}>{isReady && again(state === "older")}</Stands>}
       {over === null && isReady && last !== undefined && (
         <FollowUp
           owner={owner}
@@ -100,6 +134,7 @@ export const AiConversationView = ({
           conversation={conversation}
           isCurrent={state === "same"}
           last={last}
+          boxRef={boxRef}
         />
       )}
     </>

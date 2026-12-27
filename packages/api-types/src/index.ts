@@ -5783,7 +5783,10 @@ export interface AiConversationSummary extends AiView {
   question: string | null;
   /** How its last turn ended; null while that runs. */
   last: AiOutcome | null;
-  /** Whether that ended since the reader last saw it (`POST ai/conversations/:id/seen`). */
+  /**
+   * Whether that ended since the reader last saw it (`POST ai/conversations/:id/seen`); never for
+   * one they stopped.
+   */
   isNew: boolean;
   /** When it was last asked something. */
   usedAt: number;

@@ -57,7 +57,10 @@ const type = (text: string, name = NEW): void => {
 };
 const starts = () => server.of("POST", "conversations").map(({ body }) => body);
 const chips = (): string[] =>
-  screen.queryAllByRole("listitem").map((one) => one.textContent.trim());
+  screen
+    .queryAllByRole("listitem")
+    .filter((one) => one.closest("[data-ask-list]") === null)
+    .map((one) => one.textContent.trim());
 const add = (place: AiAskedPlace, text = "", scope = "head"): string => {
   let answer = "";
   act(() => {
@@ -271,6 +274,7 @@ describe("an answer to what was sent clears only what was sent", () => {
     const answer = Promise.withResolvers<Response>();
     server.next("conversations", () => answer.promise);
     fireEvent.click(button("Ask"));
+    server.conversation = makeConversation();
     act(() => useUi.setState({ pr: other, tabs: [fixtureRef, other] }));
     await act(async () => answer.resolve(Response.json({ conversation: "c1", turn: "t1" })));
     await waitFor(() =>
@@ -340,6 +344,7 @@ describe("where lines are added", () => {
     );
     await screen.findByText("Why?");
     add(RETRY);
+    await screen.findByLabelText("Ask AI a question");
     expect(box().value).toBe("");
     expect(chips()).toEqual(["src/retry.ts:40-52"]);
     expect(screen.getByRole("status").textContent).toBe(said);

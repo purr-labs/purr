@@ -195,6 +195,7 @@ describe("Settings → AI", () => {
     });
     resetUi({ pr: fixtureRef });
     renderWithData(<AskPanel pr={fixtureRef} />, { client: queryClient });
+    fireEvent.click(await screen.findByRole("button", { name: /^Explain/ }));
     await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(1));
     await act(async () => server.send({ kind: "text", text: "One.\n\nTw" }));
     await screen.findByText("One.");
@@ -642,5 +643,36 @@ describe("Settings → AI", () => {
     const efforts = [{ id: "new", name: "New" }];
     await act(async () => answer.resolve(Response.json(makeAiOptions({ efforts }))));
     await waitFor(async () => expect(offered(await picker("Effort"))).toContain("New"));
+  });
+
+  it.each([
+    [{ left: 0, unread: 0 }, "All saved questions were deleted."],
+    [
+      { left: 1, unread: 0 },
+      "The others were deleted. Questions of 1 pull request open in another purr were kept.",
+    ],
+    [
+      { left: 2, unread: 1 },
+      "The others were deleted. Questions of 2 pull requests open in another purr were kept. " +
+        "Questions of 1 pull request were kept until you open it, since purr cannot tell which it is.",
+    ],
+  ])("deletes every saved question once asked twice: %o", async (deleted, said) => {
+    renderWithData(<SettingsAi />, { client: queryClient });
+    fireEvent.click(button("Delete all saved questions"));
+    fireEvent.click(button("Cancel"));
+    fireEvent.click(button("Delete all saved questions"));
+    expect(server.of("DELETE", "conversations")).toEqual([]);
+    server.next("conversations", () => Response.json(deleted));
+    fireEvent.click(button("Delete all"));
+    await screen.findByText(said);
+    expect(server.of("DELETE", "conversations")).toHaveLength(1);
+  });
+
+  it("says why saved questions could not be deleted", async () => {
+    renderWithData(<SettingsAi />, { client: queryClient });
+    fireEvent.click(button("Delete all saved questions"));
+    server.next("conversations", () => Response.json({ error: "No." }, { status: 500 }));
+    fireEvent.click(button("Delete all"));
+    await screen.findByText("No.");
   });
 });

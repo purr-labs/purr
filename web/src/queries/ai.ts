@@ -24,6 +24,7 @@ import {
   type AiChosenPayload,
   type AiConversation,
   type AiConversationsPayload,
+  type AiDeletedPayload,
   type AiFollowed,
   type AiKeyBody,
   type AiOptionsBody,
@@ -32,6 +33,7 @@ import {
   type AiPlacesPayload,
   type AiProviderId,
   type AiReplyBody,
+  type AiSeenBody,
   type AiSettingsBody,
   type AiSettingsPayload,
   type AiStartBody,
@@ -279,9 +281,15 @@ const aiConversationsQuery = (
     queryFn: ({ signal }) => api<AiConversationsPayload>(conversationsPath(owner.ref), { signal }),
   });
 
-/** The change's conversations, the last used last. */
-export const useAiConversations = (owner: AiOwner): UseQueryResult<AiConversationsPayload> =>
-  useQuery(aiConversationsQuery(owner));
+/** The conversations of `ref`, the last used last, once its binding is known. */
+export const useAiConversations = (
+  ref: PrLocated,
+  incarnation: string | null | undefined,
+): UseQueryResult<AiConversationsPayload> =>
+  useQuery({
+    ...aiConversationsQuery({ ref, incarnation: incarnation ?? null }),
+    enabled: incarnation !== undefined && pageSecret() !== null,
+  });
 
 const aiConversationQuery = (
   owner: AiOwner,
@@ -349,6 +357,10 @@ async function* recordsAfter(
   }
 }
 
+/** Whether purr has no such conversation: it was deleted, or, asked about a turn, none runs. */
+export const isConversationGone = (error: Error | null): boolean =>
+  error instanceof ApiError && error.code === "ai-conversation-gone";
+
 /** Whether purr itself said no, and so did nothing; any other failure can have come after it did. */
 export const isRefused = (error: Error): boolean =>
   error instanceof ApiError && (error.status < 500 || error.code !== undefined);
@@ -405,7 +417,8 @@ export const useAiTurn = (owner: AiOwner, conversation: string, turn: AiTurn): F
   const transcript = data !== undefined && data.seq > read.seq ? data : read;
   return {
     transcript,
-    error: transcript.outcome === null ? error : null,
+    // A turn that is not there to follow any more is read with its conversation (`recordsAfter`).
+    error: transcript.outcome === null && !isConversationGone(error) ? error : null,
     followAgain: () => void refetch(),
   };
 };
@@ -470,6 +483,28 @@ export const useFollowedPlaces = (
   });
 };
 
+/**
+ * Where the code `places` were asked about is now, an edited part of it standing for what took its
+ * place, in what `scope` shows or, once its commits left the change, in all of it.
+ */
+export const usePlacesNow = (
+  { ref, incarnation }: AiOwner,
+  places: AiAskedPlace[],
+  scope: string | null,
+): UseQueryResult<AiPlacesPayload> => {
+  const session = useSession().data;
+  const snapshotId = session?.snapshotId;
+  return useQuery({
+    ...aiPlacesQuery(
+      { ref, incarnation },
+      snapshotId ?? "",
+      session === undefined ? "" : viewResolutionOf(session, scope ?? HEAD_SCOPE),
+      { places, how: "nearest", orWhole: true, ...(scope === null ? {} : { scope }) },
+    ),
+    enabled: snapshotId !== undefined,
+  });
+};
+
 /* ------------------------------------------------------------------ writes */
 
 /** What was not even sent, and why, in words for the reader. */
@@ -481,7 +516,7 @@ export interface AiStart {
   snapshotId: string;
   body: AiStartBody;
   /** What it was asked with, which is what shows how it goes. */
-  from: "explain" | "question" | "comment";
+  from: "explain" | "question" | "comment" | "again";
   /** What was in the box it was asked from (`askedBy`). */
   draft?: string;
 }
@@ -652,4 +687,76 @@ export const useStopAiTurn = (
         {},
         captureWriteBinding(prKey(owner.ref)),
       ),
+  });
+
+/** Says that the reader saw how a turn ended. */
+export const useSeenAi = ({
+  ref,
+  incarnation,
+}: AiOwner): UseMutationResult<unknown, Error, AiStarted> => {
+  const client = useQueryClient();
+  return useMutation({
+    networkMode: "always",
+    mutationFn: ({ conversation, turn }) =>
+      post(
+        `${conversationsPath(ref)}/${conversation}/seen`,
+        { turn } satisfies AiSeenBody,
+        captureWriteBinding(prKey(ref)),
+      ),
+    onSuccess: () =>
+      client.invalidateQueries({ queryKey: aiConversationsKey(ref, incarnation), exact: true }),
+  });
+};
+
+/** Takes conversations `are` true of out of the list, at once and then as it is read again. */
+const forget = async (
+  client: QueryClient,
+  { ref, incarnation }: AiOwner,
+  are: (id: string) => boolean,
+): Promise<void> => {
+  const list = { queryKey: aiConversationsKey(ref, incarnation), exact: true };
+  // One being read may be from before.
+  await client.cancelQueries(list);
+  client.setQueryData<AiConversationsPayload>(
+    list.queryKey,
+    (read) => read && { conversations: read.conversations.filter(({ id }) => !are(id)) },
+  );
+  void client.invalidateQueries(list);
+};
+
+/** Deletes a conversation of the change, stopping what runs in it. */
+export const useDeleteAiConversation = (
+  owner: AiOwner,
+): UseMutationResult<unknown, Error, string> => {
+  const client = useQueryClient();
+  return useMutation({
+    networkMode: "always",
+    mutationFn: (id) =>
+      send(
+        "DELETE",
+        `${conversationsPath(owner.ref)}/${id}`,
+        {},
+        captureWriteBinding(prKey(owner.ref)),
+      ),
+    onSuccess: (_, deleted) => forget(client, owner, (id) => id === deleted),
+  });
+};
+
+/** Deletes all of the change's. */
+export const useDeleteAllAi = (owner: AiOwner): UseMutationResult<unknown, Error, void> => {
+  const client = useQueryClient();
+  return useMutation({
+    networkMode: "always",
+    mutationFn: () =>
+      send("DELETE", conversationsPath(owner.ref), {}, captureWriteBinding(prKey(owner.ref))),
+    onSuccess: () => forget(client, owner, () => true),
+  });
+};
+
+/** Deletes those of every change; the answer says which could not be. */
+export const useDeleteEverySavedQuestion = (): UseMutationResult<AiDeletedPayload, Error, void> =>
+  useMutation({
+    networkMode: "always",
+    mutationFn: () => send<AiDeletedPayload>("DELETE", "/api/ai/conversations"),
+    onSettled: () => void rereadAiConversations(),
   });

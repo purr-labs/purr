@@ -4,8 +4,11 @@ import {
   AI_AGENTS,
   AI_VENDORS,
   type AiAnsweredBy,
+  type AiAskedPlace,
   type AiConversation,
   type AiChosenPayload,
+  type AiFollowed,
+  type AiPlacesPayload,
   type AiOptionsPayload,
   type AiPart,
   type AiSettingsPayload,
@@ -104,7 +107,7 @@ export interface Asked {
     text?: string;
     question?: string;
     subject?: unknown;
-    places?: readonly unknown[];
+    places?: readonly AiAskedPlace[];
     [field: string]: unknown;
   };
 }
@@ -120,6 +123,10 @@ export interface FakeAiServer {
   provider: AiChosenPayload;
   settings: AiSettingsPayload;
   options: AiOptionsPayload;
+  /** What `places` answers of each place: as it was asked, unless a test knows better. */
+  follow: (place: AiAskedPlace) => AiFollowed;
+  /** The view they are found in. */
+  view: AiPlacesPayload["view"];
   /** Answers the next request to `path` with `response` (or fails to), in place of its own. */
   next: (path: string, response: () => Response | Promise<Response>) => void;
   /** Adds records to the running turn of the last conversation; whoever follows it gets them. */
@@ -153,16 +160,23 @@ export const fakeAiServer = (): FakeAiServer => {
     provider: CLAUDE,
     settings: makeAiSettings(),
     options: makeAiOptions(),
+    follow: (place) => ({ place }),
+    view: { snapshotId: "snap-1", resolution: "head-identity", scope: null },
     next: (path, response) => void replaced.push({ path, response }),
     send: (...parts) => server.sendTo(server.conversation?.id ?? "", ...parts),
     sendTo: (id, ...parts) => {
-      const turn = server.conversations.find((one) => one.id === id)?.turns.at(-1);
-      if (turn === undefined) throw new Error("no turn runs");
+      const conversation = server.conversations.find((one) => one.id === id);
+      const turn = conversation?.turns.at(-1);
+      if (conversation === undefined || turn === undefined) throw new Error("no turn runs");
       for (const part of parts) {
         const record: AiTurnRecord = { ...part, seq: turn.lastSeq + 1 };
         turn.records = [...turn.records, record];
         turn.lastSeq = record.seq;
-        if (record.kind === "end") turn.state = "ended";
+        if (record.kind === "end") {
+          turn.state = "ended";
+          conversation.last = record.outcome;
+          conversation.isNew = true;
+        }
         for (const { of, to } of followers) {
           if (of !== turn) continue;
           to.enqueue(line(record));
@@ -186,6 +200,8 @@ export const fakeAiServer = (): FakeAiServer => {
     subject: unknown,
   ): Response => {
     const id = `t${String(conversation.turns.length + 1)}`;
+    conversation.last = null;
+    conversation.isNew = false;
     conversation.turns = [
       ...conversation.turns,
       { id, question, subject, answeredBy: BY_CLAUDE, state: "running", records: [], lastSeq: 0 },
@@ -201,18 +217,36 @@ export const fakeAiServer = (): FakeAiServer => {
     if (route === "test") return json({ ok: true });
     if (route === "conversations" && method === "POST") {
       const id = `c${String(server.conversations.length + 1)}`;
-      const started = makeConversation({ id, subject: body.subject });
+      const question = body.question ?? null;
+      const started = makeConversation({ id, subject: body.subject, question });
       server.conversations = [...server.conversations, started];
       return startTurn(started, body.question ?? null, body.subject);
     }
-    if (route === "conversations") return json({ conversations: server.conversations });
+    if (route === "conversations" && method === "DELETE") {
+      server.conversations = [];
+      return json({ left: 0, unread: 0 });
+    }
+    if (route === "conversations") {
+      const conversations = server.conversations.map(({ turns, ...one }) => {
+        const last = turns.at(-1);
+        return { ...one, running: last && last.state !== "ended" ? last.id : null };
+      });
+      return json({ conversations });
+    }
     if (route === "places") {
-      const places = (body.places ?? []).map((place) => ({ place }));
-      return json({ view: { snapshotId: "s", resolution: "r", scope: null }, places });
+      return json({ view: server.view, places: (body.places ?? []).map(server.follow) });
     }
     const conversation = server.conversations.find(({ id }) => id === route.split("/")[1]);
     if (conversation === undefined)
       return json({ error: "gone", code: "ai-conversation-gone" }, 404);
+    if (route.endsWith("/seen")) {
+      conversation.isNew = false;
+      return json({});
+    }
+    if (method === "DELETE") {
+      server.conversations = server.conversations.filter((one) => one !== conversation);
+      return json({});
+    }
     if (route.endsWith("/turns"))
       return startTurn(conversation, body.text ?? null, body.subject ?? null);
     if (route.endsWith("/stop")) {

@@ -1,6 +1,6 @@
 // Where the code an AI conversation points at is shown: in the diff on screen while that is still
 // the view the conversation is about, else in the file as it was.
-import type { AiAskedPlace, AiPlace, AiView, SessionPayload } from "@purr/api-types";
+import type { AiAskedPlace, AiAskSubject, AiPlace, AiView, SessionPayload } from "@purr/api-types";
 import { isPrRev, parseScope } from "@purr/scope";
 import { z } from "zod";
 
@@ -54,11 +54,15 @@ const askSubject = z.object({
       revs: z.object({ left: z.string(), right: z.string() }).optional(),
     }),
   ),
+  from: z.literal("hunk").optional(),
 });
 
-/** The lines a question is about, from what the server says it is; none for the whole change. */
-export const askedPlacesOf = (subject: unknown): AiAskedPlace[] =>
-  askSubject.safeParse(subject).data?.places ?? [];
+/** What a question is about, from what the server says it is; no places for the whole change. */
+export const askSubjectOf = (subject: unknown): AiAskSubject => {
+  const { places = [], from } = askSubject.safeParse(subject).data ?? {};
+  return { places, ...(from ? { from } : {}) };
+};
+export const askedPlacesOf = (subject: unknown): AiAskedPlace[] => askSubjectOf(subject).places;
 
 /** The lines of a place that are shown for all of it: those after the change, if there are any. */
 export const shownLinesOf = ({

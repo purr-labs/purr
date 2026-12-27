@@ -1,7 +1,7 @@
 // Where a question is written in the Ask AI tab: a new one, or one more in a conversation. It takes
 // lines from anywhere in the pull request ("Add to question" in the comment box). What is in it is
 // the store's, so it is there after looking at something else.
-import { type KeyboardEvent, type ReactNode } from "react";
+import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { css, sva } from "styled-system/css";
 import { MAX_AI_QUESTION_CHARS, type AiAskedPlace, type AiFollowed } from "@purr/api-types";
 
@@ -89,6 +89,7 @@ export const QuestionBox = ({
   scope: scopeOfIt = null,
   isCurrent = true,
   isBusy = false,
+  inputRef,
 }: {
   owner: AiOwner;
   pr: PrTab;
@@ -100,6 +101,7 @@ export const QuestionBox = ({
   isCurrent?: boolean;
   /** Whether it still answers: it takes one question at a time. */
   isBusy?: boolean;
+  inputRef?: Ref<HTMLTextAreaElement> | undefined;
 }): ReactNode => {
   const draft = useAsks(pr).drafts[conversation] ?? EMPTY_DRAFT;
   const isNew = conversation === NEW_QUESTION;
@@ -148,6 +150,7 @@ export const QuestionBox = ({
         </div>
       )}
       <textarea
+        ref={inputRef}
         className={classes.input}
         aria-label={label}
         placeholder={isNew ? about : label}

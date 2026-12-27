@@ -730,10 +730,12 @@ void test("results go on being numbered, and turns counted, where they were", as
 });
 
 void test("an answer is new until it was seen, and the next one again", async (t) => {
-  const { askMore, conversations, dir, owner, repo, request } = world(t, [
-    hello,
-    talksUntilStopped,
-  ]);
+  const goOn = Promise.withResolvers<void>();
+  const waits: Script = async function* () {
+    yield says("Hello");
+    await goOn.promise;
+  };
+  const { askMore, conversations, dir, owner, repo, request } = world(t, [hello, waits]);
   const { conversation, turn } = await conversations.start(request());
   const isNew = () => conversations.list(owner)[0]?.isNew;
   await watch(conversations, owner, { conversation, turn }).ended;
@@ -745,7 +747,7 @@ void test("an answer is new until it was seen, and the next one again", async (t
   conversations.seen(owner, conversation, turn);
   assert.equal(isNew(), false, "nothing ended yet");
   const { ended } = watch(conversations, owner, next);
-  conversations.stop(owner, conversation, next.turn);
+  goOn.resolve();
   await ended;
   assert.equal(isNew(), true, "what was seen was it running");
   await conversations.close();
@@ -761,6 +763,18 @@ void test("an answer is new until it was seen, and the next one again", async (t
   assert.equal(later.conversations.list(owner)[0]?.isNew, false, "nor does that make it new");
   const again = world(t, [hello], { after });
   assert.equal(again.conversations.list(owner)[0]?.isNew, false);
+});
+
+void test("an answer the reader stopped is not new", async (t) => {
+  const { conversations, dir, owner, repo, request } = world(t, [talksUntilStopped]);
+  const started = await conversations.start(request());
+  const { ended } = watch(conversations, owner, started);
+  conversations.stop(owner, started.conversation, started.turn);
+  await ended;
+  assert.equal(conversations.list(owner)[0]?.isNew, false);
+  await conversations.close();
+  const later = world(t, [hello], { after: { repo, dir } });
+  assert.equal(later.conversations.list(owner)[0]?.isNew, false);
 });
 
 void test("what is deleted is gone from the files, and a failure to deletes nothing", async (t) => {

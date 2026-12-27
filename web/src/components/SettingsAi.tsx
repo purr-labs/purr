@@ -7,6 +7,7 @@ import type {
   AiAgentInfo,
   AiApiInfo,
   AiChoice,
+  AiDeletedPayload,
   AiOption,
   AiProviderInfo,
   AiSettingsPayload,
@@ -14,6 +15,7 @@ import type {
 } from "@purr/api-types";
 
 import { Button, Flex, ListRow, Spacer, Stack, Text, TextInput } from "@/ui";
+import { useDismissible } from "../lib/dismissStack.ts";
 import { pageSecret } from "../lib/pageSecret.ts";
 import {
   isRefused,
@@ -21,6 +23,7 @@ import {
   useAiOptions,
   useAiSettings,
   useChangeAiSettings,
+  useDeleteEverySavedQuestion,
   useLookAgain,
   useTestAiProvider,
 } from "../queries/ai.ts";
@@ -629,6 +632,65 @@ const Providers = (): ReactNode => {
   );
 };
 
+const changes = (count: number): string =>
+  `Questions of ${String(count)} pull request${count === 1 ? "" : "s"}`;
+
+/** What came of deleting every saved question. */
+const deletedText = ({ left, unread }: AiDeletedPayload): string => {
+  if (left === 0 && unread === 0) return "All saved questions were deleted.";
+  const kept = ["The others were deleted."];
+  if (left > 0) kept.push(`${changes(left)} open in another purr were kept.`);
+  if (unread > 0) {
+    kept.push(
+      `${changes(unread)} were kept until you open it, since purr cannot tell which it is.`,
+    );
+  }
+  return kept.join(" ");
+};
+
+const SavedQuestions = (): ReactNode => {
+  const remove = useDeleteEverySavedQuestion();
+  const [isAsking, setIsAsking] = useState(false);
+  useDismissible(isAsking, () => setIsAsking(false));
+  return (
+    <div className={fieldClass}>
+      <Text as="div" size="caption" tone="muted">
+        Questions and answers are kept on this computer until about a week after you close their
+        pull request.
+      </Text>
+      <div className={rowClass}>
+        {isAsking ? (
+          <>
+            <Text size="caption">Delete the questions of every pull request?</Text>
+            <Button variant="ghost" onClick={() => setIsAsking(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate(undefined, { onSettled: () => setIsAsking(false) })}
+            >
+              <ButtonProgress
+                busy={remove.isPending}
+                idleLabel="Delete all"
+                busyLabel="Deleting…"
+              />
+            </Button>
+          </>
+        ) : (
+          <Button onClick={() => setIsAsking(true)}>Delete all saved questions</Button>
+        )}
+      </div>
+      {remove.data && !isAsking && (
+        <Text as="div" size="caption" tone="muted" role="status">
+          {deletedText(remove.data)}
+        </Text>
+      )}
+      <Problem error={remove.error} />
+    </div>
+  );
+};
+
 export const SettingsAi = (): ReactNode => {
   const root = useRef<HTMLDivElement>(null);
   const asked = useUi((state) => state.settingsSection === "ai");
@@ -651,7 +713,10 @@ export const SettingsAi = (): ReactNode => {
             To set it up, open purr from the app, or at the link it shows in the terminal.
           </Text>
         ) : (
-          <Providers />
+          <>
+            <Providers />
+            <SavedQuestions />
+          </>
         )}
         <Text as="div" size="caption" tone="muted">
           Your questions, the lines they are about, the pull request's title and description, and
