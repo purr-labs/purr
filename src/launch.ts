@@ -88,7 +88,8 @@ export const stopDownloads = (
  * `startServer` — so it never delays `listen` or the initial open, never
  * blocks process exit, and never becomes a second timer for tests to leak
  * (storage design §3). `PURR_GC=0` is belt-and-braces for CI and for anything
- * that starts many servers in one process.
+ * that starts many servers in one process. The saved AI conversations are tidied then too, and once
+ * a day: a purr can stay open for longer than they are kept.
  */
 export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb> => {
   const serverScope = createDisposerScope();
@@ -143,6 +144,8 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
   });
   if (process.env.PURR_GC !== "0") {
     setTimeout(() => void storage.sweep(), 30_000).unref();
+    setTimeout(() => void server.tidyConversations(), 30_000).unref();
+    setInterval(() => void server.tidyConversations(), 24 * 60 * 60_000).unref();
   }
   // Both long-lived surfaces start here -- the desktop sidecar
   // (src/desktopMain.ts) and `purr` in a browser -- which is why the usage

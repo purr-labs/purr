@@ -447,7 +447,8 @@ export const createSavedConversations = (options: {
 
   const opened = async (change: string): Promise<void> => {
     const folder = folderOf(change);
-    if (entriesOf(folder).length === 0) return;
+    // Asked for each tab at each change of them: most have none, or are not waiting for this.
+    if ((readMark(folder)?.closedAt ?? null) === null) return;
     await withMarks(() => {
       const mark = readMark(folder);
       if (mark !== null && mark.closedAt !== null) {

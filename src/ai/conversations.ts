@@ -124,8 +124,10 @@ export interface AiConversations {
   reply(owner: ConversationOwner, conversation: string, asked: ReplyRequest): Promise<AiStarted>;
   /** Asks a turn to stop. One that ended, or is stopping, is left as it is. */
   stop(owner: ConversationOwner, conversation: string, turn: string): void;
-  /** This and the next four read or write files: the change has to be open here. */
+  /** This and the next five read or write files: the change has to be open here. */
   remove(owner: ConversationOwner, conversation: string): void;
+  /** Deletes all the owner has. */
+  removeAll(owner: ConversationOwner): void;
   /** The least recently used first. */
   list(owner: ConversationOwner): AiConversationSummary[];
   read(owner: ConversationOwner, conversation: string): AiConversation;
@@ -149,6 +151,18 @@ export interface AiConversations {
   dirs(): ReadonlySet<string>;
   /** Lets go of the conversations whose owner or provider no longer stands. */
   sweep(): void;
+  /**
+   * `change` was closed in every window: stops what is asked in it, and lets its models go. All of
+   * it stays saved.
+   */
+  closed(change: string): void;
+  /**
+   * Takes what is idle of `change` out of memory, so that nothing here writes its files; false
+   * when something is being asked in it.
+   */
+  setDown(change: string): boolean;
+  /** Deletes all there is, of every change; `left` is how many another purr has. */
+  removeEverything(): Promise<{ left: number }>;
   /** `change` is about to be let go: gives up what has not begun yet, which may wait for it. */
   releasing(change: string): void;
   /**
@@ -457,10 +471,12 @@ export const createAiConversations = (options: {
   /** Why a provider, by its id, cannot be asked now; null when it can. */
   whyNot: (provider: string) => string | null;
   saved: SavedConversations;
+  /** What a list of `change`'s conversations shows of them is another by now. */
+  changed?: (change: string) => void;
   ceilings?: Partial<ConversationCeilings>;
   now?: () => number;
 }): AiConversations => {
-  const { saved, whyNot, now = Date.now } = options;
+  const { saved, whyNot, changed = () => {}, now = Date.now } = options;
   const ceilings = { ...CEILINGS, ...options.ceilings };
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: live conversations, the least recently used first; left with their owner or provider, by `totalChars` and `conversations`, and on close
   const conversations = new Map<string, Conversation>();
@@ -628,6 +644,16 @@ export const createAiConversations = (options: {
     track(letGo(conversation.session));
   };
 
+  /** Takes one out of memory whose files go: who follows it is told that it is gone. */
+  const drop = (conversation: Conversation): void => {
+    const { running } = conversation;
+    if (running === null) return forget(conversation);
+    cut(running);
+    leave(conversation);
+    // Its session is let go once the turn ends (`run`).
+    stopTurn(running, "stopped");
+  };
+
   /**
    * Stops what runs in a conversation that lost its owner or provider, which leaves memory once
    * that has ended (`run`). Those who follow are told how it ends, unless it is no longer theirs.
@@ -648,6 +674,10 @@ export const createAiConversations = (options: {
   const giveUp = (is: (preparation: Preparation) => boolean = ({ stands: s }) => !s()): void => {
     for (const preparation of preparations) if (is(preparation)) preparation.controller.abort();
   };
+
+  /** Whether something `is` holds of is prepared, and was not given up. */
+  const isPrepared = (is: (preparation: Preparation) => boolean): boolean =>
+    [...preparations].some((one) => !one.controller.signal.aborted && is(one));
 
   /**
    * Begins a turn with what `prepare` answers, unless what it is for is gone by then: a
@@ -763,6 +793,7 @@ export const createAiConversations = (options: {
     conversation.running = null;
     save(conversation);
     if (!stands(conversation)) leave(conversation);
+    changed(conversation.owner.saved.change);
     if (conversation.gone) await letGo(conversation.session);
     busy.delete(conversation);
   };
@@ -796,6 +827,7 @@ export const createAiConversations = (options: {
     save(conversation);
     conversation.ran = run(conversation, turn);
     track(conversation.ran);
+    changed(conversation.owner.saved.change);
     return { conversation: conversation.id, turn: turn.id };
   };
 
@@ -1325,14 +1357,22 @@ export const createAiConversations = (options: {
       // First, and with an error when it cannot: then all of it is still there.
       saved.remove(owner.saved, id);
       giveUp((preparation) => preparation.conversation === id);
-      if (conversation === null) return;
-      conversation.changed = false;
-      const { running } = conversation;
-      if (running === null) return forget(conversation);
-      cut(running);
-      leave(conversation);
-      // Its session is let go once the turn ends (`run`).
-      stopTurn(running, "stopped");
+      if (conversation !== null) {
+        conversation.changed = false;
+        drop(conversation);
+      }
+      changed(owner.saved.change);
+    },
+    removeAll: (owner) => {
+      mustStand(owner);
+      saved.removeAll(owner.saved);
+      giveUp((preparation) => isSameOwner(preparation.owner, owner));
+      for (const conversation of conversations.values()) {
+        if (!isSameOwner(conversation.owner, owner)) continue;
+        conversation.changed = false;
+        drop(conversation);
+      }
+      changed(owner.saved.change);
     },
     list: (owner) => {
       if (closed || !owner.stands()) return [];
@@ -1360,12 +1400,14 @@ export const createAiConversations = (options: {
       if (conversation === null) {
         const file = findSaved(owner, id);
         if (file.turns.at(-1)?.id !== turn || file.seen === turn) return;
-        return saved.write(owner.saved, { ...file, seen: turn });
+        saved.write(owner.saved, { ...file, seen: turn });
+        return changed(owner.saved.change);
       }
       const last = conversation.turns.at(-1);
       if (last?.id !== turn || last.state !== "ended" || conversation.seen === turn) return;
       conversation.seen = turn;
       save(conversation);
+      changed(owner.saved.change);
     },
     follow: (owner, id, turnId, after, follower) => {
       const conversation = find(owner, id);
@@ -1386,6 +1428,30 @@ export const createAiConversations = (options: {
     },
     dirs: () => new Set([...all()].map(({ repo }) => repo.dir)),
     sweep,
+    closed: (change) => {
+      giveUp(({ owner }) => owner.saved.change === change);
+      for (const conversation of conversations.values()) {
+        const { owner, running, ran } = conversation;
+        if (owner.saved.change !== change) continue;
+        if (running !== null) stopTurn(running, "stopped");
+        // Before anything more can be asked in it, were it open again by then.
+        void ran.then(() => {
+          if (!conversation.gone) forget(conversation);
+        });
+      }
+    },
+    setDown: (change) => {
+      const isAsked = isPrepared(({ owner }) => owner.saved.change === change);
+      const its = [...conversations.values()].filter(({ owner }) => owner.saved.change === change);
+      if (isAsked || its.some(({ running }) => running !== null)) return false;
+      for (const conversation of its) forget(conversation);
+      return true;
+    },
+    removeEverything: async () => {
+      giveUp(() => true);
+      for (const conversation of conversations.values()) drop(conversation);
+      return await saved.removeEverything();
+    },
     releasing: (change) => giveUp(({ owner }) => owner.saved.change === change),
     release: async (change) => {
       await withinClosing((late) => letGoOf(({ saved: its }) => its.change === change, late));

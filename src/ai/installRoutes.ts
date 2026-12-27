@@ -3,11 +3,15 @@
 
 import type {
   AiChosenPayload,
+  AiDeletedPayload,
   AiOptionsPayload,
   AiSettingsPayload,
   AiTestResult,
 } from "@purr/api-types";
+import type { EventBroker } from "../events.ts";
 import type { RouteHandler } from "../http.ts";
+import type { AiConversations } from "./conversations.ts";
+import type { OpenChanges } from "./openChanges.ts";
 import { AiRefusedError } from "./refusal.ts";
 import { keyBodyOf, optionsBodyOf, testBodyOf, settingsBodyOf, vendorBodyOf } from "./routes.ts";
 import type { AiSettings } from "./settings.ts";
@@ -17,11 +21,17 @@ export interface AiInstallDeps {
   readonly settings: AiSettings | undefined;
   /** Ends the conversations whose key was replaced or removed (`ChangeConversations.sweep`). */
   readonly sweep: () => void;
+  readonly conversations: Pick<AiConversations, "removeEverything">;
+  readonly openChanges: Pick<OpenChanges, "here">;
+  readonly events: Pick<EventBroker, "publishAiChanged">;
 }
 
 export const createAiInstallRoutes = ({
   settings,
   sweep,
+  conversations,
+  openChanges,
+  events,
 }: AiInstallDeps): Readonly<Record<string, RouteHandler>> => {
   const aiSettings = (): AiSettings => {
     if (!settings) throw new AiRefusedError("ai-not-set-up");
@@ -52,6 +62,13 @@ export const createAiInstallRoutes = ({
       // Also when the keychain kept the key: it is not used any more.
       await aiSettings().removeKey(vendorBodyOf(body).provider).finally(sweep);
       return await aiSettings().payload();
+    },
+
+    /** Deletes every saved question, but those of changes another purr has. */
+    "DELETE /api/ai/conversations": async (): Promise<AiDeletedPayload> => {
+      const deleted = await conversations.removeEverything();
+      for (const locator of openChanges.here()) events.publishAiChanged({ locator });
+      return deleted;
     },
 
     /** Asks the provider a short question, which costs what any other does. */

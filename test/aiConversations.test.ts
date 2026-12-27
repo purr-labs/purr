@@ -1886,3 +1886,66 @@ void test("a whole answer is not cut by its time limit while the code it names i
   assert.deepEqual(kinds(records), ["text", "places", "end"]);
   assert.equal(outcomeOf(records), "done");
 });
+
+void test("deleting all an account asked in a change leaves other changes and other accounts", async (t) => {
+  const { ai, askMore, conversations, files, owner, request } = world(t, [
+    hello,
+    hello,
+    hello,
+    talksUntilStopped,
+  ]);
+  const others = [ownerOf("octo/smoke#2"), ownerOf(owner.saved.change, "U_hubot")];
+  const idle = await conversations.start(request());
+  await watch(conversations, owner, idle).ended;
+  for (const other of others) {
+    await watch(conversations, other, await conversations.start(request({ owner: other }))).ended;
+  }
+  const running = await conversations.start(request());
+  const { ended } = watch(conversations, owner, running);
+  const hanging = askMore(idle.conversation, { open: () => new Promise<never>(() => {}) });
+  const refused = assert.rejects(hanging, refusal("ai-conversation-gone"));
+  conversations.removeAll(owner);
+  await refused;
+  assert.equal(await ended, "cut");
+  await until(() => ai.closed === 2, "both models let go");
+  assert.deepEqual(conversations.list(owner), []);
+  assert.deepEqual(files.list(owner.saved), []);
+  for (const other of others) assert.equal(conversations.list(other).length, 1);
+});
+
+void test("a change something is asked in is not set down; idle, it leaves memory saved", async (t) => {
+  const { askMore, conversations, dir, owner, repo, request } = world(t, [
+    hello,
+    talksUntilStopped,
+  ]);
+  const { change } = owner.saved;
+  const { conversation, turn } = await conversations.start(request());
+  await watch(conversations, owner, { conversation, turn }).ended;
+  const opening = Promise.withResolvers<string>();
+  const asking = askMore(conversation, { open: () => opening.promise });
+  assert.equal(conversations.setDown(change), false, "a question is prepared");
+  opening.resolve(repo.dir);
+  const reply = await asking;
+  assert.equal(conversations.setDown(change), false, "one is being answered");
+  assert.equal(conversations.setDown("octo/smoke#2"), true);
+  const { ended } = watch(conversations, owner, reply);
+  conversations.stop(owner, conversation, reply.turn);
+  await ended;
+  assert.equal(conversations.setDown(change), true);
+  assert.deepEqual(inMemory(conversations, owner), []);
+  const again = world(t, [hello], { after: { repo, dir } });
+  assert.equal(again.conversations.read(owner, conversation).turns.length, 2);
+});
+
+void test("closing a change lets its idle models go too, and none of another", async (t) => {
+  const { ai, conversations, owner, request } = world(t, [hello]);
+  const other = ownerOf("octo/smoke#2");
+  for (const one of [owner, other]) {
+    await watch(conversations, one, await conversations.start(request({ owner: one }))).ended;
+  }
+  conversations.closed(owner.saved.change);
+  await until(() => ai.closed === 1, "its model let go");
+  assert.deepEqual(inMemory(conversations, owner), []);
+  assert.equal(conversations.list(owner).length, 1);
+  assert.equal(inMemory(conversations, other).length, 1);
+});

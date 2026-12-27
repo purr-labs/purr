@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   ensureLocalProvidersRoot,
   localChangeDir,
@@ -160,8 +161,10 @@ void test("a reload keeps the lease, and a reconnect within the minute keeps it 
   clock = 500_000;
   assert.ok(owners.leased(githubKey("o/r#1")), "reconnected within the minute");
   third();
+  assert.deepEqual(owners.leasedKeys(), new Set([githubKey("o/r#1")]));
   clock = 560_001;
   assert.equal(owners.leased(githubKey("o/r#1")), false);
+  assert.deepEqual(owners.leasedKeys(), new Set());
 });
 
 void test("an older lease update never replaces a newer one, and other windows still protect a PR", (t) => {
@@ -819,4 +822,33 @@ void test("a local change nobody opened is used alone without making its folder"
   assert.equal(await owners.exclusively("testlocal:local:sandbox#1", run), true);
   assert.equal(used, true);
   assert.deepEqual(readdirSync(state), []);
+});
+
+void test("listeners hear of accepted lease updates, and of leases that lapse with nothing asked", async (t) => {
+  withStateDir(t);
+  const owners = createPrOwners({ leaseGraceMs: 40, tryLock: fakeLocks().tryLock });
+  const heard: string[][] = [];
+  const stop = owners.onLeases(() => heard.push([...owners.leasedKeys()]));
+  const first = owners.connect("a");
+  owners.lease("a", 2, [githubKey("O/r#1"), githubKey("o/r#2")]);
+  owners.lease("a", 1, []);
+  assert.deepEqual(heard, [[githubKey("o/r#1"), githubKey("o/r#2")]]);
+  first();
+  const second = owners.connect("a");
+  await sleep(80);
+  assert.equal(heard.length, 1, "it came back within its time");
+  second();
+  await sleep(80);
+  assert.deepEqual(heard.slice(1), [[]]);
+  // One whose stream never connects keeps its leases by each update.
+  owners.lease("b", 1, [githubKey("o/r#3")]);
+  await sleep(25);
+  owners.lease("b", 2, [githubKey("o/r#3")]);
+  await sleep(25);
+  assert.deepEqual(heard.slice(2), [[githubKey("o/r#3")], [githubKey("o/r#3")]]);
+  await sleep(60);
+  assert.deepEqual(heard.slice(4), [[]]);
+  stop();
+  owners.lease("b", 3, [githubKey("o/r#3")]);
+  assert.equal(heard.length, 5);
 });

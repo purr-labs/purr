@@ -839,10 +839,11 @@ void test("past the newest retired changes kept, a retired change's directory go
       .map(Number)
       .toSorted((a, b) => a - b);
   // Retired just now: each is still inside the window a lookup is answered in, and stays.
-  await pruneRetiredLocalChanges(DEMO_PROVIDER, demoRegistration(), () => false);
+  const forget = (): void => {};
+  await pruneRetiredLocalChanges(DEMO_PROVIDER, demoRegistration(), () => false, forget);
   assert.deepEqual(sorted(), every);
   const later = (): number => Date.now() + RELEASED_OPERATIONS_MAX_AGE_MS + 1;
-  await pruneRetiredLocalChanges(DEMO_PROVIDER, demoRegistration(), () => false, later);
+  await pruneRetiredLocalChanges(DEMO_PROVIDER, demoRegistration(), () => false, forget, later);
   const kept = changeDirs("state")
     .map(Number)
     .toSorted((a, b) => a - b);
@@ -954,6 +955,7 @@ void test("a change its provider does not serve at startup, with no change publi
     DEMO_PROVIDER,
     unavailable,
     () => false,
+    () => {},
     () => Date.now() * 2,
   );
   const { base } = await serve(t);

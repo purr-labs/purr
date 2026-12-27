@@ -85,6 +85,7 @@ const NOT_PR_DERIVED: Record<string, string> = {
   "PUT /api/ai/settings": "AI settings: who answers",
   "PUT /api/ai/key": "AI settings: an API key",
   "DELETE /api/ai/key": "AI settings: an API key",
+  "DELETE /api/ai/conversations": "AI conversations of every change, by change and account",
   "POST /api/ai/test": "AI settings: asks a provider a fixed question",
   "GET /api/usage": "usage reporting",
   "PUT /api/usage": "usage reporting",

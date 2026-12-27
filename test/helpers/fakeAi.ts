@@ -161,13 +161,16 @@ export const outlineFeature = (options: FeatureOptions = {}): Feature =>
   });
 
 /** The conversations of a server that offers no AI. */
-export const noConversations = (): ChangeConversations =>
-  createChangeConversations(
+export const noConversations = (): ChangeConversations => {
+  const saved = createSavedConversations({ exclusively: async () => false });
+  return createChangeConversations(
     createAiConversations({
       features: [],
       answerer: () => null,
       provider: async () => null,
       whyNot: () => "AI is not set up.",
-      saved: createSavedConversations({ exclusively: async () => false }),
+      saved,
     }),
+    saved,
   );
+};

@@ -158,6 +158,13 @@ export interface PrOwners {
   windowLive(window: string): boolean;
   /** Whether a window leases the PR now. */
   leased(key: ChangeKey): boolean;
+  /** The keys of all changes a window leases now. */
+  leasedKeys(): ReadonlySet<ChangeKey>;
+  /**
+   * Calls `listener` when what is leased may have changed: after each accepted update, and when
+   * a window's leases lapse. Answers the unsubscribe.
+   */
+  onLeases(listener: () => void): () => void;
   /** Releases one PR: closing, drained, dropped, unlocked (spec §2.5 steps 1–4). */
   release(key: ChangeKey): Promise<void>;
   /** Releases every held PR (server close), waiting for each; one that fails is logged. */
@@ -321,6 +328,8 @@ interface Window {
   prs: ReadonlySet<ChangeKey>;
   /** When the leases lapse once no stream is open; null while one is. */
   lapsesAt: number | null;
+  /** Tells the listeners once they lapsed. */
+  lapse: NodeJS.Timeout | undefined;
 }
 
 /** Whether a window's leases have lapsed at time `t`. */
@@ -352,6 +361,8 @@ export const createPrOwners = ({
   const acquiring = new Map<ChangeKey, Promise<Ledger>>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR window leases
   const windows = new Map<string, Window>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: listeners told that the leases changed
+  const leaseListeners = new Set<() => void>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: PR lock release listeners
   const releaseListeners = new Set<(ledger: Ledger, change: ChangeRef) => void>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: listeners told that a PR's release starts
@@ -409,6 +420,29 @@ export const createPrOwners = ({
     const t = now();
     for (const [id, w] of windows) if (lapsed(w, t)) windows.delete(id);
   };
+
+  const leasesChanged = (): void => {
+    for (const listener of leaseListeners) listener();
+  };
+
+  /** Gives `w`, which has no stream, the time of grace from now on. */
+  const startGrace = (id: string, w: Window): void => {
+    w.lapsesAt = now() + leaseGraceMs;
+    clearTimeout(w.lapse);
+    w.lapse = setTimeout(() => {
+      if (windows.get(id) === w) windows.delete(id);
+      leasesChanged();
+    }, leaseGraceMs);
+    w.lapse.unref();
+  };
+
+  const newWindow = (): Window => ({
+    streams: 0,
+    seq: -1,
+    prs: new Set(),
+    lapsesAt: null,
+    lapse: undefined,
+  });
 
   const leased = (key: ChangeKey): boolean => {
     const t = now();
@@ -707,33 +741,30 @@ export const createPrOwners = ({
     holds: (key) => held.has(key),
     connect: (window) => {
       prune();
-      const w = windows.get(window) ?? { streams: 0, seq: -1, prs: new Set(), lapsesAt: null };
+      const w = windows.get(window) ?? newWindow();
       w.streams += 1;
       w.lapsesAt = null;
+      clearTimeout(w.lapse);
       windows.set(window, w);
       let open = true;
       return () => {
         if (!open) return;
         open = false;
         w.streams -= 1;
-        if (w.streams === 0) w.lapsesAt = now() + leaseGraceMs;
+        if (w.streams === 0) startGrace(window, w);
       };
     },
     lease: (window, seq, prs) => {
       prune();
-      const w = windows.get(window) ?? {
-        streams: 0,
-        seq: -1,
-        prs: new Set<ChangeKey>(),
-        lapsesAt: now() + leaseGraceMs,
-      };
+      const w = windows.get(window) ?? newWindow();
       if (seq <= w.seq) return false;
       w.seq = seq;
       w.prs = new Set(prs);
       // A window whose stream cannot connect (the browser's connection
       // limit) keeps its leases by sending presence: each update renews them.
-      if (w.streams === 0) w.lapsesAt = now() + leaseGraceMs;
+      if (w.streams === 0) startGrace(window, w);
       windows.set(window, w);
+      leasesChanged();
       return true;
     },
     windowLive: (window) => {
@@ -741,9 +772,18 @@ export const createPrOwners = ({
       return w !== undefined && !lapsed(w, now());
     },
     leased,
+    leasedKeys: () => {
+      const t = now();
+      return new Set([...windows.values()].flatMap((w) => (lapsed(w, t) ? [] : [...w.prs])));
+    },
+    onLeases: (listener) => {
+      leaseListeners.add(listener);
+      return () => void leaseListeners.delete(listener);
+    },
     release,
     closeAll: async () => {
       closed = true;
+      for (const { lapse } of windows.values()) clearTimeout(lapse);
       await Promise.allSettled(acquiring.values());
       // One that fails keeps none of the others from being waited for: what the caller lets go of
       // next (its clones' protection) is still theirs until each is released.

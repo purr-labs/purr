@@ -70,7 +70,10 @@ import {
   aiSettingsWriteKey,
   aiStartKey,
   aiTurnKey,
+  aiTurnsOfKey,
+  isAiReadKey,
   isArea,
+  keyPr,
   prKey,
 } from "./keys.ts";
 import { snapshotApi } from "./snapshot.ts";
@@ -296,6 +299,22 @@ const refreshConversation = async (
     client.invalidateQueries({ queryKey: aiConversationsKey(ref, incarnation), exact: true }),
     client.invalidateQueries({ queryKey: aiConversationKey(ref, incarnation, id), exact: true }),
   ]);
+};
+
+/**
+ * Reads again what is shown of the conversations of the change `locator`, or of any: a turn
+ * started or ended in one, maybe in another window. One whose turn is followed here is read once
+ * that ends (`recordsAfter`).
+ */
+export const rereadAiConversations = (locator?: string): void => {
+  void queryClient.invalidateQueries({
+    predicate: ({ queryKey }) => {
+      if (!isAiReadKey(queryKey)) return false;
+      if (locator !== undefined && keyPr(queryKey) !== locator) return false;
+      const turns = aiTurnsOfKey(queryKey);
+      return turns === null || queryClient.isFetching({ queryKey: turns }) === 0;
+    },
+  });
 };
 
 /** A turn's records after `after`, reading the conversation again once it ends or is gone. */

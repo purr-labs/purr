@@ -26,6 +26,7 @@ import {
   whitespaceModeChangedEventSchema,
   snapshotChangedEventSchema,
   prActingEventSchema,
+  aiChangedEventSchema,
   type BootPayload,
   type MoveIndexUpdatedEvent,
   type PrLocated,
@@ -52,6 +53,7 @@ import {
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
 import { hasActingAnswer, rereadUnansweredGuesses, staleActing } from "../queries/acting.ts";
+import { rereadAiConversations } from "../queries/ai.ts";
 import { adoptMode, bumpModeGen } from "./whitespaceMode.ts";
 
 import { installOwnerListener, seeEpoch } from "./reviewOwners.ts";
@@ -478,6 +480,14 @@ export const handlePrActing = (data: string): boolean => {
   return true;
 };
 
+/** Handles `ai-changed`: a change's conversations with AI are read again where they are shown. */
+export const handleAiChanged = (data: string): boolean => {
+  const event = parseEvent(aiChangedEventSchema, data);
+  if (!event) return false;
+  rereadAiConversations(event.locator);
+  return true;
+};
+
 /**
  * Handles `auth-changed`: the server's auth answer (identities, the "you" set with its team
  * memberships) changed, so whichever view is open reads it again.
@@ -768,6 +778,7 @@ export const handleEventsOpen = (reconnect = true): void => {
     void queryClient.invalidateQueries({
       predicate: (query) => isArea(query.queryKey, "dependency-changes"),
     });
+    rereadAiConversations();
   }
   const { activeCommit, hideWhitespace, pr, scope, tabs } = useUi.getState();
   if (activeCommit) {
@@ -883,6 +894,10 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       if ("data" in e && typeof e.data === "string") handlePrActing(e.data);
     };
 
+    const onAiChangedMessage = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") handleAiChanged(e.data);
+    };
+
     const onAuthChangedMessage = (): void => handleAuthChanged();
 
     const onSinceMessage = (e: Event): void => {
@@ -922,6 +937,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     es.addEventListener("review-changed", onReviewChangedMessage);
     es.addEventListener("status-changed", onStatusChangedMessage);
     es.addEventListener("pr-acting", onPrActingMessage);
+    es.addEventListener("ai-changed", onAiChangedMessage);
     es.addEventListener("auth-changed", onAuthChangedMessage);
     es.addEventListener("hello", onHello);
     es.addEventListener("open", onOpen);
@@ -941,6 +957,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       es.removeEventListener("review-changed", onReviewChangedMessage);
       es.removeEventListener("status-changed", onStatusChangedMessage);
       es.removeEventListener("pr-acting", onPrActingMessage);
+      es.removeEventListener("ai-changed", onAiChangedMessage);
       es.removeEventListener("auth-changed", onAuthChangedMessage);
       es.removeEventListener("hello", onHello);
       es.removeEventListener("open", onOpen);

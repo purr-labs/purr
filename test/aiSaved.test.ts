@@ -14,13 +14,8 @@ import { join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { tryLock } from "../src/prLock.ts";
-import {
-  createSavedConversations,
-  type SavedConversation,
-  type SavedLimits,
-  type SavedOwner,
-  type SavedTurn,
-} from "../src/ai/saved.ts";
+import { createSavedConversations, type SavedLimits, type SavedOwner } from "../src/ai/saved.ts";
+import { conversationOf, idOf, turnOf } from "./helpers/savedConversation.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const DAY = 24 * 60 * 60_000;
@@ -28,55 +23,6 @@ const HOUR = 60 * 60_000;
 
 const PR: SavedOwner = { change: "github.com/octo/smoke#1", account: "U_octocat" };
 const OTHER_PR: SavedOwner = { change: "github.com/octo/smoke#2", account: "U_octocat" };
-
-/** A distinct id for each number. */
-const idOf = (index: number): string =>
-  `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
-
-const turnOf = (changes: Partial<SavedTurn> = {}): SavedTurn => ({
-  id: "turn-1",
-  starts: ["start-1"],
-  asked: "digest",
-  question: "Why?",
-  subject: null,
-  prompt: "The change is titled: SECRET-TITLE\n\nWhy?",
-  answeredBy: {
-    provider: "claude",
-    name: "Claude Code",
-    model: "opus",
-    modelName: "Opus",
-    effort: null,
-    effortName: null,
-  },
-  outcome: "done",
-  records: [
-    { seq: 1, kind: "activity", id: "call-1", tool: "read_file", label: "a.ts", state: "done" },
-    { seq: 2, kind: "text", text: "Because SECRET-ANSWER." },
-    { seq: 3, kind: "result", id: "step-1", type: "step", version: 1, data: { at: [1, null] } },
-    { seq: 4, kind: "usage", inputTokens: 1, cachedTokens: 0, outputTokens: 2 },
-    { seq: 5, kind: "end", outcome: "done" },
-  ],
-  ...changes,
-});
-
-const conversationOf = (
-  index: number,
-  changes: Partial<SavedConversation> = {},
-): SavedConversation => ({
-  version: 1,
-  id: idOf(index),
-  feature: "ask",
-  subject: { places: [{ path: "a.ts", right: { from: 1, to: 2 } }] },
-  view: { snapshotId: "snapshot", resolution: "resolution", scope: null },
-  sides: { before: "a".repeat(40), after: "b".repeat(40) },
-  instructions: "SECRET-INSTRUCTIONS",
-  answerer: { provider: "claude", model: "opus", effort: null },
-  over: null,
-  seen: null,
-  usedAt: index,
-  turns: [turnOf()],
-  ...changes,
-});
 
 /** What the disk has under `dir`, by path from there; the lock files aside. */
 const filesIn = (dir: string): string[] =>

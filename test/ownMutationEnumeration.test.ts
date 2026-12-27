@@ -92,6 +92,7 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST ai/conversations/:id/seen", "as above"],
   ["POST ai/conversations/:id/turns/:turn/stop", "as above"],
   ["DELETE ai/conversations/:id", "as above"],
+  ["DELETE ai/conversations", "as above"],
   ["POST ai/places", "a read whose question does not fit a URL; mutates nothing"],
   ["DELETE acting/remembered", "forgets a locally remembered identity choice; no GitHub state"],
   [
@@ -107,6 +108,7 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST /api/prs/resolve", "a read: parses text to a PR ref; mutates nothing"],
   ["POST /api/storage/gc", "local clone cache only"],
   ["DELETE /api/ai/key", "removes a saved AI key; local state only"],
+  ["DELETE /api/ai/conversations", "deletes the saved AI conversations; local state only"],
   ["POST /api/ai/options", "a read: starts a local AI agent to list its models; mutates nothing"],
   ["POST /api/ai/test", "asks an AI provider a fixed question; touches no GitHub state"],
   ["POST /api/usage/notice", "usage telemetry notice dismissal; local state only"],

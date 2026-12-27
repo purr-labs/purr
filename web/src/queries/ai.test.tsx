@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
+import type { AiTurn } from "@purr/api-types";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -7,8 +8,17 @@ import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { fixtureRef } from "../test/fixtures.tsx";
-import { CLAUDE, fakeAiServer, openedByPurr } from "../test/aiFixtures.ts";
-import { aiPlacesQuery, isAiReady, useAiProvider, useChangeAiSettings } from "./ai.ts";
+import { CLAUDE, fakeAiServer, makeConversation, openedByPurr } from "../test/aiFixtures.ts";
+import { handleAiChanged, handleEventsOpen } from "../lib/events.ts";
+import {
+  aiPlacesQuery,
+  isAiReady,
+  useAiConversation,
+  useAiConversations,
+  useAiProvider,
+  useAiTurn,
+  useChangeAiSettings,
+} from "./ai.ts";
 
 beforeEach(() => {
   localStorage.clear();
@@ -102,4 +112,70 @@ it("lines are looked for once in each version shown", async () => {
   server.next("places", () => Response.json(moved));
   await find("s3", "nearest");
   expect(server.asked).toHaveLength(3);
+});
+
+const OWNER = { ref: fixtureRef, incarnation: "one" };
+
+const turn = (state: "running" | "ended"): AiTurn => ({
+  id: "t1",
+  question: null,
+  subject: null,
+  answeredBy: makeConversation().answeredBy,
+  state,
+  records: [],
+  lastSeq: 0,
+});
+
+/** A page that shows the list and conversation c1, whose turn runs in another window. */
+const showing = async () => {
+  openedByPurr();
+  const server = fakeAiServer();
+  server.conversation = makeConversation({ last: null, turns: [turn("running")] });
+  const page = renderHook(
+    () => ({ list: useAiConversations(OWNER), one: useAiConversation(OWNER, "c1") }),
+    { wrapper },
+  );
+  await waitFor(() => expect(page.result.current.one.data?.turns[0]?.state).toBe("running"));
+  await waitFor(() => expect(page.result.current.list.isSuccess).toBe(true));
+  const end = (): void => {
+    server.conversation = makeConversation({ last: "done", isNew: true, turns: [turn("ended")] });
+    server.asked.length = 0;
+  };
+  const isNew = () => page.result.current.list.data?.conversations[0]?.isNew;
+  const state = () => page.result.current.one.data?.turns[0]?.state;
+  return { server, end, isNew, state };
+};
+
+it("an answer that ends unwatched shows as new without a reload", async () => {
+  const { server, end, isNew, state } = await showing();
+  end();
+  act(() => void handleAiChanged(JSON.stringify({ locator: "another" })));
+  expect(handleAiChanged("{}")).toBe(false);
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  expect(server.asked).toEqual([]);
+  act(() => void handleAiChanged(JSON.stringify({ locator: fixtureRef.locator })));
+  await waitFor(() => expect(isNew()).toBe(true));
+  await waitFor(() => expect(state()).toBe("ended"));
+  expect(server.asked).toHaveLength(2);
+});
+
+it("an answer that ended while the event stream was down shows as new once it is back", async () => {
+  const { end, isNew, state } = await showing();
+  end();
+  act(() => handleEventsOpen(true));
+  await waitFor(() => expect(isNew()).toBe(true));
+  await waitFor(() => expect(state()).toBe("ended"));
+});
+
+it("a conversation whose turn is followed is read again only once that ends", async () => {
+  const { server } = await showing();
+  const { result } = renderHook(() => useAiTurn(OWNER, "c1", turn("running")), { wrapper });
+  await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(1));
+  server.asked.length = 0;
+  act(() => void handleAiChanged(JSON.stringify({ locator: fixtureRef.locator })));
+  await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(1));
+  expect(server.of("GET", "/c1")).toEqual([]);
+  act(() => server.send({ kind: "end", outcome: "done" }));
+  await waitFor(() => expect(result.current.transcript.outcome).toBe("done"));
+  await waitFor(() => expect(server.of("GET", "/c1")).toHaveLength(1));
 });

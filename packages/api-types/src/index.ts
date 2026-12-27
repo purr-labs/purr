@@ -4907,6 +4907,7 @@ export type PurrEventName =
   | "whitespace-mode"
   | "snapshot-changed"
   | "pr-acting"
+  | "ai-changed"
   | "auth-changed";
 
 /** Payload of `formatting-updated`: which file's formatting-only classification settled. */
@@ -5247,6 +5248,20 @@ export const prActingEventSchema: z.ZodType<PrActingEvent> = z.object({
 
 // oxlint-disable-next-line @typescript-eslint/no-unused-vars
 type _CheckPrActingEvent = _AssertEqual<PrActingEvent, z.infer<typeof prActingEventSchema>>;
+
+/**
+ * Payload of `ai-changed`: a turn started or ended in one of a change's conversations, or one was
+ * deleted or seen. Clients showing them read them again.
+ */
+export interface AiChangedEvent {
+  /** The change's locator (`PrRefPayload.locator`); compare with `===`. */
+  locator: string;
+}
+
+export const aiChangedEventSchema: z.ZodType<AiChangedEvent> = z.object({ locator: z.string() });
+
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckAiChangedEvent = _AssertEqual<AiChangedEvent, z.infer<typeof aiChangedEventSchema>>;
 
 /** The GET /api/pr/:owner/:repo/:number/moves response. */
 export interface MovesResponse {
@@ -5878,6 +5893,12 @@ export interface AiReplyBody {
 /** `POST ai/conversations/:id/seen`: the reader saw how `turn` ended. */
 export interface AiSeenBody {
   turn: string;
+}
+
+/** `DELETE /api/ai/conversations`: every saved question is gone, but those of `left` changes. */
+export interface AiDeletedPayload {
+  /** How many changes with questions are open in another purr, which has their files. */
+  left: number;
 }
 
 export interface AiStarted {

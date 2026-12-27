@@ -2,7 +2,6 @@
 // what ends it. The model is scripted; everything else is the server's own.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import type { Server } from "node:http";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -11,7 +10,6 @@ import {
   BINDING_INCARNATION_HEADER,
   PAGE_SECRET_HEADER,
   MAX_AI_QUESTION_CHARS,
-  SERVED_IDENTITY_HEADER,
   type AiConversation,
   type AiConversationsPayload,
   type AiFollowed,
@@ -19,8 +17,6 @@ import {
   type AiPlacesPayload,
   type AiSettingsPayload,
   type AiStarted,
-  type AiTurnRecord,
-  type SessionPayload,
 } from "@purr/api-types";
 import { z } from "zod";
 
@@ -33,18 +29,20 @@ import { createAiSettings } from "../src/ai/settings.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
 import { pageSecretOf, startServer } from "../src/server.ts";
+import {
+  aiOf,
+  hello,
+  newStart,
+  ok,
+  pageOf,
+  recordsOf,
+  refusedAs,
+  talksUntilStopped,
+  text,
+} from "./helpers/aiPage.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeAgentCommand } from "./helpers/fakeAcpAgent.ts";
-import {
-  aborted,
-  lineFeature,
-  fakeAi,
-  outlineFeature,
-  says,
-  settingsFor,
-  type FakeAi,
-  type Script,
-} from "./helpers/fakeAi.ts";
+import { aborted, lineFeature, fakeAi, says, settingsFor, type Script } from "./helpers/fakeAi.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeModelApi, type FakeRound } from "./helpers/fakeModelApi.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
@@ -64,95 +62,6 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import { commitFile } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
-const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
-
-/** `response`'s JSON once it is a 200. */
-const ok = async <T>(response: Response): Promise<T> => {
-  assert.equal(response.status, 200, await response.clone().text());
-  return await json<T>(response);
-};
-
-const codeOf = async (response: Response): Promise<unknown> =>
-  (await json<{ code?: unknown }>(response)).code;
-
-const refusedAs = async (response: Response, status: number, code: string): Promise<void> => {
-  assert.equal(response.status, status, await response.clone().text());
-  assert.equal(await codeOf(response), code);
-};
-
-const recordsOf = async (response: Response): Promise<AiTurnRecord[]> => {
-  assert.equal(response.status, 200, await response.clone().text());
-  assert.match(response.headers.get("content-type") ?? "", /application\/x-ndjson/);
-  const lines = (await response.text()).split("\n").filter(Boolean);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the route's own wire format
-  return lines.map((line) => JSON.parse(line) as AiTurnRecord);
-};
-
-const text = (records: readonly AiTurnRecord[]): string =>
-  records.map((record) => (record.kind === "text" ? record.text : "")).join("");
-
-const hello: Script = async function* () {
-  yield says("Hello.");
-};
-
-const talksUntilStopped: Script = async function* ({ signal }) {
-  yield says("Hello");
-  await aborted(signal);
-};
-
-let starts = 0;
-const newStart = (): string => `start-${String(++starts).padStart(8, "0")}`;
-
-const aiOf = (ai: FakeAi) => ({
-  features: [lineFeature(), outlineFeature()],
-  settings: settingsFor(ai),
-});
-
-/** A page showing a change at `path`: what it knows of the change, and what it sends. */
-const pageOf = async (path: string, server: Server) => {
-  const opened = await fetch(`${path}/session`);
-  const session = await ok<SessionPayload>(opened);
-  const secret = { [PAGE_SECRET_HEADER]: pageSecretOf(server) };
-  const headers: Record<string, string> = { "content-type": "application/json", ...secret };
-  for (const [name, from] of [
-    ["X-Purr-Account", "X-Purr-Account"],
-    ["X-Purr-Identity", SERVED_IDENTITY_HEADER],
-    [BINDING_INCARNATION_HEADER, BINDING_INCARNATION_HEADER],
-  ] as const) {
-    const value = opened.headers.get(from);
-    if (value !== null) headers[name] = value;
-  }
-  const send = (method: string, tail: string, body?: unknown, changed = {}): Promise<Response> =>
-    fetch(`${path}/ai/conversations${tail}`, {
-      method,
-      headers: { ...headers, ...changed },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-  const asking = (changes = {}) => ({
-    start: newStart(),
-    feature: "line",
-    subject: { path: "file.txt", line: 2 },
-    resolution: session.identities?.head,
-    ...changes,
-  });
-  const at = `?snapshot=${session.snapshotId ?? ""}`;
-  return {
-    session,
-    headers,
-    send,
-    asking,
-    at,
-    start: async (changes = {}): Promise<AiStarted> =>
-      await ok(await send("POST", at, asking(changes))),
-    stream: ({ conversation, turn }: AiStarted, after = 0, init: RequestInit = {}) =>
-      fetch(
-        `${path}/ai/conversations/${conversation}/turns/${turn}/stream?after=${String(after)}`,
-        { ...init, headers: secret },
-      ),
-  };
-};
 
 const pr = async (t: TestContext, ...scripts: Script[]) => {
   const ai = fakeAi(...scripts);

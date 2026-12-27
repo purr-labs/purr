@@ -179,6 +179,7 @@ const asksOf = (state: AccountState): Record<string, Ask[]> => {
     "DELETE /api/ai/key": unopened,
     "POST /api/ai/options": unopened,
     "POST /api/ai/test": unopened,
+    "DELETE /api/ai/conversations": unopened,
   };
 };
 

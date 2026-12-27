@@ -462,8 +462,11 @@ export const createLocalChanges = ({
     const registration = providers.get(provider);
     if (registration === undefined) return;
     try {
-      await pruneRetiredLocalChanges(provider, registration, (change) =>
-        owners.holds(changeKey(change)),
+      await pruneRetiredLocalChanges(
+        provider,
+        registration,
+        (change) => owners.holds(changeKey(change)),
+        conversations.forget,
       );
     } catch (error) {
       console.error(`purr: ${provider}'s retired changes could not be pruned`, error);

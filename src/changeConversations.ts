@@ -9,6 +9,7 @@ import type { AiConversations, ConversationOwner } from "./ai/conversations.ts";
 import { followPlaces, placesAt, type KnownRev } from "./ai/follow.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
 import { placesBodyOf, replyBodyOf, seenBodyOf, startBodyOf, streamTurn } from "./ai/routes.ts";
+import type { SavedConversations } from "./ai/saved.ts";
 import { answerRoute } from "./changeRequests.ts";
 import {
   requireSnapshot,
@@ -87,9 +88,14 @@ export interface ChangeConversations {
    * themselves at the model's next word or request. What was said so far stays saved.
    */
   sweep(): void;
+  /** Deletes what was asked in `change`, by its locator, of a change that is no more. */
+  readonly forget: (change: string) => void;
 }
 
-export const createChangeConversations = (conversations: AiConversations): ChangeConversations => {
+export const createChangeConversations = (
+  conversations: AiConversations,
+  saved: Pick<SavedConversations, "removeChange">,
+): ChangeConversations => {
   /**
    * The versions a page may name in a place: those `session` knows, and those `owner`'s own
    * conversations read. Git is asked about no other: the clone can hold other pull requests.
@@ -214,6 +220,7 @@ export const createChangeConversations = (conversations: AiConversations): Chang
     handlers: {
       "GET ai/conversations": fromFiles((owner) => ({ conversations: conversations.list(owner) })),
       "POST ai/conversations": { change: startConversation },
+      "DELETE ai/conversations": fromFiles((owner) => conversations.removeAll(owner)),
       // A read, whose question does not fit a URL.
       "POST ai/places": { change: followAsked },
       "GET ai/conversations/:id": fromFiles((owner, { params: [, id = ""] }) =>
@@ -235,6 +242,7 @@ export const createChangeConversations = (conversations: AiConversations): Chang
       },
     },
     sweep: () => queueMicrotask(() => conversations.sweep()),
+    forget: saved.removeChange,
   };
 };
 

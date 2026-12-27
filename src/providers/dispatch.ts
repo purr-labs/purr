@@ -120,6 +120,13 @@ export const locatorOf = (id: ChangeKeyRef): string => {
 };
 
 /**
+ * The locator of the change `key` is the key of, or null for a pull request no locator names:
+ * `changeKey` spells the change as its locator does.
+ */
+export const locatorOfKey = (key: ChangeKey): string | null =>
+  refFromLocator(key) === null && parseLocalLocator(key) === null ? null : key;
+
+/**
  * A ref as the server sends it for one change: its locator, whether opening it needs a GitHub
  * account, and what its provider offers on it.
  */
