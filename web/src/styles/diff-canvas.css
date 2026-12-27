@@ -228,6 +228,13 @@ table.diff-table td {
   cursor: pointer;
 }
 
+/* The removals a hunk's tick covers with its lines. */
+.hunk-removed {
+  color: var(--yellow);
+  font: var(--fs-small) / 18px var(--font);
+  white-space: nowrap;
+}
+
 .hunk-progress:hover {
   color: var(--text);
   border-color: var(--text-muted);
@@ -1371,6 +1378,12 @@ tr.removal-spot td {
 
 tr.removal-spot:hover td {
   background: color-mix(in srgb, var(--yellow) 16%, var(--bg));
+}
+
+.removal-spot input.hunk-check {
+  display: block;
+  margin: 0 0 0 10px;
+  cursor: pointer;
 }
 
 .removal-spot-line {

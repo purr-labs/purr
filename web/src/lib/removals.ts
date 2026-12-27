@@ -2,7 +2,14 @@
 // line each, and the rows of a table that has them. The server says where each one was; this only
 // finds that place in the hunks on screen.
 
-import type { DiffHunk, DiffLine, RemovalItem, RemovalPlacement, Side } from "@purr/api-types";
+import type {
+  DiffHunk,
+  DiffLine,
+  ItemWrite,
+  RemovalItem,
+  RemovalPlacement,
+  Side,
+} from "@purr/api-types";
 import type { LinePair } from "./diff.ts";
 import type { RowAnchors } from "./largeDiff.ts";
 import { hunkSpan, hunkStart } from "./threadPlacement.ts";
@@ -43,6 +50,7 @@ export interface ShownRemoval {
 /** The removals of one place that belong to the same changed line: one folded row, opened together. */
 export interface ShownSpot {
   key: RemovalKey;
+  fileId: string;
   /** The changed line they belong to is on screen in this hunk. */
   owned: boolean;
   /** In file order. */
@@ -118,7 +126,12 @@ export const placeRemovals = (
     if (row === null && ownerHunk !== null && hunkSpan(hunks[ownerHunk]!).nextNew === headLine) {
       row = { hunk: ownerHunk, row: hunks[ownerHunk]!.lines.length };
     }
-    const spot = { key, owned: row !== null && row.hunk === ownerHunk, removals: [removal] };
+    const spot = {
+      key,
+      fileId,
+      owned: row !== null && row.hunk === ownerHunk,
+      removals: [removal],
+    };
     spots.set(key, spot);
     if (row === null) {
       const next = starts.findIndex((start) => start > headLine);
@@ -137,6 +150,23 @@ export const allSpots = ({ inHunk, inGap }: FileRemovals): ShownSpot[] => [
   ...[...inHunk.values()].flatMap((rows) => [...rows.values()].flat()),
   ...[...inGap.values()].flat(),
 ];
+
+/** The spots a tick of hunk `hunk` covers: the ones that belong to a changed line of it. */
+export const ownedSpots = ({ inHunk }: FileRemovals, hunk: number): ShownSpot[] =>
+  [...(inHunk.get(hunk)?.values() ?? [])].flat().filter(({ owned }) => owned);
+
+/** How many lines `spot` still has to review. */
+export const linesLeft = ({ removals }: ShownSpot): number =>
+  removals.reduce((sum, { place }) => sum + place.left, 0);
+
+export const removedLinesText = (lines: number): string =>
+  lines === 1 ? "1 removed line" : `${lines} removed lines`;
+
+/** The write that reviews all that is left at `spots`, as they are shown. */
+export const spotWrites = (spots: readonly ShownSpot[]): ItemWrite[] =>
+  spots.flatMap(({ fileId, removals }) =>
+    removals.map(({ item: { id, version, done } }) => ({ fileId, id, version, done })),
+  );
 
 /** Lines shown on either side of a removal opened between two hunks. */
 const AROUND = 3;

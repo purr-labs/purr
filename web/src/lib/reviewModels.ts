@@ -7,6 +7,7 @@
 import type { DiffFile, DiffHunk, DiffLine, DiffResponse, Side } from "@purr/api-types";
 
 import type { DraftPlacements } from "./drafts.ts";
+import type { FileRemovals } from "./removals.ts";
 import type { Coverage, effectiveCoverage, WriteBounds } from "./reviewProgress.ts";
 
 export interface RenderedFindModel {
@@ -43,6 +44,8 @@ export interface ReviewModel {
   revs: { left: string; right: string } | undefined;
   /** The rows as displayed, spliced context included. */
   hunks: readonly DiffHunk[];
+  /** The removals among `hunks`' rows, when the table shows them. */
+  removals?: FileRemovals;
   /** The rows' coverage, or `mismatch` while the marks are for other revisions. */
   coverage: ReturnType<typeof effectiveCoverage>;
   /** Each covered new-side line's provenance hover. */

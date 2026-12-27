@@ -14,6 +14,7 @@ import type {
 } from "@purr/api-types";
 
 import type { WhitespaceMarks } from "./blockDiff.ts";
+import { linesLeft, type ShownSpot } from "./removals.ts";
 import { effectiveView, splitPairs, whitespaceMarks } from "./diff.ts";
 
 /** A file's covered line numbers: new-side numbers of additions, old-side of deletions. */
@@ -139,11 +140,15 @@ export const isLineCovered = (line: DiffLine, coverage: Coverage): boolean =>
     ? coverage.coveredNew.has(line.newNumber!)
     : coverage.coveredOld.has(line.oldNumber!));
 
-/** How many of a hunk's lines to review there are, and how many are still unreviewed. */
+/**
+ * How many of a hunk's lines to review there are, how many are still unreviewed, and how many
+ * `removed` lines are left to review in the removals that belong to it (`owned`).
+ */
 export const hunkProgress = (
   hunk: DiffHunk,
   coverage: Coverage,
-): { changed: number; left: number } => {
+  owned: readonly ShownSpot[] = [],
+): { changed: number; left: number; removed: number } => {
   let changed = 0;
   let left = 0;
   for (const l of hunk.lines) {
@@ -151,7 +156,7 @@ export const hunkProgress = (
     changed++;
     if (!isLineCovered(l, coverage)) left++;
   }
-  return { changed, left };
+  return { changed, left, removed: owned.reduce((sum, spot) => sum + linesLeft(spot), 0) };
 };
 
 /**

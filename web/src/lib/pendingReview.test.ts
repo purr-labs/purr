@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeFile, makeMarks, makeRangeView, makeSession, testRef } from "../test/fixtures.tsx";
 import { scopeRevs, type SessionWithRanges } from "./scope.ts";
-import type { MarkChange, MarksPayload, PrRefPayload } from "@purr/api-types";
+import type {
+  ChangedSinceReviewEntry,
+  ItemWrite,
+  MarkChange,
+  MarksPayload,
+  PrRefPayload,
+  RemovalItem,
+} from "@purr/api-types";
 import { EMPTY_TREE_SHA } from "@purr/scope";
 import {
   addPending,
@@ -469,5 +476,211 @@ describe("acknowledged layers and composition", () => {
     const composed = applyPendingReview(s, [layer]);
     expect(composed.headFiles.find((f) => f.path === "a.ts")?.reviewed).toBe(true);
     expect(composed.headFiles.find((f) => f.path === "b.ts")?.reviewed).toBe(true);
+  });
+});
+
+describe("removals ticked while their write is out", () => {
+  const item = (id: string, over: Partial<RemovalItem> = {}): RemovalItem => ({
+    id,
+    version: `${id}-v1`,
+    kind: "removed",
+    count: 10,
+    left: 10,
+    done: [],
+    firstLine: id,
+    placements: [
+      {
+        key: "RIGHT:1",
+        above: { side: "RIGHT", line: 1 },
+        headLine: 1,
+        owner: null,
+        look: [],
+        done: [],
+        left: 10,
+      },
+    ],
+    ...over,
+  });
+  const FILE_ID = "base:a.ts";
+  const standing = (
+    items: RemovalItem[],
+    {
+      covered = 4,
+      entry = {},
+    }: { covered?: number; entry?: Partial<ChangedSinceReviewEntry> } = {},
+  ): SessionWithRanges => {
+    const outstanding = items.reduce((sum, { left }) => sum + left, 0);
+    const base = makeSession({
+      stamp: { epoch: 1, revision: 1 },
+      identities: { head: "head-id", commits: {} },
+      headFiles: [
+        makeFile("a.ts", { reviewed: false, coverage: { covered, total: 4, outstanding } }),
+        makeFile("b.ts", { reviewed: false, coverage: { covered: 1, total: 1, outstanding: 1 } }),
+      ],
+    });
+    return {
+      ...base,
+      summary: {
+        ...base.summary,
+        changedSinceReview: [
+          {
+            path: "a.ts",
+            headPath: "a.ts",
+            status: "changed",
+            lines: outstanding,
+            groups: [],
+            fileId: FILE_ID,
+            items,
+            ...entry,
+          },
+        ],
+      },
+    };
+  };
+  let seq = 1;
+  const tick = (
+    s: SessionWithRanges,
+    items: ItemWrite[],
+    over: Partial<PendingReview> = {},
+  ): PendingReview => ({
+    scope: "head",
+    revs: at(s),
+    headRevs: at(s),
+    change: {
+      kind: "lines",
+      changes: [],
+      items,
+      marks: { base: "base-sha", head: "head-sha", mode: "shown" },
+    },
+    seq: seq++,
+    ...over,
+  });
+  const write = (id: string, over: Partial<ItemWrite> = {}): ItemWrite => ({
+    fileId: FILE_ID,
+    id,
+    version: `${id}-v1`,
+    done: [],
+    ...over,
+  });
+  const itemsOf = (s: SessionWithRanges): [string, number, [number, number][]][] =>
+    s.summary.changedSinceReview.flatMap(({ items }) =>
+      items.map(({ id, left, done }): [string, number, [number, number][]] => [id, left, done]),
+    );
+
+  it("a whole one leaves, and the entry, the file and its verdict say so together", () => {
+    const s = standing([item("x"), item("y")]);
+    const one = applyPendingReview(s, [tick(s, [write("x")])]);
+    expect(itemsOf(one)).toEqual([["y", 10, []]]);
+    expect(one.summary.changedSinceReview[0]!.lines).toBe(10);
+    expect(file(one, "a.ts")).toMatchObject({
+      reviewed: false,
+      coverage: { covered: 4, total: 4, outstanding: 10 },
+    });
+    expect(file(one, "b.ts")).toBe(file(s, "b.ts"));
+
+    const both = applyPendingReview(s, [tick(s, [write("x")]), tick(s, [write("y")])]);
+    expect(both.summary.changedSinceReview).toEqual([]);
+    expect(file(both, "a.ts").reviewed).toBe(true);
+    expect(file(both, "a.ts").coverage).toEqual({ covered: 4, total: 4 });
+    // The input is untouched.
+    expect(itemsOf(s)).toHaveLength(2);
+  });
+
+  it("the file stays to be reviewed while lines of it are, or its new name is", () => {
+    const some = standing([item("x")], { covered: 3 });
+    expect(file(applyPendingReview(some, [tick(some, [write("x")])]), "a.ts").reviewed).toBe(false);
+    const renamed = standing([item("x")], { entry: { renamedFrom: "old.ts" } });
+    const out = applyPendingReview(renamed, [tick(renamed, [write("x")])]);
+    expect(file(out, "a.ts").reviewed).toBe(false);
+    expect(out.summary.changedSinceReview).toMatchObject([{ lines: 0, items: [] }]);
+  });
+
+  it("a part of one leaves the rest on screen", () => {
+    const s = standing([item("x", { left: 9, done: [[1, 1]] })]);
+    const out = applyPendingReview(s, [tick(s, [write("x", { lines: [[3, 5]] })])]);
+    expect(itemsOf(out)).toEqual([
+      [
+        "x",
+        6,
+        [
+          [1, 1],
+          [3, 5],
+        ],
+      ],
+    ]);
+    expect(out.summary.changedSinceReview[0]!.items[0]!.placements[0]!.left).toBe(6);
+    expect(file(out, "a.ts").coverage?.outstanding).toBe(6);
+    // The rest of it, ticked next, ends it.
+    const rest = applyPendingReview(s, [
+      tick(s, [write("x", { lines: [[3, 5]] })]),
+      tick(s, [write("x")]),
+    ]);
+    expect(itemsOf(rest)).toEqual([]);
+  });
+
+  it("one that is not as it was ticked stays: its write will be refused", () => {
+    const s = standing([item("x", { version: "x-v2" })]);
+    expect(applyPendingReview(s, [tick(s, [write("x")])])).toBe(s);
+  });
+
+  it("a part and another whole one keep the rest on screen, whichever is answered or fails", () => {
+    const s = standing([item("x"), item("y")]);
+    const part = tick(s, [write("x", { lines: [[3, 5]] })]);
+    const whole = tick(s, [write("y")]);
+    const rest = [["x", 7, [[3, 5]]]];
+    expect(itemsOf(applyPendingReview(s, [part, whole]))).toEqual(rest);
+    expect(itemsOf(applyPendingReview(s, [whole, part]))).toEqual(rest);
+
+    // The first answered: the server's summary, with the second still to compose.
+    const partDone = item("x", { left: 7, done: [[3, 5]] });
+    const answered = (entry: PendingReview, left: RemovalItem[]): PendingReview => ({
+      ...entry,
+      ack: {
+        at: 2,
+        epoch: 1,
+        identities: { head: "head-id" },
+        summary: standing(left).summary,
+        rows: [
+          {
+            scope: "head",
+            path: "a.ts",
+            reviewed: false,
+            coverage: {
+              covered: 4,
+              total: 4,
+              outstanding: left.reduce((sum, of) => sum + of.left, 0),
+            },
+          },
+        ],
+      },
+    });
+    const one = applyPendingReview(s, [answered(part, [partDone, item("y")]), whole]);
+    expect(itemsOf(one)).toEqual(rest);
+    expect(file(one, "a.ts").coverage?.outstanding).toBe(7);
+    const other = applyPendingReview(s, [answered(whole, [item("x")]), part]);
+    expect(itemsOf(other)).toEqual(rest);
+    expect(file(other, "a.ts").coverage?.outstanding).toBe(7);
+
+    // A read that holds the first already, before its answer: nothing counts twice.
+    const read = standing([partDone, item("y")]);
+    const refreshed = applyPendingReview(read, [part, whole]);
+    expect(itemsOf(refreshed)).toEqual(rest);
+    expect(file(refreshed, "a.ts").coverage?.outstanding).toBe(7);
+
+    // Only the first fails: what it held comes back, and no more.
+    expect(itemsOf(applyPendingReview(s, [whole]))).toEqual([["x", 10, []]]);
+    // Saved, with its answer lost: it stands until a read has it.
+    const lost: PendingReview = {
+      ...part,
+      ack: { at: 2, epoch: 1, identities: { head: "head-id" } },
+    };
+    expect(itemsOf(applyPendingReview(s, [lost, whole]))).toEqual(rest);
+  });
+
+  it("a file check takes its removals off the screen with it", () => {
+    const s = standing([item("x"), item("y")]);
+    const out = applyPendingReview(s, [check(s, [["a.ts", true]])]);
+    expect(out.summary.changedSinceReview).toEqual([]);
+    expect(itemsOf(applyPendingReview(s, [check(s, [["a.ts", false]])]))).toHaveLength(2);
   });
 });

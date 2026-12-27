@@ -9,6 +9,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
   DiffLine,
   DiffResponse,
+  ItemWrite,
+  MarkBatchRequest,
+  MarkBatchResponse,
+  MarksPayload,
   RemovalItem,
   RemovalPlacement,
   SessionPayload,
@@ -39,6 +43,9 @@ import {
   makeSession,
   resetUi,
 } from "../test/fixtures.tsx";
+import { toggleCurrentHunkReviewed } from "../actions.ts";
+import { resetPendingReview } from "../lib/pendingReview.ts";
+import { queryClient } from "../queryClient.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
 const PATH = "src/widget.ts";
@@ -163,11 +170,56 @@ const answer = (payload: unknown): Promise<unknown> => {
   return new Promise((resolve) => held!.push(() => resolve(response)));
 };
 
+/** The writes sent, each answered (with the items it left) or refused by the test. */
+const writes: {
+  body: MarkBatchRequest;
+  answer: (left: RemovalItem[], removedLines: number) => void;
+  refuse: (code: string) => void;
+}[] = [];
+
+const batchAnswer = (left: RemovalItem[], removedLines: number): Partial<MarkBatchResponse> => {
+  const session = sessionWith(left);
+  return {
+    base: session.base,
+    head: session.head,
+    coverage: {},
+    files: [],
+    summary: session.summary,
+    views: [],
+    transactionId: "t1",
+    blocked: [],
+    removedLines,
+    at: 2,
+    committed: 2,
+    epoch: 1,
+    undoTop: null,
+    identities: {},
+    mode: "shown",
+  };
+};
+
 const stubFetch = (): void => {
   vi.stubGlobal(
     "fetch",
-    vi.fn((url: string) => {
+    vi.fn((url: string, init?: RequestInit) => {
       const params = new URL(url, "http://x").searchParams;
+      if (url.includes("/marks/batch")) {
+        const body: MarkBatchRequest = JSON.parse(typeof init?.body === "string" ? init.body : "");
+        return new Promise((resolve) => {
+          writes.push({
+            body,
+            answer: (left, removedLines) =>
+              resolve({ ok: true, json: () => Promise.resolve(batchAnswer(left, removedLines)) }),
+            refuse: (code) =>
+              resolve({
+                ok: false,
+                status: 400,
+                statusText: "no",
+                json: () => Promise.resolve({ error: "no longer as it was shown", code }),
+              }),
+          });
+        });
+      }
       if (url.includes("/removed-text?")) {
         requests.push(url);
         if (failText) {
@@ -260,11 +312,17 @@ const frames = async (count: number): Promise<void> => {
   for (let index = 0; index < count; index++) await frame();
 };
 
-const open = async (shown: RemovalItem[], scope = "head"): Promise<void> => {
+const open = async (
+  shown: RemovalItem[],
+  scope = "head",
+  { marks = emptyMarks, on }: { marks?: MarksPayload; on?: QueryClient } = {},
+): Promise<void> => {
   items = shown;
-  client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-  });
+  client =
+    on ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
   const session = sessionWith(shown);
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -277,10 +335,12 @@ const open = async (shown: RemovalItem[], scope = "head"): Promise<void> => {
     skippedFiles: 0,
     skippedPaths: [],
   });
-  client.setQueryData(marksKey(fixtureRef, "unbound", scope, "shown"), emptyMarks);
-  client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
+  client.setQueryData(marksKey(fixtureRef, "unbound", scope, "shown"), marks);
+  client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, marks);
   client.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
-  client.setQueryData(diffKey(fixtureRef, "unbound", scope, PATH, 3, true), DIFF);
+  for (const hidden of [true, false]) {
+    client.setQueryData(diffKey(fixtureRef, "unbound", scope, PATH, 3, hidden), DIFF);
+  }
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -318,6 +378,7 @@ const readAt = async (element: Element, offset: number): Promise<void> => {
 beforeEach(() => {
   observers.length = 0;
   requests.length = 0;
+  writes.length = 0;
   held = null;
   failText = false;
   scrollMemory.clear();
@@ -630,5 +691,138 @@ describe("the reader's line", () => {
     act(() => setGestureActiveForTesting(false));
     await frames(8);
     expect(removedLines()).toHaveLength(100);
+  });
+});
+
+describe("ticking", () => {
+  // The first hunk changes line 15; the second, line 100.
+  const near = removal("four", 4, above(14, 15));
+  const far = removal("far", 2, above(11));
+  const noneMarked: MarksPayload = { ...emptyMarks, base: "base-sha", head: "head-sha" };
+  const allMarked: MarksPayload = {
+    ...noneMarked,
+    coverage: {
+      [PATH]: {
+        newLines: [15, 100],
+        newOwners: [[], []],
+        oldLines: [15, 100],
+        oldOwners: [[], []],
+      },
+    },
+  };
+  const tick = (id: string, over: Partial<ItemWrite> = {}): ItemWrite => ({
+    fileId: "base:src/widget.ts",
+    id,
+    version: `${id}-v1`,
+    done: [],
+    ...over,
+  });
+  const box = (name: string): HTMLInputElement =>
+    screen.getByRole<HTMLInputElement>("checkbox", { name });
+  const openHere = (shown: RemovalItem[], marks = noneMarked): Promise<void> =>
+    open(shown, "head", { marks, on: queryClient });
+
+  beforeEach(() => {
+    act(() => useUi.setState({ hideWhitespace: false, toast: null }));
+    resetPendingReview();
+  });
+  afterEach(() => {
+    resetPendingReview();
+    queryClient.clear();
+  });
+
+  it("a hunk covers its lines and the removals beside them, in one write", async () => {
+    await openHere([near, far]);
+    const hunkBox = box("Mark hunk reviewed, including 4 removed lines");
+    expect(hunkBox.closest("tr")!.textContent).toContain("4 removed");
+    await click(hunkBox);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.body.changes).toEqual([
+      { path: PATH, side: "RIGHT", start: 15, end: 15, on: true },
+      { path: PATH, side: "LEFT", start: 15, end: 15, on: true },
+    ]);
+    expect(writes[0]!.body.items).toEqual([tick("four")]);
+    // Gone at once; the one that is not the hunk's stays, with a box of its own.
+    expect(heads().map((head) => head.textContent)).toEqual([
+      "2 lines you reviewed were removed herefar says 1",
+    ]);
+    writes[0]!.answer([far], 4);
+    await waitFor(() =>
+      expect(useUi.getState().toast).toMatchObject({
+        message: "Marked reviewed, including 4 removed lines",
+        action: { label: "Undo" },
+      }),
+    );
+    expect(heads()).toHaveLength(1);
+  });
+
+  it("a hunk with only removals left is partly reviewed, and one click completes it", async () => {
+    await openHere([near], allMarked);
+    const hunkBox = box("Mark hunk reviewed, including 4 removed lines");
+    expect(hunkBox.checked).toBe(false);
+    expect(hunkBox.indeterminate).toBe(true);
+    await click(hunkBox);
+    expect(writes[0]!.body.changes).toEqual([]);
+    expect(writes[0]!.body.items).toEqual([tick("four")]);
+    expect(heads()).toEqual([]);
+    // Both hunks are done now.
+    const done = screen.getAllByRole<HTMLInputElement>("checkbox", {
+      name: "Unmark hunk reviewed",
+    });
+    expect(done.map(({ checked }) => checked)).toEqual([true, true]);
+  });
+
+  it("the keyboard's hunk tick covers the same", async () => {
+    await openHere([near], allMarked);
+    act(() => useUi.setState({ focusLine: "RIGHT:14" }));
+    await act(async () => void toggleCurrentHunkReviewed());
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]!.body).toMatchObject({ changes: [], items: [tick("four")] });
+  });
+
+  it("one far from any change has its own box, for everything taken away there", async () => {
+    await openHere([
+      far,
+      removal("too", 1, above(11), {
+        left: 1,
+        count: 3,
+        done: [[1, 2]],
+      }),
+    ]);
+    const own = box("Mark 3 removed lines reviewed");
+    expect(own.closest("tr")).toBe(heads()[0]!.closest("tr"));
+    expect(own.indeterminate).toBe(true);
+    await click(own);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.body.changes).toEqual([]);
+    expect(writes[0]!.body.items).toEqual([tick("far"), tick("too", { done: [[1, 2]] })]);
+    expect(heads()).toEqual([]);
+    expect(screen.getAllByRole("checkbox", { name: "Mark hunk reviewed" }).length).toBeGreaterThan(
+      0,
+    );
+  });
+
+  it("one whose line is hidden has its own box", async () => {
+    // Line 200 changed only in whitespace, so no row shows it.
+    await openHere([removal("four", 4, above(12, 200))]);
+    expect(box("Mark 4 removed lines reviewed")).toBeTruthy();
+  });
+
+  it("two before the first answer leave neither on screen, and a refused one comes back", async () => {
+    await openHere([near, far]);
+    await click(box("Mark hunk reviewed, including 4 removed lines"));
+    await click(box("Mark 2 removed lines reviewed"));
+    expect(heads()).toEqual([]);
+    expect(writes).toHaveLength(1);
+    writes[0]!.answer([far], 4);
+    await waitFor(() => expect(writes).toHaveLength(2));
+    await frames(2);
+    expect(heads()).toEqual([]);
+    writes[1]!.refuse("stale_revisions");
+    await waitFor(() => expect(heads()).toHaveLength(1));
+    expect(heads()[0]!.textContent).toContain("far says 1");
+    expect(useUi.getState().toast?.message).toBe(
+      "Not marked reviewed: these lines changed since they were shown",
+    );
   });
 });

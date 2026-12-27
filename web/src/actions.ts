@@ -58,6 +58,7 @@ import type {
   DiffLine,
   DiffResponse,
   MarkBatchResponse,
+  ItemWrite,
   MarkChange,
   MovedSinceReview,
   WhitespaceMode,
@@ -272,10 +273,12 @@ import {
   settleMergeOperation,
 } from "./lib/mergeOperations.ts";
 import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
+import { ownedSpots, removedLinesText, spotWrites, type ShownSpot } from "./lib/removals.ts";
 import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
 import {
   NO_COVERAGE,
   countsForReview,
+  hunkProgress,
   reviewWrite,
   type Coverage,
   type WriteBounds,
@@ -2085,6 +2088,8 @@ const offeredAgain = (outcome: { kind: string; code?: string }): boolean =>
 
 type RefusedOutcome = Extract<LandedOutcome<unknown>, { kind: "refused" }>;
 
+const ITEMS_CHANGED_TEXT = "Not marked reviewed: these lines changed since they were shown";
+
 /** A queued mark or check refused: stale marks are read again, any other refusal is named. */
 const markFailed = ({ code, reason }: RefusedOutcome): void => {
   if (code !== "stale_mode" && code !== "stale_revisions") failureToast("Mark failed", reason);
@@ -2346,9 +2351,7 @@ const standingDetail = (summary: ReviewSummary, path: string): string => {
 
 /** `marked`, naming the removed lines a check covered: All changes does not show them. */
 const withRemovedLines = (marked: string, removedLines: number): string =>
-  removedLines > 0
-    ? `${marked}, including ${plural(removedLines, "removed line", "removed lines")}`
-    : marked;
+  removedLines > 0 ? `${marked}, including ${removedLinesText(removedLines)}` : marked;
 
 /**
  * What a check's answer tells the reviewer (pending-optimism spec §3.3).
@@ -4841,10 +4844,12 @@ export const batchSetMarks = async (
     expectedBase?: string;
     expectedHead?: string;
     names?: { path: string }[];
+    /** Changed-since items to review with the lines, as they are shown (All changes only). */
+    items?: readonly ItemWrite[];
   },
 ): Promise<MarkBatchResponse | undefined> => {
   const pr = writablePr(useUi.getState().pr);
-  if (!pr || (changes.length === 0 && (!options?.names || options.names.length === 0))) {
+  if (!pr || (changes.length === 0 && !options?.names?.length && !options?.items?.length)) {
     return undefined;
   }
   const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
@@ -4882,6 +4887,7 @@ export const batchSetMarks = async (
     change: {
       kind: "lines",
       changes: [...changes],
+      ...(options?.items ? { items: options.items } : {}),
       // The revisions the rows were drawn against: the stored payload's when there is one.
       marks: prevMarks
         ? { base: prevMarks.base, head: prevMarks.head, mode: prevMarks.mode }
@@ -4906,6 +4912,7 @@ export const batchSetMarks = async (
           changes,
           mode: modeOf(useUi.getState()),
           ...(options?.names ? { names: options.names } : {}),
+          ...(options?.items ? { items: options.items } : {}),
         },
         operation.binding,
       ),
@@ -4958,7 +4965,11 @@ export const batchSetMarks = async (
         landQueuedReviewWrite(pr, entry, out, identities, {
           // Sent again only to the PR it was written to, while it is the one on screen.
           again: () => (isActive(pr) ? batchSetMarks(changes, options) : Promise.resolve()),
-          refused: markFailed,
+          // Lines are drawn again as they are now; an item that is back would look unticked by itself.
+          refused: (refusal) =>
+            options?.items && refusal.code === "stale_revisions"
+              ? toast(ITEMS_CHANGED_TEXT)
+              : markFailed(refusal),
         });
       }
     },
@@ -4993,18 +5004,25 @@ const rowsIn = (model: ReviewModel, side: Side, bounds: WriteBounds): DiffLine[]
     }),
   );
 
-/** Sends `changes`, pinned to `model`'s revisions and scope. */
-const writeOn = async (model: ReviewModel, changes: MarkChange[]): Promise<void> => {
-  if (changes.length === 0) return;
-  await batchSetMarks(
-    changes,
-    model.revs || model.scope
-      ? {
-          ...(model.revs ? { expectedBase: model.revs.left, expectedHead: model.revs.right } : {}),
-          ...(model.scope ? { scope: model.scope } : {}),
-        }
-      : undefined,
-  );
+/**
+ * Sends `changes`, and the removals `items`, pinned to `model`'s revisions and scope. Removals
+ * leave the screen with their tick, so its message says how many lines went, and undoes it.
+ */
+const writeOn = async (
+  model: ReviewModel,
+  changes: MarkChange[],
+  items: readonly ItemWrite[] = [],
+): Promise<void> => {
+  if (changes.length === 0 && items.length === 0) return;
+  const { pr } = useUi.getState();
+  const res = await batchSetMarks(changes, {
+    ...(model.revs ? { expectedBase: model.revs.left, expectedHead: model.revs.right } : {}),
+    ...(model.scope ? { scope: model.scope } : {}),
+    ...(items.length > 0 ? { items } : {}),
+  });
+  if (pr && res && items.length > 0) {
+    offerUndo(pr, withRemovedLines("Marked reviewed", res.removedLines), res.transactionId);
+  }
 };
 
 /**
@@ -5083,7 +5101,10 @@ export const setRangeReviewed = async (
   await writeOn(model, reviewWrite(path, span.rows, { intent: on }, span.bounds).changes);
 };
 
-/** Toggles a displayed hunk reviewed: the toggle rule over its lines to review. */
+/**
+ * Toggles a displayed hunk reviewed: the toggle rule over its lines to review and the removals
+ * that belong to it. Unmarking a finished hunk brings no removal back: Undo does.
+ */
 export const toggleHunkMark = async (
   path: string,
   hunk: DiffHunk,
@@ -5093,7 +5114,25 @@ export const toggleHunkMark = async (
   if (!useUi.getState().pr) return;
   const model = displayedModel(panelId, path);
   if (!model) return;
-  await writeOn(model, reviewWrite(path, hunk.lines, { coverage: shownCoverage(model) }).changes);
+  const owned = model.removals ? ownedSpots(model.removals, model.hunks.indexOf(hunk)) : [];
+  const coverage = shownCoverage(model);
+  // With only removals left, the lines are all reviewed: they stay so.
+  const { changes } =
+    owned.length > 0 && hunkProgress(hunk, coverage).left === 0
+      ? { changes: [] }
+      : reviewWrite(path, hunk.lines, { coverage });
+  await writeOn(model, changes, spotWrites(owned));
+};
+
+/** Reviews what is left of the removals at `spot`, a place in `path`'s displayed table. */
+export const setSpotReviewed = async (
+  path: string,
+  spot: ShownSpot,
+  panelId?: string,
+): Promise<void> => {
+  flushActiveDrafts();
+  const model = displayedModel(panelId, path);
+  if (model) await writeOn(model, [], spotWrites([spot]));
 };
 
 /**

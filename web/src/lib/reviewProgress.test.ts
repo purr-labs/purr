@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { DiffHunk, DiffLine, MarksPayload } from "@purr/api-types";
+import type { DiffHunk, DiffLine, MarksPayload, RemovalItem } from "@purr/api-types";
 import * as diff from "./diff.ts";
+import { spotKey, type ShownSpot } from "./removals.ts";
 
 import {
   NO_COVERAGE,
@@ -135,7 +136,30 @@ describe("hunkProgress and isLineCovered", () => {
     expect(hunkProgress(hunk([del(1), add(1), add(2), ctx(2, 3)]), coverage)).toEqual({
       changed: 3,
       left: 1,
+      removed: 0,
     });
+  });
+
+  it("counts apart what is left of the removals that belong to the hunk", () => {
+    const place = { key: "RIGHT:1", above: null, headLine: 1, owner: null, look: [], done: [] };
+    const item = (id: string, left: number): RemovalItem => ({
+      id,
+      version: "v",
+      kind: "removed",
+      count: 9,
+      left,
+      done: [],
+      firstLine: id,
+      placements: [{ ...place, left }],
+    });
+    const spot: ShownSpot = {
+      key: spotKey("f", "RIGHT:1", null),
+      fileId: "f",
+      owned: true,
+      removals: [item("a", 3), item("b", 4)].map((of) => ({ item: of, place: of.placements[0]! })),
+    };
+    const all = { coveredNew: new Set([1]), coveredOld: new Set<number>() };
+    expect(hunkProgress(hunk([add(1)]), all, [spot])).toEqual({ changed: 1, left: 0, removed: 7 });
   });
 });
 

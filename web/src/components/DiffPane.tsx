@@ -951,13 +951,16 @@ import {
   gapRows,
   linesAround,
   NO_REMOVALS,
+  ownedSpots,
   placedInPairs,
   placeRemovals,
   removalKeyOf,
+  removedLinesText,
   type DisplayRow,
   type FileRemovals,
   type PlacedSpots,
   type RemovalRow,
+  type ShownSpot,
 } from "../lib/removals.ts";
 import {
   RemovalsContext,
@@ -4110,7 +4113,13 @@ const PlacementsProvider = <F extends PlacementFile>({
     expandThreads,
     aroundRemovals,
   );
-  const removalsView = useRemovalsView(shown.hunks ?? NO_HUNKS, removed, openRemovals, removals);
+  const removalsView = useRemovalsView(
+    shown.hunks ?? NO_HUNKS,
+    removed,
+    openRemovals,
+    removals,
+    useContext(PanelIdContext),
+  );
   // Only the diff's own placements land a jump: not a commit tab's, nor an
   // inbox excerpt's (no expansion), nor a pinned other scope's.
   const landing = useThreadLandingRequest(
@@ -5933,31 +5942,46 @@ const GutterCell = ({
   );
 };
 
+const NO_SPOTS: readonly ShownSpot[] = [];
+
 const HunkHead = ({
   hunk,
   columns,
   path,
   hideHeaderText,
   hunkId,
+  owned = NO_SPOTS,
 }: {
   hunk: DiffFile["hunks"][number];
   columns: number;
   path: string;
   hideHeaderText?: boolean;
   hunkId?: string;
+  /** The removals among its rows that its tick covers with them. */
+  owned?: readonly ShownSpot[];
 }): ReactNode => {
   const surface = useContext(DiffSurfaceContext);
   const isCommitSurface = surface.kind === "commit";
   const panelId = useContext(PanelIdContext);
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
 
-  const { changed: totalChanged, left } = isCommitSurface
-    ? { changed: 0, left: 0 }
-    : hunkProgress(hunk, { coveredNew, coveredOld });
+  const {
+    changed: totalChanged,
+    left,
+    removed,
+  } = isCommitSurface
+    ? { changed: 0, left: 0, removed: 0 }
+    : hunkProgress(hunk, { coveredNew, coveredOld }, owned);
   const totalCovered = totalChanged - left;
 
   const isAllCovered = totalChanged > 0 && totalCovered === totalChanged;
-  const isPartiallyCovered = totalCovered > 0 && totalCovered < totalChanged;
+  const isDone = isAllCovered && removed === 0;
+  const isPartiallyDone = totalCovered > 0 && !isDone;
+  const checkLabel = isDone
+    ? "Unmark hunk reviewed"
+    : removed > 0
+      ? `Mark hunk reviewed, including ${removedLinesText(removed)}`
+      : "Mark hunk reviewed";
 
   // The "N left" slot (spec 2026-10-05 §2.8): when the hunk turns done while the
   // slot's button has focus, focus moves to the checkbox before paint.
@@ -5985,12 +6009,12 @@ const HunkHead = ({
             <input
               type="checkbox"
               className="hunk-check"
-              aria-label={isAllCovered ? "Unmark hunk reviewed" : "Mark hunk reviewed"}
-              title={isAllCovered ? "Unmark hunk reviewed" : "Mark hunk reviewed"}
-              checked={isAllCovered}
+              aria-label={checkLabel}
+              title={checkLabel}
+              checked={isDone}
               ref={(el) => {
                 checkRef.current = el;
-                if (el) el.indeterminate = isPartiallyCovered;
+                if (el) el.indeterminate = isPartiallyDone;
               }}
               onClick={(event) => {
                 event.stopPropagation();
@@ -5998,7 +6022,8 @@ const HunkHead = ({
                   setActivePanel(panelId);
                 }
               }}
-              onChange={() => void toggleHunkMark(path, hunk, panelId)}
+              // A refusal has said why already (`batchSetMarks`).
+              onChange={() => void toggleHunkMark(path, hunk, panelId).catch(() => {})}
             />
             <button
               type="button"
@@ -6018,6 +6043,7 @@ const HunkHead = ({
             >
               {progressLabel(left)}
             </button>
+            {removed > 0 && <span className="hunk-removed">{`${String(removed)} removed`}</span>}
           </span>
         )}
         {/* Comment-expanded rows (lib/threadPlacement.ts `spliceContext`) are rendered by
@@ -7044,7 +7070,14 @@ const UnifiedRows = memo(function UnifiedRows({
               targetAnchor={targetAnchor}
               startsGap={chunk.startRow > 0 && chunk.hunkOffset === 0 && chunk.head === null}
               head={
-                chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
+                chunk.head ? (
+                  <HunkHead
+                    hunk={chunk.head}
+                    columns={totalCols}
+                    path={path}
+                    owned={ownedSpots(placed, chunk.hunkIndex)}
+                  />
+                ) : null
               }
               render={() =>
                 chunk.rows.map((shown) =>
@@ -7600,7 +7633,14 @@ const SplitRows = memo(function SplitRows({
               targetAnchor={targetAnchor}
               startsGap={chunk.startRow > 0 && chunk.hunkOffset === 0 && chunk.head === null}
               head={
-                chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
+                chunk.head ? (
+                  <HunkHead
+                    hunk={chunk.head}
+                    columns={totalCols}
+                    path={path}
+                    owned={ownedSpots(placed, chunk.hunkIndex)}
+                  />
+                ) : null
               }
               render={() =>
                 chunk.rows.map((shown) =>
@@ -10461,6 +10501,7 @@ export const DiffTableWithMarks = ({
   // coverage from here (lib/reviewModels.ts), never from a cache or a copy.
   const panelId = useContext(PanelIdContext);
   const symbolMeta = useContext(SymbolMetaContext);
+  const { placed: removals } = useContext(RemovalsContext);
   const splicedSymbolIds = useMemo(
     () =>
       symbolMeta.splicedSymbols && symbolMeta.splicedSymbols.length > 0
@@ -10482,6 +10523,8 @@ export const DiffTableWithMarks = ({
         scope,
         revs: revs ?? undefined,
         hunks: shown.hunks,
+        // A rendered view shows no removal, so its ticks cover none.
+        ...(renderedModel || removals === NO_REMOVALS ? {} : { removals }),
         coverage: effective,
         titlesNew,
         titlesOld,
@@ -10499,6 +10542,7 @@ export const DiffTableWithMarks = ({
       scope,
       revs,
       shown.hunks,
+      removals,
       effective,
       titlesNew,
       titlesOld,

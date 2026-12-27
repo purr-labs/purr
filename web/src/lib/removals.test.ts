@@ -8,6 +8,7 @@ import {
   displayRows,
   gapRows,
   NO_REMOVALS,
+  ownedSpots,
   parseRemovalKey,
   placedInPairs,
   placeRemovals,
@@ -202,6 +203,22 @@ describe("placeRemovals", () => {
       expect(here[0]?.owned, String(context)).toBe(true);
       expect(around(context)[0]!.lines[row]?.newNumber, String(context)).toBe(23);
     }
+  });
+
+  it("gives a hunk joined from two by more context the removals of both", () => {
+    const items = [item("a", place(R(11), R(10))), item("b", place(R(21), R(20)))];
+    const lines = (from: number, to: number): DiffLine[] =>
+      Array.from({ length: to - from + 1 }, (_, i) =>
+        (from + i) % 10 === 0 ? add(from + i) : ctx(from + i, from + i),
+      );
+    const apart = placeRemovals(
+      [hunk(8, 8, lines(8, 12)), hunk(18, 18, lines(18, 22))],
+      FILE,
+      items,
+    );
+    expect([0, 1].map((at) => ids(ownedSpots(apart, at)))).toEqual([["a"], ["b"]]);
+    const joined = placeRemovals([hunk(1, 1, lines(1, 29))], FILE, items);
+    expect(ids(ownedSpots(joined, 0))).toEqual(["a", "b"]);
   });
 
   it("shares one spot between removals of one place and owner, and no others", () => {

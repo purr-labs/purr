@@ -17,14 +17,17 @@ import type { DiffHunk, RemovalItem, RemovedTextPayload } from "@purr/api-types"
 
 import {
   allSpots,
+  linesLeft,
   NO_REMOVALS,
   placeRemovals,
   removalRowsSignature,
   removedLineKey,
+  removedLinesText,
   type FileRemovals,
   type RemovalRow,
   type ShownSpot,
 } from "../lib/removals.ts";
+import { setSpotReviewed } from "../actions.ts";
 import { MoveLaneAcross } from "./MoveLaneCell.tsx";
 import { lineHtml } from "../lib/useBlobHighlight.ts";
 import { useRemovedTexts, useSession } from "../queries.ts";
@@ -103,6 +106,8 @@ export interface RemovalsView {
   rows: string;
   textOf: (item: RemovalItem) => RemovedTextPayload | null;
   readAgain: (spot: ShownSpot) => void;
+  /** The pane whose table this is, for its ticks. */
+  panelId: string | undefined;
   /** The spot toggled from its focused button: drawn again in another chunk, it takes it back. */
   toggled: RefObject<string | null>;
 }
@@ -114,6 +119,7 @@ const NOTHING_REMOVED: RemovalsView = {
   rows: "",
   textOf: () => null,
   readAgain: () => {},
+  panelId: undefined,
   toggled: { current: null },
 };
 
@@ -126,6 +132,7 @@ export const useRemovalsView = (
   { fileId, items }: { fileId: string; items: readonly RemovalItem[] },
   open: ReadonlySet<string>,
   { failed, textOf, readAgain }: ReturnType<typeof useOpenRemovals>,
+  panelId: string | undefined,
 ): RemovalsView => {
   const toggled = useRef<string | null>(null);
   const placed = useMemo(() => placeRemovals(hunks, fileId, items), [hunks, fileId, items]);
@@ -140,9 +147,10 @@ export const useRemovalsView = (
             rows: removalRowsSignature(placed, open),
             textOf,
             readAgain,
+            panelId,
             toggled,
           },
-    [placed, open, failed, textOf, readAgain],
+    [placed, open, failed, textOf, readAgain, panelId],
   );
 };
 
@@ -161,12 +169,14 @@ const removedSentence = (lines: number): string =>
 
 const SpotRow = ({
   spot,
+  path,
   columns: { code, rest },
 }: {
   spot: ShownSpot;
+  path: string;
   columns: RemovalColumns;
 }): ReactNode => {
-  const { open, failed, readAgain, toggled } = useContext(RemovalsContext);
+  const { open, failed, readAgain, toggled, panelId } = useContext(RemovalsContext);
   const wanted = useUi((state) => state.openRemovals.has(spot.key));
   const isOpen = open.has(spot.key);
   const button = useRef<HTMLButtonElement>(null);
@@ -175,13 +185,33 @@ const SpotRow = ({
     if (toggled.current !== spot.key) return;
     if (document.activeElement === document.body) button.current?.focus({ preventScroll: true });
   }, [spot.key, toggled]);
-  const left = spot.removals.reduce((sum, { place }) => sum + place.left, 0);
+  const left = linesLeft(spot);
+  const label = `Mark ${removedLinesText(left)} reviewed`;
+  const isPartlyDone = spot.removals.some(({ item }) => item.left < item.count);
   const Chevron = isOpen ? ChevronDown : ChevronRight;
   // It starts where the code does.
   const before = code.indexOf("code");
   return (
     <tr className="removal-spot" data-removal-key={spot.key}>
-      {before > 0 && <td colSpan={before} />}
+      {before > 0 && (
+        <td colSpan={before}>
+          {/* One near a changed line goes with that line's hunk. */}
+          {!spot.owned && (
+            <input
+              type="checkbox"
+              className="hunk-check"
+              aria-label={label}
+              title={label}
+              checked={false}
+              ref={(el) => {
+                if (el) el.indeterminate = isPartlyDone;
+              }}
+              // A refusal has said why already (`batchSetMarks`).
+              onChange={() => void setSpotReviewed(path, spot, panelId).catch(() => {})}
+            />
+          )}
+        </td>
+      )}
       <td colSpan={code.length - before + rest.length}>
         <div className="removal-spot-line">
           <button
@@ -313,7 +343,7 @@ export const RemovalTableRow = memo(function RemovalTableRow({
   columns: RemovalColumns;
 }): ReactNode {
   return row.kind === "spot" ? (
-    <SpotRow spot={row.spot} columns={columns} />
+    <SpotRow spot={row.spot} path={path} columns={columns} />
   ) : (
     <RemovedLineRow row={row} boundary={boundary} path={path} columns={columns} />
   );
