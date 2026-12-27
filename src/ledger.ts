@@ -87,7 +87,10 @@ export interface Stamp {
 export class PublishInsideReadError extends Error {}
 
 export interface Ledger {
-  /** The change's `changeKey`: the same key as `reviewKey`. */
+  /**
+   * The `changeKey` of the change as it was acquired: a PR keeps it when its repository is
+   * renamed. A session's `reviewKey` is this key.
+   */
   readonly key: ChangeKey;
   /** The change as errors and logs name it (`changeName`), never its key. */
   readonly name: string;

@@ -54,7 +54,7 @@ import type { DiffFileInput, ScopeArg, SideChange } from "./marks.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
 import * as review from "./review.ts";
 import type { GitHubSession, Session } from "./review.ts";
-import { changeKey, type ChangeKey } from "./providers/dispatch.ts";
+import type { ChangeKey } from "./providers/dispatch.ts";
 import type { RecordFields } from "./ledger.ts";
 import {
   prepareTransaction,
@@ -126,11 +126,12 @@ export interface ReviewWriteResult {
 }
 
 /**
- * The key Undo transactions and the write lane are held under: one per change, stable across
- * session rebuilds, and the key its ledger publishes Undo under (`changeKey`), so a local change
- * and a GitHub PR showing the same owner, repo and number never share one.
+ * The key Undo transactions and the write lane are held under: its ledger's, which publishes Undo
+ * under it. One per change, so a local change and a GitHub PR showing the same owner, repo and
+ * number never share one, and stable across session rebuilds: a rebuild that finds the PR's
+ * repository renamed changes `session.repo`, never the ledger.
  */
-export const reviewKey = (session: Session): ChangeKey => changeKey(review.eventChangeOf(session));
+export const reviewKey = (session: Session): ChangeKey => session.ledger.key;
 
 /**
  * What `session`'s owed-Viewed record is kept under, in memory and as its file's stem: the
