@@ -110,6 +110,11 @@ export interface ReviewWrite {
   /** Items of the changed-since signal to review (head scope only), as they were shown. */
   items?: ItemWrite[];
   /**
+   * File checks cover the files' lines and leave their changed-since items standing. The Viewed
+   * import sets it: GitHub never showed the reviewer what a push removed.
+   */
+  keepsRemovals?: true;
+  /**
    * Default true. A background write (the Viewed import) passes false: it
    * pushes no Undo entry, so it never takes the reviewer's Undo away (though
    * touching records an entry added makes that entry unsafe, which
@@ -971,7 +976,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       const path = pathOf(file);
       const newBlob = file.blob ?? store.ABSENT_BLOB;
       const obs = entry.reviewed ? getFileObs(file) : null;
-      if (entry.reviewed && scope.kind === "head") {
+      if (entry.reviewed && scope.kind === "head" && !write.keepsRemovals) {
         acknowledging.push({ file, target, identityAt, obs });
       }
       if (isLineless(file)) {

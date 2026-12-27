@@ -28,7 +28,8 @@ import { importViewedStates, syncViewed, type Session } from "../src/review.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyReviewWrite } from "../src/reviewWrites.ts";
-import { fileReviewedAt } from "../src/coverage.ts";
+import { fileReviewedAt, scopeCoverage } from "../src/coverage.ts";
+import { setup, signalOf } from "./helpers/sinceReview.ts";
 import * as store from "../src/state.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { builtIdentityKey } from "./helpers/builtKeys.ts";
@@ -2052,4 +2053,56 @@ void test("a confirmed identity's successful push touches no owed-sync file", as
     },
   );
   assert.deepEqual(accessed, ["read", "write"]);
+});
+
+/** Reviewed at one push, with a line of it removed by the next, and Viewed on GitHub. */
+const viewedWithRemoval = async (t: TestContext, name: string) => {
+  const pr = setup(t, `purr-viewed-${name}-`);
+  const base = pr.commit({ o: "o\n" }, "base");
+  const a = pr.commit({ f: "one\ntwo\nthree\n" });
+  await pr.check(pr.at([base, a]), "f");
+  const s = pr.at([base, a, pr.commit({ f: "one\nthree\nfour\n" })]);
+  const gh = fakeGitHub(t);
+  s.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  };
+  gh.respondAlways(
+    "viewerViewedState",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "f", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      },
+    }),
+  );
+  return { pr, s, gh };
+};
+
+void test("a file GitHub calls Viewed is imported, and its removal still stands", async (t) => {
+  const { s } = await viewedWithRemoval(t, "keeps");
+  const [entry] = (await signalOf(s)).entries;
+  assert.equal(entry!.items[0]!.firstLine, "two");
+  await importViewedStates(s);
+  const covered = (await scopeCoverage(s, undefined, "shown")).get("f");
+  assert.deepEqual([covered?.reviewed, covered?.covered], [false, 3]);
+  assert.deepEqual((await signalOf(s)).entries, [entry]);
+});
+
+void test("opening the PR again imports nothing more and tells GitHub nothing", async (t) => {
+  const { pr, s, gh } = await viewedWithRemoval(t, "again");
+  await importViewedStates(s);
+  const { marks, names } = pr.state;
+  await importViewedStates(s);
+  assert.equal(pr.state.marks, marks);
+  assert.equal(pr.state.names, names);
+  assert.ok(!gh.requests().some((r) => JSON.stringify(r).includes("FileAsViewed")));
 });

@@ -915,7 +915,7 @@ void test("§6 test 25: Association survives editing: partial uncheck splits rec
   assert.equal(s.state.marks[0]!.nameId, obs2Id);
 });
 
-void test("changed-since-noise §6 test 8: Viewed import acknowledges a blocked file's entry, with no Undo", async (t) => {
+void test("changed-since-noise §6 test 8: Viewed import leaves a blocked file's entry standing, with no Undo", async (t) => {
   resetUndo();
   const prev = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = tmpDir(t, "purr-noise-8-");
@@ -971,6 +971,6 @@ void test("changed-since-noise §6 test 8: Viewed import acknowledges a blocked 
     }),
   );
   await importViewedStates(s2);
-  assert.equal((await changedSinceReview(s2)).entries.length, 0);
+  assert.equal((await changedSinceReview(s2)).entries.length, 1);
   assert.equal(stackDepth(reviewKey(s2)), depth);
 });
