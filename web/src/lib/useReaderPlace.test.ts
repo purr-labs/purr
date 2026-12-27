@@ -845,12 +845,32 @@ describe("useReaderPlace", () => {
       };
       const hunks: DiffHunk[] = [{ header: "", oldStart: 20, newStart: 20, lines: [line] }];
       act(() => result.current.hold(LAYOUT_CORRECTION_MS));
-      expect(result.current.holdNearest("src/a.ts", hunks)).toBe("RIGHT:20");
+      expect(result.current.holdNearest("src/a.ts", { hunks, removals: NO_REMOVALS })).toBe(
+        "RIGHT:20",
+      );
       dockTo(300);
       expect(result.current.placeRef.current?.anchors.at(-1)).toMatchObject({
         key: "RIGHT:20",
         offsetTop: 0,
       });
+    });
+
+    it("keeps the lines by their new numbers when a push comes and the dock then opens", () => {
+      useUi.setState({ focusLine: "RIGHT:52", activeCommit: null });
+      const { result, dockTo } = layOut(1000);
+      const numbers = (): number[] =>
+        result.current.placeRef.current!.anchors.map(({ key }) => Number(key.split(":")[1]));
+      const shown = numbers();
+      act(() => {
+        result.current.hold(LAYOUT_CORRECTION_MS);
+        result.current.holdNearest("src/a.ts", { hunks: [], removals: NO_REMOVALS }, (key) => ({
+          key: `RIGHT:${Number(key.split(":")[1]) + 1}`,
+          isSame: true,
+        }));
+      });
+      dockTo(300);
+      expect(numbers()).toEqual(shown.slice(0, numbers().length).map((line) => line + 1));
+      expect(result.current.placeRef.current?.focusLine).toBe("RIGHT:53");
     });
 
     it("gives back what closing took from a document shorter than the pane", () => {

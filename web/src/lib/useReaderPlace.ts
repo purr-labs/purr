@@ -895,21 +895,26 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       }
       const place = restoreRef.current ? null : placeHere();
       if (!place) return null;
-      const followed = rowNow ? followRows(place, path, rowNow) : place;
+      const follow = (held: HeldPlace): HeldPlace =>
+        rowNow ? followRows(held, path, rowNow) : held;
+      const followed = follow(place);
       const isHeld = followed.anchors !== place.anchors;
       const nearest = isHeld ? null : nearestLeft(followed, path, drawn.hunks);
+      // Also when the dock changes the pane's height before the rows are laid out.
+      const uncut = uncutRef.current;
+      if (uncut) {
+        let held = follow(uncut.place);
+        if (nearest) {
+          const anchor = { ...nearest, offsetTop: nearest.offsetTop - uncut.shift };
+          held = { ...held, anchors: [...held.anchors, anchor] };
+        }
+        uncutRef.current = { ...uncut, place: held };
+      }
       if (followed === place && !nearest) return null;
       // Last: a row spliced in around a thread is in no diff's rows, and may still be drawn.
       placeRef.current = nearest
         ? { ...followed, anchors: [...followed.anchors, nearest] }
         : followed;
-      // Also when the dock changes the pane's height before the rows are laid out.
-      const uncut = uncutRef.current;
-      if (uncut && nearest) {
-        const anchor = { ...nearest, offsetTop: nearest.offsetTop - uncut.shift };
-        const anchors = [...uncut.place.anchors, anchor];
-        uncutRef.current = { ...uncut, place: { ...uncut.place, anchors } };
-      }
       panelAnchors.set(memoryKey, placeRef.current);
       return nearest?.key ?? (isHeld ? placeRowIn(followed, path, path) : null);
     },
