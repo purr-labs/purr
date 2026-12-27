@@ -380,8 +380,8 @@ export interface PrSnapshot {
    */
   loadedLargeDiffs: ReadonlySet<string>;
   /**
-   * The spots of code a later push took away whose lines are shown, by row key
-   * (`lib/removals.ts`). Session UI state per tab: they start folded.
+   * The removals whose lines are shown, by item id: where they stand, and so their rows' keys,
+   * changes with a push (`lib/removals.ts`). Session UI state per tab: they start folded.
    */
   openRemovals: ReadonlySet<string>;
   /**
@@ -3262,11 +3262,15 @@ export const loadLargeDiff = (path: string): void => {
   });
 };
 
-/** Opens or folds the lines of a spot of removed code (`lib/removals.ts`'s `spotKey`). */
-export const toggleRemoval = (key: string): void => {
+/** Opens or folds the removals `ids` of one spot, which share a folded line (`isSpotOpen`). */
+export const toggleRemoval = (ids: readonly string[]): void => {
   useUi.setState(({ openRemovals }) => {
     const next = new Set(openRemovals);
-    if (!next.delete(key)) next.add(key);
+    const isOpen = ids.some((id) => next.has(id));
+    for (const id of ids) {
+      if (isOpen) next.delete(id);
+      else next.add(id);
+    }
     return { openRemovals: next };
   });
 };

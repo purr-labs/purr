@@ -164,6 +164,10 @@ export const spotCount = (items: readonly RemovalItem[]): number =>
 export const ownedSpots = ({ inHunk }: FileRemovals, hunk: number): ShownSpot[] =>
   [...(inHunk.get(hunk)?.values() ?? [])].flat().filter(({ owned }) => owned);
 
+/** Whether the reader opened `spot`: any of its removals, so one that joins it opens with it. */
+export const isSpotOpen = ({ removals }: ShownSpot, openIds: ReadonlySet<string>): boolean =>
+  removals.some(({ item }) => openIds.has(item.id));
+
 /** How many lines `spot` still has to review. */
 export const linesLeft = ({ removals }: ShownSpot): number =>
   removals.reduce((sum, { place }) => sum + place.left, 0);

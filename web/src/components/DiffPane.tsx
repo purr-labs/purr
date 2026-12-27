@@ -3751,29 +3751,38 @@ const DocumentRoot = ({ children }: { children: ReactNode }): ReactNode => {
 export const RowModelHold = ({
   document,
   path,
+  base,
   hunks,
   onHeld,
 }: {
   /** Which document the rows are of (scope and file): a new one starts afresh. */
   document: string;
   path: string;
+  /** The blob on the old side, whose lines say which row is which after a push. */
+  base: string | null;
   hunks: readonly DiffHunk[];
-  /** The row to mount, held now that none of those on screen are left; null for none. */
+  /** The row to mount: held under another number, or now that none of those on screen are left. */
   onHeld: (key: string | null) => void;
 }): null => {
   const reader = useContext(ReaderPlaceContext);
   const code = useMemo(() => rowModelSignature(hunks), [hunks]);
   // The rows removals add among the code's change the model as its own do.
-  const { rows: removals } = useContext(RemovalsContext);
-  const model = removals === "" ? code : `${code}\n${removals}`;
-  const shown = useRef<{ document: string; model: string } | null>(null);
+  const { rows: removalRows, placed: removals } = useContext(RemovalsContext);
+  const model = removalRows === "" ? code : `${code}\n${removalRows}`;
+  const shown = useRef<{
+    document: string;
+    model: string;
+    base: string | null;
+    hunks: readonly DiffHunk[];
+  } | null>(null);
   useLayoutEffect(() => {
     const before = shown.current;
-    shown.current = { document, model };
+    shown.current = { document, model, base, hunks };
     if (!reader || (before?.document === document && before.model === model)) return;
-    onHeld(reader.holdNearest(path, hunks));
+    const isSameBase = before?.document === document && before.base === base;
+    onHeld(reader.holdNearest(path, { hunks, removals }, isSameBase ? before.hunks : undefined));
     if (before?.document === document) reader.rowsChanged();
-  }, [document, model, reader, path, hunks, onHeld]);
+  }, [document, model, reader, path, base, hunks, removals, onHeld]);
   return null;
 };
 
@@ -9336,6 +9345,7 @@ const DiffFileContent = ({
                   <RowModelHold
                     document={`${scope} ${path}`}
                     path={path}
+                    base={shown.oldBlob}
                     hunks={shown.hunks}
                     onHeld={setHeldRow}
                   />

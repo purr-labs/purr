@@ -1,9 +1,11 @@
 import { prApiPath } from "@purr/api-types";
 import { useCallback, useMemo } from "react";
 import {
+  hashKey,
   useQueries,
   useQueryClient,
   type DefaultError,
+  type QueryKey,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { PrLocated, RemovalItem, RemovedTextPayload } from "@purr/api-types";
@@ -44,6 +46,13 @@ const NO_ITEMS: Record<string, RemovedTextState> = {};
 const stateKey = ({ id, version }: Pick<RemovalItem, "id" | "version">): string =>
   `${id}\0${version}`;
 
+/** Whether `key` is the text of `item`, as any snapshot of `pr` has it. */
+const isTextOf = (
+  pr: PrLocated,
+  { id, version }: Pick<RemovalItem, "id" | "version">,
+  key: QueryKey,
+): boolean => hashKey(key) === hashKey(removedTextKey(pr, String(key[3]), id, version));
+
 /** What each of `items` said, and a way to read the ones that failed again. */
 export const useRemovedTexts = (
   items: readonly RemovalItem[],
@@ -58,8 +67,17 @@ export const useRemovedTexts = (
     () =>
       pr === null || snapshotId === undefined
         ? []
-        : items.map((item) => removedTextQuery(pr, snapshotId, item)),
-    [items, pr?.locator, snapshotId],
+        : items.map((item) => ({
+            ...removedTextQuery(pr, snapshotId, item),
+            // An item's version says what it holds, so the text from before a push stands in.
+            placeholderData: () =>
+              client
+                .getQueriesData<RemovedTextPayload>({
+                  predicate: ({ queryKey }) => isTextOf(pr, item, queryKey),
+                })
+                .find(([, data]) => data !== undefined)?.[1],
+          })),
+    [items, pr?.locator, snapshotId, client],
   );
   const combine = useCallback(
     (results: UseQueryResult<RemovedTextPayload>[]) => {

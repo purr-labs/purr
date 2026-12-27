@@ -11,6 +11,8 @@ export type PlaceCommand =
   | "align"
   /** Scroll the pane back to `PlaceState.heldTop`. */
   | "hold-position"
+  /** Align before the next paint: the frames after it run until the place stays put. */
+  | "align-next-frame"
   | "centre-focus"
   | "none"
   /** A Back/Forward restore holds its anchor where it was asked (spec 2026-10-05 §3.7). */
@@ -271,10 +273,12 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
       // No place yet: nothing to hold, and no focused line to jump to either.
       if (!state.hasPlace) return none(state);
       const until = Math.max(state.session?.until ?? 0, now + event.windowMs);
-      // An open session already aligns as the layout changes.
+      // An open session aligns when the content's height changes. It may not have: a push can take
+      // as many rows from below the reader as it adds above. The frame does it, once for however
+      // many files' rows changed.
       return {
         state: { ...state, session: { until } },
-        command: state.session !== null ? "none" : "align",
+        command: state.session !== null ? "align-next-frame" : "align",
       };
     }
     case "gesture":

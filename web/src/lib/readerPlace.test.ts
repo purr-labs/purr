@@ -253,7 +253,7 @@ describe("readerPlace", () => {
     expect(nowhere.state.session).toBeNull();
   });
 
-  it("a row-model change inside a session renews it without aligning again (the session aligns as layout changes)", () => {
+  it("a row-model change inside a session renews it and aligns at the next frame (a change of equal height resizes nothing)", () => {
     const { state, commands } = run(
       [
         [{ kind: "intent", windowMs: 600 }, 0],
@@ -261,7 +261,7 @@ describe("readerPlace", () => {
       ],
       placed,
     );
-    expect(commands).toEqual(["align", "none"]);
+    expect(commands).toEqual(["align", "align-next-frame"]);
     expect(state.session).toEqual({ until: 1100 });
   });
 

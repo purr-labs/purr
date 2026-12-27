@@ -35,6 +35,7 @@ import {
   makeThread,
   resetUi,
 } from "../test/fixtures.tsx";
+import type { DrawnRows } from "../lib/nearestPlace.ts";
 import { DiffPane, ReaderPlaceContext, RowModelHold } from "./DiffPane.tsx";
 
 const PATH = "src/widget.ts";
@@ -323,23 +324,32 @@ describe("RowModelHold: a session only when the code-row model changes", () => {
   it("opens no session on the first rows, on a re-render, or on an equal model; one on a change", () => {
     let sessions = 0;
     const lookedAt: number[] = [];
+    const seen: (number | undefined)[] = [];
     const reader = {
       hold: () => {},
       extend: () => {},
       rowsChanged: () => {
         sessions += 1;
       },
-      holdNearest: (_path: string, model: readonly DiffHunk[]) => {
+      holdNearest: (_path: string, { hunks: model }: DrawnRows, before?: readonly DiffHunk[]) => {
         lookedAt.push(model[0]!.lines.length);
+        seen.push(before?.[0]!.lines.length);
         return null;
       },
     };
     const holding = (
       model: ReturnType<typeof hunks>,
       document = "head src/widget.ts",
+      base = "base-blob",
     ): ReactElement => (
       <ReaderPlaceContext.Provider value={reader}>
-        <RowModelHold document={document} path="src/widget.ts" hunks={model} onHeld={() => {}} />
+        <RowModelHold
+          document={document}
+          path="src/widget.ts"
+          base={base}
+          hunks={model}
+          onHeld={() => {}}
+        />
       </ReaderPlaceContext.Provider>
     );
     const view = render(holding(hunks(129)));
@@ -356,5 +366,9 @@ describe("RowModelHold: a session only when the code-row model changes", () => {
     expect(sessions).toBe(1);
     // Rows that are new to the reader, however they came, may lack those they were on.
     expect(lookedAt).toEqual([100, 106, 111]);
+    // What they were on is known by the base's lines, so only against the same base.
+    view.rerender(holding(hunks(141), "head src/other.ts"));
+    view.rerender(holding(hunks(142), "head src/other.ts", "another-base"));
+    expect(seen).toEqual([undefined, 100, undefined, 111, undefined]);
   });
 });

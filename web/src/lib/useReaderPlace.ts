@@ -20,10 +20,11 @@ import { ackRequest, cancelNav } from "../navTransaction.ts";
 import { useUi, type RestoreIntent } from "../store.ts";
 import type { RestoreAnchor } from "./visitList.ts";
 import { cssEscape } from "./cssEscape.ts";
-import { nearestLeft } from "./nearestPlace.ts";
+import { followRows, nearestLeft, type DrawnRows } from "./nearestPlace.ts";
 import {
   captureContextAnchors,
   panelAnchors,
+  placeRowIn,
   queryLineElement,
   scrollMemory,
   STICKY_TOLERANCE_PX,
@@ -175,10 +176,12 @@ export interface ReaderPlace {
    */
   rowsChanged: () => void;
   /**
-   * `path` now draws `hunks`: where that leaves none of the rows that were on screen, the nearest
-   * one is held for them (`nearestLeft`). Its key, to be mounted, else null.
+   * `path` now draws `drawn`, after `before` (against the same base) if the reader saw it: their
+   * rows are held under the names a push gave them (`followRows`), and where none of those on
+   * screen are left, the nearest one is held for them (`nearestLeft`). The key to be mounted, for
+   * a row held under a new name, else null.
    */
-  holdNearest: (path: string, hunks: readonly DiffHunk[]) => string | null;
+  holdNearest: (path: string, drawn: DrawnRows, before?: readonly DiffHunk[]) => string | null;
   /** Rows took a placeholder's place: a place read before they were there may name none of them. */
   rowsMounted: () => void;
   /** The last intent re-fetches data; align when it lands, even after the window. */
@@ -680,6 +683,8 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         }
       } else if (command === "hold-position") {
         holdPosition(event.kind === "viewport-resized" && event.withContent);
+      } else if (command === "align-next-frame") {
+        runLoop();
       } else if (command === "centre-focus") {
         centreFocus();
       }
@@ -880,12 +885,19 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     [],
   );
   const holdNearest = useCallback(
-    (path: string, hunks: readonly DiffHunk[]): string | null => {
-      const place = restoreRef.current ? null : placeHere();
-      const nearest = place && nearestLeft(place, path, hunks);
-      if (!place || !nearest) return null;
+    (path: string, drawn: DrawnRows, before?: readonly DiffHunk[]): string | null => {
+      const seen = restoreRef.current ? null : placeHere();
+      if (!seen) return null;
+      const followed = before ? followRows(seen, path, before, drawn) : seen;
+      if (followed !== seen) {
+        placeRef.current = followed;
+        panelAnchors.set(memoryKey, followed);
+        return placeRowIn(followed, path, path);
+      }
+      const nearest = nearestLeft(seen, path, drawn.hunks);
+      if (!nearest) return null;
       // Last: a row spliced in around a thread is in no diff's rows, and may still be drawn.
-      placeRef.current = { ...place, anchors: [...place.anchors, nearest] };
+      placeRef.current = { ...seen, anchors: [...seen.anchors, nearest] };
       // Also when the dock changes the pane's height before the rows are laid out.
       const uncut = uncutRef.current;
       if (uncut) {

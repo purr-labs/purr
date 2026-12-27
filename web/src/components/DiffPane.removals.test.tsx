@@ -511,6 +511,66 @@ describe("removed lines", () => {
     expect(await drawnAnew(false)).toBe(document.body);
   });
 
+  it("stay open when a push moves them, joined by one it adds beside them", async () => {
+    await open([removal("four", 4, above(14, 15)), removal("shut", 2, above(103, 100))]);
+    await click(heads()[0]!);
+    expect(removedLines()).toHaveLength(4);
+    held = [];
+    items = [
+      removal("four", 4, above(13)),
+      removal("new", 1, above(13)),
+      removal("shut", 2, above(102)),
+    ];
+    const pushed = { ...sessionWith(items), snapshotId: "after-the-push" };
+    act(() => {
+      client.setQueryData(diffKey(fixtureRef, "after-the-push", "head", PATH, 3, true), DIFF);
+      client.setQueryData(sessionKey(fixtureRef), pushed);
+    });
+    await frames(6);
+    await act(async () => {
+      for (const go of held ?? []) go();
+      await Promise.resolve();
+    });
+    await frames(4);
+    expect(heads().map((head) => head.getAttribute("aria-expanded"))).toEqual(["true", "false"]);
+    expect(removedLines()).toEqual([1, 2, 3, 4].map((n) => `four says ${n}`).concat("new says 1"));
+    await click(heads()[0]!);
+    expect(removedLines()).toEqual([]);
+  });
+
+  it("wait for their text when a push adds lines to one", async () => {
+    await open([removal("four", 4, above(14, 15))]);
+    await click(heads()[0]!);
+    held = [];
+    items = [removal("four", 5, above(14, 15), { version: "four-v2" })];
+    act(() => void client.setQueryData(sessionKey(fixtureRef), sessionWith(items)));
+    await frames(6);
+    expect(removedLines()).toEqual([]);
+    await act(async () => {
+      for (const go of held ?? []) go();
+      await Promise.resolve();
+    });
+    await frames(4);
+    expect(removedLines()).toHaveLength(5);
+  });
+
+  it("show what is known of them while a push has them read again", async () => {
+    await open([removal("four", 4, above(14, 15))]);
+    await click(heads()[0]!);
+    held = [];
+    items = [removal("four", 4, above(13))];
+    const pushed = { ...sessionWith(items), snapshotId: "after-the-push" };
+    act(() => {
+      client.setQueryData(diffKey(fixtureRef, "after-the-push", "head", PATH, 3, true), DIFF);
+      client.setQueryData(sessionKey(fixtureRef), pushed);
+    });
+    for (let i = 0; i < 6; i++) {
+      await frames(1);
+      expect(removedLines()).toHaveLength(4);
+    }
+    expect(heads()[0]!.closest("tr")!.parentElement!.textContent).toContain("four says 4");
+  });
+
   it("do not break a run of lines last changed by one commit", async () => {
     const session = sessionWith([]);
     await open([removal("four", 4, above(14, 15))]);
@@ -636,7 +696,7 @@ describe("removed lines", () => {
     fireEvent.change(box, { target: { value: "half a thought" } });
     act(() => box.focus());
     // Opened without a click, which would take the focus itself.
-    act(() => toggleRemoval(heads()[0]!.closest("tr")!.dataset.removalKey!));
+    act(() => toggleRemoval(["four"]));
     await frames(6);
     expect(removedLines()).toHaveLength(4);
     expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("half a thought");
@@ -647,11 +707,10 @@ describe("removed lines", () => {
 describe("the reader's line", () => {
   it("holds when a removal above it opens and folds", async () => {
     await open([removal("many", 100, above(62))]);
-    const key = heads()[0]!.closest("tr")!.dataset.removalKey!;
     await readAt(rowAt(90), 40);
     const before = topOf(rowAt(90));
     for (const lines of [100, 0]) {
-      act(() => toggleRemoval(key));
+      act(() => toggleRemoval(["many"]));
       await frames(8);
       expect(removedLines()).toHaveLength(lines);
       expect(topOf(rowAt(90)) - before).toBe(0);
@@ -680,12 +739,84 @@ describe("the reader's line", () => {
     }
   });
 
+  // A push that takes a line above it gives its number to the next one.
+  it.each(["the first on screen", "in focus"])("holds by what it is when it is %s", async (how) => {
+    const [file] = DIFF.files;
+    /** `DIFF` with a line added after 65, or as a push leaves it without that. */
+    const diffAt = (isPushed: boolean): DiffResponse => ({
+      ...DIFF,
+      files: [
+        {
+          ...file!,
+          hunks: file!.hunks.map((hunk, at) =>
+            at === 0
+              ? hunk
+              : {
+                  ...hunk,
+                  lines: hunk.lines.flatMap((line): DiffLine[] => {
+                    const now =
+                      line.newNumber === null || line.newNumber <= 65 || isPushed
+                        ? line
+                        : { ...line, newNumber: line.newNumber + 1 };
+                    return line.newNumber === 65 && !isPushed
+                      ? [now, { type: "add", oldNumber: null, newNumber: 66, text: "kept" }]
+                      : [now];
+                  }),
+                },
+          ),
+        },
+      ],
+    });
+    const rowSaying = (text: string): Element =>
+      [...pane.querySelectorAll("tr[data-right-key]")].find((row) =>
+        row.querySelector("td.code")!.textContent.trim().endsWith(text),
+      )!;
+    await open([], "head", { diff: diffAt(false) });
+    await readAt(rowSaying("line 90"), 0);
+    const reading = rowSaying(how === "in focus" ? "line 95" : "line 90");
+    if (how === "in focus") {
+      act(() => useUi.setState({ focusLine: "RIGHT:96" }));
+      await frames(3);
+    }
+    const before = topOf(reading);
+    items = [removal("kept", 1, above(66))];
+    act(() => {
+      client.setQueryData(
+        diffKey(fixtureRef, "after-the-push", "head", PATH, 3, true),
+        diffAt(true),
+      );
+      client.setQueryData(sessionKey(fixtureRef), {
+        ...sessionWith(items),
+        snapshotId: "after-the-push",
+      });
+    });
+    await frames(8);
+    expect(heads()).toHaveLength(1);
+    expect(topOf(rowSaying(how === "in focus" ? "line 95" : "line 90")) - before).toBe(0);
+  });
+
+  it("holds inside an open removal when a push moves it", async () => {
+    // Long enough that no line of the diff is on screen; one above it goes as the push comes.
+    await open([removal("x", 1, above(62)), removal("many", 100, above(70))]);
+    await click(heads()[1]!);
+    const lineSaying = (text: string): Element =>
+      [...pane.querySelectorAll("tr[data-removed-line]")].find((row) =>
+        row.textContent.endsWith(text),
+      )!;
+    await readAt(lineSaying("many says 40"), 40);
+    const before = topOf(lineSaying("many says 40"));
+    items = [removal("many", 100, above(69))];
+    act(() => void client.setQueryData(sessionKey(fixtureRef), sessionWith(items)));
+    await frames(8);
+    expect(heads()).toHaveLength(1);
+    expect(topOf(lineSaying("many says 40")) - before).toBe(0);
+  });
+
   it("is not moved under a scrolling reader: the lines wait for it to end", async () => {
     await open([removal("many", 100, above(62))]);
-    const key = heads()[0]!.closest("tr")!.dataset.removalKey!;
     await readAt(rowAt(90), 40);
     held = [];
-    act(() => toggleRemoval(key));
+    act(() => toggleRemoval(["many"]));
     await frames(2);
     act(() => setGestureActiveForTesting(true));
     await act(async () => {

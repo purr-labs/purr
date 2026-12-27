@@ -2362,7 +2362,7 @@ const standingDetail = (summary: ReviewSummary, path: string): string => {
   return `${plural(lines, "line", "lines")} changed since your review`;
 };
 
-/** `marked`, naming the removed lines a check covered: All changes does not show them. */
+/** `marked`, naming the removed lines a check covered: they may be folded, or not shown. */
 const withRemovedLines = (marked: string, removedLines: number): string =>
   removedLines > 0 ? `${marked}, including ${removedLinesText(removedLines)}` : marked;
 

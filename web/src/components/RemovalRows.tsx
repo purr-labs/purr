@@ -18,6 +18,7 @@ import type { DiffHunk, RemovalItem, RemovedTextPayload } from "@purr/api-types"
 
 import {
   allSpots,
+  isSpotOpen,
   linesLeft,
   NO_REMOVALS,
   placeRemovals,
@@ -119,7 +120,10 @@ export const useOpenRemovals = (
   const openKeys = useUi((state) =>
     spots.length === 0 || state.openRemovals.size === 0
       ? ""
-      : spots.flatMap(({ key }) => (state.openRemovals.has(key) ? [key] : [])).join("\0"),
+      : spots
+          .filter((spot) => isSpotOpen(spot, state.openRemovals))
+          .map(({ key }) => key)
+          .join("\0"),
   );
   const opened = useMemo(() => {
     const keys = new Set(openKeys.split("\0"));
@@ -244,7 +248,7 @@ const SpotRow = ({
   columns: RemovalColumns;
 }): ReactNode => {
   const { open, failed, readAgain, toggled, panelId } = useContext(RemovalsContext);
-  const wanted = useUi((state) => state.openRemovals.has(spot.key));
+  const wanted = useUi((state) => isSpotOpen(spot, state.openRemovals));
   const isOpen = open.has(spot.key);
   const focus = useRowFocus(spot.key);
   const button = useRef<HTMLButtonElement>(null);
@@ -296,7 +300,7 @@ const SpotRow = ({
               // Not every browser focuses a button that is clicked.
               if (document.activeElement === button.current) toggled.current = spot.key;
               focusOnRow(spot.key, path, panelId);
-              toggleRemoval(spot.key);
+              toggleRemoval(spot.removals.map(({ item }) => item.id));
             }}
             onBlur={() => {
               toggled.current = null;

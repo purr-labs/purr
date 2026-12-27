@@ -1237,6 +1237,40 @@ describe("useReaderPlace", () => {
     expect(result.current.placeRef.current).toBeNull();
   });
 
+  it("holds the line being read through two row changes in a row, the second of equal height", async () => {
+    const pane = document.createElement("div");
+    document.body.append(pane);
+    pane.innerHTML = `<table><tbody><tr data-right-key="RIGHT:7"><td>7</td></tr></tbody></table>`;
+    let above = 300;
+    let scrollTop = 200;
+    Object.defineProperty(pane, "scrollTop", {
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 500));
+    vi.spyOn(pane.querySelector("tr")!, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, above - scrollTop, 600, 20),
+    );
+    const frames = (count: number) =>
+      act(async () => {
+        for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
+      });
+    const { result } = renderReaderPlace({ container: { current: pane } });
+    act(() => result.current.onScroll(200));
+    above += 20;
+    act(() => result.current.rowsChanged());
+    expect(scrollTop).toBe(220);
+    await frames(8);
+    // Rows go from below the line to above it: the pane is as high as it was.
+    above += 40;
+    act(() => result.current.rowsChanged());
+    await frames(1);
+    expect(scrollTop).toBe(260);
+    pane.remove();
+  });
+
   it("release calls off a restore it ends, with its navigation (no gesture)", () => {
     const onGesture = vi.fn();
     const memoryKey = `mem-${Math.random()}`;
