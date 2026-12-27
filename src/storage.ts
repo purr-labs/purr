@@ -45,6 +45,7 @@ import {
   type CloneId,
   type ClonePlace,
 } from "./cloneLayout.ts";
+import { cloneHistoryOf } from "./git.ts";
 import { cacheDir, isEmptyDir } from "./sessions.ts";
 import { stateDir, listAllSessions } from "./state.ts";
 import type { SessionSummary } from "./state.ts";
@@ -1023,8 +1024,8 @@ export interface StorageUser {
  * it exists, before it can open or download its first clone. What they protect is read at CALL
  * time, never kept. With no user nothing is protected: exactly correct for a `purr gc` CLI
  * invocation, which never has a `SessionManager` at all (§6, "cannot see a running server's
- * open sessions"). A user that throws stops the run before it deletes anything more: what it
- * uses is then unknown.
+ * open sessions"). A user that throws stops the run, and no clone is deleted: what it uses is
+ * then unknown.
  *
  * `payload()` is a 60s single-flight cache so a Settings-modal open and a
  * poll tick a moment later don't each re-`scanCache` the whole tree — of the
@@ -1069,7 +1070,11 @@ export interface StorageJanitorOptions {
  */
 interface CachedPayload {
   base: Omit<StoragePayload, "repos">;
-  rows: { dir: string; id: CloneId; row: StorageRepoStatus }[];
+  rows: {
+    dir: string;
+    id: CloneId;
+    row: Omit<StorageRepoStatus, "history" | "deepenPercent">;
+  }[];
 }
 
 export const createStorageJanitor = (options: StorageJanitorOptions): StorageJanitor => {
@@ -1121,12 +1126,6 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
         lastUsedAt: new Date(entry.lastUsedAt).toISOString(),
         protected: keepReason.get(entry.dir) === "protected",
         evictable: evictReason.get(entry.dir) ?? "no",
-        // Placeholders: `withCloneState` fills both in per read, never from
-        // this cache. `full` and `null` are also the answers when no user
-        // knows the clone's host, or none has a `Deepener` (the routes that
-        // would report otherwise are 503 on such a server anyway).
-        history: "full",
-        deepenPercent: null,
       },
     }));
     return {
@@ -1154,7 +1153,8 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
    * Not free, but bounded: each row's answer comes from the `Deepener`'s own
    * short-lived (2 s) read cache — the same one that makes the clone route's 1 Hz
    * poll cheap — so a burst of reads costs one `is-shallow-repository` per clone,
-   * not one per request. The tree walk stays on the cached side.
+   * not one per request. The tree walk stays on the cached side. A clone no user
+   * answers for has no download, so git is asked what it holds, and nothing is started.
    */
   const withCloneState = async ({ base, rows }: CachedPayload): Promise<StoragePayload> => {
     const repos: StoragePayload["repos"] = [];
@@ -1162,7 +1162,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
       const clone = await cloneStateOf(dir, id);
       repos.push({
         ...row,
-        history: clone?.state ?? row.history,
+        history: clone?.state ?? (await cloneHistoryOf(dir)),
         deepenPercent: clone?.progress?.percent ?? null,
       });
     }
@@ -1197,7 +1197,9 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
   };
 
   const gc = async (gcOptions: GcOptions = {}): Promise<GcResult> => {
-    // Before anything is deleted, leftovers included: a user that cannot answer throws here.
+    // Asked first, so that a user that cannot answer now stops the run before it deletes anything.
+    // One that answers here and throws below still saves every clone, but the leftovers of earlier
+    // evictions, and Viewed records with no review state, may be gone by then.
     getProtectedDirs();
     // Crash debris from a previous run, cleaned up before anything else so
     // a stray leftover never lingers just because nobody happened to call

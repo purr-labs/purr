@@ -9,7 +9,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import type { TestContext } from "node:test";
@@ -258,17 +266,23 @@ void test("GET /api/storage reflects a download the instant it starts, whatever 
   assert.equal((await rowOf())?.history, "shallow");
 });
 
-void test("launchWeb describes the history of its own server's clones only", async (t) => {
+void test("launchWeb's downloads describe their own server's clones; any other is looked at", async (t) => {
   useTempEnv(t);
   const gh = fakeGitHub(t, { defaultDeny: true });
-  const [own, other] = ["github.com", "ghe.example"].map(
-    (host) => clonePlaces({ host, owner: "octo", repo: "smoke" }).usual,
-  );
-  for (const dir of [own!, other!]) {
+  const makeClone = (host: string, repo: string): string => {
+    const dir = clonePlaces({ host, owner: "octo", repo }).usual;
     mkdirSync(join(dir, ".."), { recursive: true });
     builderGit("init", "-q", "--bare", dir);
+    // A local remote that is not there: a download fails without a network.
+    builderGit("-C", dir, "remote", "add", "origin", join(dir, "gone"));
+    return dir;
+  };
+  const makeShallow = (dir: string): void =>
     writeFileSync(join(dir, "shallow"), `${"1".repeat(40)}\n`);
-  }
+  makeShallow(makeClone("github.com", "smoke"));
+  const other = makeClone("ghe.example", "smoke");
+  makeShallow(other);
+  makeClone("ghe.example", "whole");
   const launched = await launchWeb({
     initial: null,
     port: 0,
@@ -282,15 +296,28 @@ void test("launchWeb describes the history of its own server's clones only", asy
   });
   const address = launched.server.address();
   assert.ok(address && typeof address !== "string");
-  const response = await fetch(`http://127.0.0.1:${address.port}/api/storage`);
-  const { repos } = await json<StoragePayload>(response);
+  const base = `http://127.0.0.1:${address.port}`;
+  const histories = async (): Promise<Map<string, string>> => {
+    const { repos } = await json<StoragePayload>(await fetch(`${base}/api/storage`));
+    return new Map(repos.map((row) => [row.repo, row.history]));
+  };
   assert.deepEqual(
-    new Map(repos.map((row) => [row.repo, row.history])),
+    await histories(),
     new Map([
       ["octo/smoke", "shallow"],
-      ["ghe.example/octo/smoke", "full"],
+      ["ghe.example/octo/smoke", "shallow"],
+      ["ghe.example/octo/whole", "full"],
     ]),
   );
+
+  // Only the downloads know that one runs, or has failed since.
+  const started = await fetch(`${base}/api/storage/clone/octo/smoke/deepen`, { method: "POST" });
+  assert.equal(started.status, 200, await started.text());
+  // They remember what they read of a clone for a moment, and a look at it does not.
+  rmSync(join(other, "shallow"));
+  const now = await histories();
+  assert.match(now.get("octo/smoke") ?? "", /^(deepening|failed)$/);
+  assert.equal(now.get("ghe.example/octo/smoke"), "full");
 });
 
 /* ----------------------------------------------------------------- test 24 */
