@@ -114,6 +114,11 @@ export interface DraftRevs {
   readonly left: string;
   readonly right: string;
   readonly leftCommit: string | null;
+  /**
+   * The file's path on the left side: a push can pair the file with another one, so the diff
+   * shown later may name a different left file. Absent on drafts saved before it was recorded.
+   */
+  readonly leftPath?: string | null;
 }
 
 /**
@@ -301,10 +306,11 @@ export const asDrafts = (value: unknown): Readonly<Record<string, string>> | und
 
 const asDraftRevs = (value: unknown): DraftRevs | undefined => {
   if (!isRecord(value)) return undefined;
-  const { left, right, leftCommit } = value;
+  const { left, right, leftCommit, leftPath } = value;
   if (typeof left !== "string" || typeof right !== "string") return undefined;
   if (leftCommit !== null && typeof leftCommit !== "string") return undefined;
-  return { left, right, leftCommit };
+  const named = leftPath === null || typeof leftPath === "string";
+  return { left, right, leftCommit, ...(named ? { leftPath } : {}) };
 };
 
 export const asDraftMetaMap = (

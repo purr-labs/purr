@@ -78,17 +78,18 @@ import {
   Tooltip,
   type SegmentedOption,
 } from "@/ui";
-import { addComment, batchSetMarks, createNote, jumpToDefinition } from "../actions.ts";
+import { addCommentAt, batchSetMarks, createNote, jumpToDefinition } from "../actions.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import { useDockCovered } from "../lib/dockCovered.ts";
-import { fileInScope } from "../lib/files.ts";
+import { fileInScope, filesInScope } from "../lib/files.ts";
+import { commentKey, isInflight, useInflight } from "../lib/inflight.ts";
 import type { Segment } from "../lib/intraline.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
 import { markRanges } from "../lib/markRanges.ts";
 import { effectiveCoverage, fileCoverage, toggleOn } from "../lib/reviewProgress.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
-import { scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
+import { leftCommitOf, scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
 import { isIdentifierTerm, occurrenceSlotKey } from "../lib/selectionOccurrences.ts";
 import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
@@ -1962,6 +1963,20 @@ const RabbitHolePreview = ({
   const chosenAncestor = changedAncestors[chosenIdx] ?? null;
   const comment = useUnfinishedNote(chosen?.key ?? "");
 
+  // `chosen` is a new object each time the form opens or its ancestor changes, so it also says
+  // which form a post was sent from.
+  const [submittedFrom, setSubmittedFrom] = useState<typeof chosen>(null);
+  /** This form's own post is out. */
+  const submitting = chosen !== null && submittedFrom === chosen;
+  /** The form on screen, read when a post lands. */
+  const shownRef = useRef<typeof chosen>(null);
+  useEffect(() => {
+    shownRef.current = chosen;
+    return () => {
+      shownRef.current = null;
+    };
+  }, [chosen]);
+
   const buildDefaultAncestorDraft = useCallback(
     (ancestorStep: TrailStep | null): string => {
       const permalink = buildGithubPermalink(webUrl, repoPath, sha, scope.path, app.line);
@@ -1997,7 +2012,8 @@ const RabbitHolePreview = ({
   const closeForm = (): void => onSetComposerMode(null);
   const dismissForm = (): void => {
     if (composerMode?.kind === "blob-note") note.drop();
-    else comment.drop();
+    // Text already sent is kept until its post lands, in case it fails.
+    else if (!submitting) comment.drop();
     closeForm();
   };
   useDismissible(composerMode !== null, dismissForm);
@@ -2030,18 +2046,55 @@ const RabbitHolePreview = ({
     closeForm();
   };
 
-  const handleSubmitAncestorComment = (): void => {
-    if (!chosenAncestor) return;
-    const trimmed = commentBody.trim();
-    if (!trimmed) return;
-    void addComment({
-      path: chosenAncestor.scope.path,
-      side: chosenAncestor.scope.side,
-      line: chosenAncestor.app.line,
-      body: trimmed,
-      onSaved: comment.dropSent(),
-    });
-    closeForm();
+  const ancestorSide = chosenAncestor?.scope.side ?? "RIGHT";
+  const ancestorLine = chosenAncestor?.app.line ?? 0;
+  const tracedPath = chosenAncestor?.scope.path ?? "";
+  // A deleted line is traced under the file's old name; a comment names the file as the diff does.
+  const ancestorPath =
+    (ancestorSide === "LEFT" && session
+      ? filesInScope(session, seed.scope).find((file) => file.oldPath === tracedPath)?.path
+      : undefined) ?? tracedPath;
+  const ancestorKey =
+    pr && chosenAncestor ? commentKey(pr, ancestorPath, ancestorSide, ancestorLine) : null;
+  const ancestorInflight = useInflight(ancestorKey);
+  const handleSubmitAncestorComment = async (): Promise<void> => {
+    const body = commentBody.trim();
+    // One comment per anchor at a time, wherever it was sent from (as the diff's composer).
+    if (!body || ancestorKey === null || isInflight(ancestorKey)) return;
+    // The trace reads its own side at `seed.commit`: that is what the line is numbered in.
+    const sides = session ? scopeRevs(session, seed.scope) : null;
+    const revs =
+      sides?.base != null
+        ? {
+            left: ancestorSide === "LEFT" ? seed.commit : sides.base,
+            right: ancestorSide === "RIGHT" ? seed.commit : sides.head,
+            leftCommit: leftCommitOf(session, seed.scope, tracedPath),
+            leftPath: tracedPath,
+          }
+        : undefined;
+    const dropSent = comment.dropSent();
+    setSubmittedFrom(chosen);
+    try {
+      const outcome = await addCommentAt(
+        { path: ancestorPath, oldPath: tracedPath, displayPath: ancestorPath },
+        {
+          path: ancestorPath,
+          side: ancestorSide,
+          line: ancestorLine,
+          ...(revs ? { revs } : {}),
+        },
+        body,
+        "review",
+        seed.scope,
+        true,
+      );
+      if (outcome.posted) {
+        dropSent();
+        if (shownRef.current === chosen) closeForm();
+      }
+    } finally {
+      setSubmittedFrom((current) => (current === chosen ? null : current));
+    }
   };
 
   const sliceProps: DiffRowsSliceProps | null =
@@ -2183,11 +2236,12 @@ const RabbitHolePreview = ({
             <Button
               variant="default"
               size="sm"
+              disabled={submitting}
               onClick={() => onSetComposerMode({ kind: "blob-note" })}
             >
               Save private note on {shortPath(scope.path)}:{app.line}
             </Button>
-            <Button variant="ghost" size="sm" onClick={dismissForm}>
+            <Button variant="ghost" size="sm" disabled={submitting} onClick={dismissForm}>
               Cancel
             </Button>
           </div>
@@ -2200,6 +2254,7 @@ const RabbitHolePreview = ({
                   <select
                     aria-label="Changed PR ancestor"
                     className={ancestorSelectClass}
+                    disabled={submitting}
                     value={String(chosenIdx)}
                     onChange={(event) => {
                       const key = ancestorKeys[Number(event.target.value)];
@@ -2224,14 +2279,16 @@ const RabbitHolePreview = ({
                 autoFocus
                 aria-label="Comment on changed PR ancestor"
                 value={commentBody}
+                disabled={submitting}
                 onChange={(event) => handleCommentChange(event.target.value)}
               />
               <div className={composerRowClass}>
                 <Button
                   variant="primary"
                   size="sm"
-                  disabled={!commentBody.trim()}
-                  onClick={handleSubmitAncestorComment}
+                  disabled={!commentBody.trim() || ancestorInflight}
+                  aria-busy={submitting || undefined}
+                  onClick={() => void handleSubmitAncestorComment()}
                 >
                   Comment on {shortPath(chosenAncestor.scope.path)}:{chosenAncestor.app.line}
                 </Button>

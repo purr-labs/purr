@@ -18,6 +18,7 @@ import type {
 
 import { querySpecKey, type SearchQuerySpec } from "@purr/search-query";
 import { formatScope, HEAD_SCOPE, parseScope } from "../lib/scope.ts";
+import type { DraftRevs } from "../lib/drafts.ts";
 import type { ReadScope } from "../lib/prRef.ts";
 import type { BlobRef } from "../lib/threadPlacement.ts";
 
@@ -1766,7 +1767,7 @@ export interface CommentAnchorTarget {
   startLine?: number;
   startSide?: Side;
   rightStartLine?: number;
-  revs?: { left: string; right: string; leftCommit: string | null };
+  revs?: DraftRevs;
 }
 
 export const commentAnchorKey = (

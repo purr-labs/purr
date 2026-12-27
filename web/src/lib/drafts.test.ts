@@ -116,7 +116,7 @@ describe("drafts key parsing, metadata, rename chains, blob placement, and orpha
           scope: "c1oid",
           oldPath: "src/old.ts",
           rightStartLine: 6,
-          revs: { left: "blobL", right: "blobR", leftCommit: "c0oid" },
+          revs: { left: "blobL", right: "blobR", leftCommit: "c0oid", leftPath: "src/old.ts" },
         },
         [lineDraftKey("src/widget.ts", "RIGHT", 9)]: { scope: "c1oid" },
       },
@@ -127,7 +127,7 @@ describe("drafts key parsing, metadata, rename chains, blob placement, and orpha
         scope: "c1oid",
         oldPath: "src/old.ts",
         rightStartLine: 6,
-        revs: { left: "blobL", right: "blobR", leftCommit: "c0oid" },
+        revs: { left: "blobL", right: "blobR", leftCommit: "c0oid", leftPath: "src/old.ts" },
       },
     });
   });

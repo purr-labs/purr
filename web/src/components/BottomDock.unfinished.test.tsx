@@ -596,7 +596,8 @@ describe("a comment on a changed ancestor", () => {
   });
 
   it("is dropped by Cancel, and once it is posted", async () => {
-    const add = vi.spyOn(actions, "addComment").mockResolvedValue({ posted: true, closes: true });
+    const post = Promise.withResolvers<actions.CommentOutcome>();
+    vi.spyOn(actions, "addCommentAt").mockReturnValue(post.promise);
     await openOnLeaf();
     type(ancestorDraft(), "For the middle");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -606,7 +607,7 @@ describe("a comment on a changed ancestor", () => {
     type(ancestorDraft(), "For the middle");
     fireEvent.click(screen.getByRole("button", { name: "Comment on state.ts:42" }));
     expect(Object.values(useUi.getState().unfinishedNotes)).toHaveLength(1);
-    act(() => add.mock.calls[0]?.[0].onSaved?.());
+    await act(async () => post.resolve({ posted: true, closes: true }));
     expect(useUi.getState().unfinishedNotes).toEqual({});
   });
 });
