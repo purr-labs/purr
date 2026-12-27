@@ -281,7 +281,9 @@ export const onWindowPointerMove = (event: PointerEvent): void => {
             return;
           }
           const path = gutterDragPath ?? useUi.getState().path;
-          if (path) {
+          // The rows of another file count its lines, not this one's.
+          const over = target?.closest<HTMLElement>("table[data-path]")?.dataset.path ?? path;
+          if (path && over === path) {
             gutterDragHead = lineNum;
             dragLineSelection(path, side, lineNum, revsAt(target));
           }

@@ -719,6 +719,68 @@ describe("DiffPane marks shading & interactions", () => {
     },
   );
 
+  it.each(["unified", "split"] as const)(
+    "a drag in an excerpt of another file stays in that file (%s)",
+    async (view) => {
+      resetUi({ pr: fixtureRef, scope: "head", path: "src/widget.ts", booted: true, view });
+      queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+      const revs = { left: "base-sha", right: "head-sha" };
+      const slice = (path: string): ReactElement => (
+        <DiffRowsSlice
+          file={{ ...SAMPLE_DIFF.files[0]!, path, displayPath: path }}
+          revs={revs}
+          scope="head"
+          focusSide="RIGHT"
+          focusLine={2}
+          fromLine={1}
+          toLine={8}
+          view={view}
+          panelId="rabbit-hole"
+        />
+      );
+      render(
+        <QueryClientProvider client={queryClient}>
+          {slice("src/other.ts")}
+          {slice("src/widget.ts")}
+        </QueryClientProvider>,
+      );
+      const cell = (line: number, path = "src/other.ts") =>
+        document.querySelector<HTMLElement>(
+          `table[data-path="${path}"] td[data-action-host][data-line-key="RIGHT:${line}"]`,
+        )!;
+      const moveOver = (over: HTMLElement): void => {
+        document.elementFromPoint = () => over;
+        act(() => onWindowPointerMove(new PointerEvent("pointermove", { buttons: 1 })));
+        Reflect.deleteProperty(document, "elementFromPoint");
+      };
+      fireEvent.pointerOver(cell(2));
+      await frame();
+      const starts = [
+        () => fireEvent.pointerDown(cell(2), { button: 0, buttons: 1 }),
+        () => fireEvent.mouseDown(cell(2), { button: 0, buttons: 1 }),
+        () => {
+          useUi.setState({
+            lineSelection: { path: "src/other.ts", side: "RIGHT", anchor: 2, head: 2, revs },
+          });
+          fireEvent.mouseEnter(cell(2), { buttons: 1 });
+        },
+        ...[fireEvent.pointerDown, fireEvent.mouseDown].map((press) => () => {
+          press(cell(2).querySelector("button.mark-button")!, { button: 0, buttons: 1 });
+        }),
+      ];
+      for (const start of starts) {
+        start();
+        moveOver(cell(4));
+        const selected = { path: "src/other.ts", side: "RIGHT", anchor: 2, head: 4, revs };
+        expect(useUi.getState().lineSelection).toEqual(selected);
+        // The rows of another file count its lines, not these.
+        moveOver(cell(3, "src/widget.ts"));
+        expect(useUi.getState().lineSelection).toEqual(selected);
+        cleanupGutterDrag();
+      }
+    },
+  );
+
   it("explains an excerpt's hunk in the scope the excerpt is of, not the one on screen", async () => {
     openedByPurr();
     const server = fakeAiServer();

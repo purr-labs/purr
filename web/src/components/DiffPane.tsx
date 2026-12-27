@@ -4575,6 +4575,7 @@ const MarkButton = ({
             inSelection(activeSel, path, side, line),
           );
           startGutterDrag("mark", !isCovered, event.pointerId, asHtmlElement(event.currentTarget), {
+            path,
             panelId,
             pinned: rowRevs ?? undefined,
           });
@@ -4603,6 +4604,7 @@ const MarkButton = ({
             inSelection(activeSel, path, side, line),
           );
           startGutterDrag("mark", !isCovered, null, asHtmlElement(event.currentTarget), {
+            path,
             panelId,
             pinned: rowRevs ?? undefined,
           });
@@ -6317,7 +6319,10 @@ const UnifiedRow = memo(function UnifiedRow({
     }
     if (event.buttons === 1) {
       if (!isGutterDragging())
-        startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget));
+        startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget), {
+          path,
+          panelId,
+        });
       markGutterDragMoved();
       const revs = revsAt(event.currentTarget);
       const sel = useUi.getState().lineSelection;
@@ -6367,14 +6372,17 @@ const UnifiedRow = memo(function UnifiedRow({
   const onUnifiedGutterPointerDown = (event: React.PointerEvent, colSide: Side): void => {
     if (event.button !== 0) return;
     event.preventDefault();
-    startGutterDrag("comment", true, event.pointerId, asHtmlElement(event.currentTarget));
+    startGutterDrag("comment", true, event.pointerId, asHtmlElement(event.currentTarget), {
+      path,
+      panelId,
+    });
     handleUnifiedGutterPress(colSide, event);
   };
 
   const onUnifiedGutterMouseDown = (event: React.MouseEvent, colSide: Side): void => {
     if (event.button !== 0) return;
     event.preventDefault();
-    startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget));
+    startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget), { path, panelId });
     handleUnifiedGutterPress(colSide, event);
   };
 
