@@ -1300,3 +1300,33 @@ void test("of copies git and the since view pair differently, the ones shown are
   ]);
   assert.equal(cleared, true);
 });
+
+void test("putting two reviewed statements back in their old order stands until seen", async (t) => {
+  const before = "pay{ transfer; authorize; }";
+  const { rows } = await restoredRows(t, [before, "pay{ authorize; transfer; }", before]);
+  assert.deepEqual(rows, [right(3)]);
+  const cleared = await clearsInView(t, [before, "pay{ authorize; transfer; }", before]);
+  assert.equal(cleared, true);
+});
+
+void test("a statement put back outside its block stands", async (t) => {
+  const before = "if{ } send; end";
+  const { rows } = await restoredRows(t, [before, "if{ send; } end", before]);
+  assert.equal(rows.length, 1);
+});
+
+void test("only a reviewed order that was undone lists the lines around it", async (t) => {
+  for (const [versions, expected] of [
+    // The line put back has a copy, so which of the two moved is not known.
+    [["} c }", "c } }", "} c }"], [right(2)]],
+    // `send` moved past `a` too: new in the pull request, so its diff has it.
+    [["b b b send a", "b b send b a", "b b b a send"], []],
+    // The added `send` stood on that side of the others when reviewed.
+    [["b b b send a", "b b send b a", "send b b b send a"], []],
+    // Only a blank line moved ("" between two spaces is one).
+    [["b  log", "b log ", "b a  log"], []],
+  ] as const) {
+    const { rows } = await restoredRows(t, versions);
+    assert.deepEqual(rows, expected, versions.join(" | "));
+  }
+});

@@ -740,6 +740,46 @@ const compute = async (
   };
 
   /**
+   * For a head line the reviewed version held: the lines head takes from
+   * before the review that stood on its other side when reviewed. Putting two
+   * statements back in their old order shows as either one moving, and it can
+   * be the one whose move nobody was asked about.
+   */
+  const swappedAround = async (
+    maps: ReturnType<typeof lineMaps>,
+    m: Mark,
+    H: string,
+    inView: ReadonlySet<number> | null,
+  ): Promise<(n: number) => number[]> => {
+    const fromOld = maps.now(m.oldBlob, H) ?? (await maps.get(m.oldBlob, H));
+    const toReviewed = maps.now(H, m.newBlob) ?? (await maps.get(H, m.newBlob));
+    const lines = (await linesOf(H)) ?? [];
+    const reviewed = placesOf.now(m.newBlob) ?? (await placesOf.get(m.newBlob));
+    const isOld = (n: number): boolean =>
+      fromOld.status === "same" ||
+      (fromOld.status === "mapped" &&
+        !fromOld.hunks.some((h) => n >= h.toStart && n < h.toStart + h.toCount));
+    let moved: { at: number; places: number[] }[] | undefined;
+    return (n) => {
+      const text = lines[n - 1] ?? "";
+      // A blank line has no place of its own to lose.
+      if (text.trim() === "") return [];
+      const held = lineIn(toReviewed, n);
+      const was = held === null ? (reviewed.get(text) ?? []) : [held];
+      moved ??= (
+        inView ? [...inView] : lines.map((_, i) => i + 1).filter((x) => !lineIn(toReviewed, x))
+      ).flatMap((at) => {
+        const other = lines[at - 1] ?? "";
+        const places = other.trim() === "" || !isOld(at) ? undefined : reviewed.get(other);
+        return places ? [{ at, places }] : [];
+      });
+      return moved
+        .filter(({ at, places }) => places.some((p) => was.some((w) => (at < n ? p > w : p < w))))
+        .map(({ at }) => at);
+    };
+  };
+
+  /**
    * Per head line in `back`, the head lines on which its return has to be
    * looked at: none when it did not come back, `m`'s reviewed version having
    * held it already. A line map may pair a line with any of several identical
@@ -765,6 +805,7 @@ const compute = async (
     const exact = inView !== null && right?.file.oldBlob === m.newBlob;
     const isShown = (n: number): boolean => (inView ? inView.has(n) : isNew(n));
     const shownCopies = new Map<string, number[]>();
+    const swapped = await swappedAround(maps, m, H, inView);
     return back.map((n) => {
       if (isNew(n) && isShown(n)) return [n];
       const text = lines[n - 1] ?? "";
@@ -778,9 +819,13 @@ const compute = async (
           shownCopies.set(text, copies);
         }
       }
+      if (copies.length > 0) return copies;
+      // The line stayed and others moved around it: the reviewed order is undone.
+      const around = swapped(n);
+      if (around.length > 0) return around;
       // Nothing shown: with the reviewed version itself on the view's left, the
       // line was there. With the base's changes on it too, that is not known.
-      return copies.length === 0 && isNew(n) && !exact ? [n] : copies;
+      return isNew(n) && !exact ? [n] : [];
     });
   };
 
