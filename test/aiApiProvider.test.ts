@@ -89,9 +89,10 @@ const ask = async (
   session: ProviderSession,
   prompt: string,
   signal = new AbortController().signal,
+  mayAskMore = () => true,
 ): Promise<ProviderEvent[]> => {
   const events: ProviderEvent[] = [];
-  for await (const event of session.turn({ prompt, signal })) events.push(event);
+  for await (const event of session.turn({ prompt, signal, mayAskMore })) events.push(event);
   return events;
 };
 
@@ -164,6 +165,18 @@ for (const vendor of ["anthropic", "openai"] as const) {
         outputTokens: 20,
       });
       assert.equal(requests.length, 2);
+    });
+
+    void it("asks whether it may before each request but the first, and not after a whole answer", async () => {
+      const looks = { text: "Let me look.", calls: [call("a", "x.ts")] };
+      const { session, requests } = open(vendor, [looks, looks, { text: "It adds." }]);
+      const asked: number[] = [];
+      await ask(session, "What is this?", undefined, () => {
+        asked.push(requests.length);
+        return true;
+      });
+      assert.deepEqual(asked, [1, 2]);
+      assert.equal(requests.length, 3);
     });
 
     void it("goes on from what was said in another session, told once", async () => {

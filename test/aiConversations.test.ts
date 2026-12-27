@@ -14,6 +14,7 @@ import {
   type StartRequest,
 } from "../src/ai/conversations.ts";
 import { defineFeature, type Feature } from "../src/ai/features/feature.ts";
+import { apiProvider } from "../src/ai/providers/api.ts";
 import { ProviderError, type ProviderEvent } from "../src/ai/providers/provider.ts";
 import { AiRefusedError } from "../src/ai/refusal.ts";
 import { BadRequest } from "../src/scope.ts";
@@ -38,6 +39,7 @@ import {
   talksUntilStopped,
 } from "./helpers/aiWorld.ts";
 import { aborted, fakeAi, lineFeature, says, type Script } from "./helpers/fakeAi.ts";
+import { fakeModelApi, type FakeRound } from "./helpers/fakeModelApi.ts";
 
 void test("a turn is asked once and every record is numbered", async (t) => {
   const { ai, conversations, owner, request } = world(t, [hello]);
@@ -1215,6 +1217,96 @@ void test("an answer that was whole by the time its tokens were told is not stop
     assert.equal(outcomeOf(records), expected.includes("error") ? "limit" : "done");
   }
   assert.deepEqual(answers, [{ text: "This turn is over.", refused: true }]);
+});
+
+void test("an API is asked nothing more once the tokens are used, whatever tool it calls", async (t) => {
+  const calls = (name: string): FakeRound => ({
+    text: "Let me look.",
+    calls: [{ id: "call-1", name, input: { side: "after" } }],
+  });
+  for (const vendor of ["anthropic", "openai"] as const) {
+    const askedWith = async (rounds: FakeRound[]) => {
+      const { requests, fetch } = fakeModelApi(vendor, rounds);
+      const { provider: fake, ...rest } = fakeAi();
+      const provider = apiProvider({
+        vendor,
+        name: "An API",
+        model: vendor === "anthropic" ? "claude-opus-5-6" : "gpt-6.2-sol",
+        effort: "medium",
+        key: "sk-secret-0123456789",
+        stands: () => fake.stands(),
+        fetch,
+      });
+      const { choose, conversations, owner, repo, request } = world(t, [], {
+        others: { [vendor]: { provider, ...rest } },
+        features: [lineFeature({ limits: { tokens: 10 } })],
+      });
+      choose(by(vendor));
+      const { conversation, turn } = await conversations.start(request());
+      const first = watch(conversations, owner, { conversation, turn });
+      await first.ended;
+      const asked = [requests.length, outcomeOf(first.records)];
+      if (outcomeOf(first.records) === "done") return asked;
+      // What it was stopped in is whole enough to go on from: the call and what answered it.
+      const goOn = { start: newStart(), goOn: turn, open: async () => repo.dir };
+      const more = watch(
+        conversations,
+        owner,
+        await conversations.reply(owner, conversation, goOn),
+      );
+      await more.ended;
+      assert.equal(outcomeOf(more.records), "done");
+      assert.equal(JSON.stringify(requests[1]?.body).split('"call-1"').length, 3);
+      return asked;
+    };
+    const more: FakeRound[] = [{ text: "And" }, { text: "more" }];
+    // Its own check a tool of purr's makes; one there is none of never gets to it.
+    assert.deepEqual(await askedWith([calls("list_dir"), ...more]), [1, "limit"], vendor);
+    assert.deepEqual(await askedWith([calls("no_such_tool"), ...more]), [1, "limit"], vendor);
+    assert.deepEqual(await askedWith([{ text: "All of it." }, ...more]), [1, "done"], vendor);
+  }
+});
+
+void test("an answer that may not go on without a window opens nothing", async (t) => {
+  let shows = true;
+  const looks: Script = async function* ({ call, signal }) {
+    yield says("So far.");
+    while (!signal.aborted) await call("list_dir", { side: "after" });
+  };
+  const { ai, conversations, owner, repo, request } = world(t, [looks, hello], {
+    ceilings: { conversations: 1 },
+    features: [lineFeature({ limits: { steps: 1 } })],
+    isShown: () => shows,
+  });
+  const first = await conversations.start(request());
+  await watch(conversations, owner, first).ended;
+  const other = await conversations.start(request());
+  await watch(conversations, owner, other).ended;
+  shows = false;
+  const goOn = { start: newStart(), goOn: first.turn, open: async () => repo.dir };
+  await assert.rejects(
+    async () => await conversations.reply(owner, first.conversation, goOn),
+    refusal("ai-interrupted"),
+  );
+  assert.equal(ai.opened.length, 2);
+  // Nor does it send another away for nothing.
+  assert.deepEqual(inMemory(conversations, owner), [other.conversation]);
+});
+
+void test("a model that never lets go does not keep purr from quitting", async (t) => {
+  // oxlint-disable-next-line require-yield -- it hears nothing
+  const deaf: Script = async function* () {
+    await new Promise(() => {});
+  };
+  const { conversations, owner, request } = world(t, [deaf], {
+    ceilings: { stopMs: 10, closeMs: 10_000 },
+  });
+  const started = await conversations.start(request());
+  const { ended } = watch(conversations, owner, started);
+  conversations.stop(owner, started.conversation, started.turn);
+  await ended;
+  const closed = conversations.close().then(() => "closed");
+  assert.equal(await Promise.race([closed, sleep(5000, "waits")]), "closed");
 });
 
 void test("a model that does not let go of a stopped answer keeps neither its place nor its conversation", async (t) => {

@@ -863,6 +863,7 @@ export const createAiConversations = (options: {
       if (conversation.changed) save(conversation);
     }, ceilings.savingMs);
     let overdue: NodeJS.Timeout | undefined;
+    const { promise: abandoned, resolve: goWithout } = Promise.withResolvers<void>();
     let isAbandoned = false;
     let isEnded = false;
     const end = (): void => {
@@ -880,6 +881,7 @@ export const createAiConversations = (options: {
       isAbandoned = true;
       end();
       track(letGo(conversation.session));
+      goWithout();
     };
     /** Ends the turn for those who follow it, and in its file. */
     const conclude = (): void => {
@@ -902,33 +904,39 @@ export const createAiConversations = (options: {
       busy.delete(conversation);
       changed(conversation.owner.saved.change);
       track(letGo(conversation.session));
+      goWithout();
     };
     turn.stopping.signal.addEventListener("abort", () => {
       overdue = setTimeout(overrun, ceilings.stopMs);
     });
-    watch(conversation, turn);
-    try {
-      const events: AsyncIterable<ProviderEvent> = conversation.session.turn({
-        prompt: turn.prompt,
-        signal: turn.stopping.signal,
-        isUnlimited,
-      });
+    const answer = async (): Promise<void> => {
       try {
-        // Read to its end even once stopped: only that says nothing of the turn runs any more.
-        for await (const event of events) {
+        const events: AsyncIterable<ProviderEvent> = conversation.session.turn({
+          prompt: turn.prompt,
+          signal: turn.stopping.signal,
+          isUnlimited,
+          mayAskMore: () => !isSpent(conversation, turn),
+        });
+        try {
+          // Read to its end even once stopped: only that says nothing of the turn runs any more.
+          for await (const event of events) {
+            turn.answeredBy = answeredBy(conversation);
+            emit(conversation, turn, event);
+          }
+        } finally {
+          // It can change what it answers with at any time: from here on, not for this answer.
           turn.answeredBy = answeredBy(conversation);
-          emit(conversation, turn, event);
         }
-      } finally {
-        // It can change what it answers with at any time: from here on, not for this answer.
-        turn.answeredBy = answeredBy(conversation);
+        // The answer is whole: from here on it can no longer take too much time.
+        clearTimeout(deadline);
+        if (turn.state === "running") await findPlaces(conversation, turn);
+      } catch (error) {
+        fail(conversation, turn, error);
       }
-      // The answer is whole: from here on it can no longer take too much time.
-      clearTimeout(deadline);
-      if (turn.state === "running") await findPlaces(conversation, turn);
-    } catch (error) {
-      fail(conversation, turn, error);
-    }
+    };
+    watch(conversation, turn);
+    // One that is gone without may never end.
+    await Promise.race([answer(), abandoned]);
     if (isAbandoned) return;
     conclude();
     if (!stands(conversation)) leave(conversation);
@@ -1272,12 +1280,12 @@ export const createAiConversations = (options: {
           const isUnlimited = "goOn" in request;
           const question = "goOn" in request ? null : request.text;
           return () => {
-            makeRoom(prompt, state);
-            const conversation = there ?? openedAs(state, saidIn(turns));
             // The window that asked may have been closed since.
             if (isUnlimited && !isShown(owner.saved.change)) {
               throw new AiRefusedError("ai-interrupted");
             }
+            makeRoom(prompt, state);
+            const conversation = there ?? openedAs(state, saidIn(turns));
             const turn = { start, asked, question, subject, prompt, isUnlimited };
             return beginTurn(conversation, turn);
           };

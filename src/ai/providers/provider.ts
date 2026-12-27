@@ -19,6 +19,12 @@ export interface ProviderTurn {
   signal: AbortSignal;
   /** The reader wants it whole, whatever it takes: a bound of the provider's own is left off. */
   isUnlimited?: boolean;
+  /**
+   * Whether the model may be asked once more in this turn, as after a tool answered it. A provider
+   * that sends each request itself asks right before every one but the first, having told what the
+   * last one used. When it may not, the turn is being stopped.
+   */
+  mayAskMore?: () => boolean;
 }
 
 /** What a session answers with, as far as it is known. */
