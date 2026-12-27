@@ -78,10 +78,12 @@ const placesClass = css({
 
 const Block = memo(function Block({
   text,
+  unfinished,
   incarnation,
   codeLinks,
 }: {
   text: string;
+  unfinished: boolean;
   incarnation: string | null;
   codeLinks: CodeLinks;
 }): ReactNode {
@@ -90,6 +92,7 @@ const Block = memo(function Block({
       className="comment-body"
       source="unpublished"
       text={text}
+      unfinished={unfinished}
       incarnation={incarnation}
       codeLinks={codeLinks}
     />
@@ -111,7 +114,7 @@ const Said = ({
   const blocks = useMemo(() => markdownBlocks(shown, whole), [shown, whole]);
   return blocks.map((block, index) => (
     // oxlint-disable-next-line react/no-array-index-key -- blocks are only ever added at the end
-    <Block key={index} text={block} incarnation={incarnation} codeLinks={codeLinks} />
+    <Block key={index} {...block} incarnation={incarnation} codeLinks={codeLinks} />
   ));
 };
 

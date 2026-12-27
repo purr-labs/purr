@@ -1331,9 +1331,13 @@ void test("a model that does not let go of a stopped answer keeps neither its pl
   assert.equal(conversations.read(owner, started.conversation).turns[0]?.state, "stopping");
   assert.equal(await ended, "end");
   // That it lets go after all, later, changes nothing.
+  let asks = 0;
+  const { answering } = ai;
+  Object.defineProperty(ai, "answering", { get: () => ((asks += 1), answering) });
   late.resolve();
   await sleep(10);
   assert.equal(said, 0, "nor is it listened to");
+  assert.equal(asks, 0, "nor asked which model it is");
   assert.deepEqual(records, [{ seq: 1, kind: "end", outcome: "stopped" }]);
   assert.equal(ai.closed, 1);
   assert.equal(owner.held, 0);

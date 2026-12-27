@@ -964,6 +964,8 @@ interface MarkdownParserOptions {
   recognizeCompare?: boolean;
   /** Mark each block with its source lines (`SOURCE_BLOCK_ATTR`). */
   sourceBlocks?: boolean;
+  /** Links lead nowhere: the text is still being written, and with it where they lead. */
+  unfinished?: boolean;
   /**
    * Parse `[^1]` footnotes (default on). The rendered file diff turns this off:
    * it shows each block at its own source lines, where a footnote would link to
@@ -1230,6 +1232,18 @@ const sourceBlocksPlugin = (md: MarkdownItInstance): void => {
   };
 };
 
+const withoutAddresses = (md: MarkdownItInstance): void => {
+  md.core.ruler.push("without_addresses", (state) => {
+    for (const { children } of state.tokens) {
+      for (const token of children ?? []) {
+        if (token.type === "link_open") {
+          token.attrs = (token.attrs ?? []).filter(([name]) => name !== "href");
+        }
+      }
+    }
+  });
+};
+
 export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownItInstance => {
   const isFileMode = options.mode === "file";
   const md = new MarkdownIt({
@@ -1335,6 +1349,8 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
   if (options.labelVideoLinks) labelVideoLinksPlugin(md);
   if (options.recognizeCompare) comparePairPlugin(md);
   if (options.sourceBlocks) sourceBlocksPlugin(md);
+  // Last, so that it finds every link that was made.
+  if (options.unfinished) md.use(withoutAddresses);
 
   return md;
 };
@@ -1372,6 +1388,7 @@ const renderComment = (
     labelVideoLinks: blockOptions.labelVideoLinks,
     recognizeCompare: blockOptions.recognizeCompare,
     sourceBlocks: blockOptions.sourceBlocks,
+    unfinished: blockOptions.unfinished,
   });
   // Raw-HTML decoration rides the sanitizer's element walk (see
   // `decorateRawElement`), so there is no second parse of the document here.
@@ -1433,6 +1450,8 @@ export interface MarkdownBlockOptions {
   recognizeCompare?: boolean;
   /** See `MarkdownParserOptions.sourceBlocks`. */
   sourceBlocks?: boolean;
+  /** See `MarkdownParserOptions.unfinished`. */
+  unfinished?: boolean;
 }
 
 /** What decides a block's displayed text, beside its source. */
@@ -1631,27 +1650,35 @@ const UNFINISHED: RemendOptions = {
 
 /** `text`, the block still being written that parses as `tokens`, as far as it can be shown. */
 const unfinishedBlock = (text: string, tokens: readonly Token[]): string => {
+  // What the next words go on with: the innermost block that began last.
   const last = tokens.findLast((token) => token.map !== null && token.type !== "inline");
-  // Half a diagram is an error, and half of raw HTML can be anything.
-  const isHeld =
-    last?.type === "html_block" ||
-    (last?.type === "fence" && isMermaidFenceInfo(last.info)) ||
-    // A table is text full of bars until its second line is there.
-    (last?.type.startsWith("paragraph") && /^\s*\|/.test(text));
-  if (!isHeld) return remend(text, UNFINISHED);
-  const [from = 0] = last?.map ?? [];
-  const [start = 0] = tokens[0]?.map ?? [];
-  return text
-    .split("\n")
-    .slice(0, from - start)
-    .join("\n");
+  if (last === undefined) return text;
+  const isDiagram = last.type === "fence" && isMermaidFenceInfo(last.info);
+  if (["fence", "code_block"].includes(last.type) && !isDiagram) return text;
+  const lines = text.split("\n");
+  const from = last.map![0] - (tokens[0]?.map?.[0] ?? 0);
+  const before = lines.slice(0, from);
+  const rest = lines.slice(from).join("\n");
+  // Half a diagram is an error, and half of raw HTML can be anything. A table is text full of
+  // bars for as long as its second line may still make it one.
+  const isTable = last.type === "paragraph_open" && /^\s*\|[^\n]*(?:\n[\s|:-]*)?$/.test(rest);
+  if (isDiagram || last.type === "html_block" || isTable) {
+    return before.join("\n");
+  }
+  return [...before, remend(rest, UNFINISHED)].join("\n");
 };
+
+export interface MarkdownPart {
+  text: string;
+  /** It is still being written (`MarkdownBlockOptions.unfinished`). */
+  unfinished: boolean;
+}
 
 /**
  * The top-level blocks of Markdown, each as its source. Unless it is `whole`, the last one is
  * still being written: only that one changes with the next words.
  */
-export const markdownBlocks = (text: string, whole: boolean): string[] => {
+export const markdownBlocks = (text: string, whole: boolean): MarkdownPart[] => {
   blockParser ??= createMarkdownParser({ mode: "comment", footnotes: false });
   const tokens = blockParser.parse(text, {});
   const starts = tokens.flatMap(({ level, nesting, map }, index) =>
@@ -1662,9 +1689,10 @@ export const markdownBlocks = (text: string, whole: boolean): string[] => {
     .map(({ line, index }, at) => {
       const next = starts[at + 1];
       const block = lines.slice(line, next?.line).join("\n");
-      return next || whole ? block : unfinishedBlock(block, tokens.slice(index));
+      const unfinished = next === undefined && !whole;
+      return { text: unfinished ? unfinishedBlock(block, tokens.slice(index)) : block, unfinished };
     })
-    .filter((block) => block.trim() !== "");
+    .filter((block) => block.text.trim() !== "");
 };
 
 export const parseMarkdownFileTokens = (text: string, options?: MarkdownFileOptions): Token[] =>

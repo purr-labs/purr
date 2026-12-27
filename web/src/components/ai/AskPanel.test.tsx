@@ -138,6 +138,25 @@ describe("an explanation", () => {
     await waitFor(() => expect(useUi.getState().path).toBe("src/widget.ts"));
   });
 
+  it("has no link and asks for no colours in what is still being written", async () => {
+    await asking();
+    const highlights = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([to]) => typeof to === "string" && to.includes("/highlight/snippets"))
+        .length;
+    await send({ kind: "text", text: "See [https://a.example/](https://b.example/gui" });
+    await screen.findByText("https://a.example/");
+    expect(screen.queryByRole("link")).toBeNull();
+    await send({ kind: "text", text: "de).\n\n```ts\nconst a = 1;\n" });
+    expect((await screen.findByRole("link")).getAttribute("href")).toBe("https://b.example/guide");
+    await send({ kind: "text", text: "const b = 2;\n" });
+    await screen.findByText(/const b = 2;/);
+    expect(highlights()).toBe(0);
+    await send({ kind: "text", text: "```\n" }, { kind: "end", outcome: "done" });
+    await waitFor(() => expect(highlights()).toBe(1));
+  });
+
   it("goes on after a lost connection from where it was, with nothing twice", async () => {
     await asking();
     await send({ kind: "text", text: "One.\n\n" }, { kind: "text", text: "Two.\n\nThr" });
