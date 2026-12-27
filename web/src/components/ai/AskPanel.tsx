@@ -1,40 +1,37 @@
-// The Inspector's Explain tab: the last question asked about this change, and how to ask one, or
-// to set AI up, while there is none.
+// The Inspector's Ask AI tab: a box for a new question, and the question that is open.
 import type { ReactNode } from "react";
+import { ArrowLeft } from "lucide-react";
 import { sva } from "styled-system/css";
-import type { AiAskSubject, AiConversation, AiView } from "@purr/api-types";
-import { z } from "zod";
+import type { AiView } from "@purr/api-types";
 
-import { Button, EmptyState, Flex, Kbd, Notice } from "@/ui";
+import { Button, EmptyState, Flex, IconButton, Notice, Text, Tooltip } from "@/ui";
 import { refresh } from "../../actions.ts";
-import { ASK } from "../../ask.ts";
-import { viewStateOf } from "../../lib/aiPlaces.ts";
+import { explainAgain, openQuestion, useAsks } from "../../ask.ts";
+import { askedPlacesOf, viewStateOf } from "../../lib/aiPlaces.ts";
 import { pageSecret } from "../../lib/pageSecret.ts";
 import type { PrTab } from "../../lib/prRef.ts";
 import { HEAD_SCOPE } from "../../lib/scope.ts";
-import { shortcutText } from "../../lib/shortcuts.ts";
 import { useSession } from "../../queries.ts";
 import { usePrIncarnation } from "../../queries/acting.ts";
 import {
   aiErrorText,
   dismissAiStart,
   isViewChanged,
-  startAiConversation,
   useAiConversation,
-  useAiConversations,
   useAiProvider,
   useLastAiStart,
   type AiOwner,
   type AiStart,
-  type AiStartState,
+  type AskedState,
 } from "../../queries/ai.ts";
-import { jump } from "../../reviewNavigation.ts";
 import { openExclusiveModal } from "../../store.ts";
 import { LoadingLine } from "../Spinner.tsx";
 import { AiConversationView } from "./AiConversation.tsx";
+import { Places } from "./Places.tsx";
+import { QuestionBox } from "./QuestionBox.tsx";
 
 const panelRecipe = sva({
-  slots: ["panel", "header", "title", "place"],
+  slots: ["panel", "header", "fill"],
   base: {
     panel: {
       display: "flex",
@@ -48,68 +45,52 @@ const panelRecipe = sva({
       paddingBottom: "3",
       paddingInline: "5",
       display: "flex",
-      flexDirection: "column",
-      gap: "1",
+      alignItems: "flex-start",
+      gap: "3",
     },
-    title: {
-      fontSize: "body",
-      fontWeight: "semibold",
-    },
-    place: {
-      alignSelf: "flex-start",
-      maxWidth: "full",
-      padding: "0",
-      border: "none",
-      background: "transparent",
-      font: "[inherit]",
-      fontFamily: "mono",
-      fontSize: "small",
-      color: "text.muted",
-      textAlign: "left",
-      overflowWrap: "anywhere",
-      cursor: "pointer",
-      "&:hover:not(:disabled)": { color: "accent" },
-      "&:disabled": { cursor: "default" },
-    },
+    fill: { flex: "[1]", minHeight: "[0]", overflowY: "auto" },
   },
 });
 
 const classes = panelRecipe();
 
-const lines = z.object({ from: z.number(), to: z.number() });
-
-const subjectSchema: z.ZodType<AiAskSubject> = z.object({
-  places: z.array(z.object({ path: z.string(), left: lines.optional(), right: lines.optional() })),
-});
-
-/** The first lines asked about, which lead back to them while the view they are in is still there. */
-const Place = ({ subject, view }: { subject: unknown; view: AiView | null }): ReactNode => {
+/** What a question is about, with the way back to the others. */
+const Header = ({
+  subject,
+  view,
+  onBack,
+}: {
+  subject: unknown;
+  view: AiView | null;
+  /** Null while there is no way back: it is being asked. */
+  onBack: (() => void) | null;
+}): ReactNode => {
   const session = useSession().data;
-  const [place] = subjectSchema.safeParse(subject).data?.places ?? [];
-  const shown = place?.right ?? place?.left;
-  if (place === undefined || shown === undefined) return null;
-  const { path } = place;
-  const { from, to } = shown;
-  const side = place.right === undefined ? "LEFT" : "RIGHT";
-  const reachable = view !== null && session !== undefined && viewStateOf(session, view) === "same";
+  const places = askedPlacesOf(subject);
+  const isThere = view !== null && session !== undefined && viewStateOf(session, view) === "same";
   return (
-    <button
-      type="button"
-      className={classes.place}
-      disabled={!reachable}
-      onClick={() =>
-        void jump(() => ({
-          kind: "diff",
-          path,
-          scope: view?.scope ?? HEAD_SCOPE,
-          target: { kind: "line", side, line: from },
-          widenContext: true,
-        }))
-      }
-    >
-      {path}:{from === to ? from : `${String(from)}-${String(to)}`}
-      {side === "LEFT" && " (before the change)"}
-    </button>
+    <div className={classes.header}>
+      <Tooltip content="Back to questions">
+        <IconButton
+          variant="ghost"
+          size="sm"
+          icon={<ArrowLeft size={14} aria-hidden="true" />}
+          aria-label="Back to questions"
+          disabled={onBack === null}
+          onClick={() => onBack?.()}
+        />
+      </Tooltip>
+      {places.length === 0 ? (
+        <Text size="caption" tone="muted">
+          Whole pull request
+        </Text>
+      ) : (
+        <Places
+          places={places.map((place) => ({ place }))}
+          scope={isThere ? (view.scope ?? HEAD_SCOPE) : null}
+        />
+      )}
+    </div>
   );
 };
 
@@ -140,27 +121,35 @@ const NotSetUp = (): ReactNode => {
 const NothingAsked = (): ReactNode => (
   <EmptyState compact>
     <span>
-      Select lines in the diff and press <Kbd>{shortcutText("pr.explainLines")}</Kbd>, or choose
-      Explain above a hunk.
+      Ask about the whole pull request below, or click + beside a line, or drag over several, and
+      choose Ask AI.
     </span>
   </EmptyState>
 );
 
-const Loaded = ({ owner, id }: { owner: AiOwner; id: string }): ReactNode => {
+const toQuestions = (): void => openQuestion(null);
+
+const Loaded = ({ owner, pr, id }: { owner: AiOwner; pr: PrTab; id: string }): ReactNode => {
   const { data, error, refetch } = useAiConversation(owner, id);
-  // One that is gone leaves the list too; what was read of it stays until then.
   if (data === undefined) {
-    if (error === null) return <LoadingLine text="Loading…" size="sm" inline inset="sm" />;
     return (
-      <EmptyState compact>
-        <span>{aiErrorText(error)}</span>
-        <Button onClick={() => void refetch()}>Try again</Button>
-      </EmptyState>
+      <>
+        <Header subject={null} view={null} onBack={toQuestions} />
+        {error === null ? (
+          <LoadingLine text="Loading…" size="sm" inline inset="sm" />
+        ) : (
+          <EmptyState compact>
+            <span>{aiErrorText(error)}</span>
+            <Button onClick={() => void refetch()}>Try again</Button>
+          </EmptyState>
+        )}
+      </>
     );
   }
   return (
     <>
-      <Shown owner={owner} conversation={data} />
+      <Header subject={data.subject} view={data} onBack={toQuestions} />
+      <AiConversationView owner={owner} pr={pr} conversation={data} />
       {error !== null && (
         <Notice role="alert">
           {aiErrorText(error)} <Button onClick={() => void refetch()}>Try again</Button>
@@ -170,28 +159,11 @@ const Loaded = ({ owner, id }: { owner: AiOwner; id: string }): ReactNode => {
   );
 };
 
-const Shown = ({
-  owner,
-  conversation,
-}: {
-  owner: AiOwner;
-  conversation: AiConversation;
-}): ReactNode => (
-  <>
-    <div className={classes.header}>
-      <div className={classes.title}>Explain</div>
-      <Place subject={conversation.subject} view={conversation} />
-    </div>
-    <AiConversationView owner={owner} conversation={conversation} />
-  </>
-);
-
 /**
- * Why nothing was asked. The very same start is what is sent again, so that one whose answer was
- * lost is paid once; on a view that changed those line numbers can be other code, so there the
- * reader picks the lines anew.
+ * Why nothing was explained. The very same start is what is sent again, so that one whose answer
+ * was lost is paid once; on a view that changed the reader picks the lines anew.
  */
-const NotAsked = ({
+const NotExplained = ({
   owner,
   start,
   error,
@@ -200,13 +172,13 @@ const NotAsked = ({
   start: AiStart;
   error: Error;
 }): ReactNode => {
-  const dismiss = (): void => dismissAiStart(owner, ASK);
+  const dismiss = (): void => dismissAiStart(owner, "explain");
   const changed = isViewChanged(error);
   return (
     <EmptyState compact>
       <span role="alert">
         {changed
-          ? "The change was refreshed meanwhile, so nothing was asked. Refresh, then select the lines again."
+          ? "The pull request was refreshed meanwhile, so nothing was asked. Refresh, then select the lines again."
           : aiErrorText(error)}
       </span>
       <Flex css={{ gap: "2" }}>
@@ -220,7 +192,7 @@ const NotAsked = ({
             Refresh
           </Button>
         ) : (
-          <Button onClick={() => startAiConversation(start)}>Try again</Button>
+          <Button onClick={() => explainAgain(start)}>Try again</Button>
         )}
         <Button variant="ghost" onClick={dismiss}>
           Dismiss
@@ -230,42 +202,51 @@ const NotAsked = ({
   );
 };
 
-const Asking = ({ owner, last }: { owner: AiOwner; last: AiStartState }): ReactNode => (
+/** An explanation asked for with a button of the diff, which only this tab can say more of. */
+const Explaining = ({
+  owner,
+  last: { asked, error },
+}: {
+  owner: AiOwner;
+  last: AskedState<AiStart>;
+}): ReactNode => (
   <>
-    <div className={classes.header}>
-      <div className={classes.title}>Explain</div>
-      <Place subject={last.start?.body.subject} view={null} />
-    </div>
-    {last.error !== null && last.start !== undefined ? (
-      <NotAsked owner={owner} start={last.start} error={last.error} />
-    ) : (
+    <Header
+      subject={asked.body.subject}
+      view={null}
+      onBack={error === null ? null : () => dismissAiStart(owner, "explain")}
+    />
+    {error === null ? (
       <LoadingLine text="Asking…" size="sm" inline inset="sm" />
+    ) : (
+      <NotExplained owner={owner} start={asked} error={error} />
     )}
   </>
 );
 
-const Conversations = ({ owner }: { owner: AiOwner }): ReactNode => {
-  const { data, error, refetch, isFetching } = useAiConversations(owner);
-  const last = useLastAiStart(owner, ASK);
-  const provider = useAiProvider().data;
-  if (last !== null && last.status !== "success") return <Asking owner={owner} last={last} />;
-  // The one just started, until the list was read since and says which there are.
-  const started = last?.started?.conversation;
-  const unlisted =
-    (isFetching || error !== null) && !data?.conversations.some(({ id }) => id === started);
-  const shown =
-    started !== undefined && unlisted
-      ? started
-      : data?.conversations.findLast(({ feature }) => feature === ASK)?.id;
-  if (shown !== undefined) return <Loaded key={shown} owner={owner} id={shown} />;
-  if (provider?.provider === null) return <NotSetUp />;
-  if (data !== undefined) return <NothingAsked />;
-  if (error === null) return <LoadingLine text="Loading…" size="sm" inline inset="sm" />;
+const Questions = ({ owner, pr }: { owner: AiOwner; pr: PrTab }): ReactNode => {
+  const { open } = useAsks(pr);
+  const explaining = useLastAiStart(owner, "explain");
+  const { data, error, refetch } = useAiProvider();
+  if (open !== null) return <Loaded key={open} owner={owner} pr={pr} id={open} />;
+  if (explaining !== null) return <Explaining owner={owner} last={explaining} />;
+  if (data === undefined) {
+    if (error === null) return <LoadingLine text="Loading…" size="sm" inline inset="sm" />;
+    return (
+      <EmptyState compact>
+        <span>{aiErrorText(error)}</span>
+        <Button onClick={() => void refetch()}>Try again</Button>
+      </EmptyState>
+    );
+  }
+  if (data.provider === null) return <NotSetUp />;
   return (
-    <EmptyState compact>
-      <span>{aiErrorText(error)}</span>
-      <Button onClick={() => void refetch()}>Try again</Button>
-    </EmptyState>
+    <>
+      <div className={classes.fill}>
+        <NothingAsked />
+      </div>
+      <QuestionBox owner={owner} pr={pr} />
+    </>
   );
 };
 
@@ -273,7 +254,7 @@ export const AskPanel = ({ pr }: { pr: PrTab }): ReactNode => {
   const incarnation = usePrIncarnation(pr);
   let body: ReactNode = null;
   if (pageSecret() === null) body = <NotSetUp />;
-  else if (incarnation !== undefined) body = <Conversations owner={{ ref: pr, incarnation }} />;
+  else if (incarnation !== undefined) body = <Questions owner={{ ref: pr, incarnation }} pr={pr} />;
   return (
     <div className={classes.panel} data-ask-panel="">
       {body}

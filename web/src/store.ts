@@ -108,6 +108,7 @@ import {
   type TourProgress,
   type TourStepId,
 } from "./lib/demoTour.ts";
+import { EMPTY_ASK, type AskState } from "./lib/askDrafts.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import type { SideRevs } from "./lib/rowRevs.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
@@ -818,6 +819,11 @@ export interface UiState extends PrSnapshot {
   searches: SearchTabs;
   /** Bumped by each request to open search, so an open panel takes focus; switching tabs doesn't. */
   searchFocusNonce: number;
+  /**
+   * What each tab asks AI, by locator and then by the account the tab is read as ("" without
+   * one), whose questions another account does not see. Session-only: it goes with the tab.
+   */
+  asks: Readonly<Record<string, Readonly<Record<string, AskState>>>>;
   /** Whether the sessions dropdown is open — transient, global like the PR selector. */
   sessionsMenuOpen: boolean;
   /**
@@ -1301,6 +1307,7 @@ export const useUi = create<UiState>(() => ({
   drawerTarget: null,
   notesPanelOpen: false,
   searches: {},
+  asks: {},
   searchFocusNonce: 0,
   find: {},
   occurrence: null,
@@ -1687,11 +1694,13 @@ const closeTabsInternal = (
   const stash = { ...state.stash };
   const identities = { ...state.identities };
   const tabActing = { ...state.tabActing };
+  const asks = { ...state.asks };
   let nextRouteVia: Record<string, readonly string[]> | null = null;
   for (const key of closeKeys) {
     delete stash[key];
     delete identities[key];
     delete tabActing[key];
+    delete asks[key];
     if (key in state.tabRouteVia) {
       nextRouteVia ??= { ...state.tabRouteVia };
       delete nextRouteVia[key];
@@ -1721,6 +1730,7 @@ const closeTabsInternal = (
       tabActing,
       tabRouteVia,
       searches,
+      asks,
       tabGroups: nextTabGroups,
       lastReviewRef,
     };
@@ -1736,6 +1746,7 @@ const closeTabsInternal = (
       tabActing,
       tabRouteVia,
       searches,
+      asks,
       tabGroups: nextTabGroups,
       pr: null,
       lastReviewRef: null,
@@ -1757,6 +1768,7 @@ const closeTabsInternal = (
     tabActing,
     tabRouteVia,
     searches,
+    asks,
     tabGroups: nextTabGroups,
     pr: next,
     lastReviewRef: next,
@@ -3333,6 +3345,27 @@ export const setInspectorTab = (
       conversationFocusNonce:
         tab === "convo" && focus ? state.conversationFocusNonce + 1 : state.conversationFocusNonce,
     };
+  });
+};
+
+/** What `account` asks AI in the tab `locator`. */
+export const selectAsk = (state: UiState, locator: string, account: string): AskState =>
+  state.asks[locator]?.[account] ?? EMPTY_ASK;
+
+/** Changes that; nothing for a tab closed meanwhile. */
+export const updateAsk = (
+  locator: string,
+  account: string,
+  change: (state: AskState) => AskState,
+): void => {
+  useUi.setState((state) => {
+    if (state.pr?.locator !== locator && !state.tabs.some((tab) => tab.locator === locator)) {
+      return state;
+    }
+    const before = selectAsk(state, locator, account);
+    const after = change(before);
+    if (after === before) return state;
+    return { asks: { ...state.asks, [locator]: { ...state.asks[locator], [account]: after } } };
   });
 };
 

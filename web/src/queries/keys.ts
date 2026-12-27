@@ -1751,15 +1751,21 @@ export const aiConversationKey = (ref: PrLocated, incarnation: string | null, id
   accountKey([...aiPrefix(ref, incarnation), "conversation", id] as const);
 export const aiTurnKey = (ref: PrLocated, incarnation: string | null, id: string, turn: string) =>
   accountKey([...aiPrefix(ref, incarnation), "conversation", id, "turn", turn] as const);
-/** Where lines of other versions are in snapshot `snapshotId`: `asked` is the whole request. */
+/**
+ * Where lines of other versions are in the view `resolution` of snapshot `snapshotId`: `asked` is
+ * the whole request. One snapshot can come to show another version of the same scope.
+ */
 export const aiPlacesKey = (
   ref: PrLocated,
   incarnation: string | null,
   snapshotId: string,
+  resolution: string,
   asked: AiPlacesBody,
-) => accountKey([...aiPrefix(ref, incarnation), "places", snapshotId, asked] as const);
+) => accountKey([...aiPrefix(ref, incarnation), "places", snapshotId, resolution, asked] as const);
 export const aiStartKey = (ref: PrLocated, incarnation: string | null) =>
   accountKey([...aiPrefix(ref, incarnation), "start"] as const);
+export const aiReplyKey = (ref: PrLocated, incarnation: string | null, id: string) =>
+  accountKey([...aiPrefix(ref, incarnation), "conversation", id, "reply"] as const);
 
 export const storageKey = ["global", "storage"] as const;
 /** Per account: the prospective payload carries the signed-in username. */

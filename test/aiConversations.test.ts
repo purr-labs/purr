@@ -1379,7 +1379,10 @@ void test("the oldest idle conversation makes room; a running one never does", a
   assert.equal(ai.closed, 1);
   const fourth = await conversations.start(request());
   assert.deepEqual(inMemory(conversations, owner), [third.conversation, fourth.conversation]);
-  await assert.rejects(conversations.start(request()), refusal("ai-busy"));
+  await assert.rejects(conversations.start(request()), {
+    code: "ai-busy",
+    message: "2 answers are in progress. Stop one or wait.",
+  });
 });
 
 void test("an idle conversation goes before a running one that is older", async (t) => {

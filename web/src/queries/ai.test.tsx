@@ -102,7 +102,10 @@ it("lines are looked for once in each version shown", async () => {
   server.next("places", () => Response.json(moved));
   const find = (snapshotId: string, how: "exact" | "nearest" = "exact") =>
     queryClient.fetchQuery(
-      aiPlacesQuery(owner, snapshotId, { places: asked.places.map((one) => ({ ...one })), how }),
+      aiPlacesQuery(owner, snapshotId, "r", {
+        places: asked.places.map((one) => ({ ...one })),
+        how,
+      }),
     );
   expect(await find("s2")).toEqual(moved);
   await find("s2");

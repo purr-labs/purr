@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as actions from "../../actions.ts";
-import { askAbout } from "../../ask.ts";
+import { explain, openQuestion } from "../../ask.ts";
+import { AiReadyContext } from "../../queries/ai.ts";
 import { queryClient } from "../../queryClient.ts";
 import { useUi } from "../../store.ts";
 import {
@@ -41,10 +42,12 @@ afterEach(() => {
 });
 
 const show = () =>
-  renderWithData(<AskPanel pr={fixtureRef} />, {
-    client: queryClient,
-    session: makeSession({ snapshotId: "snap-1" }),
-  });
+  renderWithData(
+    <AiReadyContext value={true}>
+      <AskPanel pr={fixtureRef} />
+    </AiReadyContext>,
+    { client: queryClient, session: makeSession({ snapshotId: "snap-1" }) },
+  );
 
 const button = (name: string): HTMLButtonElement => screen.getByRole("button", { name });
 
@@ -52,9 +55,15 @@ const panel = (): string => document.querySelector("[data-ask-panel]")?.textCont
 
 const asking = async (): Promise<void> => {
   show();
-  act(() => askAbout(SUBJECT));
+  act(() => explain(SUBJECT));
   await screen.findByText("Claude Code is answering…");
   await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(1));
+};
+
+/** Shows the tab with a question that was asked before. */
+const showOpen = (id = "c1"): void => {
+  openQuestion(id);
+  show();
 };
 
 const send = async (...parts: Parameters<FakeAiServer["send"]>): Promise<void> => {
@@ -78,7 +87,7 @@ describe("before anything is asked", () => {
 
   it("says how to ask", async () => {
     show();
-    await waitFor(() => expect(panel()).toContain("Select lines in the diff and press"));
+    await waitFor(() => expect(panel()).toContain("Ask about the whole pull request below"));
   });
 });
 
@@ -170,7 +179,7 @@ describe("an explanation", () => {
 
   it("is followed again from where it was when the tab is left and opened again", async () => {
     show();
-    act(() => askAbout(SUBJECT));
+    act(() => explain(SUBJECT));
     await screen.findByText("Claude Code is answering…");
     await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(1));
     await send({ kind: "text", text: "One.\n\nTw" });
@@ -204,7 +213,7 @@ describe("an explanation", () => {
         },
       ],
     });
-    show();
+    showOpen();
     await screen.findByText("One.");
     await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(1));
     await send({ kind: "text", text: "o." }, { kind: "end", outcome: "done" });
@@ -231,61 +240,41 @@ describe("an explanation", () => {
 });
 
 describe("what is shown of several", () => {
-  const listed = (...ids: string[]): Response =>
-    Response.json({ conversations: ids.map((id) => makeConversation({ id })) });
-
-  it("is the one just asked for, also when the list was being read before it was", async () => {
-    const list = Promise.withResolvers<Response>();
-    server.next("conversations", () => list.promise);
-    show();
-    await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(1));
-    act(() => askAbout(SUBJECT));
-    await screen.findByText("Claude Code is answering…");
-    await act(async () => list.resolve(listed()));
-    // What was read before counts for nothing.
-    await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(2));
-    expect(panel()).toContain("Claude Code is answering…");
-  });
-
-  it("is the one just asked for, also when the list cannot be read again", async () => {
-    show();
-    await waitFor(() => expect(panel()).toContain("Select lines"));
-    server.next("conversations", () => {
-      // The next one is the list, asked for once this start is made.
-      server.next("conversations", () => Response.json({ error: "No." }, { status: 400 }));
-      server.conversation = makeConversation({ over: "The new one." });
-      return Response.json({ conversation: "c1", turn: "t1" });
-    });
-    act(() => askAbout(SUBJECT));
-    await screen.findByText("The new one.");
-    expect(server.of("GET", "conversations")).toHaveLength(2);
-  });
-
-  it("is one asked for again, whatever was asked in between, while the list cannot be read", async () => {
-    const [first, second] = ["c1", "c2"].map((id) => makeConversation({ id, over: `I am ${id}.` }));
-    server.conversation = first!;
-    server.next("conversations", () => listed("c1", "c2"));
-    server.next("conversations/c2", () => Response.json(second));
-    show();
-    await screen.findByText("I am c2.");
-    server.next("conversations", () => {
-      server.next("conversations", () => Response.json({ error: "No." }, { status: 400 }));
-      return Response.json({ conversation: "c1", turn: "t1" });
-    });
-    act(() => askAbout(SUBJECT));
+  it("is the one opened, also while the list cannot be read", async () => {
+    server.conversations = ["c1", "c2"].map((id) => makeConversation({ id, over: `I am ${id}.` }));
+    server.next("conversations", () => Response.json({ error: "No." }, { status: 400 }));
+    showOpen();
     await screen.findByText("I am c1.");
-    await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(2));
+    act(() => openQuestion("c2"));
+    await screen.findByText("I am c2.");
+    fireEvent.click(button("Back to questions"));
+    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
+  });
+
+  it("stays the one opened while another is asked for", async () => {
+    server.conversation = makeConversation({ over: "I am c1." });
+    show();
+    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
+    const answer = Promise.withResolvers<Response>();
+    server.next("conversations", () => answer.promise);
+    act(() => explain(SUBJECT));
+    await screen.findByText("Asking…");
+    expect(button("Back to questions").disabled).toBe(true);
+    act(() => openQuestion("c1"));
+    await screen.findByText("I am c1.");
+    await act(async () => answer.resolve(Response.json({ conversation: "c2", turn: "t1" })));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     expect(panel()).toContain("I am c1.");
   });
 
   it("a second click sends the same start, so that it is paid once however fast it is answered", async () => {
     show();
-    await waitFor(() => expect(panel()).toContain("Select lines"));
+    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
     const first = Promise.withResolvers<Response>();
     server.next("conversations", () => first.promise);
-    act(() => askAbout(SUBJECT));
-    act(() => askAbout(SUBJECT));
-    act(() => askAbout({ places: [{ path: "src/widget.ts", right: { from: 7, to: 7 } }] }));
+    act(() => explain(SUBJECT));
+    act(() => explain(SUBJECT));
+    act(() => explain({ places: [{ path: "src/widget.ts", right: { from: 7, to: 7 } }] }));
     await act(async () => first.resolve(Response.json({ conversation: "c1", turn: "t1" })));
     await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(3));
     const [one, again, other] = server.of("POST", "conversations").map(({ body }) => body.start);
@@ -293,18 +282,18 @@ describe("what is shown of several", () => {
     expect(other).not.toBe(one);
     // Once it was answered, asking again is meant.
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-    act(() => askAbout(SUBJECT));
+    act(() => explain(SUBJECT));
     await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(4));
     expect(server.of("POST", "conversations")[3]?.body.start).not.toBe(one);
   });
 
   it("is the last one asked for: each is sent once the one before it was answered", async () => {
     show();
-    await waitFor(() => expect(panel()).toContain("Select lines"));
+    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
     const first = Promise.withResolvers<Response>();
     server.next("conversations", () => first.promise);
-    act(() => askAbout(SUBJECT));
-    act(() => askAbout({ places: [{ path: "src/widget.ts", right: { from: 7, to: 7 } }] }));
+    act(() => explain(SUBJECT));
+    act(() => explain({ places: [{ path: "src/widget.ts", right: { from: 7, to: 7 } }] }));
     await waitFor(() => expect(panel()).toContain("src/widget.ts:7"));
     expect(server.of("POST", "conversations")).toHaveLength(1);
     await act(async () => first.resolve(Response.json({ conversation: "c0", turn: "t0" })));
@@ -322,36 +311,34 @@ describe("a start that failed", () => {
     ["scope", { error: "Moved on.", code: "ai-view-changed" }],
   ])("is not sent again once the %s is another: the lines are picked anew", async (_, refused) => {
     const refresh = vi.spyOn(actions, "refresh").mockResolvedValue(undefined);
-    server.conversation = makeConversation({ over: "The one before." });
     show();
-    await screen.findByText("The one before.");
+    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
     server.next("conversations", () => Response.json(refused, { status: 409 }));
-    act(() => askAbout(SUBJECT));
+    act(() => explain(SUBJECT));
     expect((await screen.findByRole("alert")).textContent).toContain("select the lines again");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     fireEvent.click(button("Refresh"));
     expect(refresh).toHaveBeenCalledTimes(1);
-    await screen.findByText("The one before.");
+    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
     expect(starts()).toHaveLength(1);
     refresh.mockRestore();
   });
 
-  it("can be dismissed, which leads back to the conversation before it", async () => {
-    server.conversation = makeConversation({ over: "The one before." });
+  it.each(["Dismiss", "Back to questions"])("%s leads back to the questions", async (name) => {
     show();
-    await screen.findByText("The one before.");
+    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
     server.next("conversations", () => Response.json({ error: "Busy." }, { status: 429 }));
-    act(() => askAbout(SUBJECT));
+    act(() => explain(SUBJECT));
     await screen.findByText("Busy.");
-    fireEvent.click(button("Dismiss"));
-    await screen.findByText("The one before.");
+    fireEvent.click(button(name));
+    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
   });
 
   it("is sent again as it was when no answer came, so that it is paid once", async () => {
     server.next("conversations", () => Promise.reject(new TypeError("offline")));
     server.next("conversations", () => Promise.reject(new TypeError("offline")));
     show();
-    act(() => askAbout(SUBJECT));
+    act(() => explain(SUBJECT));
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await waitFor(() => expect(starts().length).toBeGreaterThan(1));
     expect(new Set(starts()).size).toBe(1);
@@ -359,11 +346,11 @@ describe("a start that failed", () => {
 
   it("is the same one also after it was refused, and says why it was", async () => {
     show();
-    await waitFor(() => expect(panel()).toContain("Select lines"));
+    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
     server.next("conversations", () =>
       Response.json({ error: "Too much runs already.", code: "ai-busy" }, { status: 429 }),
     );
-    act(() => askAbout(SUBJECT));
+    act(() => explain(SUBJECT));
     expect((await screen.findByRole("alert")).textContent).toBe("Too much runs already.");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await screen.findByText("Claude Code is answering…");
@@ -450,7 +437,7 @@ describe("going on with it", () => {
 
   it("says why it takes no more, in place of the box", async () => {
     server.conversation = makeConversation({ over: "This was the last answer." });
-    show();
+    showOpen();
     await screen.findByText("This was the last answer.");
     expect(screen.queryByRole("textbox")).toBeNull();
   });
@@ -470,7 +457,7 @@ describe("going on with it", () => {
         },
       ],
     });
-    show();
+    showOpen();
     await screen.findByText(/earlier version of the change/);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: /widget/ }).disabled).toBe(true);
     expect(box()).toBeTruthy();
@@ -478,8 +465,8 @@ describe("going on with it", () => {
 
   it("lines the change removed are named as they were", async () => {
     show();
-    await waitFor(() => expect(panel()).toContain("Select lines"));
-    act(() => askAbout({ places: [{ path: "src/widget.ts", left: { from: 8, to: 9 } }] }));
+    await waitFor(() => expect(panel()).toContain("Ask about the whole"));
+    act(() => explain({ places: [{ path: "src/widget.ts", left: { from: 8, to: 9 } }] }));
     await screen.findByRole("button", { name: "src/widget.ts:8-9 (before the change)" });
   });
 

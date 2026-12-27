@@ -125,6 +125,8 @@ export interface ChipProps extends Omit<HTMLAttributes<HTMLSpanElement>, "classN
   /** Let the pill shrink below its content, for a text child that truncates. */
   truncate?: boolean;
   onRemove?: () => void;
+  /** What the button of `onRemove` is called, where one chip of several goes. */
+  removeLabel?: string;
   children?: ReactNode;
 }
 
@@ -135,6 +137,7 @@ export function Chip({
   interactive = false,
   truncate = false,
   onRemove,
+  removeLabel = "Remove",
   children,
   ...rest
 }: ChipProps) {
@@ -149,7 +152,7 @@ export function Chip({
       {onRemove && (
         <button
           type="button"
-          aria-label="Remove"
+          aria-label={removeLabel}
           onClick={(e) => {
             e.stopPropagation();
             onRemove();

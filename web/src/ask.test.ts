@@ -105,8 +105,8 @@ describe("askAbout", () => {
     showRows("src/widget.ts");
     await explain({ focusLine: "RIGHT:12" });
     const places = [{ path: "src/widget.ts", left: { from: 1, to: 2 }, right: { from: 1, to: 3 } }];
-    askAbout({ places }, "Why?");
-    askAbout({ places: [] }, "What is risky here?");
+    await askAbout({ places }, "Why?");
+    await askAbout({ places: [] }, "What is risky here?");
     await vi.waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(3));
     expect(
       server.of("POST", "conversations").map(({ body }) => [body.subject, body.question]),

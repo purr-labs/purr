@@ -891,7 +891,10 @@ export const createAiConversations = (options: {
   const makeRoom = (prompt: string, asking: ConversationState): void => {
     const needed = roomFor(prompt);
     if (needed > asking.limits.chars) throw new AiRefusedError("ai-question-too-long");
-    if (busy.size >= ceilings.running) throw new AiRefusedError("ai-busy");
+    if (busy.size >= ceilings.running) {
+      const count = String(ceilings.running);
+      throw new AiRefusedError("ai-busy", `${count} answers are in progress. Stop one or wait.`);
+    }
     const isHeld = conversations.has(asking.id);
     const most = isHeld ? ceilings.conversations : ceilings.conversations - 1;
     const more = needed + (isHeld ? 0 : heldBy(asking));

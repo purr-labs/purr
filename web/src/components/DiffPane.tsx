@@ -823,7 +823,7 @@ import { focusEditor } from "../lib/editorFocus.ts";
 import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
 import { useRepoFileBlame } from "../queries/blame.ts";
 import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
-import { askAbout } from "../ask.ts";
+import { explain } from "../ask.ts";
 import { useAiReady } from "../queries/ai.ts";
 import type { ReadScope } from "../lib/prRef.ts";
 import { commitContent, revsAt, rowsRead, RowRevsContext } from "../lib/rowRevs.ts";
@@ -5981,7 +5981,7 @@ const HunkHead = ({
                   const lines = changedLinesOf(hunk);
                   if (lines === null) return;
                   const revs = { left: rowRevs.left, right: rowRevs.right };
-                  askAbout({ places: [{ path, ...lines, revs }], from: "hunk" }, null, sliceScope);
+                  explain({ places: [{ path, ...lines, revs }], from: "hunk" }, sliceScope);
                 }}
               >
                 Explain
