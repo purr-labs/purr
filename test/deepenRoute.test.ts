@@ -21,8 +21,10 @@ import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { cloneDirFor, clonePlaces } from "../src/cloneLayout.ts";
 import { makeBareSlot } from "./helpers/bareSlot.ts";
+import { builderGit } from "./helpers/fixtureGit.ts";
 import { isManagedCloneDir } from "../src/hostStorage.ts";
-import type { SessionManager } from "../src/sessions.ts";
+import { protectedCacheDirs, type SessionManager } from "../src/sessions.ts";
+import { launchWeb } from "../src/launch.ts";
 import { createDeepener } from "../src/deepen.ts";
 import type { Deepener, DeepenerOptions } from "../src/deepen.ts";
 import {
@@ -231,8 +233,10 @@ void test("GET /api/storage reflects a download the instant it starts, whatever 
   });
   t.after(() => deepen.stopAll());
   const storage = createStorageJanitorScoped();
-  storage.attachDeepen(() => deepen.activeDirs());
-  storage.attachCloneState((cloneDir, repo) => deepen.state(cloneDir, repo));
+  storage.addUser({
+    protectedDirs: () => deepen.activeDirs(),
+    cloneState: (cloneDir, { owner, repo }) => deepen.state(cloneDir, `${owner}/${repo}`),
+  });
   const base = await startTestServer(t, { deepen, storage, gh });
   const repo = `${fixture.owner}/${fixture.repo}`;
   const rowOf = async (): Promise<{ history: string } | undefined> =>
@@ -252,6 +256,41 @@ void test("GET /api/storage reflects a download the instant it starts, whatever 
   const stopped = await fetch(`${base}/api/storage/clone/${repo}/cancel`, { method: "POST" });
   assert.equal(stopped.status, 200, await stopped.text());
   assert.equal((await rowOf())?.history, "shallow");
+});
+
+void test("launchWeb describes the history of its own server's clones only", async (t) => {
+  useTempEnv(t);
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const [own, other] = ["github.com", "ghe.example"].map(
+    (host) => clonePlaces({ host, owner: "octo", repo: "smoke" }).usual,
+  );
+  for (const dir of [own!, other!]) {
+    mkdirSync(join(dir, ".."), { recursive: true });
+    builderGit("init", "-q", "--bare", dir);
+    writeFileSync(join(dir, "shallow"), `${"1".repeat(40)}\n`);
+  }
+  const launched = await launchWeb({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => {
+    launched.stopBackground();
+    launched.server.close();
+  });
+  const address = launched.server.address();
+  assert.ok(address && typeof address !== "string");
+  const response = await fetch(`http://127.0.0.1:${address.port}/api/storage`);
+  const { repos } = await json<StoragePayload>(response);
+  assert.deepEqual(
+    new Map(repos.map((row) => [row.repo, row.history])),
+    new Map([
+      ["octo/smoke", "shallow"],
+      ["ghe.example/octo/smoke", "full"],
+    ]),
+  );
 });
 
 /* ----------------------------------------------------------------- test 24 */
@@ -329,7 +368,7 @@ void test("a dir with a job in flight is protected from eviction, however idle i
   };
 
   const withoutDeepen = createStorageJanitorScoped();
-  withoutDeepen.attachSessions(noSessions, "github.com");
+  withoutDeepen.addUser({ protectedDirs: () => protectedCacheDirs(noSessions, "github.com") });
   assert.deepEqual(
     (await withoutDeepen.gc({ dryRun: true })).evicted.map((item) => item.repo),
     [`${fixture.owner}/${fixture.repo}`],
@@ -337,8 +376,8 @@ void test("a dir with a job in flight is protected from eviction, however idle i
   );
 
   const withDeepen = createStorageJanitorScoped();
-  withDeepen.attachSessions(noSessions, "github.com");
-  withDeepen.attachDeepen(() => deepen.activeDirs());
+  withDeepen.addUser({ protectedDirs: () => protectedCacheDirs(noSessions, "github.com") });
+  withDeepen.addUser({ protectedDirs: () => deepen.activeDirs() });
   const planned = await withDeepen.gc({ dryRun: true });
   assert.deepEqual(planned.evicted, [], "the running job protects it through the janitor too");
   assert.equal(

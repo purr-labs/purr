@@ -164,6 +164,10 @@ const isInsideRoot = (root: string, real: string): boolean => {
   }
 };
 
+/** Whether the canonical `real` is strictly inside one of `cloneRoots()`. */
+export const isInsideCloneRoot = (real: string): boolean =>
+  Object.values(cloneRoots()).some((root) => isInsideRoot(root, real));
+
 /**
  * Whether `dir` is a clone purr itself created — i.e. it resolves to
  * something under one of `cloneRoots()` and matches purr's bare clone shape.
@@ -174,8 +178,7 @@ export const isManagedCloneDir = (dir: string): boolean => {
   try {
     if (lstatSync(dir).isSymbolicLink()) return false;
     const real = realpathSync(dir);
-    const { usual, separate } = cloneRoots();
-    return (isInsideRoot(usual, real) || isInsideRoot(separate, real)) && isPurrBareClone(real);
+    return isInsideCloneRoot(real) && isPurrBareClone(real);
   } catch {
     // Either doesn't exist yet — in which case nothing purr owns is there.
     return false;

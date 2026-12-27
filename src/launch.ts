@@ -79,6 +79,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
   const storage = createStorageJanitor({ scope: serverScope });
   const github = options.github;
   const connectivity = options.connectivity;
+  const account = options.account ?? github.account;
   const deepen = createDeepener({
     github,
     scope: serverScope,
@@ -93,8 +94,12 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     // effect on the next job with nothing to invalidate.
     eager: () => effectiveHistoryPolicy() === "eager",
   });
-  storage.attachDeepen(() => deepen.activeDirs());
-  storage.attachCloneState((dir, repo) => deepen.state(dir, repo));
+  storage.addUser({
+    protectedDirs: () => deepen.activeDirs(),
+    // The downloads run under this account, so only its server's clones are theirs to describe.
+    cloneState: (dir, { host, owner, repo }) =>
+      host === account.host().host ? deepen.state(dir, `${owner}/${repo}`) : undefined,
+  });
   const highlightService = new HighlightService({ scope: serverScope });
   highlightService.warm();
   const server = await startServer({
@@ -128,7 +133,6 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
   // twenty-one. scheduleHeartbeat re-arms to the next due time and is inert
   // when the user has opted out, has not seen the notice, or no endpoint is
   // configured, so this costs nothing in those cases.
-  const account = options.account ?? github.account;
   scheduleHeartbeat({ identities: () => accountIdentities(account) });
   // And on every sign-in or switch, so a new identity is reported at once.
   const stopReportingChanges = reportOnAccountChange(account);

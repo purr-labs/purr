@@ -148,8 +148,10 @@ const harness = async (
         });
   const storage = createStorageJanitor({ scope: createDisposerScope() });
   if (deepen) {
-    storage.attachDeepen(() => deepen.activeDirs());
-    storage.attachCloneState((dir, repo) => deepen.state(dir, repo));
+    storage.addUser({
+      protectedDirs: () => deepen.activeDirs(),
+      cloneState: (dir, { owner, repo }) => deepen.state(dir, `${owner}/${repo}`),
+    });
   }
   const server: Server = await startServer({
     initial: null,

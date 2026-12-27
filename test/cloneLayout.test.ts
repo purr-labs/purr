@@ -2,7 +2,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -31,13 +30,6 @@ import {
   UnmanagedCloneError,
   type ResolveDeps,
 } from "../src/sessions.ts";
-import {
-  applyPlan,
-  EVICTING_PREFIX,
-  planEvictionAll,
-  reapEvicting,
-  scanCache,
-} from "../src/storage.ts";
 import { makeBareSlot } from "./helpers/bareSlot.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
@@ -362,10 +354,11 @@ void test("clonesOnDisk finds purr's clones under both roots, and nothing inside
   makeBareSlot(clonePlaces(apart).separate);
 
   // None of these is a clone purr made: a place inside a clone, an empty slot, the reader's own
-  // clone, a link to one, a clone where no name leads.
+  // clone, a bare repository among its files, a link to one, a clone where no name leads.
   mkdirSync(join(real, "refs", "heads"), { recursive: true });
   mkdirSync(join(cache, "repos", "octo", "empty"));
   mkdirSync(join(cache, "repos", "octo", "own", ".git"), { recursive: true });
+  makeBareSlot(join(cache, "repos", "octo", "own", "fixture"));
   symlinkSync(real, join(cache, "repos", "octo", "linked"));
   symlinkSync(join(cache, "repos", "octo"), join(cache, "repos", "alias"));
   makeBareSlot(join(cache, "repos", "github.com", "o", "r"));
@@ -382,30 +375,6 @@ void test("clonesOnDisk finds purr's clones under both roots, and nothing inside
   );
   assert.equal(containsOtherClone(real), false, "a clone's own directories are not clones");
   assert.equal(containsOtherClone(join(cache, "repos", "octo", "linked")), false);
-});
-
-void test("today's cleanup neither lists nor deletes a clone in the separate place", async (t) => {
-  const cache = useCache(t);
-  const kept = makeBareSlot(clonePlaces(INNER).separate);
-  const leftover = join(cache, "_clones", "corp", "tools", `${EVICTING_PREFIX}cli-${randomUUID()}`);
-  mkdirSync(leftover);
-  const listed = makeBareSlot(clonePlaces(github("octo", "smoke")).usual);
-
-  assert.deepEqual(reapEvicting(), []);
-  const inventory = scanCache();
-  assert.deepEqual(
-    inventory.repos.map((entry) => entry.dir),
-    [listed],
-  );
-  const result = applyPlan(planEvictionAll(inventory, new Set()), new Set());
-  assert.deepEqual([result.evicted.map((item) => item.dir), result.failed], [[listed], []]);
-  // Even a plan that names it is refused.
-  const named = {
-    evict: [{ dir: kept, repo: "tools/cli", bytes: 0, reason: "all" as const }],
-    keep: [],
-  };
-  assert.equal(applyPlan(named, new Set()).failed.length, 1);
-  assert.ok(existsSync(join(kept, "HEAD")) && existsSync(leftover));
 });
 
 void test("two processes creating the pair at once end with two whole clones", async (t) => {

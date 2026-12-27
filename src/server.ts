@@ -239,6 +239,7 @@ import {
   type SessionEntry,
   type ViewerRefreshOutcome,
   type SessionManager,
+  protectedCacheDirs,
 } from "./sessions.ts";
 import {
   createPrSearcher,
@@ -7568,13 +7569,16 @@ export const startServer = async ({
     }
     replayAcquired?.(ledger);
   });
-  // Storage's own methods read this reference lazily (at call time), so
-  // attaching it here — before `sessions.open` can run for the very first
-  // time, below — is enough for both the routes and
-  // `src/launch.ts#launchWeb`'s later, deferred `storage.sweep()` to see a
-  // real protected set (storage.ts's own `createStorageJanitor` doc
-  // explains why attachment can't happen any earlier than this).
-  storage?.attachSessions(sessions, () => account.host().host);
+  // Asked by storage at each plan and each deletion, so adding it here — before
+  // `sessions.open` can run for the very first time, below — is enough for both
+  // the routes and `src/launch.ts#launchWeb`'s later, deferred `storage.sweep()`.
+  storage?.addUser({
+    protectedDirs: () =>
+      new Set([
+        ...(sessions.openDirs?.() ?? []),
+        ...protectedCacheDirs(sessions, account.host().host),
+      ]),
+  });
 
   // Design 2026-09-24 §5: a shallow clone's since baselines are provisional
   // until its history completes, then every open session on that clone

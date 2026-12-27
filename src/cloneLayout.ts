@@ -123,18 +123,25 @@ const depthOf = (dir: string): number | null => {
   return depths.length > 0 ? Math.min(...depths) : null;
 };
 
-/**
- * Whether the directory `dir` is itself a clone: one purr made, or the reader's with its `.git`.
- * True when that cannot be read.
- */
-const isClone = (dir: string): boolean => {
-  if (isPurrBareClone(dir)) return true;
+/** Whether `dir` is the reader's own clone, with its `.git`. True when that cannot be read. */
+const isReadersClone = (dir: string): boolean => {
   try {
     return entryAt(join(dir, ".git")) !== null;
   } catch {
     return true;
   }
 };
+
+/** Whether the directory `dir` is itself a clone: one purr made, or the reader's. */
+const isClone = (dir: string): boolean => isPurrBareClone(dir) || isReadersClone(dir);
+
+/** Whether `dir` is among the files of a clone of the reader's that is under a clone root. */
+const isInReadersClone = (dir: string): boolean =>
+  Object.values(cloneRoots()).some((root) =>
+    namesBelow(root, dir)?.some(
+      (_, depth, names) => depth > 0 && isReadersClone(join(root, ...names.slice(0, depth))),
+    ),
+  );
 
 /**
  * Whether removing `dir` would remove a clone kept inside it, purr's or the reader's. It guards
@@ -169,7 +176,8 @@ const isInsideClone = (dir: string): boolean =>
  * Where this repository's clone is, or where a new one goes.
  *
  * It looks at the disk, so its answer can change once a clone is made: one open, import or
- * request asks once and passes the answer on. The separate place is looked at first. Both are
+ * request asks once and passes the answer on, and only `cacheCloneAt` asks again, right before
+ * it makes a new clone. The separate place is looked at first. Both are
  * there only when the clone in the usual place could be neither used nor removed, and then the
  * separate one is the clone in use.
  */
@@ -182,14 +190,54 @@ export const cloneDirFor = (id: CloneId): string => {
   return containsOtherClone(usual) && !isClone(usual) ? separate : usual;
 };
 
+/** A directory in the cache and the repository whose place it is (`cloneIdAt`). */
+export interface ClonePlace {
+  readonly dir: string;
+  readonly id: CloneId;
+}
+
 /**
- * Every clone purr made, under both roots. A nested one follows the one it is in. A clone whose
- * eviction was cut short is still one, under the name it was given for its removal.
+ * Every directory under both roots that is at some repository's place, whatever it holds: no
+ * link, and the inside of a clone too when it has that shape. A nested one follows the one it
+ * is in.
  */
-export const clonesOnDisk = (): { dir: string; id: CloneId }[] =>
+export const placesOnDisk = (): ClonePlace[] =>
   Object.values(cloneRoots())
     .flatMap((root) => directoriesInside(root, 0, readableSubdirectories))
     .flatMap((dir) => {
       const id = cloneIdAt(dir);
-      return id && isPurrBareClone(dir) ? [{ dir, id }] : [];
+      return id ? [{ dir, id }] : [];
     });
+
+/**
+ * Every clone purr made, under both roots. A clone whose eviction was cut short is still one,
+ * under the name it was given for its removal.
+ */
+export const clonesOnDisk = (): ClonePlace[] =>
+  placesOnDisk().filter(({ dir }) => isPurrBareClone(dir) && !isInReadersClone(dir));
+
+/**
+ * Whether a place really is its repository's slot, not a directory that only has the shape of one.
+ *
+ * It is when purr's clone is there. Without one, a server's place can also be the inside of
+ * another clone, so it is none. A github.com place can also be the directory of an owner on
+ * another server: it is a slot only when its owner cannot be a server's name with a dot or a
+ * port, and it is the reader's clone or holds no clone. What is among the files of the reader's
+ * clone is the reader's, a bare repository included.
+ */
+export const isCloneSlot = ({ dir, id }: ClonePlace): boolean => {
+  if (isInReadersClone(dir)) return false;
+  if (isPurrBareClone(dir)) return true;
+  if (!isDefaultHost(id.host) || canNest(id)) return false;
+  return isReadersClone(dir) || !containsOtherClone(dir);
+};
+
+/**
+ * Whether no link lies between a clone root and `dir`. Through one, `cloneIdAt` names another
+ * repository than the one whose clone is there.
+ */
+export const isWhereItsPathSays = (dir: string): boolean =>
+  Object.values(cloneRoots()).some((root) => {
+    const names = namesBelow(root, dir);
+    return names !== null && canonicalPath(dir) === join(canonicalPath(root), ...names);
+  });
