@@ -12,7 +12,8 @@ import type { Connectivity } from "./connectivity.ts";
 import type { IdentityContexts } from "./identityContexts.ts";
 import type { LocalProviders } from "./providers/dispatch.ts";
 import { createDeepener, type Deepener } from "./deepen.ts";
-import { engineAccount } from "./engine.ts";
+import { engineAccount, engineHost } from "./engine.ts";
+import { askGuarded } from "./hostAnswers.ts";
 import { demoRegistration } from "./providers/demo/provider.ts";
 import { HighlightService } from "./highlightService.ts";
 import { startServerWith } from "./server.ts";
@@ -60,6 +61,15 @@ export interface LaunchedWeb {
   stopBackground: () => void;
 }
 
+/** Ends every host's downloads: one that fails to is logged, and keeps no other's going. */
+export const stopDownloads = (
+  hosts: readonly { readonly host: string; readonly deepen: Pick<Deepener, "stopAll"> }[],
+): void => {
+  for (const { host, deepen } of hosts) {
+    askGuarded(host, "stop its history downloads", () => deepen.stopAll());
+  }
+};
+
 /**
  * Builds the storage janitor and each host's deepener, wires the one to the others, starts
  * the server, and schedules the deferred at-start sweep.
@@ -104,6 +114,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     deepen: deepenerFor(github),
   }));
   const accounts = engines.map(engineAccount);
+  const downloads = engines.map((engine) => ({ host: engineHost(engine), deepen: engine.deepen }));
   const highlightService = new HighlightService({ scope: serverScope });
   highlightService.warm();
   const server = await startServerWith({
@@ -140,7 +151,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     server,
     stopBackground: () => {
       stopReportingChanges();
-      for (const { deepen } of engines) deepen.stopAll();
+      stopDownloads(downloads);
       storage.dispose();
       serverScope.dispose();
     },

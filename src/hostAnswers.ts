@@ -89,6 +89,19 @@ export const createHostRegistry = <T extends HostAnswers>(hosts: readonly T[]): 
 };
 
 /**
+ * What `ask` answers of `host`, as a list of one. A throw is logged as that `host` could not
+ * `what`, and leaves the list empty.
+ */
+export const askGuarded = <A>(host: string, what: string, ask: () => A): A[] => {
+  try {
+    return [ask()];
+  } catch (error) {
+    console.error(`purr: %s could not ${what}`, host, error);
+    return [];
+  }
+};
+
+/**
  * What each host answers `ask`, in the hosts' order. One host's failure stays its own: with
  * several, a host that throws is logged as one that could not `what`, its answer is left out, and
  * every other host is asked all the same. The only host's failure is the caller's.
@@ -100,14 +113,7 @@ export const askEach = <T extends HostAnswers, A>(
 ): A[] => {
   const only = hosts.only();
   if (only !== undefined) return [ask(only)];
-  return hosts.all().flatMap((host) => {
-    try {
-      return [ask(host)];
-    } catch (error) {
-      console.error(`purr: %s could not ${what}`, host.host, error);
-      return [];
-    }
-  });
+  return hosts.all().flatMap((host) => askGuarded(host.host, what, () => ask(host)));
 };
 
 /**
