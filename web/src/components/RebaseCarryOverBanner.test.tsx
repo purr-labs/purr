@@ -28,6 +28,8 @@ const makeCarryOver = (overrides: Partial<CarryOverEntry> = {}): CarryOverEntry 
 });
 
 const makeChangedEntry = (path: string): ChangedSinceReviewEntry => ({
+  fileId: `base:${path}`,
+  items: [],
   path,
   headPath: path,
   status: "changed",

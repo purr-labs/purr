@@ -5,84 +5,16 @@
 // force-push stranded.
 
 import { test } from "node:test";
-import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import type { Commit } from "./helpers/reviewScenario.ts";
 import type { Mark } from "@purr/api-types";
-import { commitTree, type Commit } from "./helpers/reviewScenario.ts";
 import { flakyCatFile } from "./helpers/flakyGit.ts";
-import { blobAt, initRepo, sessionFor } from "./helpers/prServer.ts";
-import { tmpDir } from "./helpers/tmp.ts";
-import { changedSinceReview, ensureSignalScopes } from "../src/changedSinceReview.ts";
+import { blobAt } from "./helpers/prServer.ts";
+import { git, resolve, setup, signalOf, withoutItems, type Pr } from "./helpers/sinceReview.ts";
+import { changedSinceReview } from "../src/changedSinceReview.ts";
 
-import { warmMergeCommits, type Session } from "../src/review.ts";
-import { ensureScope } from "../src/scopeResolver.ts";
-import { parseScope } from "@purr/scope";
 import { applyReviewWrite } from "../src/reviewWrites.ts";
-import { resetForTests as resetUndo } from "../src/reviewUndo.ts";
-import type { ReviewState } from "../src/state.ts";
-
-const git = (root: string, ...args: string[]): string =>
-  execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
-
-interface Pr {
-  root: string;
-  state: ReviewState;
-  /** Commits `files` on the checked-out branch (or detached HEAD); returns the oid. */
-  commit: (files: Commit, message?: string) => string;
-  /** The PR from `oids[0]` (its base) to the last oid, over the shared review state. */
-  at: (oids: string[]) => Session;
-  /** `at`, with every merge commit's scope resolved, as a session build does. */
-  atResolved: (oids: string[]) => Promise<Session>;
-  /** A file check in `scope` ("head", a commit oid, or `since:<oid>`). */
-  check: (s: Session, path: string, scope?: string) => Promise<void>;
-}
-
-/** A PR repo whose review state saves under a throwaway directory. */
-const setup = (t: TestContext, prefix: string): Pr => {
-  resetUndo();
-  const root = initRepo(t, prefix);
-  const prev = process.env.PURR_STATE_DIR;
-  process.env.PURR_STATE_DIR = tmpDir(t, `${prefix}state-`);
-  t.after(() => {
-    if (prev === undefined) delete process.env.PURR_STATE_DIR;
-    else process.env.PURR_STATE_DIR = prev;
-  });
-  const state: ReviewState = { collapsed: [], notes: [], marks: [], acks: [] };
-  return {
-    root,
-    state,
-    commit: (files, message = "c") => commitTree(root, files, message),
-    at: (oids) => sessionFor(root, oids, state),
-    atResolved: async (oids) => {
-      const s = sessionFor(root, oids, state);
-      await warmMergeCommits(s);
-      return s;
-    },
-    check: async (s, path, scope = "head") => {
-      await applyReviewWrite(s, {
-        scope,
-        expectedHead: scope === "head" || scope.startsWith("since:") ? s.head : scope,
-        changes: [],
-        files: [{ path, reviewed: true }],
-        mode: "shown",
-      });
-    },
-  };
-};
-
-/** Resolves `scope` as the write route does before its handler runs. */
-const resolve = async (s: Session, scope: string): Promise<void> => {
-  const parsed = parseScope(scope);
-  if (parsed && parsed.kind !== "head") await ensureScope(s, parsed);
-};
-
-/** The signal as a request reads it: its since scopes resolved first (`ensureSignalScopes`). */
-const signalOf = async (s: Session): Promise<ReturnType<typeof changedSinceReview>> => {
-  await ensureSignalScopes(s);
-  return changedSinceReview(s);
-};
 
 const left = (start: number, end = start) => ({ side: "LEFT" as const, start, end });
 const right = (start: number, end = start) => ({ side: "RIGHT" as const, start, end });
@@ -95,7 +27,7 @@ void test("a reviewed line a later push took away stands out under its review's 
   const b = pr.commit({ f: "1\n2\nY\n" });
   const s = pr.at([base, a, b]);
   const result = await signalOf(s);
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "f",
       headPath: "f",
@@ -177,7 +109,7 @@ void test("a push that reverts the file to the base leaves its reviewed lines st
   await pr.check(pr.at([base, a]), "f");
   const b = pr.commit({ f: "1\n2\n" });
   const result = await signalOf(pr.at([base, a, b]));
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "f",
       headPath: null,
@@ -206,7 +138,7 @@ void test("a reviewed file a later push removed stands out as removed", async (t
   const a = added.commit({ "new.ts": "a\nb\n" });
   await added.check(added.at([base, a]), "new.ts");
   const b = added.commit({ "new.ts": null });
-  assert.deepEqual((await signalOf(added.at([base, a, b]))).entries, [
+  assert.deepEqual(withoutItems((await signalOf(added.at([base, a, b]))).entries), [
     {
       path: "new.ts",
       headPath: null,
@@ -233,7 +165,7 @@ void test("a reviewed file a later push removed stands out as removed", async (t
   await modified.check(modified.at([base2, a2]), "f");
   const b2 = modified.commit({ f: null });
   const result = await signalOf(modified.at([base2, a2, b2]));
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "f",
       headPath: "f",
@@ -263,7 +195,7 @@ void test("a reviewed deletion a push restored stands out until the restore is r
   await pr.check(pr.at([base, a]), "f");
   const b = pr.commit({ f: "1\nL\n3\n" });
   const s = pr.at([base, a, b]);
-  assert.deepEqual((await signalOf(s)).entries, [
+  assert.deepEqual(withoutItems((await signalOf(s)).entries), [
     {
       path: "f",
       headPath: null,
@@ -298,7 +230,7 @@ void test("a deletion the base rewrote, which head took back whole, stands out u
   // The merge took the base's side of the conflict: head's f is the base's.
   const m = git(pr.root, "commit-tree", `${newBase}^{tree}`, "-p", a, "-p", newBase, "-m", "merge");
   const s = await pr.atResolved([newBase, a, m]);
-  assert.deepEqual((await signalOf(s)).entries, [
+  assert.deepEqual(withoutItems((await signalOf(s)).entries), [
     {
       path: "f",
       headPath: null,
@@ -333,7 +265,7 @@ void test("a deletion the base rewrote after a rename, which head took back whol
   // The merge took the base's side of the conflict: head's g is the base's.
   const m = git(pr.root, "commit-tree", `${newBase}^{tree}`, "-p", a, "-p", newBase, "-m", "merge");
   const s = await pr.atResolved([newBase, a, m]);
-  assert.deepEqual((await signalOf(s)).entries, [
+  assert.deepEqual(withoutItems((await signalOf(s)).entries), [
     {
       path: "f",
       headPath: null,
@@ -576,7 +508,7 @@ void test("a line two reviews covered stands out once, under the newer review", 
     ),
   );
   const b = pr.commit({ f: "1\n2\nY\n" });
-  assert.deepEqual((await signalOf(pr.at([base, a1, a2, b]))).entries, [
+  assert.deepEqual(withoutItems((await signalOf(pr.at([base, a1, a2, b]))).entries), [
     {
       path: "f",
       headPath: "f",
@@ -608,7 +540,7 @@ void test("items group by the review revision, newest first, and files sort by p
   await pr.check(pr.at([base, a1, a2]), "a.ts", a2);
   const b = pr.commit({ "a.ts": "1\n2\n3\n", "b.ts": "1\n2\n3\nZ\n" });
   const result = await signalOf(pr.at([base, a1, a2, b]));
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "a.ts",
       headPath: null,
@@ -664,7 +596,7 @@ void test("a reviewed file renamed by a later push and then edited stands out un
   await pr.check(pr.at([base, a]), "f.ts");
   const b = pr.commit({ "f.ts": null, "g.ts": `${body}Z\n` });
   const result = await signalOf(pr.at([base, a, b]));
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "f.ts",
       headPath: "g.ts",

@@ -1,0 +1,251 @@
+// The items of the changed-since-review signal: its standing lines, grouped into what a reviewer
+// reads as one thing, each with an identity, what it needs and where it goes. A line that was
+// reviewed again stays in its item, so reviewing part of one neither renames nor splits it.
+
+import { createHash } from "node:crypto";
+import type {
+  LineMapHunk,
+  Mark,
+  RemovalItem,
+  RemovalKind,
+  RemovalPlacement,
+} from "@purr/api-types";
+
+import type { Item } from "./changedSinceReview.ts";
+import { mergeIntervals } from "./marks.ts";
+import { isStructural } from "./replacedLines.ts";
+import { ABSENT_BLOB } from "./state.ts";
+
+/** Where an item's text is read. */
+export interface RemovalSource {
+  kind: "blob";
+  blob: string;
+  start: number;
+}
+
+/** One line of an item: what raised it, and whether it still has to be reviewed. */
+export interface Evidence {
+  line: Item;
+  standing: boolean;
+}
+
+/** An item with what the server alone needs; `item.left` is 0 once all of it was reviewed. */
+export interface RemovalRun {
+  item: RemovalItem;
+  source: RemovalSource;
+  /** One per line of the item, in order. */
+  evidence: Evidence[];
+}
+
+/** One file's lines, and what is asked about it. */
+export interface RunsInput {
+  /** The file's blob at head. */
+  H: string;
+  /** Every line a review raised, the reviewed ones included. */
+  lines: readonly Item[];
+  /** The ones among them that stand, each once. */
+  standing: ReadonlySet<Item>;
+  /** The identity `mark`'s file had when it was reviewed. */
+  identityOf: (mark: Mark) => string;
+  textOf: (blob: string) => Promise<readonly string[] | null>;
+  lineIn: (from: string, to: string, line: number) => Promise<number | null>;
+  /** The hunk of `blob` → head that lost `line`, or null. */
+  lostHunk: (blob: string, line: number) => Promise<LineMapHunk | null>;
+  /** Whether nothing took the place of `line`, which `hunk` lost. */
+  isDropped: (blob: string, line: number, hunk: LineMapHunk) => Promise<boolean>;
+  /** Whether this head line was reviewed. */
+  isCovered: (line: number) => Promise<boolean>;
+}
+
+const FIRST_LINE_MAX = 200;
+
+const hashOf = (parts: Iterable<string>): string => {
+  const hash = createHash("sha256");
+  for (const part of parts) hash.update(part).update("\x1f");
+  return hash.digest("hex").slice(0, 20);
+};
+
+export const blobOf = (it: Item): string =>
+  it.kind === "gone" ? it.mark.newBlob : it.mark.oldBlob;
+
+/** A reviewed line, however many reviews raised it. */
+interface Position {
+  blob: string;
+  line: number;
+  /** Every review of it, the newest first. */
+  items: Item[];
+  /** The one that stands, or null when it was reviewed. */
+  standing: Item | null;
+}
+
+/**
+ * The lines of one kind, each in the newest reviewed version that holds it, so that lines
+ * reviewed at different times can stand side by side.
+ */
+const positionsOf = async (kind: Item["kind"], input: RunsInput): Promise<Position[]> => {
+  const { H, lineIn, lostHunk } = input;
+  const items = input.lines
+    .filter((it) => it.kind === kind)
+    .toSorted((x, y) => y.rank - x.rank || blobOf(x).localeCompare(blobOf(y)));
+  const blobs = [...new Set(items.map(blobOf))];
+  const byBlob = new Map(blobs.map((blob) => [blob, new Map<number, Position>()] as const));
+  for (const it of items) {
+    const own = blobOf(it);
+    const stands = input.standing.has(it);
+    for (const blob of blobs) {
+      const line = blob === own ? it.line : await lineIn(own, blob, it.line);
+      if (line === null) continue;
+      // Line maps do not compose: a version in which head still holds the line cannot stand for it.
+      const isLost =
+        blob === own ||
+        kind === "undone" ||
+        H === ABSENT_BLOB ||
+        (await lostHunk(blob, line)) !== null;
+      if (!isLost) continue;
+      const lines = byBlob.get(blob)!;
+      const at = lines.get(line);
+      if (at === undefined) {
+        lines.set(line, { blob, line, items: [it], standing: stands ? it : null });
+        break;
+      }
+      // Two lines the signal keeps apart stay apart, whatever a line map says of them.
+      if (stands && at.standing !== null && blob !== own) continue;
+      at.items.push(it);
+      if (stands) at.standing = it;
+      break;
+    }
+  }
+  return [...byBlob.values()].flatMap((lines) =>
+    [...lines.values()].toSorted((x, y) => x.line - y.line),
+  );
+};
+
+interface Run {
+  kind: RemovalKind;
+  positions: Position[];
+}
+
+/** What a line is on its own; null for brackets and blanks, which go with the line beside them. */
+const kindOf = async (p: Position, input: RunsInput): Promise<RemovalKind | null> => {
+  if (p.items[0]!.kind === "undone") return p.items[0]!.sure ? "back" : "check";
+  const text = await input.textOf(p.blob);
+  if (isStructural(text?.[p.line - 1] ?? "")) return null;
+  const hunk = await input.lostHunk(p.blob, p.line);
+  if (hunk === null || hunk.toCount === 0) return "removed";
+  return (await input.isDropped(p.blob, p.line, hunk)) ? "removed" : "rewritten";
+};
+
+const runsOf = async (positions: readonly Position[], input: RunsInput): Promise<Run[]> => {
+  const runs: { kind: RemovalKind | null; positions: Position[] }[] = [];
+  for (const p of positions) {
+    const kind = await kindOf(p, input);
+    const run = runs.at(-1);
+    const last = run?.positions.at(-1);
+    if (
+      run &&
+      last?.blob === p.blob &&
+      last.line === p.line - 1 &&
+      (kind === null || run.kind === null || run.kind === kind)
+    ) {
+      run.positions.push(p);
+      run.kind ??= kind;
+    } else {
+      runs.push({ kind, positions: [p] });
+    }
+  }
+  return Promise.all(
+    runs.map(async ({ kind, positions: own }) => {
+      if (kind !== null) return { kind, positions: own };
+      const hunk = await input.lostHunk(own[0]!.blob, own[0]!.line);
+      return { kind: hunk && hunk.toCount > 0 ? "rewritten" : "removed", positions: own };
+    }),
+  );
+};
+
+const headLineOf = async (run: Run, { H, lostHunk }: RunsInput): Promise<number> => {
+  const last = run.positions.at(-1)!;
+  const hunk = H === ABSENT_BLOB ? null : await lostHunk(last.blob, last.line);
+  if (hunk === null) return 1;
+  return hunk.toCount > 0 ? hunk.toStart : hunk.toStart + 1;
+};
+
+const placementsOf = async (
+  run: Run,
+  left: number,
+  input: RunsInput,
+): Promise<RemovalPlacement[]> => {
+  const placeAt = (line: number): Omit<RemovalPlacement, "look" | "left"> => ({
+    key: `RIGHT:${String(line)}`,
+    above: { side: "RIGHT", line },
+    headLine: line,
+    owner: null,
+  });
+  if (run.kind === "removed" || run.kind === "rewritten") {
+    return [{ ...placeAt(await headLineOf(run, input)), look: [], left }];
+  }
+  // Lines of one block that moved share a list: each list once.
+  const lists = new Set(run.positions.map((p) => (p.standing ?? p.items[0]!).now));
+  const look = mergeIntervals([...lists].flat().map((n): [number, number] => [n, n]));
+  return Promise.all(
+    look.map(async ([start, end]) => {
+      let uncovered = 0;
+      for (let n = start; n <= end; n++) if (!(await input.isCovered(n))) uncovered++;
+      return { ...placeAt(start), look: [[start, end]], left: uncovered };
+    }),
+  );
+};
+
+/** The file's items, the fully reviewed ones included, in file order. */
+export const removalRunsOf = async (input: RunsInput): Promise<RemovalRun[]> => {
+  const lists = new Map<readonly number[], string>();
+  const listHash = (now: readonly number[]): string => {
+    let hash = lists.get(now);
+    if (hash === undefined) {
+      hash = now.length === 0 ? "" : hashOf(now.map(String));
+      lists.set(now, hash);
+    }
+    return hash;
+  };
+  /** The line in the oldest version it was reviewed in, which later reviews of it do not change. */
+  const anchorOf = ({ items }: Position): string => {
+    const oldest = items.at(-1)!;
+    return [input.identityOf(oldest.mark), blobOf(oldest), String(oldest.line)].join("\x1f");
+  };
+
+  const out: RemovalRun[] = [];
+  for (const kind of ["gone", "undone"] as const) {
+    for (const run of await runsOf(await positionsOf(kind, input), input)) {
+      const { positions } = run;
+      const first = positions[0]!;
+      const done = positions.flatMap((p, i) => (p.standing ? [] : [i + 1]));
+      const left = positions.length - done.length;
+      const text = (await input.textOf(first.blob)) ?? [];
+      const texts = positions.map((p) => text[p.line - 1] ?? "");
+      out.push({
+        item: {
+          id: hashOf([kind, anchorOf(first)]),
+          version: hashOf(positions.flatMap((p) => [anchorOf(p), listHash(p.items[0]!.now)])),
+          kind: run.kind,
+          count: positions.length,
+          left,
+          done: mergeIntervals(done.map((n): [number, number] => [n, n])),
+          firstLine: (texts.find((line) => !isStructural(line)) ?? texts[0]!).slice(
+            0,
+            FIRST_LINE_MAX,
+          ),
+          placements: await placementsOf(run, left, input),
+        },
+        source: { kind: "blob", blob: first.blob, start: first.line },
+        evidence: positions.map((p) => ({
+          line: p.standing ?? p.items[0]!,
+          standing: p.standing !== null,
+        })),
+      });
+    }
+  }
+  return out.toSorted(
+    (x, y) =>
+      (x.item.placements[0]?.headLine ?? 0) - (y.item.placements[0]?.headLine ?? 0) ||
+      x.source.start - y.source.start,
+  );
+};

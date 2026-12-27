@@ -48,7 +48,7 @@ import {
   type RelatableRecord,
   type RelationTarget,
 } from "./incarnations.ts";
-import { ensureSignalScopes, standingItemsOf } from "./changedSinceReview.ts";
+import { ensureSignalScopes, removalsOf } from "./changedSinceReview.ts";
 import * as marks from "./marks.ts";
 import type { DiffFileInput, ScopeArg, SideChange } from "./marks.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
@@ -978,7 +978,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     );
     let removedLines = 0;
     if (ackIds.size > 0) {
-      const standing = await standingItemsOf(session, draft.marks, ackIds);
+      const standing = await removalsOf(session, draft.marks, ackIds);
       const added: Mark[] = [];
       for (const a of acknowledging) {
         const incarnation = a.target.incarnation;
@@ -998,18 +998,21 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         };
         const goneByBlob = new Map<string, number[]>();
         const undone = new Set<number>();
-        for (const it of found.items) {
+        const lines = found.runs.flatMap(({ evidence }) =>
+          evidence.flatMap(({ line, standing: stands }) => (stands ? [line] : [])),
+        );
+        for (const it of lines) {
           if (it.kind === "gone") {
-            const lines = goneByBlob.get(it.mark.newBlob);
-            if (lines) lines.push(it.line);
+            const gone = goneByBlob.get(it.mark.newBlob);
+            if (gone) gone.push(it.line);
             else goneByBlob.set(it.mark.newBlob, [it.line]);
           } else {
             for (const n of it.now) undone.add(n);
           }
         }
-        for (const [blob, lines] of goneByBlob) {
-          removedLines += lines.length;
-          for (const range of runs(lines)) {
+        for (const [blob, gone] of goneByBlob) {
+          removedLines += gone.length;
+          for (const range of runs(gone)) {
             added.push({
               id: randomUUID(),
               oldBlob: blob,

@@ -7,83 +7,17 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 
+import type { Commit } from "./helpers/reviewScenario.ts";
 import type { Mark, ReviewSummary } from "@purr/api-types";
-import { commitTree, type Commit } from "./helpers/reviewScenario.ts";
 import { flakyBlobRead, flakyCatFile, flakyGit } from "./helpers/flakyGit.ts";
-import { initRepo, sessionFor } from "./helpers/prServer.ts";
-import { tmpDir } from "./helpers/tmp.ts";
+import { git, resolve, setup, signalOf, withoutItems, type Pr } from "./helpers/sinceReview.ts";
 import { changedSinceReview, ensureSignalScopes } from "../src/changedSinceReview.ts";
 import { scopeCoverage } from "../src/coverage.ts";
 import { sessionIncarnations } from "../src/incarnations.ts";
-import { headShape, headView, summary, warmMergeCommits, type Session } from "../src/review.ts";
 import { ensureScope } from "../src/scopeResolver.ts";
-import { parseScope } from "@purr/scope";
+import { headShape, headView, summary, type Session } from "../src/review.ts";
 import { applyReviewWrite, undoReviewWrite } from "../src/reviewWrites.ts";
-import { resetForTests as resetUndo } from "../src/reviewUndo.ts";
-import type { ReviewState } from "../src/state.ts";
-
-const git = (root: string, ...args: string[]): string =>
-  execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
-
-interface Pr {
-  root: string;
-  state: ReviewState;
-  /** Commits `files` on the checked-out branch (or detached HEAD); returns the oid. */
-  commit: (files: Commit, message?: string) => string;
-  /** The PR from `oids[0]` (its base) to the last oid, over the shared review state. */
-  at: (oids: string[]) => Session;
-  /** `at`, with every merge commit's scope resolved, as a session build does. */
-  atResolved: (oids: string[]) => Promise<Session>;
-  /** A file check in `scope` ("head", a commit oid, or `since:<oid>`). */
-  check: (s: Session, path: string, scope?: string) => Promise<void>;
-}
-
-/** A PR repo whose review state saves under a throwaway directory. */
-const setup = (t: TestContext, prefix: string): Pr => {
-  resetUndo();
-  const root = initRepo(t, prefix);
-  const prev = process.env.PURR_STATE_DIR;
-  process.env.PURR_STATE_DIR = tmpDir(t, `${prefix}state-`);
-  t.after(() => {
-    if (prev === undefined) delete process.env.PURR_STATE_DIR;
-    else process.env.PURR_STATE_DIR = prev;
-  });
-  const state: ReviewState = { collapsed: [], notes: [], marks: [], acks: [] };
-  return {
-    root,
-    state,
-    commit: (files, message = "c") => commitTree(root, files, message),
-    at: (oids) => sessionFor(root, oids, state),
-    atResolved: async (oids) => {
-      const s = sessionFor(root, oids, state);
-      await warmMergeCommits(s);
-      return s;
-    },
-    check: async (s, path, scope = "head") => {
-      await applyReviewWrite(s, {
-        scope,
-        expectedHead: scope === "head" || scope.startsWith("since:") ? s.head : scope,
-        changes: [],
-        files: [{ path, reviewed: true }],
-        mode: "shown",
-      });
-    },
-  };
-};
-
-/** Resolves `scope` as the write route does before its handler runs. */
-const resolve = async (s: Session, scope: string): Promise<void> => {
-  const parsed = parseScope(scope);
-  if (parsed && parsed.kind !== "head") await ensureScope(s, parsed);
-};
-
-/** The signal as a request reads it: its since scopes resolved first (`ensureSignalScopes`). */
-const signalOf = async (s: Session): Promise<ReturnType<typeof changedSinceReview>> => {
-  await ensureSignalScopes(s);
-  return changedSinceReview(s);
-};
 
 const left = (start: number, end = start) => ({ side: "LEFT" as const, start, end });
 const right = (start: number, end = start) => ({ side: "RIGHT" as const, start, end });
@@ -437,7 +371,7 @@ void test("spec §0 (a): main inserts 100 lines above a reviewed block and is me
   assert.equal(resolved.baseline, "replayed");
 
   const result = await changedSinceReview(s);
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "f",
       headPath: null,
@@ -520,7 +454,7 @@ void test("spec §0 (a2): one group holding both gone LEFT rows and undone RIGHT
   assert.equal(resolved.baseline, "replayed");
 
   const result = await changedSinceReview(s);
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "f",
       headPath: null,
@@ -587,7 +521,7 @@ void test("spec §0 (b): main renames file a->c while file survives at head", as
   assert.equal(resolved.baseline, "replayed");
 
   const result = await changedSinceReview(s);
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "a.ts",
       headPath: "c.ts",
@@ -653,7 +587,7 @@ void test("spec §0 (c): replayed cross-file move that deletes source file entir
   assert.equal(resolved.baseline, "replayed");
 
   const before = await changedSinceReview(s);
-  assert.deepEqual(before.entries, [
+  assert.deepEqual(withoutItems(before.entries), [
     {
       path: "source.ts",
       headPath: "source.ts",
@@ -715,7 +649,7 @@ void test("spec §0 (d): a group whose rows cannot be mapped offers navigation o
   assert.equal(resolved.baseline, "replayed");
 
   const result = await changedSinceReview(s);
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "a.ts",
       headPath: "c.ts",

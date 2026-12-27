@@ -278,6 +278,51 @@ export interface ChangedSinceReviewEntry {
   modeFrom?: string | null;
   /** The file's mode at head, for the label. */
   headMode?: string | null;
+  /** The file it is, which its path does not say: a new file under an old name is another one. */
+  fileId: string;
+  /** What still has to be reviewed, in file order. */
+  items: RemovalItem[];
+}
+
+/**
+ * What a standing item is. "removed": reviewed lines head no longer has. "rewritten": the same,
+ * with new lines in their place. "back": a reviewed deletion head has again. "check": such a
+ * deletion that may be back, with nothing to say where.
+ */
+export type RemovalKind = "removed" | "rewritten" | "back" | "check";
+
+/** One place an item shows in All changes. */
+export interface RemovalPlacement {
+  /** `${above.side}:${above.line}`, or `unknown`: names this place in a write and in its row's key. */
+  key: string;
+  /** The All changes row it goes above; RIGHT may be one past the last line. Null: place unknown. */
+  above: { side: Side; line: number } | null;
+  /** The head line it goes above, for a view that does not show `above`. */
+  headLine: number;
+  /** The changed line it belongs to; null when none is within three unchanged lines. */
+  owner: { side: Side; line: number } | null;
+  /** The head lines to look at here. Empty for removed lines. */
+  look: [number, number][];
+  /** What is left here: lines of `look`, or for removed lines the item's `left`. */
+  left: number;
+}
+
+/** Reviewed lines a later push changed, that stood together: what is reviewed as one thing. */
+export interface RemovalItem {
+  /** Follows the item from one answer to the next. Gives no permission to clear anything. */
+  id: string;
+  /** Changes whenever the item's evidence does: lines joined it, or ask for other head lines. */
+  version: string;
+  kind: RemovalKind;
+  /** How many reviewed lines it holds, reviewed again or not. */
+  count: number;
+  /** How many still have to be reviewed. */
+  left: number;
+  /** The ones that have been, as 1-based places in the item. */
+  done: [number, number][];
+  /** The first line that is more than brackets, cut to 200 characters. */
+  firstLine: string;
+  placements: RemovalPlacement[];
 }
 
 /** One line of a parsed diff hunk. */
