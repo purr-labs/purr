@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DiffHunk, RemovalItem } from "@purr/api-types";
 
-import { followRows as follow, keysNow, nearestLeft } from "./nearestPlace.ts";
+import { followRows as follow, nearestLeft, rowsNow } from "./nearestPlace.ts";
 import type { CapturedContext } from "./panels.ts";
 import {
   NO_REMOVALS,
@@ -98,8 +98,9 @@ describe("followRows", () => {
     to: readonly DiffHunk[],
     removals: FileRemovals = NO_REMOVALS,
     had: FileRemovals = NO_REMOVALS,
+    isPush = from !== to,
   ): CapturedContext =>
-    follow(seen, path, keysNow({ hunks: from, removals: had }, { hunks: to, removals }));
+    follow(seen, path, rowsNow({ hunks: from, removals: had }, { hunks: to, removals }, isPush));
   const keysOf = (followed: CapturedContext): string[] => followed.anchors.map(({ key }) => key);
   // Line 2 of the head was added, and 11 to 13 after base line 10; the push took line 2 away.
   const before = [
@@ -221,11 +222,47 @@ describe("followRows", () => {
     ]);
   });
 
+  it("tells a line from one put in its place, though nothing was renumbered", () => {
+    const run = (text: string): DiffHunk[] => [
+      hunk(5, 5, [
+        [5, 5, "before"],
+        [null, 6, text],
+        [6, 7, "after"],
+      ]),
+    ];
+    const now = rowsNow(
+      { hunks: run("mine"), removals: NO_REMOVALS },
+      { hunks: run("unrelated"), removals: NO_REMOVALS },
+      true,
+    );
+    expect(now("RIGHT:6")).toBeNull();
+    expect(now("RIGHT:7")).toEqual({ key: "RIGHT:7", isSame: true });
+  });
+
+  it("lets go of a deleted line the push put back", () => {
+    const from = hunk(5, 5, [
+      [5, 5, "before"],
+      [6, null, "x"],
+    ]);
+    const back = hunk(5, 5, [
+      [5, 5, "before"],
+      [6, 6, "x"],
+    ]);
+    const now = rowsNow(
+      { hunks: [from], removals: NO_REMOVALS },
+      { hunks: [back], removals: NO_REMOVALS },
+      true,
+    );
+    expect(now("LEFT:6")).toBeNull();
+    expect(now("LEFT:5")).toEqual({ key: "LEFT:5", isSame: true });
+  });
+
   it("keeps the place as it is when nothing was renumbered, or no row can be followed", () => {
     const seen = place({ anchors: [at(10, 1), at(3, 21)] });
     // More or less of the same head.
-    expect(followRows(seen, "a", before, [before[1]!])).toBe(seen);
-    expect(followRows(seen, "a", [before[1]!], before)).toBe(seen);
+    const layout = [NO_REMOVALS, NO_REMOVALS, false] as const;
+    expect(followRows(seen, "a", before, [before[1]!], ...layout)).toBe(seen);
+    expect(followRows(seen, "a", [before[1]!], before, ...layout)).toBe(seen);
     const lost = place({ anchors: [at(2, 1)] });
     expect(followRows(lost, "a", before, after)).toBe(lost);
     // Another file's rows, in a folder.

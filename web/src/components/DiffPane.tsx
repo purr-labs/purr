@@ -1072,7 +1072,7 @@ import {
   withShortcut,
 } from "../lib/shortcuts.ts";
 import { useProgressiveMoves } from "../lib/moveContext.ts";
-import type { DrawnRows } from "../lib/nearestPlace.ts";
+import { noRowsNow, rowsNow, type DrawnRows } from "../lib/nearestPlace.ts";
 import { rowModelSignature } from "../lib/rowModel.ts";
 import { deriveMoveCoverage, type MoveCoverageInfo } from "../lib/moveReview.ts";
 import {
@@ -3785,11 +3785,16 @@ export const RowModelHold = ({
     const before = shown.current;
     const drawn = { hunks, removals };
     shown.current = { document, model, base, head, drawn };
-    const isSameDocument = before?.document === document;
-    if (!reader || (isSameDocument && before.model === model && before.head === head)) return;
-    const isSameBase = isSameDocument && before.base === base;
-    onHeld(reader.holdNearest(path, drawn, isSameBase ? before.drawn : undefined));
-    if (isSameDocument) reader.rowsChanged();
+    if (!reader) return;
+    if (before?.document !== document) {
+      onHeld(reader.holdNearest(path, drawn));
+      return;
+    }
+    const isSameBase = before.base === base;
+    if (isSameBase && before.model === model && before.head === head) return;
+    const rowNow = isSameBase ? rowsNow(before.drawn, drawn, before.head !== head) : noRowsNow;
+    onHeld(reader.holdNearest(path, drawn, rowNow));
+    reader.rowsChanged();
   }, [document, model, reader, path, base, head, hunks, removals, onHeld]);
   return null;
 };

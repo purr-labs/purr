@@ -384,6 +384,59 @@ const removalKeyAt = (id: string): string =>
     .find((head) => head.textContent.includes(`${id} says`))!
     .closest("tr")!
     .getAttribute("data-removal-key")!;
+const [file] = DIFF.files;
+/** `DIFF` with a line added after 65, or as a push leaves it without that. */
+const diffAt = (isPushed: boolean): DiffResponse => ({
+  ...DIFF,
+  files: [
+    {
+      ...file!,
+      newBlob: isPushed ? "pushed" : "before",
+      hunks: file!.hunks.map((hunk, at) =>
+        at === 0
+          ? hunk
+          : {
+              ...hunk,
+              lines: hunk.lines.flatMap((line): DiffLine[] => {
+                const now =
+                  line.newNumber === null || line.newNumber <= 65 || isPushed
+                    ? line
+                    : { ...line, newNumber: line.newNumber + 1 };
+                return line.newNumber === 65 && !isPushed
+                  ? [now, { type: "add", oldNumber: null, newNumber: 66, text: "kept" }]
+                  : [now];
+              }),
+            },
+      ),
+    },
+  ],
+});
+/** The push that takes that line, and leaves `items`. */
+const pushTookLine = async (): Promise<void> => {
+  act(() => {
+    for (const hidden of [true, false]) {
+      client.setQueryData(
+        diffKey(fixtureRef, "after-the-push", "head", PATH, 3, hidden),
+        diffAt(true),
+      );
+    }
+    client.setQueryData(
+      marksKey(fixtureRef, "after-the-push", "head", "shown"),
+      client.getQueryData(marksKey(fixtureRef, "unbound", "head", "shown")),
+    );
+    client.setQueryData(sessionKey(fixtureRef), {
+      ...sessionWith(items),
+      snapshotId: "after-the-push",
+    });
+  });
+  await frames(8);
+};
+
+/** Shift+R. */
+const shortcut = async (): Promise<void> => {
+  await act(async () => void toggleCurrentHunkReviewed());
+  await frames(2);
+};
 /** A removed line's first line-number cell. */
 const removedGutter = (row: HTMLTableRowElement): HTMLElement =>
   [...row.cells].find((cell) => !cell.matches("[data-blame-col]"))!;
@@ -789,47 +842,6 @@ describe("the reader's line", () => {
     }
   });
 
-  const [file] = DIFF.files;
-  /** `DIFF` with a line added after 65, or as a push leaves it without that. */
-  const diffAt = (isPushed: boolean): DiffResponse => ({
-    ...DIFF,
-    files: [
-      {
-        ...file!,
-        hunks: file!.hunks.map((hunk, at) =>
-          at === 0
-            ? hunk
-            : {
-                ...hunk,
-                lines: hunk.lines.flatMap((line): DiffLine[] => {
-                  const now =
-                    line.newNumber === null || line.newNumber <= 65 || isPushed
-                      ? line
-                      : { ...line, newNumber: line.newNumber + 1 };
-                  return line.newNumber === 65 && !isPushed
-                    ? [now, { type: "add", oldNumber: null, newNumber: 66, text: "kept" }]
-                    : [now];
-                }),
-              },
-        ),
-      },
-    ],
-  });
-  /** The push that takes that line, and leaves `items`. */
-  const pushed = async (): Promise<void> => {
-    act(() => {
-      client.setQueryData(
-        diffKey(fixtureRef, "after-the-push", "head", PATH, 3, true),
-        diffAt(true),
-      );
-      client.setQueryData(sessionKey(fixtureRef), {
-        ...sessionWith(items),
-        snapshotId: "after-the-push",
-      });
-    });
-    await frames(8);
-  };
-
   // A push that takes a line above it gives its number to the next one.
   it.each([
     ["the first on screen", false, false],
@@ -851,7 +863,7 @@ describe("the reader's line", () => {
     const before = topOf(reading);
     // With no row for it, the lines below move up.
     items = isSettling ? [] : [removal("kept", 1, above(66))];
-    await pushed();
+    await pushTookLine();
     expect(heads()).toHaveLength(items.length);
     expect(topOf(rowSaying(isFocused ? "line 95" : "line 90")) - before).toBe(0);
     // The keyboard goes on from the same line, not from the one that has its number now.
@@ -868,7 +880,7 @@ describe("the reader's line", () => {
 
     it("a comment opens on it", async () => {
       await openAt();
-      await pushed();
+      await pushTookLine();
       act(() => runLineComment());
       expect(useUi.getState().composer).toMatchObject({ side: "RIGHT", line: 95 });
     });
@@ -876,7 +888,7 @@ describe("the reader's line", () => {
     it("a selection of lines keeps those lines", async () => {
       await openAt();
       act(() => beginLineSelection(PATH, "RIGHT", 98, true));
-      await pushed();
+      await pushTookLine();
       expect(useUi.getState().lineSelection).toMatchObject({ anchor: 95, head: 97 });
     });
 
@@ -890,14 +902,14 @@ describe("the reader's line", () => {
         target: { kind: "line", key: `RIGHT:${line}` },
       });
       act(() => useUi.setState({ navCursor: cursor(PATH, 96) }));
-      await pushed();
+      await pushTookLine();
       expect(useUi.getState().navCursor).toEqual(cursor(PATH, 95));
     });
 
     it("nothing holds a line that is gone, whatever has its number now", async () => {
       await openAt();
       act(() => beginLineSelection(PATH, "RIGHT", 66, false));
-      await pushed();
+      await pushTookLine();
       expect(useUi.getState()).toMatchObject({ focusLine: null, lineSelection: null });
     });
 
@@ -905,7 +917,7 @@ describe("the reader's line", () => {
       await openAt();
       const selection = { path: "b.ts", side: "RIGHT", anchor: 96, head: 96 } as const;
       act(() => useUi.setState({ lineSelection: selection }));
-      await pushed();
+      await pushTookLine();
       expect(useUi.getState().lineSelection).toEqual(selection);
     });
 
@@ -914,7 +926,7 @@ describe("the reader's line", () => {
       await open(kept, "head", { diff: diffAt(false) });
       act(() => focusOnRow(removalKeyAt("low"), PATH));
       items = [removal("low", 1, above(96))];
-      await pushed();
+      await pushTookLine();
       expect(heads()).toHaveLength(1);
       expect(useUi.getState().focusLine).toBe(removalKeyAt("low"));
     });
@@ -1064,8 +1076,8 @@ describe("ticking", () => {
   });
   const box = (name: string): HTMLInputElement =>
     screen.getByRole<HTMLInputElement>("checkbox", { name });
-  const openHere = (shown: RemovalItem[], marks = noneMarked): Promise<void> =>
-    open(shown, "head", { marks, on: queryClient });
+  const openHere = (shown: RemovalItem[], marks = noneMarked, diff = DIFF): Promise<void> =>
+    open(shown, "head", { marks, on: queryClient, diff });
 
   beforeEach(() => {
     act(() => useUi.setState({ hideWhitespace: false, toast: null }));
@@ -1179,6 +1191,41 @@ describe("ticking", () => {
     );
   });
 
+  describe("after a push took what was in focus", () => {
+    it("the shortcut reviews nothing once it is gone, until another is chosen", async () => {
+      items = [removal("four", 4, above(12))];
+      await openHere(items, noneMarked, diffAt(false));
+      act(() => beginLineSelection(PATH, "RIGHT", 66, false));
+      await pushTookLine();
+      await shortcut();
+      expect(writes).toEqual([]);
+      expect(useUi.getState().toast?.message).toBe("That line is gone. Click another first");
+      act(() => focusOn("RIGHT", 15, PATH));
+      await shortcut();
+      expect(writes).toHaveLength(1);
+    });
+
+    it.each([
+      ["another removal took its place", "session", removal("b", 4, above(62))],
+      ["another removal took its place with a push", "push", removal("b", 4, above(62))],
+      ["lines joined it", "session", removal("a", 5, above(62), { version: "a-v2" })],
+      ["lines joined it with a push", "push", removal("a", 5, above(62), { version: "a-v2" })],
+    ])("a removal in focus is let go once %s", async (_how, comes, now) => {
+      await openHere([removal("a", 4, above(62))], noneMarked, diffAt(false));
+      act(() => focusOnRow(removalKeyAt("a"), PATH));
+      items = [now];
+      if (comes === "push") await pushTookLine();
+      else {
+        act(() => void client.setQueryData(sessionKey(fixtureRef), sessionWith(items)));
+        await frames(3);
+      }
+      expect(heads()).toHaveLength(1);
+      expect(useUi.getState().focusLine).toBeNull();
+      await shortcut();
+      expect(writes).toEqual([]);
+    });
+  });
+
   describe("lines selected in a removal", () => {
     const gutterOf = (text: string): HTMLElement =>
       removedGutter(
@@ -1186,10 +1233,6 @@ describe("ticking", () => {
           row.textContent.endsWith(text),
         )!,
       );
-    const shortcut = async (): Promise<void> => {
-      await act(async () => void toggleCurrentHunkReviewed());
-      await frames(2);
-    };
     beforeEach(async () => {
       await openHere([near, far]);
       for (const head of heads()) await click(head);
@@ -1243,10 +1286,6 @@ describe("ticking", () => {
       [...pane.querySelectorAll("tr[data-removed-line]")].flatMap((row, index) =>
         row.hasAttribute("data-selected") ? [index + 1] : [],
       );
-    const shortcut = async (): Promise<void> => {
-      await act(async () => void toggleCurrentHunkReviewed());
-      await frames(2);
-    };
 
     beforeEach(async () => {
       act(() => useUi.setState({ view }));

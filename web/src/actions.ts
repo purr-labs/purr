@@ -5227,8 +5227,13 @@ export const markRenameReviewed = async (headPath: string): Promise<void> => {
 };
 
 export const toggleCurrentHunkReviewed = async (): Promise<void> => {
-  const { pr, path, focusLine, lineSelection } = useUi.getState();
+  const { pr, path, focusLine, lineSelection, lostFocusIn } = useUi.getState();
   if (!pr || !path) return;
+  // Not the first hunk instead, as when no line was chosen.
+  if (lostFocusIn === path) {
+    toast("That line is gone. Click another first");
+    return;
+  }
 
   const removals = displayedModel(undefined, path)?.removals ?? NO_REMOVALS;
   if (lineSelection?.removal !== undefined && lineSelection.path === path) {

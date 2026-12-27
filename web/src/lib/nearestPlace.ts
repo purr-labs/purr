@@ -2,7 +2,7 @@
 // differently; and where it loses every row they had on screen (less context, read in a long
 // unchanged stretch), the nearest row it still draws.
 
-import type { DiffHunk } from "@purr/api-types";
+import type { DiffHunk, DiffLine } from "@purr/api-types";
 
 import type { CapturedContext, VisibleAnchor } from "./panels.ts";
 import {
@@ -13,6 +13,7 @@ import {
   removedLineKey,
   spotOfKey,
   type FileRemovals,
+  type ShownSpot,
 } from "./removals.ts";
 
 /** The key in `hunks` of the line nearest `key`'s: on its own side while that side has any. */
@@ -149,39 +150,79 @@ export interface DrawnRows {
   removals: FileRemovals;
 }
 
-/** The key a row goes by now; null for one that is gone. */
-export type KeyNow = (key: string) => string | null;
+/** What a row the reader saw is now. */
+export interface RowNow {
+  key: string;
+  /** It holds what it did. Not a removal that lines, or another removal, joined. */
+  isSame: boolean;
+}
+
+/** What the row a key named is now; null for one that is gone. */
+export type RowsNow = (key: string) => RowNow | null;
+
+/** For another base, whose lines say nothing of the ones before. */
+export const noRowsNow: RowsNow = () => null;
+
+const versionsOf = (spot: ShownSpot | undefined): ReadonlyMap<string, string> =>
+  new Map(spot?.removals.map(({ item }) => [item.id, item.version]));
 
 /**
- * What a file's rows go by in `after`, `before` being what the reader saw against the same base: a
- * push that adds or takes lines above a row changes its number, and gives the old one to another; a
- * removal's rows are named by where it stands.
+ * What a file's rows are in `after`, `before` being what the reader saw against the same base. A
+ * push (`isPush`) that adds or takes lines above a row changes its number, and gives the old one to
+ * another; one that rewrites a line leaves its number to the new one. A removal's rows are named by
+ * where it stands. With no push every line is what it was, drawn or not.
  */
-export const keysNow = (before: DrawnRows, after: DrawnRows): KeyNow => {
-  const lines = headLines(before.hunks, after.hunks);
-  const isRenumbered = [...lines].some(([from, to]) => from !== to);
-  const removalNow = (key: string): string | null => {
+export const rowsNow = (before: DrawnRows, after: DrawnRows, isPush: boolean): RowsNow => {
+  const spots = allSpots(after.removals);
+  const removalNow = (key: string): RowNow | null => {
     const line = parseRemovalKey(key);
-    const known =
-      line?.kind === "line"
-        ? new Set([line.id])
-        : new Set(spotOfKey(before.removals, key)?.removals.map(({ item }) => item.id));
-    for (const spot of allSpots(after.removals)) {
-      const found = spot.removals.find(({ item }) => known.has(item.id));
-      if (!found) continue;
-      return line?.kind === "line" ? removedLineKey(line.id, found.place.key, line.line) : spot.key;
+    const known = versionsOf(spotOfKey(before.removals, key));
+    if (line?.kind === "line") {
+      for (const { item, place } of spots.flatMap(({ removals }) => removals)) {
+        if (item.id !== line.id) continue;
+        const isSame = item.version === known.get(item.id);
+        return { key: removedLineKey(item.id, place.key, line.line), isSame };
+      }
+    } else {
+      const spot = spots.find(({ removals }) => removals.some(({ item }) => known.has(item.id)));
+      if (spot) {
+        const isSame = [...versionsOf(spot)].every(([id, version]) => known.get(id) === version);
+        return { key: spot.key, isSame };
+      }
     }
-    return null;
+    // Reviewed or hidden it leaves its place empty; another's there is not it.
+    return isPush || spots.some((spot) => spot.key === key) ? null : { key, isSame: true };
   };
-  const drawnBase = new Set(after.hunks.flatMap((hunk) => hunk.lines.map((row) => row.oldNumber)));
+  if (!isPush) return (key) => (isRemovalKey(key) ? removalNow(key) : { key, isSame: true });
+
+  const lines = headLines(before.hunks, after.hunks);
+  const baseRows = (hunks: readonly DiffHunk[]): ReadonlyMap<number, DiffLine["type"]> =>
+    new Map(
+      hunks.flatMap((hunk) =>
+        hunk.lines.flatMap(({ oldNumber, type }) =>
+          oldNumber === null ? [] : [[oldNumber, type]],
+        ),
+      ),
+    );
+  const [had, has] = [baseRows(before.hunks), baseRows(after.hunks)];
   return (key) => {
-    if (isRemovalKey(key)) return removalNow(key) ?? (isRenumbered ? null : key);
-    if (!isRenumbered) return key;
+    if (isRemovalKey(key)) return removalNow(key);
     const [side, number] = key.split(":");
-    if (side === "LEFT") return drawnBase.has(Number(number)) ? key : null;
-    const line = lines.get(Number(number));
-    return line === undefined ? null : `RIGHT:${line}`;
+    const line = Number(number);
+    if (side === "LEFT") {
+      // A deleted line that is back is no change of the old side any more.
+      const isBack = had.get(line) === "del" && has.get(line) !== "del";
+      return has.has(line) && !isBack ? { key, isSame: true } : null;
+    }
+    const now = lines.get(line);
+    return now === undefined ? null : { key: `RIGHT:${now}`, isSame: true };
   };
+};
+
+/** The key of the row `key` named, for one to act on: null too for one that holds something else. */
+export const sameRow = (rowNow: RowsNow, key: string): string | null => {
+  const now = rowNow(key);
+  return now?.isSame ? now.key : null;
 };
 
 /**
@@ -192,14 +233,15 @@ export const keysNow = (before: DrawnRows, after: DrawnRows): KeyNow => {
 export const followRows = (
   place: CapturedContext,
   path: string,
-  keyNow: KeyNow,
+  rowNow: RowsNow,
 ): CapturedContext => {
   const isHere = (sectionPath: string | null): boolean => (sectionPath ?? path) === path;
   const { focusLine, focusedInView, focusedSectionPath } = place;
-  const focusNow = focusLine !== null && isHere(focusedSectionPath) ? keyNow(focusLine) : focusLine;
+  const focusNow =
+    focusLine !== null && isHere(focusedSectionPath) ? sameRow(rowNow, focusLine) : focusLine;
   const rows = place.anchors.map((row) => ({
     row,
-    key: isHere(row.sectionPath) ? keyNow(row.key) : row.key,
+    key: isHere(row.sectionPath) ? (rowNow(row.key)?.key ?? null) : row.key,
   }));
   const isKept = rows.every(({ row, key }) => row.key === key);
   const kept = rows.flatMap(({ row, key }) => (key === null ? [] : [{ ...row, key }]));

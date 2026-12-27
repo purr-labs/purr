@@ -281,6 +281,11 @@ export interface PrSnapshot {
   filter: FileFilter;
   hideReviewed: boolean;
   focusLine: string | null; // "SIDE:number"
+  /**
+   * The file a push took the line in focus from, until the reader is somewhere else: with no line
+   * in focus the keyboard starts from the top of the file, which is not where they were.
+   */
+  lostFocusIn: string | null;
   context: number;
   /**
    * A TRANSIENT widening of `context`, or null. A jump (inbox, search) needs the
@@ -491,6 +496,7 @@ export const freshSnapshot = (): PrSnapshot => {
     filter: EMPTY_FILE_FILTER,
     hideReviewed: false,
     focusLine: null,
+    lostFocusIn: null,
     context: 3,
     contextOverride: null,
     composer: null,
@@ -534,6 +540,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   filter: state.filter,
   hideReviewed: state.hideReviewed,
   focusLine: state.focusLine,
+  lostFocusIn: state.lostFocusIn,
   context: state.context,
   contextOverride: state.contextOverride,
   composer: state.composer,
@@ -3212,9 +3219,9 @@ export const focusOn = (side: Side, line: number, targetPath?: string, panelId?:
   useUi.setState((state) => focusedOn(state, `${side}:${line}`, targetPath, panelId));
 
 /**
- * `path`'s rows go by other keys now (a push renumbered them): what says where the reader is among
- * them in the active panel follows its line, and lets go of one that is gone. `isFocused`: the line
- * in focus is one of `path`'s.
+ * `path`'s rows are others now (a push): what says where the reader is among them in the active
+ * panel follows its line (`keyNow`), and lets go of one that is gone. `isFocused`: the line in focus
+ * is one of `path`'s.
  */
 export const followReader = (
   path: string,
@@ -3225,11 +3232,14 @@ export const followReader = (
     // A commit's own view has the focus, and no push changes it.
     if (state.activeCommit !== null) return state;
     const { focusLine, lineSelection, navCursor } = state;
-    const focusNow = isFocused && focusLine !== null ? keyNow(focusLine) : focusLine;
     const selectionNow =
       lineSelection?.path === path && lineSelection.removal === undefined
         ? followSelection(lineSelection, keyNow)
         : lineSelection;
+    const isSelectionLost = lineSelection !== null && selectionNow === null;
+    let focusNow = focusLine;
+    // The line a lost selection started from is not what they chose.
+    if (isFocused && focusLine !== null) focusNow = isSelectionLost ? null : keyNow(focusLine);
     let cursorNow = navCursor;
     if (navCursor?.path === path && navCursor.target.kind === "line") {
       const key = keyNow(navCursor.target.key);
@@ -3241,7 +3251,12 @@ export const followReader = (
     if (focusNow === focusLine && selectionNow === lineSelection && cursorNow === navCursor) {
       return state;
     }
-    return { focusLine: focusNow, lineSelection: selectionNow, navCursor: cursorNow };
+    return {
+      focusLine: focusNow,
+      lineSelection: selectionNow,
+      navCursor: cursorNow,
+      ...(focusLine !== null && focusNow === null ? { lostFocusIn: path } : {}),
+    };
   });
 
 /** `focusOn` by a row's key, which may be a removal's (`lib/removals.ts`). */
@@ -4789,6 +4804,12 @@ useUi.subscribe(({ removalsRevealedFor: revealed, pr, panels }) => {
       dir === null ? path === revealed.path : underDir(revealed.path, dir),
     );
   if (!isOnScreen) useUi.setState({ removalsRevealedFor: null });
+});
+
+useUi.subscribe(({ lostFocusIn, focusLine, path }) => {
+  if (lostFocusIn !== null && (focusLine !== null || path !== lostFocusIn)) {
+    useUi.setState({ lostFocusIn: null });
+  }
 });
 
 // Lines selected in a removal are what the keyboard marks: only while the reader is on one of

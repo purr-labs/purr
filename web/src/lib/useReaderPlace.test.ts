@@ -11,7 +11,7 @@ vi.mock("../navTransaction.ts", async (importOriginal) => {
     },
   };
 });
-import type { DiffHunk } from "@purr/api-types";
+import type { DiffHunk, DiffLine } from "@purr/api-types";
 import { act, fireEvent, renderHook } from "@testing-library/react";
 
 import { paneApi } from "../navRegistry.ts";
@@ -19,7 +19,7 @@ import { useUi, type RestoreIntent } from "../store.ts";
 import { holdPanes, registerPaneHold } from "./paneHolds.ts";
 import { LAYOUT_CORRECTION_MS } from "./readerPlace.ts";
 import { useReaderPlace, type ReaderPlace, type ReaderPlaceOptions } from "./useReaderPlace.ts";
-import type { DrawnRows } from "./nearestPlace.ts";
+import { rowsNow, type DrawnRows } from "./nearestPlace.ts";
 import { NO_REMOVALS } from "./removals.ts";
 
 const renderReaderPlace = (overrides: Partial<ReaderPlaceOptions> = {}) => {
@@ -1468,7 +1468,7 @@ describe("a push that renumbers a file's rows", () => {
   const focusAfterPushTo = (path: string, over: Partial<ReaderPlaceOptions>): string | null => {
     useUi.setState({ focusLine: "RIGHT:10", activeCommit: null });
     const { result } = renderReaderPlace({ focusLine: "RIGHT:10", ...over });
-    act(() => void result.current.holdNearest(path, drawn(1), drawn()));
+    act(() => void result.current.holdNearest(path, drawn(1), rowsNow(drawn(), drawn(1), true)));
     return useUi.getState().focusLine;
   };
 
@@ -1476,6 +1476,47 @@ describe("a push that renumbers a file's rows", () => {
     expect(focusAfterPushTo("a.ts", { focusSectionPath: "a.ts" })).toBe("RIGHT:11");
     expect(focusAfterPushTo("b.ts", { focusSectionPath: "a.ts" })).toBe("RIGHT:10");
     expect(focusAfterPushTo("a.ts", { focusSectionPath: null })).toBe("RIGHT:11");
+  });
+
+  it("lets go of a selection that new lines came into, and of the focus it started from", () => {
+    const {
+      hunks: [hunk],
+      removals,
+    } = drawn();
+    const inserted = {
+      hunks: [
+        {
+          ...hunk!,
+          lines: hunk!.lines.flatMap((line): DiffLine[] =>
+            line.oldNumber! < 11
+              ? [line]
+              : [
+                  ...(line.oldNumber === 11
+                    ? [{ type: "add" as const, oldNumber: null, newNumber: 11, text: "new" }]
+                    : []),
+                  { ...line, newNumber: line.newNumber! + 1 },
+                ],
+          ),
+        },
+      ],
+      removals,
+    };
+    const selectionAfter = (anchor: number, head: number) => {
+      const lineSelection = { path: "a.ts", side: "RIGHT" as const, anchor, head };
+      useUi.setState({ path: "a.ts", focusLine: `RIGHT:${anchor}`, lineSelection });
+      const { result } = renderReaderPlace({ focusLine: `RIGHT:${anchor}` });
+      act(
+        () => void result.current.holdNearest("a.ts", inserted, rowsNow(drawn(), inserted, true)),
+      );
+      const { focusLine, lineSelection: now, lostFocusIn } = useUi.getState();
+      return { focusLine, now, lostFocusIn };
+    };
+    expect(selectionAfter(9, 12)).toEqual({ focusLine: null, now: null, lostFocusIn: "a.ts" });
+    expect(selectionAfter(14, 11)).toEqual({
+      focusLine: "RIGHT:15",
+      now: { path: "a.ts", side: "RIGHT", anchor: 15, head: 12 },
+      lostFocusIn: null,
+    });
   });
 
   it("leaves it alone from a pane that does not have it", () => {

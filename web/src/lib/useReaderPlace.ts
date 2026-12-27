@@ -18,7 +18,7 @@ import { ackRequest, cancelNav } from "../navTransaction.ts";
 import { followReader, useUi, type RestoreIntent } from "../store.ts";
 import type { RestoreAnchor } from "./visitList.ts";
 import { cssEscape } from "./cssEscape.ts";
-import { followRows, keysNow, nearestLeft, type DrawnRows } from "./nearestPlace.ts";
+import { followRows, nearestLeft, sameRow, type DrawnRows, type RowsNow } from "./nearestPlace.ts";
 import {
   captureContextAnchors,
   panelAnchors,
@@ -174,12 +174,12 @@ export interface ReaderPlace {
    */
   rowsChanged: () => void;
   /**
-   * `path` now draws `drawn`, after `before` (against the same base) if the reader saw it: where
-   * they are goes by the names a push gave its rows (`followReader`, `followRows`), and where none on
+   * `path` now draws `drawn`, in place of rows the reader saw if there is `rowNow`: where they are
+   * goes by the names a push gave its rows (`followReader`, `followRows`), and where none on
    * screen are left, the nearest one is held for them (`nearestLeft`). The key to be mounted, for
    * a row held under a new name, else null.
    */
-  holdNearest: (path: string, drawn: DrawnRows, before?: DrawnRows) => string | null;
+  holdNearest: (path: string, drawn: DrawnRows, rowNow?: RowsNow) => string | null;
   /** Rows took a placeholder's place: a place read before they were there may name none of them. */
   rowsMounted: () => void;
   /** The last intent re-fetches data; align when it lands, even after the window. */
@@ -886,17 +886,16 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     [],
   );
   const holdNearest = useCallback(
-    (path: string, drawn: DrawnRows, before?: DrawnRows): string | null => {
-      const keyNow = before && keysNow(before, drawn);
-      if (keyNow && active) {
+    (path: string, drawn: DrawnRows, rowNow?: RowsNow): string | null => {
+      if (rowNow && active) {
         const focus = useUi.getState().focusLine;
-        followReader(path, (focusSectionPath ?? path) === path, keyNow);
+        followReader(path, (focusSectionPath ?? path) === path, (key) => sameRow(rowNow, key));
         const line = useUi.getState().focusLine;
         if (line !== focus) followedFocusRef.current = { line };
       }
       const place = restoreRef.current ? null : placeHere();
       if (!place) return null;
-      const followed = keyNow ? followRows(place, path, keyNow) : place;
+      const followed = rowNow ? followRows(place, path, rowNow) : place;
       const isHeld = followed.anchors !== place.anchors;
       const nearest = isHeld ? null : nearestLeft(followed, path, drawn.hunks);
       if (followed === place && !nearest) return null;

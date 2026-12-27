@@ -229,7 +229,7 @@ export const linesAround = (
   return [...lines].map((line) => ({ from: Math.max(1, line - AROUND), to: line + AROUND - 1 }));
 };
 
-/** Changes whenever the rows the removals add do: which there are, where, and which are open. */
+/** Changes whenever the rows the removals add do: which there are, of what, where, and which are open. */
 export const removalRowsSignature = (
   { inHunk, inGap }: FileRemovals,
   open: ReadonlySet<string>,
@@ -237,8 +237,8 @@ export const removalRowsSignature = (
   const at = (where: string, rows: PlacedSpots): string[] =>
     [...rows].flatMap(([row, spots]) =>
       spots.map(({ key, removals }) => {
-        const lines = open.has(key) ? removals.map(({ item }) => item.count).join("+") : "";
-        return `${where}/${row}=${key}=${lines}`;
+        const items = removals.map(({ item }) => `${item.id}@${item.version}`).join("+");
+        return `${where}/${row}=${key}=${items}=${open.has(key)}`;
       }),
     );
   return [

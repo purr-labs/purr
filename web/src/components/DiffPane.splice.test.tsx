@@ -35,7 +35,7 @@ import {
   makeThread,
   resetUi,
 } from "../test/fixtures.tsx";
-import type { DrawnRows } from "../lib/nearestPlace.ts";
+import type { DrawnRows, RowNow, RowsNow } from "../lib/nearestPlace.ts";
 import { DiffPane, ReaderPlaceContext, RowModelHold } from "./DiffPane.tsx";
 
 const PATH = "src/widget.ts";
@@ -324,16 +324,16 @@ describe("RowModelHold: a session only when the code-row model changes", () => {
   it("opens no session on the first rows, on a re-render, or on an equal model; one on a change", () => {
     let sessions = 0;
     const lookedAt: number[] = [];
-    const seen: (number | undefined)[] = [];
+    const seen: (RowNow | null | undefined)[] = [];
     const reader = {
       hold: () => {},
       extend: () => {},
       rowsChanged: () => {
         sessions += 1;
       },
-      holdNearest: (_path: string, { hunks: model }: DrawnRows, before?: DrawnRows) => {
+      holdNearest: (_path: string, { hunks: model }: DrawnRows, rowNow?: RowsNow) => {
         lookedAt.push(model[0]!.lines.length);
-        seen.push(before?.hunks[0]!.lines.length);
+        seen.push(rowNow && rowNow("RIGHT:30"));
         return null;
       },
     };
@@ -371,11 +371,12 @@ describe("RowModelHold: a session only when the code-row model changes", () => {
     // What they were on is known by the base's lines, so only against the same base.
     view.rerender(holding(hunks(141), "head src/other.ts"));
     view.rerender(holding(hunks(142), "head src/other.ts", "another-base"));
-    expect(seen).toEqual([undefined, 100, undefined, 111, undefined]);
+    const same = { key: "RIGHT:30", isSame: true };
+    expect(seen).toEqual([undefined, same, undefined, same, null]);
     // A push whose rows measure the same: a line came in above and one as long went below.
     sessions = 0;
     view.rerender(holding(hunks(142), "head src/other.ts", "another-base", "pushed"));
     expect(sessions).toBe(1);
-    expect(seen.at(-1)).toBe(113);
+    expect(seen.at(-1)).toEqual(same);
   });
 });

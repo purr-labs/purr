@@ -60,23 +60,23 @@ export const extendRemovedSelection = (
     : { path, side: "RIGHT", anchor: line, head: line, removal };
 
 /**
- * `selection` of code lines, by the keys (`SIDE:n`) its ends go by now; null when one is gone.
- * Itself when they are the same.
+ * `selection` of code lines, by the keys (`SIDE:n`) they go by now: null when one is gone, or
+ * another line came between them, which the reader did not select. Itself when they are the same.
  */
 export const followSelection = (
   selection: LineSelection,
   keyNow: (key: string) => string | null,
 ): LineSelection | null => {
-  const lineNow = (line: number): number | null => {
-    const key = keyNow(`${selection.side}:${line}`);
-    return key === null ? null : Number(key.slice(selection.side.length + 1));
-  };
-  const anchor = lineNow(selection.anchor);
-  const head = lineNow(selection.head);
-  if (anchor === null || head === null) return null;
-  return anchor === selection.anchor && head === selection.head
+  const { side, start, end } = selectionBounds(selection);
+  const first = keyNow(`${side}:${start}`);
+  if (first === null) return null;
+  const moved = Number(first.slice(side.length + 1)) - start;
+  for (let line = start + 1; line <= end; line++) {
+    if (keyNow(`${side}:${line}`) !== `${side}:${line + moved}`) return null;
+  }
+  return moved === 0
     ? selection
-    : { ...selection, anchor, head };
+    : { ...selection, anchor: selection.anchor + moved, head: selection.head + moved };
 };
 
 /** The selection normalized to an ascending line range. */
