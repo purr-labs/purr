@@ -1151,7 +1151,6 @@ const ConversationReply = ({
   const pr = useUi((state) => state.pr);
   const draft = useComposerDraft(conversationDraftKey(), mention.textareaRef);
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
-  draft.bindUpload(attach);
   const busy = useInflight(pr ? conversationCommentKey(pr) : null) || attach.uploading;
   const focusRequested = useUi((state) => state.conversationReplyFocusRequest);
   const textareaNode = mention.textareaRef.current;

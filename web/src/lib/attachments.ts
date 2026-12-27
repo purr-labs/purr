@@ -71,8 +71,10 @@ export const sanitizeAttachmentName = (name: string): string => {
  * out-of-order settle transpose the URLs; and prose that merely LOOKS like a
  * placeholder — someone documenting this very feature — gets clobbered while
  * the real placeholder is orphaned and posts as broken markdown.
+ *
+ * Counted from the time the page loaded: a draft can hold a placeholder of the page before it.
  */
-let uploadSequence = 0;
+let uploadSequence = Date.now();
 export const newUploadId = (): string => {
   uploadSequence += 1;
   return `purr-upload-${String(uploadSequence)}`;
@@ -88,6 +90,40 @@ export const newUploadId = (): string => {
 export const uploadingPlaceholder = (name: string, id: string): string =>
   `![Uploading ${name}…](#${id})`;
 
+/** As `newUploadId` numbers them, by the clock: prose about placeholders has no such number. */
+const PLACEHOLDER = /!\[Uploading [^\]\n]*…\]\(#purr-upload-\d{13,}\)/g;
+
+/** The placeholders of the uploads now in flight, whichever textarea or draft holds them. */
+const inFlight = new Set<string>();
+const listeners = new Set<() => void>();
+
+/** For `useSyncExternalStore`: an upload began or ended, or a textarea took text that may hold one. */
+export const subscribeUploads = (listener: () => void): (() => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
+export const uploadsMoved = (): void => {
+  for (const listener of listeners) listener();
+};
+export const uploadStarted = (placeholder: string): void => {
+  inFlight.add(placeholder);
+  uploadsMoved();
+};
+export const uploadEnded = (placeholder: string): void => {
+  inFlight.delete(placeholder);
+  uploadsMoved();
+};
+
+/** Whether `text` waits for an upload, begun in this textarea or in one it took the place of. */
+export const awaitsUpload = (text: string): boolean =>
+  [...inFlight].some((placeholder) => text.includes(placeholder));
+
+/** `text` without the placeholders nothing will replace any more: those of a page that is gone. */
+export const withoutDeadUploads = (text: string): string =>
+  text.includes("#purr-upload-")
+    ? text.replace(PLACEHOLDER, (placeholder) => (inFlight.has(placeholder) ? placeholder : ""))
+    : text;
+
 /**
  * The final markdown: an image for image types, a plain link for documents
  * (a PDF or zip as `![…]()` renders broken both in purr and on GitHub).
@@ -95,6 +131,12 @@ export const uploadingPlaceholder = (name: string, id: string): string =>
  */
 export const attachmentMarkdown = (name: string, url: string, contentType: string): string =>
   isImageContentType(contentType) ? `![${name}](${url})` : `[${name}](${url})`;
+
+/** What a settled upload replaces, and with what ("" when it failed). */
+export interface UploadSwap {
+  readonly placeholder: string;
+  readonly replacement: string;
+}
 
 export interface Insertion {
   value: string;

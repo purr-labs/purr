@@ -80,7 +80,7 @@ import {
   send,
   type WriteBinding,
 } from "./api.ts";
-import { encodeBase64 } from "./lib/attachments.ts";
+import { encodeBase64, withoutDeadUploads } from "./lib/attachments.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { onNewCarryOver } from "./lib/carryOver.ts";
 import { bumpUndoIntentToken, getUndoIntentToken } from "./lib/undoToken.ts";
@@ -5513,8 +5513,10 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
         token: bumpUndoIntentToken(),
         targetKey: `draft:${key}`,
         run: () => {
-          saveDraftFor(pr, key, previousText, previousMeta);
-          restoreMountedDraftDom(key, previousText, prTab);
+          // An upload it waited for may have ended since, with no draft to end in.
+          const text = withoutDeadUploads(previousText);
+          saveDraftFor(pr, key, text, previousMeta);
+          restoreMountedDraftDom(key, text, prTab);
           if (isActive(pr)) {
             useUi.setState((current) => ({
               ...(closedComposer && current.composer === null ? { composer: closedComposer } : {}),

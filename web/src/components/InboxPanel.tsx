@@ -519,7 +519,6 @@ const InboxReplyBox = ({
   const mention = useMentionAutocomplete();
   const draft = useComposerDraft(replyDraftKey(thread.id), mention.textareaRef);
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
-  draft.bindUpload(attach);
   const busy = useInflight(replyKey(thread.id)) || attach.uploading;
   const mentionRef = mention.ref;
   const setTextareaNode = useCallback(

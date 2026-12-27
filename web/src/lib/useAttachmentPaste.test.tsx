@@ -355,6 +355,7 @@ describe("settle always reports", () => {
       expect(onSettled).toHaveBeenCalledWith(
         "my review body ![shot.png](https://x.test/a)",
         expect.anything(),
+        expect.objectContaining({ placeholder: expect.stringContaining("#purr-upload-") }),
       );
     });
   });
@@ -369,7 +370,11 @@ describe("settle always reports", () => {
     upload.resolve("https://x.test/a");
     // The skipped blur still has to be replayed, with the user's text intact.
     await waitFor(() => {
-      expect(onSettled).toHaveBeenCalledWith("never mind", expect.anything());
+      expect(onSettled).toHaveBeenCalledWith(
+        "never mind",
+        expect.anything(),
+        expect.objectContaining({ placeholder: expect.stringContaining("#purr-upload-") }),
+      );
     });
   });
 
@@ -380,7 +385,11 @@ describe("settle always reports", () => {
     typeInto("keep ");
     fireEvent.paste(composer(), { clipboardData: transfer(png()) });
     await waitFor(() => {
-      expect(onSettled).toHaveBeenCalledWith("keep ", expect.anything());
+      expect(onSettled).toHaveBeenCalledWith(
+        "keep ",
+        expect.anything(),
+        expect.objectContaining({ placeholder: expect.stringContaining("#purr-upload-") }),
+      );
     });
   });
 });
@@ -483,7 +492,11 @@ describe("onSettled", () => {
     renderWithData(<Harness onSettled={onSettled} />);
     fireEvent.paste(composer(), { clipboardData: transfer(png()) });
     await waitFor(() => {
-      expect(onSettled).toHaveBeenCalledWith("![shot.png](https://x.test/a)", expect.anything());
+      expect(onSettled).toHaveBeenCalledWith(
+        "![shot.png](https://x.test/a)",
+        expect.anything(),
+        expect.objectContaining({ placeholder: expect.stringContaining("#purr-upload-") }),
+      );
     });
   });
 });
