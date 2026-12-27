@@ -44,6 +44,9 @@ const world = (
   /** The changes that were asked for, and what happens before one is had. */
   const asked: string[] = [];
   const before = { had: (): void => {} };
+  /** The changes something is asked in, and what happens when that is looked for. */
+  const busy = new Set<string>();
+  const at = { setDown: (): void => {} };
   const store = createSavedConversations({
     dir,
     now: () => clock.now,
@@ -53,6 +56,10 @@ const world = (
       before.had();
       await use();
       return true;
+    },
+    setDown: (change) => {
+      at.setDown();
+      return !busy.has(change);
     },
     limits: { perChange: 100, bytes: 100_000_000, keepMs: 7 * DAY, ...limits },
   });
@@ -70,7 +77,7 @@ const world = (
     }
     return assert.fail(`no file of ${change}`);
   };
-  return { dir, clock, elsewhere, asked, before, store, ids, pathOf, closedAt };
+  return { dir, clock, elsewhere, asked, before, busy, at, store, ids, pathOf, closedAt };
 };
 
 const open =
@@ -319,22 +326,71 @@ void test("a damaged file goes with all the others", (t) => {
   assert.ok(!filesIn(dir).some((path) => path.includes(idOf(1))));
 });
 
-void test("the 101st conversation takes the place of the one used longest ago", (t) => {
-  const { store, ids } = world(t);
+void test("of more than a change may keep, those used longest ago go, but none in use", (t) => {
+  const { store, ids } = world(t, { limits: { perChange: 3 } });
   const hubot = { ...PR, account: "U_hubot" };
-  store.write(hubot, conversationOf(1000, { usedAt: 5 }));
-  for (let index = 1; index <= 99; index += 1) {
-    store.write(PR, conversationOf(index, { usedAt: index === 50 ? 0 : 10 + index }));
+  store.write(hubot, conversationOf(9, { usedAt: 1 }));
+  store.write(OTHER_PR, conversationOf(8, { usedAt: 0 }));
+  for (const [index, usedAt] of [2, 5, 3, 4].entries()) {
+    store.write(PR, conversationOf(index + 1, { usedAt }));
   }
-  assert.equal(ids().length, 99);
-  // Written again it is no more than before.
-  store.write(PR, conversationOf(99, { usedAt: 500 }));
-  assert.equal(ids().length, 99);
-  store.write(PR, conversationOf(100, { usedAt: 100 }));
-  assert.ok(!ids().includes(idOf(50)));
-  store.write(PR, conversationOf(101, { usedAt: 1 }));
-  assert.ok(ids().includes(idOf(101)), "never the one that is written");
-  assert.deepEqual(ids(hubot), [], "all of the change count, whoever asked");
+  const looked: string[] = [];
+  store.trim(PR.change, (id) => {
+    looked.push(id);
+    return id !== idOf(1);
+  });
+  assert.deepEqual(looked, [9, 1, 3].map(idOf), "in their order, whoever asked, and no more");
+  assert.deepEqual(ids(hubot), []);
+  assert.deepEqual(ids(), [idOf(1), idOf(4), idOf(2)]);
+  store.trim(PR.change, () => assert.fail("they are few enough"));
+  assert.deepEqual(ids(OTHER_PR), [idOf(8)]);
+});
+
+void test("a start is found by who asked it, and one that cannot be looked for is no new one", (t) => {
+  const { store, pathOf } = world(t);
+  const errors = logged(t);
+  store.write(
+    PR,
+    conversationOf(1, {
+      turns: [turnOf(), turnOf({ id: "turn-2", starts: ["start-2", "start-3"] })],
+    }),
+  );
+  store.write(PR, conversationOf(2, { turns: [turnOf({ starts: ["start-4"] })] }));
+  const found = { conversation: idOf(1), turn: "turn-2", asked: "digest" };
+  assert.deepEqual(store.begunBy(PR, "start-3"), found);
+  assert.equal(store.begunBy(PR, "start-5"), null);
+  assert.equal(store.begunBy(OTHER_PR, "start-3"), null);
+  assert.equal(store.begunBy({ ...PR, account: "U_hubot" }, "start-3"), null);
+
+  // Its head is behind, or not there: what counts is the file.
+  const head = readFileSync(pathOf(1, ".head.json"), "utf8");
+  writeFileSync(
+    pathOf(1, ".head.json"),
+    head.replace('"start-3"', '"start-0"').replace(/"of":"/, '"of":"0'),
+  );
+  assert.deepEqual(store.begunBy(PR, "start-3"), found);
+  rmSync(pathOf(1, ".head.json"));
+  assert.deepEqual(store.begunBy(PR, "start-3"), found);
+  // A file that does not open may be the one, whether its head says so or there is none.
+  chmodSync(pathOf(1), 0);
+  assert.throws(() => store.begunBy(PR, "start-5"), /could not read/);
+  writeFileSync(pathOf(2, ".head.json").replace(idOf(2), idOf(1)), head);
+  assert.throws(() => store.begunBy(PR, "start-3"), /could not read/);
+  assert.throws(() => store.read(PR, idOf(1)), /could not read/);
+  rmSync(pathOf(1, ".head.json"));
+  assert.deepEqual(
+    store.list(PR).map(({ id }) => id),
+    [idOf(2)],
+    "the others are still listed",
+  );
+  chmodSync(pathOf(1), 0o600);
+  assert.deepEqual(store.begunBy(PR, "start-3"), found);
+  // One that is damaged for good stands in the way only of what it is known to have begun.
+  assert.equal(store.list(PR).length, 2);
+  truncateSync(pathOf(1), 20);
+  assert.throws(() => store.begunBy(PR, "start-3"), /could not read/);
+  assert.equal(store.begunBy(PR, "start-5"), null);
+  assert.ok(!errors().includes("SECRET"));
 });
 
 void test("past the size of them all, the one used longest ago goes, but none another purr has", async (t) => {
@@ -363,6 +419,52 @@ void test("one used while it waits to be deleted for its size stays", async (t) 
   before.had = () => store.write(PR, conversationOf(1, { usedAt: 9 }));
   await store.tidy(open(PR.change));
   assert.deepEqual(ids(), [idOf(1)]);
+});
+
+void test("one that is asked something is not deleted for its size", async (t) => {
+  const { busy, store, ids } = world(t, { limits: { bytes: 1 } });
+  store.write(PR, conversationOf(1));
+  store.write(OTHER_PR, conversationOf(2));
+  busy.add(PR.change);
+  await store.tidy(open(PR.change, OTHER_PR.change));
+  assert.deepEqual([ids(), ids(OTHER_PR)], [[idOf(1)], []]);
+});
+
+void test("a head that is behind makes none the one used longest ago", async (t) => {
+  const { store, ids, pathOf } = world(t, { limits: { bytes: 5000 } });
+  store.write(PR, conversationOf(1));
+  const behind = readFileSync(pathOf(1, ".head.json"));
+  store.write(PR, conversationOf(2));
+  store.write(PR, conversationOf(3));
+  // Purr ended after it wrote the file, before its head: that was asked again since.
+  store.write(PR, conversationOf(1, { usedAt: 9 }));
+  writeFileSync(pathOf(1, ".head.json"), behind);
+  await store.tidy(open(PR.change));
+  assert.ok(ids().length < 3, "some went");
+  assert.ok(ids().includes(idOf(1)));
+});
+
+void test("what a head says of itself leads to no other file", async (t) => {
+  const { dir, store, ids, pathOf } = world(t, { limits: { bytes: 1 } });
+  store.write(PR, conversationOf(1));
+  store.write(OTHER_PR, conversationOf(2));
+  const outside = join(dir, "../outside.json");
+  writeFileSync(outside, "{}");
+  const head = JSON.parse(readFileSync(pathOf(1, ".head.json"), "utf8"));
+  writeFileSync(pathOf(1, ".head.json"), JSON.stringify({ ...head, id: "../../../outside" }));
+  assert.deepEqual(ids(), [idOf(1)], "nor to another conversation");
+  writeFileSync(pathOf(1, ".head.json"), JSON.stringify({ ...head, id: "../../../outside" }));
+  await store.tidy(open(PR.change, OTHER_PR.change));
+  assert.equal(readFileSync(outside, "utf8"), "{}");
+  assert.deepEqual([ids(), ids(OTHER_PR)], [[], []]);
+});
+
+void test("one of a later purr is not deleted for its size, whatever its head says", async (t) => {
+  const { dir, store, pathOf } = world(t, { limits: { bytes: 1 } });
+  store.write(PR, conversationOf(1));
+  writeFileSync(pathOf(1), JSON.stringify({ version: 2, id: idOf(1) }));
+  await store.tidy(open(PR.change));
+  assert.ok(filesIn(dir).some((path) => path.endsWith(`${idOf(1)}.json`)));
 });
 
 void test("a week after its change was closed a conversation goes", async (t) => {
@@ -461,6 +563,31 @@ void test("a change that opens while it is deleted waits, and leaves no half of 
   assert.deepEqual(ids(), [idOf(2)]);
 });
 
+void test("a change something is asked in at the last look stays, however long it was closed", async (t) => {
+  const { at, busy, clock, dir, store, ids } = world(t);
+  store.write(PR, conversationOf(1));
+  await store.tidy(open());
+  clock.now += 8 * DAY;
+  let looks = 0;
+  const looked: number[] = [];
+  const look = () => {
+    looks += 1;
+    return new Set<string>();
+  };
+  // Asked with the marks held, right before the folder goes: nothing can begin in between.
+  at.setDown = () => looked.push(looks);
+  busy.add(PR.change);
+  await store.tidy(look);
+  assert.deepEqual(ids(), [idOf(1)]);
+  assert.deepEqual(await store.removeEverything(), { left: 1, unread: 0 });
+  assert.deepEqual(ids(), [idOf(1)]);
+  busy.clear();
+  looks = 0;
+  await store.tidy(look);
+  assert.deepEqual(looked, [3, 3, 3]);
+  assert.deepEqual(filesIn(dir), []);
+});
+
 void test("marking a change as open waits for whoever has the marks", async (t) => {
   const { dir, store, closedAt } = world(t);
   store.write(PR, conversationOf(1));
@@ -504,22 +631,28 @@ void test("two purrs that tidy at once delete only what is due", async (t) => {
   assert.deepEqual([second.ids(), second.ids(OTHER_PR)], [[], [idOf(2)]]);
 });
 
-void test("everything goes, but what another purr has open, which is counted", async (t) => {
+void test("everything goes, but what another purr has open or may have, which is counted", async (t) => {
   const { dir, elsewhere, store, ids, pathOf } = world(t);
   logged(t);
   store.write(PR, conversationOf(1));
   store.write(OTHER_PR, conversationOf(2));
-  // Of one whose file does not say what change it is of, nobody can have it.
+  // Of one whose file does not say what change it is of, nobody knows who has it.
   const unknown = { change: "github.com/octo/smoke#3", account: null };
   store.write(unknown, conversationOf(3));
   truncateSync(join(pathOf(3), "../../change.json"), 3);
   elsewhere.add(PR.change);
-  assert.deepEqual(await store.removeEverything(), { left: 1 });
-  assert.deepEqual([ids(), ids(OTHER_PR), ids(unknown)], [[idOf(1)], [], []]);
+  assert.deepEqual(await store.removeEverything(), { left: 1, unread: 1 });
+  assert.deepEqual([ids(), ids(OTHER_PR), ids(unknown)], [[idOf(1)], [], [idOf(3)]]);
   elsewhere.clear();
-  assert.deepEqual(await store.removeEverything(), { left: 0 });
+  // Opened again, it has a file that says so.
+  await store.opened(unknown.change);
+  assert.deepEqual(await store.removeEverything(), { left: 0, unread: 0 });
   assert.deepEqual(filesIn(dir), []);
-  assert.deepEqual(await world(t).store.removeEverything(), { left: 0 }, "nothing was ever saved");
+  assert.deepEqual(
+    await world(t).store.removeEverything(),
+    { left: 0, unread: 0 },
+    "nothing was ever saved",
+  );
 });
 
 void test("what a purr left half deleted is deleted by the next", async (t) => {
@@ -542,4 +675,7 @@ void test("a change whose own file is damaged gets it again when it is written",
   assert.notEqual(errors(), "");
   store.write(PR, conversationOf(1));
   assert.equal(closedAt(), null);
+  const files = filesIn(dir);
+  await store.opened(OTHER_PR.change);
+  assert.deepEqual(filesIn(dir), files, "one that has nothing gets no file");
 });

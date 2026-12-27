@@ -5806,10 +5806,12 @@ export interface AiConversation extends Omit<AiConversationSummary, "running"> {
 /** `POST ai/conversations?snapshot=`. */
 export interface AiStartBody {
   /**
-   * The page's id for this start: repeating it answers the same turn, never a second one. Once
-   * the conversation is gone it is refused (`ai-conversation-gone`), for as long as the server
-   * remembers it: past its latest 1000 such starts, and across a restart, it is a new start. An id
-   * that began nothing, since the same question was being answered already, counts among those
+   * The page's id for this start: repeating it answers the same turn, never a second one, for as
+   * long as the conversation is kept, also across a restart. When it cannot be told whether it is
+   * one of those, the request fails and nothing is asked. Once the conversation is deleted it is
+   * refused (`ai-conversation-gone`), for as long as this server remembers it: past its latest 1000
+   * such starts, and across a restart, it is a new start. Of the ids that began nothing, since the
+   * same question was being answered already, a turn keeps the first 20; more count among those
    * 1000 even while that conversation is there.
    */
   start: string;
@@ -5895,10 +5897,12 @@ export interface AiSeenBody {
   turn: string;
 }
 
-/** `DELETE /api/ai/conversations`: every saved question is gone, but those of `left` changes. */
+/** `DELETE /api/ai/conversations`: every saved question is gone, but those of so many changes. */
 export interface AiDeletedPayload {
-  /** How many changes with questions are open in another purr, which has their files. */
+  /** Changes open in another purr, which has their files, or in which something is being asked. */
   left: number;
+  /** Changes whose folder does not say which one it is, until that is opened again. */
+  unread: number;
 }
 
 export interface AiStarted {

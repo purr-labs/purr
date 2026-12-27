@@ -17,7 +17,11 @@ import {
 } from "../../src/ai/conversations.ts";
 import type { Feature, FeatureContext } from "../../src/ai/features/feature.ts";
 import { AiRefusedError } from "../../src/ai/refusal.ts";
-import { createSavedConversations, type SavedConversations } from "../../src/ai/saved.ts";
+import {
+  createSavedConversations,
+  type SavedConversations,
+  type SavedLimits,
+} from "../../src/ai/saved.ts";
 import type { RepoSides } from "../../src/ai/tools/repo.ts";
 import {
   aborted,
@@ -87,13 +91,19 @@ export const closing = (t: TestContext, ...made: Pick<AiConversations, "close">[
 };
 
 /** A store no other purr has a part of. */
-export const storeIn = (dir: string): SavedConversations =>
+const storeIn = (
+  dir: string,
+  setDown: (change: string) => boolean,
+  limits?: SavedLimits,
+): SavedConversations =>
   createSavedConversations({
     dir,
     exclusively: async (_change, use) => {
       await use();
       return true;
     },
+    setDown,
+    ...(limits ? { limits } : {}),
   });
 
 export const world = (
@@ -106,6 +116,8 @@ export const world = (
     others?: Partial<Record<AiProviderId, FakeAi>>;
     /** The repository and the folder of files, of a purr that ran before this one. */
     after?: { repo: RepoSides; dir: string };
+    /** How many conversations of one change are kept. */
+    perChange?: number;
     /** In place of the files. */
     saved?: (files: SavedConversations) => SavedConversations;
     whyNot?: (provider: string) => string | null;
@@ -115,11 +127,15 @@ export const world = (
   closing(t);
   const repo = options.after?.repo ?? repository(t);
   const dir = options.after?.dir ?? tmpDir(t, "purr-ai-saved-");
-  const files = storeIn(dir);
+  const files = storeIn(dir, (change) => conversations.setDown(change), {
+    perChange: options.perChange ?? 100,
+    bytes: 100_000_000,
+    keepMs: 7 * 24 * 60 * 60_000,
+  });
   const ai = fakeAi(...scripts);
   const asked: Partial<Record<AiProviderId, FakeAi>> = { ...options.others, custom: ai };
   let main = by("custom");
-  const conversations = createAiConversations({
+  const conversations: AiConversations = createAiConversations({
     features: options.features ?? [lineFeature(), outlineFeature()],
     answerer: () => main,
     provider: async ({ provider }) => asked[provider]?.provider ?? null,

@@ -6,11 +6,14 @@
 // a purr that ends between the two neither shows an old state nor brings back what was deleted.
 //
 // Only the purr that has a change (`prOwners.ts`) reads and writes its files. What is done to
-// changes this one may not have goes through `exclusively`. The one thing any purr may say of any
-// change is that it is open here (`opened`): that, and the last look before a change's folder goes,
-// take `marks.lock`, one for all changes and never held for long.
+// changes this one may not have goes through `exclusively`, and a folder that does not say whose it
+// is is left alone. The one thing any purr may say of any change is that it is open here
+// (`opened`): that, and the last look before a change's folder goes, take `marks.lock`, one for all
+// changes and never held for long. What this purr has in memory of a change is taken down in the
+// same breath as its files go (`setDown`): a question asked after finds none, one before keeps them.
 import { createHash, randomUUID } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -81,22 +84,49 @@ export interface SavedHead extends Omit<SavedConversation, "turns" | "instructio
   of: string;
 }
 
+/** What a start id began. */
+export interface SavedStart {
+  conversation: string;
+  turn: string;
+  /** `SavedTurn.asked`. */
+  asked: string;
+}
+
+/** What was not deleted, in changes. */
+export interface SavedLeft {
+  /** Those another purr has, or something is being asked in. */
+  left: number;
+  /** Those nobody can tell the name of, so not who has them, until they are opened again. */
+  unread: number;
+}
+
 export interface SavedConversations {
-  /** The least recently used first. */
+  /** The least recently used first, without those that do not open or are damaged. */
   list: (owner: SavedOwner) => SavedHead[];
+  /** Null when there is none, or none that can be read; throws when its file does not open. */
   read: (owner: SavedOwner, id: string) => SavedConversation | null;
+  /**
+   * The turn that start id `start` began or joined, null when there is none. Throws when that is
+   * not known, since a file does not open: to ask again could be to pay again.
+   */
+  begunBy: (owner: SavedOwner, start: string) => SavedStart | null;
   /** Throws when it cannot. */
   write: (owner: SavedOwner, conversation: SavedConversation) => void;
+  /**
+   * Deletes those of `change` used longest ago, whoever asked, while there are more than it may
+   * keep: but none that `mayGo` refuses, which it is asked right before.
+   */
+  trim: (change: string, mayGo: (id: string) => boolean) => void;
   /** This and the next two throw when something is left. */
   remove: (owner: SavedOwner, id: string) => void;
   /** All that `owner` asked in its change. */
   removeAll: (owner: SavedOwner) => void;
   /** All that anybody asked in `change`. */
   removeChange: (change: string) => void;
-  /** Says that `change` is open here, so not waiting to be deleted. */
+  /** Says that `change` is open here, or was until now: its week has not begun. */
   opened: (change: string) => Promise<void>;
-  /** Deletes all there is; `left` is how many changes another purr has. */
-  removeEverything: () => Promise<{ left: number }>;
+  /** Deletes all there is but what another purr has, or may have. */
+  removeEverything: () => Promise<SavedLeft>;
   /**
    * Deletes what is a week past its change being closed, then what is past the size of them all.
    * `open` tells the changes open in any purr, null when that is not known now; it is asked again
@@ -114,7 +144,11 @@ export interface SavedLimits {
   keepMs: number;
 }
 
-const LIMITS: SavedLimits = { perChange: 100, bytes: 100_000_000, keepMs: 7 * 24 * 60 * 60_000 };
+const LIMITS: SavedLimits = {
+  perChange: 100,
+  bytes: 100 * 1024 * 1024,
+  keepMs: 7 * 24 * 60 * 60_000,
+};
 
 const VERSION = 1;
 
@@ -270,11 +304,21 @@ const complain = (what: string, path: string, error?: unknown): void =>
     `purr: ${what} ${basename(path)}${error === undefined ? "" : `: ${traceOf(error)}`}`,
   );
 
-/** What `path` has by `schema`; `later` when a later purr wrote it, null when it is none of that. */
-const readJson = <T>(path: string, schema: z.ZodType<T>): T | "later" | null => {
+/**
+ * What `path` has by `schema`; `later` when a later purr wrote it, null when it is none of that or
+ * not there. Throws when it does not open: what it has is not known then.
+ */
+const openJson = <T>(path: string, schema: z.ZodType<T>): T | "later" | null => {
+  let content: string;
+  try {
+    content = readFileSync(path, "utf8");
+  } catch (error) {
+    if (isMissing(error)) return null;
+    throw error;
+  }
   let value: unknown;
   try {
-    value = JSON.parse(readFileSync(path, "utf8"));
+    value = JSON.parse(content);
   } catch {
     return null;
   }
@@ -282,6 +326,15 @@ const readJson = <T>(path: string, schema: z.ZodType<T>): T | "later" | null => 
   if (parsed.success) return parsed.data;
   const { data } = z.object({ version: count }).safeParse(value);
   return data !== undefined && data.version > VERSION ? "later" : null;
+};
+
+/** As `openJson`, null also for one that does not open. */
+const readJson = <T>(path: string, schema: z.ZodType<T>): T | "later" | null => {
+  try {
+    return openJson(path, schema);
+  } catch {
+    return null;
+  }
 };
 
 /** `turn` with how it ended as its last record: cut off, when it was still running. */
@@ -324,19 +377,25 @@ const stateOf = (path: string): string | null => {
   return stat?.isFile() ? `${stat.ino}:${stat.size}:${stat.mtimeNs}` : null;
 };
 
+/** Not a refusal: the page may ask the same again, and must with the same start id. */
+const unreadable = (): Error =>
+  new Error("purr could not read a saved AI conversation, so nothing was asked. Try again.");
+
 const removeFile = (path: string): void => rmSync(path, { force: true });
 
 export const createSavedConversations = (options: {
   dir?: string;
   now?: () => number;
-  /**
-   * Runs `use` while no other purr has `change`. False, without running it, when one has, or when
-   * an answer is being written in it here.
-   */
+  /** Runs `use` while no other purr has `change`; false, without running it, when one has. */
   exclusively: (change: string, use: () => Promise<void>) => Promise<boolean>;
+  /**
+   * Takes what is idle of `change` out of this purr's memory, at once, so that it is not written
+   * again; false when something is being asked in it.
+   */
+  setDown: (change: string) => boolean;
   limits?: SavedLimits;
 }): SavedConversations => {
-  const { now = Date.now, exclusively, limits = LIMITS } = options;
+  const { now = Date.now, exclusively, setDown, limits = LIMITS } = options;
   const dir = options.dir ?? join(stateDir(), "ai", "conversations");
 
   const folderOf = (change: string): string => join(dir, digest(change));
@@ -347,6 +406,12 @@ export const createSavedConversations = (options: {
     const mark = readJson(join(folder, MARK), markFile);
     return mark === "later" ? null : mark;
   };
+
+  const idsIn = (folder: string): string[] =>
+    entriesOf(folder).flatMap(({ name }) => {
+      const id = name.slice(0, -FULL.length);
+      return name === `${id}${FULL}` && ID.test(id) ? [id] : [];
+    });
 
   /** The heads in one account's folder. One that is not its conversation's is made again. */
   const headsIn = (folder: string): SavedHead[] => {
@@ -369,11 +434,11 @@ export const createSavedConversations = (options: {
       const of = stateOf(path);
       if (of === null) continue;
       const head = readJson(join(folder, `${id}${HEAD}`), headFile);
-      if (head !== null && head !== "later" && head.of === of) {
+      if (head !== null && head !== "later" && head.id === id && head.of === of) {
         heads.push(head);
         continue;
       }
-      const conversation = readIn(folder, id);
+      const conversation = tryReadIn(folder, id);
       if (conversation === null || conversation === "later") continue;
       const made = headOf(conversation, of);
       if (made === null) continue;
@@ -390,10 +455,44 @@ export const createSavedConversations = (options: {
   const readIn = (folder: string, id: string): SavedConversation | "later" | null => {
     const path = join(folder, `${id}${FULL}`);
     if (stateOf(path) === null) return null;
-    const conversation = readJson(path, conversationFile);
-    if (conversation === "later") return conversation;
-    if (conversation?.id === id) return conversation;
+    let conversation: SavedConversation | "later" | null;
+    try {
+      conversation = openJson(path, conversationFile);
+    } catch (error) {
+      complain("could not open the saved AI conversation", path, error);
+      throw unreadable();
+    }
+    if (conversation === "later" || conversation?.id === id) return conversation;
     complain("could not read the saved AI conversation", path);
+    return null;
+  };
+
+  /** As `readIn`, null also for one that does not open. */
+  const tryReadIn = (folder: string, id: string): SavedConversation | "later" | null => {
+    try {
+      return readIn(folder, id);
+    } catch {
+      return null;
+    }
+  };
+
+  const begunBy = (owner: SavedOwner, start: string): SavedStart | null => {
+    const folder = accountFolder(owner);
+    for (const id of idsIn(folder)) {
+      const head = readJson(join(folder, `${id}${HEAD}`), headFile);
+      const known = head === null || head === "later" ? null : head;
+      const isNamed = known?.starts.includes(start) === true;
+      if (known !== null && !isNamed && known.of === stateOf(join(folder, `${id}${FULL}`)))
+        continue;
+      const conversation = readIn(folder, id);
+      if (conversation === null || conversation === "later") {
+        // It was asked, and is not there to answer with.
+        if (isNamed) throw unreadable();
+        continue;
+      }
+      const turn = conversation.turns.find(({ starts }) => starts.includes(start));
+      if (turn !== undefined) return { conversation: id, turn: turn.id, asked: turn.asked };
+    }
     return null;
   };
 
@@ -409,7 +508,8 @@ export const createSavedConversations = (options: {
 
   const changeFolders = (): string[] => accountFoldersIn(dir);
 
-  const byUse = (one: SavedHead, other: SavedHead): number => one.usedAt - other.usedAt;
+  const byUse = (one: { usedAt: number }, other: { usedAt: number }): number =>
+    one.usedAt - other.usedAt;
 
   /** Runs `use` with `marks.lock`; `use` waits for nothing. */
   const withMarks = async <T>(use: () => T): Promise<T> => {
@@ -447,14 +547,34 @@ export const createSavedConversations = (options: {
 
   const opened = async (change: string): Promise<void> => {
     const folder = folderOf(change);
+    // Damaged, it is made again: only whoever opens the change can tell what it said.
+    const isBehind = (): boolean => existsSync(folder) && readMark(folder)?.closedAt !== null;
     // Asked for each tab at each change of them: most have none, or are not waiting for this.
-    if ((readMark(folder)?.closedAt ?? null) === null) return;
+    if (!isBehind()) return;
     await withMarks(() => {
-      const mark = readMark(folder);
-      if (mark !== null && mark.closedAt !== null) {
-        writeJson(join(folder, MARK), { change, closedAt: null });
-      }
+      if (isBehind()) writeJson(join(folder, MARK), { change, closedAt: null });
     });
+  };
+
+  /**
+   * Deletes `change`, whose folder that is, if `isDue` still holds once it may go. False when
+   * another purr has it, or something is being asked in it.
+   */
+  const takeAway = async (
+    change: string,
+    folder: string,
+    isDue: () => boolean = () => true,
+  ): Promise<boolean> => {
+    let isFree = true;
+    const isHad = await exclusively(change, async () => {
+      const gone = await withMarks(() => {
+        if (!isDue()) return null;
+        isFree = setDown(change);
+        return isFree ? setAside(folder) : null;
+      });
+      discard(gone);
+    });
+    return isHad && isFree;
   };
 
   /** Deletes the change in `folder` when its week is over; starts that week when it is closed. */
@@ -479,55 +599,58 @@ export const createSavedConversations = (options: {
       return now() - mark.closedAt >= limits.keepMs ? mark.change : null;
     };
     const change = await withMarks(due);
-    if (change === null) return;
-    await exclusively(change, async () => {
-      discard(await withMarks(() => (due() === null ? null : setAside(folder))));
-    });
+    if (change !== null) await takeAway(change, folder, () => due() !== null);
+  };
+
+  /**
+   * What the files of `id` say of it without having its change: when it was used last, and their
+   * state then. A head that is behind says nothing, and the time of the file itself will do.
+   */
+  const peek = (folder: string, id: string): { usedAt: number; of: string } | null => {
+    const path = join(folder, `${id}${FULL}`);
+    const of = stateOf(path);
+    const head = readJson(join(folder, `${id}${HEAD}`), headFile);
+    if (of === null || head === "later") return null;
+    if (head?.id === id && head.of === of) return { usedAt: head.usedAt, of };
+    return { usedAt: statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0, of };
   };
 
   /** Deletes the conversations used longest ago while all of them take more than they may. */
   const tidySize = async (): Promise<void> => {
     let bytes = 0;
-    const all: { change: string; folder: string; head: SavedHead; size: number }[] = [];
+    const all: { change: string; folder: string; id: string; usedAt: number; of: string }[] = [];
+    const sizeIn = (folder: string, name: string): number =>
+      statSync(join(folder, name), { throwIfNoEntry: false })?.size ?? 0;
     for (const changeFolder of changeFolders()) {
       const change = readMark(changeFolder)?.change;
       for (const folder of accountFoldersIn(changeFolder)) {
-        const sizes = new Map(
-          entriesOf(folder).map(({ name }) => [
-            name,
-            statSync(join(folder, name), { throwIfNoEntry: false })?.size ?? 0,
-          ]),
-        );
-        for (const size of sizes.values()) bytes += size;
-        if (change === undefined || bytes === 0) continue;
-        for (const head of peekIn(folder)) {
-          const size =
-            (sizes.get(`${head.id}${FULL}`) ?? 0) + (sizes.get(`${head.id}${HEAD}`) ?? 0);
-          all.push({ change, folder, head, size });
+        for (const { name } of entriesOf(folder)) bytes += sizeIn(folder, name);
+        if (change === undefined) continue;
+        for (const id of idsIn(folder)) {
+          const seen = peek(folder, id);
+          if (seen !== null) all.push({ change, folder, id, ...seen });
         }
       }
     }
     const refused = new Set<string>();
-    for (const { change, folder, head, size } of all.toSorted((a, b) => byUse(a.head, b.head))) {
+    for (const { change, folder, id, of } of all.toSorted(byUse)) {
       if (bytes <= limits.bytes) return;
       if (refused.has(change)) continue;
       const isHad = await exclusively(change, async () => {
+        if (!setDown(change)) {
+          refused.add(change);
+          return;
+        }
         // Used since, it is no longer the one used longest ago.
-        if (peekIn(folder).find(({ id }) => id === head.id)?.of !== head.of) return;
-        removeIn(folder, head.id);
+        if (stateOf(join(folder, `${id}${FULL}`)) !== of) return;
+        if (tryReadIn(folder, id) === "later") return;
+        const size = sizeIn(folder, `${id}${FULL}`) + sizeIn(folder, `${id}${HEAD}`);
+        removeIn(folder, id);
         bytes -= size;
       });
       if (!isHad) refused.add(change);
     }
   };
-
-  /** The heads in one account's folder as they are, for a change this purr may not have. */
-  const peekIn = (folder: string): SavedHead[] =>
-    entriesOf(folder).flatMap(({ name }) => {
-      if (!name.endsWith(HEAD)) return [];
-      const head = readJson(join(folder, name), headFile);
-      return head === null || head === "later" ? [] : [head];
-    });
 
   return {
     list: (owner) => headsIn(accountFolder(owner)).toSorted(byUse),
@@ -536,51 +659,54 @@ export const createSavedConversations = (options: {
       if (conversation === null || conversation === "later") return null;
       return { ...conversation, turns: conversation.turns.map(settled) };
     },
+    begunBy,
     write: (owner, conversation) => {
       const { id } = conversation;
       if (!ID.test(id)) throw new Error("That is not a conversation's id.");
       const changeFolder = folderOf(owner.change);
       const folder = accountFolder(owner);
       const path = join(folder, `${id}${FULL}`);
-      const isNew = stateOf(path) === null;
       if (readMark(changeFolder) === null) {
         writeJson(join(changeFolder, MARK), { change: owner.change, closedAt: null });
       }
       writeJson(path, conversation);
       const head = headOf(conversation, stateOf(path) ?? "");
       writeJson(join(folder, `${id}${HEAD}`), head);
-      if (!isNew) return;
-      const others = accountFoldersIn(changeFolder)
-        .flatMap((one) => headsIn(one).map((other) => ({ folder: one, head: other })))
-        .filter((other) => other.head.id !== id || other.folder !== folder)
-        .toSorted((a, b) => byUse(a.head, b.head));
-      const tooMany = Math.max(0, others.length + 1 - limits.perChange);
-      for (const other of others.slice(0, tooMany)) removeIn(other.folder, other.head.id);
+    },
+    trim: (change, mayGo) => {
+      const all = accountFoldersIn(folderOf(change))
+        .flatMap((folder) => headsIn(folder).map(({ id, usedAt }) => ({ folder, id, usedAt })))
+        .toSorted(byUse);
+      let tooMany = all.length - limits.perChange;
+      for (const { folder, id } of all) {
+        if (tooMany <= 0) return;
+        if (!mayGo(id)) continue;
+        removeIn(folder, id);
+        tooMany -= 1;
+      }
     },
     remove: (owner, id) => {
       if (ID.test(id)) removeIn(accountFolder(owner), id);
     },
     removeAll: (owner) => {
       const folder = accountFolder(owner);
-      for (const { name } of entriesOf(folder)) {
-        const id = name.slice(0, -FULL.length);
-        if (name !== `${id}${FULL}` || !ID.test(id)) continue;
-        if (readIn(folder, id) !== "later") removeIn(folder, id);
+      for (const id of idsIn(folder)) {
+        if (tryReadIn(folder, id) !== "later") removeIn(folder, id);
       }
     },
     removeChange: (change) => discard(setAside(folderOf(change))),
     opened,
     removeEverything: async () => {
       let left = 0;
+      let unread = 0;
       for (const folder of changeFolders()) {
-        const takeAway = async (): Promise<void> =>
-          discard(await withMarks(() => setAside(folder)));
         const change = readMark(folder)?.change;
-        // No purr has a change nobody can name.
-        if (change === undefined) await takeAway();
-        else if (!(await exclusively(change, takeAway))) left += 1;
+        if (change === undefined) {
+          complain("could not tell the change of the AI conversations in", folder);
+          unread += 1;
+        } else if (!(await takeAway(change, folder))) left += 1;
       }
-      return { left };
+      return { left, unread };
     },
     tidy: async (open) => {
       const here = open();

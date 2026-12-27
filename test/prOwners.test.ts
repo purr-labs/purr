@@ -741,6 +741,44 @@ void test("a step that fails is logged and keeps no lock; one taken back is not 
   assert.equal(logged.mock.callCount(), 1);
 });
 
+void test("whichever listener fails in a release, the rest of it is done, and its lock goes", async (t) => {
+  withStateDir(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const locks = fakeLocks();
+  const owners = createPrOwners({
+    tryLock: locks.tryLock,
+    onRelease: () => {
+      throw new Error("the first");
+    },
+  });
+  const told: string[] = [];
+  const failing = (what: string) => () => {
+    told.push(what);
+    throw new Error(what);
+  };
+  owners.onReleasing(failing("releasing"));
+  owners.onReleasing(() => void told.push("releasing too"));
+  owners.beforeUnlock(failing("step"));
+  owners.beforeUnlock(async () => void told.push("step too"));
+  owners.onRelease(failing("released"));
+  owners.onRelease(() => void told.push("released too"));
+  const github = owners.forHost("github.com");
+  await github.acquire("octo/smoke", 1);
+  await owners.release(githubKey("octo/smoke#1"));
+  assert.deepEqual(told, [
+    "releasing",
+    "releasing too",
+    "step",
+    "step too",
+    "released",
+    "released too",
+  ]);
+  assert.equal(logged.mock.callCount(), 4);
+  assert.equal(locks.taken.size, 0);
+  assert.deepEqual(owners.held(), []);
+  await github.acquire("octo/smoke", 1);
+});
+
 void test("a change is used alone: under its lock here, or one taken for that, never another's", async (t) => {
   withStateDir(t);
   const locks = fakeLocks();

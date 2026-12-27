@@ -107,7 +107,7 @@ void test("a retired change nothing owns keeps only its receipts; one this proce
   await opened(4, "op-4");
   const [first, owned, active] = [1, 2, 4].map((n) => `${PROVIDER}:local:${NAME}#${String(n)}`);
   assert.ok(first && owned && active);
-  const saved = createSavedConversations({ exclusively: async () => false });
+  const saved = createSavedConversations({ exclusively: async () => false, setDown: () => true });
   const ask = (change: string): void => saved.write({ change, account: null }, conversationOf(1));
   for (const change of [first, owned, active]) ask(change);
   const asked = (change: string) => saved.list({ change, account: null }).length;

@@ -403,7 +403,7 @@ for (const fails of [false, true]) {
   });
 }
 
-void test("an id that joined an answer under way is free only once that is settled", async (t) => {
+void test("an id that joined an answer and was forgotten begins one thing, once", async (t) => {
   const { ai, conversations, request } = world(t, [talksUntilStopped], { ceilings: { starts: 1 } });
   const { view } = request();
   await conversations.start(request({ view }));
@@ -411,7 +411,7 @@ void test("an id that joined an answer under way is free only once that is settl
   for (let n = 0; n < 20; n++) await conversations.start(request({ view }));
   const ready = Promise.withResolvers<void>();
   const joins = [request({ view }), request({ view })];
-  const joining = joins.map((one) => conversations.start(one));
+  await Promise.all(joins.map((one) => conversations.start(one)));
   // The first of them is forgotten for the second by now. Its id begins something else.
   const other = request({ ...joins[0]!, subject: { path: "src/a.ts", line: 1 } });
   const { prepare } = other;
@@ -420,7 +420,6 @@ void test("an id that joined an answer under way is free only once that is settl
     return await prepare(signal);
   };
   const first = conversations.start(other);
-  await Promise.all(joining);
   const again = conversations.start(other);
   ready.resolve();
   assert.deepEqual(await again, await first);

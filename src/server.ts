@@ -802,15 +802,8 @@ export const startServerWith = async ({
   const pageSecret = createPageSecret();
   const savedConversations = createSavedConversations({
     ...(ai?.now === undefined ? {} : { now: ai.now }),
-    // What is in memory would be written again: it goes first, or, being asked, keeps its files.
-    exclusively: async (change, use) => {
-      let isFree = false;
-      const isHad = await owners.exclusively(change, async () => {
-        isFree = aiConversations.setDown(change);
-        if (isFree) await use();
-      });
-      return isHad && isFree;
-    },
+    exclusively: async (change, use) => await owners.exclusively(change, use),
+    setDown: (change) => aiConversations.setDown(change),
   });
   const aiConversations = createAiConversations({
     features: ai?.features ?? [],
@@ -821,6 +814,14 @@ export const startServerWith = async ({
     changed: (change) => eventBroker.publishAiChanged({ locator: change }),
     ...(ai?.now === undefined ? {} : { now: ai.now }),
   });
+  /** `change` is open here, or was until now: the week until its questions go has not begun. */
+  const markOpen = async (change: string): Promise<void> => {
+    try {
+      await savedConversations.opened(change);
+    } catch (error) {
+      console.error("purr: marking AI conversations as open failed:", traceOf(error));
+    }
+  };
   const openChanges = createOpenChanges({
     saved: () => {
       const instance = uiStateStore.instanceKey(shell);
@@ -833,12 +834,12 @@ export const startServerWith = async ({
         const locator = locatorOfKey(key);
         return locator === null ? [] : [locator];
       }),
-    onListed: (change) => {
-      savedConversations.opened(change).catch((error: unknown) => {
-        console.error("purr: marking AI conversations as open failed:", traceOf(error));
-      });
+    onListed: markOpen,
+    // Marked too: another purr that lost sight of it may have begun its week before.
+    onClosed: async (change) => {
+      aiConversations.closed(change);
+      await markOpen(change);
     },
-    onClosed: (change) => aiConversations.closed(change),
   });
   /** Those open in any purr, or null: a list lost from the file is still known to its own purr. */
   const openAnywhere = (): ReadonlySet<string> | null => {
@@ -859,7 +860,7 @@ export const startServerWith = async ({
   const stopAiReleases = [
     owners.onReleasing((change) => aiConversations.releasing(locatorOf(change))),
     owners.beforeUnlock(async (change) => await aiConversations.release(locatorOf(change))),
-    owners.onLeases(openChanges.look),
+    owners.onLeases(() => void openChanges.look()),
   ];
   for (const stop of stopAiReleases) unlessStarted.defer(stop);
   /** The changes local providers serve, which no account, identity or host takes part in. */
@@ -1325,13 +1326,15 @@ export const startServerWith = async ({
   const rawClose = server.close.bind(server);
   server.close = (callback?: (err?: Error) => void): Server => {
     const conversationsClosed = aiConversations.close();
+    // What is open now stays so until purr runs again, for all another one knows.
+    const marked = Promise.allSettled([...openChanges.here()].map(markOpen));
     eventBroker.close();
     endEach(hosts, "stop", (engine) => engine.stop());
     void localChanges.close();
     // The PR locks go with the server, released before `callback` runs, so a
     // server started after it (a test's restart, another worktree) owns them.
     return rawClose((err) => {
-      void Promise.all([conversationsClosed, owners.closeAll()]).finally(() => {
+      void Promise.all([conversationsClosed, marked, owners.closeAll()]).finally(() => {
         stopSweeping();
         if (stopProtectingClones) askGuarded("AI", "let go of its clones", stopProtectingClones);
         endEach(hosts, "let go of its clones", (engine) => engine.detach());

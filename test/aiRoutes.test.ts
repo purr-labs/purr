@@ -797,7 +797,7 @@ void test("a local change's conversation needs no account, and goes with its own
   await reading.promise;
   await owners.release(localKey(LOCATOR));
   // By then, when another purr may have it, all is saved.
-  const files = createSavedConversations({ exclusively: async () => false });
+  const files = createSavedConversations({ exclusively: async () => false, setDown: () => true });
   const [kept] = files.list({ change: LOCATOR, account: null });
   assert.deepEqual(kept?.last, { turn: reply.turn, outcome: "stopped" });
   await eventually(() => ai.closed === 1, "the model let go");

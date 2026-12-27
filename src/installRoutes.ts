@@ -668,14 +668,19 @@ export const createInstallRoutes = ({
      * two purr instances running at once keep their own strips instead of
      * overwriting each other's, while still sharing the display prefs in `global`.
      */
-    "PUT /api/ui-state/session": (_url, body): UiStateSessionResult => {
+    "PUT /api/ui-state/session": async (_url, body): Promise<UiStateSessionResult> => {
       const instance = uiStateStore.instanceKey(shell);
       const state = uiStateStore.load(instance);
       const checked = asUiStatePatch(body);
       // Before the file is written: until a window says so, the tabs are those it has.
-      if ("tabs" in checked.patch) openChanges.listed(uiStateStore.tabLocators(checked.patch));
+      const marked =
+        "tabs" in checked.patch
+          ? openChanges.listed(uiStateStore.tabLocators(checked.patch))
+          : undefined;
       const result = uiStateStore.patchSession(state, instance, checked.patch);
       uiStateStore.save(state);
+      // Before it is answered: a purr that is killed after leaves none to be deleted too early.
+      await marked;
       return { session: result.bucket, ...rejectedKeys(checked.rejected, result.rejected) };
     },
 

@@ -484,7 +484,7 @@ export const handlePrActing = (data: string): boolean => {
 export const handleAiChanged = (data: string): boolean => {
   const event = parseEvent(aiChangedEventSchema, data);
   if (!event) return false;
-  rereadAiConversations(event.locator);
+  void rereadAiConversations(event.locator);
   return true;
 };
 
@@ -778,7 +778,7 @@ export const handleEventsOpen = (reconnect = true): void => {
     void queryClient.invalidateQueries({
       predicate: (query) => isArea(query.queryKey, "dependency-changes"),
     });
-    rereadAiConversations();
+    void rereadAiConversations();
   }
   const { activeCommit, hideWhitespace, pr, scope, tabs } = useUi.getState();
   if (activeCommit) {

@@ -144,8 +144,13 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
   });
   if (process.env.PURR_GC !== "0") {
     setTimeout(() => void storage.sweep(), 30_000).unref();
-    setTimeout(() => void server.tidyConversations(), 30_000).unref();
-    setInterval(() => void server.tidyConversations(), 24 * 60 * 60_000).unref();
+    const tidy = (): void => void server.tidyConversations();
+    const first = setTimeout(tidy, 30_000).unref();
+    const daily = setInterval(tidy, 24 * 60 * 60_000).unref();
+    serverScope.add(() => {
+      clearTimeout(first);
+      clearInterval(daily);
+    });
   }
   // Both long-lived surfaces start here -- the desktop sidecar
   // (src/desktopMain.ts) and `purr` in a browser -- which is why the usage

@@ -51,6 +51,7 @@ import type {
   SavedConversation,
   SavedConversations,
   SavedHead,
+  SavedLeft,
   SavedOwner,
   SavedTurn,
 } from "./saved.ts";
@@ -161,8 +162,8 @@ export interface AiConversations {
    * when something is being asked in it.
    */
   setDown(change: string): boolean;
-  /** Deletes all there is, of every change; `left` is how many another purr has. */
-  removeEverything(): Promise<{ left: number }>;
+  /** Deletes all there is, of every change, but what another purr has or may have. */
+  removeEverything(): Promise<SavedLeft>;
   /** `change` is about to be let go: gives up what has not begun yet, which may wait for it. */
   releasing(change: string): void;
   /**
@@ -260,13 +261,20 @@ interface Turn {
   unwatched: NodeJS.Timeout | undefined;
 }
 
-/** What a start id began, or, `joined`, what already ran when it asked the same. */
-interface Start {
+/** What became of a start id so far. */
+interface Begins {
+  /** It asks something new. Until that is known it may be one that began in an earlier purr. */
+  isNew: boolean;
+  /** The same was being answered already, so it began nothing. */
+  isJoin: boolean;
+}
+
+/** What a start id began, or joined. */
+interface Start extends Begins {
   asked: string;
   /** Who was to answer: the same question to another one is not the same. Null for a reply. */
   by: string | null;
   started: Promise<AiStarted> | AiStarted;
-  joined: boolean;
 }
 
 interface ConversationState {
@@ -285,6 +293,8 @@ interface ConversationState {
   running: Turn | null;
   /** Resolves once the model let go of the last turn. */
   ran: Promise<void>;
+  /** Stops waiting for the model of the running turn: its place and its clocks are free. */
+  abandon: () => void;
   results: number;
   over: string | null;
   /** The last turn whose end the reader saw. */
@@ -542,6 +552,24 @@ export const createAiConversations = (options: {
     }
   };
 
+  /** Makes room for a new conversation of `change` among those it may keep. */
+  const trim = (change: string): void => {
+    try {
+      // They go by when they were used last, which the files are to know.
+      for (const one of conversations.values()) {
+        if (one.owner.saved.change === change && one.changed) save(one);
+      }
+      saved.trim(change, (id) => {
+        const conversation = conversations.get(id);
+        if (replying.has(id) || (conversation?.running ?? null) !== null) return false;
+        if (conversation !== undefined) forget(conversation);
+        return true;
+      });
+    } catch (error) {
+      console.error("purr: deleting the oldest AI conversations failed:", traceOf(error));
+    }
+  };
+
   /**
    * Adds `part` to the running turn, unless that takes it, or all of them together, past what may
    * be held. False when the reader never gets it.
@@ -757,6 +785,20 @@ export const createAiConversations = (options: {
     const saving = setInterval(() => {
       if (conversation.changed) save(conversation);
     }, ceilings.savingMs);
+    let isAbandoned = false;
+    const end = (): void => {
+      clearTimeout(deadline);
+      clearTimeout(turn.unwatched);
+      clearInterval(looking);
+      clearInterval(saving);
+      release();
+    };
+    conversation.abandon = () => {
+      isAbandoned = true;
+      end();
+      busy.delete(conversation);
+      track(letGo(conversation.session));
+    };
     watch(conversation, turn);
     try {
       const events: AsyncIterable<ProviderEvent> = conversation.session.turn({
@@ -779,11 +821,8 @@ export const createAiConversations = (options: {
     } catch (error) {
       fail(conversation, turn, error);
     }
-    clearTimeout(deadline);
-    clearTimeout(turn.unwatched);
-    clearInterval(looking);
-    clearInterval(saving);
-    release();
+    if (isAbandoned) return;
+    end();
     // Cuts its followers when its owner went and nothing noticed: they are not told how it ended.
     standing(conversation);
     turn.state = "ended";
@@ -825,6 +864,7 @@ export const createAiConversations = (options: {
     touch(conversation);
     // Before it is asked: were purr to end now, asking again must not pay again.
     save(conversation);
+    if (conversation.turns.length === 1) trim(conversation.owner.saved.change);
     conversation.ran = run(conversation, turn);
     track(conversation.ran);
     changed(conversation.owner.saved.change);
@@ -943,26 +983,22 @@ export const createAiConversations = (options: {
 
   /**
    * What the files say start id `start` began, when it was `asked` this very thing; null when it
-   * is in none. To ask only once the change is open.
+   * is in none. To ask only once the change is open. Throws when they do not say.
    */
   const begunIn = (
     owner: ConversationOwner,
     { start, asked }: Pick<Turn, "asked"> & { start: string },
   ): AiStarted | null => {
-    for (const { id, starts: its } of saved.list(owner.saved)) {
-      if (!its.includes(start)) continue;
-      const turn = saved.read(owner.saved, id)?.turns.find((one) => one.starts.includes(start));
-      if (turn === undefined) continue;
-      if (turn.asked !== asked) throw new AiRefusedError("ai-start-reused");
-      return { conversation: id, turn: turn.id };
-    }
-    return null;
+    const before = saved.begunBy(owner.saved, start);
+    if (before === null) return null;
+    if (before.asked !== asked) throw new AiRefusedError("ai-start-reused");
+    return { conversation: before.conversation, turn: before.turn };
   };
 
   const begin = async (
     request: StartRequest,
     answerer: AiAnswerer | null,
-    asked: string,
+    { asked, by, begins }: Pick<Start, "asked" | "by"> & { begins: Begins },
   ): Promise<AiStarted> => {
     const { owner, start, view } = request;
     const feature = options.features.find(({ id }) => id === request.feature);
@@ -978,6 +1014,14 @@ export const createAiConversations = (options: {
         signal.throwIfAborted();
         const before = begunIn(owner, { start, asked });
         if (before !== null) return () => use(owner, before);
+        // From here on whoever asks the same joins this one, or this one joins another.
+        const running = underWay(owner, { asked, by });
+        begins.isNew = running === null;
+        begins.isJoin = running !== null;
+        if (running !== null) {
+          const joins = await running;
+          return () => join(joins, start);
+        }
         const asks = await providerOf(answerer);
         provider = asks;
         signal.throwIfAborted();
@@ -1000,6 +1044,7 @@ export const createAiConversations = (options: {
             turns: [],
             running: null,
             ran: Promise.resolve(),
+            abandon: () => {},
             results: 0,
             over: null,
             seen: null,
@@ -1060,6 +1105,7 @@ export const createAiConversations = (options: {
       provider: await providerOf(by),
       running: null,
       ran: Promise.resolve(),
+      abandon: () => {},
       results: turns.flatMap(({ records }) => records).filter(({ kind }) => kind === "result")
         .length,
       changed: false,
@@ -1149,25 +1195,27 @@ export const createAiConversations = (options: {
   const remember = (key: string, start: Start): void => {
     starts.set(key, start);
     const gone = [...starts].filter(
-      ([, { joined: isJoin, started }]) => "conversation" in started && (isJoin || isGone(started)),
+      ([, { isJoin, started }]) => "conversation" in started && (isJoin || isGone(started)),
     );
     for (const [oldest] of gone.slice(0, Math.max(0, gone.length - ceilings.starts))) {
       starts.delete(oldest);
     }
   };
 
-  /** What `started` begins, remembered from before it has: asked for meanwhile, it is the same. */
+  /** What `asks` begins, remembered from before it has: asked for meanwhile, it is the same. */
   const onlyOnce = async (
     key: string,
-    start: Omit<Start, "started">,
-    started: Start["started"],
+    about: Pick<Start, "asked" | "by">,
+    asks: (begins: Begins) => Promise<AiStarted>,
   ): Promise<AiStarted> => {
-    remember(key, { ...start, started });
-    // Settled, it may be forgotten from here on: it must not be remembered a second time.
-    if ("conversation" in started) return started;
+    const begins: Begins = { isNew: false, isJoin: false };
+    const started = asks(begins);
+    const entry: Start = Object.assign(begins, about, { started });
+    remember(key, entry);
     try {
       const answer = await started;
-      remember(key, { ...start, started: answer });
+      // Settled, it may be forgotten from here on.
+      remember(key, Object.assign(entry, { started: answer }));
       return answer;
     } catch (error) {
       // Nothing was sent, so the page may ask again with the same id.
@@ -1177,14 +1225,15 @@ export const createAiConversations = (options: {
   };
 
   /** Saves with a turn that `start` joined it, before that is answered; and uses it. */
-  const join = ({ conversation: id, turn: turnId }: AiStarted, start: string): void => {
-    const conversation = conversations.get(id);
-    const turn = conversation?.turns.find((one) => one.id === turnId);
-    if (conversation === undefined || turn === undefined) return;
+  const join = (joins: AiStarted, start: string): AiStarted => {
+    const conversation = conversations.get(joins.conversation);
+    const turn = conversation?.turns.find(({ id }) => id === joins.turn);
+    if (conversation === undefined || turn === undefined) return joins;
     touch(conversation);
-    if (turn.starts.includes(start) || turn.starts.length > SAVED_JOINS) return;
+    if (turn.starts.includes(start) || turn.starts.length > SAVED_JOINS) return joins;
     turn.starts.push(start);
     save(conversation);
+    return joins;
   };
 
   /** What was asked, in whatever order its fields came. */
@@ -1204,7 +1253,8 @@ export const createAiConversations = (options: {
     { asked, by }: Pick<Start, "asked" | "by">,
   ): Promise<AiStarted> | AiStarted | null => {
     for (const [key, one] of starts) {
-      if (one.asked !== asked || one.by !== by || !key.startsWith(startKey(owner, ""))) continue;
+      if (!one.isNew || one.asked !== asked || one.by !== by) continue;
+      if (!key.startsWith(startKey(owner, ""))) continue;
       if (!("conversation" in one.started)) return one.started;
       const conversation = conversations.get(one.started.conversation);
       if (conversation === undefined || !standing(conversation)) continue;
@@ -1298,8 +1348,11 @@ export const createAiConversations = (options: {
         forget(conversation);
         continue;
       }
+      // Its model did not let go in time, and may never. How it ended is known all the same.
       cut(conversation.running);
+      conversation.changed = true;
       leave(conversation);
+      conversation.abandon();
     }
   };
 
@@ -1326,11 +1379,8 @@ export const createAiConversations = (options: {
       if (known !== null) return await again(request, known);
       const answerer = request.answerer ?? options.answerer(feature);
       const by = digest([answerer]);
-      const running = underWay(owner, { asked, by });
-      const started = running ?? begin(request, answerer, asked);
-      const answer = await onlyOnce(key, { asked, by, joined: running !== null }, started);
-      if (running !== null) join(answer, start);
-      return answer;
+      const about = { asked, by };
+      return await onlyOnce(key, about, (begins) => begin(request, answerer, { ...about, begins }));
     },
     reply: async (owner, id, request) => {
       mustStand(owner);
@@ -1339,8 +1389,7 @@ export const createAiConversations = (options: {
       const asked = digest([id, text, more?.subject ?? null]);
       const known = begun(key, asked);
       if (known !== null) return await again({ owner, open }, known);
-      const started = ask(owner, id, request, asked);
-      return await onlyOnce(key, { asked, by: null, joined: false }, started);
+      return await onlyOnce(key, { asked, by: null }, () => ask(owner, id, request, asked));
     },
     versions: (owner) => {
       if (!owner.stands()) return new Set();

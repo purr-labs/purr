@@ -159,6 +159,24 @@ it("an answer that ends unwatched shows as new without a reload", async () => {
   expect(server.asked).toHaveLength(2);
 });
 
+it("an answer that ends while the first list is still on its way is in the list", async () => {
+  openedByPurr();
+  const server = fakeAiServer();
+  server.conversation = makeConversation({ last: null, turns: [turn("running")] });
+  const old = Promise.withResolvers<Response>();
+  server.next("conversations", () => old.promise);
+  const page = renderHook(() => useAiConversations(OWNER), { wrapper });
+  await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(1));
+  server.conversation = makeConversation({ last: "done", isNew: true, turns: [turn("ended")] });
+  act(() => void handleAiChanged(JSON.stringify({ locator: fixtureRef.locator })));
+  act(() => void handleAiChanged(JSON.stringify({ locator: fixtureRef.locator })));
+  await act(async () => {
+    old.resolve(Response.json({ conversations: [] }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(page.result.current.data?.conversations[0]?.isNew).toBe(true);
+});
+
 it("an answer that ended while the event stream was down shows as new once it is back", async () => {
   const { end, isNew, state } = await showing();
   end();

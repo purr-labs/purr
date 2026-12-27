@@ -466,13 +466,11 @@ export const createPrOwners = ({
             console.error(`purr: releasing ${entry.ledger.name} failed`, result.reason);
           }
         }
-        try {
-          onRelease?.(entry.ledger, entry.change);
-          for (const listener of releaseListeners) listener(entry.ledger, entry.change);
-          clearTransactions(entry.ledger.key);
-        } catch (error) {
-          console.error(`purr: releasing ${entry.ledger.name} failed`, error);
+        // One that fails keeps none of the others from hearing of it.
+        for (const told of [onRelease, ...releaseListeners]) {
+          whileHeld(entry.change, "the release", () => told?.(entry.ledger, entry.change));
         }
+        whileHeld(entry.change, "the release", () => clearTransactions(entry.ledger.key));
         // The owner file goes first: once the lock is free it names nobody.
         rmSync(entry.files.owner, { force: true });
         entry.lock.close();

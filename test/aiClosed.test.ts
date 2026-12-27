@@ -18,6 +18,7 @@ import { z } from "zod";
 
 import { defineFeature, type Feature } from "../src/ai/features/feature.ts";
 import { stateDir } from "../src/hostStorage.ts";
+import { tryLock } from "../src/prLock.ts";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
 import { startServer, type PurrServer } from "../src/server.ts";
@@ -316,9 +317,15 @@ void test("reopening within the week keeps the questions, and a week after closi
   clock.now += 6 * DAY;
   const second = await purr(t, there);
   await second.tidy();
-  await second.tabs(TWO, ONE);
-  // Marked as open at once, not only when purr tidies next.
-  await sleep(50);
+  // Marked as open before that is answered, not only when purr tidies next: purr may be killed.
+  const lock = await tryLock(join(stateDir(), "ai", "conversations", "marks.lock"));
+  assert.ok(lock);
+  let isAnswered = false;
+  const listing = second.tabs(TWO, ONE).then(() => (isAnswered = true));
+  await sleep(100);
+  assert.equal(isAnswered, false);
+  lock.close();
+  await listing;
   clock.now += 2 * DAY;
   await second.tabs(TWO);
   await second.tidy();
@@ -398,6 +405,38 @@ void test("a tab lost from ui-state.json deletes nothing", async (t) => {
   }
 });
 
+void test("the week begins when a change is closed, whoever took it for closed before", async (t) => {
+  const there = place(t);
+  const { clock } = there;
+  const here = await purr(t, there);
+  await here.tabs(ONE);
+  await answeredOn(await here.page());
+  const other = await purr(t, there, { shell: "desktop" });
+  // Another purr finds the tab of this one gone from the file.
+  const uiState = join(stateDir(), "ui", "ui-state.v2.json");
+  writeFileSync(uiState, JSON.stringify({ version: 2, sessions: {} }));
+  await other.tidy();
+  clock.now += 6 * DAY;
+  await here.tabs();
+  await here.quit();
+  clock.now += 6 * DAY;
+  await other.tidy();
+  assert.equal((await listOf(await other.page())).length, 1, "closed for six days");
+  await other.quit();
+
+  const again = await purr(t, there);
+  await again.tabs(ONE);
+  await again.page();
+  const third = await purr(t, there, { shell: "desktop" });
+  writeFileSync(uiState, JSON.stringify({ version: 2, sessions: {} }));
+  await third.tidy();
+  clock.now += 6 * DAY;
+  await again.quit();
+  clock.now += 6 * DAY;
+  await third.tidy();
+  assert.equal((await listOf(await third.page())).length, 1, "open when that purr quit");
+});
+
 void test("an unreadable ui-state.json deletes nothing", async (t) => {
   const there = place(t);
   const here = await purr(t, there);
@@ -458,7 +497,7 @@ void test("delete all saved questions stops and deletes everything", async (t) =
   const starting = page.send("POST", page.at, page.asking({ feature: "slow" }));
   await reading;
   const deleted = await ok<AiDeletedPayload>(await everything(page, here.origin));
-  assert.deepEqual(deleted, { left: 0 });
+  assert.deepEqual(deleted, { left: 0, unread: 0 });
   await refusedAs(await starting, 404, "ai-conversation-gone");
   await eventually(() => here.ai.closed === 2, "both models let go");
   for (const one of [page, other]) assert.deepEqual(await listOf(one), []);
@@ -478,7 +517,7 @@ void test("delete all leaves the questions of a PR another purr has, and says so
   const theirs = await other.page(TWO);
   await answeredOn(theirs);
   const deleted = await ok<AiDeletedPayload>(await everything(page, here.origin));
-  assert.deepEqual(deleted, { left: 1 });
+  assert.deepEqual(deleted, { left: 1, unread: 0 });
   assert.deepEqual(await listOf(page), []);
   assert.equal((await listOf(theirs)).length, 1);
 });
