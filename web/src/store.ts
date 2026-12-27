@@ -115,6 +115,8 @@ import {
   type LineSelection,
 } from "./lib/lineSelection.ts";
 import type { RemovalKey } from "./lib/removals.ts";
+import { isMarkdownFilename, isMermaidFilename, isSvgFilename } from "./lib/diff.ts";
+import { underDir } from "./lib/folderView.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
 import { applyBranchRules, makeContiguous } from "./lib/branchGroups.ts";
 import { applyTitleRules } from "./lib/titleGroups.ts";
@@ -862,6 +864,10 @@ export interface UiState extends PrSnapshot {
   artifactPreviewByDefault: boolean;
   /** Whether to show dependency insights in the diff; persisted, default true. */
   showDependencyInsights: boolean;
+  /** Whether All changes shows lines a later push removed after they were reviewed; persisted, default true. */
+  showRemoved: boolean;
+  /** The file that shows them all the same, asked for by a link to them, while a panel is on it. */
+  removalsRevealedFor: { prTab: string; path: string } | null;
   /** Rendered vs raw diff mode for Markdown files; persisted, applies globally. */
   markdownDiffMode: RenderedDiffViewMode;
   /** Rendered vs raw diff mode for SVG files; persisted, applies globally. */
@@ -1322,6 +1328,8 @@ export const useUi = create<UiState>(() => ({
   showCiAnnotations: readGlobal().showCiAnnotations ?? true,
   artifactPreviewByDefault: saved.artifactPreviewByDefault ?? false,
   showDependencyInsights: readGlobal().showDependencyInsights ?? true,
+  showRemoved: saved.showRemoved ?? true,
+  removalsRevealedFor: null,
   markdownDiffMode: initialMarkdownDiffMode(),
   svgDiffMode: initialSvgDiffMode(),
   mermaidDiffMode: initialMermaidDiffMode(),
@@ -3202,8 +3210,8 @@ const focusedOn = (
 export const focusOn = (side: Side, line: number, targetPath?: string, panelId?: string): void =>
   useUi.setState((state) => focusedOn(state, `${side}:${line}`, targetPath, panelId));
 
-/** `focusOn` for a removal's row (`lib/removals.ts`). */
-export const focusOnRemoval = (key: RemovalKey, path: string, panelId?: string): void =>
+/** `focusOn` by a row's key, which may be a removal's (`lib/removals.ts`). */
+export const focusOnRow = (key: string, path?: string, panelId?: string): void =>
   useUi.setState((state) => focusedOn(state, key, path, panelId));
 
 /** Selects `line` of the removal `id`, whose row is `key`, or extends the selection there to it. */
@@ -3906,6 +3914,33 @@ export const setShowDependencyInsights = (showDependencyInsights: boolean): void
   useUi.setState({ showDependencyInsights });
   persistGlobal({ showDependencyInsights });
 };
+
+export const toggleShowRemoved = (): void => {
+  const showRemoved = !useUi.getState().showRemoved;
+  useUi.setState({ showRemoved, removalsRevealedFor: null });
+  persistGlobal({ showRemoved });
+};
+
+/** Whether a text diff of `path` shows its lines, not a rendering of them, which has no place for removed ones. */
+export const showsSource = (
+  { markdownDiffMode, svgDiffMode, mermaidDiffMode }: UiState,
+  path: string,
+): boolean =>
+  !(
+    (isMarkdownFilename(path) && markdownDiffMode === "rendered") ||
+    (isSvgFilename(path) && svgDiffMode === "rendered") ||
+    (isMermaidFilename(path) && mermaidDiffMode === "rendered")
+  );
+
+/** Whether the view of `path` in All changes has the lines a later push removed (`lib/removals.ts`). */
+export const showsRemovals = (
+  { showRemoved, removalsRevealedFor, pr }: UiState,
+  path: string,
+): boolean =>
+  showRemoved ||
+  (removalsRevealedFor !== null &&
+    removalsRevealedFor.path === path &&
+    removalsRevealedFor.prTab === pr?.locator);
 
 export const setWrap = (wrap: boolean): void => {
   useUi.setState({ wrap });
@@ -4706,6 +4741,17 @@ const tabActingForTabs = (state: UiState): Readonly<Record<string, string>> => {
   }
   return out;
 };
+
+// A file whose removed lines were asked for shows them until no panel is on it.
+useUi.subscribe(({ removalsRevealedFor: revealed, pr, panels }) => {
+  if (revealed === null) return;
+  const isOnScreen =
+    revealed.prTab === pr?.locator &&
+    panels.panels.some(({ path, dir }) =>
+      dir === null ? path === revealed.path : underDir(revealed.path, dir),
+    );
+  if (!isOnScreen) useUi.setState({ removalsRevealedFor: null });
+});
 
 useUi.subscribe((state, previous) => {
   if (state.sidebarOpen !== previous.sidebarOpen) {

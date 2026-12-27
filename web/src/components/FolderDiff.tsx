@@ -436,6 +436,7 @@ const FolderDiffInner = ({
   const commentsMode = useUi((state) => state.commentsMode);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const showRemoved = useUi((state) => state.showRemoved);
   const markdownDiffMode = useUi((state) => state.markdownDiffMode);
   const svgDiffMode = useUi((state) => state.svgDiffMode);
   const mermaidDiffMode = useUi((state) => state.mermaidDiffMode);
@@ -452,6 +453,7 @@ const FolderDiffInner = ({
     commentsMode,
     showCiAnnotations,
     showDependencyInsights,
+    showRemoved,
     markdownDiffMode,
     svgDiffMode,
     mermaidDiffMode,
@@ -467,6 +469,7 @@ const FolderDiffInner = ({
     commentsMode,
     showCiAnnotations,
     showDependencyInsights,
+    showRemoved,
     markdownDiffMode,
     svgDiffMode,
     mermaidDiffMode,

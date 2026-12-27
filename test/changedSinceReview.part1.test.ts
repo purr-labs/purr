@@ -244,7 +244,7 @@ void test("a reviewed line a push rewrote stands out until the rewrite is review
   const b = pr.commit({ f: "1\nZ\n2\nY\n" });
   const s = pr.at([base, a, b]);
   assert.deepEqual(
-    (await signalOf(s)).entries.map((e) => e.groups),
+    withoutItems((await signalOf(s)).entries).map((e) => e.groups),
     [[{ since: `since:${a}`, path: "f", viewPath: "f", rows: [left(2)], viewRows: [left(2)] }]],
   );
   await resolve(s, `since:${a}`);
@@ -783,7 +783,7 @@ void test("a whitespace-only push over a reviewed line stands out", async (t) =>
   await pr.check(pr.at([base, a]), "f");
   const b = pr.commit({ f: "a\nx\n" });
   assert.deepEqual(
-    (await signalOf(pr.at([base, a, b]))).entries.map((e) => e.groups),
+    withoutItems((await signalOf(pr.at([base, a, b]))).entries).map((e) => e.groups),
     [[{ since: `since:${a}`, path: "f", viewPath: "f", rows: [left(2)], viewRows: [left(2)] }]],
   );
 });

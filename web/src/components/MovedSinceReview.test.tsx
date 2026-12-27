@@ -782,6 +782,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
             viewPath: "src/old.ts",
             rows: [{ side: "LEFT", start: 1, end: 10 }],
             viewRows: [{ side: "LEFT", start: 1, end: 10 }],
+            removedRows: [],
           },
         ],
       };
@@ -842,6 +843,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
             viewPath: null, // cannot map to since view
             rows: [{ side: "LEFT", start: 1, end: 10 }],
             viewRows: [],
+            removedRows: [],
           },
         ],
       };
@@ -1066,6 +1068,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
             viewPath: "src/widget.ts",
             rows: [{ side: "LEFT", start: 14, end: 16 }], // intersects 12..20
             viewRows: [{ side: "LEFT", start: 14, end: 16 }],
+            removedRows: [],
           },
         ],
       };

@@ -32,7 +32,7 @@ import {
   reviewKey,
   sessionKey,
 } from "../queries.ts";
-import { toggleRemoval, useUi } from "../store.ts";
+import { setActivePanelPath, toggleRemoval, toggleShowRemoved, useUi } from "../store.ts";
 import {
   emptyAnnotations,
   emptyMarks,
@@ -695,6 +695,58 @@ describe("the reader's line", () => {
   });
 });
 
+describe("the Removed toggle", () => {
+  const show = async (on: boolean): Promise<void> => {
+    act(() => {
+      if (useUi.getState().showRemoved !== on) toggleShowRemoved();
+    });
+    await frames(8);
+  };
+
+  it("hides the lines and brings them back as they were, and holds the reader's line", async () => {
+    await open([removal("many", 100, above(62)), removal("gap", 2, above(40))]);
+    await click(heads()[1]!);
+    await readAt(rowAt(90), 40);
+    const before = topOf(rowAt(90));
+    for (const on of [false, true, false]) {
+      await show(on);
+      expect(heads()).toHaveLength(on ? 2 : 0);
+      expect(removedLines()).toHaveLength(on ? 100 : 0);
+      expect(topOf(rowAt(90)) - before).toBe(0);
+    }
+  });
+
+  it("puts the nearest line where a removed line being read was", async () => {
+    await open([removal("many", 100, above(90))]);
+    await click(heads()[0]!);
+    const line = pane.querySelectorAll("tr[data-removed-line]")[70]!;
+    await readAt(line, 40);
+    await click(line);
+    const before = topOf(line);
+    await show(false);
+    expect(topOf(rowAt(90)) - before).toBe(0);
+  });
+
+  it("off, shows them for the one file asked for, while a pane is on it", async () => {
+    act(() => toggleShowRemoved());
+    await open([removal("many", 2, above(62))]);
+    expect(heads()).toEqual([]);
+    act(() => useUi.setState({ removalsRevealedFor: { prTab: fixtureRef.locator, path: PATH } }));
+    await frames(4);
+    expect(heads()).toHaveLength(1);
+    expect(useUi.getState().showRemoved).toBe(false);
+    await show(true);
+    await show(false);
+    expect(heads()).toEqual([]);
+    act(() => useUi.setState({ removalsRevealedFor: { prTab: fixtureRef.locator, path: PATH } }));
+    act(() => setActivePanelPath("src/other.ts"));
+    expect(useUi.getState().removalsRevealedFor).toBeNull();
+    act(() => setActivePanelPath(PATH));
+    await frames(4);
+    expect(heads()).toEqual([]);
+  });
+});
+
 describe("ticking", () => {
   // The first hunk changes line 15; the second, line 100.
   const near = removal("four", 4, above(14, 15));
@@ -779,6 +831,14 @@ describe("ticking", () => {
     await act(async () => void toggleCurrentHunkReviewed());
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0]!.body).toMatchObject({ changes: [], items: [tick("four")] });
+  });
+
+  it("a hunk covers no removal that is hidden", async () => {
+    act(() => toggleShowRemoved());
+    await openHere([near]);
+    await click(screen.getAllByRole("checkbox", { name: "Mark hunk reviewed" })[0]!);
+    expect(writes[0]!.body.changes).toHaveLength(2);
+    expect(writes[0]!.body.items ?? []).toEqual([]);
   });
 
   it("one far from any change has its own box, for everything taken away there", async () => {

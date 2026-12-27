@@ -282,6 +282,7 @@ import {
   parseRemovalKey,
   partWrites,
   removedLinesText,
+  spotKey,
   spotOfKey,
   spotWrites,
   type ShownSpot,
@@ -5320,6 +5321,31 @@ export const openChangedSinceHead = (path: string): void => {
       scope: "head",
       path,
       target: { kind: "file-start" },
+    };
+  });
+};
+
+/** Goes to the first lines a later push removed from `entry`'s file, and shows them there if they are hidden. */
+export const openRemovedLines = ({
+  headPath: path,
+  fileId,
+  items,
+}: ChangedSinceReviewEntry): void => {
+  const place = items.find(({ kind }) => kind === "removed")?.placements[0];
+  if (path === null || !place) return;
+  void jump(() => {
+    closeSinceNotice();
+    return {
+      kind: "diff",
+      scope: "head",
+      path,
+      target: { kind: "removal", key: spotKey(fileId, place.key, place.owner) },
+      afterSelect: () => {
+        const { pr, showRemoved } = useUi.getState();
+        if (pr && !showRemoved) {
+          useUi.setState({ removalsRevealedFor: { prTab: pr.locator, path } });
+        }
+      },
     };
   });
 };

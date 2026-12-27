@@ -17,6 +17,7 @@ const base: DisplayPrefs = {
   commentsMode: "open",
   showCiAnnotations: true,
   showDependencyInsights: true,
+  showRemoved: true,
   markdownDiffMode: "rendered",
   svgDiffMode: "rendered",
   mermaidDiffMode: "rendered",
@@ -40,6 +41,8 @@ const flipped = (name: keyof DisplayPrefs): DisplayPrefs => {
       return { ...base, showCiAnnotations: false };
     case "showDependencyInsights":
       return { ...base, showDependencyInsights: false };
+    case "showRemoved":
+      return { ...base, showRemoved: false };
     case "markdownDiffMode":
       return { ...base, markdownDiffMode: "raw" };
     case "svgDiffMode":
@@ -88,6 +91,7 @@ describe("display preferences", () => {
     for (const name of [
       "wrap",
       "commentsMode",
+      "showRemoved",
       "markdownDiffMode",
       "svgDiffMode",
       "mermaidDiffMode",

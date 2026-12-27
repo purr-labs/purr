@@ -10459,6 +10459,7 @@ describe("marks actions", () => {
           viewPath: "src/widget.ts",
           rows: [{ side: "LEFT", start: 1, end: 1 }],
           viewRows: [{ side: "LEFT", start: 1, end: 1 }],
+          removedRows: [],
         },
       ],
     };

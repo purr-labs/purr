@@ -50,6 +50,7 @@ import {
   toggleSessionsMenu,
   type UiState,
   upsertTabIdentity,
+  showsRemovals,
   useUi,
 } from "./store.ts";
 import { selectSearch } from "./lib/searchTabs.ts";
@@ -1172,6 +1173,34 @@ describe("durable comment collapse", () => {
     expect(useUi.getState().commentsMode).toBe("open");
     openTab(prA);
     expect(useUi.getState().commentsMode).toBe("collapsed");
+  });
+});
+
+describe("lines removed since a review", () => {
+  const revealed = { prTab: prA.locator, path: "src/a.ts" };
+
+  it("show until the reader turns them off, which a reload remembers", async () => {
+    expect((await bootWith({})).showRemoved).toBe(true);
+    expect((await bootWith({ showRemoved: false })).showRemoved).toBe(false);
+  });
+
+  it("asked for in one file, show in no other, and turning them on and off ends that", () => {
+    const ui = (over: Partial<UiState>): UiState => ({
+      ...useUi.getState(),
+      showRemoved: false,
+      removalsRevealedFor: revealed,
+      pr: prA,
+      ...over,
+    });
+    expect(showsRemovals(ui({}), "src/a.ts")).toBe(true);
+    expect(showsRemovals(ui({}), "src/b.ts")).toBe(false);
+    expect(showsRemovals(ui({ removalsRevealedFor: null }), "src/a.ts")).toBe(false);
+    expect(showsRemovals(ui({ removalsRevealedFor: null, showRemoved: true }), "src/b.ts")).toBe(
+      true,
+    );
+    expect(
+      showsRemovals(ui({ removalsRevealedFor: { ...revealed, prTab: prB.locator } }), "src/a.ts"),
+    ).toBe(false);
   });
 });
 

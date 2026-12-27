@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DiffResponse, FileView, MarksPayload, PrRefPayload } from "@purr/api-types";
+import type {
+  DiffResponse,
+  FileView,
+  MarksPayload,
+  PrRefPayload,
+  RemovalItem,
+} from "@purr/api-types";
 
 import { fileFilter } from "./lib/files.ts";
 import { addPending, resetPendingReview } from "./lib/pendingReview.ts";
+import { spotKey } from "./lib/removals.ts";
 import { ackRequest, currentNav, resetNav } from "./navTransaction.ts";
 import { diffQueryOptions, marksQueryOptions, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
@@ -19,6 +26,7 @@ import {
   openChangedSinceHead,
   openCommitSession,
   openFolderView,
+  openRemovedLines,
   openSinceSource,
   resetActionLatches,
   selectFile,
@@ -679,6 +687,7 @@ describe("Back / Forward", () => {
       viewPath: "a.ts",
       rows: [{ side: "LEFT", start: 1, end: 1 }],
       viewRows: [{ side: "LEFT", start: 1, end: 1 }],
+      removedRows: [],
     });
     await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(3));
     expect(useUi.getState().scope).toBe("since:cafe11");
@@ -700,6 +709,43 @@ describe("Back / Forward", () => {
     });
     await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(5));
     expect(useUi.getState()).toMatchObject({ scope: "since:cafe11", path: "a.ts" });
+  });
+
+  it("goes to the first removed line of a file from the popover, showing them there only", async () => {
+    seed([fileView("a.ts", 1), fileView("b.ts", 1)], "a.ts");
+    cacheDiff("a.ts", [1]);
+    cacheDiff("b.ts", [1, 20]);
+    setMarks({});
+    useUi.setState({ showRemoved: false });
+    const place = { above: null, owner: null, look: [], done: [], left: 1 };
+    const removed = (id: string, line: number, left: number): RemovalItem => ({
+      id,
+      version: "v",
+      kind: "removed",
+      count: 1,
+      left,
+      done: [],
+      firstLine: id,
+      placements: [{ ...place, key: `RIGHT:${line}`, headLine: line }],
+    });
+    openRemovedLines({
+      path: "b.ts",
+      headPath: "b.ts",
+      status: "changed",
+      lines: 1,
+      groups: [],
+      fileId: "base:b.ts",
+      items: [{ ...removed("w", 2, 1), kind: "rewritten" }, removed("x", 8, 1)],
+    });
+    await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(2));
+    expect(useUi.getState()).toMatchObject({
+      scope: "head",
+      path: "b.ts",
+      focusLine: spotKey("base:b.ts", "RIGHT:8", null),
+      flashLine: spotKey("base:b.ts", "RIGHT:8", null),
+      showRemoved: false,
+      removalsRevealedFor: { prTab: pr.locator, path: "b.ts" },
+    });
   });
 
   it("captures the scrolled section in Folder View even when state.path still names the initial section", async () => {
@@ -805,6 +851,7 @@ describe("Back / Forward", () => {
       viewPath: "src/sub/b.ts",
       rows: [{ side: "LEFT", start: 3, end: 3 }],
       viewRows: [{ side: "LEFT", start: 3, end: 3 }],
+      removedRows: [],
     });
     ensureRangeView(pr, "since:cafe11");
     expect(currentNav()).not.toBeNull();

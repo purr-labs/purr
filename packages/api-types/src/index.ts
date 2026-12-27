@@ -271,6 +271,8 @@ export interface ChangedSinceReviewEntry {
     viewPath: string | null;
     rows: { side: Side; start: number; end: number }[];
     viewRows: { side: Side; start: number; end: number }[];
+    /** The lines of `viewRows` that All changes shows among the file's own, as `removed` items. */
+    removedRows: { side: Side; start: number; end: number }[];
   }[];
   /** The path the file was seen under when reviewed, or null when not renamed since review. */
   renamedFrom?: string | null;

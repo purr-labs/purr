@@ -39,7 +39,7 @@ import { inRemovedSelection } from "../lib/lineSelection.ts";
 import { MoveLaneAcross } from "./MoveLaneCell.tsx";
 import { lineHtml } from "../lib/useBlobHighlight.ts";
 import { useRemovedTexts, useSession } from "../queries.ts";
-import { focusOnRemoval, selectRemovedLine, toggleRemoval, useUi } from "../store.ts";
+import { focusOnRow, selectRemovedLine, toggleRemoval, useUi } from "../store.ts";
 
 const NO_ITEMS: readonly RemovalItem[] = [];
 
@@ -175,13 +175,15 @@ const removedSentence = (lines: number): string =>
     ? "1 line you reviewed was removed here"
     : `${lines} lines you reviewed were removed here`;
 
-/** Whether the reader is on the row `key`, in this pane. */
-const useIsFocused = (key: RemovalKey): boolean => {
+/** How the row `key` looks for where the reader is, in this pane: the row they are on, or were just taken to. */
+const useRowFocus = (key: RemovalKey): { className: string; pinned: true | undefined } => {
   const { panelId } = useContext(RemovalsContext);
-  return useUi(
-    ({ focusLine, panels }) =>
-      focusLine === key && (panelId === undefined || panels.active === panelId),
+  const className = useUi(({ focusLine, flashLine, panels }) =>
+    panelId === undefined || panels.active === panelId
+      ? `${focusLine === key ? " focus" : ""}${flashLine === key ? " note-flash" : ""}`
+      : "",
   );
+  return { className, pinned: className !== "" || undefined };
 };
 
 const SpotRow = ({
@@ -196,7 +198,7 @@ const SpotRow = ({
   const { open, failed, readAgain, toggled, panelId } = useContext(RemovalsContext);
   const wanted = useUi((state) => state.openRemovals.has(spot.key));
   const isOpen = open.has(spot.key);
-  const isFocused = useIsFocused(spot.key);
+  const focus = useRowFocus(spot.key);
   const button = useRef<HTMLButtonElement>(null);
   // Opening cuts the rows into other chunks, so the row the reader pressed is drawn anew.
   useLayoutEffect(() => {
@@ -211,9 +213,9 @@ const SpotRow = ({
   const before = code.indexOf("code");
   return (
     <tr
-      className={`removal-spot${isFocused ? " focus" : ""}`}
+      className={`removal-spot${focus.className}`}
       data-removal-key={spot.key}
-      data-pin={isFocused || undefined}
+      data-pin={focus.pinned}
     >
       {before > 0 && (
         <td colSpan={before}>
@@ -245,7 +247,7 @@ const SpotRow = ({
             onClick={() => {
               // Not every browser focuses a button that is clicked.
               if (document.activeElement === button.current) toggled.current = spot.key;
-              focusOnRemoval(spot.key, path, panelId);
+              focusOnRow(spot.key, path, panelId);
               toggleRemoval(spot.key);
             }}
             onBlur={() => {
@@ -285,7 +287,7 @@ const RemovedLineRow = ({
   const { item } = removal;
   const text = textOf(item);
   const key = removedLineKey(item.id, removal.place.key, line);
-  const isFocused = useIsFocused(key);
+  const focus = useRowFocus(key);
   const isSelected = useUi(({ lineSelection }) => inRemovedSelection(lineSelection, item.id, line));
   const split = columns.rest.length > 0;
   const side = split ? "LEFT" : undefined;
@@ -296,12 +298,12 @@ const RemovedLineRow = ({
   const tickAt = columns.code.indexOf("gutter");
   return (
     <tr
-      className={`${split ? "" : "del"}${isFocused ? " focus" : ""}`}
+      className={`${split ? "" : "del"}${focus.className}`}
       data-removed-line=""
       data-removal-key={key}
       data-selected={isSelected || undefined}
-      data-pin={isFocused || undefined}
-      onClick={() => focusOnRemoval(key, path, panelId)}
+      data-pin={focus.pinned}
+      onClick={() => focusOnRow(key, path, panelId)}
       data-removal-start={(line === 1 && removal !== spot.removals[0]) || undefined}
       data-reviewed={split ? undefined : reviewed}
     >

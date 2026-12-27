@@ -26,6 +26,7 @@ import {
   setActivePanelPath,
   toggleDiffBlameGutter,
   toggleCommentsCollapsed,
+  toggleShowRemoved,
   useUi,
 } from "../store.ts";
 import { readerChose } from "../navTransaction.ts";
@@ -419,6 +420,7 @@ export const JumpBar = (): ReactNode => {
   const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrap = useUi((state) => state.wrap);
+  const showRemoved = useUi((state) => state.showRemoved);
   const commentsCollapsed = useUi((state) => state.commentsMode === "collapsed");
   const blamePanelOpen = useUi((state) => state.blamePanelOpen);
   const blameTarget = useUi((state) => state.blameTarget);
@@ -776,6 +778,18 @@ export const JumpBar = (): ReactNode => {
                 Whitespace
               </button>
             </Tooltip>
+            {scope === "head" && (
+              <Tooltip content="Show lines you reviewed that were removed later">
+                <button
+                  type="button"
+                  className={jbActionBtnRecipe()}
+                  aria-pressed={showRemoved}
+                  onClick={toggleShowRemoved}
+                >
+                  Removed
+                </button>
+              </Tooltip>
+            )}
             <Tooltip
               content={withShortcut(
                 commentsCollapsed
@@ -885,6 +899,15 @@ export const JumpBar = (): ReactNode => {
                     >
                       Hide whitespace
                     </Menu.CheckboxItem>
+                    {scope === "head" && (
+                      <Menu.CheckboxItem
+                        className={jbMenuIndicatorAccentClass}
+                        checked={showRemoved}
+                        onCheckedChange={toggleShowRemoved}
+                      >
+                        Show removed lines
+                      </Menu.CheckboxItem>
+                    )}
                     <Menu.Item onClick={toggleCommentsCollapsed}>
                       <span className={jbMenuCheckClass} />
                       {commentsCollapsed ? "Expand unresolved" : "Collapse comments"}

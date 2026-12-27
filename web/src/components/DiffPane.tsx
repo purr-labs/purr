@@ -1198,6 +1198,7 @@ import {
   toast,
   unfinishedNoteKey,
   unregisterEditing,
+  showsRemovals,
   useUi,
   type ComposerTarget,
   type NoteFormTarget,
@@ -4066,9 +4067,11 @@ const PlacementsProvider = <F extends PlacementFile>({
     [isCommit, filePath, drafts, draftMeta, session, activeScope],
   );
   // Code a later push took away shows among the rows of All changes' own diff only.
+  const showsRemoved = useUi((state) => showsRemovals(state, file.displayPath ?? ""));
   const removed = useFileRemovals(
     file.displayPath ?? "",
-    !isCommit &&
+    showsRemoved &&
+      !isCommit &&
       typeof children === "function" &&
       expandThreads &&
       scopeOverride === undefined &&
@@ -6619,6 +6622,7 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
   const commentsMode = useUi((state) => state.commentsMode);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const showRemoved = useUi((state) => state.showRemoved);
   const markdownDiffMode = useUi((state) => state.markdownDiffMode);
   const svgDiffMode = useUi((state) => state.svgDiffMode);
   const mermaidDiffMode = useUi((state) => state.mermaidDiffMode);
@@ -6632,6 +6636,7 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
     commentsMode,
     showCiAnnotations,
     showDependencyInsights,
+    showRemoved,
     markdownDiffMode,
     svgDiffMode,
     mermaidDiffMode,

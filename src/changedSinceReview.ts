@@ -1462,6 +1462,14 @@ const compute = async (
       continue;
     }
 
+    const headPath = headPathOf.get(id) ?? null;
+    const shownInline = new Set(
+      headPath === null
+        ? []
+        : runs.flatMap(({ item, evidence }) =>
+            item.kind === "removed" ? evidence.map(({ line }) => line) : [],
+          ),
+    );
     const byRev = new Map<string, Item[]>();
     for (const it of kept) {
       const list = byRev.get(it.mark.markedAt);
@@ -1491,30 +1499,36 @@ const compute = async (
           [...new Set(undone.map((it) => it.now))].flat(),
         );
         const viewLeft: number[] = [];
+        const viewRemoved: number[] = [];
         if (left) {
           for (const it of gone) {
             const mapped = await mapVia(it.mark.newBlob, left.file.oldBlob!, it.line);
-            if (mapped !== null) viewLeft.push(mapped);
+            if (mapped === null) continue;
+            viewLeft.push(mapped);
+            if (shownInline.has(it)) viewRemoved.push(mapped);
           }
         }
         const goneView = rowsOf("LEFT", viewLeft);
+        const removedRows = rowsOf("LEFT", viewRemoved);
         const undoneView = right ? undoneRows : [];
         const groupOf = (
           file: DiffFileInput | undefined,
           rows: typeof goneRows,
           viewRows: typeof goneRows,
+          shown: typeof goneRows,
         ): (typeof groups)[number] => ({
           since,
           path: originalPath,
           viewPath: file && viewRows.length > 0 ? pathOf(file) : null,
           rows,
           viewRows,
+          removedRows: shown,
         });
         if (left && right && left.file !== right.file && gone.length > 0 && undone.length > 0) {
           // Removed lines are in one file of the view, restored ones in the other.
           groups.push(
-            groupOf(left.file, goneRows, goneView),
-            groupOf(right.file, undoneRows, undoneView),
+            groupOf(left.file, goneRows, goneView, removedRows),
+            groupOf(right.file, undoneRows, undoneView, []),
           );
         } else {
           groups.push(
@@ -1522,12 +1536,12 @@ const compute = async (
               (goneView.length > 0 ? left : right)?.file,
               [...goneRows, ...undoneRows],
               [...goneView, ...undoneView],
+              removedRows,
             ),
           );
         }
       }
     }
-    const headPath = headPathOf.get(id) ?? null;
     entries.push({
       path: groups[0]!.path,
       headPath,

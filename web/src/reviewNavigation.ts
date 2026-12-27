@@ -31,6 +31,7 @@ import { isGated } from "./lib/largeDiff.ts";
 import { isInflight, refreshKey } from "./lib/inflight.ts";
 import { effectiveCoverage, hunkTargets } from "./lib/reviewProgress.ts";
 import { placeRows } from "./lib/panels.ts";
+import type { RemovalKey } from "./lib/removals.ts";
 import { nextTarget, type NavFile, type NavResult, type Position } from "./lib/reviewNav.ts";
 import { activePanelId, capturePlace, paneApi, paneKey, recordVisit } from "./navRegistry.ts";
 import {
@@ -59,7 +60,7 @@ import { sessionQuery } from "./queries/session.ts";
 import { lineWritesIn, pendingFor } from "./lib/pendingReview.ts";
 import {
   effectiveContext,
-  focusOn,
+  focusOnRow,
   loadLargeDiff,
   openBlobPanel,
   openSplitPanel,
@@ -86,10 +87,9 @@ export const clearFlashTimer = (): void => {
   }
 };
 
-/** Focuses a gutter line and flashes it; owned exclusively by navigation landings. */
-const flashLine = (side: Side, line: number): void => {
-  focusOn(side, line);
-  const key = `${side}:${line}`;
+/** Focuses the row `key` and flashes it; owned exclusively by navigation landings. */
+const flashRow = (key: string): void => {
+  focusOnRow(key);
   if (flashTimer !== null) clearTimeout(flashTimer);
   useUi.setState({ flashLine: key });
   flashTimer = setTimeout(() => {
@@ -210,9 +210,13 @@ const startPosition = (captured?: Place | null): Position => {
   return { kind: "none" };
 };
 
-/** A target to land on: a line, a review thread's row (wherever the pane places it), or a file's start. */
+/**
+ * A target to land on: a line, a removal's folded row, a review thread's row (wherever the pane
+ * places it), or a file's start.
+ */
 export type NavTarget =
   | { kind: "line"; path: string; side: Side; line: number }
+  | { kind: "removal"; path: string; key: RemovalKey }
   | { kind: "thread"; path: string; threadId: string }
   | { kind: "file"; path: string };
 
@@ -249,7 +253,13 @@ export const landOn = (
   if (!isCurrent(tx)) return Promise.resolve("cancelled");
   const { folderMode = "keep", setCursor = true, loadGated = false, afterSelect } = options;
   const pr = useUi.getState().pr;
-  const opened = pr ? openRequest(tx, target.kind) : null;
+  const opened = pr ? openRequest(tx, target.kind === "removal" ? "line" : target.kind) : null;
+  const rowKey =
+    target.kind === "line"
+      ? `${target.side}:${String(target.line)}`
+      : target.kind === "removal"
+        ? target.key
+        : null;
   navMutate(() => {
     if (useUi.getState().panels.active !== panelId) setActivePanel(panelId);
     if (folderMode === "single-file") {
@@ -264,13 +274,10 @@ export const landOn = (
           scope: useUi.getState().scope,
           panelId,
           path: target.path,
-          target:
-            target.kind === "line"
-              ? { kind: "line", key: `${target.side}:${String(target.line)}` }
-              : { kind: "file" },
+          target: rowKey === null ? { kind: "file" } : { kind: "line", key: rowKey },
         }
       : null;
-    if (target.kind === "line") {
+    if (rowKey !== null) {
       useUi.setState({
         navCursor: cursor,
         ...(pr && opened
@@ -280,14 +287,14 @@ export const landOn = (
                 panelId,
                 path: target.path,
                 scroll: "line" as const,
-                target: `${target.side}:${String(target.line)}`,
+                target: rowKey,
                 token: tx.token,
                 id: opened.id,
               },
             }
           : {}),
       });
-      flashLine(target.side, target.line);
+      flashRow(rowKey);
     } else if (target.kind === "thread") {
       // The pane answers once it has placed the thread (`resolveThreadReveal`).
       useUi.setState({
@@ -353,7 +360,7 @@ export const resolveThreadReveal = (
           thread: undefined,
         },
       });
-      flashLine(row.side, row.line);
+      flashRow(`${row.side}:${String(row.line)}`);
     } else {
       useUi.setState({ revealRequest: { ...request, scroll: "file-start", thread: undefined } });
       toast("This thread's line isn't in this view — see the file's “not in this view” block");
@@ -368,11 +375,12 @@ export type JumpDestination =
       scope?: string;
       path: string;
       /**
-       * A line; a review thread, landed on the row the diff places its card on
+       * A line; a removal's folded row; a review thread, landed on the row the diff places its card on
        * (`resolveThreadReveal`); or the file's start.
        */
       target:
         | { kind: "line"; side: Side; line: number }
+        | { kind: "removal"; key: RemovalKey }
         | { kind: "thread"; id: string }
         | { kind: "file-start" };
       /**
@@ -506,9 +514,11 @@ export const jump = (
       const navTarget: NavTarget =
         dest.target.kind === "line"
           ? { kind: "line", path: dest.path, side: dest.target.side, line: dest.target.line }
-          : dest.target.kind === "thread"
-            ? { kind: "thread", path: dest.path, threadId: dest.target.id }
-            : { kind: "file", path: dest.path };
+          : dest.target.kind === "removal"
+            ? { kind: "removal", path: dest.path, key: dest.target.key }
+            : dest.target.kind === "thread"
+              ? { kind: "thread", path: dest.path, threadId: dest.target.id }
+              : { kind: "file", path: dest.path };
       landing = landOn(tx, navTarget, targetPanelId, {
         folderMode: dest.split ? "single-file" : (dest.folderMode ?? "keep"),
         setCursor: false,

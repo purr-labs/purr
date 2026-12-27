@@ -33,6 +33,8 @@ export interface DisplayPrefs {
   readonly showCiAnnotations: boolean;
   /** Dependency insight rows shown. */
   readonly showDependencyInsights: boolean;
+  /** Lines the reader reviewed that a later push removed (their items are in the session). */
+  readonly showRemoved: boolean;
   /** Rendered vs Raw mode for Markdown files. */
   readonly markdownDiffMode: RenderedDiffViewMode;
   /** Rendered vs Raw mode for SVG files. */
@@ -64,6 +66,7 @@ const SETTLING: {
   // this view's; hidden ones just go.
   showCiAnnotations: (_prev, next) => (next.showCiAnnotations ? "arrives" : "relayout"),
   showDependencyInsights: (_prev, next) => (next.showDependencyInsights ? "arrives" : "relayout"),
+  showRemoved: () => "relayout",
   markdownDiffMode: () => "relayout",
   svgDiffMode: () => "relayout",
   mermaidDiffMode: () => "relayout",
@@ -78,6 +81,7 @@ const NAMES = [
   "commentsMode",
   "showCiAnnotations",
   "showDependencyInsights",
+  "showRemoved",
   "markdownDiffMode",
   "svgDiffMode",
   "mermaidDiffMode",
@@ -98,6 +102,7 @@ export const selectDisplayPrefs = (state: UiState): DisplayPrefs => ({
   commentsMode: state.commentsMode,
   showCiAnnotations: state.showCiAnnotations,
   showDependencyInsights: state.showDependencyInsights,
+  showRemoved: state.showRemoved,
   markdownDiffMode: state.markdownDiffMode,
   svgDiffMode: state.svgDiffMode,
   mermaidDiffMode: state.mermaidDiffMode,
