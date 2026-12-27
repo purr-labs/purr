@@ -826,7 +826,7 @@ import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
 import { askAbout } from "../ask.ts";
 import { useAiReady } from "../queries/ai.ts";
 import type { ReadScope } from "../lib/prRef.ts";
-import { commitContent, rowsRead, RowRevsContext } from "../lib/rowRevs.ts";
+import { commitContent, revsAt, rowsRead, RowRevsContext } from "../lib/rowRevs.ts";
 import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
@@ -4579,7 +4579,14 @@ const MarkButton = ({
             pinned: rowRevs ?? undefined,
           });
           if (!isCoveredBySelection) {
-            beginLineSelection(path, side, line, event.shiftKey, panelId);
+            beginLineSelection(
+              path,
+              side,
+              line,
+              event.shiftKey,
+              panelId,
+              revsAt(event.currentTarget),
+            );
           }
         }}
         onMouseDown={(event) => {
@@ -4600,7 +4607,14 @@ const MarkButton = ({
             pinned: rowRevs ?? undefined,
           });
           if (!isCoveredBySelection) {
-            beginLineSelection(path, side, line, event.shiftKey, panelId);
+            beginLineSelection(
+              path,
+              side,
+              line,
+              event.shiftKey,
+              panelId,
+              revsAt(event.currentTarget),
+            );
           }
         }}
         onClick={(event) => {
@@ -6305,42 +6319,47 @@ const UnifiedRow = memo(function UnifiedRow({
       if (!isGutterDragging())
         startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget));
       markGutterDragMoved();
+      const revs = revsAt(event.currentTarget);
       const sel = useUi.getState().lineSelection;
       if (line.type === "del") {
-        if (line.oldNumber !== null) dragLineSelection(path, "LEFT", line.oldNumber);
+        if (line.oldNumber !== null) dragLineSelection(path, "LEFT", line.oldNumber, revs);
       } else if (line.type === "add") {
-        if (line.newNumber !== null) dragLineSelection(path, "RIGHT", line.newNumber);
+        if (line.newNumber !== null) dragLineSelection(path, "RIGHT", line.newNumber, revs);
       } else {
         if (sel?.side === "LEFT") {
-          if (line.oldNumber !== null) dragLineSelection(path, "LEFT", line.oldNumber);
+          if (line.oldNumber !== null) dragLineSelection(path, "LEFT", line.oldNumber, revs);
         } else {
-          if (line.newNumber !== null) dragLineSelection(path, "RIGHT", line.newNumber);
+          if (line.newNumber !== null) dragLineSelection(path, "RIGHT", line.newNumber, revs);
         }
       }
     }
   };
 
-  const handleUnifiedGutterPress = (colSide: Side, shiftKey: boolean): void => {
+  const handleUnifiedGutterPress = (
+    colSide: Side,
+    { shiftKey, currentTarget }: React.MouseEvent,
+  ): void => {
+    const revs = revsAt(currentTarget);
     if (line.type === "del") {
       if (line.oldNumber !== null)
-        beginLineSelection(path, "LEFT", line.oldNumber, shiftKey, panelId);
+        beginLineSelection(path, "LEFT", line.oldNumber, shiftKey, panelId, revs);
     } else if (line.type === "add") {
       if (line.newNumber !== null)
-        beginLineSelection(path, "RIGHT", line.newNumber, shiftKey, panelId);
+        beginLineSelection(path, "RIGHT", line.newNumber, shiftKey, panelId, revs);
     } else {
       const sel = useUi.getState().lineSelection;
       if (shiftKey && sel?.side === "LEFT") {
         if (line.oldNumber !== null)
-          beginLineSelection(path, "LEFT", line.oldNumber, true, panelId);
+          beginLineSelection(path, "LEFT", line.oldNumber, true, panelId, revs);
       } else if (shiftKey && sel?.side === "RIGHT") {
         if (line.newNumber !== null)
-          beginLineSelection(path, "RIGHT", line.newNumber, true, panelId);
+          beginLineSelection(path, "RIGHT", line.newNumber, true, panelId, revs);
       } else if (!shiftKey && colSide === "LEFT" && sel?.side === "LEFT") {
         if (line.oldNumber !== null)
-          beginLineSelection(path, "LEFT", line.oldNumber, false, panelId);
+          beginLineSelection(path, "LEFT", line.oldNumber, false, panelId, revs);
       } else {
         if (line.newNumber !== null)
-          beginLineSelection(path, "RIGHT", line.newNumber, false, panelId);
+          beginLineSelection(path, "RIGHT", line.newNumber, false, panelId, revs);
       }
     }
   };
@@ -6349,14 +6368,14 @@ const UnifiedRow = memo(function UnifiedRow({
     if (event.button !== 0) return;
     event.preventDefault();
     startGutterDrag("comment", true, event.pointerId, asHtmlElement(event.currentTarget));
-    handleUnifiedGutterPress(colSide, event.shiftKey);
+    handleUnifiedGutterPress(colSide, event);
   };
 
   const onUnifiedGutterMouseDown = (event: React.MouseEvent, colSide: Side): void => {
     if (event.button !== 0) return;
     event.preventDefault();
     startGutterDrag("comment", true, null, asHtmlElement(event.currentTarget));
-    handleUnifiedGutterPress(colSide, event.shiftKey);
+    handleUnifiedGutterPress(colSide, event);
   };
 
   const { coveredNew, coveredOld, titlesNew, titlesOld } = useContext(MarksCoverageContext);

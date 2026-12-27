@@ -13,6 +13,7 @@ import { Toolbar } from "./Toolbar.tsx";
 import { useUi } from "../store.ts";
 import { diffKey, marksKey, marksPrefix, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { runExplain } from "../ask.ts";
+import { endGutterDrag, onWindowPointerMove } from "../lib/gutterDrag.ts";
 import { AiReadyContext } from "../queries/ai.ts";
 import { aiProviderKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
@@ -634,6 +635,89 @@ describe("DiffPane marks shading & interactions", () => {
     }
     localStorage.clear();
   });
+
+  it.each(["unified", "split"] as const)(
+    "explains selected lines by the versions they were selected in, once a push's diff is there (%s)",
+    async (view) => {
+      openedByPurr();
+      const server = fakeAiServer();
+      const answer = fetch;
+      vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
+        input.includes("/ai/") ? answer(input, init) : new Promise(() => {}),
+      );
+      useUi.setState({ view });
+      renderWithMarks(SAMPLE_DIFF, emptyMarks, view, makeSession({ snapshotId: "snap-1" }), true);
+      queryClient.setQueryData(aiProviderKey(), CLAUDE);
+      const cell = (line: number) =>
+        document.querySelector<HTMLElement>(`td[data-action-host][data-line-key="RIGHT:${line}"]`)!;
+      const { revs } = SAMPLE_DIFF;
+      const selected = (anchor: number, head: number) => ({
+        path: "src/widget.ts",
+        side: "RIGHT",
+        anchor,
+        head,
+        revs,
+      });
+      // Each way a drag selects: the press, the pointer entering a cell, and moving over one.
+      for (const press of [fireEvent.pointerDown, fireEvent.mouseDown]) {
+        press(cell(2), { button: 0, buttons: 1 });
+        expect(useUi.getState().lineSelection).toEqual(selected(2, 2));
+        fireEvent.mouseEnter(cell(3), { buttons: 1 });
+        expect(useUi.getState().lineSelection).toEqual(selected(2, 3));
+        cleanupGutterDrag();
+      }
+      fireEvent.pointerOver(cell(3));
+      await frame();
+      const mark = cell(3).querySelector("button.mark-button")!;
+      for (const press of [fireEvent.pointerDown, fireEvent.mouseDown]) {
+        press(mark, { button: 0, buttons: 1 });
+        expect(useUi.getState().lineSelection).toEqual(selected(3, 3));
+        cleanupGutterDrag();
+      }
+      fireEvent.pointerDown(cell(2), { button: 0, buttons: 1 });
+      // jsdom has no layout to find an element in.
+      document.elementFromPoint = () => cell(4);
+      act(() => onWindowPointerMove(new PointerEvent("pointermove", { buttons: 1 })));
+      Reflect.deleteProperty(document, "elementFromPoint");
+      endGutterDrag();
+      expect(useUi.getState().lineSelection).toEqual(selected(2, 4));
+
+      const pushed = makeSession({ snapshotId: "snap-2", head: "new-head" });
+      const newRevs = { left: "base-sha", right: "new-head" };
+      act(() => {
+        for (const client of [lastClient!, queryClient]) {
+          client.setQueryData(diffKey(fixtureRef, "snap-2", "head", "src/widget.ts", 3, true), {
+            ...SAMPLE_DIFF,
+            revs: newRevs,
+          });
+          client.setQueryData(sessionKey(fixtureRef), pushed);
+        }
+      });
+      await waitFor(() =>
+        expect(cell(2).closest<HTMLElement>("table")!.dataset.revRight).toBe("new-head"),
+      );
+      act(() => runExplain());
+      await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(1));
+      expect(server.of("POST", "conversations")[0]!.body.subject).toEqual({
+        places: [{ path: "src/widget.ts", right: { from: 2, to: 4 }, revs }],
+      });
+
+      // One made of lines of both versions is of neither, and has to be made again.
+      act(() => {
+        fireEvent.mouseDown(cell(1), { button: 0, buttons: 1, shiftKey: true });
+        endGutterDrag();
+        runExplain();
+      });
+      expect(useUi.getState().lineSelection).toEqual({
+        path: "src/widget.ts",
+        side: "RIGHT",
+        anchor: 2,
+        head: 1,
+      });
+      expect(server.of("POST", "conversations")).toHaveLength(1);
+      localStorage.clear();
+    },
+  );
 
   it("explains an excerpt's hunk in the scope the excerpt is of, not the one on screen", async () => {
     openedByPurr();

@@ -3,6 +3,7 @@ import type { Side } from "@purr/api-types";
 import { setRangeReviewed } from "../actions.ts";
 import { beginLineSelection, clearLineSelection, dragLineSelection, useUi } from "../store.ts";
 import { inSelection, selectionBounds } from "./lineSelection.ts";
+import { revsAt } from "./rowRevs.ts";
 
 export type GutterDragSource = "comment" | "mark";
 
@@ -282,7 +283,7 @@ export const onWindowPointerMove = (event: PointerEvent): void => {
           const path = gutterDragPath ?? useUi.getState().path;
           if (path) {
             gutterDragHead = lineNum;
-            dragLineSelection(path, side, lineNum);
+            dragLineSelection(path, side, lineNum, revsAt(target));
           }
         }
       }
@@ -343,7 +344,7 @@ export const gutterGestureProps = (
       canDragLine,
       isolateSide,
     });
-    beginLineSelection(path, side, line, event.shiftKey, panelId);
+    beginLineSelection(path, side, line, event.shiftKey, panelId, revsAt(event.currentTarget));
   },
   onMouseDown: (event) => {
     if (event.button !== 0) return;
@@ -370,7 +371,7 @@ export const gutterGestureProps = (
       canDragLine,
       isolateSide,
     });
-    beginLineSelection(path, side, line, event.shiftKey, panelId);
+    beginLineSelection(path, side, line, event.shiftKey, panelId, revsAt(event.currentTarget));
   },
   onMouseEnter: (event) => {
     if (event.buttons === 1) {
@@ -392,7 +393,7 @@ export const gutterGestureProps = (
           isolateSide,
         });
       markGutterDragMoved();
-      dragLineSelection(path, side, line);
+      dragLineSelection(path, side, line, revsAt(event.currentTarget));
     }
   },
 });

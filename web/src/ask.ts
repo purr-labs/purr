@@ -5,7 +5,7 @@ import { getSessionNow } from "./actions.ts";
 import { captureWriteBinding, incarnationOfPr } from "./api.ts";
 import { viewResolutionOf } from "./lib/aiPlaces.ts";
 import { selectionBounds } from "./lib/lineSelection.ts";
-import { shownRevs } from "./lib/rowRevs.ts";
+import { shownRevs, type SideRevs } from "./lib/rowRevs.ts";
 import { HEAD_SCOPE } from "./lib/scope.ts";
 import { activePanelId } from "./navRegistry.ts";
 import { isAiReady, startAiConversation } from "./queries/ai.ts";
@@ -15,11 +15,15 @@ import { isSide, setInspectorTab, toast, useUi } from "./store.ts";
 /** The feature's id, and its tab's. */
 export const ASK = "ask";
 
-/** Asks what lines of `path` do, those of the rows on screen, whatever was pushed since. */
-const explainLines = (path: string, side: "LEFT" | "RIGHT", lines: AiLines): void => {
-  const revs = shownRevs(activePanelId(), path);
+/** Asks what lines of `path` do, numbered as in `revs`, whatever was pushed since. */
+const explainLines = (
+  path: string,
+  side: "LEFT" | "RIGHT",
+  lines: AiLines,
+  revs: SideRevs | null,
+): void => {
   if (revs === null) {
-    toast("Those lines are not shown any more. Select them again");
+    toast("Those lines have changed or are not shown. Select them again");
     return;
   }
   const place: AiAskedPlace = { path, ...(side === "LEFT" ? { left: lines } : { right: lines }) };
@@ -61,7 +65,7 @@ export const runExplain = (): void => {
   const { focusLine, lineSelection, path } = useUi.getState();
   if (lineSelection) {
     const { side, start, end } = selectionBounds(lineSelection);
-    explainLines(lineSelection.path, side, { from: start, to: end });
+    explainLines(lineSelection.path, side, { from: start, to: end }, lineSelection.revs ?? null);
     return;
   }
   const [side = "", line] = focusLine?.split(":") ?? [];
@@ -70,5 +74,10 @@ export const runExplain = (): void => {
     return;
   }
   const at = Number(line);
-  explainLines(path, side, { from: at, to: at });
+  explainLines(
+    path,
+    side,
+    { from: at, to: at },
+    shownRevs(activePanelId(), path, `${side}:${line}`),
+  );
 };

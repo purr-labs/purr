@@ -1105,6 +1105,7 @@ describe("Comments bindings", () => {
     pane.dataset.panelId = useUi.getState().panels.active;
     const rows = document.createElement("table");
     Object.assign(rows.dataset, { path: "a.ts", revLeft: "base-sha", revRight: "head-sha" });
+    rows.insertRow().dataset.rightKey = "RIGHT:5";
     pane.append(rows);
     document.body.append(pane);
     // Held down it asks once: what repeats is not another press.

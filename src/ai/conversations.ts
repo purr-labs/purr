@@ -454,7 +454,9 @@ export const createAiConversations = (options: {
     );
     const preparation = { stands: () => !closed && owner.stands() && stands(), controller };
     preparations.add(preparation);
-    const looking = setInterval(giveUp, ceilings.standingMs);
+    const looking = setInterval(() => {
+      if (!preparation.stands()) controller.abort();
+    }, ceilings.standingMs);
     const release = owner.hold();
     try {
       const prepared = await Promise.race([gone.promise, prepare(controller.signal)]);
@@ -758,6 +760,8 @@ export const createAiConversations = (options: {
     started: Start["started"],
   ): Promise<AiStarted> => {
     remember(key, { ...start, started });
+    // Settled, it may be forgotten from here on: it must not be remembered a second time.
+    if ("conversation" in started) return started;
     try {
       const answer = await started;
       remember(key, { ...start, started: answer });

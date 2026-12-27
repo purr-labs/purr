@@ -109,6 +109,7 @@ import {
   type TourStepId,
 } from "./lib/demoTour.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
+import type { SideRevs } from "./lib/rowRevs.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
 import { applyBranchRules, makeContiguous } from "./lib/branchGroups.ts";
 import { applyTitleRules } from "./lib/titleGroups.ts";
@@ -3077,20 +3078,22 @@ export const beginLineSelection = (
   line: number,
   extend: boolean,
   panelId?: string,
+  /** The versions of the rows it is made on (`revsAt`). */
+  revs: SideRevs | null = null,
 ): void => {
   useUi.setState((state) => {
     if (state.activeCommit !== null) {
       const anchor = extend
         ? (state.lineSelection ??
           (state.focusLine?.startsWith(`${side}:`)
-            ? startSelection(path, side, Number(state.focusLine.slice(side.length + 1)))
+            ? startSelection(path, side, Number(state.focusLine.slice(side.length + 1)), revs)
             : null))
         : null;
       return {
         commitActiveSurface: "diff" as const,
         lineSelection: extend
-          ? extendSelection(anchor, path, side, line)
-          : startSelection(path, side, line),
+          ? extendSelection(anchor, path, side, line, revs)
+          : startSelection(path, side, line, revs),
         ...(extend ? {} : { focusLine: `${side}:${line}` }),
       };
     }
@@ -3098,12 +3101,12 @@ export const beginLineSelection = (
     const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
     if (!isDockPanel) {
       if (!extend) {
-        return { lineSelection: startSelection(path, side, line) };
+        return { lineSelection: startSelection(path, side, line, revs) };
       }
       const anchor =
         state.lineSelection && state.lineSelection.path === path ? state.lineSelection : null;
       return {
-        lineSelection: extendSelection(anchor, path, side, line),
+        lineSelection: extendSelection(anchor, path, side, line, revs),
       };
     }
 
@@ -3129,29 +3132,34 @@ export const beginLineSelection = (
         panels,
         path: currentPath,
         dir,
-        lineSelection: startSelection(path, side, line),
+        lineSelection: startSelection(path, side, line, revs),
         focusLine: `${side}:${line}`,
       };
     }
     const anchor =
       state.lineSelection ??
       (state.path === path && state.focusLine?.startsWith(`${side}:`)
-        ? startSelection(path, side, Number(state.focusLine.slice(side.length + 1)))
+        ? startSelection(path, side, Number(state.focusLine.slice(side.length + 1)), revs)
         : null);
     return {
       panels,
       path: currentPath,
       dir,
-      lineSelection: extendSelection(anchor, path, side, line),
+      lineSelection: extendSelection(anchor, path, side, line, revs),
     };
   });
 };
 
 /** Gutter drag: extends the in-progress selection to the hovered line. */
-export const dragLineSelection = (path: string, side: Side, line: number): void => {
+export const dragLineSelection = (
+  path: string,
+  side: Side,
+  line: number,
+  revs: SideRevs | null = null,
+): void => {
   useUi.setState((state) =>
     state.lineSelection
-      ? { lineSelection: extendSelection(state.lineSelection, path, side, line) }
+      ? { lineSelection: extendSelection(state.lineSelection, path, side, line, revs) }
       : state,
   );
 };
