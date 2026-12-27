@@ -8033,33 +8033,54 @@ export const createEngine = async (
     }
   };
 
-  const stop = (): void => {
-    poller.stop();
-    reachController?.dispose();
-    deviceFlow.dispose();
-    inFlightReviewRefreshes.clear();
+  /**
+   * Runs every one of `steps`, in order: what ends the engine is not left out because a step
+   * before it failed. The first failure is the caller's, once all have run; any other is logged.
+   */
+  const endAll = (steps: readonly (() => void)[]): void => {
+    const failures: unknown[] = [];
+    for (const step of steps) {
+      try {
+        step();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 0) return;
+    const [first, ...others] = failures;
+    for (const error of others) console.error("purr: %s could not end all it holds", host, error);
+    throw first;
   };
+  const stop = (): void =>
+    endAll([
+      () => poller.stop(),
+      () => reachController?.dispose(),
+      () => deviceFlow.dispose(),
+      () => inFlightReviewRefreshes.clear(),
+    ]);
   // Never leak debounced viewed-sync timers or stale cache maps past the server
   // they were started for (tests close and discard many servers over a run).
   const close = (): void => {
     if (closed) return;
     closed = true;
-    stop();
-    engineScope.dispose();
-    unsubscribeReplay();
-    lastCompletedFingerprints.clear();
-    rollupRefreshFailing.clear();
-    reviewRefreshFailing.clear();
-    dispatch.stop();
-    // Never leave a git child writing into a cache dir the NEXT purr instance's
-    // at-start sweep might rename out from under it (design §3.4.6). NOT the whole
-    // story on its own: the server's `close` does not fire while any request is still in
-    // flight, so `bin/purr.ts` calls `stopAll` on the signal itself, before this —
-    // see `installShutdownHandlers`. This still covers every OTHER way a
-    // server is stopped (a test's own close, an embedder's).
-    deepen?.stopAll();
-    unsubscribeShallowRefresh?.();
-    mergeOps.stop();
+    endAll([
+      stop,
+      () => engineScope.dispose(),
+      () => unsubscribeReplay(),
+      () => lastCompletedFingerprints.clear(),
+      () => rollupRefreshFailing.clear(),
+      () => reviewRefreshFailing.clear(),
+      () => dispatch.stop(),
+      // Never leave a git child writing into a cache dir the NEXT purr instance's
+      // at-start sweep might rename out from under it (design §3.4.6). NOT the whole
+      // story on its own: the server's `close` does not fire while any request is still in
+      // flight, so `bin/purr.ts` calls `stopAll` on the signal itself, before this —
+      // see `installShutdownHandlers`. This still covers every OTHER way a
+      // server is stopped (a test's own close, an embedder's).
+      () => deepen?.stopAll(),
+      () => unsubscribeShallowRefresh?.(),
+      () => mergeOps.stop(),
+    ]);
   };
 
   return {
