@@ -411,6 +411,28 @@ void test("where engines cannot be made, all that were are ended, and the first 
   assert.match(lines.find(([host]) => host === DOTCOM)?.[1] ?? "", /still in use/);
 });
 
+void test("several hosts open no PR that names none, also beside one that names its host", async (t) => {
+  const printed = t.mock.method(console, "log", () => {});
+  const opened: string[] = [];
+  const engine: Partial<EngineOptions> = {
+    openFn: (ref) => {
+      opened.push(JSON.stringify(ref));
+      throw new Error("not opened");
+    },
+  };
+  const initial = { ...SMOKE, number: 2 };
+  const top = { initial, launchTarget: smokeOn(GHE) };
+  const { close } = await startOn(t, { top, engine });
+  await eventually(() => opened.length > 0, "the locator's PR is opened");
+  await close();
+  assert.ok(
+    opened.every((ref) => !ref.includes("2")),
+    opened.join(),
+  );
+  const lines = printed.mock.calls.map(({ arguments: [line] }) => line).join("\n");
+  assert.match(lines, /several servers/);
+});
+
 void test("a launch opens its change on the host it names, and none when it names none of several", async (t) => {
   const printed = t.mock.method(console, "log", () => {});
   for (const order of ORDERS) {

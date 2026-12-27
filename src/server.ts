@@ -877,16 +877,21 @@ export const startServerWith = async ({
   }
   // A local change's failed pre-open is the tab's to report, as a deferred launch's is.
   const localSession = localInitial && (await localChanges.open(localInitial).catch(() => null));
+  // Several hosts open no PR that names none of them, and say so: `initial` never does, and a
+  // target that does has its engine.
+  const unnamed =
+    only === undefined &&
+    (launch.initial !== null ||
+      (launchOn === undefined && (launch.target ?? launch.error) !== null));
+  if (only === undefined) launch = { ...launch, initial: null };
   let opened: LaunchOpened = { session: null, refused: undefined };
   for (const engine of hosts.all()) {
     const prepared = await engine.prepareLaunch(engine === launchOn ? launch : nothing);
     if (engine === launchOn) opened = prepared;
   }
-  // No host is the one a launch that names none opens on: it is said, and nothing is opened.
-  if (launchOn === undefined && (launch.initial ?? launch.target ?? launch.error) !== null) {
-    const refused =
-      launch.error?.message ?? "it serves several servers: open the pull request in the UI";
-    opened = { session: null, refused };
+  if (unnamed) {
+    const several = "it serves several servers: open the pull request in the UI";
+    opened = { ...opened, refused: opened.refused ?? launch.error?.message ?? several };
   }
   const initialSession = localSession ?? opened.session;
   localChanges.start();
