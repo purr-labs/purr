@@ -1442,6 +1442,7 @@ const markWriteFields = (response: MarkBatchResponse) => ({
   views: response.views,
   transactionId: response.transactionId,
   blocked: response.blocked,
+  removedLines: response.removedLines,
   committed: response.committed,
   at: response.at,
   epoch: response.epoch,

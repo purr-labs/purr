@@ -51,7 +51,7 @@ void test("a line one of whose reviews cleared is not listed under the other", a
   ]);
   assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
   assert.equal((await s.lines("head", "a.ts", "RIGHT", 3, 3, true)).status, 200);
-  await s.push({ "a.ts": "0\nA\nX\nW\nC\n" });
+  await s.push({ "a.ts": "0\nA\nB!\nW\nC\n" });
   assert.ok(await headEntry(s, "a.ts"));
   assert.equal((await s.lines("head", "a.ts", "RIGHT", 3, 3, true)).status, 200);
   assert.equal(await headEntry(s, "a.ts"), undefined);
@@ -66,7 +66,7 @@ void test("a line reviewed in two views and rewritten is listed once and clears 
   ]);
   assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
   assert.equal((await s.check("a.ts", "head", true)).status, 200);
-  await s.push({ "a.ts": "0\nA\nX\nC\nD\n" });
+  await s.push({ "a.ts": "0\nA\nB!\nC\nD\n" });
   const entry = await headEntry(s, "a.ts");
   assert.ok(entry);
   assert.equal(entry.lines, 1);

@@ -38,6 +38,7 @@ it("the notice subscriber sees 0 pending layers when Family B rejects a conflict
                   summary: s.summary,
                   transactionId: "t1",
                   blocked: [],
+                  removedLines: 0,
                 }
               : s,
           ),

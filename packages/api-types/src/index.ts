@@ -2031,6 +2031,8 @@ export interface ReviewedResult extends FileReviewResult {
   transactionId: string;
   /** The All-changes paths of the checked files whose changed-since entry still stands (pending-optimism spec §3.2). */
   blocked: string[];
+  /** Lines removed since their review that checking the files in All changes marked reviewed with them. */
+  removedLines: number;
   committed: number;
   at: number;
   epoch: number;
@@ -2054,6 +2056,8 @@ export interface ReviewedBulkResult {
   transactionId: string;
   /** The All-changes paths of the checked files whose changed-since entry still stands (pending-optimism spec §3.2). */
   blocked: string[];
+  /** Lines removed since their review that checking the files in All changes marked reviewed with them. */
+  removedLines: number;
   committed: number;
   at: number;
   epoch: number;
@@ -5417,6 +5421,8 @@ export interface MarkBatchResponse {
   transactionId: string;
   /** The All-changes paths of the files this write checked whose changed-since entry still stands (pending-optimism spec §3.2). */
   blocked: string[];
+  /** Lines removed since their review that checking the files in All changes marked reviewed with them. */
+  removedLines: number;
   committed: number;
   at: number;
   epoch: number;

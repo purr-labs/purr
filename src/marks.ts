@@ -496,6 +496,7 @@ const SESSIONLESS: Incarnations = {
   atParent: () => null,
   pathAt: () => null,
   hasRev: () => true,
+  continuedAs: (id) => id,
 };
 
 /**

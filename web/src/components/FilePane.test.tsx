@@ -443,6 +443,7 @@ describe("FilePane", () => {
             views: [],
             transactionId: "t-root",
             blocked: [],
+            removedLines: 0,
           },
           "/session": makeSession({
             summary: {
@@ -500,6 +501,7 @@ describe("FilePane", () => {
             views: [],
             transactionId: "t-filter",
             blocked: [],
+            removedLines: 0,
           },
         });
         vi.stubGlobal("fetch", spy);
@@ -573,6 +575,7 @@ describe("FilePane", () => {
             views: [],
             transactionId: "t2",
             blocked: [],
+            removedLines: 0,
           },
           "/session": makeSession({
             summary: {
@@ -629,6 +632,7 @@ describe("FilePane", () => {
             views: [],
             transactionId: "t2",
             blocked: [],
+            removedLines: 0,
           },
           "/session": makeSession({
             summary: {
@@ -676,6 +680,7 @@ describe("FilePane", () => {
             views: [],
             transactionId: "t2",
             blocked: [],
+            removedLines: 0,
           },
           "/session": makeSession({
             summary: {
@@ -759,6 +764,7 @@ describe("FilePane", () => {
           views: [],
           transactionId: "t1",
           blocked: [],
+          removedLines: 0,
         };
 
         // First bulk request is in flight; second is queued
@@ -844,6 +850,7 @@ describe("FilePane", () => {
           views: [],
           transactionId: "t1",
           blocked: [],
+          removedLines: 0,
         };
 
         // Release first request
@@ -1152,6 +1159,7 @@ describe("FilePane file row menu", () => {
         views: [],
         transactionId: "t1",
         blocked: [],
+        removedLines: 0,
       },
     });
     vi.stubGlobal("fetch", spy);
@@ -1420,6 +1428,7 @@ describe("FilePane nothingToReview files", () => {
         views: [],
         transactionId: "t2",
         blocked: [],
+        removedLines: 0,
       },
     });
     vi.stubGlobal("fetch", spy);

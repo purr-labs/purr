@@ -31,6 +31,14 @@ export interface Incarnations {
    * as base). Commits with an unknown snapshot (e.g. shallow boundaries) return false.
    */
   hasRev(rev: string): boolean;
+  /**
+   * The incarnation a merge continued `id` as, or `id` itself: a merge that
+   * takes another parent's copy of a file whole makes it that parent's file
+   * from then on (a file the PR added that has landed in the base). `at` and
+   * coverage keep the two apart; only a reader asking where a reviewed file
+   * went follows this.
+   */
+  continuedAs(id: string): string;
 }
 
 export interface ChainCommit {
@@ -141,6 +149,7 @@ export const buildIncarnations = (
     return null;
   };
 
+  const continued = new Map<string, string>();
   const firstParent = new Map<string, string>();
   const outsideParents = new Set<string>();
   let previous = base;
@@ -178,7 +187,13 @@ export const buildIncarnations = (
       }
       if (f.status !== "removed" && f.blob && f.blob !== ABSENT_BLOB) {
         const imported = mergedFrom(parents, commit.parentBlobs, f.path, f.blob);
-        if (imported) next.set(f.path, imported);
+        if (imported) {
+          // What the first parent had there (an add had nothing) goes on as the imported file.
+          const own = f.status === "renamed" && f.oldPath ? idOf(f.oldPath) : idOf(f.path);
+          const had = f.status === "modified" || f.status === "renamed";
+          if (had && own !== DELETED && own !== imported) continued.set(own, imported);
+          next.set(f.path, imported);
+        }
       }
     }
     snapshots.set(commit.oid, next);
@@ -217,7 +232,37 @@ export const buildIncarnations = (
       return snapshot ? pathIn(snapshot, id) : null;
     },
     hasRev: (rev) => snapshotAt(rev) !== undefined,
+    continuedAs: (id) => {
+      const seen = new Set<string>();
+      let now = id;
+      while (continued.has(now) && !seen.has(now)) {
+        seen.add(now);
+        now = continued.get(now)!;
+      }
+      return now;
+    },
   };
+};
+
+/**
+ * The incarnation `id` is at `head`: itself while it lives there, else what a
+ * merge continued it as. Coverage stays on `id`; the changed-since signal,
+ * and whatever a write decides about that signal, read this.
+ */
+export const identityAtHead = (inc: Incarnations, head: string, id: string): string =>
+  inc.pathAt(head, id) === null ? inc.continuedAs(id) : id;
+
+/** `recordRelates`, with both identities taken at `head` (`identityAtHead`). */
+export const recordRelatesAtHead = (
+  inc: Incarnations,
+  head: string,
+  record: RelatableRecord,
+  target: RelationTarget,
+): boolean => {
+  const id = recordIdentity(inc, record);
+  return id !== null && target.incarnation !== null
+    ? identityAtHead(inc, head, id) === identityAtHead(inc, head, target.incarnation)
+    : recordRelates(inc, record, target);
 };
 
 /** The base path a `base:<path>` incarnation names, or null for one a PR commit rooted. */

@@ -7,6 +7,7 @@
 import type {
   ChangedSinceReviewEntry,
   FileAck,
+  LineMapHunk,
   LineMapPayload,
   Mark,
   NameObservation,
@@ -19,21 +20,25 @@ import {
   basePathOf,
   claimedPaths,
   fileIncarnation,
+  identityAtHead,
   indexRecords,
   recordIdentity,
   recordRelates,
+  recordRelatesAtHead,
   relationTarget,
   sessionIncarnations,
   type RelatableRecord,
   type RelationTarget,
 } from "./incarnations.ts";
 import {
+  changedLinesOf,
   getBlobLineMap,
   peekBlobLineMap,
   mapLine,
   mapRange,
   mergeIntervals,
   prefetchScopeDiff,
+  scopeDiffFailed,
   scopeDiffLoad,
   scopeRevs,
   unmappedIntervals,
@@ -44,6 +49,7 @@ import type { ResolvedScopeOids } from "./scope.ts";
 import * as review from "./review.ts";
 import { createScopeDeps, ensureScope, type ScopeDeps } from "./scopeResolver.ts";
 import type { Session } from "./review.ts";
+import { droppedLines, isStructural } from "./replacedLines.ts";
 import { ABSENT_BLOB } from "./state.ts";
 import {
   createPartitionedCache,
@@ -504,6 +510,20 @@ const within = (range: readonly [number, number] | null, n: number | null): bool
 // Gone lines count in the reviewed post-image, undone ones in the pre-image.
 const blobOf = (it: Item): string => (it.kind === "gone" ? it.mark.newBlob : it.mark.oldBlob);
 
+const rangeOf = (start: number, count: number): number[] =>
+  Array.from({ length: count }, (_, i) => start + i);
+
+/** How many of the ascending `xs` are below `x`. */
+const countBelow = (xs: readonly number[], x: number): number => {
+  let [low, high] = [0, xs.length];
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (xs[mid]! < x) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+};
+
 const note = (seen: Map<string, Set<number>>, blob: string, line: number): void => {
   const lines = seen.get(blob);
   if (lines) lines.add(line);
@@ -528,8 +548,9 @@ const compute = async (
   // force-push dropped resolves none and takes no part (§5.1).
   const byId = new Map<string, Mark[]>();
   for (const m of marks) {
-    const id = recordIdentity(inc, m);
-    if (id === null) continue;
+    const own = recordIdentity(inc, m);
+    if (own === null) continue;
+    const id = identityAtHead(inc, head, own);
     const list = byId.get(id);
     if (list) list.push(m);
     else byId.set(id, [m]);
@@ -548,6 +569,8 @@ const compute = async (
     files: DiffFileInput[];
     claimed: Set<string>;
     targets: RelationTarget[];
+    /** Git could not diff it: no files then means nothing about the PR. */
+    failed: boolean;
   }
   const sinceInfoCache = new Map<string, SinceInfo | null>();
   const getSinceInfo = async (rev: string): Promise<SinceInfo | null> => {
@@ -555,11 +578,12 @@ const compute = async (
     if (info !== undefined) return info;
     try {
       const revs = await scopeRevs(session, `since:${rev}`);
-      const { files, cached } = await scopeDiffLoad(session, revs, "shown");
-      if (!cached) complete = false;
+      const load = await scopeDiffLoad(session, revs, "shown");
+      const { files } = load;
+      if (!load.cached) complete = false;
       const claimed = claimedPaths(files);
       const targets = files.map((f) => relationTarget(inc, f, revs, claimed));
-      info = { revs, files, claimed, targets };
+      info = { revs, files, claimed, targets, failed: scopeDiffFailed(load) };
       sinceInfoCache.set(rev, info);
       return info;
     } catch {
@@ -569,22 +593,34 @@ const compute = async (
     }
   };
 
-  const relatingSinceFileCache = new Map<
-    RelatableRecord,
-    Promise<{ file: DiffFileInput; info: SinceInfo; target: RelationTarget } | null>
-  >();
-  const findRelatingSinceFile = (
-    record: RelatableRecord,
-  ): Promise<{ file: DiffFileInput; info: SinceInfo; target: RelationTarget } | null> => {
-    let pending = relatingSinceFileCache.get(record);
+  interface RelatingFiles {
+    /** False when git could not answer for the since view: it says nothing then. */
+    known: boolean;
+    /** The since view's file whose left side holds what was reviewed; null when none does. */
+    left: { file: DiffFileInput; target: RelationTarget } | null;
+    /** The one whose right side is the file at head. */
+    right: { file: DiffFileInput; target: RelationTarget } | null;
+  }
+  const relatingSinceFilesCache = new Map<RelatableRecord, Promise<RelatingFiles>>();
+  /**
+   * The since view's files a record is about: one file, or two when a rewrite
+   * under a new name shows as a removal plus an add of one incarnation.
+   */
+  const relatingSinceFiles = (record: RelatableRecord): Promise<RelatingFiles> => {
+    let pending = relatingSinceFilesCache.get(record);
     if (pending) return pending;
     pending = (async () => {
       const info = await getSinceInfo(record.markedAt);
-      if (!info) return null;
-      const idx = info.targets.findIndex((target) => recordRelates(inc, record, target));
-      return idx >= 0 ? { file: info.files[idx]!, info, target: info.targets[idx]! } : null;
+      const relating = (info?.targets ?? []).flatMap((target, i) =>
+        recordRelatesAtHead(inc, head, record, target) ? [{ file: info!.files[i]!, target }] : [],
+      );
+      return {
+        known: info !== null && !info.failed,
+        left: relating.find(({ file }) => (file.oldBlob ?? ABSENT_BLOB) !== ABSENT_BLOB) ?? null,
+        right: relating.find(({ file }) => file.status !== "removed") ?? null,
+      };
     })();
-    relatingSinceFileCache.set(record, pending);
+    relatingSinceFilesCache.set(record, pending);
     return pending;
   };
 
@@ -683,6 +719,160 @@ const compute = async (
     return lines === null ? null : twinsIn(lines, n);
   };
 
+  /** A blob's line numbers by text; built once per blob, since many reviews ask of one head. */
+  const placesOf = memoAsync(async (blob: string): Promise<ReadonlyMap<string, number[]>> => {
+    const places = new Map<string, number[]>();
+    ((await linesOf(blob)) ?? []).forEach((text, i) => {
+      const at = places.get(text);
+      if (at) at.push(i + 1);
+      else places.set(text, [i + 1]);
+    });
+    return places;
+  });
+
+  const addedIn = new Map<DiffFileInput, ReadonlySet<number>>();
+  /**
+   * The head lines the since view of `m`'s review shows as added, read off the
+   * diff it displays: that is aligned for reading, so git's own line map can
+   * pick other copies of a line, which nobody could then mark. Null when git
+   * could not answer.
+   */
+  const addedInView = async (m: Mark): Promise<ReadonlySet<number> | null> => {
+    const { known, right } = await relatingSinceFiles(m);
+    if (!known) return null;
+    // A file the view does not list has not changed since the review.
+    if (!right) return new Set();
+    let added = addedIn.get(right.file);
+    if (!added) {
+      added = changedLinesOf(right.file).add;
+      addedIn.set(right.file, added);
+    }
+    return added;
+  };
+
+  /** The lines All changes shows as added to the head file at `path`: null when it does not list the file. */
+  const addedInPr = memoAsync(async (path: string): Promise<ReadonlySet<number> | null> => {
+    const load = await scopeDiffLoad(session, await scopeRevs(session, "head"), "shown");
+    if (!load.cached) complete = false;
+    const file = load.files.find((f) => f.path === path && f.status !== "removed");
+    return file ? changedLinesOf(file).add : null;
+  });
+
+  /**
+   * The lines the since view shows as added and All changes does not: what to
+   * look at when a reviewed removal may have come back and nothing says where.
+   */
+  const unseenIn = memoAsync(async (file: DiffFileInput): Promise<number[]> => {
+    const inPr = file.path ? await addedInPr.get(file.path) : null;
+    const lines = file.blob ? await linesOf(file.blob) : null;
+    return [...changedLinesOf(file).add].filter(
+      (n) => !inPr?.has(n) && !isStructural(lines?.[n - 1] ?? ""),
+    );
+  });
+
+  /**
+   * For a head line the reviewed version held: the lines head takes from
+   * before the review that stood on its other side when reviewed. Putting two
+   * statements back in their old order shows as either one moving, and it can
+   * be the one whose move nobody was asked about.
+   */
+  const swappedAround = async (
+    maps: ReturnType<typeof lineMaps>,
+    m: Mark,
+    H: string,
+    inView: ReadonlySet<number> | null,
+  ): Promise<(n: number) => number[]> => {
+    const fromOld = maps.now(m.oldBlob, H) ?? (await maps.get(m.oldBlob, H));
+    const toReviewed = maps.now(H, m.newBlob) ?? (await maps.get(H, m.newBlob));
+    const lines = (await linesOf(H)) ?? [];
+    const reviewed = placesOf.now(m.newBlob) ?? (await placesOf.get(m.newBlob));
+    const isOld = (n: number): boolean =>
+      fromOld.status === "same" ||
+      (fromOld.status === "mapped" &&
+        !fromOld.hunks.some((h) => n >= h.toStart && n < h.toStart + h.toCount));
+    const moved = (
+      inView ? [...inView] : lines.map((_, i) => i + 1).filter((x) => !lineIn(toReviewed, x))
+    ).flatMap((at) => {
+      const places = isOld(at) ? reviewed.get(lines[at - 1] ?? "") : undefined;
+      return places ? [{ at, first: places[0]!, last: places.at(-1)! }] : [];
+    });
+    const ascending = (xs: number[]): number[] => xs.toSorted((x, y) => x - y);
+    const ats = ascending(moved.map(({ at }) => at));
+    const firsts = ascending(moved.map(({ first }) => first));
+    const lasts = ascending(moved.map(({ last }) => last));
+    // Keyed by all the answer depends on, so that the lines of a block that
+    // moved whole share one list instead of each holding a copy.
+    const crossed = new Map<string, number[]>();
+    return (n) => {
+      const held = lineIn(toReviewed, n);
+      const was = held === null ? (reviewed.get(lines[n - 1] ?? "") ?? []) : [held];
+      if (moved.length === 0 || was.length === 0) return [];
+      // Places ascend, so their ends tell whether any pair is crossed.
+      const [first, last] = [was[0]!, was.at(-1)!];
+      const key = `${countBelow(ats, n)} ${countBelow(lasts, first + 1)} ${countBelow(firsts, last)}`;
+      let across = crossed.get(key);
+      if (!across) {
+        across = moved
+          .filter((x) => (x.at < n ? x.last > first : x.first < last))
+          .map(({ at }) => at);
+        crossed.set(key, across);
+      }
+      return across;
+    };
+  };
+
+  /**
+   * Per head line in `back`, the head lines on which its return has to be
+   * looked at: none when it did not come back, `m`'s reviewed version having
+   * held it already. A line map may pair a line with any of several identical
+   * ones, so unless the since view shows this very line as added, a line with
+   * copies asks for every copy that view does: which one came back is unknown.
+   * The view's left side is the reviewed version with the base's later changes
+   * on it, so a copy the base added or moved is not asked for. Brackets alone
+   * are too common for that: only the run around them counts.
+   */
+  const cameBack = async (
+    maps: ReturnType<typeof lineMaps>,
+    m: Mark,
+    H: string,
+    back: readonly number[],
+  ): Promise<number[][]> => {
+    if (back.length === 0 || m.newBlob === ABSENT_BLOB) return back.map((n) => [n]);
+    const toReviewed = maps.now(H, m.newBlob) ?? (await maps.get(H, m.newBlob));
+    const isNew = (n: number): boolean => lineIn(toReviewed, n) === null;
+    const lines = (await linesOf(H)) ?? [];
+    const places = placesOf.now(H) ?? (await placesOf.get(H));
+    const inView = await addedInView(m);
+    const { right } = await relatingSinceFiles(m);
+    const exact = inView !== null && right?.file.oldBlob === m.newBlob;
+    const isShown = (n: number): boolean => (inView ? inView.has(n) : isNew(n));
+    const shownCopies = new Map<string, number[]>();
+    const swapped = await swappedAround(maps, m, H, inView);
+    const unseen = inView && right ? await unseenIn.get(right.file) : [];
+    return back.map((n) => {
+      if (isNew(n) && isShown(n)) return [n];
+      const text = lines[n - 1] ?? "";
+      let copies: number[] | undefined;
+      if (isStructural(text)) copies = [n, ...twinsIn(lines, n)].filter(isShown);
+      else {
+        copies = shownCopies.get(text);
+        if (!copies) {
+          const all = places.get(text) ?? [];
+          copies = all.length > 1 ? all.filter(isShown) : [];
+          shownCopies.set(text, copies);
+        }
+      }
+      if (copies.length > 0) return copies;
+      // The line stayed and others moved around it: the reviewed order is undone.
+      const around = swapped(n);
+      if (around.length > 0) return around;
+      // Nothing shown: with the reviewed version itself on the view's left, the
+      // line was there. With the base's changes on it too, that is not known.
+      if (isNew(n) && !exact) return [n];
+      return isStructural(text) ? [] : unseen;
+    });
+  };
+
   // Pass 1 (§5.4 step 1): per incarnation, the reviewed lines head took
   // away, and the reviewed deletions head lacks that the base may have
   // rewritten.
@@ -730,9 +920,18 @@ const compute = async (
         } else {
           const map = maps.now(m.oldBlob, H) ?? (await maps.get(m.oldBlob, H));
           if (map.status !== "absent") {
-            walkRange(map.hunks, m.oldRange, (line, mapped) => {
-              items.push({ kind: "undone", mark: m, rank, line, now: [mapped] });
-            });
+            const back: [number, number][] = [];
+            walkRange(map.hunks, m.oldRange, (line, mapped) => back.push([line, mapped]));
+            const asked = await cameBack(
+              maps,
+              m,
+              H,
+              back.map(([, mapped]) => mapped),
+            );
+            for (const [i, [line]] of back.entries()) {
+              const now = asked[i]!;
+              if (now.length > 0) items.push({ kind: "undone", mark: m, rank, line, now });
+            }
             unmapped = unmappedIntervals(map.hunks, m.oldRange);
           }
         }
@@ -803,8 +1002,15 @@ const compute = async (
         continue;
       }
       if (rewrite.status !== "mapped") continue;
+      const newIn = memoAsync(async (h: LineMapHunk): Promise<number[]> => {
+        // Undone only when head carries the base's rewrite whole.
+        const whole = mapRange(toHead.hunks, [h.toStart, h.toStart + h.toCount - 1]);
+        if (whole.length !== h.toCount) return [];
+        return [...new Set((await cameBack(maps, w.mark, H, whole)).flat())];
+      });
       for (const lost of w.lines) {
         for (const gone of unmappedIntervals(toBp.hunks, lost)) {
+          const rewritten: [number, LineMapHunk][] = [];
           walkRange(toOb.hunks, gone, (line, atReviewedBase) => {
             const h = rewrite.hunks.find(
               (x) =>
@@ -812,12 +1018,14 @@ const compute = async (
                 atReviewedBase >= x.fromStart &&
                 atReviewedBase < x.fromStart + x.fromCount,
             );
-            if (!h || h.toCount === 0) return;
-            const now = mapRange(toHead.hunks, [h.toStart, h.toStart + h.toCount - 1]);
-            if (now.length === h.toCount) {
+            if (h && h.toCount > 0) rewritten.push([line, h]);
+          });
+          for (const [line, h] of rewritten) {
+            const now = newIn.now(h) ?? (await newIn.get(h));
+            if (now.length > 0) {
               items.push({ kind: "undone", mark: w.mark, rank: w.rank, line, now });
             }
-          });
+          }
         }
       }
     }
@@ -859,13 +1067,11 @@ const compute = async (
       async (mark: Mark): Promise<(Mark & { oldRange: [number, number] })[]> => {
         // Most PRs have none: then there is no since file to look up.
         if (pathModeRemovalMarks.length === 0) return [];
-        const relating = await findRelatingSinceFile(mark);
-        if (!relating?.file.oldBlob || relating.file.oldBlob === ABSENT_BLOB) return [];
+        const { left } = await relatingSinceFiles(mark);
+        if (!left) return [];
         return pathModeRemovalMarks.filter(
           (m): m is Mark & { oldRange: [number, number] } =>
-            recordRelates(inc, m, relating.target) &&
-            m.oldRange !== null &&
-            m.oldBlob !== ABSENT_BLOB,
+            recordRelates(inc, m, left.target) && m.oldRange !== null && m.oldBlob !== ABSENT_BLOB,
         );
       },
     );
@@ -927,49 +1133,99 @@ const compute = async (
       const known = coveredAt.get(n);
       if (known !== undefined) return known;
       let hit = false;
-      const headLines = lineCache.peek(session, H)?.value;
-      const twins = headLines ? twinsIn(headLines, n) : await twinsOf(H, n);
-      search: for (const x of [n, ...(twins ?? [])]) {
-        for (const r of relatedNew) {
-          const map = maps.now(H, r.newBlob) ?? (await maps.get(H, r.newBlob));
-          if (within(r.newRange, lineIn(map, x))) {
-            hit = true;
-            break search;
-          }
+      for (const r of relatedNew) {
+        const map = maps.now(H, r.newBlob) ?? (await maps.get(H, r.newBlob));
+        if (within(r.newRange, lineIn(map, n))) {
+          hit = true;
+          break;
         }
       }
       coveredAt.set(n, hit);
       return hit;
     };
+    /**
+     * Whether `lines` are all reviewed. A diff may pick any line of a run of
+     * identical ones, so a reviewed neighbour stands in for one that is not,
+     * but each for one only: a run needs as many reviewed as are asked for.
+     */
     const everyCovered = async (lines: readonly number[]): Promise<boolean> => {
-      for (const n of lines) if (!(coveredAt.get(n) ?? (await covered(n)))) return false;
+      const asked = new Set(lines);
+      const spent = new Set<number>();
+      for (const n of asked) {
+        if (coveredAt.get(n) ?? (await covered(n))) continue;
+        let standIn: number | undefined;
+        for (const x of (await twinsOf(H, n)) ?? []) {
+          if (asked.has(x) || spent.has(x) || !(coveredAt.get(x) ?? (await covered(x)))) continue;
+          standIn = x;
+          break;
+        }
+        if (standIn === undefined) return false;
+        spent.add(standIn);
+      }
       return true;
     };
     /**
-     * The head lines that took a gone line's place: the `to` range of the
-     * hunk of `m.newBlob → H` that lost it, whatever git paired; empty for a
-     * deletion with nothing in its place (changed-since-noise spec §2).
+     * The hunk of `m.newBlob → H` that lost a gone line, whose `to` range
+     * took its place (empty for a plain deletion; changed-since-noise spec
+     * §2). Null when head has no such file.
      */
-    const replacementOf = async (it: Item): Promise<number[]> => {
-      if (H === ABSENT_BLOB) return [];
+    const lostHunk = async (it: Item): Promise<LineMapHunk | null> => {
+      if (H === ABSENT_BLOB) return null;
       const map = maps.now(it.mark.newBlob, H) ?? (await maps.get(it.mark.newBlob, H));
-      if (map.status !== "mapped") return [];
-      const hunk = map.hunks.find(
-        (h) => h.fromCount > 0 && it.line >= h.fromStart && it.line < h.fromStart + h.fromCount,
+      if (map.status !== "mapped") return null;
+      return (
+        map.hunks.find(
+          (h) => h.fromCount > 0 && it.line >= h.fromStart && it.line < h.fromStart + h.fromCount,
+        ) ?? null
       );
-      if (!hunk || hunk.toCount === 0) return [];
-      return Array.from({ length: hunk.toCount }, (_, i) => hunk.toStart + i);
     };
+    const isStructuralItem = async (it: Item): Promise<boolean> =>
+      isStructural((await linesOf(it.mark.newBlob))?.[it.line - 1] ?? "");
+    const coveredHunks = new Map<LineMapHunk, boolean>();
+    /** Whether every line `hunk` put in place of what it took is reviewed. */
+    const replacementCovered = async (hunk: LineMapHunk): Promise<boolean> => {
+      let known = coveredHunks.get(hunk);
+      if (known === undefined) {
+        known = hunk.toCount > 0 && (await everyCovered(rangeOf(hunk.toStart, hunk.toCount)));
+        coveredHunks.set(hunk, known);
+      }
+      return known;
+    };
+    const droppedByHunk = new Map<LineMapHunk, ReadonlySet<number>>();
+    /** Whether `hunk`, which lost the item's line, has nothing in that line's place (`droppedLines`). */
+    const droppedIn = async (it: Item, hunk: LineMapHunk): Promise<boolean> => {
+      let dropped = droppedByHunk.get(hunk);
+      if (!dropped) {
+        const from = await linesOf(it.mark.newBlob);
+        const to = await linesOf(H);
+        if (from === null || to === null) return true;
+        dropped = droppedLines(
+          from.slice(hunk.fromStart - 1, hunk.fromStart - 1 + hunk.fromCount),
+          to.slice(hunk.toStart - 1, hunk.toStart - 1 + hunk.toCount),
+        );
+        droppedByHunk.set(hunk, dropped);
+      }
+      return dropped.has(it.line - hunk.fromStart);
+    };
+
+    /** `everyCovered` for the lines an item asks for; the items of one moved block share a list. */
+    const askedCovered = memoAsync(everyCovered);
 
     // An item whose blob git cannot read raises nothing (§5.1). Items that
     // clear are kept aside: a line one of whose duplicates cleared is not
     // listed (changed-since-noise spec §2).
     const standing: Item[] = [];
     const cleared: Item[] = [];
+    // Two diffs of one removed block can disagree on which blank line or
+    // bracket at its edge went with it, so a structural gone line follows its
+    // hunk: it clears once every other line there has.
+    const loose: { it: Item; hunk: LineMapHunk }[] = [];
+    const clearedHunks = new Set<LineMapHunk>();
+    const standingHunks = new Set<LineMapHunk>();
     for (const it of items) {
       if (it.kind === "undone") {
         if ((await linesOf(H)) === null) continue;
-        if (await everyCovered(it.now)) cleared.push(it);
+        if (askedCovered.now(it.now) ?? (await askedCovered.get(it.now))) cleared.push(it);
         else standing.push(it);
         continue;
       }
@@ -977,23 +1233,27 @@ const compute = async (
       const twins = hitLines ? twinsIn(hitLines, it.line) : await twinsOf(it.mark.newBlob, it.line);
       if (twins === null) continue;
       // A rewrite is one change: reviewing what replaced the line clears it.
-      const replacement = await replacementOf(it);
-      if (replacement.length > 0 && (await everyCovered(replacement))) {
-        cleared.push(it);
-        continue;
-      }
-      if (await isGoneReviewed(it, it.line)) {
-        cleared.push(it);
-        continue;
-      }
-      let twinReviewed = false;
-      for (const x of twins) {
+      // A deletion git put in the same hunk is not part of the rewrite.
+      const hunk = await lostHunk(it);
+      const replaced =
+        hunk !== null && (await replacementCovered(hunk)) && !(await droppedIn(it, hunk));
+      let reviewed = replaced || (await isGoneReviewed(it, it.line));
+      for (const x of reviewed ? [] : twins) {
         if (await isGoneReviewed(it, x)) {
-          twinReviewed = true;
+          reviewed = true;
           break;
         }
       }
-      if (twinReviewed) cleared.push(it);
+      if (hunk && (await isStructuralItem(it))) {
+        if (reviewed) cleared.push(it);
+        else loose.push({ it, hunk });
+        continue;
+      }
+      (reviewed ? cleared : standing).push(it);
+      if (hunk) (reviewed ? clearedHunks : standingHunks).add(hunk);
+    }
+    for (const { it, hunk } of loose) {
+      if (clearedHunks.has(hunk) && !standingHunks.has(hunk)) cleared.push(it);
       else standing.push(it);
     }
 
@@ -1045,48 +1305,57 @@ const compute = async (
     )) {
       {
         const since = `since:${rev}`;
-        const originalPath = inc.pathAt(rev, id) ?? nowPath.get(id) ?? revItems[0]?.mark.path ?? id;
-        const rows = [
-          ...rowsOf(
-            "LEFT",
-            revItems.filter((it) => it.kind === "gone").map((it) => it.line),
-          ),
-          ...rowsOf(
-            "RIGHT",
-            revItems.filter((it) => it.kind === "undone").flatMap((it) => it.now),
-          ),
-        ];
-
-        const relating = await findRelatingSinceFile(revItems[0]!.mark);
-        let viewPath: string | null = null;
-        let viewRows: { side: Side; start: number; end: number }[] = [];
-
-        if (relating) {
-          const relatingFile = relating.file;
-          const mappedLeftLines: number[] = [];
-          if (relatingFile.oldBlob && relatingFile.oldBlob !== ABSENT_BLOB) {
-            for (const item of revItems.filter((i) => i.kind === "gone")) {
-              const mapped = await mapVia(item.mark.newBlob, relatingFile.oldBlob, item.line);
-              if (mapped !== null) {
-                mappedLeftLines.push(mapped);
-              }
-            }
-          }
-          const keptRightLines = revItems.filter((i) => i.kind === "undone").flatMap((i) => i.now);
-
-          if (mappedLeftLines.length > 0 || keptRightLines.length > 0) {
-            viewPath = pathOf(relatingFile);
-            viewRows = [...rowsOf("LEFT", mappedLeftLines), ...rowsOf("RIGHT", keptRightLines)];
+        // The path it had when reviewed, under the identity it had then.
+        const reviewedAs = recordIdentity(inc, revItems[0]!.mark) ?? id;
+        const originalPath =
+          inc.pathAt(rev, reviewedAs) ?? nowPath.get(id) ?? revItems[0]!.mark.path ?? id;
+        const { left, right } = await relatingSinceFiles(revItems[0]!.mark);
+        const gone = revItems.filter((it) => it.kind === "gone");
+        const undone = revItems.filter((it) => it.kind === "undone");
+        const goneRows = rowsOf(
+          "LEFT",
+          gone.map((it) => it.line),
+        );
+        const undoneRows = rowsOf(
+          "RIGHT",
+          // Copies of one line share their list: each list once.
+          [...new Set(undone.map((it) => it.now))].flat(),
+        );
+        const viewLeft: number[] = [];
+        if (left) {
+          for (const it of gone) {
+            const mapped = await mapVia(it.mark.newBlob, left.file.oldBlob!, it.line);
+            if (mapped !== null) viewLeft.push(mapped);
           }
         }
-
-        groups.push({
+        const goneView = rowsOf("LEFT", viewLeft);
+        const undoneView = right ? undoneRows : [];
+        const groupOf = (
+          file: DiffFileInput | undefined,
+          rows: typeof goneRows,
+          viewRows: typeof goneRows,
+        ): (typeof groups)[number] => ({
           since,
           path: originalPath,
-          viewPath,
+          viewPath: file && viewRows.length > 0 ? pathOf(file) : null,
           rows,
           viewRows,
         });
+        if (left && right && left.file !== right.file && gone.length > 0 && undone.length > 0) {
+          // Removed lines are in one file of the view, restored ones in the other.
+          groups.push(
+            groupOf(left.file, goneRows, goneView),
+            groupOf(right.file, undoneRows, undoneView),
+          );
+        } else {
+          groups.push(
+            groupOf(
+              (goneView.length > 0 ? left : right)?.file,
+              [...goneRows, ...undoneRows],
+              [...goneView, ...undoneView],
+            ),
+          );
+        }
       }
     }
     const headPath = headPathOf.get(id) ?? null;

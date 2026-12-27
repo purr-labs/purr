@@ -980,6 +980,7 @@ describe("composer submit keyboard flow", () => {
                 views: [],
                 transactionId: "t1",
                 blocked: [],
+                removedLines: 0,
               }),
           });
         }

@@ -22,6 +22,7 @@ import type {
 } from "@purr/api-types";
 import { formatScope, HEAD_SCOPE, parseScope, type Scope } from "@purr/scope";
 import {
+  ackRecord,
   ackRelates,
   coverageCounts,
   fileReviewedAt,
@@ -37,11 +38,14 @@ import { identityOf, resolutionOf, resolvedScope } from "./scopeResolver.ts";
 import {
   claimedPaths,
   fileIncarnation,
+  identityAtHead,
   identityRevOf,
-  recordRelates,
+  recordIdentity,
+  recordRelatesAtHead,
   relationTarget,
   sessionIncarnations,
   type Incarnations,
+  type RelatableRecord,
   type RelationTarget,
 } from "./incarnations.ts";
 import { ensureSignalScopes, standingItemsOf } from "./changedSinceReview.ts";
@@ -253,10 +257,11 @@ const viewsOf = async (
   }
   const views: FileViewUpdate[] = [];
   const seen = new Set<string>();
-  for (const [path, { target }] of affected) {
+  for (const [path, { target, headPaths }] of affected) {
     const candidateList: ViewCandidate[] = [
       ...((target.incarnation !== null ? byIncarnation.get(target.incarnation) : byKey.get(path)) ??
         []),
+      ...headPaths.flatMap((p) => byKey.get(p)?.filter((c) => c.scope === "head") ?? []),
       ...(byKey.get(path) ?? []),
       ...(target.oldPath !== null ? (byKey.get(target.oldPath) ?? []) : []),
     ];
@@ -282,11 +287,13 @@ const viewsOf = async (
 
 /**
  * Reports { scope, path, reviewed, coverage } for every head and commit
- * candidate whose key is in paths. Used by Undo to report rows of restored files.
+ * candidate whose key is in paths, and for the head file a merge continued
+ * one of `records` as. Used by Undo to report rows of restored files.
  */
 const rowsForPaths = async (
   session: Session,
   paths: ReadonlySet<string>,
+  records: readonly RelatableRecord[],
   mode: WhitespaceMode,
 ): Promise<FileViewUpdate[]> => {
   if (paths.size === 0) return [];
@@ -296,10 +303,17 @@ const rowsForPaths = async (
     key: string;
     file: { additions: number; deletions: number };
   }[] = [];
+  const inc = await sessionIncarnations(session);
+  const continued = new Set<string>();
+  for (const record of records) {
+    const id = record.path && paths.has(record.path) ? recordIdentity(inc, record) : null;
+    if (id !== null) continued.add(identityAtHead(inc, session.head, id));
+  }
   const head = (await review.headShape(session)).files;
   for (const file of head) {
     const key = pathOf(file);
-    if (paths.has(key)) {
+    const id = fileIncarnation(inc, file, session);
+    if (paths.has(key) || (id !== null && continued.has(id))) {
       candidates.push({ scope: "head", scopeArg: undefined, key, file });
     }
   }
@@ -597,6 +611,8 @@ interface PreparedWrite {
   changedPaths: Set<string>;
   /** The rows the answer reports, as they are before the write (spec §2.4 `before`). */
   before: FileViewUpdate[];
+  /** Lines removed since their review that this write's file checks acknowledge. */
+  removedLines: number;
   preparedIdentities: Record<string, string>;
 }
 
@@ -674,7 +690,9 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
   const headPathsOf = (incarnation: string | null, fallback: string): string[] => {
     if (incarnation === null) return [fallback];
     const paths = new Set(
-      head.files.filter((h) => h.incarnation === incarnation).map((h) => pathOf(h.file)),
+      head.files
+        .filter((h) => h.incarnation === identityAtHead(inc, session.head, incarnation))
+        .map((h) => pathOf(h.file)),
     );
     return paths.size > 0 ? [...paths] : [fallback];
   };
@@ -802,6 +820,8 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     // record coverage relates to it, whatever view or revision made it, so
     // the changed-since entry it raised clears (uncheck-forgets spec §2).
     const forgotten: RelationTarget[] = [];
+    const forgets = (record: RelatableRecord, target: RelationTarget): boolean =>
+      recordRelatesAtHead(inc, session.head, record, target);
     // A check in All changes acknowledges what is left of its file's
     // changed-since entry, below (changed-since-noise spec §3).
     const acknowledging: {
@@ -872,7 +892,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         const file = diffFiles.find((f) => f.path === item.path);
         if (file) onAnchors.push(anchorOf(file));
       }
-      if (onAnchors.some((on) => forgotten.some((target) => recordRelates(inc, on, target)))) {
+      if (onAnchors.some((on) => forgotten.some((target) => forgets(on, target)))) {
         throw new BadRequest("a write cannot both uncheck a file and add review to it");
       }
     }
@@ -934,9 +954,9 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         path?: string;
         markedAt: string;
         identityAt?: string;
-      }): boolean => forgotten.some((target) => recordRelates(inc, record, target));
+      }): boolean => forgotten.some((target) => forgets(record, target));
       draft.marks = draft.marks.filter((m) => !relatesToForgotten(m));
-      acks = acks.filter((a) => !forgotten.some((target) => ackRelates(inc, a, target)));
+      acks = acks.filter((a) => !forgotten.some((target) => forgets(ackRecord(a), target)));
       const kept = draftNames.filter((n) => !relatesToForgotten(n));
       if (kept.length !== draftNames.length) draftNames = kept;
     }
@@ -949,6 +969,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     const ackIds = new Set(
       acknowledging.flatMap((a) => (a.target.incarnation === null ? [] : [a.target.incarnation])),
     );
+    let removedLines = 0;
     if (ackIds.size > 0) {
       const standing = await standingItemsOf(session, draft.marks, ackIds);
       const added: Mark[] = [];
@@ -969,17 +990,18 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
           ...(a.obs ? { nameId: a.obs.id } : {}),
         };
         const goneByBlob = new Map<string, number[]>();
-        const undone: number[] = [];
+        const undone = new Set<number>();
         for (const it of found.items) {
           if (it.kind === "gone") {
             const lines = goneByBlob.get(it.mark.newBlob);
             if (lines) lines.push(it.line);
             else goneByBlob.set(it.mark.newBlob, [it.line]);
           } else {
-            undone.push(...it.now);
+            for (const n of it.now) undone.add(n);
           }
         }
         for (const [blob, lines] of goneByBlob) {
+          removedLines += lines.length;
           for (const range of runs(lines)) {
             added.push({
               id: randomUUID(),
@@ -991,7 +1013,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
             });
           }
         }
-        for (const range of runs(undone)) {
+        for (const range of runs([...undone])) {
           added.push({
             id: randomUUID(),
             oldBlob: found.H,
@@ -1051,6 +1073,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
             ),
       changedPaths,
       before,
+      removedLines,
       preparedIdentities: await (async () => {
         const map: Record<string, string> = {};
         const writtenScopeKey = marks.scopeKeyOf(scope);
@@ -1233,7 +1256,7 @@ const answerReviewWrite = async (
         const headPaths =
           incarnation !== null
             ? prepared.head.files
-                .filter((h) => h.incarnation === incarnation)
+                .filter((h) => h.incarnation === identityAtHead(prepared.inc, s.head, incarnation))
                 .map((h) => pathOf(h.file))
             : [path];
         for (const headPath of headPaths) if (standing.has(headPath)) blocked.add(headPath);
@@ -1282,6 +1305,7 @@ const answerReviewWrite = async (
           views,
           transactionId,
           blocked: [...blocked],
+          removedLines: prepared.removedLines,
           identities,
           mode,
         },
@@ -1369,6 +1393,7 @@ const undoReviewWriteNow = async (
   let committed = session.ledger.revision;
   let published = false;
   let paths: ReadonlySet<string> = new Set();
+  let records: readonly RelatableRecord[] = [];
   let before: CoverageRead = { coverage: new Map(), diffRead: true };
 
   if (prepared.kind === "unsafe") {
@@ -1386,6 +1411,11 @@ const undoReviewWriteNow = async (
       names: state.names ?? [],
     };
     paths = changedPathsOf(beforeRecords, prepared.restored);
+    records = [beforeRecords, prepared.restored].flatMap((set) => [
+      ...set.marks,
+      ...set.acks.map(ackRecord),
+      ...(set.names ?? []),
+    ]);
     const outcome = await session.ledger.publish({
       fields: {
         marks: prepared.restored.marks,
@@ -1410,7 +1440,7 @@ const undoReviewWriteNow = async (
       const remaining = stackDepth(key);
       const headChanges = prepared.kind === "ok" ? await headChangesSince(s, before, mode) : [];
       const location = prepared.kind === "ok" ? await locationNow(s, prepared.meta) : undefined;
-      const views = prepared.kind === "ok" ? await rowsForPaths(s, paths, mode) : [];
+      const views = prepared.kind === "ok" ? await rowsForPaths(s, paths, records, mode) : [];
       const identities: Record<string, string> = {};
       identities.head = await identityOf(s, undefined);
       for (const v of views) {
