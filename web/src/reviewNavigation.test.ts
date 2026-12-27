@@ -23,6 +23,7 @@ import {
   resetActionLatches,
   selectFile,
   viewFileAtCommit,
+  pickFile,
 } from "./actions.ts";
 import { activePanelId, paneKey, pinCurrentPlace, registerPane } from "./navRegistry.ts";
 import type { Place } from "./lib/visitList.ts";
@@ -352,6 +353,19 @@ describe("n / p", () => {
     await step;
     expect(useUi.getState().visits).toBe(before);
     expect(currentNav()).toBeNull();
+  });
+
+  it("picking the file that is open ends an n still on its way, and the next n starts from the reader", async () => {
+    seed([fileView("a.ts", 3)], "a.ts");
+    cacheDiff("a.ts", [1, 2, 3]);
+    setMarks({});
+    autoAck = false;
+    const step = navigateUnreviewed(1);
+    await vi.waitFor(() => expect(useUi.getState().revealRequest).not.toBeNull());
+    pickFile("a.ts");
+    await step;
+    expect(currentNav()).toBeNull();
+    expect(useUi.getState()).toMatchObject({ path: "a.ts", revealRequest: null, navCursor: null });
   });
 });
 

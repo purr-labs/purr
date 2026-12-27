@@ -179,7 +179,8 @@ export interface ComposerTarget {
 export interface NoteFormTarget {
   side: Side;
   line: number;
-  path?: string | null;
+  /** The file it was opened in: the one its note is saved on, whatever is open by then. */
+  path: string | null;
   panelId?: string;
 }
 
@@ -2445,7 +2446,7 @@ export const setActivePanelPath = (path: string | null): void => {
       composer: isSamePath ? state.composer : null,
       fileComposerPath: isSamePath ? state.fileComposerPath : null,
       lineSelection: isSamePath ? state.lineSelection : null,
-      noteForm: isSamePath ? state.noteForm : null,
+      noteForm: state.noteForm?.path === path ? state.noteForm : null,
     };
   });
 };
@@ -2467,7 +2468,7 @@ export const setActivePanelLocation = (path: string | null, dir: string | null):
       composer: isSamePath ? state.composer : null,
       fileComposerPath: isSamePath ? state.fileComposerPath : null,
       lineSelection: isSamePath ? state.lineSelection : null,
-      noteForm: isSamePath ? state.noteForm : null,
+      noteForm: state.noteForm?.path === path ? state.noteForm : null,
     };
   });
 };
@@ -2503,18 +2504,18 @@ export const openSplitPanel = (path: string | null): string => {
   const currentPanels = useUi.getState().panels;
   const sourcePanelId = currentPanels.active;
   const sourcePath = activePanelPath(currentPanels);
-  const currentFocusLine = useUi.getState().focusLine;
-  const pr = useUi.getState().pr;
+  // `focusLine` is a line of `path`, which a press in another file of a folder moves on its own.
+  const { focusLine: currentFocusLine, path: shownPath, pr } = useUi.getState();
   const panels = openSplit(currentPanels, path);
   const newPanelId = panels.active;
 
   let inheritedFocus: string | null = null;
   if (sourcePanelId && newPanelId) {
-    inheritedFocus = copyPanelScrollMemory(pr, sourcePanelId, newPanelId, path);
+    inheritedFocus = copyPanelScrollMemory(pr, sourcePanelId, newPanelId, path, sourcePath);
   }
 
   const focusLine =
-    path !== null && path === sourcePath && currentFocusLine !== null
+    path !== null && path === shownPath && currentFocusLine !== null
       ? currentFocusLine
       : inheritedFocus;
 
@@ -2563,7 +2564,7 @@ export const openBlobPanel = (path: string, rev: string, line?: number | null): 
   const newPanelId = panels.active;
 
   if (sourcePanelId && newPanelId && sourcePanelId !== newPanelId) {
-    copyPanelScrollMemory(pr, sourcePanelId, newPanelId, path);
+    copyPanelScrollMemory(pr, sourcePanelId, newPanelId, path, activePanelPath(currentPanels));
   }
 
   useUi.setState({
@@ -3597,14 +3598,8 @@ export const openNoteForm = (
   useUi.setState((state) => {
     const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
     if (!isDockPanel) {
-      const notePath = targetPath ?? state.path;
       return {
-        noteForm: {
-          side,
-          line,
-          ...(notePath !== null && notePath !== undefined ? { path: notePath } : {}),
-          panelId,
-        },
+        noteForm: { side, line, path: targetPath ?? state.path, panelId },
         composer: null,
       };
     }
@@ -3623,11 +3618,10 @@ export const openNoteForm = (
         path = targetPath ?? panel.path;
         dir = panel.dir;
       }
-    } else if (targetPath && state.path !== targetPath) {
-      if (state.dir !== null) {
-        panels = setActiveLocation(panels, targetPath, state.dir);
-        path = targetPath;
-      }
+    } else if (dir !== null && path !== null && activePanelPath(panels) !== path) {
+      // A press on a line of another file of the folder moves `path` alone (`beginLineSelection`),
+      // and a form shows only in the file its panel is on.
+      panels = setActiveLocation(panels, path, dir);
     }
 
     return {
@@ -3635,7 +3629,7 @@ export const openNoteForm = (
       path,
       dir,
       focusLine: `${side}:${line}`,
-      noteForm: { side, line },
+      noteForm: { side, line, path },
       composer: null,
     };
   });

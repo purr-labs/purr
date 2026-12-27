@@ -15,6 +15,7 @@ import {
 } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
 import { readGlobal } from "../lib/uiState.ts";
+import { beginNav, isCurrent } from "../navTransaction.ts";
 import { useUi } from "../store.ts";
 import { JumpBar } from "./JumpBar.tsx";
 import { iconText } from "../test/iconText.ts";
@@ -443,6 +444,18 @@ describe("JumpBar compact action labels", () => {
     expect(button.getAttribute("aria-label")).toBe("Expand unresolved");
     expect(button.textContent).toBe("Expand unresolved");
   });
+});
+
+it("picking the file that is open ends a navigation still on its way", async () => {
+  resetUi({ scope: "head", path: "src/widget.ts" });
+  renderWithData(<JumpBar />, {
+    session: makeSession({ headFiles: [makeFile("src/widget.ts"), makeFile("src/other.ts")] }),
+  });
+  const tx = beginNav("jump", { record: false, departure: null });
+  fireEvent.click(screen.getByRole("button", { name: "File" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /widget\.ts/ }));
+  expect(isCurrent(tx)).toBe(false);
+  expect(useUi.getState().path).toBe("src/widget.ts");
 });
 
 describe("JumpBar file path copy", () => {

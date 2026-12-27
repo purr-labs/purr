@@ -28,6 +28,7 @@ import {
   toggleCommentsCollapsed,
   useUi,
 } from "../store.ts";
+import { readerChose } from "../navTransaction.ts";
 import { blamePopoverClass, HistoryPopoverContent } from "./BlamePanel.tsx";
 import { ChangedSymbolsMenu } from "./ChangedSymbolsMenu.tsx";
 import { CommitIcon, FileIcon, FolderIcon, HistoryIcon } from "./icons.tsx";
@@ -596,7 +597,10 @@ export const JumpBar = (): ReactNode => {
                       <Menu.Item
                         key={entry.path}
                         className={entry.path === path ? jbMenuCheckedClass : undefined}
-                        onClick={() => setActivePanelPath(entry.path)}
+                        onClick={() => {
+                          readerChose();
+                          setActivePanelPath(entry.path);
+                        }}
                       >
                         <span className={jbMenuCheckClass}>
                           {entry.path === path ? CHECK_MARK : null}

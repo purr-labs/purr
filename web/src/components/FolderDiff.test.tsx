@@ -5,11 +5,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createElement, Profiler, type ReactElement, type ReactNode } from "react";
 import type { BlobPayload, DiffResponse, ReviewPayload, SessionPayload } from "@purr/api-types";
 
-import { moveFile, toggleFolderView } from "../actions.ts";
+import { moveFile, pickFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, type PanelLayout } from "../lib/panels.ts";
 import { beginNav, openRequest, resetNav } from "../navTransaction.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { diffBodyHeight } from "../lib/sectionEstimate.ts";
+import { runLineComment, runLineNote } from "../lib/commandPalette.ts";
 import { MIN_SECTION_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import {
   checkAnnotationsKey,
@@ -43,7 +44,7 @@ import {
   resetUi,
   seedSession,
 } from "../test/fixtures.tsx";
-import { setActivePanel, useUi } from "../store.ts";
+import { openSplitPanel, setActivePanel, useUi } from "../store.ts";
 import { DiffPane, openComposer } from "./DiffPane.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
 import { iconText } from "../test/iconText.ts";
@@ -619,6 +620,108 @@ describe("FolderDiff", () => {
     expect(useUi.getState().path).toBe("src/other.ts");
     expect(useUi.getState().dir).toBe("src");
     expect(sectionFor("src/other.ts").className).toContain("active");
+  });
+
+  /** A press of `label` in the strip of `path`'s line 8, as a mouse makes it: no mousedown (the
+   * gutter prevents it), and the strip is a portal, so the section hears nothing. */
+  const pressStrip = async (path: string, label: string): Promise<void> => {
+    const row = sectionFor(path).querySelector('tr[data-right-key="RIGHT:8"]')!;
+    fireEvent.pointerOver(row.querySelector("[data-action-host]")!);
+    const button = await screen.findByRole("button", { name: label });
+    fireEvent.pointerDown(button, { button: 0 });
+    fireEvent.pointerUp(button, { button: 0 });
+    fireEvent.click(button);
+  };
+
+  /** The line's number pressed, then the command its key and the palette run. */
+  const byCommand = (run: () => void) => async (): Promise<void> => {
+    const number = sectionFor("src/b.ts").querySelector('[data-line-key="RIGHT:8"]')!;
+    fireEvent.pointerDown(number, { button: 0 });
+    fireEvent.pointerUp(number, { button: 0 });
+    await act(async () => run());
+  };
+
+  it.each([
+    ["N", "New note on line 8", () => pressStrip("src/b.ts", "Note this line")],
+    ["+", "New comment on line R8", () => pressStrip("src/b.ts", "Comment on this line")],
+    ["the note command", "New note on line 8", byCommand(runLineNote)],
+    ["the comment command", "New comment on line R8", byCommand(runLineComment)],
+  ])(
+    "%s on a line of a file that is not selected opens its form there",
+    async (_how, title, press) => {
+      renderFolder({ files: ["src/a.ts", "src/b.ts"] });
+      await waitFor(() => expect(bodyOf("src/b.ts")).toBe("rows"));
+      keeperCalls.revealInPane.mockClear();
+      await press();
+      expect(sectionFor("src/b.ts").textContent).toContain(title);
+      expect(sectionFor("src/a.ts").textContent).not.toContain(title);
+      expect(useUi.getState().panels.panels[0]).toMatchObject({ path: "src/b.ts", dir: "" });
+      // The reader is at that line already: nothing scrolls to it.
+      expect(keeperCalls.revealInPane).not.toHaveBeenCalled();
+    },
+  );
+
+  /** `path`'s line 8 pressed by its number. */
+  const pressNumber = (path: string): void => {
+    const number = sectionFor(path).querySelector('[data-line-key="RIGHT:8"]')!;
+    fireEvent.pointerDown(number, { button: 0 });
+    fireEvent.pointerUp(number, { button: 0 });
+  };
+
+  it("an open note form never moves to the same line of another file", async () => {
+    renderFolder({ files: ["src/a.ts", "src/b.ts"] });
+    await waitFor(() => expect(bodyOf("src/b.ts")).toBe("rows"));
+    await pressStrip("src/a.ts", "Note this line");
+    const name = (): HTMLInputElement => screen.getByPlaceholderText("Name (required)");
+    fireEvent.change(name(), { target: { value: "mine" } });
+    pressNumber("src/b.ts");
+    // Its own file picked: it stays, with what was typed.
+    act(() => pickFile("src/a.ts"));
+    expect(sectionFor("src/a.ts").contains(name())).toBe(true);
+    expect(name().value).toBe("mine");
+    pressNumber("src/b.ts");
+    act(() => pickFile("src/b.ts"));
+    expect(document.querySelector("[data-note-form]")).toBeNull();
+    expect(useUi.getState().noteForm).toBeNull();
+  });
+
+  it("a line pressed in one file is not the focused one of another, split off after it", async () => {
+    renderFolder({ files: ["src/a.ts", "src/b.ts"] });
+    await waitFor(() => expect(bodyOf("src/b.ts")).toBe("rows"));
+    expect(useUi.getState().path).toBe("src/a.ts");
+    pressNumber("src/b.ts");
+    const { pr, panels } = useUi.getState();
+    expect(panels.panels[0]).toMatchObject({ path: "src/a.ts" });
+    await waitFor(() =>
+      expect(panelAnchors.get(`${pr!.locator}|${panels.active}`)).toMatchObject({
+        focusLine: "RIGHT:8",
+        focusedSectionPath: "src/b.ts",
+      }),
+    );
+    act(() => void openSplitPanel("src/a.ts"));
+    expect(useUi.getState().path).toBe("src/a.ts");
+    expect(useUi.getState().focusLine).not.toBe("RIGHT:8");
+  });
+
+  it("picking a file goes to its start, whatever was pressed in it before", async () => {
+    renderFolder({ files: ["src/a.ts", "src/b.ts"] });
+    await waitFor(() => expect(bodyOf("src/b.ts")).toBe("rows"));
+    const sentToB = (): void => {
+      const [call] = keeperCalls.revealInPane.mock.calls;
+      expect(call).toEqual([sectionFor("src/b.ts"), { block: "start" }]);
+      keeperCalls.revealInPane.mockClear();
+    };
+    // Its line's number pressed, then scrolled away: `path` is on it already.
+    const number = sectionFor("src/b.ts").querySelector('[data-line-key="RIGHT:8"]')!;
+    fireEvent.pointerDown(number, { button: 0 });
+    fireEvent.pointerUp(number, { button: 0 });
+    keeperCalls.revealInPane.mockClear();
+    act(() => pickFile("src/b.ts"));
+    sentToB();
+    // Picked once more: the reader may have scrolled away again.
+    act(() => pickFile("src/b.ts"));
+    sentToB();
+    expect(useUi.getState()).toMatchObject({ path: "src/b.ts", dir: "", focusLine: null });
   });
 
   it("ctrl-clicking a section's path title opens it as its own split panel, leaving this document's own active section untouched", () => {

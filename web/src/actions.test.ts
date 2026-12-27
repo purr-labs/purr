@@ -68,6 +68,7 @@ import {
   moveCommit,
   moveFile,
   offerUndo,
+  closeFolderView,
   openFolderView,
   OFFLINE_TOAST,
   refresh,
@@ -189,9 +190,11 @@ import {
   replyDraftKey,
   saveDraft,
   setActivePanel,
+  setActivePanelLocation,
   toast,
   useUi,
 } from "./store.ts";
+import { panelAnchors } from "./lib/panels.ts";
 
 /** The session as the app's readers see it: stored payload, its views, and pending review writes. */
 const readSession = (ref: PrRefPayload) => cachedSessionOf(queryClient, ref);
@@ -7867,6 +7870,76 @@ describe("switchScope location memory", () => {
     expect(useUi.getState().dir).toBe("src");
   });
 
+  it.each([
+    ["split", "turned on later"],
+    ["split", "open from the start"],
+    ["unified", "turned on later"],
+    ["unified", "open from the start"],
+  ] as const)(
+    "leaving folder view (%s, %s), a line read in another file is not focused",
+    (view, when) => {
+      useUi.setState({ view });
+      if (when === "turned on later") {
+        selectFile("src/four.ts");
+        openFolderView("src");
+      } else {
+        setActivePanelLocation("src/four.ts", "src");
+      }
+      const { pr, panels } = useUi.getState();
+      const memory = `${pr!.locator}|${panels.active}`;
+      const read = (sectionPath: string) => ({
+        focusLine: null,
+        focusedOffsetTop: null,
+        focusedInView: false,
+        focusedSectionPath: null,
+        visibleSectionPath: sectionPath,
+        sectionOffsetTop: -300,
+        anchors: [{ key: "RIGHT:97", sectionPath, offsetTop: 69 }],
+      });
+      try {
+        panelAnchors.set(memory, read("src/three.ts"));
+        useUi.setState({ focusLine: null });
+        closeFolderView();
+        expect(useUi.getState()).toMatchObject({ dir: null, path: "src/four.ts", focusLine: null });
+        openFolderView("src");
+        panelAnchors.set(memory, read("src/four.ts"));
+        useUi.setState({ focusLine: null });
+        closeFolderView();
+        expect(useUi.getState().focusLine).toBe("RIGHT:97");
+      } finally {
+        panelAnchors.delete(memory);
+      }
+    },
+  );
+
+  it("a split of another file does not take the line read in this one", () => {
+    selectFile("src/four.ts");
+    const { pr, panels } = useUi.getState();
+    const memory = `${pr!.locator}|${panels.active}`;
+    const read = {
+      focusLine: null,
+      focusedOffsetTop: null,
+      focusedInView: false,
+      focusedSectionPath: null,
+      anchors: [{ key: "RIGHT:97", sectionPath: null, offsetTop: 69 }],
+    };
+    try {
+      for (const place of [read, { ...read, focusLine: "RIGHT:97" }]) {
+        panelAnchors.set(memory, place);
+        setActivePanel(panels.active);
+        useUi.setState({ focusLine: null });
+        openSplitPanel("src/two.ts");
+        expect(useUi.getState().focusLine).toBeNull();
+        setActivePanel(panels.active);
+        useUi.setState({ focusLine: null });
+        openSplitPanel("src/four.ts");
+        expect(useUi.getState().focusLine).toBe("RIGHT:97");
+      }
+    } finally {
+      panelAnchors.delete(memory);
+    }
+  });
+
   it("selecting the scope you are already in changes nothing", () => {
     switchScope("aaaa11");
     selectFile("src/four.ts");
@@ -8543,7 +8616,7 @@ describe("switchScope and open composers", () => {
     openWithDraft("keep me");
     useUi.setState({
       focusLine: "RIGHT:7",
-      noteForm: { side: "RIGHT", line: 7 },
+      noteForm: { side: "RIGHT", line: 7, path: null },
       lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 7, head: 9 },
     });
     switchScope("head");

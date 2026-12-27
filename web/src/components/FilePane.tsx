@@ -14,7 +14,7 @@ import {
   openFolderView,
   openInSplit,
   resetFileReview,
-  selectFile,
+  pickFile,
   setReviewed,
 } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
@@ -838,13 +838,13 @@ export const FileList = (): ReactNode => {
           // middle-click below) opens the file in a new split panel instead.
           onClick={(event) => {
             if (isSplitClick(event)) openInSplit(file.path);
-            else selectFile(file.path);
+            else pickFile(file.path);
           }}
           onAuxClick={(event) => {
             if (isMiddleClick(event)) openInSplit(file.path);
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter") selectFile(file.path);
+            if (event.key === "Enter") pickFile(file.path);
             if (event.key === "F10" && event.shiftKey) {
               event.preventDefault();
               setRowMenu({ kind: "file", path: file.path, anchor: event.currentTarget });

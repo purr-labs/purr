@@ -1038,7 +1038,7 @@ import {
 } from "../lib/scope.ts";
 import { blameAgeBucket, exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
 import { LINE_BEFORE_NONE_TEXT } from "../lib/lineHistory.ts";
-import { activatePanel, setLocation, setActiveLocation } from "../lib/panels.ts";
+import { activePanelPath, activatePanel, setLocation, setActiveLocation } from "../lib/panels.ts";
 import { recordRender } from "../perfInstrumentation.ts";
 import {
   asHtmlElement,
@@ -4397,11 +4397,9 @@ export const openComposer = (
         dir = panel.dir;
       }
       lineSelection = null;
-    } else if (targetPath && state.path !== targetPath) {
-      if (state.dir !== null) {
-        panels = setActiveLocation(panels, targetPath, state.dir);
-        path = targetPath;
-      }
+    } else if (dir !== null && path !== null && activePanelPath(panels) !== path) {
+      // As in `openNoteForm`: the press on the line moved `path` alone.
+      panels = setActiveLocation(panels, path, dir);
     }
 
     const target: ComposerTarget =
@@ -5936,7 +5934,7 @@ const UnifiedRow = memo(function UnifiedRow({
           (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path);
     if (!panelMatches) return null;
     const anchored =
-      (nf.path === null || nf.path === undefined || nf.path === path) &&
+      nf.path === path &&
       ((rightAnchor !== null && nf.side === "RIGHT" && nf.line === rightAnchor) ||
         (leftAnchor !== null && nf.side === "LEFT" && nf.line === leftAnchor));
     return anchored ? nf : null;
@@ -10297,7 +10295,10 @@ const DiffViewport = ({
   const prevNavKeyRef = useRef(navKey);
   const prevPrefsRef = useRef(prefs);
   const prefsChange = displayPrefsChange(prevPrefsRef.current, prefs);
-  const focusSectionPath = dir === null ? null : path;
+  // `focusLine` is a line of the reader's file, which a press in another file of a folder moves
+  // without its panel.
+  const focusPath = useUi((state) => (active && dir !== null ? state.path : path));
+  const focusSectionPath = dir === null ? null : focusPath;
 
   const documentSlot = `${memoryKey}|${navKey}`;
   /** The document this pane is still to open on its first change. */

@@ -1057,7 +1057,7 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
     act(() => {
       useUi.setState({
         composer: { path: PATH, side: "RIGHT", line: 22 },
-        noteForm: { side: "RIGHT", line: 26 },
+        noteForm: { side: "RIGHT", line: 26, path: useUi.getState().path },
       });
     });
 

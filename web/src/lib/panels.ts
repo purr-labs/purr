@@ -301,6 +301,18 @@ export interface CapturedContext {
   anchors: VisibleAnchor[];
 }
 
+/**
+ * The first row of `path` that `place` names, by its key; null when it names none. The same number
+ * is another line in another file, so a row counts only for the file it was read in: its section's,
+ * or `shown`, the one file of a pane with no sections.
+ */
+export const placeRowIn = (
+  place: CapturedContext,
+  path: string,
+  shown: string | null,
+): string | null =>
+  place.anchors.find(({ sectionPath }) => (sectionPath ?? shown) === path)?.key ?? null;
+
 /** A `[data-section-path="…"]` prefix, CSS-escaped. */
 const sectionScope = (path: string): string => `[data-section-path="${cssEscape(path)}"]`;
 
@@ -877,7 +889,9 @@ export const copyPanelScrollMemory = (
   prRef: PrTab | null,
   sourcePanelId: string | null,
   targetPanelId: string,
-  targetPath?: string | null,
+  targetPath: string | null,
+  /** The file the source panel shows (in a folder, its active one). */
+  sourcePath: string | null,
 ): string | null => {
   const prKey = prRef ? prRef.locator : "none";
   const sourceMemoryKey = `${prKey}|${sourcePanelId ?? "main"}`;
@@ -915,18 +929,11 @@ export const copyPanelScrollMemory = (
   const saved = panelAnchors.get(sourceMemoryKey);
   if (saved) {
     panelAnchors.set(targetMemoryKey, saved);
-    if (saved.focusLine) {
-      if (!targetPath || !saved.focusedSectionPath || targetPath === saved.focusedSectionPath) {
-        return saved.focusLine;
-      }
+    if (targetPath === null) return null;
+    if (saved.focusLine && (saved.focusedSectionPath ?? sourcePath) === targetPath) {
+      return saved.focusLine;
     }
-    if (targetPath) {
-      const match = saved.anchors.find((a) => a.sectionPath === targetPath);
-      if (match) return match.key;
-    }
-    if (saved.anchors.length > 0) {
-      return saved.anchors[0]!.key;
-    }
+    return placeRowIn(saved, targetPath, sourcePath);
   }
   return null;
 };
