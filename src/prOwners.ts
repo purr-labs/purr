@@ -100,6 +100,8 @@ export interface HostOwners {
   holds(ref: PrRef): boolean;
   /** Releases the PR, as `PrOwners.release`. */
   release(ref: PrRef): Promise<void>;
+  /** This host's PRs being released, with those whose release failed: their locks are still held. */
+  releasing(): PrRef[];
   /** `PrOwners.onAcquire`, for this host's PRs. */
   onAcquire(listener: (ledger: Ledger, ref: PrRef) => void): () => void;
   /** `PrOwners.onRelease`, for this host's PRs. */
@@ -522,6 +524,10 @@ export const createPrOwners = ({
       leased: (ref) => leased(keyOf(ref)),
       holds: (ref) => held.has(keyOf(ref)),
       release: (ref) => release(keyOf(ref)),
+      releasing: () =>
+        [...held.values()].flatMap(({ change, releasing }) =>
+          releasing && change.kind === "github" && change.host === host ? [change.ref] : [],
+        ),
       onAcquire: (listener) =>
         addAcquireListener((ledger, _host, change) =>
           ifOurs(change, (ref) => listener(ledger, ref)),

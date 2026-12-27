@@ -302,6 +302,27 @@ void test("closeAll waits for every PR, also when one cannot be let go", async (
   );
 });
 
+void test("a PR that can't be let go stays among its own host's being released", async (t) => {
+  withStateDir(t);
+  const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
+  const github = owners.forHost("github.com");
+  const ghe = owners.forHost("ghe.example.com");
+  for (const host of [github, ghe]) await host.acquire("o/r", 1);
+  assert.deepEqual(github.releasing(), []);
+  const owner = store.ownerFileFor("o/r", 1, "github.com");
+  rmSync(owner);
+  mkdirSync(owner);
+  const ref = { owner: "o", repo: "r", number: 1 };
+
+  const stuck = github.release(ref);
+  assert.deepEqual(github.releasing(), [ref]);
+  await assert.rejects(stuck);
+  assert.deepEqual(github.releasing(), [ref]);
+  assert.deepEqual(ghe.releasing(), []);
+  await ghe.release(ref);
+  assert.deepEqual(ghe.releasing(), []);
+});
+
 void test("a presence update renews the leases of a window whose stream is not open", (t) => {
   withStateDir(t);
   let clock = 0;

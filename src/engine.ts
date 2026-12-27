@@ -212,7 +212,7 @@ import {
 } from "./mergeService.ts";
 import * as store from "./state.ts";
 import { storageRoot, isManagedCloneDir } from "./hostStorage.ts";
-import { cloneDirFor } from "./cloneLayout.ts";
+import { cloneDirFor, clonePlaces } from "./cloneLayout.ts";
 import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
@@ -2847,6 +2847,10 @@ export const createEngine = async (
       new Set([
         ...(sessions.openDirs?.() ?? []),
         ...protectedCacheDirs(sessions, host),
+        // A PR's session goes before its lock does, and the lock stays when letting go of it fails.
+        ...hostOwners
+          .releasing()
+          .flatMap(({ owner, repo }) => Object.values(clonePlaces({ host, owner, repo }))),
         ...(deepen?.activeDirs() ?? []),
       ]),
     // The downloads run under this host's accounts, so only its clones are theirs to describe.
