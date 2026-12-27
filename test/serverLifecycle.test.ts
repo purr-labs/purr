@@ -334,7 +334,9 @@ void test("closing releases every lock and leaves no timer or stream", async (t)
   });
   assert.equal(marked.status, 200, await marked.clone().text());
 
+  const stopMerges = t.mock.method(first.server.mergeOps, "stop");
   await first.close();
+  assert.equal(stopMerges.mock.callCount(), 1, "the merges left unsettled are followed no more");
   assert.ok(
     !gh.requests().some((request) => queryOf(request).includes("markFileAsViewed(")),
     "a push still waiting goes with the server",
@@ -350,6 +352,11 @@ void test("closing releases every lock and leaves no timer or stream", async (t)
   assert.deepEqual(started, [], "a closed server starts no timeout");
   assert.equal(timers.timeouts(), 0, "and has none left to fire");
   assert.equal(gh.requests().length, requestsAtClose, "a closed server asks GitHub for nothing");
+  // What the server's own scope holds, its listeners among it, went with it.
+  const authTold = t.mock.method(eventBroker, "publishAuthChanged");
+  await gh.account.switchUser("gho_hubot", { id: "U_hubot", login: "hubot" });
+  assert.equal(gh.account.identities().length, 2, "a second identity is stored");
+  assert.equal(authTold.mock.callCount(), 0, "a closed server hears of no account change");
 
   const second = await start(t, githubWithPr1(t, headOid));
   const reopened = await fetch(`${second.pr}/session`);
