@@ -34,10 +34,11 @@ describe("markdownBlocks", () => {
       "    const x = `string",
       "- one:\n\n      const xs = [1, 2",
       "- one:\n\n      f(**a\n\n  and so",
-      "- a **b\n- and so",
     ]) {
       expect(shown(text, false)).toEqual([text]);
     }
+    // Nor does a mark left open above it say what the last item is.
+    expect(shown("- a `b\n- see [the", false)).toEqual(["- a `b\n- see the"]);
   });
 
   it("says which block is still being written, also when none of it is shown", () => {
