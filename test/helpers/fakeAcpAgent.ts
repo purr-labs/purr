@@ -11,6 +11,7 @@ import {
   ndJsonStream,
   RequestError,
   type McpServer,
+  type SessionConfigOption,
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -26,6 +27,14 @@ export type FakeStart =
   | "held"
   /** It says both that it is in the mode `held` and that it is in another. */
   | "half-held"
+  /** It tells its models, `small` (its own setting) and `large`, and the efforts each has. */
+  | "options"
+  /** The same, but it keeps its own whatever it is told. */
+  | "options-ignored"
+  /** Setting an effort puts it back to `small`. */
+  | "effort-resets-model"
+  /** Its session is in the mode `held` until a model is set. */
+  | "choice-leaves-mode"
   | "other-protocol"
   | "no-tools"
   | "no-http"
@@ -50,7 +59,66 @@ const connectTools = async (server: McpServer | undefined): Promise<Client> => {
   return tools;
 };
 
+const EFFORTS: Readonly<Record<string, string[]>> = { small: ["low"], large: ["low", "high"] };
+
+/** What an agent with several models tells of itself, and what was set. */
+const createConfig = (start: FakeStart) => {
+  const now = { model: "small", effort: "low", mode: "held" };
+  const sets: string[] = [];
+  const nameOf = (value: string): string => value.charAt(0).toUpperCase() + value.slice(1);
+  const named = (values: readonly string[]) =>
+    values.map((value) => ({ value, name: nameOf(value) }));
+  const options = (): SessionConfigOption[] => [
+    ...(start === "choice-leaves-mode"
+      ? [
+          {
+            id: "agent",
+            name: "Agent",
+            category: "mode",
+            type: "select" as const,
+            currentValue: now.mode,
+            options: named(["held", "build"]),
+          },
+        ]
+      : []),
+    {
+      id: "which",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: now.model,
+      options: [{ group: "all", name: "All", options: named(["small", "large"]) }],
+    },
+    {
+      id: "thinking",
+      name: "Effort",
+      category: "thought_level",
+      type: "select",
+      currentValue: now.effort,
+      options: named(EFFORTS[now.model] ?? []),
+    },
+  ];
+  const useModel = (model: string): void => {
+    now.model = model;
+    if (!EFFORTS[model]?.includes(now.effort)) now.effort = "low";
+  };
+  const set = (id: string, value: string): SessionConfigOption[] => {
+    sets.push(`${id}=${value}`);
+    if (start === "options-ignored") return options();
+    if (id === "which") {
+      useModel(value);
+      if (start === "choice-leaves-mode") now.mode = "build";
+    } else {
+      now.effort = value;
+      if (start === "effort-resets-model") useModel("small");
+    }
+    return options();
+  };
+  return { now, sets, options, set, useModel };
+};
+
 const main = (start: FakeStart): void => {
+  const config = createConfig(start);
   if (start === "exits") process.exit(3);
   // purr's `SIGTERM` is no reason for this one to end.
   if (process.argv.includes("stubborn")) process.on("SIGTERM", () => {});
@@ -74,9 +142,13 @@ const main = (start: FakeStart): void => {
         if (start === "slow-tools") await sleep(100);
         tools = connected;
       };
-      if (start !== "no-tools") connecting = connect();
+      // None are given to one that is only looked at.
+      if (start !== "no-tools" && params.mcpServers.length > 0) connecting = connect();
       // oxlint-disable-next-line no-underscore-dangle -- the protocol's own name
       writeFileSync("session.json", JSON.stringify(params._meta ?? null));
+      if (/^(?:options|options-ignored|effort-resets-model|choice-leaves-mode)$/.test(start)) {
+        return { sessionId: "one", configOptions: config.options() };
+      }
       if (start !== "held" && start !== "half-held") return { sessionId: "one" };
       const option = { id: "agent", name: "Agent", category: "mode", type: "select" } as const;
       return {
@@ -86,6 +158,9 @@ const main = (start: FakeStart): void => {
           { ...option, currentValue: "held", options: [{ value: "held", name: "Held" }] },
         ],
       };
+    })
+    .onRequest(methods.agent.session.setConfigOption, ({ params }) => {
+      return { configOptions: config.set(params.configId, String(params.value)) };
     })
     .onNotification(methods.agent.session.cancel, () => cancelled.resolve())
     .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
@@ -146,6 +221,8 @@ const main = (start: FakeStart): void => {
               meta: JSON.parse(readFileSync("session.json", "utf8")),
               cwd: process.cwd(),
               prompts,
+              now: config.now,
+              sets: config.sets,
             }),
           );
           break;
@@ -183,6 +260,23 @@ const main = (start: FakeStart): void => {
           await sleep(50);
           break;
         }
+        case "change-model":
+          await say("Changing.");
+          config.useModel(detail);
+          await send({
+            sessionUpdate: "config_option_update",
+            configOptions: config.options(),
+          });
+          await sleep(50);
+          await say(" Changed.");
+          break;
+        case "change-model-later":
+          setTimeout(() => {
+            config.useModel(detail);
+            void send({ sessionUpdate: "config_option_update", configOptions: config.options() });
+          }, 50);
+          await say("Changing later.");
+          break;
         case "change-later":
           setTimeout(() => {
             void send({ sessionUpdate: "current_mode_update", currentModeId: detail });

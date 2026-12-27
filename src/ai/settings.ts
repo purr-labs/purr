@@ -368,7 +368,11 @@ export const createAiSettings = (
   const agentPath = (): Promise<string> =>
     (path ??= options.path?.() ?? programPath(options.desktop ?? false));
 
-  const agentOf = async (preset: AgentPreset, command: string): Promise<AiProvider> => {
+  const agentOf = async (
+    preset: AgentPreset,
+    command: string,
+    choice: Pick<AiAnswerer, "model" | "effort">,
+  ): Promise<AiProvider> => {
     const { agentProvider } = await import("./providers/acp.ts");
     const stands = (): boolean => {
       const settings = saved();
@@ -387,6 +391,7 @@ export const createAiSettings = (
       asksForTools: !isRestricted(preset, command),
       slowTools: preset.slowTools ?? false,
       idle,
+      ...choice,
     });
   };
 
@@ -401,7 +406,7 @@ export const createAiSettings = (
     if (!isAgent(provider)) return await vendorOf(provider, { model, effort }, settings);
     const preset = presetOf(provider);
     if (whyNotStart(settings, preset) !== null) return null;
-    return await agentOf(preset, commandOf(settings, preset));
+    return await agentOf(preset, commandOf(settings, preset), { model, effort });
   };
 
   const vendorOf = async (

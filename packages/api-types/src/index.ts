@@ -5850,6 +5850,22 @@ export interface AiAnswerer {
   effort: string | null;
 }
 
+/** A model or an effort to choose. */
+export interface AiOption {
+  id: string;
+  name: string;
+}
+
+/** `GET /api/ai/options?provider=&model=`: what there is to choose for a provider. */
+export interface AiOptionsPayload {
+  /** Empty for an agent that tells none. */
+  models: AiOption[];
+  /** Those of the model asked about; the provider's own when it was none, or one it has not. */
+  efforts: AiOption[];
+  /** The provider's own setting, by name, as far as it tells. */
+  own: { model: string | null; effort: string | null };
+}
+
 /** What is chosen for one provider: null for its own setting, and what is left out stays. */
 export interface AiChoice {
   /** Another one of an agent's puts its effort back to its own setting, unless that is given. */
