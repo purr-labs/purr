@@ -16,6 +16,7 @@ import {
   type AiAgentChange,
   type AiAgentId,
   type AiAnswerer,
+  type AiApiInfo,
   type AiApiEffort,
   type AiChoice,
   type AiChosenPayload,
@@ -98,11 +99,15 @@ const API_PROVIDERS: Readonly<Record<AiVendor, { name: string; models: string[] 
 /** How much thought a model over an API gives an answer, unless the user says. */
 const API_EFFORT: AiApiEffort = "medium";
 
+const nameOf = (id: AiProviderId): string =>
+  isAgent(id) ? presetOf(id).name : API_PROVIDERS[id].name;
+
 const VERSION = 2;
 
 /**
- * What is saved by id. Each entry is read by itself, once it is asked for: one this purr cannot
- * read, as a later one may write, counts as none here and stays in the file.
+ * What is saved by id. Each entry is read by itself, once it is asked for. One this purr cannot
+ * read, as a later one may write, stays in the file until the user sets it anew here, and what it
+ * is about is not used meanwhile: to take it for none would start or ask something else.
  */
 const byId = z.record(z.string(), z.unknown()).catch({});
 
@@ -150,24 +155,36 @@ const nothingSaved = (): Saved => ({
 const providerIn = ({ provider }: Saved): AiProviderId | null =>
   provider !== null && isProvider(provider) ? provider : null;
 
-const choiceIn = ({ choices }: Saved, id: AiProviderId): z.infer<typeof savedChoice> =>
-  savedChoice.safeParse(choices[id]).data ?? {};
+/** What is chosen for a provider; null when this purr cannot read it. */
+const choiceIn = ({ choices }: Saved, id: AiProviderId): z.infer<typeof savedChoice> | null =>
+  savedChoice.safeParse(choices[id] ?? {}).data ?? null;
 
-const agentIn = ({ agents }: Saved, id: AiAgentId): z.infer<typeof savedAgent> =>
-  savedAgent.safeParse(agents[id]).data ?? {};
+/** What is set of an agent; null when this purr cannot read it. */
+const agentIn = ({ agents }: Saved, id: AiAgentId): z.infer<typeof savedAgent> | null =>
+  savedAgent.safeParse(agents[id] ?? {}).data ?? null;
 
 /** The id of `vendor`'s key, when one is saved. */
 const keyIn = ({ keys }: Saved, vendor: AiVendor): string | undefined =>
   z.string().safeParse(keys[vendor]).data;
 
-const commandOf = (settings: Saved, { id, command }: AgentPreset): string =>
-  agentIn(settings, id).command ?? command;
+/** What starts the agent; empty when the user is to say. */
+const commandOf = (settings: Saved, { id, command }: AgentPreset): string => {
+  const agent = agentIn(settings, id);
+  return agent === null ? "" : (agent.command ?? command);
+};
 
 const isConfirmed = (settings: Saved, preset: AgentPreset): boolean =>
-  agentIn(settings, preset.id).confirmed === commandOf(settings, preset);
+  agentIn(settings, preset.id)?.confirmed === commandOf(settings, preset);
+
+const startsLater = ({ name }: AgentPreset): string =>
+  `A later version of purr set the command that starts ${name}. Set it again first.`;
+
+const choseLater = (id: AiProviderId): string =>
+  `A later version of purr chose the model for ${nameOf(id)}. Choose it again first.`;
 
 /** Why the agent may not be started as it is set; null when it may. */
 const whyNotStart = (settings: Saved, preset: AgentPreset): string | null => {
+  if (agentIn(settings, preset.id) === null) return startsLater(preset);
   const command = commandOf(settings, preset);
   if (command === "") return `Enter a command for ${preset.name} first.`;
   return isRestricted(preset, command) || isConfirmed(settings, preset)
@@ -197,10 +214,14 @@ const decode = (raw: unknown): Saved | "newer" => {
 
 /** What is saved of a choice once `change` is made to it. */
 const choiceAfter = (
+  settings: Saved,
   id: AiProviderId,
-  before: { model?: string | undefined; effort?: string | undefined },
   change: AiChoice,
 ): { model?: string; effort?: string } => {
+  const known = choiceIn(settings, id);
+  // An effort alone would leave out which model it is for.
+  if (known === null && change.model === undefined) throw new BadRequest(choseLater(id));
+  const before = known ?? {};
   const { model = before.model } = change;
   // Another model of an agent may not have the effort chosen for the one before.
   const kept = isAgent(id) && (model ?? undefined) !== before.model ? null : before.effort;
@@ -242,7 +263,8 @@ const agentAfter = (
   if (change.expected !== undefined && change.expected !== commandOf(settings, preset)) {
     throw new BadRequest(changedElsewhere("command"));
   }
-  const typed = change.command?.trim() ?? before.command ?? "";
+  if (before === null && change.command === undefined) throw new BadRequest(startsLater(preset));
+  const typed = change.command?.trim() ?? before?.command ?? "";
   if (typed.length > MAX_COMMAND_CHARS || wordsOf(typed) === null) {
     throw new BadRequest(
       "This is not a command: it has a quote that is not closed, or several lines.",
@@ -253,7 +275,7 @@ const agentAfter = (
   if (change.confirmed !== undefined && change.confirmed !== command) {
     throw new BadRequest("The command confirmed is not the one that is set.");
   }
-  const confirmed = change.confirmed ?? before.confirmed;
+  const confirmed = change.confirmed ?? before?.confirmed;
   return {
     ...(command === preset.command ? {} : { command }),
     ...(confirmed === undefined ? {} : { confirmed }),
@@ -314,9 +336,9 @@ export const createAiSettings = (
     return whyNotStart(settings, presetOf(provider)) === null ? provider : null;
   };
 
-  /** The provider with the model and effort chosen for it. */
+  /** The provider with the model and effort chosen for it, as far as this purr can read them. */
   const choiceOf = (settings: Saved, provider: AiProviderId): AiAnswerer => {
-    const { model = null, effort = null } = choiceIn(settings, provider);
+    const { model = null, effort = null } = choiceIn(settings, provider) ?? {};
     return { provider, model, effort };
   };
 
@@ -338,15 +360,19 @@ export const createAiSettings = (
       return named === undefined ? null : filled(named);
     }
     const provider = chosenOf(settings);
-    return provider && filled(choiceOf(settings, provider));
+    if (provider === null || choiceIn(settings, provider) === null) return null;
+    return filled(choiceOf(settings, provider));
   };
 
   /** Why `id` cannot be asked as `settings` are. */
   const whyNotAsk = (settings: Saved, id: AiProviderId): string | null => {
-    if (isAgent(id)) return whyNotStart(settings, presetOf(id));
-    return keyIn(settings, id) === undefined
-      ? `No API key is saved for ${API_PROVIDERS[id].name}.`
-      : null;
+    if (isAgent(id)) {
+      const problem = whyNotStart(settings, presetOf(id));
+      if (problem !== null) return problem;
+    } else if (keyIn(settings, id) === undefined) {
+      return `No API key is saved for ${API_PROVIDERS[id].name}.`;
+    }
+    return choiceIn(settings, id) === null ? choseLater(id) : null;
   };
 
   /** Runs `use` on the key store. The user asked for it, so one it refused before is asked again. */
@@ -488,8 +514,8 @@ export const createAiSettings = (
     });
   };
 
-  /** Why `id` cannot be asked for a page that shows `shown` of it; null when it can. */
-  const whyNotAsShown = (
+  /** Why a page that shows `shown` of `id` does not show what is set; null when it does. */
+  const whyNotShown = (
     settings: Saved,
     id: AiProviderId,
     shown: Partial<AiShown>,
@@ -499,14 +525,14 @@ export const createAiSettings = (
     for (const what of ["command", "model", "effort"] as const) {
       if (shown[what] !== undefined && shown[what] !== now[what]) return changedElsewhere(what);
     }
-    return whyNotAsk(settings, id);
+    return null;
   };
 
   return {
     chosen: () => {
       const id = answererOf(saved())?.provider;
       if (id === undefined) return null;
-      return { id, name: isAgent(id) ? presetOf(id).name : API_PROVIDERS[id].name };
+      return { id, name: nameOf(id) };
     },
     answerer: (feature) => answererOf(saved(), feature),
     whyNot: (id) =>
@@ -514,9 +540,9 @@ export const createAiSettings = (
     payload: async () => {
       const found = await agentPath();
       const settings = saved();
-      const choice = (id: AiProviderId): Pick<AiAnswerer, "model" | "effort"> => {
+      const choice = (id: AiProviderId): Pick<AiApiInfo, "model" | "effort" | "choiceKnown"> => {
         const { model, effort } = choiceOf(settings, id);
-        return { model, effort };
+        return { model, effort, choiceKnown: choiceIn(settings, id) !== null };
       };
       return {
         provider: chosenOf(settings),
@@ -571,7 +597,7 @@ export const createAiSettings = (
         }
         for (const id of providerId.options) {
           const change = choices[id];
-          if (change !== undefined) next.choices[id] = choiceAfter(id, choiceIn(next, id), change);
+          if (change !== undefined) next.choices[id] = choiceAfter(next, id, change);
         }
         // Nobody answers once the command that did is removed.
         const before = providerIn(settings);
@@ -585,6 +611,9 @@ export const createAiSettings = (
           if (problem !== null) throw new BadRequest(problem);
         } else if (provider && !isAgent(provider) && keyIn(next, provider) === undefined) {
           throw new BadRequest(`Save an API key for ${API_PROVIDERS[provider].name} first.`);
+        }
+        if (provider && choiceIn(next, provider) === null) {
+          throw new BadRequest(choseLater(provider));
         }
         file.set(next);
       });
@@ -601,7 +630,7 @@ export const createAiSettings = (
         const replaced = keyIn(settings, vendor);
         file.set({
           ...settings,
-          provider: providerIn(settings) ?? vendor,
+          provider: settings.provider ?? vendor,
           keys: { ...settings.keys, [vendor]: id },
           leftover: [...settings.leftover, ...(replaced === undefined ? [] : [replaced])],
         });
@@ -634,13 +663,16 @@ export const createAiSettings = (
         const own = { model: models[0]?.name ?? null, effort: effortName(API_EFFORT) };
         return { models, efforts, own };
       }
-      const problem = whyNotAsShown(settings, id, { command }) ?? choiceProblem(id, { model });
+      const problem =
+        whyNotShown(settings, id, { command }) ??
+        whyNotStart(settings, presetOf(id)) ??
+        choiceProblem(id, { model });
       if (command === null || problem !== null) throw new BadRequest(problem ?? "No command.");
       return await agentTells(presetOf(id), command, model, again);
     },
     test: async ({ provider: id, shown }) => {
       const settings = saved();
-      const problem = whyNotAsShown(settings, id, shown);
+      const problem = whyNotShown(settings, id, shown) ?? whyNotAsk(settings, id);
       if (problem !== null) return { ok: false, message: problem };
       const provider = await providerOf(filled(choiceOf(settings, id)), settings);
       if (provider !== null) return await tryProvider(provider);

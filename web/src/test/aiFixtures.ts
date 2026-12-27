@@ -35,6 +35,7 @@ export const makeAiSettings = (over: Partial<AiSettingsPayload> = {}): AiSetting
       confirmed: false,
       model: null,
       effort: null,
+      choiceKnown: true,
     })),
     ...AI_VENDORS.map((id) => ({
       kind: "api" as const,
@@ -43,6 +44,7 @@ export const makeAiSettings = (over: Partial<AiSettingsPayload> = {}): AiSetting
       keySet: false,
       model: null,
       effort: null,
+      choiceKnown: true,
       models: [`${id}-1`, `${id}-2`],
     })),
   ],

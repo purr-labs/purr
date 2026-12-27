@@ -411,9 +411,66 @@ void test("a provider only a later purr knows answers nothing here, and stays ch
   assert.equal((await one.payload()).provider, null);
   await one.update({ choices: { copilot: { effort: "low" } } });
   assert.equal(read().provider, "newer");
-  // To this purr nobody is chosen, so the first key chooses its own.
-  await one.setKey("anthropic", KEY);
+  // Saving a key chooses its provider only when nobody is.
+  for (const key of [KEY, OTHER]) await one.setKey("anthropic", key);
+  assert.equal(read().provider, "newer");
+  assert.equal(one.chosen(), null);
+  await one.update({ provider: "anthropic" });
   assert.equal(one.chosen()?.id, "anthropic");
+});
+
+void test("an agent a later purr set in a way of its own is not started with another command", async (t) => {
+  const { dir, settings, open } = setUp(t);
+  const file = join(dir, "ai.json");
+  const read = () => JSON.parse(readFileSync(file, "utf8"));
+  await settings.update({ provider: "copilot" });
+  const later = { command: "my-copilot", confirmed: { by: "newer" } };
+  writeFileSync(file, JSON.stringify({ ...read(), agents: { copilot: later } }));
+  const one = open();
+  assert.equal(one.chosen(), null);
+  assert.equal(one.answerer(), null);
+  const named = { provider: "copilot", model: null, effort: null } as const;
+  assert.equal(await one.provider(named), null);
+  assert.match(one.whyNot("copilot") ?? "", /later version of purr/);
+  const { command, defaultCommand, confirmed } = await agentOf(one, "copilot");
+  assert.deepEqual([command, confirmed], ["", false]);
+  assert.equal((await tryIt(one, "copilot")).ok, false);
+  await assert.rejects(optionsOf(one, "copilot"), /later version of purr/);
+  // Only a command given for it takes its place.
+  await one.update({ choices: { copilot: { effort: "low" } } });
+  const expected = { copilot: { expected: "" } };
+  await assert.rejects(one.update({ agents: expected }), /later version of purr/);
+  await assert.rejects(one.update({ provider: "copilot" }), /later version of purr/);
+  assert.deepEqual(read().agents.copilot, later);
+  await one.update({ agents: { copilot: { command: "" } } });
+  assert.equal((await agentOf(one, "copilot")).command, defaultCommand);
+  assert.equal(one.answerer()?.provider, "copilot");
+});
+
+void test("a model a later purr chose in a way of its own is not replaced by another", async (t) => {
+  const { dir, settings, open, requests } = setUp(t, { rounds: [{ text: "OK" }] });
+  const file = join(dir, "ai.json");
+  const read = () => JSON.parse(readFileSync(file, "utf8"));
+  await settings.setKey("anthropic", KEY);
+  const later = { model: { name: "newer" } };
+  writeFileSync(file, JSON.stringify({ ...read(), choices: { anthropic: later } }));
+  const one = open();
+  assert.equal(one.answerer(), null);
+  assert.equal((await apiOf(one)).providers[0]?.choiceKnown, false);
+  assert.match(one.whyNot("anthropic") ?? "", /later version of purr/);
+  assert.equal((await tryIt(one, "anthropic")).ok, false);
+  assert.equal(requests.length, 0);
+  // What there is to choose is still told, to choose anew from.
+  assert.ok((await optionsOf(one, "anthropic")).models.length > 0);
+  await one.setKey("openai", "sk-proj-0123456789012345");
+  // An effort alone does not say which model takes its place.
+  const effort = { choices: { anthropic: { effort: "low" } } };
+  await assert.rejects(one.update(effort), /later version of purr/);
+  await assert.rejects(one.update({ provider: "anthropic" }), /later version of purr/);
+  assert.deepEqual(read().choices.anthropic, later);
+  await one.update({ choices: { anthropic: { model: null, effort: null } } });
+  assert.equal(one.answerer()?.provider, "anthropic");
+  assert.equal((await apiOf(one)).providers[0]?.choiceKnown, true);
 });
 
 void test("a feature whose provider lost its key is not answered by another", async (t) => {

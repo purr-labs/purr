@@ -24,6 +24,7 @@ import {
   type AiKeyBody,
   type AiOptionsBody,
   type AiOptionsPayload,
+  type AiProviderId,
   type AiSettingsBody,
   type AiSettingsPayload,
   type AiStartBody,
@@ -149,10 +150,15 @@ export const useAiOptions = (asked: AiOptionsAsked): UseQueryResult<AiOptionsPay
  * Has the agent say again what there is to choose, as after an update of it. What it answers is
  * about what was asked, whatever is chosen by then; nothing it said before is trusted any more.
  */
-export const useLookAgain = (): UseMutationResult<AiOptionsPayload, Error, AiOptionsAsked> => {
+export const useLookAgain = (
+  provider: AiProviderId,
+  command: string | null,
+): UseMutationResult<AiOptionsPayload, Error, AiOptionsAsked> => {
   const client = useQueryClient();
   return useMutation({
     networkMode: "always",
+    // One after the other, also when the row was closed meanwhile: the last answer is the newest.
+    scope: { id: JSON.stringify(aiOptionsOfKey(provider, command)) },
     mutationFn: (asked) =>
       post<AiOptionsPayload>("/api/ai/options", { ...asked, again: true } satisfies AiOptionsBody),
     onSuccess: (options, asked) => {

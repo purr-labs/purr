@@ -5896,6 +5896,8 @@ export interface AiApiInfo {
   /** The model and effort chosen for it; null for purr's own choice. */
   model: string | null;
   effort: string | null;
+  /** False when a later purr chose them in a way this one cannot read: nothing is asked then. */
+  choiceKnown: boolean;
   /** Models to suggest, purr's own choice first; any other name may be typed. */
   models: string[];
 }
@@ -5905,7 +5907,7 @@ export interface AiAgentInfo {
   kind: "agent";
   id: AiAgentId;
   name: string;
-  /** What starts it: the user's, or else purr's own. */
+  /** What starts it: the user's, or else purr's own. Empty when only a later purr can read it. */
   command: string;
   /** purr's own; empty where the user has to say. */
   defaultCommand: string;
@@ -5923,6 +5925,8 @@ export interface AiAgentInfo {
   /** The model and effort chosen for it; null for the agent's own setting. */
   model: string | null;
   effort: string | null;
+  /** As an `AiApiInfo`'s. */
+  choiceKnown: boolean;
 }
 
 export type AiProviderInfo = AiApiInfo | AiAgentInfo;

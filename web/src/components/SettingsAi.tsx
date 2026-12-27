@@ -186,7 +186,7 @@ const AgentChoice = ({ info }: { info: AiAgentInfo }): ReactNode => {
   const { id, name, command, model, effort } = info;
   const asked = { provider: id, command, model };
   const { data, error, isFetching, isPlaceholderData, refetch } = useAiOptions(asked);
-  const again = useLookAgain();
+  const again = useLookAgain(id, command);
   const change = useChangeAiSettings();
   const pick = (choice: AiChoice): void =>
     change.mutate({
@@ -253,6 +253,31 @@ const AgentChoice = ({ info }: { info: AiAgentInfo }): ReactNode => {
   );
 };
 
+/** Instead of the model and effort where a later purr chose them in a way this one cannot read. */
+const LaterChoice = ({ info }: { info: AiProviderInfo }): ReactNode => {
+  const { id, name } = info;
+  const change = useChangeAiSettings();
+  const agents = info.kind === "agent" ? { agents: { [id]: { expected: info.command } } } : {};
+  const body = { choices: { [id]: { model: null, effort: null } }, ...agents };
+  return (
+    <>
+      <Text as="div" size="caption" tone="muted">
+        A later version of purr chose the model for {name}, in a way this one cannot read. {name}{" "}
+        does not answer here until you forget that choice.
+      </Text>
+      <div className={rowClass}>
+        <Button
+          disabled={change.isPending}
+          onClick={() => change.mutate({ kind: "settings", body })}
+        >
+          Forget that choice
+        </Button>
+      </div>
+      <Problem error={change.error} />
+    </>
+  );
+};
+
 /** The effort of a model over an API. */
 const ApiEffort = ({ info }: { info: AiApiInfo }): ReactNode => {
   const { data, error } = useAiOptions({ provider: info.id, command: null, model: null });
@@ -276,7 +301,7 @@ const ApiEffort = ({ info }: { info: AiApiInfo }): ReactNode => {
 
 const AgentDetail = ({ info, inUse }: { info: AiAgentInfo; inUse: boolean }): ReactNode => {
   const { id, name, command, defaultCommand, installed, restricted, checkedWith } = info;
-  const { model, effort } = info;
+  const { model, effort, choiceKnown } = info;
   const change = useChangeAiSettings();
   const [draft, setDraft] = useState(command);
   const field = useId();
@@ -305,6 +330,12 @@ const AgentDetail = ({ info, inUse }: { info: AiAgentInfo; inUse: boolean }): Re
           </Text>
         )}
       </div>
+      {command === "" && defaultCommand !== "" && (
+        <Text as="div" size="caption" tone="muted">
+          A later version of purr set this command, in a way this one cannot read. {name} does not
+          answer here until you set it again.
+        </Text>
+      )}
       {!installed && !edited && command !== "" && (
         <Text as="div" size="caption" tone="muted">
           purr did not find this on your computer.
@@ -328,11 +359,12 @@ const AgentDetail = ({ info, inUse }: { info: AiAgentInfo; inUse: boolean }): Re
           )}
         </Text>
       )}
-      {mayStart && installed && <AgentChoice info={info} />}
+      {!choiceKnown && command !== "" && <LaterChoice info={info} />}
+      {mayStart && installed && choiceKnown && <AgentChoice info={info} />}
       <div className={rowClass}>
         {mayStart ? (
           <>
-            {!inUse && (
+            {!inUse && choiceKnown && (
               <Button
                 variant="primary"
                 disabled={change.isPending || !installed}
@@ -346,7 +378,7 @@ const AgentDetail = ({ info, inUse }: { info: AiAgentInfo; inUse: boolean }): Re
                 Use {name}
               </Button>
             )}
-            {installed && <TryIt provider={id} shown={{ command, model, effort }} />}
+            {installed && choiceKnown && <TryIt provider={id} shown={{ command, model, effort }} />}
           </>
         ) : (
           <Button
@@ -404,7 +436,7 @@ const ApiDetail = ({
   inUse: boolean;
   keyStorage: AiSettingsPayload["keyStorage"];
 }): ReactNode => {
-  const { id, name, keySet, models } = info;
+  const { id, name, keySet, models, choiceKnown } = info;
   const model = info.model ?? models[0] ?? "";
   const change = useChangeAiSettings();
   const [draft, setDraft] = useState(model);
@@ -474,46 +506,53 @@ const ApiDetail = ({
           {name} bills you for what you ask.
         </Text>
       </form>
-      <form className={fieldClass} onSubmit={saveModel}>
-        <Text as="label" size="caption" htmlFor={modelField}>
-          Model
-        </Text>
-        <div className={rowClass}>
-          <TextInput
-            id={modelField}
-            list={modelList}
-            mono
-            noAutocorrect
-            value={draft}
-            placeholder={models[0]}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-          <datalist id={modelList}>
-            {models.map((suggested) => (
-              <option key={suggested} value={suggested} />
-            ))}
-          </datalist>
-          <Button type="submit" disabled={change.isPending || draft.trim() === model}>
-            Save model
-          </Button>
-        </div>
-      </form>
-      <ApiEffort info={info} />
+      {!choiceKnown && <LaterChoice info={info} />}
+      {choiceKnown && (
+        <>
+          <form className={fieldClass} onSubmit={saveModel}>
+            <Text as="label" size="caption" htmlFor={modelField}>
+              Model
+            </Text>
+            <div className={rowClass}>
+              <TextInput
+                id={modelField}
+                list={modelList}
+                mono
+                noAutocorrect
+                value={draft}
+                placeholder={models[0]}
+                onChange={(event) => setDraft(event.target.value)}
+              />
+              <datalist id={modelList}>
+                {models.map((suggested) => (
+                  <option key={suggested} value={suggested} />
+                ))}
+              </datalist>
+              <Button type="submit" disabled={change.isPending || draft.trim() === model}>
+                Save model
+              </Button>
+            </div>
+          </form>
+          <ApiEffort info={info} />
+        </>
+      )}
       {keySet && (
         <div className={rowClass}>
           {inUse ? (
             <TurnOff />
           ) : (
-            <Button
-              variant="primary"
-              disabled={change.isPending}
-              onClick={() => change.mutate({ kind: "settings", body: { provider: id } })}
-            >
-              Use {name}
-            </Button>
+            choiceKnown && (
+              <Button
+                variant="primary"
+                disabled={change.isPending}
+                onClick={() => change.mutate({ kind: "settings", body: { provider: id } })}
+              >
+                Use {name}
+              </Button>
+            )
           )}
           {/* What is tested is what is saved. */}
-          {draft.trim() === model && (
+          {choiceKnown && draft.trim() === model && (
             <TryIt
               provider={id}
               shown={{ command: null, model: info.model, effort: info.effort }}
@@ -527,9 +566,11 @@ const ApiDetail = ({
 };
 
 const stateOf = (info: AiProviderInfo, inUse: boolean): string => {
+  if (info.kind === "api" && !info.keySet) return "Needs an API key";
+  if (info.kind === "agent" && info.command === "") return "";
+  if (!info.choiceKnown) return "Needs a model";
   if (inUse) return "In use";
-  if (info.kind === "api") return info.keySet ? "Key saved" : "Needs an API key";
-  if (info.command === "") return "";
+  if (info.kind === "api") return "Key saved";
   return info.installed ? "Installed" : "Not found";
 };
 

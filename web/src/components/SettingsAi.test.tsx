@@ -561,6 +561,61 @@ describe("Settings → AI", () => {
     },
   );
 
+  it("asks again one after the other, whatever became of the row meanwhile", async () => {
+    const row = await open("claude-code");
+    const again = async (): Promise<void> =>
+      void fireEvent.click(await screen.findByRole("button", { name: "Look again" }));
+    const [first, second] = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
+    const telling = (name: string): Response =>
+      Response.json(makeAiOptions({ models: [{ id: name, name }] }));
+    await screen.findByRole("button", { name: "Look again" });
+    server.next("options", () => first.promise);
+    await again();
+    await waitFor(() => expect(server.of("POST", "options")).toHaveLength(2));
+    const head = within(row).getByRole("button", { name: /^claude-code/ });
+    fireEvent.click(head);
+    fireEvent.click(head);
+    await waitFor(() => expect(server.of("POST", "options")).toHaveLength(3));
+    await again();
+    server.next("options", () => second.promise);
+    await act(async () => first.resolve(telling("older")));
+    await waitFor(() => expect(server.of("POST", "options")).toHaveLength(4));
+    await act(async () => second.resolve(telling("newer")));
+    await waitFor(async () => expect(offered(await picker("Model"))).toContain("newer"));
+    expect(offered(await picker("Model"))).not.toContain("older");
+  });
+
+  it.each(["claude-code", "anthropic"])(
+    "says when a later purr chose for %s, and can choose anew",
+    async (name) => {
+      server.settings = having(name, { choiceKnown: false, keySet: true });
+      const row = await open(name);
+      expect(row.textContent).toContain("Needs a model");
+      expect(row.textContent).toContain("A later version of purr chose");
+      expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Use / })).toBeNull();
+      expect(screen.queryByLabelText("Model")).toBeNull();
+      server.settings = having(name, { keySet: true });
+      fireEvent.click(button("Forget that choice"));
+      await screen.findByRole("button", { name: "Test" });
+      expect(server.of("PUT", "settings")[0]?.body).toMatchObject({
+        choices: { [name]: { model: null, effort: null } },
+      });
+    },
+  );
+
+  it("says when a later purr set the command, and can set it anew", async () => {
+    server.settings = having("claude-code", { command: "", restricted: false });
+    const row = await open("claude-code");
+    expect(row.textContent).toContain("A later version of purr set this command");
+    expect(server.of("POST", "options")).toEqual([]);
+    fireEvent.click(button("Back to purr's own command"));
+    await waitFor(() => expect(server.of("PUT", "settings")).toHaveLength(1));
+    expect(server.of("PUT", "settings")[0]?.body).toEqual({
+      agents: { "claude-code": { command: "" } },
+    });
+  });
+
   it("trusts nothing an agent said before it was asked again", async () => {
     await open("claude-code");
     const model = await picker("Model");
