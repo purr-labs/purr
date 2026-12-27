@@ -67,7 +67,12 @@ import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
 import { GITHUB_PROVIDER, legacyKey, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
 import { identityKey, userIdOfKey } from "./providers/github/identityKeys.ts";
 import { NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
-import { OwnedElsewhereError, OwnerBudgetError, type PrOwners } from "./prOwners.ts";
+import {
+  OwnedElsewhereError,
+  OwnerBudgetError,
+  ReleaseFailedError,
+  type PrOwners,
+} from "./prOwners.ts";
 import type { ChangeServices } from "./changeServices.ts";
 import { noteIdRoute } from "./changeNotes.ts";
 import {
@@ -6004,7 +6009,7 @@ export const createEngine = async (
           if (adopted === "foreign") {
             throw new OutboxConflictError("cannot adopt entries that already have an owner");
           }
-          void runReplayFor(ctxOf(entry.session));
+          replayUnawaited(() => runReplayFor(ctxOf(entry.session)));
           return answerOutboxWrite(entry, ref, acknowledgeOutboxChange(entry, ref, true));
         }),
     },
@@ -6046,10 +6051,12 @@ export const createEngine = async (
             lease!.principal,
           );
           if (!requeued) throw new BadRequest("no matching outbox entries to requeue");
-          void runReplayFor(ctxOf(entry.session), {
-            repo: entry.session.repo,
-            number: entry.session.pr.number,
-          });
+          replayUnawaited(() =>
+            runReplayFor(ctxOf(entry.session), {
+              repo: entry.session.repo,
+              number: entry.session.pr.number,
+            }),
+          );
           return answerOutboxWrite(entry, ref, acknowledgeOutboxChange(entry, ref, true));
         }),
     },
@@ -7908,6 +7915,11 @@ export const createEngine = async (
       ) {
         return null;
       }
+      // Passed over: its comments stay queued, and the PRs after it are replayed all the same.
+      if (error instanceof ReleaseFailedError) {
+        console.error(`purr: replaying ${legacyKey(ref)}'s outbox failed`, error);
+        return null;
+      }
       throw error;
     } finally {
       const left = (replayClaims.get(key) ?? 1) - 1;
@@ -7927,8 +7939,19 @@ export const createEngine = async (
       // A tab that opened the PR meanwhile (a session, or one still building) keeps it.
       const opened = sessions.openRefs().some((other) => legacyKey(other) === legacyKey(ref));
       if (opened || ledger.admitted > 0 || hostOwners.leased(ref)) return;
-      void hostOwners.release(ref);
+      void hostOwners.release(ref).catch((error: unknown) => {
+        console.error(`purr: releasing ${legacyKey(ref)} failed`, error);
+      });
     };
+  };
+  /**
+   * Lets `replay` run with nobody waiting for it: what it fails with is logged with the host,
+   * since a rejection left to nobody ends the process, and every host's PRs with it.
+   */
+  const replayUnawaited = (replay: () => Promise<void>): void => {
+    void replay().catch((error: unknown) => {
+      console.error("purr: %s could not replay its queued comments", host, error);
+    });
   };
   const runReplayFor = async (ctx: IdentityContext, only?: { repo: string; number: number }) => {
     if (!connectivity.isOnline()) return;
@@ -8009,17 +8032,17 @@ export const createEngine = async (
     };
 
     triggerReplay = (ctx) => {
-      void runReplayFor(ctx);
+      replayUnawaited(() => runReplayFor(ctx));
     };
 
     unsubscribeReplay = connectivity.onTransition((online) => {
-      if (online) void runReplay();
+      if (online) replayUnawaited(runReplay);
     });
     // Entries left over from a previous run (the server was killed while
     // offline) replay on startup too — if GitHub is still unreachable, the
     // first dispatch fails, flips the tracker offline, and aborts cleanly.
     if (outbox.outboxCount(hostStateDir(), identities.signedIn) > 0) {
-      void runReplay();
+      replayUnawaited(runReplay);
     }
     if (reachRefresh) {
       // Last, once every hook it calls exists: it starts refreshing live contexts at once (and

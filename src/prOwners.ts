@@ -62,6 +62,16 @@ export class OwnerBudgetError extends Error {
   readonly code = "owner_budget";
 }
 
+/**
+ * A PR can't be let go (`cause`): its lock stays held until the process ends, and it can't be
+ * acquired again before that.
+ */
+export class ReleaseFailedError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 export interface PrOwnersOptions {
   /** How many PR locks the process holds at most. */
   budget?: number;
@@ -98,7 +108,7 @@ export interface HostOwners {
   leased(ref: PrRef): boolean;
   /** Whether this process holds the PR's lock now (closing included). */
   holds(ref: PrRef): boolean;
-  /** Releases the PR, as `PrOwners.release`. */
+  /** Releases the PR, as `PrOwners.release`: it rejects with `ReleaseFailedError` alone. */
   release(ref: PrRef): Promise<void>;
   /** This host's PRs being released, with those whose release failed: their locks are still held. */
   releasing(): PrRef[];
@@ -355,7 +365,7 @@ export const createPrOwners = ({
         held.delete(key);
       } catch (error) {
         entry.stuck = true;
-        throw error;
+        throw new ReleaseFailedError(error);
       }
     })();
     return entry.releasing;

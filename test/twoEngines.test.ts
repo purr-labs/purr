@@ -28,7 +28,7 @@ import { fingerprint } from "../src/account/fingerprints.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { HighlightService } from "../src/highlightService.ts";
 import { MoveService } from "../src/moveService.ts";
-import { loadOutbox } from "../src/outbox.ts";
+import { loadOutbox, outboxCount } from "../src/outbox.ts";
 import { tryLock } from "../src/prLock.ts";
 import { pollerOf } from "../src/server.ts";
 import { storageRoot } from "../src/hostStorage.ts";
@@ -924,6 +924,143 @@ inBothOrders("every file is one host's, or known to be the install's", async (tw
   assert.deepEqual(known("cache", ["repos", "sessions"]), []);
 });
 
+// A PR that can't be let go, and what replays ----------------------------------------------------
+
+/** Makes the release of `host`'s PR `number` fail: its owner file can't be removed any more. */
+const jam = (two: TwoEngines, host: Host, number = 1): void => {
+  const owner = two.fileOf(host, ".owner.json").replace("__1.", `__${number}.`);
+  rmSync(owner, { force: true });
+  mkdirSync(owner);
+};
+
+/** The rejections nothing handles from now on, each of which would end purr. */
+const unhandledIn = (t: TestContext): unknown[] => {
+  const seen: unknown[] = [];
+  const note = (error: unknown): void => void seen.push(error);
+  process.on("unhandledRejection", note);
+  t.after(() => void process.off("unhandledRejection", note));
+  return seen;
+};
+
+/** The comments `gh` was sent, each PR's by its text. */
+const commentsSent = (gh: FakeGitHub): string[] =>
+  gh
+    .requests()
+    .map(queryOf)
+    .filter((query) => query.includes("addComment("))
+    .map((query) => /queued on #\d/.exec(query)?.[0] ?? query);
+
+/** Checks that `host`'s PR is read and written to as ever. */
+const stillWorks = async (two: TwoEngines, host: Host): Promise<void> => {
+  const before = writesOf(two.gh[host]).length;
+  await sessionOn(two, host);
+  await jsonOf(send(two, host, "review/conversation", { body: "still here" }));
+  assert.deepEqual(writesOf(two.gh[host]).slice(before), ["addComment"]);
+};
+
+for (const host of HOSTS) {
+  const other = otherThan(host);
+  inBothOrders(
+    `a PR of ${host} that can't be let go keeps its queued comment, and stops no other's`,
+    async (two, t) => {
+      const unhandled = unhandledIn(t);
+      await two.open();
+      for (const each of HOSTS) acceptWrites(two.gh[each]);
+      await sessionOn(two, host, 2);
+      goOffline(two.gh[host]);
+      for (const number of [1, 2]) {
+        const body = `queued on #${number}`;
+        await jsonOf(send(two, host, "review/conversation", { body }, { number }));
+      }
+      const logged = t.mock.method(console, "error", () => {});
+      jam(two, host);
+      await assert.rejects(two.owners.forHost(host).release(SMOKE));
+      const state = storageRoot("state", host);
+      const waiting = loadOutbox("octo/smoke", 1, state);
+      assert.equal(waiting?.entries.length, 1);
+
+      for (const reconnects of [1, 2]) {
+        goOnline(two.gh[host]);
+        await eventually(() => logged.mock.calls.length === reconnects, "the PR passed over");
+        await eventually(() => loadOutbox("octo/smoke", 2, state) === null, "the other PR's queue");
+        await two.gh[host].idle();
+        assert.deepEqual(commentsSent(two.gh[host]), ["queued on #2"]);
+        assert.deepEqual(loadOutbox("octo/smoke", 1, state), waiting, "still queued, as it was");
+        assert.equal(
+          outboxCount(state, two.gh[host].identities.signedIn),
+          1,
+          "and counted as waiting",
+        );
+        goOffline(two.gh[host]);
+      }
+      assert.deepEqual(
+        logged.mock.calls.map(({ arguments: [line] }): unknown => line),
+        Array.from({ length: 2 }, () => "purr: replaying octo/smoke#1's outbox failed"),
+      );
+      logged.mock.restore();
+      await stillWorks(two, other);
+      assert.deepEqual(unhandled, []);
+      goOnline(two.gh[host]);
+    },
+  );
+
+  inBothOrders(
+    `a PR of ${host} that can't be let go after its replay was posted to once`,
+    async (two, t) => {
+      const unhandled = unhandledIn(t);
+      await two.open();
+      for (const each of HOSTS) acceptWrites(two.gh[each]);
+      goOffline(two.gh[host]);
+      await jsonOf(send(two, host, "review/conversation", { body: "queued on #1" }));
+      await two.owners.forHost(host).release(SMOKE);
+      const posting = two.gh[host].respondWhenGated(
+        "addComment(",
+        answered({ addComment: { commentEdge: { node: { id: "IC_late" } } } }),
+      );
+      goOnline(two.gh[host]);
+      await posting.reached();
+      const logged = t.mock.method(console, "error", () => {});
+      jam(two, host);
+      posting.release();
+      await eventually(() => logged.mock.calls.length > 0, "the failed release");
+
+      goOffline(two.gh[host]);
+      goOnline(two.gh[host]);
+      await two.gh[host].idle();
+      await stillWorks(two, other);
+      assert.deepEqual(commentsSent(two.gh[host]), ["queued on #1"]);
+      assert.equal(loadOutbox("octo/smoke", 1, storageRoot("state", host)), null);
+      assert.deepEqual(
+        logged.mock.calls.map(({ arguments: [line] }): unknown => line),
+        ["purr: releasing octo/smoke#1 failed"],
+      );
+      assert.deepEqual(unhandled, []);
+    },
+  );
+
+  inBothOrders(`a replay on ${host} that fails is told, and ends nothing`, async (two, t) => {
+    const unhandled = unhandledIn(t);
+    await two.open();
+    for (const each of HOSTS) acceptWrites(two.gh[each]);
+    goOffline(two.gh[host]);
+    await jsonOf(send(two, host, "review/conversation", { body: "queued on #1" }));
+    await two.owners.forHost(host).release(SMOKE);
+    // Its lock can't even be asked for: not a PR that another process owns, nor one held here.
+    rmSync(two.fileOf(host, ".lock"));
+    mkdirSync(two.fileOf(host, ".lock"));
+    const logged = t.mock.method(console, "error", () => {});
+    goOnline(two.gh[host]);
+    await eventually(() => logged.mock.calls.length > 0, "the failed replay");
+    await stillWorks(two, other);
+    assert.deepEqual(
+      logged.mock.calls.map(({ arguments: [line, of] }): unknown => [line, of]),
+      [["purr: %s could not replay its queued comments", host]],
+    );
+    assert.deepEqual(unhandled, []);
+    assert.equal(outboxCount(storageRoot("state", host), two.gh[host].identities.signedIn), 1);
+  });
+}
+
 // Closing ----------------------------------------------------------------------------------------
 
 /** Whether each host's lock of the PR can be taken now, by a process that would open it next. */
@@ -979,9 +1116,7 @@ for (const host of HOSTS) {
   inBothOrders(`a PR of ${host} that can't be let go keeps none of the other's`, async (two, t) => {
     await two.open();
     const logged = t.mock.method(console, "error", () => {});
-    const owner = two.fileOf(host, ".owner.json");
-    rmSync(owner);
-    mkdirSync(owner);
+    jam(two, host);
     // The other's PR is let go last: work of its own is still to end as the server closes.
     const worked = two.owners.forHost(other).get("octo/smoke", 1)?.admit();
     assert.ok(worked);
