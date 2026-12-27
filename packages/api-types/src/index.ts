@@ -4317,6 +4317,11 @@ export interface MergeOperationView {
   layersUnavailable?: true;
   /** The last attempt to observe a pending op could not reach GitHub. */
   observation?: "unavailable";
+  /**
+   * An old, unfinished merge whose record does not say which server it was on: shown on every
+   * server's PR of this name, never asked about, and dismissed on all of them at once.
+   */
+  serverUnknown?: true;
   acked: boolean;
 }
 

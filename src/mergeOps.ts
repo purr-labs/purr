@@ -510,6 +510,7 @@ export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationR
     .at(-1);
 
   let state: MergeOperationRead["state"];
+  let serverUnknown = false;
   let result: MergeOperationView["result"];
   let observation: MergeOperationView["observation"];
   if (terminal) {
@@ -541,6 +542,12 @@ export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationR
     state = "pending";
     if (latestNonTerminal?.kind === "error" && latestNonTerminal.error === "transport")
       observation = "unavailable";
+  }
+  // No server can be asked how it ended: another host's PR of the same name says nothing of it.
+  if (!files.hostKnown && !TERMINAL.has(state)) {
+    state = "outcome_unknown";
+    observation = undefined;
+    serverUnknown = true;
   }
 
   const goodLayers = files.layers
@@ -576,6 +583,7 @@ export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationR
     layers: goodLayers?.layers ?? null,
     ...(layersUnavailable && { layersUnavailable: true as const }),
     ...(observation !== undefined && { observation }),
+    ...(serverUnknown && { serverUnknown: true as const }),
     acked: files.ackedAt !== null,
   };
   const revision = createHash("sha256")
@@ -593,5 +601,10 @@ export const isBlockingForAdmission = (
   return null;
 };
 
+/**
+ * Whether an op is shown: until a while after its dismissal, and never a finished one of unknown
+ * host, which may have been of another host's PR.
+ */
 export const isReadable = (files: MergeOpFiles, now: number): boolean =>
-  files.ackedAt === null || now - Date.parse(files.ackedAt) <= MERGE_OP_RETENTION_MS;
+  (files.ackedAt === null || now - Date.parse(files.ackedAt) <= MERGE_OP_RETENTION_MS) &&
+  (files.hostKnown || !TERMINAL.has(deriveMergeOp(files, now).state));

@@ -17,6 +17,8 @@ export interface SettleDeps {
   invalidate: (locator: string) => void;
   /** The box only (pending revisions). */
   invalidateBox: (locator: string) => void;
+  /** The merge records only, which purr reads from its own disk. */
+  invalidateOperations: (locator: string) => void;
   toast: (op: MergeOperationView) => void;
   ack: (op: MergeOperationView) => Promise<void>;
 }
@@ -39,6 +41,9 @@ const defaultDeps = (): SettleDeps => ({
   },
   invalidateBox: (ref) => {
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(ref) });
+    void queryClient.invalidateQueries({ queryKey: mergeOperationsKey(ref) });
+  },
+  invalidateOperations: (ref) => {
     void queryClient.invalidateQueries({ queryKey: mergeOperationsKey(ref) });
   },
   toast: (op) => {
@@ -96,6 +101,16 @@ export const settleMergeOperation = (
 ): void => {
   const deps = isSettleDeps(depsOrOptions) ? depsOrOptions : (depsOrOptions?.deps ?? defaultDeps());
 
+  if (op.serverUnknown) {
+    // It says nothing about this PR, so nothing is asked of the PR's server because it is
+    // there. A change to one already seen is its dismissal: the box may offer a merge again.
+    const seen = b.lastRevision.get(op.opId);
+    if (seen === op.revision) return;
+    b.lastRevision.set(op.opId, op.revision);
+    if (seen === undefined) deps.invalidateOperations(op.locator);
+    else deps.invalidateBox(op.locator);
+    return;
+  }
   if (!SETTLES.has(op.state)) {
     deps.invalidateBox(op.locator);
     return;

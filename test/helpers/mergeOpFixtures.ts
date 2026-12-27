@@ -9,7 +9,9 @@ export const storeIn = (stateDir: string, options?: MergeOpStoreOptions) =>
 export const T0 = Date.parse("2026-10-05T12:00:00Z");
 export const iso = (ms: number): string => new Date(ms).toISOString();
 export const SHA = "a".repeat(40);
+/** A claim as purr writes it on github.com. */
 export const claim = (over: Record<string, unknown> = {}) => ({
+  host: "github.com",
   pid: process.pid,
   startedAt: iso(T0),
   submitDeadline: iso(T0 + 150_000),

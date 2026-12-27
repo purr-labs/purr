@@ -129,6 +129,7 @@ void test("POST .../merge/rebase-stack 409s in_flight when admitStart refuses on
   const opId = store.newOpId();
   const nowStr = new Date().toISOString();
   await store.writeClaim("octo/smoke#2", opId, {
+    host: "github.com",
     pid: 1,
     startedAt: nowStr,
     submitDeadline: new Date(Date.now() + 150_000).toISOString(),

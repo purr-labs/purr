@@ -433,6 +433,29 @@ void test("browse: the first page is re-read after an own merge settles", async 
   assert.equal(res2.rows[0]?.number, 1);
 });
 
+void test("browse: an own merge of unknown server does not re-read the first page", async (t) => {
+  const stateDir = useTempStateDir(t);
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
+  gh.respondAlways(
+    "viewer { id login }",
+    JSON.stringify({ data: { viewer: { id: "U_octocat", login: "octocat" } } }),
+  );
+  gh.respondAlways("search(query:$q", searchResponse([prNode(1)]));
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+  await fetch(`${base}/api/prs/browse`);
+
+  const opStore = storeIn(stateDir);
+  const opId = opStore.newOpId();
+  await opStore.writeClaim("faux-org/demo#1", opId, claim({ host: undefined }));
+  await server.mergeOps.publishChanged("faux-org/demo#1");
+
+  const again = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  assert.equal(again.rows[0]?.number, 1);
+  assert.equal(getSearchCalls(gh).length, 1, "it says nothing about this host's pull requests");
+});
+
 void test("browse: repeated signed-out reads in same generation are never cached", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   withHealthyBudget(t, gh);

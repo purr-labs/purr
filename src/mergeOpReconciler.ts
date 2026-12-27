@@ -176,6 +176,7 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
     const files = await findOp(prKey, opId);
     const uuid = files?.submitted?.uuid;
     if (files === undefined || uuid === undefined || !currency.check()) return;
+    if (!files.hostKnown) return; // this host may not be the one it was on
     const { owner, repo, number } = refOfPrKey(prKey);
     const observedAt = new Date(now()).toISOString();
     let candidate: MergeOpObservation;
@@ -257,6 +258,7 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
     if (!currency.check()) return;
     const files = await findOp(prKey, opId);
     if (files === undefined || !files.claim.stacked || !currency.check()) return;
+    if (!files.hostKnown) return; // as in `observeOnce`
     const view = deriveMergeOp(files, now());
     // Only a definitive outcome is enriched: layer reads taken while the
     // outcome is unknown must never stick to it.

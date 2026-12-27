@@ -218,6 +218,7 @@ void test("merge operation observations for a bound PR are read as its identity"
   const opId = store.newOpId();
   const now = new Date().toISOString();
   await store.writeClaim("octo/smoke#2", opId, {
+    host: "github.com",
     pid: 1,
     startedAt: now,
     submitDeadline: new Date(Date.now() + 150_000).toISOString(),

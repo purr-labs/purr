@@ -8215,8 +8215,14 @@ export const startServer = async ({
     },
     publish: (view) => {
       eventBroker.broadcast("merge-operation", { ...view, host: account.host().host });
-      // A settled own merge decides any MERGED transition the poller is holding.
-      if (view.origin === "ours" && view.state !== "submitting" && view.state !== "pending") {
+      // A settled own merge decides any MERGED transition the poller is holding. One of unknown
+      // server decides nothing here: it may not have been this host's.
+      if (
+        view.origin === "ours" &&
+        view.state !== "submitting" &&
+        view.state !== "pending" &&
+        !view.serverUnknown
+      ) {
         poller.releaseMerged(
           refOfPrKey(view.prKey),
           view.opId,

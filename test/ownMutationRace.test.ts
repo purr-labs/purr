@@ -588,6 +588,7 @@ void test("restart: a running own merge found in the records holds the poll's ME
   const opId = store.newOpId();
   const now = new Date().toISOString();
   await store.writeClaim("octo/smoke#1", opId, {
+    host: "github.com",
     pid: 1,
     startedAt: now,
     submitDeadline: new Date(Date.now() + 150_000).toISOString(),

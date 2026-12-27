@@ -519,6 +519,7 @@ void test("admission: another process's pending merge is in_flight; unreadable r
   const opId = store.newOpId();
   const now = new Date().toISOString();
   await store.writeClaim("octo/smoke#1", opId, {
+    host: "github.com",
     pid: 1,
     startedAt: now,
     submitDeadline: new Date(Date.now() + 150_000).toISOString(),
@@ -618,15 +619,20 @@ void test("the request answers by its own deadline even while the observation it
 
 /* -------------------------- operations without a session, acks, auto-merge (§3.6) */
 
-/** A pending or unknown op written as another process would, for `octo/smoke#1`. */
+/**
+ * A pending or unknown op written as another process would, for `octo/smoke#1`. Without `host`
+ * it is as an older purr left it: nothing says which server the merge was on.
+ */
 const writeForeignOp = async (
   headOid: string,
   outcome: "accepted" | "indeterminate",
+  host?: string,
 ): Promise<string> => {
   const store = fixtureStore();
   const opId = store.newOpId();
   const now = new Date().toISOString();
   await store.writeClaim("octo/smoke#1", opId, {
+    ...(host !== undefined && { host }),
     pid: 1,
     startedAt: now,
     submitDeadline: new Date(Date.now() + 150_000).toISOString(),
@@ -686,8 +692,8 @@ void test("GET merge returns persisted operations with box:null on a cold server
   assert.equal(read.box, null);
   assert.ok(read.boxError, "why there is no box");
   assert.deepEqual(
-    read.operations.map((op) => [op.opId, op.state]),
-    [[opId, "outcome_unknown"]],
+    read.operations.map((op) => [op.opId, op.state, op.serverUnknown]),
+    [[opId, "outcome_unknown", true]],
   );
   const ack = await postJson(
     `${pr}/merge/ack`,
@@ -805,6 +811,21 @@ void test("an ack with the current revision acknowledges; a stale revision is a 
   assert.equal(read.operations[0]?.acked, true);
 });
 
+void test("a merge refused for one of unknown server names no server to check it on", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  const opId = await writeForeignOp(headOid, "accepted");
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  const refused = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(refused.status, 409);
+  const body = await json<{ code: string; error: string; operation: MergeOperationView }>(refused);
+  assert.deepEqual(
+    [body.code, body.operation.opId, body.operation.serverUnknown],
+    ["outcome_unknown", opId, true],
+  );
+  assert.equal(body.error, "an earlier merge's outcome is unknown — dismiss it first");
+  noSubmission(gh);
+});
+
 void test("dismissing an unknown outcome restores the start actions while its record is retained", async (t) => {
   const { pr, headOid, gh } = await openFixture(t);
   const opId = await writeForeignOp(headOid, "indeterminate");
@@ -843,7 +864,7 @@ void test("enable-auto: pin checked, refused while another merge runs, merge_whe
   assert.equal(ready.status, 409);
   assert.equal((await json<{ code: string }>(ready)).code, "action_not_offered");
 
-  await writeForeignOp(headOid, "accepted");
+  await writeForeignOp(headOid, "accepted", "github.com");
   gh.respondWhen(
     "viewerMergeHeadlineText",
     boxJson(headOid, { pr: { mergeStateStatus: "BLOCKED" } }),

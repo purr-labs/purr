@@ -579,6 +579,7 @@ void test("mergeOpReconciler: resolve failure records not_found observation, mis
 
   // Write claim with empty mergeSet (no matching entry)
   await store.writeClaim(prKey, opId, {
+    host: "github.com",
     pid: process.pid,
     startedAt: new Date().toISOString(),
     submitDeadline: new Date(Date.now() + 60000).toISOString(),
@@ -635,6 +636,7 @@ void test("mergeOpReconciler: resolve failure records not_found observation, mis
   // Now write claim with valid mergeSet entry
   const opId2 = store.newOpId();
   await store.writeClaim(prKey, opId2, {
+    host: "github.com",
     pid: process.pid,
     startedAt: new Date().toISOString(),
     submitDeadline: new Date(Date.now() + 60000).toISOString(),

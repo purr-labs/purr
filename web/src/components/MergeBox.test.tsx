@@ -39,7 +39,14 @@ import {
   restingMergeUi,
 } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
-import { checksKey, mergeBoxKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
+import {
+  checksKey,
+  mergeBoxKey,
+  mergeOperationsKey,
+  reviewKey,
+  sessionKey,
+  statusKey,
+} from "../queries.ts";
 import { useUi } from "../store.ts";
 import { setPrDraft } from "../actions.ts";
 
@@ -1072,6 +1079,35 @@ describe("offers, bypass consent and operation notices", () => {
     );
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /merge/i })).toBeNull();
+  });
+
+  it("shows one of unknown server with Dismiss, no link, and re-reads nothing from the host", async () => {
+    const operation = makeMergeOperation({
+      opId: "op-unknown-server",
+      state: "outcome_unknown",
+      result: undefined,
+      url: "https://ghe.example/octo/purr/pull/7",
+      serverUnknown: true,
+    });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    try {
+      renderRead({
+        box: makeMergeBox({ startActions: [] }),
+        boxError: null,
+        operations: [operation],
+      });
+      expect(screen.getByRole("alert").textContent).toContain(
+        "purr doesn't know which server this merge was on",
+      );
+      expect(screen.queryByRole("link")).toBeNull();
+      expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+      await waitFor(() => expect(invalidate).toHaveBeenCalled());
+      expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
+        mergeOperationsKey(fixtureRef),
+      ]);
+    } finally {
+      invalidate.mockRestore();
+    }
   });
 
   it("an empty stored PR URL does not suppress the link built on the web origin", () => {
