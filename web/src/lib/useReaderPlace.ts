@@ -959,8 +959,9 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         const scrollTop = stateRef.current.heldTop ?? container.current?.scrollTop ?? 0;
         dispatchRef.current({ kind: "hold", windowMs, scrollTop });
       };
-      // The loop would align again before the observer sees the new height. A restore needs it.
-      if (restoreRef.current === null) stopLoop();
+      // The loop would align again before the observer sees the new height. A restore needs it, and
+      // so do changed rows: the dock may be pressed and never move.
+      if (restoreRef.current === null && !stateRef.current.session?.withRows) stopLoop();
       // A scroll whose event is still to come is from before this change.
       const top = container.current?.scrollTop ?? null;
       if (top !== null && lastTopRef.current !== null && top !== lastTopRef.current) {

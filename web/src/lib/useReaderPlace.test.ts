@@ -940,6 +940,19 @@ describe("useReaderPlace", () => {
         },
       );
 
+      it("holds the lines when the dock's divider is pressed and never moved", () => {
+        useUi.setState({ focusLine: "RIGHT:52", activeCommit: null });
+        const { result, view, topOf, dockTo } = layOut(1000);
+        act(() => result.current.hold(LAYOUT_CORRECTION_MS));
+        pushOn(result);
+        act(() => void result.current.begin(LAYOUT_CORRECTION_MS));
+        later();
+        expect(topOf(53)).toBe(40);
+        dockTo(300);
+        later();
+        expect(view.top).toBe(1020);
+      });
+
       it("holds the lines through every move of a drag", () => {
         const { result, view, topOf, resizeTo } = layOut(1000);
         const drag = result.current.begin(LAYOUT_CORRECTION_MS);
