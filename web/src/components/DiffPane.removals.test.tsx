@@ -432,6 +432,8 @@ const pushTookLine = async (): Promise<void> => {
   await frames(8);
 };
 
+/** What Shift+R says once a push took its target. */
+const LOST = "A push changed what you were on. Click a line first";
 /** Shift+R. */
 const shortcut = async (): Promise<void> => {
   await act(async () => void toggleCurrentHunkReviewed());
@@ -1199,7 +1201,7 @@ describe("ticking", () => {
       await pushTookLine();
       await shortcut();
       expect(writes).toEqual([]);
-      expect(useUi.getState().toast?.message).toBe("That line is gone. Click another first");
+      expect(useUi.getState().toast?.message).toBe(LOST);
       act(() => focusOn("RIGHT", 15, PATH));
       await shortcut();
       expect(writes).toHaveLength(1);
@@ -1224,6 +1226,28 @@ describe("ticking", () => {
       await shortcut();
       expect(writes).toEqual([]);
     });
+
+    it.each(["session", "push"])(
+      "a line of an open removal is let go once another removal joins its spot: %s",
+      async (comes) => {
+        const a = removal("a", 4, above(62));
+        await openHere([a], noneMarked, diffAt(false));
+        await click(heads()[0]!);
+        await click(pane.querySelectorAll("tr[data-removed-line]")[1]!);
+        expect(useUi.getState()).toMatchObject({ lineSelection: null });
+        expect(useUi.getState().focusLine).toContain("REMOVED:a@");
+        items = [a, removal("b", 4, above(62))];
+        if (comes === "push") await pushTookLine();
+        else {
+          act(() => void client.setQueryData(sessionKey(fixtureRef), sessionWith(items)));
+          await frames(3);
+        }
+        expect(heads()).toHaveLength(1);
+        await shortcut();
+        expect(writes).toEqual([]);
+        expect(useUi.getState().toast?.message).toBe(LOST);
+      },
+    );
   });
 
   describe("lines selected in a removal", () => {

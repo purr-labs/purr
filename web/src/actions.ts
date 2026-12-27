@@ -5231,7 +5231,7 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
   if (!pr || !path) return;
   // Not the first hunk instead, as when no line was chosen.
   if (lostFocusIn === path) {
-    toast("That line is gone. Click another first");
+    toast("A push changed what you were on. Click a line first");
     return;
   }
 

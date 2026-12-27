@@ -13,6 +13,7 @@ import {
   removedLineKey,
   spotOfKey,
   type FileRemovals,
+  type ShownRemoval,
   type ShownSpot,
 } from "./removals.ts";
 
@@ -177,18 +178,16 @@ export const rowsNow = (before: DrawnRows, after: DrawnRows, isPush: boolean): R
   const removalNow = (key: string): RowNow | null => {
     const line = parseRemovalKey(key);
     const known = versionsOf(spotOfKey(before.removals, key));
-    if (line?.kind === "line") {
-      for (const { item, place } of spots.flatMap(({ removals }) => removals)) {
-        if (item.id !== line.id) continue;
-        const isSame = item.version === known.get(item.id);
-        return { key: removedLineKey(item.id, place.key, line.line), isSame };
-      }
-    } else {
-      const spot = spots.find(({ removals }) => removals.some(({ item }) => known.has(item.id)));
-      if (spot) {
-        const isSame = [...versionsOf(spot)].every(([id, version]) => known.get(id) === version);
-        return { key: spot.key, isSame };
-      }
+    const isIt = ({ item: { id } }: ShownRemoval): boolean =>
+      line?.kind === "line" ? id === line.id : known.has(id);
+    for (const spot of spots) {
+      const found = spot.removals.find(isIt);
+      if (!found) continue;
+      return {
+        key: line?.kind === "line" ? removedLineKey(line.id, found.place.key, line.line) : spot.key,
+        // The keyboard reviews all of a spot, from any row of it.
+        isSame: [...versionsOf(spot)].every(([id, version]) => known.get(id) === version),
+      };
     }
     // Reviewed or hidden it leaves its place empty; another's there is not it.
     return isPush || spots.some((spot) => spot.key === key) ? null : { key, isSame: true };
