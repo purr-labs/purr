@@ -7,6 +7,7 @@ import type { ItemWrite, MarkChange, RemovalItem } from "@purr/api-types";
 
 import { applyCarryOver, applyReviewWrite, undoReviewWrite } from "../src/reviewWrites.ts";
 import { planCarryOver } from "../src/carryOver.ts";
+import { scopeCoverage } from "../src/coverage.ts";
 import type { Session } from "../src/review.ts";
 import { stackDepth, undoTop } from "../src/reviewUndo.ts";
 import { reviewKey, type ReviewWrite, type ReviewWriteResult } from "../src/reviewWrites.ts";
@@ -25,12 +26,17 @@ const shownOf = async (s: Session, path = "f"): Promise<Shown> => {
   return { fileId: entry?.fileId ?? "", items: entry?.items ?? [] };
 };
 
-/** Names the item at `index` of what is shown, whole unless `rest` says otherwise. */
+/** Names the item at `index` as it is shown: whole, or some of its lines, or one of its places. */
 const named = (
   { fileId, items }: Shown,
   index = 0,
-  rest: Pick<ItemWrite, "at" | "lines"> = {},
-): ItemWrite => ({ fileId, id: items[index]!.id, version: items[index]!.version, ...rest });
+  rest: { lines?: [number, number][]; at?: string } = {},
+): ItemWrite => {
+  const { id, version, done, placements } = items[index]!;
+  const { at, lines } = rest;
+  if (at === undefined) return { fileId, id, version, done, ...(lines ? { lines } : {}) };
+  return { fileId, id, version, at, left: placements.find((p) => p.key === at)?.left ?? 1 };
+};
 
 const write = (
   s: Session,
@@ -384,7 +390,6 @@ void test("a reviewed item with a range or place it never had rejects the write"
   const prior = pr.state.marks;
   await assert.rejects(write(s, [named(shown, 0, { lines: [[2, 3]] })]), isStale);
   await assert.rejects(write(s, [named(shown, 0, { lines: [[1, 1e9]] })]), isStale);
-  await assert.rejects(write(s, [named(shown, 0, { at: "RIGHT:77" })]), isStale);
   assert.equal(pr.state.marks, prior);
 });
 
@@ -489,6 +494,7 @@ void test("one place of a check leaves its other places, and the item, standing"
     write(s, [named(shown, index, { lines: [[1, 1]] })]),
     (error) => error instanceof BadRequest && !isStale(error),
   );
+  await assert.rejects(write(s, [named(shown, index, { at: "RIGHT:77" })]), isStale);
   await write(s, [named(shown, index, { at: placements[0]!.key })]);
   const half = (await shownOf(s)).items.find((i) => i.id === id);
   assert.deepEqual(
@@ -498,6 +504,13 @@ void test("one place of a check leaves its other places, and the item, standing"
   const prior = pr.state.marks;
   await write(s, [named(shown, index, { at: placements[0]!.key })]);
   assert.equal(pr.state.marks, prior);
+  const { fileId } = shown;
+  const { version } = shown.items[index]!;
+  // Shown with nothing left there, it has a line again.
+  await assert.rejects(
+    write(s, [{ fileId, id, version, at: placements[1]!.key, left: 0 }]),
+    isStale,
+  );
   await write(s, [named(shown, index, { at: placements[1]!.key })]);
   assert.equal(
     (await shownOf(s)).items.find((i) => i.id === id),
@@ -517,7 +530,7 @@ void test("requests that contradict themselves are refused as such", async (t) =
   const isRefused = (error: unknown): boolean => error instanceof BadRequest && !isStale(error);
   await assert.rejects(write(s, [item], { scope: oids[2]!, expectedBase: oids[1]! }), isRefused);
   await assert.rejects(
-    write(s, [{ ...item, at: shown.items[0]!.placements[0]!.key, lines: [[1, 1]] }]),
+    write(s, [named(shown, 0, { at: shown.items[0]!.placements[0]!.key })]),
     isRefused,
   );
   await assert.rejects(write(s, [item, { ...item, lines: [[1, 1]] }]), isRefused);
@@ -577,15 +590,22 @@ void test("an item reviewed by the write queued ahead does not reject the lines 
 
 void test("a batch request may name items alone, and says what is wrong with one", () => {
   const body = { expectedBase: "b", expectedHead: "h", mode: "shown" };
-  const item = { fileId: "f", id: "i", version: "v" };
-  const items = [item, { ...item, id: "j", lines: [[1, 2]] }, { ...item, id: "k", at: "RIGHT:3" }];
+  const base = { fileId: "f", id: "i", version: "v" };
+  const item = { ...base, done: [] };
+  const place = { ...base, id: "k", at: "RIGHT:3", left: 2 };
+  const items = [item, { ...item, id: "j", done: [[3, 3]], lines: [[1, 2]] }, place];
   assert.deepEqual(asMarkBatchBody({ ...body, items }).items, items);
   for (const bad of [
     "x",
     ["x"],
-    [{ id: "i", version: "v" }],
+    [{ id: "i", version: "v", done: [] }],
     [{ ...item, version: "" }],
-    [{ ...item, at: 3 }],
+    [base],
+    [{ ...item, done: [[2, 1]] }],
+    [{ ...item, at: "RIGHT:3" }],
+    [{ ...place, at: 3 }],
+    [{ ...place, left: 0 }],
+    [{ ...place, lines: [[1, 1]] }],
     [{ ...item, lines: [] }],
     [{ ...item, lines: [[2, 1]] }],
     [{ ...item, lines: [[0, 1]] }],
@@ -594,4 +614,171 @@ void test("a batch request may name items alone, and says what is wrong with one
   ]) {
     assert.throws(() => asMarkBatchBody({ ...body, items: bad }), BadRequest);
   }
+});
+
+const headCoverage = async (s: Session) => {
+  const covered = (await scopeCoverage(s, undefined, "shown")).get("f");
+  return [covered?.covered, covered?.total, covered?.outstanding, covered?.reviewed];
+};
+
+void test("a tick covers no deletion of the PR's own that says the same", async (t) => {
+  const pr = setup(t, "purr-write-items-own-deletion-");
+  const base = pr.commit({ f: text("check();", "send();") }, "base");
+  const a = pr.commit({ f: text("send();", "check();") });
+  await markLines(pr.at([base, a]), "head", "RIGHT", 2);
+  const s = pr.at([base, a, pr.commit({ f: text("send();") })]);
+  assert.deepEqual(await headCoverage(s), [0, 1, 1, false]);
+  await write(s, [named(await shownOf(s))]);
+  assert.deepEqual(await headCoverage(s), [0, 1, 0, false]);
+  // Nor does taking that deletion back bring the removal back.
+  await markLines(s, "head", "LEFT", 1);
+  await write(s, [], { changes: [{ path: "f", side: "LEFT", start: 1, end: 1, on: false }] });
+  assert.deepEqual(await headCoverage(s), [0, 1, 0, false]);
+});
+
+void test("a carry-over makes no deletion of the PR's own reviewed from a tick", async (t) => {
+  const pr = setup(t, "purr-write-items-own-carried-");
+  const base = pr.commit({ f: text("check();", "send();") }, "base");
+  const a = pr.commit({ f: text("send();", "check();") }, "a");
+  await markLines(pr.at([base, a]), "head", "RIGHT", 2);
+  const b = pr.commit({ f: text("send();") }, "b");
+  const s = pr.at([base, a, b]);
+  await write(s, [named(await shownOf(s))]);
+  git(pr.root, "checkout", "-q", base);
+  const moved = [pr.commit({ other: "o\n" }, "main moves")];
+  for (const oid of [a, b]) {
+    git(pr.root, "cherry-pick", oid);
+    moved.push(git(pr.root, "rev-parse", "HEAD"));
+  }
+  const after = pr.at(moved);
+  await carry(after);
+  assert.equal((await headCoverage(after))[0], 0);
+});
+
+void test("of equal lines, reviewing the PR's own deletions clears no more than were deleted", async (t) => {
+  // [in the base, reviewed on top of them, left at head]
+  for (const [held, added, left] of [
+    [1, 1, 0],
+    [2, 1, 0],
+    [1, 3, 0],
+    [2, 2, 1],
+    [3, 2, 1],
+  ] as const) {
+    const ticks = (n: number): string => text("top", ...Array<string>(n).fill("tick();"), "end");
+    const { s } = await pushed(t, `equal-${String(held)}-${String(added)}-${String(left)}`, {
+      base: ticks(held),
+      reviewed: ticks(held + added),
+      head: ticks(left),
+    });
+    const { response } = await write(s, [], {
+      changes: [{ path: "f", side: "LEFT", start: 1, end: 100, on: true }],
+    });
+    assert.equal(response.removedLines, 0);
+    const standing = (await shownOf(s)).items.reduce((sum, item) => sum + item.left, 0);
+    assert.equal(standing, added, `${String(held)}+${String(added)} to ${String(left)}`);
+  }
+});
+
+void test("a removal in a renamed or newly executable file leaves that to be reviewed", async (t) => {
+  for (const how of ["mode", "name"] as const) {
+    const pr = setup(t, `purr-write-items-${how}-`);
+    const base = pr.commit({ o: "o\n" }, "base");
+    const a = pr.commit({ f: text("a", "b", "c", "d", "e", "f", "B") });
+    await pr.check(pr.at([base, a]), "f");
+    pr.commit({ f: text("a", "b", "c", "d", "e", "f") });
+    if (how === "mode") git(pr.root, "update-index", "--chmod=+x", "f");
+    else git(pr.root, "mv", "f", "g");
+    git(pr.root, "commit", "-q", "--amend", "-m", how);
+    const s = pr.at([base, a, git(pr.root, "rev-parse", "HEAD")]);
+    const path = how === "mode" ? "f" : "g";
+    const outstanding = async () =>
+      (await scopeCoverage(s, undefined, "shown")).get(path)?.outstanding;
+    assert.equal(await outstanding(), 2, how);
+    await write(s, [named(await shownOf(s, path))]);
+    assert.equal(await outstanding(), 1, how);
+  }
+});
+
+void test("a line brought back by an Undo is not covered by a tick made before it", async (t) => {
+  const { s } = await pushed(t, "undone", {
+    base: text("1", "2"),
+    reviewed: text("1", "foo", "bar", "2"),
+    head: text("1", "2"),
+  });
+  await write(s, [named(await shownOf(s), 0, { lines: [[1, 1]] })]);
+  const half = await shownOf(s);
+  await undoReviewWrite(s, undefined, "shown");
+  for (const rest of [{}, { lines: [[1, 2]] as [number, number][] }]) {
+    assert.equal((await write(s, [named(half, 0, rest)])).response.removedLines, 1);
+    assert.deepEqual(
+      (await shownOf(s)).items.map((i) => [i.left, i.done]),
+      [[1, [[2, 2]]]],
+    );
+    await undoReviewWrite(s, undefined, "shown");
+  }
+});
+
+void test("a rewritten line is not reviewed as some lines of a removal", async (t) => {
+  const { s } = await pushed(t, "rewritten", {
+    base: text("1", "2"),
+    reviewed: text("1", "let x = 1", "2"),
+    head: text("1", "let x = 2", "2"),
+  });
+  const shown = await shownOf(s);
+  assert.equal(shown.items[0]!.kind, "rewritten");
+  await assert.rejects(
+    write(s, [named(shown, 0, { lines: [[1, 1]] })]),
+    (error) => error instanceof BadRequest && !isStale(error),
+  );
+});
+
+void test("Undo of a removal at the end of the file names the file's last line", async (t) => {
+  const { s } = await pushed(t, "end", {
+    base: text("1"),
+    reviewed: text("1", "keep", "X"),
+    head: text("1", "keep"),
+  });
+  await write(s, [named(await shownOf(s))]);
+  const undone = await undoReviewWrite(s, undefined, "shown");
+  assert.deepEqual(undone.location, { scope: "head", path: "f", side: "RIGHT", line: 2 });
+});
+
+void test("equal lines of a file that is gone do not answer for one another", async (t) => {
+  const pr = setup(t, "purr-write-items-equal-gone-");
+  const base = pr.commit({ o: "o\n", f: text("top", "tick();", "end") }, "base");
+  const a = pr.commit({ f: text("top", "tick();", "tick();", "end") });
+  await pr.check(pr.at([base, a]), "f");
+  const s = pr.at([base, a, pr.commit({ f: null })]);
+  await write(s, [], {
+    changes: [{ path: "f", side: "LEFT", start: 1, end: 100, on: true }],
+  });
+  assert.deepEqual(
+    (await shownOf(s)).items.map((i) => i.left),
+    [1],
+  );
+});
+
+void test("a reviewed equal line that is still there answers for one that is gone, not for two", async (t) => {
+  const ticks = (n: number): string => text("top", ...Array<string>(n).fill("tick();"), "end");
+  const { pr, s } = await pushed(t, "answers", {
+    base: text("top", "end"),
+    reviewed: ticks(4),
+    head: ticks(2),
+  });
+  const { items } = await shownOf(s);
+  assert.deepEqual(
+    items.map((i) => i.left),
+    [2],
+  );
+  // A diff that took the first of the four instead, reviewed as such.
+  const reviewed = pr.state.marks.find((m) => m.newRange !== null)!;
+  const { id: _id, newRange: _newRange, ...rest } = reviewed;
+  pr.state.marks = [
+    ...pr.state.marks,
+    { ...rest, id: "first", oldBlob: reviewed.newBlob, oldRange: [2, 2], newRange: null },
+  ];
+  assert.deepEqual(
+    (await shownOf(s)).items.map((i) => i.left),
+    [1],
+  );
 });

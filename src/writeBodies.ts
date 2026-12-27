@@ -362,28 +362,35 @@ const asItemWrite = (item: unknown, index: number): ItemWrite => {
     if (!value) throw new BadRequest(`${prefix}.${field} must not be empty`);
     return value;
   };
-  let lines: [number, number][] | undefined;
-  if (item.lines !== undefined) {
-    if (!Array.isArray(item.lines) || item.lines.length === 0) {
-      throw new BadRequest(`${prefix}.lines must be a non-empty array`);
-    }
-    lines = item.lines.map((range: unknown): [number, number] => {
+  const rangesOf = (field: "done" | "lines"): [number, number][] => {
+    const value = item[field];
+    if (!Array.isArray(value)) throw new BadRequest(`${prefix}.${field} must be an array`);
+    return value.map((range: unknown): [number, number] => {
       if (!Array.isArray(range) || range.length !== 2) {
-        throw new BadRequest(`${prefix}.lines must hold [start, end] pairs`);
+        throw new BadRequest(`${prefix}.${field} must hold [start, end] pairs`);
       }
-      const start = requirePositiveInteger(range[0], `${prefix}.lines start`);
-      const end = requirePositiveInteger(range[1], `${prefix}.lines end`);
-      if (start > end) throw new BadRequest(`${prefix}.lines start must be <= end`);
+      const start = requirePositiveInteger(range[0], `${prefix}.${field} start`);
+      const end = requirePositiveInteger(range[1], `${prefix}.${field} end`);
+      if (start > end) throw new BadRequest(`${prefix}.${field} start must be <= end`);
       return [start, end];
     });
-  }
-  return {
-    fileId: nameOf("fileId"),
-    id: nameOf("id"),
-    version: nameOf("version"),
-    ...(item.at === undefined ? {} : { at: nameOf("at") }),
-    ...(lines ? { lines } : {}),
   };
+  const shown = { fileId: nameOf("fileId"), id: nameOf("id"), version: nameOf("version") };
+  if (item.at !== undefined) {
+    if (item.lines !== undefined || item.done !== undefined) {
+      throw new BadRequest(`${prefix} names a place or lines, not both`);
+    }
+    return {
+      ...shown,
+      at: nameOf("at"),
+      left: requirePositiveInteger(item.left, `${prefix}.left`),
+    };
+  }
+  const done = rangesOf("done");
+  if (item.lines === undefined) return { ...shown, done };
+  const lines = rangesOf("lines");
+  if (lines.length === 0) throw new BadRequest(`${prefix}.lines must not be empty`);
+  return { ...shown, done, lines };
 };
 
 export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {

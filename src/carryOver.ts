@@ -610,13 +610,14 @@ export const planCarryOver = async (
       pathOf(file),
       realLines.add,
     );
+    const oldBlob = file.oldBlob ?? ABSENT_BLOB;
     const left = await side(
       "L",
       record.oldBlob,
       record.oldRange,
-      file.oldBlob ?? ABSENT_BLOB,
+      oldBlob,
       file.oldPath ?? pathOf(file),
-      realLines.del,
+      marks.reachesOld(record, oldBlob) ? realLines.del : new Set<number>(),
     );
     return { left, right, counted, kept };
   };

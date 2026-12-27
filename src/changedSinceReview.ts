@@ -85,6 +85,8 @@ interface Computed {
 export interface FileRuns {
   /** Its blob at head. */
   H: string;
+  /** How many lines that has. */
+  lineCount: number;
   runs: RemovalRun[];
   /** Per standing line, the other reviews of it, which the signal does not list again. */
   copies: ReadonlyMap<Item, readonly Item[]>;
@@ -1083,8 +1085,8 @@ const compute = async (
     // An item clears once the change that took the line away is reviewed:
     // a gone line when some record of the file reviews its removal, an
     // undone deletion when some record reviews the line back — in any view,
-    // in any order, the item's own review included (§5.5). A run of
-    // identical lines counts as one, since a diff may pick any of them.
+    // in any order, the item's own review included (§5.5). Equal lines
+    // beside each other can answer for one another (`twinReviewed`).
     const relatedOld = related
       .filter(
         (r): r is Mark & { oldRange: [number, number] } =>
@@ -1280,6 +1282,27 @@ const compute = async (
     /** `everyCovered` for the lines an item asks for; the items of one moved block share a list. */
     const askedCovered = memoAsync(everyCovered);
 
+    /** The lines of a blob that stand in for an equal one, and the line each answers for. */
+    const standIns = new Map<string, Map<number, number>>();
+    /**
+     * Whether an equal line beside `it` answers for it. A diff may pick any line of a run of
+     * equal ones, so one reviewed as removed that head still has stands in for one that is gone;
+     * but each for one only, and one that is itself gone was reviewed for itself.
+     */
+    const twinReviewed = async (it: Item, twins: readonly number[]): Promise<boolean> => {
+      if (H === ABSENT_BLOB) return false;
+      const blob = it.mark.newBlob;
+      let taken = standIns.get(blob);
+      if (!taken) standIns.set(blob, (taken = new Map()));
+      for (const x of twins) {
+        if ((taken.get(x) ?? it.line) !== it.line) continue;
+        if ((await goneReviewed(it, x)) !== "ordinary" || (await lostHunk(blob, x))) continue;
+        taken.set(x, it.line);
+        return true;
+      }
+      return false;
+    };
+
     // An item whose blob git cannot read raises nothing (§5.1). Items that
     // clear are kept aside: a line one of whose duplicates cleared is not
     // listed (changed-since-noise spec §2).
@@ -1311,12 +1334,7 @@ const compute = async (
         (await replacementCovered(hunk)) &&
         !(await droppedIn(it.mark.newBlob, it.line, hunk));
       let reviewed: Removal = replaced ? "ordinary" : await goneReviewed(it, it.line);
-      for (const x of reviewed ? [] : twins) {
-        if ((await goneReviewed(it, x)) === "ordinary") {
-          reviewed = "ordinary";
-          break;
-        }
-      }
+      if (!reviewed && (await twinReviewed(it, twins))) reviewed = "ordinary";
       if (reviewed === "exact") alone.add(it);
       if (hunk && (await isStructuralItem(it))) {
         if (reviewed) cleared.push(it);
@@ -1389,7 +1407,10 @@ const compute = async (
       isCovered: covered,
     });
     if (only !== undefined) {
-      if (runs.length > 0) runsById.set(id, { H, runs, copies });
+      if (runs.length > 0) {
+        const lineCount = H === ABSENT_BLOB ? 0 : ((await linesOf(H))?.length ?? 0);
+        runsById.set(id, { H, lineCount, runs, copies });
+      }
       continue;
     }
 
@@ -1515,17 +1536,23 @@ export interface RemovedTextSource {
 export const removedTextSource = async (
   session: Session,
   id: string,
+  version: string,
 ): Promise<RemovedTextSource | null> => {
   const { entries } = await changedSinceReview(session);
   const fileId = entries.find(({ items }) => items.some((item) => item.id === id))?.fileId;
   if (fileId === undefined) return null;
   const file = (await removalsOf(session, session.state.marks, new Set([fileId])))?.get(fileId);
-  const run = file?.runs.find(({ item }) => item.id === id);
+  const run = file?.runs.find(({ item }) => item.id === id && item.version === version);
   if (!run || run.item.kind === "back" || run.item.kind === "check") return null;
   const { blob, start } = run.source;
-  // The blob is one some review read, not always the review of the item's own lines.
+  // The blob is one some review of the file read, not always the review of the item's own lines.
   const commits = new Set(session.pr.commits.map((c) => c.oid));
-  const read = session.state.marks.find((m) => m.newBlob === blob && commits.has(m.markedAt));
+  const inc = await sessionIncarnations(session);
+  const read = session.state.marks.find((m) => {
+    if (m.newBlob !== blob || !commits.has(m.markedAt)) return false;
+    const own = recordIdentity(inc, m);
+    return own !== null && identityAtHead(inc, session.head, own) === fileId;
+  });
   return {
     blob,
     start,

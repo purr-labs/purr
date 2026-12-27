@@ -32,6 +32,7 @@ import { FileAnnotationsProvider } from "../components/FileAnnotations.tsx";
 // Bound definitions from earlier areas
 import { bulkDiffQuery, diffQuery, diffShapeQuery, excerptQuery } from "./diff.ts";
 import { patchQuery } from "./patch.ts";
+import { removedTextQuery } from "./removedText.ts";
 import { symbolsQuery } from "./symbols.ts";
 import {
   moveComparisonQuery,
@@ -335,6 +336,11 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         name: "dependencyChangesQuery",
         route: "GET dependencies",
         def: dependencyChangesQuery(fixtureRef, "snap-1", "head", "c1", "c2"),
+      },
+      {
+        name: "removedTextQuery",
+        route: "GET removed-text",
+        def: removedTextQuery(fixtureRef, "snap-1", { id: "i", version: "v" }),
       },
       {
         name: "patchQuery",

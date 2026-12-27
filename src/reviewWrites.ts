@@ -12,6 +12,7 @@ import type {
   FileStatus,
   FileViewUpdate,
   ItemWrite,
+  RemovalPlacement,
   Mark,
   MarkBatchResponse,
   MarkChange,
@@ -482,6 +483,15 @@ const staleRevisions = (write: ReviewWrite, revs: { base: string; head: string }
 const staleItem = ({ id }: ItemWrite): BadRequest =>
   new BadRequest(`item ${id} is no longer as it was shown`, "stale_revisions");
 
+/** The row a placement goes above; past the file's last line, that line. */
+const destinationOf = (
+  above: RemovalPlacement["above"],
+  lineCount: number,
+): RemovalPlacement["above"] => {
+  if (above === null || above.side === "LEFT") return above;
+  return lineCount === 0 ? null : { side: "RIGHT", line: Math.min(above.line, lineCount) };
+};
+
 /** How many heads `ReviewState.heads` keeps. */
 export const REVIEW_HEADS_LIMIT = 10;
 
@@ -659,21 +669,35 @@ const standingOf = (all: readonly RemovalRun[]): Chosen => ({
   look: [],
 });
 
-/** What `wanted` names of `run` and is not reviewed yet. */
+const numbersIn = (ranges: [number, number][]): number[] =>
+  marks
+    .mergeIntervals(ranges)
+    .flatMap(([start, end]) => Array.from({ length: end - start + 1 }, (_, i) => start + i));
+
+/** What `wanted` names of `run`, had still to be reviewed when it was shown, and has to now. */
 const chosenOf = (run: RemovalRun, wanted: ItemWrite): Chosen => {
-  if (run.evidence[0]!.line.kind === "gone") {
-    const picked = marks
-      .mergeIntervals(wanted.lines ?? [[1, run.item.count]])
-      .flatMap(([start, end]) => run.evidence.slice(start - 1, end))
-      .flatMap(({ line, standing }) => (standing ? [line] : []));
-    return { lines: [], picked, look: [] };
+  if ("at" in wanted) {
+    const place = run.item.placements.find((p) => p.key === wanted.at);
+    return { lines: [], picked: [], look: place && place.left > 0 ? numbersIn(place.look) : [] };
   }
-  const place = run.item.placements.find((p) => p.key === wanted.at);
-  if (place === undefined) return standingOf([run]);
-  const look = place.look.flatMap(([start, end]) =>
-    Array.from({ length: end - start + 1 }, (_, i) => start + i),
+  const done = new Set(numbersIn(wanted.done));
+  const evidence = numbersIn(wanted.lines ?? [[1, run.item.count]]).flatMap((n) =>
+    done.has(n) ? [] : run.evidence.slice(n - 1, n),
   );
-  return { lines: [], picked: [], look: place.left > 0 ? look : [] };
+  const { lines } = standingOf([{ ...run, evidence }]);
+  return run.evidence[0]!.line.kind === "gone"
+    ? { lines: [], picked: lines, look: [] }
+    : { lines, picked: [], look: [] };
+};
+
+/** Whether `run` still has what `wanted` names, with no more left to review in a place. */
+const isAsShown = ({ item }: RemovalRun, wanted: ItemWrite): boolean => {
+  if ("at" in wanted) {
+    return item.placements.some((p) => p.key === wanted.at && p.left <= wanted.left);
+  }
+  return [...wanted.done, ...(wanted.lines ?? [])].every(
+    ([start, end]) => start >= 1 && start <= end && end <= item.count,
+  );
 };
 
 /**
@@ -1071,18 +1095,14 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     const shown = itemFiles.size > 0 ? await itemsOver(state.marks) : null;
     for (const wanted of wantedItems) {
       const { run } = shown!(wanted);
-      if (wanted.lines && wanted.at !== undefined) {
-        throw new BadRequest("an item is named by a place or by lines, not both");
-      }
-      if (wanted.lines && run.evidence[0]!.line.kind !== "gone") {
+      if ("at" in wanted) {
+        if (run.evidence[0]!.line.kind === "gone") {
+          throw new BadRequest("only code that came back is reviewed place by place");
+        }
+      } else if (wanted.lines && run.item.kind !== "removed") {
         throw new BadRequest("only a removal is reviewed line by line");
       }
-      const isThere =
-        (wanted.at === undefined || run.item.placements.some((p) => p.key === wanted.at)) &&
-        (wanted.lines ?? []).every(
-          ([start, end]) => start >= 1 && start <= end && end <= run.item.count,
-        );
-      if (!isThere) throw staleItem(wanted);
+      if (!isAsShown(run, wanted)) throw staleItem(wanted);
     }
 
     const endpoints = new Map<string, Endpoint>();
@@ -1215,16 +1235,17 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
           markedAt: revs.head,
           context,
           ...(path === undefined ? {} : { path }),
+          // No name observation: an item says nothing of the file's name or mode.
           ...(identityAt ? { identityAt } : {}),
-          ...(at ? { nameId: getFileObs(at).id } : {}),
         });
         if (!isCleared || cleared.place) continue;
         const { placements } = run.item;
-        const above = (placements.find((p) => p.key === wanted.at) ?? placements[0])?.above;
+        const place = "at" in wanted ? placements.find((p) => p.key === wanted.at) : placements[0];
+        const row = at ? destinationOf(place?.above ?? null, file.lineCount) : null;
         cleared.place = {
-          location: { scope: HEAD_SCOPE, path: path ?? "", ...(at && above ? above : {}) },
-          ...(at && above
-            ? { lineBlob: above.side === "RIGHT" ? file.H : (at.oldBlob ?? store.ABSENT_BLOB) }
+          location: { scope: HEAD_SCOPE, path: path ?? "", ...row },
+          ...(at && row
+            ? { lineBlob: row.side === "RIGHT" ? file.H : (at.oldBlob ?? store.ABSENT_BLOB) }
             : {}),
         };
       }

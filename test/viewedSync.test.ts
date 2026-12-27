@@ -2056,12 +2056,18 @@ void test("a confirmed identity's successful push touches no owed-sync file", as
 });
 
 /** Reviewed at one push, with a line of it removed by the next, and Viewed on GitHub. */
-const viewedWithRemoval = async (t: TestContext, name: string) => {
+const viewedWithRemoval = async (
+  t: TestContext,
+  name: string,
+  before: string | null = null,
+  reviewed = "one\ntwo\nthree\n",
+  head = "one\nthree\nfour\n",
+) => {
   const pr = setup(t, `purr-viewed-${name}-`);
-  const base = pr.commit({ o: "o\n" }, "base");
-  const a = pr.commit({ f: "one\ntwo\nthree\n" });
+  const base = pr.commit({ o: "o\n", ...(before === null ? {} : { f: before }) }, "base");
+  const a = pr.commit({ f: reviewed });
   await pr.check(pr.at([base, a]), "f");
-  const s = pr.at([base, a, pr.commit({ f: "one\nthree\nfour\n" })]);
+  const s = pr.at([base, a, pr.commit({ f: head })]);
   const gh = fakeGitHub(t);
   s.deps = {
     capabilities: PROVIDER_COLUMNS.github,
@@ -2095,6 +2101,22 @@ void test("a file GitHub calls Viewed is imported, and its removal still stands"
   const covered = (await scopeCoverage(s, undefined, "shown")).get("f");
   assert.deepEqual([covered?.reviewed, covered?.covered], [false, 3]);
   assert.deepEqual((await signalOf(s)).entries, [entry]);
+});
+
+void test("a removal beside an equal line the PR deletes still stands after the import", async (t) => {
+  const { s } = await viewedWithRemoval(
+    t,
+    "equal",
+    "top\ntick();\nend\n",
+    "top\ntick();\ntick();\nend\n",
+    "top\nend\n",
+  );
+  const { entries } = await signalOf(s);
+  assert.equal(entries[0]!.items[0]!.left, 1);
+  await importViewedStates(s);
+  const covered = (await scopeCoverage(s, undefined, "shown")).get("f");
+  assert.deepEqual([covered?.reviewed, covered?.covered, covered?.outstanding], [false, 1, 1]);
+  assert.deepEqual((await signalOf(s)).entries, entries);
 });
 
 void test("opening the PR again imports nothing more and tells GitHub nothing", async (t) => {

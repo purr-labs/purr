@@ -5391,8 +5391,8 @@ export interface Mark {
   // where records are loaded (src/state.ts `load`), and none is written.
   hiddenOnly?: true;
   // The removal of exactly these lines of `oldBlob`, as a reviewer ticked them (`ItemWrite`). It
-  // stands for no other line. An ordinary removal is followed through line maps, and also stands
-  // for the identical lines beside it, since a diff may pick any of them.
+  // stands for no other line. An ordinary removal is followed through line maps, and can also
+  // stand for an equal line beside it, since a diff may pick any of them.
   exact?: true;
 }
 
@@ -5454,18 +5454,33 @@ export interface RemovedTextPayload {
   html: string[] | null;
 }
 
-/** One item of the changed-since signal a write reviews: all of it, one place, or some lines. */
-export interface ItemWrite {
+interface ShownItem {
   /** The `fileId` of the item's entry. */
   fileId: string;
   id: string;
   /** The item's `version` as it was shown. */
   version: string;
-  /** A placement's `key`: that place's `look` lines. A removal has one place, all its lines. */
-  at?: string;
-  /** 1-based places in a removed item. Not together with `at`. */
-  lines?: [number, number][];
 }
+
+/**
+ * One item of the changed-since signal a write reviews, as it was shown: an Undo made since can
+ * have given it more to review, which the write then leaves.
+ */
+export type ItemWrite = ShownItem &
+  (
+    | {
+        /** The item's `done` as it was shown: what the write leaves alone. */
+        done: [number, number][];
+        /** 1-based places in a `removed` item, for a part of it. */
+        lines?: [number, number][];
+      }
+    | {
+        /** The `key` of one place of a `back` or `check` item: that place's `look` lines. */
+        at: string;
+        /** The place's `left` as it was shown. */
+        left: number;
+      }
+  );
 
 /** The POST .../marks/batch request body. */
 export interface MarkBatchRequest {

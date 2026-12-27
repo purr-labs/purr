@@ -159,6 +159,7 @@ export type KeyArea =
   | "comment-anchor"
   | "raw"
   | "patch"
+  | "removed-text"
   | "asset-urls";
 
 const TAG_TO_AREA: Record<string, KeyArea> = {
@@ -227,6 +228,7 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   "comment-anchor": "comment-anchor",
   raw: "raw",
   patch: "patch",
+  "removed-text": "removed-text",
   "asset-urls": "asset-urls",
 };
 
@@ -1326,6 +1328,21 @@ export const patchKey = (
   scope: string,
   path: string,
 ) => ["pr", typeof ref === "string" ? ref : prKey(ref), "patch", snapshotId, scope, path] as const;
+
+export const removedTextKey = (
+  ref: PrLocated | string,
+  snapshotId: string,
+  id: string,
+  version: string,
+) =>
+  [
+    "pr",
+    typeof ref === "string" ? ref : prKey(ref),
+    "removed-text",
+    snapshotId,
+    id,
+    version,
+  ] as const;
 
 export const symbolsKey = (
   ref: PrLocated | string,

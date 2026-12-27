@@ -630,7 +630,7 @@ const updateMarksSync = (
       }
     }
 
-    if (ch.side === "LEFT" && m.oldRange !== null) {
+    if (ch.side === "LEFT" && m.oldRange !== null && reachesOld(m, oldBlob)) {
       if (m.oldBlob === oldBlob) {
         const remaining = subtractInterval([m.oldRange], range);
         return cutOld(m, remaining);
@@ -1140,6 +1140,10 @@ export const markIndex = (
   return index;
 };
 
+/** Whether `mark`'s old lines say anything of `oldBlob`: an exact mark's stay in their own. */
+export const reachesOld = (mark: Mark, oldBlob: string): boolean =>
+  !mark.exact || mark.oldBlob === oldBlob;
+
 export interface RelatedRecordSide {
   mark: Mark;
   markBlob: string;
@@ -1189,7 +1193,7 @@ function* walkRelatedRecordSides(
           side: "new",
         };
       }
-      if (mark.oldRange !== null) {
+      if (mark.oldRange !== null && reachesOld(mark, fileOldBlob)) {
         yield {
           mark,
           markBlob: mark.oldBlob,

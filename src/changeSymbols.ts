@@ -896,12 +896,13 @@ export const createChangeSymbols = ({
     "GET highlight": (entry, url): Promise<HighlightPayload> =>
       highlightOneSide(entry.session.dir, url, entry),
 
-    // The id is all a request names, and it is looked up in the signal: no other blob is read.
+    // A request names an item as it was shown, looked up in the signal: no other blob is read.
     "GET removed-text": async (entry, url): Promise<RemovedTextPayload> => {
       const id = requireString(url.searchParams.get("item"), "item");
-      if (!id) throw new BadRequest("item must not be empty");
+      const version = requireString(url.searchParams.get("version"), "version");
+      if (!id || !version) throw new BadRequest("item and version must not be empty");
       const { session } = entry;
-      const source = await removedTextSource(session, id);
+      const source = await removedTextSource(session, id, version);
       if (!source) throw new NotFound("no such removal");
       const { blob, start, count, at } = source;
       const [content, highlighted] = await Promise.all([

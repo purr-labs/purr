@@ -117,6 +117,7 @@ import {
   notesKey,
   notesPrefix,
   patchKey,
+  removedTextKey,
   prKey,
   prPrefix,
   prSearchKey,
@@ -914,6 +915,7 @@ describe("key matchers", () => {
     expect(keyArea(storageKey)).toBe("storage");
     expect(keyArea(rawKey(pr, "snap-1", "p.ts", "head"))).toBe("raw");
     expect(keyArea(patchKey(pr, "snap-1", "head", "p.ts"))).toBe("patch");
+    expect(keyArea(removedTextKey(pr, "snap-1", "i", "v"))).toBe("removed-text");
     expect(keyArea(symbolsKey(pr, "snap-1", "head", "p.ts", "shown"))).toBe("symbols");
     expect(keyArea(symbolsPrefix(pr, "snap-1", "head"))).toBe("symbols");
     expect(keyArea(symbolsDisabledKey("snap-1", "head", "p.ts", "hidden"))).toBe("symbols");
