@@ -27,7 +27,9 @@ import {
   asThreadReplyBody,
   asUndoBody,
 } from "../src/writeBodies.ts";
-import { asReviewerRequestBody, BadRequest, startServer } from "../src/server.ts";
+import { asReviewerRequestBody } from "../src/engine.ts";
+import { BadRequest } from "../src/scope.ts";
+import { startServer } from "../src/server.ts";
 import { requireRepoPath } from "../src/routeReads.ts";
 import { prApiPath } from "@purr/api-types";
 import { builtLocator } from "./helpers/builtKeys.ts";
@@ -385,7 +387,7 @@ void test("asReviewBodyBody and asConversationBody validate their body fields", 
 });
 
 void test("dropStalePendingComments removes pending comments when no pending review exists", async () => {
-  const { dropStalePendingComments } = await import("../src/server.ts");
+  const { dropStalePendingComments } = await import("../src/engine.ts");
   const thread = {
     id: "T1",
     path: "a.ts",
@@ -456,7 +458,7 @@ void test("dropStalePendingComments removes pending comments when no pending rev
 
 void test("reconcilePendingComments only strips within a recent own-discard window", async () => {
   const { reconcilePendingComments, recordPendingDiscard, PENDING_DISCARD_WINDOW_MS } =
-    await import("../src/server.ts");
+    await import("../src/engine.ts");
   const thread = {
     id: "T1",
     path: "a.ts",
@@ -528,7 +530,7 @@ void test("reconcilePendingComments only strips within a recent own-discard wind
 
 void test("isRecentPendingDiscard is a non-consuming TTL: repeated reads inside the window all hit", async () => {
   const { isRecentPendingDiscard, recordPendingDiscard, PENDING_DISCARD_WINDOW_MS } =
-    await import("../src/server.ts");
+    await import("../src/engine.ts");
   recordPendingDiscard(githubKey("octo/repo#4"), 1_000);
   assert.equal(isRecentPendingDiscard(githubKey("octo/repo#4"), 1_000), true);
   assert.equal(

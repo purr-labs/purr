@@ -257,27 +257,29 @@ void test("default-bound responses keep the default revision", async (t) => {
 });
 
 void test("source-scan discipline: mutation handlers do not reference unadmittedRootGithub", () => {
-  const [server, ...moved] = serverSources();
+  const [server, engine, ...moved] = serverSources();
   assert.equal(server?.file, "server.ts");
-  const serverTs = server.source;
+  assert.equal(engine?.file, "engine.ts");
+  const engineTs = engine.source;
 
   // Verify that options.github was renamed to unadmittedRootGithub
   assert.ok(
-    serverTs.includes("github: unadmittedRootGithub"),
-    "server.ts must name root client unadmittedRootGithub",
+    engineTs.includes("github: unadmittedRootGithub"),
+    "engine.ts must name root client unadmittedRootGithub",
   );
 
-  // The change routes' handler tables: GitHub's in `server.ts`, a local change's and the neutral
+  // The change routes' handler tables: GitHub's in `engine.ts`, a local change's and the neutral
   // ones in files of their own. A route both GitHub and a local change serve is in each one's.
-  const prRoutesStart = serverTs.indexOf("const githubHandlers: GitHubHandlers = {");
+  const prRoutesStart = engineTs.indexOf("const githubHandlers: GitHubHandlers = {");
   assert.ok(prRoutesStart !== -1, "the change route handler tables must exist");
-  const prRoutesEnd = serverTs.indexOf(
+  const prRoutesEnd = engineTs.indexOf(
     "const hostRoutes: Readonly<Record<string, RouteHandler>> = {",
     prRoutesStart,
   );
   assert.ok(prRoutesEnd !== -1, "routes table must exist");
   const prRoutesCode = [
-    serverTs.slice(prRoutesStart, prRoutesEnd),
+    server.source,
+    engineTs.slice(prRoutesStart, prRoutesEnd),
     ...moved.map(({ source }) => source),
   ].join("\n");
 

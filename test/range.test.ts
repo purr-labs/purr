@@ -18,7 +18,7 @@ import { parseRangeScope, resolveRange } from "../src/range.ts";
 import { diffFor, rangeView } from "../src/review.ts";
 import { applyReviewWrite } from "../src/reviewWrites.ts";
 import type { Session } from "../src/review.ts";
-import { requireRange } from "../src/server.ts";
+import { requireRange } from "../src/scope.ts";
 import { resolvedScope, ensureScope } from "../src/scopeResolver.ts";
 import { blobAt } from "../src/git.ts";
 import { withLedger } from "./helpers/ledger.ts";

@@ -218,7 +218,7 @@ export interface PollerDeps {
   fetchStatus: (ref: PrRef) => Promise<PrStatus>;
   /**
    * Hook called once per successful check that observed actual drift
-   * (`updatedAt` moved upstream) — e.g. for `server.ts` to invalidate the
+   * (`updatedAt` moved upstream) — e.g. for `engine.ts` to invalidate the
    * viewed-state stale-head cache and notify open tabs via SSE.
    */
   onPoll?: (
@@ -367,7 +367,7 @@ export interface Poller {
    * updatedAt) from what's currently tracked, resets the tracked observation and
    * seen baseline to match it — intended for the two genuinely-fresh moments only:
    * a PR's very first open, and `POST refresh`'s explicit re-track after a rebuild
-   * ("I've seen the changes", see `statusBaseline`'s doc in `src/server.ts`). Calling
+   * ("I've seen the changes", see `statusBaseline`'s doc in `src/engine.ts`). Calling
    * this with the SAME baseline repeatedly only bumps the PR's last-access
    * time and never disturbs whatever the poller has since detected — but a
    * DIFFERING baseline always resets, which is exactly right for those two

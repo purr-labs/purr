@@ -53,7 +53,7 @@ const testScopeDeps = (session?: ScopeSession, extra?: Partial<ScopeDeps>): Scop
   }
   return result;
 };
-import { reconcileScopes, resolveShallowScopes, resetReconciles } from "../src/server.ts";
+import { reconcileScopes, resolveShallowScopes, resetReconciles } from "../src/engine.ts";
 import { commitShapes, warmMergeCommits } from "../src/review.ts";
 import type { PurrEventPayloadMap } from "../src/events.ts";
 

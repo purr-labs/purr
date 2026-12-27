@@ -568,6 +568,13 @@ export const planEvictionAll = (inventory: Inventory, protectedDirs: ReadonlySet
 /** Thrown by `assertEvictable` — the one reason ANY deletion in this module is refused. */
 export class NotEvictableError extends Error {}
 
+/** The three storage routes 503 with this when no janitor was wired in (see `StartServerOptions.storage`). */
+export class StorageDisabledError extends Error {
+  constructor() {
+    super("storage lifecycle management is disabled for this server");
+  }
+}
+
 /** Everything `assertEvictable` touches, injectable for the guard tests below. */
 export interface AssertDeps {
   realpath: (path: string) => string;

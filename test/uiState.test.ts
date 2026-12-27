@@ -32,7 +32,7 @@ import { startServer } from "../src/server.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { isSubjectMissingError } from "../src/server.ts";
+import { isSubjectMissingError } from "../src/errorAnswers.ts";
 import { GitHubApiError, SubjectNotFoundError } from "../src/githubErrors.ts";
 import { setGitLauncherForTests, GitError } from "../src/git.ts";
 import * as store from "../src/state.ts";

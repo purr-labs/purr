@@ -27,7 +27,8 @@ import {
 } from "../src/sessions.ts";
 import { cloneDirFor, clonePlaces } from "../src/cloneLayout.ts";
 import { isPurrBareClone } from "../src/hostStorage.ts";
-import { offlineReviewPayload, parsePrPath, startServer } from "../src/server.ts";
+import { offlineReviewPayload } from "../src/engine.ts";
+import { parsePrPath, startServer } from "../src/server.ts";
 import { createChangeDispatch, githubChangeId } from "../src/providers/dispatch.ts";
 import { defaultConnectivity, type Connectivity } from "../src/connectivity.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";

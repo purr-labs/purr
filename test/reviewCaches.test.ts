@@ -15,7 +15,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { setGitLauncherForTests } from "../src/git.ts";
 import { AccountChangedError } from "../src/account/account.ts";
 import { createAppDispatchState } from "../src/appDispatch.ts";
-import { reviewPayload } from "../src/server.ts";
+import { reviewPayload } from "../src/engine.ts";
 import { splitReviewPayload } from "../src/prLayers.ts";
 import type { Session } from "../src/review.ts";
 import { scopeDiffLoad } from "../src/marks.ts";

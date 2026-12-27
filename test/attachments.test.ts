@@ -23,11 +23,11 @@ import {
   asAttachmentFileBody,
   currentLeaseAuthorizer,
   isAllowedAssetRedirect,
-  OFFLINE_MESSAGE,
   setAssetTimeoutForTests,
-  startServer,
   walkAssetRedirects,
-} from "../src/server.ts";
+} from "../src/engine.ts";
+import { OFFLINE_MESSAGE } from "../src/errorAnswers.ts";
+import { startServer } from "../src/server.ts";
 import { isKnownAttachmentRepo } from "../src/sessions.ts";
 import { assetEntry } from "@purr/github-refs";
 import { AccountChangedError, createAccount, type Lease } from "../src/account/account.ts";

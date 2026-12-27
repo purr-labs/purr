@@ -34,7 +34,12 @@ import { createScopeDeps } from "../src/scopeResolver.ts";
 import { createPrBrowser, type PrBrowseRemoteOutcome } from "../src/browse.ts";
 import { createPrIdentityProvider } from "../src/prIdentity.ts";
 import { createCache, createDisposerScope, type DisposerScope } from "../src/cache.ts";
-import { createSessionManager, type SessionEntry, type PrRef } from "../src/sessions.ts";
+import {
+  createSessionManager,
+  type SessionEntry,
+  type PrRef,
+  type ViewerRefreshOutcome,
+} from "../src/sessions.ts";
 import { AccountChangedError, type Account } from "../src/account/account.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { createInMemorySecretStore, ghIdentity } from "./helpers/accountFakes.ts";
@@ -43,12 +48,9 @@ import {
   offlineReviewPayload,
   refreshViewerState,
   reviewPayload,
-  serverControllersOf,
-  sessionsOf,
-  startServer,
   triggerViewerRefresh,
-  type ViewerRefreshOutcome,
-} from "../src/server.ts";
+} from "../src/engine.ts";
+import { serverControllersOf, sessionsOf, startServer } from "../src/server.ts";
 import { defaultConnectivity, resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { buildSinceScenarios, sessionFor as sinceSessionFor } from "./helpers/sinceScenarios.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";

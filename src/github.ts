@@ -1062,7 +1062,7 @@ interface WireActor {
   login?: string;
   // GraphQL's own discriminator between a `Bot` (GitHub App) and a `User` —
   // requested alongside `login` wherever a comment/review author feeds
-  // `mentionParticipants` (server.ts), so a real human/org account that
+  // `mentionParticipants` (engine.ts), so a real human/org account that
   // happens to share a well-known bot's login (`claude`, `dependabot`,
   // `codecov`, `copilot-pull-request-reviewer` all exist as distinct real
   // accounts today, verified live) is never mislabeled from the string
@@ -2538,7 +2538,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * missing on review (F1): a refusal returns null WITHOUT spawning, and a
      * successful lookup selects the in-band `rateLimit` and reports it, so this
      * call is no longer invisible to the meter every other search call feeds.
-     * The caller (server.ts) is what memoizes a SUCCESSFUL login for the
+     * The caller (engine.ts) is what memoizes a SUCCESSFUL login for the
      * process's lifetime and backs off after a null one — this function alone
      * would still re-spawn on every call, same as `searchPrs` would without its
      * own caller-side cache.
@@ -2989,7 +2989,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * that omits one, an older/differently-configured `gh`, or (in tests) a
      * fixture built before a field existed all produce the SAME shape: the key
      * is simply absent from the parsed JSON, not `[]`. Every consumer downstream
-     * (checks.ts's `computeChecksRollup`/`computeReviewers`, server.ts's
+     * (checks.ts's `computeChecksRollup`/`computeReviewers`, engine.ts's
      * assignees mapping) maps/flatMaps/iterates one of these unguarded, so a
      * missing one used to throw all the way out to a 500 (verified live: a
      * fixture missing `assignees` alone). Normalized ONCE, right here — the one
@@ -5523,7 +5523,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       // Mannequin, or Organization, even though all three can be legitimate
       // @-mention/participant candidates the picker offers (a PR frequently has
       // a bot commenter, e.g. `dependabot[bot]` or a Copilot review bot — see
-      // `mentionParticipants` in server.ts, which has no type info to filter
+      // `mentionParticipants` in engine.ts, which has no type info to filter
       // those out client-side without an extra GraphQL call per candidate). A null
       // answer here is therefore ambiguous between "no such login at all" and
       // "exists, but isn't a User" — the message below covers both honestly

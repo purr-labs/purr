@@ -26,7 +26,7 @@ import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { historyGeneration } from "../src/historyGeneration.ts";
 import type { GitHub } from "../src/github.ts";
 import type { CommitCheck } from "../src/providers/operations.ts";
-import { reconcileScopes } from "../src/server.ts";
+import { reconcileScopes } from "../src/engine.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses

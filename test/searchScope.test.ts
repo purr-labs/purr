@@ -9,7 +9,7 @@ import {
   requestScopes,
   routeScopeParams,
 } from "../src/requestScopes.ts";
-import { BadRequest } from "../src/server.ts";
+import { BadRequest } from "../src/scope.ts";
 import { resolvedScope, createScopeDeps } from "../src/scopeResolver.ts";
 import { runSearch, searchSourcesFor } from "../src/diffSearch.ts";
 import type { GitHubSession } from "../src/review.ts";

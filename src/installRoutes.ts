@@ -71,6 +71,7 @@ import {
   HISTORY_POLICIES,
   isHistoryPolicy,
   loadPolicy,
+  StorageDisabledError,
   type GcOptions,
   type StorageJanitor,
 } from "./storage.ts";
@@ -281,13 +282,6 @@ const asUsageNoticeBody = (body: unknown): { optOut?: boolean } => {
   }
   return {};
 };
-
-/** The three storage routes 503 with this when no janitor was wired in (see `StartServerOptions.storage`). */
-export class StorageDisabledError extends Error {
-  constructor() {
-    super("storage lifecycle management is disabled for this server");
-  }
-}
 
 /** A route's own inputs naming changes: what it reads, through its own validation. */
 interface ChangeInputs {

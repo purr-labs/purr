@@ -6,6 +6,9 @@ import { join } from "node:path";
 
 const SRC = join(import.meta.dirname, "../../src");
 
+/** The file of `src/` one host is served in: its PRs' own handlers and its own routes. */
+export const ENGINE_SOURCE = "engine.ts";
+
 /** The files of `src/` the handlers any provider's change is served through are written in. */
 export const NEUTRAL_SOURCES: readonly string[] = [
   "changeServices.ts",
@@ -42,8 +45,13 @@ export const SHARED_SOURCES: readonly string[] = [
   "writeBodies.ts",
 ];
 
-/** Each file a route is served in, `server.ts` first, with its text. */
+/** Each file a route is served in, `server.ts` first and the engine next, with its text. */
 export const serverSources = (): { readonly file: string; readonly source: string }[] =>
-  ["server.ts", ...NEUTRAL_SOURCES, ...LOCAL_SOURCES, ...INSTALL_SOURCES, ...SHARED_SOURCES].map(
-    (file) => ({ file, source: readFileSync(join(SRC, file), "utf8") }),
-  );
+  [
+    "server.ts",
+    ENGINE_SOURCE,
+    ...NEUTRAL_SOURCES,
+    ...LOCAL_SOURCES,
+    ...INSTALL_SOURCES,
+    ...SHARED_SOURCES,
+  ].map((file) => ({ file, source: readFileSync(join(SRC, file), "utf8") }));

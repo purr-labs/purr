@@ -9,7 +9,7 @@
 //    `dependabot`, `github-actions`, …) are `Bot` actors, not `User` nodes,
 //    so the repo-wide remote lookup (`src/github.ts#listMentionableUsers`)
 //    categorically never returns them, no matter how popular the app.
-//  - `mentionParticipants` (server.ts) only ever sees a bot that has ALREADY
+//  - `mentionParticipants` (engine.ts) only ever sees a bot that has ALREADY
 //    commented or reviewed on THIS pr — so the very first "@claude, please
 //    look at this" or "@copilot review" on a PR neither has touched yet has
 //    zero candidates from either source. That first-mention case is exactly

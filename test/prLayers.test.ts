@@ -203,7 +203,7 @@ void test("meta keys are carried through", () => {
 });
 
 void test("keeps the top-level key order of an adopted read", () => {
-  // `readAndAdoptReviewPayload` in src/server.ts stores `{ ...read, stamp }`:
+  // `readAndAdoptReviewPayload` in src/engine.ts stores `{ ...read, stamp }`:
   // the stamp follows the read's own keys.
   const read = payload({ timelineError: "boom" });
   roundTrip({ ...read, stamp: { epoch: 1, revision: 2 } });
@@ -364,7 +364,7 @@ void test("round-trips real producer output byte for byte", async (t) => {
   assert.ok(threads[0]!.comments[0]!.authorIsBot === true, "producer set authorIsBot");
   assert.equal(threads[0]!.comments[0]!.severity, "high", "producer set severity");
   assert.ok(comments[0]!.authorUrl !== undefined, "producer set authorUrl");
-  // Top-level key order of `reviewPayload` in src/server.ts.
+  // Top-level key order of `reviewPayload` in src/engine.ts.
   const input: ReviewPayload = {
     pending: { id: "PRR_1", body: "wip" },
     threads,

@@ -52,16 +52,18 @@ export interface HostAnswers extends PrTextHost {
   usageAccounts(): UsageIdentity[];
 }
 
-/** The hosts this install serves. None is "the first" or a default. */
-export interface HostRegistry {
+/** The hosts this install serves, each as `T`. None is "the first" or a default. */
+export interface HostRegistry<T extends HostAnswers = HostAnswers> {
   /** The host named `host`: of a change the dispatcher resolved, so one that is served. */
-  get(host: string): HostAnswers;
-  all(): readonly HostAnswers[];
+  get(host: string): T;
+  all(): readonly T[];
   /** The only host, for what names none; undefined when there are several. */
-  only(): HostAnswers | undefined;
+  only(): T | undefined;
 }
 
-export const createHostRegistry = (hosts: readonly HostAnswers[]): HostRegistry => ({
+export const createHostRegistry = <T extends HostAnswers>(
+  hosts: readonly T[],
+): HostRegistry<T> => ({
   get: (host) => {
     const named = hosts.find((answers) => answers.host === host);
     if (named === undefined) throw new Error(`no host ${host} is served`);

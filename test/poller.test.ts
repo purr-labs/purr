@@ -1443,7 +1443,7 @@ void test("a scheduled poll tick during an own-mutation window diffs typed event
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0", review: reviewWith([]) });
 
-  // The user submits a review; server.ts's acknowledgeOwnUpdate wraps exactly
+  // The user submits a review; engine.ts's acknowledgeOwnUpdate wraps exactly
   // this window around its own refetch.
   poller.beginOwnMutation(REF);
 

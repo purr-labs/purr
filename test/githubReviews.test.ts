@@ -586,7 +586,7 @@ void test("requestReview's failure is honest about the common cause: a bot/app p
   // is exactly what a PR's own comment authors (dependabot, a review bot)
   // can be, and purr's `/mentionable` participants merge those logins in
   // with no type info to filter them out first (see `mentionParticipants`
-  // in server.ts). The message names that specifically, rather than
+  // in engine.ts). The message names that specifically, rather than
   // reading as a plain "typo'd the login" error.
   const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { user: null } }));

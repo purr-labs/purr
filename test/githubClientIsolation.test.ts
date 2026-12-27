@@ -10,12 +10,12 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { stateDir } from "../src/state.ts";
 import { createSharedDispatch, getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { splitReviewPayload } from "../src/prLayers.ts";
+import { startServer } from "../src/server.ts";
 import {
-  startServer,
   recordPendingDiscard,
   isRecentPendingDiscard,
   reconcilePendingComments,
-} from "../src/server.ts";
+} from "../src/engine.ts";
 import { addEntry, replayAllOutboxes, resetReplayForTests } from "../src/outbox.ts";
 import type { ConnectivityPayload, OutboxSyncResult, ReviewPayload } from "@purr/api-types";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";

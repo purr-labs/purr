@@ -1,5 +1,5 @@
 // GET /api/user/:login, exercised at the HTTP level (the one branch of
-// src/server.ts's dynamic route dispatch that test/userProfile.test.ts's
+// src/engine.ts's dynamic route dispatch that test/userProfile.test.ts's
 // unit tests — isValidLogin, createUserProfileProvider, github.getUserProfile
 // — never actually drive through the request handler itself): a valid login
 // with a real gh user resolves to 200, a well-formed-but-unknown login to

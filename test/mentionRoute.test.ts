@@ -1,5 +1,5 @@
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
-// `mentionParticipants` (src/server.ts): the PR author plus every
+// `mentionParticipants` (src/engine.ts): the PR author plus every
 // thread/conversation comment's author, derived from the same gh calls the
 // review payload already makes — this is the "participants" half of the
 // `GET .../mentionable` route (the repo-wide half is `github.listMentionableUsers`,
@@ -12,7 +12,7 @@ import { sessionChangeOf } from "./helpers/sessionChange.ts";
 
 import type { PrInfo } from "@purr/api-types";
 import { prInfo } from "../src/sessionPayload.ts";
-import { mentionParticipants, reviewPayload } from "../src/server.ts";
+import { mentionParticipants, reviewPayload } from "../src/engine.ts";
 import { normalizePullRequest } from "../src/github.ts";
 import { mapGhPullRequest } from "../src/prQueries.ts";
 import { rawPr, type RawPrInput } from "./helpers/rawPrFixture.ts";

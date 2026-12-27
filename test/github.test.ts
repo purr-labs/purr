@@ -229,7 +229,7 @@ void test("currentRepoOrNull is null when gh cannot resolve a repo", async (t) =
  * is defaulted to `[]` here if `gh`'s response omits it (an older/
  * differently-configured `gh`, or — as actually happened — a test fixture
  * built before a field existed), so every consumer downstream
- * (checks.ts's computeChecksRollup/computeReviewers, server.ts's assignees
+ * (checks.ts's computeChecksRollup/computeReviewers, engine.ts's assignees
  * mapping) can map/flatMap/iterate it unguarded. Parameterized: each field is
  * omitted IN TURN, one test per field, rather than one fixture that happens
  * to already carry every other field as `[]` (which would prove nothing

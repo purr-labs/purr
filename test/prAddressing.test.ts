@@ -20,7 +20,7 @@ import { createOpenFn } from "../src/sessions.ts";
 import { withEnv } from "./helpers/env.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { storageRoot } from "../src/hostStorage.ts";
-import { reviewPayload } from "../src/server.ts";
+import { reviewPayload } from "../src/engine.ts";
 import { serveGitHubChanges } from "./helpers/fakeGitHubChange.ts";
 import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import { createPrOwners } from "../src/prOwners.ts";

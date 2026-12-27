@@ -469,7 +469,7 @@ export type PatchCheck =
 
 /**
  * Why a returned reason rather than a thrown error: `BadRequest` (and its 400
- * mapping) lives in src/server.ts, and validation stays here so it is testable
+ * mapping) lives with the routes, and validation stays here so it is testable
  * without an HTTP round-trip — the same split `state.ts` uses, where the model
  * takes caller-validated input. Narrowing `unknown` to `UiBucket` in the
  * result also spares the route an unsafe type assertion.
