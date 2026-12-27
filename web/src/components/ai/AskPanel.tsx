@@ -177,9 +177,8 @@ const NotExplained = ({
   return (
     <EmptyState compact>
       <span role="alert">
-        {changed
-          ? "The pull request was refreshed meanwhile, so nothing was asked. Refresh, then select the lines again."
-          : aiErrorText(error)}
+        {aiErrorText(error)}
+        {changed && " Refresh, then select the lines again."}
       </span>
       <Flex css={{ gap: "2" }}>
         {changed ? (

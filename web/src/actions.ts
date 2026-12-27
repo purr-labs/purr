@@ -2986,6 +2986,7 @@ const addCommentTo = async (
       startSide?: Side;
       rightStartLine?: number;
       revs?: DraftRevs;
+      leftEndLine?: number;
       draftKey?: string;
     };
   },
@@ -3021,17 +3022,7 @@ const addCommentTo = async (
       }),
       gesture,
     );
-    // Only the composer that posted closes, leaving one opened on another anchor meanwhile.
-    const closes =
-      !ownsText &&
-      settleSentDraft(pr, targetKey, body, () =>
-        useUi.setState((state) => {
-          const c = state.composer;
-          return c && composerDraftKey(c) === targetKey
-            ? { composer: null, lineSelection: null }
-            : {};
-        }),
-      );
+    const closes = !ownsText && settleComposer(pr, targetKey, body);
     if (!ownsText) dismissToastFor(targetKey);
     // Accepted into the server's offline outbox rather than posted: it
     // renders with the pending-sync chip and syncs on reconnect — say so.
@@ -3061,6 +3052,7 @@ const addCommentTo = async (
           failedRightStartLine,
           target?.draftKey,
           target?.revs,
+          target?.leftEndLine,
         ),
     });
     return { posted: false, reason: failureText("Comment failed", error) };
@@ -3204,6 +3196,7 @@ export const addCommentAt = (
     startLine?: number;
     startSide?: Side;
     rightStartLine?: number;
+    leftEndLine?: number;
     path?: string | null;
     revs?: DraftRevs;
     draftKey?: string;
@@ -3244,6 +3237,7 @@ export const addCommentAt = (
           startSide: target.startSide,
           ...(target.rightStartLine === undefined ? {} : { rightStartLine: target.rightStartLine }),
           ...(target.revs === undefined ? {} : { revs: target.revs }),
+          ...(target.leftEndLine === undefined ? {} : { leftEndLine: target.leftEndLine }),
           ...(target.draftKey === undefined ? {} : { draftKey: target.draftKey }),
         },
       });
@@ -3305,6 +3299,7 @@ export const addCommentAt = (
               target.rightStartLine,
               target.draftKey,
               target.revs,
+              target.leftEndLine,
             ),
         });
         return { posted: false, reason: failureText("Comment failed", error) };
@@ -3579,6 +3574,16 @@ const settleSentDraft = (pr: PrLocated, key: string, sent: string, close: () => 
   if (closes) close();
   return closes;
 };
+
+/** The same for the line composer whose draft is `key`: one on another anchor meanwhile stays. */
+export const settleComposer = (pr: PrLocated, key: string, sent: string): boolean =>
+  settleSentDraft(pr, key, sent, () =>
+    useUi.setState((state) =>
+      state.composer && composerDraftKey(state.composer) === key
+        ? { composer: null, lineSelection: null }
+        : {},
+    ),
+  );
 
 /** Drops comment `id`'s edit draft on every surface. */
 const clearEditDraft = (pr: PrLocated, id: string): void => {
@@ -5755,6 +5760,7 @@ export const resumeLineDraft = (
           ...(draft.meta?.rightStartLine !== undefined
             ? { rightStartLine: draft.meta.rightStartLine }
             : {}),
+          ...(draft.meta?.leftEndLine !== undefined ? { leftEndLine: draft.meta.leftEndLine } : {}),
           ...(draft.meta?.revs !== undefined ? { revs: draft.meta.revs } : {}),
           draftKey: draft.key,
         },
@@ -5807,6 +5813,7 @@ export const resumeLineDraft = (
         ...(startLine !== undefined ? { startLine } : {}),
         ...(placed.startSide !== undefined ? { startSide: placed.startSide } : {}),
         ...(placed.rightStartLine !== undefined ? { rightStartLine: placed.rightStartLine } : {}),
+        ...(placed.leftEndLine !== undefined ? { leftEndLine: placed.leftEndLine } : {}),
         draftKey: draft.key,
       },
       lineSelection:
@@ -5904,6 +5911,9 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
               ...(entry.startSide !== undefined ? { startSide: entry.startSide } : {}),
               ...(entry.meta?.rightStartLine !== undefined
                 ? { rightStartLine: entry.meta.rightStartLine }
+                : {}),
+              ...(entry.meta?.leftEndLine !== undefined
+                ? { leftEndLine: entry.meta.leftEndLine }
                 : {}),
               ...(entry.meta?.revs !== undefined ? { revs: entry.meta.revs } : {}),
               draftKey: entry.key,
@@ -6032,6 +6042,7 @@ export const jumpToFailedLineComment = async (
   rightStartLine?: number,
   draftKey?: string,
   revs?: DraftRevs,
+  leftEndLine?: number,
 ): Promise<void> => {
   const wasActive = isActive(pr);
   if (!wasActive) openTab(pr);
@@ -6054,6 +6065,7 @@ export const jumpToFailedLineComment = async (
               ...(startLine !== undefined ? { startLine } : {}),
               ...(startSide !== undefined ? { startSide } : {}),
               ...(rightStartLine !== undefined ? { rightStartLine } : {}),
+              ...(leftEndLine !== undefined ? { leftEndLine } : {}),
               ...(draftKey !== undefined ? { draftKey } : {}),
               ...(revs !== undefined ? { revs } : {}),
             },

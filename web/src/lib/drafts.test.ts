@@ -116,6 +116,7 @@ describe("drafts key parsing, metadata, rename chains, blob placement, and orpha
           scope: "c1oid",
           oldPath: "src/old.ts",
           rightStartLine: 6,
+          leftEndLine: 5,
           revs: { left: "blobL", right: "blobR", leftCommit: "c0oid", leftPath: "src/old.ts" },
         },
         [lineDraftKey("src/widget.ts", "RIGHT", 9)]: { scope: "c1oid" },
@@ -127,9 +128,41 @@ describe("drafts key parsing, metadata, rename chains, blob placement, and orpha
         scope: "c1oid",
         oldPath: "src/old.ts",
         rightStartLine: 6,
+        leftEndLine: 5,
         revs: { left: "blobL", right: "blobR", leftCommit: "c0oid", leftPath: "src/old.ts" },
       },
     });
+  });
+
+  it("keeps where the removed part of a range ends only while that part is the one shown", () => {
+    const key = lineDraftKey("docs/guide.md", "RIGHT", 120, 20, "LEFT");
+    const session = makeSession({ base: "baseOid", head: "headOid" });
+    const revs = { left: "baseOid", right: "headOid", leftCommit: null };
+    const meta = { [key]: { scope: "head", rightStartLine: 118, leftEndLine: 24, revs } };
+    const entries = lineDraftsForScopePath(
+      { [key]: "Why?" },
+      meta,
+      session,
+      "head",
+      "docs/guide.md",
+    );
+    const placedOn = (left: string) =>
+      placeLineDrafts(
+        entries,
+        session,
+        {
+          left: { rev: left, path: "docs/guide.md" },
+          right: { rev: "headOid", path: "docs/guide.md" },
+        },
+        () => ({ status: "same", hunks: [] }),
+        new Set(["LEFT:20", "RIGHT:118", "RIGHT:119", "RIGHT:120"]),
+      ).groups.get("RIGHT:120")?.[0];
+    expect(placedOn("baseOid")).toMatchObject({
+      startSide: "LEFT",
+      startLine: 20,
+      leftEndLine: 24,
+    });
+    expect(placedOn("otherOid")).not.toHaveProperty("leftEndLine");
   });
 
   it("maps draft paths across chained commit renames (C1 -> C2 -> C3 -> head and back)", () => {

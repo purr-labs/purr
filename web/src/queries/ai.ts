@@ -354,10 +354,13 @@ export const isRefused = (error: Error): boolean =>
   error instanceof ApiError && (error.status < 500 || error.code !== undefined);
 
 /** What to tell the reader of a request that failed: purr's own words, if it answered at all. */
-export const aiErrorText = (error: Error): string =>
-  error instanceof ApiError || error instanceof NotAskedError
+export const aiErrorText = (error: Error): string => {
+  if (isViewChanged(error))
+    return "The pull request was refreshed meanwhile, so nothing was asked.";
+  return error instanceof ApiError || error instanceof NotAskedError
     ? error.message
     : "The connection to purr was lost.";
+};
 
 /** How often a turn whose stream was cut is followed again before the reader is asked. */
 const FOLLOW_AGAIN = 5;

@@ -1,14 +1,15 @@
 // Asking AI: from lines of the diff, the comment box or the tab's own box, to a conversation in the
 // Inspector.
-import type {
-  AiAskedPlace,
-  AiAskSubject,
-  AiConversation,
-  AiLines,
-  AiStarted,
+import {
+  MAX_AI_PLACES,
+  type AiAskedPlace,
+  type AiAskSubject,
+  type AiConversation,
+  type AiLines,
+  type AiStarted,
 } from "@purr/api-types";
 
-import { getSessionNow } from "./actions.ts";
+import { getSessionNow, settleComposer } from "./actions.ts";
 import { captureWriteBinding, incarnationOfPr } from "./api.ts";
 import { viewResolutionOf, viewStateOf } from "./lib/aiPlaces.ts";
 import {
@@ -20,6 +21,8 @@ import {
   type AskDraft,
   type AskState,
 } from "./lib/askDrafts.ts";
+import { composerDraftKey } from "./lib/drafts.ts";
+import { commentKey, runExclusive } from "./lib/inflight.ts";
 import { selectionBounds } from "./lib/lineSelection.ts";
 import type { PrTab } from "./lib/prRef.ts";
 import { shownRevs, type SideRevs } from "./lib/rowRevs.ts";
@@ -27,7 +30,9 @@ import { HEAD_SCOPE } from "./lib/scope.ts";
 import { activePanelId } from "./navRegistry.ts";
 import { actingOf, useActing, type ActingAnswer } from "./queries/acting.ts";
 import {
+  aiErrorText,
   isAiReady,
+  isViewChanged,
   NotAskedError,
   replyToAi,
   startAiConversation,
@@ -36,7 +41,16 @@ import {
 } from "./queries/ai.ts";
 import { aiConversationKey, prKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
-import { isSide, selectAsk, setInspectorTab, toast, updateAsk, useUi } from "./store.ts";
+import {
+  isSide,
+  placeOfComposer,
+  selectAsk,
+  setInspectorTab,
+  toast,
+  updateAsk,
+  useUi,
+  type ComposerTarget,
+} from "./store.ts";
 
 /** The feature's id, and its tab's. */
 export const ASK = "ask";
@@ -233,6 +247,47 @@ export const addToQuestion = (
   }));
   setInspectorTab(ASK);
   return "added";
+};
+
+const TOO_MANY = `A question can have ${String(MAX_AI_PLACES)} places at most.`;
+
+/**
+ * Asks what was typed in the comment box of `target`, or what its lines do, in the box's place in
+ * line: it sends one thing at a time. Then only that box closes, if it still says that. Answers
+ * why nothing was asked, if so.
+ */
+export const askFromComposer = (
+  target: ComposerTarget,
+  typed: string,
+  scope: string,
+): Promise<string | null> => {
+  const { pr } = useUi.getState();
+  if (!pr) return Promise.resolve(null);
+  return runExclusive(commentKey(pr, target.path ?? "", target.side, target.line), async () => {
+    try {
+      const subject = { places: [placeOfComposer(target)] };
+      await askAbout(subject, typed === "" ? null : typed, scope);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      const reason = aiErrorText(error);
+      return isViewChanged(error) ? `${reason} Refresh, then ask again.` : reason;
+    }
+    settleComposer(pr, composerDraftKey(target), typed);
+    return null;
+  });
+};
+
+/** Moves the lines and text of that box to the tab's question; answers why not, if it stays. */
+export const addFromComposer = (
+  target: ComposerTarget,
+  typed: string,
+  scope: string,
+): string | null => {
+  const { pr } = useUi.getState();
+  if (!pr) return null;
+  if (addToQuestion(placeOfComposer(target), scope, typed) === "full") return TOO_MANY;
+  settleComposer(pr, composerDraftKey(target), typed);
+  return null;
 };
 
 /** Asks what lines of `path` do, numbered as in `revs`, whatever was pushed since. */

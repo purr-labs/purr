@@ -132,9 +132,7 @@ export const QuestionBox = ({
       )}
       {error !== null && (
         <Text as="div" size="caption" tone="danger" role="alert">
-          {isViewChanged(error)
-            ? "The pull request was refreshed meanwhile, so nothing was asked."
-            : aiErrorText(error)}
+          {aiErrorText(error)}
         </Text>
       )}
       {places.length > 0 && (

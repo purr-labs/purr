@@ -22,6 +22,7 @@
 
 import { create } from "zustand";
 import type {
+  AiAskedPlace,
   BlobOutline,
   CommitRefPayload,
   PrIdentity,
@@ -177,6 +178,8 @@ export interface ComposerTarget {
   startSide?: Side;
   /** Present for a cross-side LEFT -> RIGHT comment: the first selected RIGHT line for RIGHT-only fallback. */
   rightStartLine?: number;
+  /** Present when the LEFT part of such a range has more lines than `startLine`: the last one. */
+  leftEndLine?: number;
   /**
    * The revs of the rows the composer was opened on (`DiffResponse.revs`),
    * recorded when it first renders: its line is numbered in those rows'
@@ -184,6 +187,8 @@ export interface ComposerTarget {
    * renumber it. The comment's anchor is resolved from these.
    */
   revs?: DraftRevs;
+  /** The versions its lines were selected in, when they were: a push may lie in between. */
+  selectedRevs?: SideRevs;
   /**
    * Optional canonical draft key when resuming a blob-mapped draft in a scope
    * whose mapped coordinates differ from the original authoring anchor.
@@ -194,6 +199,21 @@ export interface ComposerTarget {
    */
   panelId?: string;
 }
+
+/** The lines a comment box is about, as a question to AI names them. */
+export const placeOfComposer = (target: ComposerTarget): AiAskedPlace => {
+  const { path, side, line, startLine = line, startSide = side } = target;
+  const revs = target.selectedRevs ?? target.revs;
+  const isBoth = startSide === "LEFT" && side === "RIGHT";
+  const first = isBoth ? (target.rightStartLine ?? line) : startLine;
+  const range = { from: Math.min(first, line), to: Math.max(first, line) };
+  return {
+    path: path ?? "",
+    ...(isBoth ? { left: { from: startLine, to: target.leftEndLine ?? startLine } } : {}),
+    ...(side === "LEFT" ? { left: range } : { right: range }),
+    ...(revs ? { revs: { left: revs.left, right: revs.right } } : {}),
+  };
+};
 
 /** Text typed in a note form: its label and its details (a comment has no label). */
 export interface UnfinishedNote {

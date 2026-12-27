@@ -497,6 +497,7 @@ export const DraftSurfaceEditor = ({
       ...(entry.meta?.rightStartLine !== undefined
         ? { rightStartLine: entry.meta.rightStartLine }
         : {}),
+      ...(entry.meta?.leftEndLine !== undefined ? { leftEndLine: entry.meta.leftEndLine } : {}),
       ...(entry.meta?.revs !== undefined ? { revs: entry.meta.revs } : {}),
       draftKey: entry.key,
     };

@@ -2923,6 +2923,7 @@ export const resolveRenderedCommentTarget = (
   startLine?: number;
   startSide?: Side;
   rightStartLine?: number;
+  leftEndLine?: number;
 } => {
   const selected = selectRenderedLines(model, side, start, end);
   if (selected.length === 0) {
@@ -2951,7 +2952,7 @@ export const resolveRenderedCommentTarget = (
         const own = l.rightOwnRange ?? l.rightRange;
         return own ? [own[0], own[1]] : [];
       });
-      const [lStart] = clipRangeToDiffHunks(
+      const [lStart, lEnd] = clipRangeToDiffHunks(
         file,
         "LEFT",
         Math.min(...leftLines),
@@ -2969,6 +2970,7 @@ export const resolveRenderedCommentTarget = (
         startLine: lStart,
         startSide: "LEFT",
         rightStartLine: rStart,
+        ...(lEnd > lStart ? { leftEndLine: lEnd } : {}),
       };
     }
   }
