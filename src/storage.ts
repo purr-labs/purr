@@ -422,6 +422,9 @@ export type EvictReason = "idle" | "over-cap" | "all";
  */
 export type KeepReason = "protected" | "grace" | "holds-clone" | "under-cap";
 
+/** Whether a path is one that must not be deleted now. */
+type Protection = (path: string) => boolean;
+
 /**
  * Whether a path is one of `protectedDirs`, by any name. On a case-preserving-
  * but-insensitive filesystem (macOS's default APFS, Windows), two
@@ -429,9 +432,10 @@ export type KeepReason = "protected" | "grace" | "holds-clone" | "under-cap";
  * directory, and a link can give a directory a second name anywhere. So both
  * the paths as given and where they really lead are compared, without case.
  * That can only make a candidate MORE protected than a naive check would,
- * never less — the safe direction for anything upstream of a deletion.
+ * never less — the safe direction for anything upstream of a deletion. Each of `protectedDirs` is
+ * looked up on disk here, once, and the path when it is asked about: a run builds this once.
  */
-const protectionBy = (protectedDirs: ReadonlySet<string>): ((path: string) => boolean) => {
+const protectionBy = (protectedDirs: ReadonlySet<string>): Protection => {
   const namesOf = (path: string): string[] =>
     [path, canonicalPath(path)].map((name) => name.toLowerCase());
   const names = new Set([...protectedDirs].flatMap(namesOf));
@@ -652,15 +656,18 @@ const overlapsStateDir = (
  * it outside the clone roots (`overlapsStateDir`), and not hold another clone. Throws
  * otherwise, BEFORE any rename: this is the invariant the "never touches a
  * precious file" test (test/storage.test.ts) pins. The answer is about this moment, so nothing
- * may be awaited between it and the rename.
+ * may be awaited between it and the rename. A run over many clones passes the `protectionBy` it
+ * built once.
  */
 export const assertEvictable = (
   path: string,
-  protectedDirs: ReadonlySet<string>,
+  protectedDirs: ReadonlySet<string> | Protection,
   deps: AssertDeps = defaultAssertDeps,
   stateDeps: AssertStateDeps = defaultAssertStateDeps,
 ): void => {
-  if (protectionBy(protectedDirs)(path)) {
+  const isProtected =
+    typeof protectedDirs === "function" ? protectedDirs : protectionBy(protectedDirs);
+  if (isProtected(path)) {
     throw new NotEvictableError(`not evictable — a live or opening session holds it: ${path}`);
   }
   let isSymlink: boolean;
@@ -704,7 +711,7 @@ export interface ApplyDeps {
   rename: (from: string, to: string) => void;
   rm: (dir: string) => void;
   now: () => number;
-  assertEvictable: (path: string, protectedDirs: ReadonlySet<string>) => void;
+  assertEvictable: (path: string, isProtected: Protection) => void;
   saveLastRun: (run: LastRun) => void;
   saveLastSweepAt: (at: string) => void;
 }
@@ -774,9 +781,10 @@ export const applyPlan = (
   const evicted: EvictionItem[] = [];
   const failed: GcFailure[] = [];
   let freedBytes = 0;
+  const isProtected = protectionBy(protectedDirs);
   for (const item of plan.evict) {
     try {
-      deps.assertEvictable(item.dir, protectedDirs);
+      deps.assertEvictable(item.dir, isProtected);
       const staging = join(
         dirname(item.dir),
         `${EVICTING_PREFIX}${basename(item.dir)}-${randomUUID()}`,
@@ -821,7 +829,7 @@ const defaultReapDeps: ReapDeps = {
  * proves little, for an older purr renamed a clone without asking what was inside it, and a
  * repository can be named like one.
  */
-const assertReapable = (dir: string, isProtected: (path: string) => boolean): void => {
+const assertReapable = (dir: string, isProtected: Protection): void => {
   if (isProtected(dir)) throw new Error(`a live or opening session holds it: ${dir}`);
   if (overlapsStateDir(realpathSync(dir), defaultAssertStateDeps, realpathSync)) {
     throw new Error(`it overlaps the state dir: ${dir}`);

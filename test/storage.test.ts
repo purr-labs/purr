@@ -823,6 +823,29 @@ void test("applyPlan writes lastSweepAt on every real run, but lastRun only when
   assert.ok(loadLastSweepAt(), "but the sweep DID complete, and that must be recorded");
 });
 
+void test("applyPlan resolves the protected dirs once for the whole run, and still refuses each", (t) => {
+  const { cache } = useTempDirs(t);
+  const dirs = ["a", "b", "c", "d"].map((repo) => makeClone(cache, "o", repo, daysAgo(40)));
+  const alias = join(cache, "alias");
+  symlinkSync(dirs[2]!, alias);
+  let resolved = 0;
+  // Resolving the set is what goes through it.
+  class CountedSet extends Set<string> {
+    override [Symbol.iterator]() {
+      resolved += 1;
+      return super[Symbol.iterator]();
+    }
+  }
+  const plan = planEvictionAll(scanCache(), new Set());
+  const result = applyPlan(plan, new CountedSet([alias]));
+  assert.deepEqual(result.evicted.map((item) => item.repo).toSorted(), ["o/a", "o/b", "o/d"]);
+  assert.deepEqual(
+    result.failed.map((item) => item.repo),
+    ["o/c"],
+  );
+  assert.equal(resolved, 1);
+});
+
 /* ------------------------------------------------------------- reapEvicting */
 
 void test("reapEvicting removes a stray .evicting-* leftover from a crash", (t) => {
