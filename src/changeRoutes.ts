@@ -657,7 +657,7 @@ export const localCapabilities = (
  */
 export const changeRouteCensus = (by: {
   neutral: NeutralHandlers;
-  github: GitHubHandlers;
+  github: Readonly<Partial<Record<ChangeRouteKey, unknown>>>;
   local: LocalHandlers;
 }): readonly ChangeRouteCensus[] =>
   ROUTES.map(([key, meta]) => {

@@ -11,7 +11,7 @@ import { publishOn } from "./ledger.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
 import { parseSinceScope, resolveSince } from "./range.ts";
 import * as review from "./review.ts";
-import type { Session } from "./review.ts";
+import type { GitHubSession, Session } from "./review.ts";
 import { isRecord } from "./routeReads.ts";
 import {
   createScopeDeps,
@@ -132,45 +132,47 @@ export const requestScopes = async (
  */
 const MAX_OLDER_REVIEW_PAGES = 20;
 
-/**
- * One in-flight older-reviews PAGE FETCH per session (design 2026-09-24 §7):
- * concurrent requests that each miss (the same or a different) `since:` oid
- * while a page is already in flight share that ONE fetch rather than each
- * racing GitHub with their own. The entry is removed the instant its fetch
- * settles, so the NEXT page (needed by a caller whose oid is still missing)
- * starts a fresh run rather than reusing a finished one.
- */
-// oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight older reviews paging
-let olderReviewsInFlight = new WeakMap<Session, Promise<boolean>>();
+/** The older-reviews paging of the sessions one account serves. */
+interface OlderReviewPaging {
+  /**
+   * One in-flight older-reviews PAGE FETCH per session (design 2026-09-24 §7):
+   * concurrent requests that each miss (the same or a different) `since:` oid
+   * while a page is already in flight share that ONE fetch rather than each
+   * racing GitHub with their own. The entry is removed the instant its fetch
+   * settles, so the NEXT page (needed by a caller whose oid is still missing)
+   * starts a fresh run rather than reusing a finished one.
+   */
+  readonly inFlight: WeakMap<Session, Promise<boolean>>;
+  /**
+   * Every page fetched so far, this session — shared across every request,
+   * concurrent or sequential, so the `MAX_OLDER_REVIEW_PAGES` cap is a TOTAL
+   * budget per session rather than one per caller. Once it is spent, further
+   * pages are refused with no network at all.
+   */
+  readonly fetched: WeakMap<Session, number>;
+}
 
-/**
- * Every page fetched so far, this session — shared across every request,
- * concurrent or sequential, so the `MAX_OLDER_REVIEW_PAGES` cap is a TOTAL
- * budget per session rather than one per caller. Once it is spent, further
- * pages are refused with no network at all.
- */
-// oxlint-disable-next-line purr/no-adhoc-state -- controller: older review page count index
-let olderReviewPagesFetched = new WeakMap<Session, number>();
+/** Whom a session's reads are made as: its account, or for a local change nobody. */
+type PagingOwner = GitHubSession["account"] | typeof NO_ACCOUNT;
+const NO_ACCOUNT = {};
 
-/** A new per-session store holding `from`'s entries for the `kept` sessions alone. */
-const keptFor = <K extends object, V>(from: WeakMap<K, V>, kept: K[]): WeakMap<K, V> => {
-  const next = new WeakMap<K, V>();
-  for (const session of kept) {
-    if (from.has(session)) next.set(session, from.get(session)!);
+/** Kept by account, so a reset forgets its own sessions, whatever else the process serves. */
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: older reviews paging, by account
+const olderReviewPaging = new WeakMap<PagingOwner, OlderReviewPaging>();
+
+const olderReviewPagingOf = (session: Session): OlderReviewPaging => {
+  const owner = review.isGitHubSession(session) ? session.account : NO_ACCOUNT;
+  let paging = olderReviewPaging.get(owner);
+  if (paging === undefined) {
+    paging = { inFlight: new WeakMap(), fetched: new WeakMap() };
+    olderReviewPaging.set(owner, paging);
   }
-  return next;
+  return paging;
 };
 
-/** Forgets the older-reviews paging of every session but `kept`'s. */
-export const keepOlderReviewPaging = (kept: Session[]): void => {
-  olderReviewsInFlight = keptFor(olderReviewsInFlight, kept);
-  olderReviewPagesFetched = keptFor(olderReviewPagesFetched, kept);
-};
-
-/** Forgets the older-reviews paging of `session`. */
-export const forgetOlderReviewPaging = (session: Session): void => {
-  olderReviewsInFlight.delete(session);
-  olderReviewPagesFetched.delete(session);
+/** Forgets the older-reviews paging of every session `account` serves. */
+export const forgetOlderReviewPaging = (account: GitHubSession["account"]): void => {
+  olderReviewPaging.delete(account);
 };
 
 /**
@@ -193,9 +195,10 @@ export const forgetOlderReviewPaging = (session: Session): void => {
  * once the shared one lands — see `ensureSinceForRequest`'s loop.
  */
 const pageOlderReviews = (session: Session, before: string, gh?: GitHub): Promise<boolean> => {
-  const existing = olderReviewsInFlight.get(session);
+  const paging = olderReviewPagingOf(session);
+  const existing = paging.inFlight.get(session);
   if (existing) return existing;
-  const fetched = olderReviewPagesFetched.get(session) ?? 0;
+  const fetched = paging.fetched.get(session) ?? 0;
   if (fetched >= MAX_OLDER_REVIEW_PAGES) return Promise.resolve(false);
   // A GitHub change pages through the client it is served with; a local change through its own
   // provider's operations, which hold no account.
@@ -217,7 +220,7 @@ const pageOlderReviews = (session: Session, before: string, gh?: GitHub): Promis
       return false;
     }
     if (session.reviewCommitsBefore !== before) return false;
-    olderReviewPagesFetched.set(session, fetched + 1);
+    paging.fetched.set(session, fetched + 1);
     const known = new Set(session.reviewCommits ?? []);
     const merged = [...(session.reviewCommits ?? [])];
     for (const commit of older.commits) {
@@ -239,9 +242,9 @@ const pageOlderReviews = (session: Session, before: string, gh?: GitHub): Promis
     });
     return true;
   })();
-  olderReviewsInFlight.set(session, run);
+  paging.inFlight.set(session, run);
   void run.finally(() => {
-    if (olderReviewsInFlight.get(session) === run) olderReviewsInFlight.delete(session);
+    if (paging.inFlight.get(session) === run) paging.inFlight.delete(session);
   });
   return run;
 };

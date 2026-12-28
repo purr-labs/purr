@@ -28,7 +28,7 @@
 //    link to its own profile, not the bot's `apps/<slug>` page. Whichever
 //    the PR's own data confirms (via GraphQL's `__typename` on the
 //    comment/review author, threaded through as `authorIsBot`/`actorIsBot`
-//    — see `mentionParticipants` in server.ts) wins over the static list —
+//    — see `mentionParticipants` in engine.ts) wins over the static list —
 //    `resolveMentionUrl` checks `participantKinds` FIRST, the static list
 //    only when this PR has no record of that login at all.
 

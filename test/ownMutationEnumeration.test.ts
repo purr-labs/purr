@@ -140,7 +140,7 @@ interface Delegate {
 
 /**
  * Routes whose GitHub call lives in a named helper in `mergeService.ts`:
- * the route in `server.ts` must call the helper, and within `mergeService.ts`
+ * the route in `engine.ts` must call the helper, and within `mergeService.ts`
  * the mutating call is structurally checked below.
  */
 const DELEGATES: ReadonlyMap<string, Delegate> = new Map([
@@ -159,12 +159,12 @@ const DELEGATES: ReadonlyMap<string, Delegate> = new Map([
 const routeBodies = (): Map<string, string> => {
   const bodies = new Map<string, string>();
   for (const { file, source } of serverSources()) {
-    // Its route keys name the scopes each route takes, and handle none.
-    if (file === "requestScopes.ts") continue;
-    // In `server.ts` a table of handlers is inside `startServer`.
+    // Their route keys name each route's scopes, or what it needs, and handle none.
+    if (file === "requestScopes.ts" || file === "changeRoutes.ts") continue;
+    // In `engine.ts` a table of handlers is inside `createEngine`.
     const key = /\n( +)"((?:GET|POST|PATCH|DELETE) [^"]+)":/g;
     const keys = [...source.matchAll(key)].filter(
-      ([, indent]) => file !== "server.ts" || indent === "    ",
+      ([, indent]) => file !== "engine.ts" || indent === "    ",
     );
     for (const [index, match] of keys.entries()) {
       const start = match.index;
@@ -235,7 +235,7 @@ void test("every GitHub-mutating route wraps its call in withOwnMutation or dele
   assert.deepEqual(missing, [], "these routes mutate GitHub outside the own-mutation window");
 });
 
-void test("every wrapped server.ts route also acknowledges, so the window is actually consumed", () => {
+void test("every wrapped engine.ts route also acknowledges, so the window is actually consumed", () => {
   const bodies = routeBodies();
   const missing = MUST_WRAP.filter((route) => {
     if (DELEGATES.has(route)) return false;

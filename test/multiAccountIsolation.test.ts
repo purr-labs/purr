@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { CommitChecksPayload } from "@purr/api-types";
 import { sessionFor } from "./helpers/prServer.ts";
-import type { FakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import {
   answerBuildAs,
@@ -26,8 +26,11 @@ import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { historyGeneration } from "../src/historyGeneration.ts";
 import type { GitHub } from "../src/github.ts";
 import type { CommitCheck } from "../src/providers/operations.ts";
-import { reconcileScopes } from "../src/server.ts";
+import { reconcileScopes } from "../src/reconcileScopes.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
+import { ALL_SCOPE_PARAMS, ensureScopesForRequest } from "../src/requestScopes.ts";
+import type { Session } from "../src/review.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const jsonOf = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -238,6 +241,56 @@ void test("a pinned session's spent older-review page budget survives the defaul
   await fetch(sinceUnknown);
   await gh.idle();
   assert.equal(olderReviewReads(gh).length, spent, "hubot's spent budget was not reset");
+});
+
+void test("an account's change resets the paging of its own sessions, not another server's or a local change's", async (t) => {
+  const { gh, root, base, head } = await start(t, "purr-iso-older-pages-others-");
+  const other = fakeGitHub(t, { host: "ghe.example.com" });
+  // Each pages without end, and never finds the baseline asked for.
+  let pages = 0;
+  const olderReviewCommits = async () => {
+    pages += 1;
+    return { commits: [], before: "cursor-1" };
+  };
+  gh.github.olderReviewCommits = olderReviewCommits;
+  other.github.olderReviewCommits = olderReviewCommits;
+  const common = {
+    ...sessionFor(root, [base.oid, head.oid], emptyReviewState()),
+    reviewCommitsBefore: "cursor-1",
+  };
+  const servedBy = ({ account, github, connectivity }: FakeGitHub): Session => ({
+    ...common,
+    account,
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github,
+      connectivity,
+    },
+  });
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double: only its provider's paging is asked
+  const ofLocalChange = {
+    ...common,
+    source: { provider: "local", operations: { olderReviewCommits } },
+    account: undefined,
+    deps: undefined,
+  } as unknown as Session;
+  const url = new URL(`http://x/?since=${"e".repeat(40)}`);
+  const pagesOf = async (session: Session): Promise<number> => {
+    pages = 0;
+    await ensureScopesForRequest(session, url, null, ALL_SCOPE_PARAMS);
+    return pages;
+  };
+  const [own, onOtherHost] = [servedBy(gh), servedBy(other)];
+  const budget = await pagesOf(own);
+  assert.ok(budget > 1, "it pages until its budget is spent");
+  assert.equal(await pagesOf(onOtherHost), budget);
+  assert.equal(await pagesOf(ofLocalChange), budget);
+
+  await moveDefault(gh, "bob");
+  assert.equal(await pagesOf(own), budget, "the account's own session may page again");
+  assert.equal(await pagesOf(onOtherHost), 0, "another host's spent budget was not reset");
+  assert.equal(await pagesOf(ofLocalChange), 0, "nor a local change's");
 });
 
 void test("a reset at a lower generation never revives an older reconcile", async (t) => {

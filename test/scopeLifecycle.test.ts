@@ -53,7 +53,7 @@ const testScopeDeps = (session?: ScopeSession, extra?: Partial<ScopeDeps>): Scop
   }
   return result;
 };
-import { reconcileScopes, resolveShallowScopes, resetReconciles } from "../src/server.ts";
+import { reconcileScopes, resolveShallowScopes, resetReconciles } from "../src/reconcileScopes.ts";
 import { commitShapes, warmMergeCommits } from "../src/review.ts";
 import type { PurrEventPayloadMap } from "../src/events.ts";
 
@@ -402,14 +402,16 @@ void test("reconcileScopes: epoch change during invalidateCommitShapes suppresse
     return orig(c);
   };
 
+  const account = fakeAccount();
   const events: ScopeBaselineChangedEvent[] = [];
   const work = reconcileScopes(
     session,
     () => true,
     (e) => events.push(e),
+    testScopeDeps(session, { account }),
   );
   await entered.promise;
-  resetReconciles();
+  resetReconciles({ account, sessions: [session] });
   release.resolve();
   await work;
   assert.equal(events.length, 0);
@@ -444,11 +446,13 @@ void test("reconcileScopes: epoch change during resolvedScope suppresses event p
   };
 
   const ownedResolver = resolverOf(session);
+  const account = fakeAccount();
   const customDeps: ScopeDeps = testScopeDeps(session, {
+    account,
     get resolver() {
       if (lastReviewPublished) {
         finalResolvedScopeEntered = true;
-        resetReconciles();
+        resetReconciles({ account, sessions: [session] });
       }
       return ownedResolver;
     },

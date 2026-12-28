@@ -20,7 +20,7 @@ import {
   OutboxSendingError,
   type ReplayDeps,
 } from "../src/outbox.ts";
-import { outboxStoreFor } from "../src/server.ts";
+import { outboxStoreFor } from "../src/engine.ts";
 import * as store from "../src/state.ts";
 import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";

@@ -12,6 +12,8 @@ import type {
   PrIdentity,
   RemoteSearchState,
 } from "@purr/api-types";
+import { accountIdentities, accountsIdentities, type ReportedAccount } from "../src/usage.ts";
+import { hostProfile } from "../src/account/hostProfile.ts";
 import { createHostRegistry, type HostAnswers } from "../src/hostAnswers.ts";
 import { createInstallRoutes, joinRoutes, type InstallDeps } from "../src/installRoutes.ts";
 import { providerCapabilities } from "../src/providers/capabilities.ts";
@@ -20,7 +22,6 @@ import {
   ChangeRefusedError,
   createChangeDispatch,
   githubChangeRef,
-  type ChangeDispatch,
   type LocalProviders,
 } from "../src/providers/dispatch.ts";
 import { BadRequest } from "../src/scope.ts";
@@ -37,6 +38,8 @@ const ON_DOTCOM = builtLocator(DOTCOM, SMOKE);
 const ON_GHE = builtLocator(GHE, SMOKE);
 const LOCAL = `${TEST_PROVIDER}:local:alone#1`;
 
+/** The routes' clock. */
+const NOW = Date.parse("2026-12-27T09:30:00.000Z");
 const AS_OF = "2026-12-27T09:00:00.000Z";
 const OK: RemoteSearchState = { status: "ok", remaining: 4000 };
 
@@ -109,30 +112,6 @@ const handMade = (host: string, told: Told[], over: Partial<HostAnswers> = {}): 
   ...over,
 });
 
-/** The dispatcher of a server of `hosts`: a locator goes to the one it names. */
-const dispatchOver = (
-  hosts: readonly string[],
-): Pick<ChangeDispatch, "classifyLocator" | "resolveLocator"> => {
-  const each = hosts.map((host) =>
-    createChangeDispatch({
-      providers: PROVIDERS,
-      host: () => host,
-      origin: () => `https://${host}`,
-    }),
-  );
-  const of = (locator: string): ChangeDispatch => {
-    const served = each.find((dispatch) => {
-      const named = dispatch.classifyLocator(locator);
-      return !("refused" in named) || named.refused.code !== "unserved-host";
-    });
-    return served ?? each[0]!;
-  };
-  return {
-    classifyLocator: (locator) => of(locator).classifyLocator(locator),
-    resolveLocator: (locator) => of(locator).resolveLocator(locator),
-  };
-};
-
 interface Setup {
   /** What each host answers in place of `handMade`'s, by its name, in the order it is served. */
   hosts?: Readonly<Record<string, Partial<HostAnswers>>>;
@@ -151,7 +130,7 @@ const install = (t: TestContext, { hosts = { [DOTCOM]: {}, [GHE]: {} }, deps }: 
     hosts: createHostRegistry(
       Object.entries(hosts).map(([host, over]) => handMade(host, told, over)),
     ),
-    dispatch: dispatchOver(Object.keys(hosts)),
+    dispatch: createChangeDispatch({ providers: PROVIDERS, hosts: new Set(Object.keys(hosts)) }),
     localChanges: {
       describe: () => ({
         needsAccount: false,
@@ -173,6 +152,7 @@ const install = (t: TestContext, { hosts = { [DOTCOM]: {}, [GHE]: {} }, deps }: 
     mermaidFrame: async () => null,
     shell: undefined,
     onThemeChange: undefined,
+    now: () => NOW,
     ...deps,
   });
   const ask = async (
@@ -200,6 +180,13 @@ void test("a registry answers by name, all of them, and the only one when there 
   assert.equal(both.only(), undefined, "no host stands for several");
   assert.throws(() => both.get("elsewhere.example"), /no host elsewhere\.example is served/);
   assert.equal(createHostRegistry([ghe]).only(), ghe);
+});
+
+void test("a registry refuses two hosts of one name, however it is spelled, and none at all", () => {
+  const twice = [handMade(DOTCOM, []), handMade("GitHub.com", [])];
+  assert.throws(() => createHostRegistry(twice), /github\.com is served twice/);
+  assert.throws(() => createHostRegistry([]), /no host is served/);
+  assert.equal(createHostRegistry([handMade(GHE, [])]).get("GHE.example.com").host, GHE);
 });
 
 void test("a route both the install and a host answer is refused by name", () => {
@@ -371,6 +358,8 @@ void test("identity: a host that fails is its own remote; the request fails only
   assert.deepEqual(answered.remote, { status: "error", remaining: null });
   assert.equal(logged.mock.callCount(), 1);
   assert.equal(logged.mock.calls[0]?.arguments[1], DOTCOM);
+  // The other host has nothing to try again for: the one that failed is asked soon all the same.
+  assert.equal(answered.nextAttemptAt, new Date(NOW + 30_000).toISOString());
 
   const both = install(t, { hosts: { [DOTCOM]: broken, [GHE]: broken } });
   await assert.rejects(both.ask("GET /api/prs/identity", { query }), /broken/);
@@ -531,6 +520,75 @@ void test("text without a host is read on the only one", async (t) => {
   );
 });
 
+/** A host whose `ask` throws. */
+const failingAt = (ask: keyof HostAnswers): Partial<HostAnswers> => ({
+  [ask]: () => {
+    throw new Error("broken");
+  },
+});
+
+const BOTH = `${ON_DOTCOM},${ON_GHE}`;
+/** What the routes ask of every host in turn: a request that does, and what a host that was notes. */
+const ASKED_OF_EVERY_HOST = [
+  { ask: "noteOpen", notes: "noteOpen", route: "GET /api/activity", query: { prs: BOTH } },
+  { ask: "activity", notes: "activity", route: "GET /api/activity", query: { prs: BOTH } },
+  {
+    ask: "presence",
+    notes: "presence",
+    route: "PUT /api/presence",
+    body: { window: "w1", seq: 1, prs: [] },
+  },
+  {
+    ask: "whitespaceModeChanged",
+    notes: "whitespace",
+    route: "PUT /api/whitespace-mode",
+    body: { mode: "hidden" },
+  },
+  { ask: "usageAccounts", notes: undefined, route: "GET /api/usage" },
+] as const;
+
+for (const { ask: asked, notes, route, ...given } of ASKED_OF_EVERY_HOST) {
+  void test(`${asked}: of several hosts one that fails is logged and left out, the only one fails the request`, async (t) => {
+    const logged = t.mock.method(console, "error", () => {});
+    t.after(() => loadWhitespaceMode());
+    for (const order of [
+      [DOTCOM, GHE],
+      [GHE, DOTCOM],
+    ]) {
+      logged.mock.resetCalls();
+      const { ask, told } = install(t, {
+        hosts: Object.fromEntries(
+          order.map((host) => [host, host === DOTCOM ? failingAt(asked) : {}]),
+        ),
+      });
+      loadWhitespaceMode();
+      const answered = JSON.stringify(await ask(route, given));
+      assert.deepEqual(
+        logged.mock.calls.map(({ arguments: [, host] }) => host),
+        [DOTCOM],
+      );
+      if (notes !== undefined) {
+        assert.ok(
+          told.some(([line]) => line === `${GHE} ${notes}`),
+          "the other is asked",
+        );
+      }
+      if (asked === "activity") {
+        assert.ok(answered.includes(`head on ${GHE}`) && !answered.includes(ON_DOTCOM), answered);
+      }
+      if (asked === "usageAccounts") {
+        assert.ok(answered.includes(`"${GHE}"`) && !answered.includes(`"${DOTCOM}"`), answered);
+      }
+    }
+
+    logged.mock.resetCalls();
+    const alone = install(t, { hosts: { [DOTCOM]: failingAt(asked) } });
+    loadWhitespaceMode();
+    await assert.rejects(alone.ask(route, given), /broken/);
+    assert.equal(logged.mock.callCount(), 0);
+  });
+}
+
 void test("a changed whitespace mode is told to every host, an unchanged one to none", async (t) => {
   const { ask, told } = install(t);
   loadWhitespaceMode();
@@ -541,6 +599,65 @@ void test("a changed whitespace mode is told to every host, an unchanged one to 
   assert.deepEqual(told, [
     [`${DOTCOM} whitespace`, "shown", "hidden"],
     [`${GHE} whitespace`, "shown", "hidden"],
+  ]);
+});
+
+void test("no usage report is shown when no host of several can name its accounts", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const failing = failingAt("usageAccounts");
+  const { ask } = install(t, { hosts: { [DOTCOM]: failing, [GHE]: failing } });
+  await assert.rejects(ask("GET /api/usage"), /broken/);
+  assert.deepEqual(
+    logged.mock.calls.map(({ arguments: [, host] }) => host),
+    [DOTCOM, GHE],
+  );
+});
+
+void test("the usage report shown names what one sent now would, also when an account fails", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let failing: string | null = null;
+  const accountOn = (host: string, logins: readonly string[]): ReportedAccount => ({
+    onChange: () => () => {},
+    state: () => ({ kind: "signed-out", reason: "none" }),
+    host: () => hostProfile(host),
+    identities: () => {
+      if (failing === host) throw new Error("settings unreadable");
+      return logins.map((login) => ({
+        userId: login,
+        login,
+        source: "token",
+        confirmed: true,
+        addedAt: "2026-12-01T00:00:00.000Z",
+        color: "purple",
+      }));
+    },
+    legacyUnrecorded: () => false,
+  });
+  // More than a report may carry, so both must also leave out the same.
+  const many = Array.from({ length: 9 }, (_, at) => `user-${at}`);
+  const accounts = [accountOn(DOTCOM, many), accountOn(GHE, ["mona"])];
+  const { ask } = install(t, {
+    hosts: Object.fromEntries(
+      accounts.map((account) => [
+        account.host().host,
+        { usageAccounts: () => accountIdentities(account) },
+      ]),
+    ),
+  });
+  const named: string[] = [];
+  for (failing of [null, GHE, DOTCOM]) {
+    const shown = await ask("GET /api/usage");
+    assert.ok(typeof shown === "object" && shown !== null && "payload" in shown);
+    const { payload } = shown;
+    assert.ok(typeof payload === "object" && payload !== null && "identities" in payload);
+    const sent = accountsIdentities(accounts);
+    assert.deepEqual(payload.identities, sent);
+    named.push(sent.map(({ host, handle }) => handle ?? host).join(" "));
+  }
+  assert.deepEqual(named, [
+    `user-0 ${GHE} user-1 user-2 user-3 user-4 user-5 user-6`,
+    "user-0 user-1 user-2 user-3 user-4 user-5 user-6 user-7",
+    GHE,
   ]);
 });
 

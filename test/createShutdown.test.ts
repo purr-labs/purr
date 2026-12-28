@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createShutdown, SHUTDOWN_GRACE_MS } from "../src/launch.ts";
+import { createShutdown, SHUTDOWN_GRACE_MS, stopDownloads } from "../src/launch.ts";
 
 const setup = () => {
   const events: string[] = [];
@@ -65,4 +65,25 @@ void test("a second call does nothing", () => {
   events.length = 0;
   shutdown();
   assert.deepEqual(events, []);
+});
+
+void test("downloads that fail to stop keep neither the others going nor the shutdown from its end", (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const stopped: string[] = [];
+  stopDownloads([
+    {
+      host: "github.com",
+      deepen: {
+        stopAll: () => {
+          throw new Error("no such process");
+        },
+      },
+    },
+    { host: "ghe.example", deepen: { stopAll: () => void stopped.push("ghe.example") } },
+  ]);
+  assert.deepEqual(stopped, ["ghe.example"]);
+  assert.deepEqual(
+    logged.mock.calls.map(({ arguments: [, host] }) => host),
+    ["github.com"],
+  );
 });

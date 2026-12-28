@@ -11,7 +11,8 @@ import { commitTree, scenario } from "./helpers/reviewScenario.ts";
 
 import { commitFile, initRepo, postJson, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { reconcileScopes, sessionsOf } from "../src/server.ts";
+import { reconcileScopes } from "../src/reconcileScopes.ts";
+import { sessionsOf } from "../src/server.ts";
 import {
   applyCarryOver,
   applyReviewWrite as applyReviewWriteRaw,

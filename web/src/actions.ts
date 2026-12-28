@@ -1988,7 +1988,7 @@ const SYNC_STATUS_CHECK_DELAY_MS = 1500;
 
 /**
  * After the server kicks off an implicit push of the given paths to
- * GitHub's Viewed state (see `pushImplicitViewed` in `src/server.ts`), waits
+ * GitHub's Viewed state (see `pushImplicitViewed` in `src/engine.ts`), waits
  * a beat and checks whether any of them ended up failed — success is quiet
  * (implicit means quiet), but a failure gets a toast. The status URL is
  * captured by the caller before scheduling, since the active PR can change

@@ -669,9 +669,8 @@ void test("the terminal's status opens a registered local change through its pro
   const columns = () => PROVIDER_COLUMNS.github;
   const dispatch = createChangeDispatch({
     providers: r.providers,
-    // A local locator names no GitHub host: reading one fails the test.
-    host: () => assert.fail("the GitHub host was read"),
-    origin: () => assert.fail("the GitHub origin was read"),
+    // A local locator names no GitHub host, so none is served here: one would be refused.
+    hosts: new Set(),
   });
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
@@ -703,8 +702,7 @@ void test("two changes of one provider keep their own sessions, keys and pending
     providers: new Map([
       [TEST_PROVIDER, localRegistration(provider, { sandbox: [SEED], other: [SEED] })],
     ]),
-    host: () => assert.fail("the GitHub host was read"),
-    origin: () => assert.fail("the GitHub origin was read"),
+    hosts: new Set(),
   });
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
@@ -778,8 +776,7 @@ void test("a change whose operations answer another column than its registration
   };
   const dispatch = createChangeDispatch({
     providers: new Map([[TEST_PROVIDER, registration]]),
-    host: () => "github.com",
-    origin: () => "https://github.com",
+    hosts: new Set(["github.com"]),
   });
   const scope = createDisposerScope();
   t.after(() => scope.dispose());

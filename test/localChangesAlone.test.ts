@@ -103,8 +103,7 @@ const alone = async (t: TestContext) => {
   const providers = providersOf();
   const dispatch = createChangeDispatch({
     providers,
-    host: () => assert.fail("a GitHub host was read"),
-    origin: () => assert.fail("a GitHub origin was read"),
+    hosts: new Set(),
   });
   const highlight = new HighlightService({ scope, poolSize: 1 });
   t.after(() => highlight.stop());

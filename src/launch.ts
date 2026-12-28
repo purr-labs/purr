@@ -11,13 +11,15 @@ import type { Account } from "./account/account.ts";
 import type { Connectivity } from "./connectivity.ts";
 import type { IdentityContexts } from "./identityContexts.ts";
 import type { LocalProviders } from "./providers/dispatch.ts";
-import { createDeepener } from "./deepen.ts";
+import { createDeepener, type Deepener } from "./deepen.ts";
+import { engineAccount, engineHost } from "./engine.ts";
+import { askGuarded } from "./hostAnswers.ts";
 import { demoRegistration } from "./providers/demo/provider.ts";
 import { HighlightService } from "./highlightService.ts";
-import { startServer } from "./server.ts";
+import { startServerWith } from "./server.ts";
 import type { PrRef } from "./sessions.ts";
 import { createStorageJanitor, effectiveHistoryPolicy } from "./storage.ts";
-import { accountIdentities, reportOnAccountChange, scheduleHeartbeat } from "./usage.ts";
+import { accountsIdentities, reportOnAccountChange, scheduleHeartbeat } from "./usage.ts";
 import { createDisposerScope } from "./cache.ts";
 
 export interface LaunchWebOptions {
@@ -51,22 +53,32 @@ export const builtInProviders = (): LocalProviders =>
 export interface LaunchedWeb {
   server: Server;
   /**
-   * Synchronously SIGTERMs every background `git fetch` the deepener owns —
-   * `deepen.stopAll`. `startServer` already wires the same call to the
+   * Synchronously SIGTERMs every background `git fetch` the deepeners own —
+   * `deepen.stopAll`. `startServerWith` already wires the same call to the
    * server's `close` event; this is for a caller whose runtime may exit
    * before that asynchronous close completes (the desktop window closing).
    */
   stopBackground: () => void;
 }
 
+/** Ends every host's downloads: one that fails to is logged, and keeps no other's going. */
+export const stopDownloads = (
+  hosts: readonly { readonly host: string; readonly deepen: Pick<Deepener, "stopAll"> }[],
+): void => {
+  for (const { host, deepen } of hosts) {
+    askGuarded(host, "stop its history downloads", () => deepen.stopAll());
+  }
+};
+
 /**
- * Builds the storage janitor and the deepener, wires them to each other, starts
+ * Builds the storage janitor and each host's deepener, wires the one to the others, starts
  * the server, and schedules the deferred at-start sweep.
  *
- * The janitor is built first and told about the deepener immediately after:
- * the deepen job fires the janitor's cap-only sweep when a clone completes
- * (that is when the bytes land), and the janitor needs the job's in-flight
- * dirs in its protected set and its per-repo state for the inventory rows.
+ * The janitor is built first: a deepen job fires its cap-only sweep when a
+ * clone completes (that is when the bytes land). What the job tells the janitor
+ * (its in-flight dirs, which must not be deleted, and each clone's history for
+ * the inventory rows) goes through the engine it downloads for, the janitor's
+ * one user for that host.
  *
  * The sweep is deferred, UNREF'd, and scheduled from HERE — never inside
  * `startServer` — so it never delays `listen` or the initial open, never
@@ -77,32 +89,35 @@ export interface LaunchedWeb {
 export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb> => {
   const serverScope = createDisposerScope();
   const storage = createStorageJanitor({ scope: serverScope });
-  const github = options.github;
-  const connectivity = options.connectivity;
-  const account = options.account ?? github.account;
-  const deepen = createDeepener({
+  const deepenerFor = (github: GitHub): Deepener =>
+    createDeepener({
+      github,
+      scope: serverScope,
+      onCloneComplete: (dir) => storage.onCloneComplete(dir),
+      // Settings → Storage must never show a row that is a minute behind the
+      // download it is describing: the inventory's own 60s cache is fine, the
+      // history state is not (see `StorageJanitor.payload`).
+      onTransition: () => storage.invalidatePayload(),
+      // `eager` means "clone the whole repo up front", which IS consent for
+      // the finishing fetch — so the size gate does not apply to it. Read per
+      // call, like every other policy read, so `Settings → Full history` takes
+      // effect on the next job with nothing to invalidate.
+      eager: () => effectiveHistoryPolicy() === "eager",
+    });
+  // One engine per host, each with a deepener of its own: it downloads through that host's
+  // client, and an engine that closes stops the one it was given. One host is served today.
+  const engines = [options].map(({ github, connectivity, account, identities }) => ({
     github,
-    scope: serverScope,
-    onCloneComplete: (dir) => storage.onCloneComplete(dir),
-    // Settings → Storage must never show a row that is a minute behind the
-    // download it is describing: the inventory's own 60s cache is fine, the
-    // history state is not (see `StorageJanitor.payload`).
-    onTransition: () => storage.invalidatePayload(),
-    // `eager` means "clone the whole repo up front", which IS consent for
-    // the finishing fetch — so the size gate does not apply to it. Read per
-    // call, like every other policy read, so `Settings → Full history` takes
-    // effect on the next job with nothing to invalidate.
-    eager: () => effectiveHistoryPolicy() === "eager",
-  });
-  storage.addUser({
-    protectedDirs: () => deepen.activeDirs(),
-    // The downloads run under this account, so only its server's clones are theirs to describe.
-    cloneState: (dir, { host, owner, repo }) =>
-      host === account.host().host ? deepen.state(dir, `${owner}/${repo}`) : undefined,
-  });
+    connectivity,
+    account,
+    identities,
+    deepen: deepenerFor(github),
+  }));
+  const accounts = engines.map(engineAccount);
+  const downloads = engines.map((engine) => ({ host: engineHost(engine), deepen: engine.deepen }));
   const highlightService = new HighlightService({ scope: serverScope });
   highlightService.warm();
-  const server = await startServer({
+  const server = await startServerWith({
     initial: options.initial,
     launchTarget: options.launchTarget,
     port: options.port,
@@ -110,12 +125,8 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     shell: options.shell,
     onThemeChange: options.onThemeChange,
     storage,
-    deepen,
     highlightService,
-    github,
-    connectivity,
-    account: options.account,
-    identities: options.identities,
+    engines,
     providers: options.providers ?? builtInProviders(),
   });
   server.on("close", () => {
@@ -133,14 +144,14 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
   // twenty-one. scheduleHeartbeat re-arms to the next due time and is inert
   // when the user has opted out, has not seen the notice, or no endpoint is
   // configured, so this costs nothing in those cases.
-  scheduleHeartbeat({ identities: () => accountIdentities(account) });
+  scheduleHeartbeat({ identities: () => accountsIdentities(accounts) });
   // And on every sign-in or switch, so a new identity is reported at once.
-  const stopReportingChanges = reportOnAccountChange(account);
+  const stopReportingChanges = reportOnAccountChange(accounts);
   return {
     server,
     stopBackground: () => {
       stopReportingChanges();
-      deepen.stopAll();
+      stopDownloads(downloads);
       storage.dispose();
       serverScope.dispose();
     },

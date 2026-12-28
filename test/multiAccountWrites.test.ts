@@ -23,7 +23,8 @@ import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { SignedOutError } from "../src/account/account.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { addEntry, loadOutbox } from "../src/outbox.ts";
-import { identitiesOf, outboxStoreFor, sessionIdentitiesOf, sessionsOf } from "../src/server.ts";
+import { identitiesOf, sessionIdentitiesOf, sessionsOf } from "../src/server.ts";
+import { outboxStoreFor } from "../src/engine.ts";
 import {
   answerBuildAs,
   answerReviews,

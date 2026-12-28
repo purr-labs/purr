@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serverSources } from "./helpers/serverSources.ts";
 
-const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "server.ts");
+const ENGINE = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "engine.ts");
 
 /**
  * The body of route `key` in the server's table of GitHub's handlers (`githubHandlers`), up to the
@@ -35,7 +35,7 @@ const routeBody = (source: string, key: string): string => {
 const PUBLISHES_A_REVIEW = ["POST review/submit", "POST review/comments", "POST review/replies"];
 
 void test("every route that can publish a review re-reads the viewer's last review", () => {
-  const source = readFileSync(SERVER, "utf8");
+  const source = readFileSync(ENGINE, "utf8");
   for (const key of PUBLISHES_A_REVIEW) {
     // On the session being served when the post lands, not one a refresh replaced.
     assert.match(routeBody(source, key), /\breviewPublished\(ref,/, key);
@@ -43,7 +43,7 @@ void test("every route that can publish a review re-reads the viewer's last revi
 });
 
 void test("a comment or reply that only joins a pending review re-reads nothing", () => {
-  const source = readFileSync(SERVER, "utf8");
+  const source = readFileSync(ENGINE, "utf8");
   // Single comments re-read inside the `single` branch only; a reply only when
   // its payload says no review is pending.
   assert.match(
@@ -57,7 +57,7 @@ void test("a comment or reply that only joins a pending review re-reads nothing"
 });
 
 void test("an offline comment or reply that syncs later re-reads the last review too", () => {
-  const source = readFileSync(SERVER, "utf8");
+  const source = readFileSync(ENGINE, "utf8");
   const start = source.indexOf(
     "const makeReplayDeps = (gh: GitHub, ctx: IdentityContext): outbox.ReplayDeps => {",
   );

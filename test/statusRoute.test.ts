@@ -1,6 +1,6 @@
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 // The `GET /api/pr/.../status` route: wiring a session's PR fields into the
-// poller's baseline, the same way `server.ts`'s request dispatch does for
+// poller's baseline, the same way `engine.ts`'s request dispatch does for
 // every PR-scoped route (`statusBaseline` + `poller.track`), and the refresh
 // route's explicit re-track with the rebuilt session.
 
@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import type { PullRequest } from "../src/github.ts";
 import { sessionChangeOf } from "./helpers/sessionChange.ts";
 
-import { statusBaseline } from "../src/server.ts";
+import { statusBaseline } from "../src/engine.ts";
 import { pollObservationFrom } from "../src/providers/github/status.ts";
 import type { GitHubSession } from "../src/review.ts";
 import { createPoller } from "../src/poller.ts";
@@ -99,7 +99,7 @@ void test("GET status on a just-opened session (never polled) reports unchanged"
   });
   t.after(() => poller.stop());
   const session = fakeSession("abc123", "2026-01-01T00:00:00Z");
-  // What server.ts's dispatch does for every PR-scoped request, including
+  // What engine.ts's dispatch does for every PR-scoped request, including
   // the status route's own request.
   poller.track(REF, statusBaseline(session));
   assert.deepEqual(poller.status(REF), {
@@ -121,7 +121,7 @@ void test("POST refresh's re-track with the rebuilt session resets the baseline"
 
   // `POST refresh` invalidates and reopens the session, then the route
   // re-tracks with the REBUILT session's own fields (see `statusRoute`'s
-  // handler in server.ts) — this is the "reset the baseline" contract, and
+  // handler in engine.ts) — this is the "reset the baseline" contract, and
   // it must clear the badge regardless of whatever the poller last saw.
   const rebuilt = fakeSession("def456", "2026-01-01T00:10:00Z");
   poller.track(REF, statusBaseline(rebuilt));
@@ -136,7 +136,7 @@ void test("POST refresh's re-track with the rebuilt session resets the baseline"
 /**
  * The production path end to end: `statusBaseline` seeds the poller from a
  * built `GitHubSession`, and a real poll tick's `PullRequestStatus` is mapped
- * through `pollObservationFrom` — the same two functions `server.ts`'s
+ * through `pollObservationFrom` — the same two functions `engine.ts`'s
  * request dispatch and poll loop actually call. Task 201/202 only ever
  * verified the poller's own `baseMoved`/`retarget` diff against hand-built
  * `PrStatus` fixtures; this proves those two mapping functions actually
@@ -248,7 +248,7 @@ void test("an empty baseRefName is omitted, never diffed into a phantom retarget
 /**
  * A session whose `pr.assignees` is entirely ABSENT — not `[]`, missing.
  * This is narrowly about `statusBaseline` (and `prInfo`/the poller's
- * `fetchStatus`/`acknowledgeOwnUpdate` wiring in server.ts, all of which map
+ * `fetchStatus`/`acknowledgeOwnUpdate` wiring in engine.ts, all of which map
  * over `assignees` too): a `GitHubSession` built directly, as this test double
  * does, bypasses `src/github.ts`'s `pullRequestLocated`/`pullRequestStatusFor` —
  * the ONE place a real `gh` response is normalized (every array-shaped field

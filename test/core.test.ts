@@ -1078,7 +1078,7 @@ void test("gitOrNull tells 'the repo dir is gone' apart from 'git ran and found 
 
   // Now the repo directory itself is gone — a stand-in for a clone
   // evicted out from under a live session mid-request (design's storage
-  // lifecycle; server.ts's route dispatch is what actually catches this).
+  // lifecycle; `answerFailure` is what actually catches this).
   shell("/", `rm -rf '${root}'`);
   await assert.rejects(() => gitOrNull("-C", root, "rev-parse", "HEAD"), RepoMissingError);
   await assert.rejects(

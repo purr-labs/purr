@@ -4,14 +4,16 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdirSync, rmSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { prApiPath, type BootPayload } from "@purr/api-types";
 
 import { EventBroker } from "../src/events.ts";
 import { addEntry, loadOutbox } from "../src/outbox.ts";
-import { createPrOwners } from "../src/prOwners.ts";
-import { startServer, type PurrServer, type StartServerOptions } from "../src/server.ts";
+import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
+import { pollerOf, startServer, type PurrServer, type StartServerOptions } from "../src/server.ts";
+import { ownerFileFor } from "../src/state.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./helpers/fakeGitHub.ts";
@@ -334,7 +336,9 @@ void test("closing releases every lock and leaves no timer or stream", async (t)
   });
   assert.equal(marked.status, 200, await marked.clone().text());
 
+  const stopMerges = t.mock.method(first.server.mergeOps, "stop");
   await first.close();
+  assert.equal(stopMerges.mock.callCount(), 1, "the merges left unsettled are followed no more");
   assert.ok(
     !gh.requests().some((request) => queryOf(request).includes("markFileAsViewed(")),
     "a push still waiting goes with the server",
@@ -350,8 +354,115 @@ void test("closing releases every lock and leaves no timer or stream", async (t)
   assert.deepEqual(started, [], "a closed server starts no timeout");
   assert.equal(timers.timeouts(), 0, "and has none left to fire");
   assert.equal(gh.requests().length, requestsAtClose, "a closed server asks GitHub for nothing");
+  // What the server's own scope holds, its listeners among it, went with it.
+  const authTold = t.mock.method(eventBroker, "publishAuthChanged");
+  await gh.account.switchUser("gho_hubot", { id: "U_hubot", login: "hubot" });
+  assert.equal(gh.account.identities().length, 2, "a second identity is stored");
+  assert.equal(authTold.mock.callCount(), 0, "a closed server hears of no account change");
 
   const second = await start(t, githubWithPr1(t, headOid));
   const reopened = await fetch(`${second.pr}/session`);
   assert.equal(reopened.status, 200, await reopened.clone().text());
+});
+
+void test("a PR that cannot be let go does not keep a closing server from ending", async (t) => {
+  const stateDirectory = ownDirectories(t);
+  const { headOid } = seedPr1(t, stateDirectory);
+  const owners = createPrOwners();
+  const { pr, close } = await start(t, githubWithPr1(t, headOid), { owners });
+  assert.equal((await fetch(`${pr}/session`)).status, 200);
+  assert.deepEqual(owners.held(), ["octo/smoke#1"]);
+  // Its owner file is a directory now: the release that removes it fails.
+  const owner = ownerFileFor("octo/smoke", 1, HOST);
+  rmSync(owner);
+  mkdirSync(owner);
+  const logged = t.mock.method(console, "error", () => {});
+
+  // Its failure is told, and left to nobody: an unhandled rejection would fail the test.
+  await close();
+  assert.ok(
+    logged.mock.calls.some(
+      ({ arguments: [line] }) => line === "purr: releasing octo/smoke#1 failed",
+    ),
+  );
+});
+
+void test("closing stops the polling at once, while an answer is still being written", async (t) => {
+  ownDirectories(t);
+  const gh = fakeGitHub(t);
+  const asked = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<null>();
+  // Registered before the server's own close, which waits for the answer: a failed assertion is
+  // then reported as itself, not as a close that never ends.
+  t.after(() => answer.resolve(null));
+  t.mock.method(gh.github, "currentRepoOrNull", () => {
+    asked.resolve();
+    return answer.promise;
+  });
+  const { server, base, close } = await start(t, gh);
+  const poller = pollerOf(server);
+  assert.ok(poller);
+  const stopPolling = t.mock.method(poller, "stop");
+  let answered = false;
+  const boot = fetch(`${base}/api/boot`).then((res) => {
+    answered = true;
+    return res.status;
+  });
+  await asked.promise;
+
+  const closed = close();
+  assert.equal(stopPolling.mock.callCount(), 1);
+  assert.equal(answered, false, "its answer is still open");
+
+  answer.resolve(null);
+  assert.equal(await boot, 200);
+  await closed;
+});
+
+/** `owners`, with how many of the listeners added through each way in are still there. */
+const countingListeners = (owners: PrOwners) => {
+  const live = { ofHosts: 0, ofAll: 0 };
+  const counted =
+    <L>(way: keyof typeof live, add: (listener: L) => () => void) =>
+    (listener: L): (() => void) => {
+      const remove = add(listener);
+      live[way] += 1;
+      let there = true;
+      return () => {
+        remove();
+        if (there) live[way] -= 1;
+        there = false;
+      };
+    };
+  const counting: PrOwners = {
+    ...owners,
+    onRelease: counted("ofAll", (listener) => owners.onRelease(listener)),
+    forHost: (host) => {
+      const ofHost = owners.forHost(host);
+      return {
+        ...ofHost,
+        onAcquire: counted("ofHosts", (listener) => ofHost.onAcquire(listener)),
+        onRelease: counted("ofHosts", (listener) => ofHost.onRelease(listener)),
+      };
+    },
+  };
+  return { owners: counting, live };
+};
+
+void test("a closed server's engine follows the ownership of its host's PRs no more", async (t) => {
+  ownDirectories(t);
+  const { owners, live } = countingListeners(createPrOwners());
+  const { close } = await start(t, fakeGitHub(t), { owners });
+  assert.equal(live.ofHosts, 2, "it follows what is taken and what is let go");
+  await close();
+  assert.equal(live.ofHosts, 0);
+});
+
+void test("what a closed server had once hears of no released change", async (t) => {
+  ownDirectories(t);
+  const { owners, live } = countingListeners(createPrOwners());
+  const { close } = await start(t, fakeGitHub(t), { owners });
+  assert.ok(live.ofAll > 0, "the server itself follows what is let go");
+  await close();
+  assert.equal(live.ofAll, 0);
 });

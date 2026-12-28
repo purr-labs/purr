@@ -1,0 +1,263 @@
+// The engines of two hosts in one process, made with no server: each hears of its own host's
+// PRs only, though both watch the one registry of who owns what, and ending one leaves the other.
+
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import type { ClonePayload } from "@purr/api-types";
+import { createArtifactService } from "../src/artifacts/service.ts";
+import { createDisposerScope } from "../src/cache.ts";
+import { createChangeOperations } from "../src/changeOperations.ts";
+import { createChangeServices } from "../src/changeServices.ts";
+import { clonePlaces } from "../src/cloneLayout.ts";
+import { createDeepener } from "../src/deepen.ts";
+import {
+  createEngine,
+  type Engine,
+  type EngineOptions,
+  type SharedServices,
+} from "../src/engine.ts";
+import { EventBroker } from "../src/events.ts";
+import { HighlightService } from "../src/highlightService.ts";
+import { createHighlightSides } from "../src/highlightSides.ts";
+import { MoveService } from "../src/moveService.ts";
+import { createPrOwners } from "../src/prOwners.ts";
+import { changeKey, githubChangeRef, type ChangeRef } from "../src/providers/dispatch.ts";
+import { createStorageJanitor, type StorageUser } from "../src/storage.ts";
+import { withEnv } from "./helpers/env.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+
+const GHE = "ghe.example.com";
+/** The PR both hosts have one of, by the same name. */
+const PR = { owner: "octo", repo: "smoke", number: 1 };
+const onGitHub = githubChangeRef("github.com", PR);
+const onGhe = githubChangeRef(GHE, PR);
+
+/** What the process has once, as the server makes it. */
+const sharedServices = (t: TestContext, storage?: SharedServices["storage"]): SharedServices => {
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const owners = createPrOwners();
+  t.after(() => owners.closeAll());
+  const events = new EventBroker();
+  t.after(() => events.close());
+  const highlight = new HighlightService({ scope, poolSize: 1 });
+  t.after(() => highlight.stop());
+  const moves = new MoveService({ scope });
+  t.after(() => moves.terminate());
+  return {
+    owners,
+    events,
+    moves,
+    services: createChangeServices({
+      moves,
+      highlight,
+      highlightSides: createHighlightSides(highlight, undefined, { scope }),
+      artifacts: createArtifactService({ scope }),
+      insightFor: () => assert.fail("a package was looked up"),
+      scope,
+    }),
+    operations: createChangeOperations({ owners, scope, unresolved: () => false }),
+    storage,
+    localSubjects: {},
+  };
+};
+
+/** An engine for `host`, the PRs it was told are let go, and its calls that end something. */
+const engineFor = async (
+  t: TestContext,
+  host: string,
+  shared: SharedServices,
+  options: Partial<EngineOptions> = {},
+) => {
+  const gh = fakeGitHub(t, { host });
+  const engine: Engine = await createEngine(
+    {
+      github: gh.github,
+      connectivity: gh.connectivity,
+      account: gh.account,
+      identities: gh.identities,
+      reachRefresh: false,
+      ...options,
+    },
+    shared,
+  );
+  t.after(() => {
+    engine.close();
+    engine.detach();
+  });
+  const dropped: string[] = [];
+  const { sessions, poller, mergeOps } = engine.test;
+  const drop = sessions.drop.bind(sessions);
+  t.mock.method(sessions, "drop", (ref: typeof PR) => {
+    dropped.push(`${ref.owner}/${ref.repo}#${ref.number}`);
+    return drop(ref);
+  });
+  return {
+    engine,
+    gh,
+    dropped,
+    pollerStops: t.mock.method(poller, "stop").mock,
+    mergeStops: t.mock.method(mergeOps, "stop").mock,
+    mergeStarts: t.mock.method(mergeOps, "start").mock,
+  };
+};
+
+/** A whole clone, as the downloads describe it. */
+const FULL: Omit<ClonePayload, "repo"> = {
+  state: "full",
+  progress: null,
+  error: null,
+  failure: null,
+  bytes: 0,
+  remoteBytes: null,
+  finishing: false,
+  updatedAt: null,
+};
+
+const ownDirectories = (t: TestContext): void => {
+  withEnv(t, {
+    PURR_STATE_DIR: tmpDir(t, "purr-engines-state-"),
+    PURR_CACHE_DIR: tmpDir(t, "purr-engines-cache-"),
+  });
+};
+
+const twoHosts = async (t: TestContext) => {
+  ownDirectories(t);
+  const shared = sharedServices(t);
+  const github = await engineFor(t, "github.com", shared);
+  const ghe = await engineFor(t, GHE, shared);
+  /** The PRs the windows were told a publication of, once for each engine that told them. */
+  const published: string[] = [];
+  t.mock.method(shared.events, "publishReviewPublished", (change: ChangeRef) => {
+    published.push(changeKey(change));
+  });
+  /** Takes `change`, publishes on it and lets it go. */
+  const takeAndRelease = async (change: ChangeRef): Promise<void> => {
+    const ledger = await shared.owners.acquireChange(change);
+    await ledger.publish({ install: () => {} });
+    await shared.owners.release(changeKey(change));
+  };
+  return { published, github, ghe, takeAndRelease };
+};
+
+void test("two engines hear only their own host's PRs, whose names both hosts have", async (t) => {
+  const { published, github, ghe, takeAndRelease } = await twoHosts(t);
+  await takeAndRelease(onGhe);
+  assert.deepEqual(published, [changeKey(onGhe)], "told once, by the engine of its host");
+  assert.deepEqual([github.dropped, ghe.dropped], [[], ["octo/smoke#1"]]);
+
+  await takeAndRelease(onGitHub);
+  assert.deepEqual([github.dropped, ghe.dropped], [["octo/smoke#1"], ["octo/smoke#1"]]);
+});
+
+void test("an engine that never started closes once, and leaves the other running", async (t) => {
+  const { published, github, ghe, takeAndRelease } = await twoHosts(t);
+
+  github.engine.close();
+  github.engine.close();
+  assert.equal(github.pollerStops.callCount(), 1);
+  assert.equal(github.mergeStops.callCount(), 1);
+  assert.equal(ghe.pollerStops.callCount(), 0);
+  assert.equal(ghe.mergeStops.callCount(), 0);
+
+  // The PRs are released after the engine closes: it follows them until it is detached.
+  await takeAndRelease(onGitHub);
+  assert.deepEqual(github.dropped, ["octo/smoke#1"]);
+  github.engine.detach();
+  published.length = 0;
+  await takeAndRelease(onGitHub);
+  await takeAndRelease(onGhe);
+  assert.deepEqual(published, [changeKey(onGhe)]);
+  assert.deepEqual([github.dropped, ghe.dropped], [["octo/smoke#1"], ["octo/smoke#1"]]);
+});
+
+void test("stopping an engine ends its polling and leaves its merges to its close", async (t) => {
+  const { github } = await twoHosts(t);
+  github.engine.start();
+
+  github.engine.stop();
+  assert.equal(github.pollerStops.callCount(), 1);
+  assert.equal(github.mergeStops.callCount(), 0);
+  github.engine.close();
+  assert.equal(github.mergeStops.callCount(), 1);
+});
+
+void test("an engine's clones are left alone until its PRs are let go, and no longer", async (t) => {
+  ownDirectories(t);
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
+  t.after(() => storage.dispose());
+  const users = new Set<StorageUser>();
+  const addUser = storage.addUser.bind(storage);
+  t.mock.method(storage, "addUser", (user: StorageUser) => {
+    const remove = addUser(user);
+    users.add(user);
+    return () => {
+      users.delete(user);
+      remove();
+    };
+  });
+  const { engine } = await engineFor(t, GHE, sharedServices(t, storage));
+  // Its session of the PR is open, or being opened, all along.
+  t.mock.method(engine.test.sessions, "openRefs", () => [PR]);
+  const clone = clonePlaces({ host: GHE, owner: PR.owner, repo: PR.repo }).usual;
+  const leftAlone = (): boolean => [...users].some((user) => user.protectedDirs().has(clone));
+
+  assert.ok(leftAlone());
+  engine.stop();
+  engine.close();
+  assert.ok(leftAlone(), "the PR is let go only after the engine closes");
+  engine.detach();
+  assert.equal(users.size, 0);
+});
+
+void test("an engine and its downloads are one user of the clones, for its own host's alone", async (t) => {
+  ownDirectories(t);
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
+  t.after(() => storage.dispose());
+  const added = t.mock.method(storage, "addUser").mock;
+  const shared = sharedServices(t, storage);
+  const described: string[] = [];
+  /** Downloads into the clone `dir`, which describe any clone they are asked about. */
+  const downloadsInto = (host: string, dir: string) => ({
+    ...createDeepener({ github: fakeGitHub(t, { host }).github, scope: createDisposerScope() }),
+    activeDirs: () => new Set([dir]),
+    state: async (asked: string, repo: string): Promise<ClonePayload> => {
+      described.push(`${host} ${repo}`);
+      return { ...FULL, repo };
+    },
+  });
+  const cloneOn = (host: string): string =>
+    clonePlaces({ host, owner: PR.owner, repo: PR.repo }).usual;
+  for (const host of ["github.com", GHE]) {
+    await engineFor(t, host, shared, { deepen: downloadsInto(host, cloneOn(host)) });
+  }
+
+  const users = added.calls.map(({ arguments: [user] }) => user);
+  assert.equal(users.length, 2, "one for each engine");
+  assert.deepEqual(
+    users.map((user) => [...user.protectedDirs()]),
+    [[cloneOn("github.com")], [cloneOn(GHE)]],
+  );
+  const id = { host: GHE, owner: PR.owner, repo: PR.repo };
+  const states = users.map((user) => user.cloneState?.(cloneOn(GHE), id));
+  assert.equal(states[0], undefined, "another host's clone is not its to describe");
+  assert.equal((await states[1])?.state, "full");
+  assert.deepEqual(described, [`${GHE} octo/smoke`]);
+});
+
+void test("an engine that closed starts nothing", async (t) => {
+  ownDirectories(t);
+  const { engine, gh, mergeStarts } = await engineFor(t, "github.com", sharedServices(t), {
+    reachRefresh: true,
+  });
+  const followed = t.mock.method(gh.connectivity, "onTransition");
+  const refreshed = t.mock.method(gh.identities, "onCreated");
+
+  engine.close();
+  engine.start();
+  engine.listening();
+  assert.equal(followed.mock.callCount(), 0, "no replay waits for the connection");
+  assert.equal(refreshed.mock.callCount(), 0, "no reach refresh follows the identities");
+  assert.equal(mergeStarts.callCount(), 0);
+});

@@ -899,7 +899,7 @@ export const mergeOutbox = (
 
 /**
  * The gh mutations a replay dispatches through — injectable for tests. All
- * are the SAME calls the online routes make (src/server.ts), so a replayed
+ * are the SAME calls the online routes make (src/engine.ts), so a replayed
  * comment is indistinguishable from one posted online.
  */
 /** The pull request one entry posts to: the one it was written on. */

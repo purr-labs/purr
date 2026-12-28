@@ -34,7 +34,12 @@ import { createScopeDeps } from "../src/scopeResolver.ts";
 import { createPrBrowser, type PrBrowseRemoteOutcome } from "../src/browse.ts";
 import { createPrIdentityProvider } from "../src/prIdentity.ts";
 import { createCache, createDisposerScope, type DisposerScope } from "../src/cache.ts";
-import { createSessionManager, type SessionEntry, type PrRef } from "../src/sessions.ts";
+import {
+  createSessionManager,
+  type SessionEntry,
+  type PrRef,
+  type ViewerRefreshOutcome,
+} from "../src/sessions.ts";
 import { AccountChangedError, type Account } from "../src/account/account.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { createInMemorySecretStore, ghIdentity } from "./helpers/accountFakes.ts";
@@ -43,12 +48,9 @@ import {
   offlineReviewPayload,
   refreshViewerState,
   reviewPayload,
-  serverControllersOf,
-  sessionsOf,
-  startServer,
   triggerViewerRefresh,
-  type ViewerRefreshOutcome,
-} from "../src/server.ts";
+} from "../src/engine.ts";
+import { serverControllersOf, sessionsOf, startServer } from "../src/server.ts";
 import { defaultConnectivity, resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { buildSinceScenarios, sessionFor as sinceSessionFor } from "./helpers/sinceScenarios.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
@@ -561,7 +563,7 @@ void test("the file is rewritten under the new principal only after refreshViewe
     connectivity: defaultConnectivity,
     github: gh.github,
     sessions: mockSessionManager(entry),
-    serverDisposerScope: testScope,
+    disposerScope: testScope,
     useSessionCache: true,
     sessionCacheDeps: deps,
     getReviewPayload: async () => fakeReview,
@@ -680,7 +682,7 @@ void test("a viewer refresh whose read began before an own write's re-read does 
     connectivity: defaultConnectivity,
     github: gh.github,
     sessions: mockSessionManager(entry),
-    serverDisposerScope: testScope,
+    disposerScope: testScope,
     useSessionCache: true,
     sessionCacheDeps: deps,
     // An own write's re-read starts and is adopted while this read is in flight.
@@ -742,7 +744,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: false,
       getReviewPayload: async () => {
         throw new Error("network error fetching payload");
@@ -791,7 +793,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: false,
       getReviewPayload: async () => fakeReview,
     });
@@ -840,7 +842,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: false,
       getReviewPayload: async () => offlinePayload,
     });
@@ -913,7 +915,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: true,
       sessionCacheDeps: deps,
       getReviewPayload: async () => fakeReview,
@@ -958,7 +960,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: true,
       sessionCacheDeps: deps,
       getReviewPayload: async () => {
@@ -994,7 +996,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: true,
       sessionCacheDeps: deps,
       getReviewPayload: async () => fakeReview,
@@ -1079,7 +1081,7 @@ void test("found last review + failing payload read -> outcome 'failed', viewerS
     baseChangeDeps,
     scopeDeps,
     sessions: mockSessionManager(entry),
-    serverDisposerScope: testScope,
+    disposerScope: testScope,
     useSessionCache: false,
     getReviewPayload: async () => {
       payloadRead = true;
@@ -1175,7 +1177,7 @@ void test("refreshViewerState: a generation change between the reads and the pub
     connectivity: defaultConnectivity,
     github: gh.github,
     sessions: mockSessionManager(entry),
-    serverDisposerScope: testScope,
+    disposerScope: testScope,
     useSessionCache: false,
     getReviewPayload: async () => fakeReview,
   });
@@ -1259,7 +1261,7 @@ void test("switch during the viewer read -> 'stale', no unhandled rejection", as
       connectivity: defaultConnectivity,
       github: gh.github,
       sessions: mockSessionManager(entry),
-      serverDisposerScope: testScope,
+      disposerScope: testScope,
       useSessionCache: false,
       getReviewPayload: async () => {
         throw new Error("unreachable");
@@ -2904,6 +2906,7 @@ void test("review caches: generation fence discards payload if account generatio
   gh.github.listTimeline = async () => [];
 
   await reviewPayload(session, false, {
+    pendingDiscards: new Map(),
     capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
@@ -2946,6 +2949,7 @@ void test("review caches: two successive successful reads then offline fallback 
 
   // First read: empty comments
   const first = await reviewPayload(session, false, {
+    pendingDiscards: new Map(),
     capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
@@ -2959,6 +2963,7 @@ void test("review caches: two successive successful reads then offline fallback 
   // Second read: contains a new comment (must overwrite!)
   comments = [conversationComment("IC_123", "new comment")];
   const second = await reviewPayload(session, false, {
+    pendingDiscards: new Map(),
     capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
@@ -3007,6 +3012,7 @@ void test("review caches: a generation change keeps the shared part, clears the 
   gh.github.listTimeline = async () => [];
 
   const adopted = await reviewPayload(session, false, {
+    pendingDiscards: new Map(),
     capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
@@ -3062,6 +3068,7 @@ void test("review caches: close during an outstanding read does not store or thr
   gh.github.listTimeline = async () => [];
 
   await reviewPayload(session, false, {
+    pendingDiscards: new Map(),
     capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,

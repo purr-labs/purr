@@ -60,7 +60,7 @@ export const dedupeMentionable = (users: MentionableUser[]): MentionableUser[] =
 
 /**
  * Everything the provider touches, injectable so tests need no gh. `TContext`
- * is deliberately opaque (server.ts passes its `Session`) — this module knows
+ * is deliberately opaque (engine.ts passes its `Session`) — this module knows
  * nothing about sessions or PR refs, only how to cache and merge.
  */
 export interface MentionableDeps<TContext> {

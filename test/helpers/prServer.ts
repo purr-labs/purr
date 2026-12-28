@@ -220,6 +220,8 @@ export const startPrServer = async (
     beforeStart?: (stateDirectory: string) => void;
     /** Where the server reads its providers' capabilities from (the providers' own by default). */
     capabilities?: CapabilitySource;
+    /** How long a proxied asset's fetch and body read may take in all. */
+    assetTimeoutMs?: number;
     /** Local providers registered beside GitHub, with where their changes keep directories. */
     local?: Pick<StartServerOptions, "providers">;
   },
@@ -532,6 +534,7 @@ export const startPrServer = async (
     ...(opts.sessionCache !== undefined ? { sessionCache: opts.sessionCache } : {}),
     ...(opts.deviceFlow ? { deviceFlow: opts.deviceFlow } : {}),
     ...(opts.deepen ? { deepen: opts.deepen } : {}),
+    ...(opts.assetTimeoutMs !== undefined && { assetTimeoutMs: opts.assetTimeoutMs }),
     ...(opts.defaultIdentityChoices ? {} : { identityChoices }),
     identityReach,
     reachRefresh: opts.reachRefresh ?? false,

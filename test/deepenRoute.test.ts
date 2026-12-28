@@ -8,7 +8,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import {
   existsSync,
   lstatSync,
@@ -55,7 +56,7 @@ const createStorageJanitorScoped = (
   options: Partial<StorageJanitorOptions> = {},
 ): ReturnType<typeof createStorageJanitor> =>
   createStorageJanitor({ scope: options.scope ?? createDisposerScope(), ...options });
-import { fetchPullRequest } from "../src/git.ts";
+import { fetchPullRequest, setGitLauncherForTests } from "../src/git.ts";
 import type { ClonePayload, StoragePayload, StoragePolicy } from "@purr/api-types";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
@@ -242,6 +243,7 @@ void test("GET /api/storage reflects a download the instant it starts, whatever 
   t.after(() => deepen.stopAll());
   const storage = createStorageJanitorScoped();
   storage.addUser({
+    host: "github.com",
     protectedDirs: () => deepen.activeDirs(),
     cloneState: (cloneDir, { owner, repo }) => deepen.state(cloneDir, `${owner}/${repo}`),
   });
@@ -320,6 +322,49 @@ void test("launchWeb's downloads describe their own server's clones; any other i
   assert.equal(now.get("ghe.example/octo/smoke"), "full");
 });
 
+void test("launchWeb's stopBackground ends a download that runs, at once", async (t) => {
+  useTempEnv(t);
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const dir = clonePlaces({ host: "github.com", owner: "octo", repo: "smoke" }).usual;
+  mkdirSync(join(dir, ".."), { recursive: true });
+  builderGit("init", "-q", "--bare", dir);
+  builderGit("-C", dir, "remote", "add", "origin", join(dir, "gone"));
+  writeFileSync(join(dir, "shallow"), `${"1".repeat(40)}\n`);
+  // Every fetch is a process that would go on for a minute, in a group of its own as git's is.
+  const fetching = Promise.withResolvers<ChildProcess>();
+  t.after(
+    setGitLauncherForTests((base) => ({
+      ...base,
+      spawn: (args, options) => {
+        if (!args.includes("fetch")) return base.spawn(args, options);
+        const child = spawn("sleep", ["60"], options);
+        fetching.resolve(child);
+        return child;
+      },
+    })),
+  );
+  const launched = await launchWeb({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => {
+    launched.stopBackground();
+    launched.server.close();
+  });
+  const address = launched.server.address();
+  assert.ok(address && typeof address !== "string");
+  const route = `http://127.0.0.1:${address.port}/api/storage/clone/octo/smoke/deepen`;
+  assert.equal((await fetch(route, { method: "POST" })).status, 200);
+  const child = await fetching.promise;
+  t.after(() => child.kill("SIGKILL"));
+  const ended = once(child, "exit");
+  launched.stopBackground();
+  assert.deepEqual(await ended, [null, "SIGTERM"]);
+});
+
 /* ----------------------------------------------------------------- test 24 */
 
 void test("a dir with a job in flight is protected from eviction, however idle it looks", async (t) => {
@@ -395,7 +440,10 @@ void test("a dir with a job in flight is protected from eviction, however idle i
   };
 
   const withoutDeepen = createStorageJanitorScoped();
-  withoutDeepen.addUser({ protectedDirs: () => protectedCacheDirs(noSessions, "github.com") });
+  withoutDeepen.addUser({
+    host: "github.com",
+    protectedDirs: () => protectedCacheDirs(noSessions, "github.com"),
+  });
   assert.deepEqual(
     (await withoutDeepen.gc({ dryRun: true })).evicted.map((item) => item.repo),
     [`${fixture.owner}/${fixture.repo}`],
@@ -403,8 +451,11 @@ void test("a dir with a job in flight is protected from eviction, however idle i
   );
 
   const withDeepen = createStorageJanitorScoped();
-  withDeepen.addUser({ protectedDirs: () => protectedCacheDirs(noSessions, "github.com") });
-  withDeepen.addUser({ protectedDirs: () => deepen.activeDirs() });
+  withDeepen.addUser({
+    host: "github.com",
+    protectedDirs: () => protectedCacheDirs(noSessions, "github.com"),
+  });
+  withDeepen.addUser({ host: "github.com", protectedDirs: () => deepen.activeDirs() });
   const planned = await withDeepen.gc({ dryRun: true });
   assert.deepEqual(planned.evicted, [], "the running job protects it through the janitor too");
   assert.equal(

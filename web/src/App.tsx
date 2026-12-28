@@ -1376,7 +1376,7 @@ const CLONE_HINT_DELAY_MS = 5000;
  * (`session.data === undefined`, no error). The server exposes no build
  * stage for this — `POST /api/pr/open` only resolves the ref, and the
  * session-building `GET …/session` route returns nothing until it is
- * fully done or failed (see src/server.ts / src/sessions.ts) — so there is
+ * fully done or failed (see src/engine.ts / src/sessions.ts) — so there is
  * no real progress to report. What IS knowable from here is elapsed time:
  * a session that is still building 5s in is very likely the cold-clone
  * case (a warm one resolves near-instantly), so the hint swaps to name

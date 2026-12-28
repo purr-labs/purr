@@ -7,7 +7,7 @@ import {
   REPO_MISSING_MESSAGE,
   responseError,
 } from "../src/responseErrors.ts";
-import { routeScopeOf } from "../src/server.ts";
+import { routeScopeOf } from "../src/errorAnswers.ts";
 import { AccountChangedError, SignedOutError } from "../src/account/account.ts";
 import { CredentialLockBusyError } from "../src/account/credentialLock.ts";
 import { AccountNotWritableError } from "../src/githubTransport.ts";

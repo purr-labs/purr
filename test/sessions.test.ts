@@ -27,7 +27,8 @@ import {
 } from "../src/sessions.ts";
 import { cloneDirFor, clonePlaces } from "../src/cloneLayout.ts";
 import { isPurrBareClone } from "../src/hostStorage.ts";
-import { offlineReviewPayload, parsePrPath, startServer } from "../src/server.ts";
+import { offlineReviewPayload } from "../src/engine.ts";
+import { parsePrPath, startServer } from "../src/server.ts";
 import { createChangeDispatch, githubChangeId } from "../src/providers/dispatch.ts";
 import { defaultConnectivity, type Connectivity } from "../src/connectivity.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
@@ -1112,8 +1113,7 @@ void test("mergeRecentPrs prefers an open PR's live title over a saved session's
 /** The server's dispatcher on github.com, with no local provider. */
 const githubDispatch = createChangeDispatch({
   providers: new Map(),
-  host: () => "github.com",
-  origin: () => "https://github.com",
+  hosts: new Set(["github.com"]),
 });
 
 /** `/api/pr/<locator>/<tail>` for a raw locator string, encoded as the client encodes it. */

@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 
 import { openFixture, type FakeGh } from "./helpers/mergeRouteFixture.ts";
-import { sessionsOf, pollerOf, statusBaseline } from "../src/server.ts";
+import { sessionsOf, pollerOf } from "../src/server.ts";
+import { statusBaseline } from "../src/engine.ts";
 import { createPoller } from "../src/poller.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { initRepo, commitFile, startPrServer, boundOf } from "./helpers/prServer.ts";

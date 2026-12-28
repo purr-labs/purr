@@ -20,7 +20,7 @@ import { createOpenFn } from "../src/sessions.ts";
 import { withEnv } from "./helpers/env.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { storageRoot } from "../src/hostStorage.ts";
-import { reviewPayload } from "../src/server.ts";
+import { reviewPayload } from "../src/engine.ts";
 import { serveGitHubChanges } from "./helpers/fakeGitHubChange.ts";
 import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import { createPrOwners } from "../src/prOwners.ts";
@@ -801,6 +801,7 @@ void test("a session rebuilt after its repository moved serves the new location:
   assert.equal(rebuilt.head, moved);
 
   const payload = await reviewPayload(rebuilt, false, {
+    pendingDiscards: new Map(),
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: { has: () => true },

@@ -261,7 +261,7 @@ void describe("the long-lived surfaces", () => {
     const source = readFileSync("src/launch.ts", "utf8");
     assert.ok(source.includes("scheduleHeartbeat"));
     // And a sign-in or account switch reports the new identity at once.
-    assert.ok(source.includes("reportOnAccountChange(account)"));
+    assert.ok(source.includes("reportOnAccountChange(accounts)"));
   });
 });
 

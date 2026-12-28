@@ -4,13 +4,14 @@
 // timing does not (the one ruled exception, a refused credential whose last
 // report was anonymous or named another handle, is pinned where it changes).
 // Every scenario passes on the base and fails when the change named in its
-// title's comment is made.
+// title's comment is made. The two scenarios of several hosts' accounts came later, and name
+// what is reported too.
 
 import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { UsageIdentity } from "@purr/usage-wire";
+import { INTERNAL_HOST, MAX_REPORT_IDENTITIES, type UsageIdentity } from "@purr/usage-wire";
 import { processTmpDir } from "./helpers/tmp.ts";
 
 import type { Account, AccountState } from "../src/account/account.ts";
@@ -21,6 +22,7 @@ import {
   accountIdentities,
   disarmHeartbeat,
   heartbeat,
+  joinReported,
   readUsage,
   reportOnAccountChange,
   scheduleHeartbeat,
@@ -294,12 +296,176 @@ void describe("single-identity telemetry timing", () => {
     await wait(300);
     assert.equal(t.calls.length, 1);
 
-    const stop = reportOnAccountChange(account, t.deps);
+    const stop = reportOnAccountChange([account], t.deps);
     account.set({});
     await t.untilCalls(2);
     stop();
     assert.equal(t.calls.length, 2);
     assert.equal(t.readFile().reported?.[0]?.handle, "hubot");
+  });
+
+  void test("a change of any host's account reports every host's, and stops with the rest", async () => {
+    const t = setup({ file: {} });
+    const dotcom = octocat();
+    const ghe = fakeAccount({
+      host: "ghe.mycompany.com",
+      stored: [stored("mona", "7")],
+      state: signedIn("ghe.mycompany.com", "mona", "7"),
+    });
+    const stop = reportOnAccountChange([dotcom, ghe], t.deps);
+    ghe.set({});
+    await t.untilCalls(1);
+    const both = [...reported("github.com", "octocat"), ...reported("ghe.mycompany.com", null)];
+    assert.deepEqual(t.readFile().reported, both);
+
+    // The other's change is heard as well: it names someone new.
+    dotcom.set({ stored: [stored("octocat", "1"), stored("hubot", "2")] });
+    await t.untilCalls(2);
+    assert.equal(t.calls.length, 2);
+
+    stop();
+    ghe.set({ host: "ghe.elsewhere.example" });
+    dotcom.set({ stored: [stored("third", "3")], state: signedIn("github.com", "third", "3") });
+    await wait(200);
+    assert.equal(t.calls.length, 2);
+  });
+
+  /** `account`, whose identities can't be read the next `fail` times they are asked for. */
+  const flaky = (account: FakeAccount) => {
+    let failures = 0;
+    return {
+      ...account,
+      identities: () => {
+        if (failures === 0) return account.identities();
+        failures -= 1;
+        throw new Error("settings unreadable");
+      },
+      fail: (times: number) => {
+        failures = times;
+      },
+    };
+  };
+  const mona = () =>
+    fakeAccount({
+      host: "ghe.mycompany.com",
+      stored: [stored("mona", "7")],
+      state: signedIn("ghe.mycompany.com", "mona", "7"),
+    });
+  const DOTCOM_ONLY = reported("github.com", "octocat");
+  const BOTH = [...DOTCOM_ONLY, ...reported("ghe.mycompany.com", null)];
+  /** The identity lists of the reports sent, in order. */
+  const sentBy = (calls: readonly { init: RequestInit | undefined }[]): unknown[] =>
+    calls.map(({ init }) => {
+      const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+      assert.ok(typeof body === "object" && body !== null && "identities" in body);
+      return body.identities;
+    });
+
+  void test("an account that throws once is left out of that read, and sends no report more", async (ctx) => {
+    const logged = ctx.mock.method(console, "error", () => {});
+    const t = setup({ file: {} });
+    const [dotcom, ghe] = [octocat(), flaky(mona())];
+    const stop = reportOnAccountChange([dotcom, ghe], t.deps);
+    dotcom.set({});
+    await t.untilCalls(1);
+    ghe.fail(1);
+    dotcom.set({});
+    await wait(200);
+    dotcom.set({});
+    await wait(200);
+    stop();
+    assert.deepEqual(sentBy(t.calls), [BOTH]);
+    assert.deepEqual(t.readFile().reported, BOTH);
+    assert.deepEqual(
+      logged.mock.calls.map(({ arguments: [, host] }) => host),
+      ["ghe.mycompany.com"],
+    );
+  });
+
+  void test("an account that throws through a due report is missing from it, and in the next", async (ctx) => {
+    ctx.mock.method(console, "error", () => {});
+    const t = setup({ file: {} });
+    const [dotcom, ghe] = [octocat(), flaky(mona())];
+    const stop = reportOnAccountChange([dotcom, ghe], t.deps);
+    ghe.fail(2);
+    dotcom.set({});
+    await t.untilCalls(1);
+    await wait(200);
+    dotcom.set({});
+    await t.untilCalls(2);
+    dotcom.set({});
+    await wait(200);
+    stop();
+    assert.deepEqual(sentBy(t.calls), [DOTCOM_ONLY, BOTH]);
+  });
+
+  void test("when no account of several answers, one entry stands for them, as for one account", async (ctx) => {
+    ctx.mock.method(console, "error", () => {});
+    for (const accounts of [[flaky(octocat())], [flaky(octocat()), flaky(mona())]]) {
+      const t = setup({ file: {} });
+      const stop = reportOnAccountChange(accounts, t.deps);
+      for (const account of accounts) account.fail(2);
+      accounts[0]!.set({});
+      await t.untilCalls(1);
+      stop();
+      assert.deepEqual(sentBy(t.calls), [reported(INTERNAL_HOST, null)]);
+    }
+  });
+
+  void test("an account whose host can't be read either is left out all the same", async (ctx) => {
+    const logged = ctx.mock.method(console, "error", () => {});
+    const t = setup({ file: {} });
+    const dotcom = octocat();
+    const broken = {
+      ...mona(),
+      host: () => {
+        throw new Error("no host");
+      },
+    };
+    const stop = reportOnAccountChange([broken, dotcom], t.deps);
+    dotcom.set({});
+    await t.untilCalls(1);
+    stop();
+    assert.deepEqual(sentBy(t.calls), [DOTCOM_ONLY]);
+    assert.ok(logged.mock.callCount() > 0);
+  });
+
+  void test("an account that can't be let go of keeps none of the others listened to", async (ctx) => {
+    const logged = ctx.mock.method(console, "error", () => {});
+    const t = setup({ file: {} });
+    const [dotcom, ghe] = [octocat(), mona()];
+    const stuck = {
+      ...ghe,
+      onChange: () => () => {
+        throw new Error("still listening");
+      },
+    };
+    const stop = reportOnAccountChange([stuck, dotcom], t.deps);
+    stop();
+    dotcom.set({});
+    await wait(200);
+    assert.equal(t.calls.length, 0);
+    assert.equal(logged.mock.calls[0]?.arguments[1], "ghe.mycompany.com");
+  });
+
+  void test("several hosts' entries are one report's: each once, and no more than it may carry", () => {
+    const many = Array.from({ length: MAX_REPORT_IDENTITIES }, (_, at) =>
+      reported("github.com", `user-${at}`),
+    ).flat();
+    const [first] = many;
+    assert.ok(first);
+    assert.deepEqual(joinReported([[first], [first], reported("ghe.mycompany.com", null)]), [
+      first,
+      ...reported("ghe.mycompany.com", null),
+    ]);
+    assert.deepEqual(joinReported([many]), many, "one list keeps its order");
+    // Every host is named before any host is named twice.
+    const others = [...reported("ghe.mycompany.com", null), ...reported("ghe.other.com", null)];
+    assert.deepEqual(joinReported([many, [others[0]!], [others[1]!]]), [
+      first,
+      ...others,
+      ...many.slice(1, -2),
+    ]);
   });
 
   void test("410 retires", async () => {

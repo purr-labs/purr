@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -271,6 +272,34 @@ void test("closeAll covers an acquisition still waiting for its lock", async (t)
   assert.deepEqual(owners.held(), []);
   assert.equal(locks.taken.size, 0, "the late lock was let go");
   await assert.rejects(owners.forHost("github.com").acquire("o/r", 2), NotOwnerError);
+});
+
+void test("closeAll waits for every PR, also when one cannot be let go", async (t) => {
+  withStateDir(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
+  const github = owners.forHost("github.com");
+  await github.acquire("o/r", 1);
+  const served = (await github.acquire("o/r", 2)).admit();
+  // PR 1's owner file is a directory now: the release that removes it fails.
+  const owner = store.ownerFileFor("o/r", 1, "github.com");
+  rmSync(owner);
+  mkdirSync(owner);
+
+  let settled = false;
+  const closing = owners.closeAll().finally(() => {
+    settled = true;
+  });
+  closing.catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(settled, false, "PR 2's request still runs");
+  served();
+  await closing;
+  assert.ok(!owners.held().includes("o/r#2"));
+  assert.deepEqual(
+    logged.mock.calls.map(({ arguments: [line] }) => line),
+    ["purr: releasing o/r#1 failed"],
+  );
 });
 
 void test("a presence update renews the leases of a window whose stream is not open", (t) => {

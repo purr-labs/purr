@@ -181,6 +181,7 @@ a draft by hand.
 | `src/deepen.ts`                           | the background history download, see [Large repos](guide.md#large-repos)                                      |
 | `src/fetchQueue.ts`                       | one mutex per clone, so a session fetch and a deepen step never collide                                       |
 | `src/server.ts`                           | local HTTP API + static files                                                                                 |
+| `src/engine.ts`                           | everything held for one host: accounts, sessions, poller, merges, its routes                                  |
 | `src/viewedSync.ts`                       | implicit GitHub Viewed pushes (per-path ordering, retry)                                                      |
 | `src/connectivity.ts`                     | GitHub-reachability tracking (network vs API gh failures)                                                     |
 | `src/outbox.ts`                           | offline comment outbox: persistence, payload merge, replay                                                    |

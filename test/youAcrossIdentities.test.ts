@@ -21,7 +21,7 @@ import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { adoptLastReview, attachLastReview, rereadLastReview } from "../src/review.ts";
 import type { GitHubSession } from "../src/review.ts";
-import { reconcileScopes } from "../src/server.ts";
+import { reconcileScopes } from "../src/reconcileScopes.ts";
 import type { FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";

@@ -154,7 +154,7 @@ void test("POST .../merge reports the stack trunk, not the layer's own base, as 
   // This layer's own base is `layer-1` (another layer of the stack, exactly
   // like GitHub sets it for a mid-stack PR) while the stack's trunk is
   // `main` — the discrepancy the bug fix (`withStackTrunkLifecycle` in
-  // src/server.ts) exists to correct. `mergedStatus`'s own `baseRefName`
+  // src/engine.ts) exists to correct. `mergedStatus`'s own `baseRefName`
   // mirrors what a real `gh pr view` would answer post-merge: still the
   // layer's own (current) base, never the trunk.
   const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });

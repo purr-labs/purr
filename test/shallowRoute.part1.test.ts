@@ -136,6 +136,7 @@ const harness = async (
   const storage = createStorageJanitor({ scope: createDisposerScope() });
   if (deepen) {
     storage.addUser({
+      host: "github.com",
       protectedDirs: () => deepen.activeDirs(),
       cloneState: (dir, { owner, repo }) => deepen.state(dir, `${owner}/${repo}`),
     });
