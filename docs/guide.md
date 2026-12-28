@@ -30,9 +30,10 @@ repo. A URL for any other server is refused. With no argument,
 that PR; otherwise it reopens your saved tabs, or the landing page with your
 saved sessions and the current repo's open PRs. Repos you have no local clone
 of are cloned bare into `$XDG_CACHE_HOME/purr/repos/` (default
-`~/.cache/purr/repos/`) automatically. `status` and `sync` run from
-a clone of the PR's repository; so does `list`, unless `GH_REPO` names the
-repo.
+`~/.cache/purr/repos/`) automatically. A clone that could end up inside or
+around another server's clone there goes to `_clones/`, next to `repos/`.
+`status` and `sync` run from a clone of the PR's repository; so does `list`,
+unless `GH_REPO` names the repo.
 
 The command runs the CLI on the app's own bundled Bun; Git must be installed.
 On Linux the launcher keeps the CLI in step with the app: when the AppImage
@@ -684,11 +685,12 @@ deletion. A 1,000-PR history over several years is a few MB — cheaper than one
 bare clone.
 
 **Reclaimed automatically:** the bare auto-clone cache under
-`$XDG_CACHE_HOME/purr/repos/`. It is the only thing that grows without bound
-(one clone per distinct repo you've reviewed without a local checkout), it is
-XDG _cache_ by construction, and it rebuilds transparently — reopening a PR
-whose clone was evicted just re-clones and re-fetches; your review state is
-untouched (it's keyed by blob sha, not by which clone holds the blob).
+`$XDG_CACHE_HOME/purr/repos/` and `_clones/`. It is the only thing that grows
+without bound (one clone per distinct repo you've reviewed without a local
+checkout), it is XDG _cache_ by construction, and it rebuilds transparently —
+reopening a PR whose clone was evicted just re-clones and re-fetches; your
+review state is untouched (it's keyed by blob sha, not by which clone holds
+the blob).
 
 A clone is evicted when it's been idle more than **30 days** (default), or
 when the whole cache exceeds **2 GB** (default, least-recently-used first) —

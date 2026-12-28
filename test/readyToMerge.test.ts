@@ -12,6 +12,7 @@ import {
 import { pollObservationFrom } from "../src/providers/github/status.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { signedInAccount } from "./helpers/signedInAccount.ts";
 
 const readyFacts = (overrides: Partial<ReadyToMergeFacts> = {}): ReadyToMergeFacts => ({
   state: "OPEN",
@@ -279,6 +280,7 @@ void test("poller synchronizes readyToMerge across status, identity, stacks, and
   } | null = null;
 
   const poller = createPoller({
+    account: signedInAccount,
     now: () => nowMs,
     fetchStatus: async () => readyStatus(),
     fetchIdentitiesDetailed: async () => ({

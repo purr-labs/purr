@@ -779,12 +779,12 @@ void test("the UI-state file never becomes a phantom PR in the recents list", as
   // file was `<stateDir>/ui-state.json`, which `listSessions` reverse-parsed
   // into `{ repo: "ui-state/undefined", pr: NaN }` — and ranked FIRST, because it
   // is rewritten on every flush and so always has the newest mtime.
-  store.save("octo/purr", 7, { collapsed: [], notes: [], marks: [], acks: [] });
+  store.save("octo/purr", 7, { collapsed: [], notes: [], marks: [], acks: [] }, "github.com");
   await putJson(base, "/api/ui-state/global", { view: "split" });
   await putJson(base, uiPr(L7), { path: "a.ts" });
 
   assert.deepEqual(
-    store.listSessions().map((entry) => `${entry.repo}#${entry.pr}`),
+    store.listSessions("github.com").map((entry) => `${entry.repo}#${entry.pr}`),
     ["octo/purr#7"],
     "only the real session file may be reported",
   );
@@ -797,11 +797,11 @@ void test("the UI-state file never becomes a phantom PR in the recents list", as
 void test("an outbox file is not reported as a session either", (t) => {
   const dir = useTempStateDir(t);
   mkdirSync(dir, { recursive: true });
-  store.save("octo/purr", 7, { collapsed: [], notes: [], marks: [], acks: [] });
+  store.save("octo/purr", 7, { collapsed: [], notes: [], marks: [], acks: [] }, "github.com");
   // Same misparse class: `Number("7.outbox")` is NaN.
   writeFileSync(join(dir, "octo__purr__7.outbox.json"), JSON.stringify({ entries: [] }));
   assert.deepEqual(
-    store.listSessions().map((entry) => entry.repo),
+    store.listSessions("github.com").map((entry) => entry.repo),
     ["octo/purr"],
   );
 });
@@ -819,11 +819,11 @@ void test("only owner__repo__N.json is treated as a session file", (t) => {
   ]) {
     writeFileSync(join(dir, name), "{}");
   }
-  assert.deepEqual(store.listSessions(), [], "none of these name a PR");
+  assert.deepEqual(store.listSessions("github.com"), [], "none of these name a PR");
   // The positive form still works.
   writeStateFile(dir, "octo/purr", 7);
   assert.deepEqual(
-    store.listSessions().map((entry) => `${entry.repo}#${entry.pr}`),
+    store.listSessions("github.com").map((entry) => `${entry.repo}#${entry.pr}`),
     ["octo/purr#7"],
   );
 });
@@ -855,7 +855,7 @@ void test("state saved by the pre-move version is imported, and its file is left
   assert.ok(!existsSync(join(dir, "ui", "ui-state.json")), "no v1 file is written");
   assert.equal(readFileSync(join(dir, "ui-state.json"), "utf8"), legacy, "the legacy copy is kept");
   assert.deepEqual((await getState(base)).global, { view: "split", wrap: false });
-  assert.deepEqual(store.listSessions(), [], "and it never showed up as a session");
+  assert.deepEqual(store.listSessions("github.com"), [], "and it never showed up as a session");
 });
 
 void test("save reaps temp files a killed earlier save left behind", async (t) => {

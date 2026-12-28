@@ -119,7 +119,11 @@ const HINT_BY_SCOPE: Record<RouteScope, string> = {
 };
 
 export interface ResponseErrorOptions {
-  accountHost?: string;
+  /**
+   * The host of the account the request ran as; null when it ran as none, or worked on this
+   * machine alone. Without a host no single sign-on link is trusted.
+   */
+  accountHost: string | null;
   accountSource?: string;
   scope?: RouteScope;
   login?: string;
@@ -228,8 +232,8 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
     return { message, detail, status: 500 };
   }
   if (error instanceof GitHubApiError) {
-    const accountHost = options?.accountHost ?? "github.com";
-    const sso = ssoUrl(error, accountHost);
+    const accountHost = options?.accountHost ?? null;
+    const sso = accountHost === null ? null : ssoUrl(error, accountHost);
     if (sso) {
       let org: string | undefined;
       try {
@@ -397,8 +401,9 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
   };
 };
 
-export const responseErrorText = (error: unknown): string => {
-  const { message, detail } = responseError(error);
+/** `error` as one line of text; `accountHost` as in `ResponseErrorOptions`, for one GitHub answered. */
+export const responseErrorText = (error: unknown, accountHost: string | null): string => {
+  const { message, detail } = responseError(error, { accountHost });
   if (detail && detail !== "command failed") return detail;
   return message;
 };

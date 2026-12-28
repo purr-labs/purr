@@ -99,6 +99,7 @@ export const githubChangeOf = (session: {
 /** The client members the adapter calls. */
 export type GitHubOperationsClient = Pick<
   GitHub,
+  | "account"
   | "pullRequestLocated"
   | "mergeBaseFor"
   | "listReviewThreads"
@@ -277,7 +278,8 @@ const mergeResultOf = (response: AsyncMergeResponse): MergeResultAnswer =>
  * by `classify`, GitHub's own error behind it); a changed account passes through as it is.
  */
 const namingRefusals = async <T>(
-  classify: (error: unknown) => { code: MergeErrorCode; message: string },
+  gh: Pick<GitHub, "account">,
+  classify: (error: unknown, accountHost: string) => { code: MergeErrorCode; message: string },
   run: () => Promise<T>,
 ): Promise<T> => {
   try {
@@ -286,7 +288,7 @@ const namingRefusals = async <T>(
     if (error instanceof AccountChangedError || error instanceof MergeWriteRefusedError) {
       throw error;
     }
-    const { code, message } = classify(error);
+    const { code, message } = classify(error, gh.account.host().host);
     throw new MergeWriteRefusedError(code, message, {
       cause: error,
       ...(error instanceof GitHubApiError && { httpStatus: error.status }),
@@ -690,7 +692,7 @@ export const githubChangeOperations = (
       };
     },
     mergeGate: (base) =>
-      namingRefusals(classifyMergeError, async () =>
+      namingRefusals(gh, classifyMergeError, async () =>
         mergeGateOf(
           await gh.mergeBoxFor(bound.repo, bound.number, base, {
             ...(bound.id ? { expectedPrId: bound.id } : {}),
@@ -702,7 +704,7 @@ export const githubChangeOperations = (
         ),
       ),
     relocate: () =>
-      namingRefusals(classifyMergeError, async () => {
+      namingRefusals(gh, classifyMergeError, async () => {
         const { pullRequestId } = await target();
         const location = await gh.resolvePrLocation(await gh.lease(), pullRequestId);
         bound = { ...location, id: pullRequestId };
@@ -723,7 +725,7 @@ export const githubChangeOperations = (
         ) {
           return { outcome: "indeterminate", origin: "ours" };
         }
-        return namingRefusals(classifyMergeError, () => Promise.reject(error));
+        return namingRefusals(gh, classifyMergeError, () => Promise.reject(error));
       }
     },
     mergeResult: async (id, { timeoutMs }) => {
@@ -744,29 +746,29 @@ export const githubChangeOperations = (
       }
     },
     mergeSetLayers: (changeIds, { timeoutMs }) => gh.mergeLayersFor(changeIds, { timeoutMs }),
-    branchHead: (branch) => namingRefusals(classifyMergeError, () => gh.headRefOidFor(branch)),
-    deleteBranch: (branch) => namingRefusals(classifyMergeError, () => gh.deleteRef(branch)),
+    branchHead: (branch) => namingRefusals(gh, classifyMergeError, () => gh.headRefOidFor(branch)),
+    deleteBranch: (branch) => namingRefusals(gh, classifyMergeError, () => gh.deleteRef(branch)),
     enableAutoMerge: async (input) => {
       requireCapability(capabilities, "autoMerge");
-      return namingRefusals(classifyGraphqlMergeError, async () =>
+      return namingRefusals(gh, classifyGraphqlMergeError, async () =>
         gh.enablePullRequestAutoMerge({ pullRequestId: (await target()).pullRequestId, ...input }),
       );
     },
     disableAutoMerge: async () => {
       requireCapability(capabilities, "autoMerge");
-      await namingRefusals(classifyGraphqlMergeError, async () =>
+      await namingRefusals(gh, classifyGraphqlMergeError, async () =>
         gh.disablePullRequestAutoMerge({ pullRequestId: (await target()).pullRequestId }),
       );
     },
     dequeue: async () => {
       requireCapability(capabilities, "mergeQueue");
-      await namingRefusals(classifyGraphqlMergeError, async () =>
+      await namingRefusals(gh, classifyGraphqlMergeError, async () =>
         gh.dequeuePullRequest({ id: (await target()).pullRequestId }),
       );
     },
     updateBranch: async ({ expectedHeadOid, method }) => {
       requireCapability(capabilities, "updateFromBase");
-      await namingRefusals(classifyGraphqlMergeError, async () =>
+      await namingRefusals(gh, classifyGraphqlMergeError, async () =>
         gh.updatePullRequestBranch({
           pullRequestId: (await target()).pullRequestId,
           expectedHeadOid,

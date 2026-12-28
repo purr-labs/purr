@@ -38,6 +38,7 @@ import {
 import type { DiffFile, DiffHunk, FileStatus, LineMapHunk, LineMapPayload } from "@purr/api-types";
 import { hunkCursor, hunkLine, parseHunkHeader, type HunkCursor } from "@purr/diff";
 import { AccountChangedError, type Account, type Lease } from "./account/account.ts";
+import { isValidHost, normalizeHost } from "./account/hostProfile.ts";
 import {
   gitAuth,
   purrGitConfig,
@@ -48,6 +49,7 @@ import {
 } from "./gitAuth.ts";
 import { createCache, createDisposerScope, type Cache, type DisposerScope } from "./cache.ts";
 import { cacheDir } from "./hostStorage.ts";
+import { defaultSshHostOf, parseRepoUrl } from "./repoResolve.ts";
 import { canonicalPath } from "./canonicalPath.ts";
 import { isInsideLocalNamespace } from "./providers/local/namespace.ts";
 
@@ -973,18 +975,69 @@ export const mergeBasesAll = async (a: string, b: string, dir?: string): Promise
   }
 };
 
-/** Canonical GitHub host, defaulting to "github.com" or overridden by process.env.GH_HOST. */
-export const githubHost = (): string => process.env.GH_HOST || "github.com";
+/**
+ * The `owner/repo` that `remote` (a clone's remote, as git takes it) names on `wanted`, a host as
+ * `normalizeHost` spells it; null when it names none there.
+ *
+ * A path names a host only by its directories: a local mirror laid out as `<host>/<owner>/<repo>`
+ * is that repository, and nothing is fetched from it with a token.
+ *
+ * An ssh host may be an alias from the reader's ssh config: only one under the host's own name
+ * (`work.github.com`, one of two accounts) is looked up, and ssh must answer the host itself.
+ */
+const repoOnHost = async (
+  remote: string,
+  wanted: string,
+  sshHostOf: (alias: string) => Promise<string>,
+): Promise<string | null> => {
+  const url = remote.replace(/\/+$/, "");
+  // As git reads it: a colon before the first slash makes it remote, a drive letter's aside.
+  if (/^(?:file:|[a-z]:\/)/i.test(url) || !/^[^/]+:/.test(url)) {
+    const [segment, owner, repo] = url
+      .replace(/\.git$/, "")
+      .split("/")
+      .slice(-3);
+    return segment === wanted && owner && repo ? `${owner}/${repo}` : null;
+  }
+  let overSsh = false;
+  const parsed = await parseRepoUrl(
+    // ssh's `host:/owner/repo` is `host:owner/repo`, spelled from the root.
+    url.replace(/^([^/]+:)\/(?!\/)/, "$1"),
+    async (alias) => {
+      overSsh = true;
+      return alias.toLowerCase().endsWith(`.${wanted}`) ? sshHostOf(alias) : alias;
+    },
+    "",
+  );
+  if (!parsed || !isValidHost(parsed.host)) return null;
+  // `normalizeHost` folds every `*.github.com`, an alias that leads elsewhere included.
+  const actual = overSsh ? parsed.host : normalizeHost(parsed.host);
+  return actual === wanted ? `${parsed.owner}/${parsed.repo}` : null;
+};
 
-const escapeRegExp = (str: string): string => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/** The `owner/repo` a clone's `origin` points at, or null if unreadable. */
-export const remoteRepoOf = async (dir: string, host = githubHost()): Promise<string | null> => {
-  const url = (await gitOrNull(...inDir(dir, ["remote", "get-url", "origin"])))?.trim();
-  if (!url) return null;
-  const pattern = new RegExp(`(?:${escapeRegExp(host)})[/:]([^/]+)\\/([^/]+?)(?:\\.git)?\\/?$`);
-  const match = pattern.exec(url);
-  return match ? `${match[1]}/${match[2]}` : null;
+/**
+ * The `owner/repo` a clone's `origin` points at on `host`, or null when it is unreadable or
+ * another host's.
+ *
+ * The URL git uses names it (the reader's `insteadOf` may expand a prefix such as `gh:`). When
+ * that names none on this host, the URL as configured does: a rewrite to a caching mirror says
+ * how the repository is reached, not which one it is.
+ */
+export const remoteRepoOf = async (
+  dir: string,
+  host: string,
+  sshHostOf: (alias: string) => Promise<string> = defaultSshHostOf,
+): Promise<string | null> => {
+  const effective = (await gitOrNull(...inDir(dir, ["remote", "get-url", "origin"])))?.trim();
+  if (!effective) return null;
+  const wanted = normalizeHost(host);
+  const named = await repoOnHost(effective, wanted, sshHostOf);
+  if (named) return named;
+  // Of several, git fetches from the first.
+  const [configured] = (
+    (await gitOrNull(...inDir(dir, ["config", "--get-all", "remote.origin.url"]))) ?? ""
+  ).split("\n");
+  return configured && configured !== effective ? repoOnHost(configured, wanted, sshHostOf) : null;
 };
 
 /* ------------------------------------------------------- shallow primitives
@@ -1223,8 +1276,11 @@ export const githubGitDir = (): string => {
   }
 };
 
-/** The https URL purr writes into a cache clone's `remote.origin.url`. */
-export const remoteUrlFor = (repo: string): string => `https://${githubHost()}/${repo}.git`;
+/**
+ * The https URL purr writes into a cache clone's `remote.origin.url`. Its fetches go there with
+ * the host's token, so `host` is the account's own, never one read from a PR, a remote or a file.
+ */
+export const remoteUrlFor = (repo: string, host: string): string => canonicalHttpsUrl(host, repo);
 
 /**
  * Creates the empty bare clone the shallow fast path fetches into — a few
@@ -1234,11 +1290,7 @@ export const remoteUrlFor = (repo: string): string => `https://${githubHost()}/$
  * credential helper), so cache clones do not store credential helpers in local config.
  * The user's own clones (cwd, saved paths) are never touched.
  */
-export const initCacheClone = async (
-  repo: string,
-  dir: string,
-  url = remoteUrlFor(repo),
-): Promise<void> => {
+export const initCacheClone = async (repo: string, dir: string, url: string): Promise<void> => {
   // From GitHub's own directory with an absolute destination, so the launch's
   // git policy follows the clone being made, never the process's working
   // directory. The argv, and any failure's message, are as before.

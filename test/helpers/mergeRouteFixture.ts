@@ -455,10 +455,9 @@ export const autoMergeBody = (headOid: string, over: Record<string, unknown> = {
   ...over,
 });
 
-import { createMergeOpStore } from "../../src/mergeOps.ts";
+import { storeIn } from "./mergeOpFixtures.ts";
 
-export const fixtureStore = () =>
-  createMergeOpStore(join(process.env.PURR_STATE_DIR ?? "", "merge-ops"));
+export const fixtureStore = () => storeIn(process.env.PURR_STATE_DIR ?? "");
 
 export const MERGE_PUT = "--method PUT repos/octo/smoke/pulls/1/merge-async";
 export const MERGE_UUID = "u-merge";

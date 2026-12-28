@@ -7261,7 +7261,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 export type GitHub = ReturnType<typeof createGitHub>;
 
 export interface CreateGitHubContextOptions {
-  host?: string;
+  host: string;
   scope?: DisposerScope;
   readGhToken?: (host: string, ghAccount: string | null) => Promise<string | null>;
   listGhAccounts?: (host: string) => Promise<GhAccountList>;
@@ -7324,19 +7324,19 @@ export const accountStores = (
   };
 };
 
-export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHubContext => {
-  const host = options?.host ?? "github.com";
-  const connectivity = options?.connectivity ?? createConnectivity();
-  const scope = options?.scope ? options.scope : createDisposerScope();
+export const createGitHubContext = (options: CreateGitHubContextOptions): GitHubContext => {
+  const { host } = options;
+  const connectivity = options.connectivity ?? createConnectivity();
+  const scope = options.scope ? options.scope : createDisposerScope();
   const { fingerprints, settings, secrets, hasPriorState } = accountStores(host, {
-    ...(options?.fingerprints ? { fingerprints: options.fingerprints } : {}),
-    ...(options?.settings ? { settings: options.settings } : {}),
-    ...(options?.secrets ? { secrets: options.secrets } : {}),
-    ...(options?.hasPriorState ? { hasPriorState: options.hasPriorState } : {}),
+    ...(options.fingerprints ? { fingerprints: options.fingerprints } : {}),
+    ...(options.settings ? { settings: options.settings } : {}),
+    ...(options.secrets ? { secrets: options.secrets } : {}),
+    ...(options.hasPriorState ? { hasPriorState: options.hasPriorState } : {}),
   });
-  const readToken = options?.readGhToken ?? readGhToken;
-  const ghAccounts = options?.listGhAccounts ?? listGhAccounts;
-  const viewerTimeoutMs = options?.viewerTimeoutMs ?? 10_000;
+  const readToken = options.readGhToken ?? readGhToken;
+  const ghAccounts = options.listGhAccounts ?? listGhAccounts;
+  const viewerTimeoutMs = options.viewerTimeoutMs ?? 10_000;
 
   /**
    * One identity's transport, account and client (and so its own budget); everything else
@@ -7348,7 +7348,7 @@ export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHu
 
     const http = fetchGitHubTransport({
       isCurrent: (lease) => account.isCurrent(lease),
-      fetch: options?.fetch,
+      fetch: options.fetch,
       version: pkg.version,
     });
 
@@ -7363,8 +7363,8 @@ export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHu
       secrets,
       hasPriorState,
       now: Date.now,
-      clientId: options?.clientId,
-      fetch: options?.fetch,
+      clientId: options.clientId,
+      fetch: options.fetch,
       onRefreshNetworkError: (err) => connectivity.reportGitHubFailure(err),
       serve,
     });

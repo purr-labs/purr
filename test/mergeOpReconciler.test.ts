@@ -6,8 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tmpDir } from "./helpers/tmp.ts";
-import { T0, claim, accepted } from "./helpers/mergeOpFixtures.ts";
-import { createMergeOpStore, MergeOpStoreError, type MergeOperationRead } from "../src/mergeOps.ts";
+import { T0, claim, accepted, storeIn } from "./helpers/mergeOpFixtures.ts";
+import { MergeOpStoreError, type MergeOperationRead } from "../src/mergeOps.ts";
 import { createMergeOpReconciler, type MergeResultRead } from "../src/mergeOpReconciler.ts";
 import { wireMergeOp } from "../src/providers/github/wireKeys.ts";
 import { GitHubTimeoutError } from "../src/githubErrors.ts";
@@ -21,7 +21,7 @@ const make = (root: string, over: Partial<Parameters<typeof createMergeOpReconci
   const account = over.account ?? fakeAccount();
   const scope = over.scope ?? createDisposerScope();
   const recon = createMergeOpReconciler({
-    store: createMergeOpStore(root),
+    store: storeIn(root),
     watched,
     getResult: async () => ({ kind: "status", status: "pending" }),
     refreshLayers: async () => [],
@@ -43,7 +43,7 @@ const make = (root: string, over: Partial<Parameters<typeof createMergeOpReconci
 
 void test("discovers another process's op and emits it without any file event", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   const { recon, published } = make(root);
   const opId = writer.newOpId();
   await writer.writeClaim("o/r#1", opId, claim());
@@ -53,7 +53,7 @@ void test("discovers another process's op and emits it without any file event", 
 
 void test("every view keeps its prKey and goes out with its PR's locator in place of it, read and published alike", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   const { recon, published } = make(root);
   await writer.writeClaim("O/R#1", writer.newOpId(), claim());
   await recon.publishChanged("O/R#1");
@@ -69,7 +69,7 @@ void test("every view keeps its prKey and goes out with its PR's locator in plac
 
 void test("a creator that dies before submitted.json becomes outcome_unknown after the deadline", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   const { recon, published, setNow } = make(root);
   await writer.writeClaim("o/r#1", writer.newOpId(), claim());
   await recon.runOnce();
@@ -80,7 +80,7 @@ void test("a creator that dies before submitted.json becomes outcome_unknown aft
 
 void test("pending → transport error → pending records the recovery", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   const answers: (() => Promise<MergeResultRead>)[] = [
     async () => ({ kind: "status", status: "pending" }),
     async () => {
@@ -102,7 +102,7 @@ void test("pending → transport error → pending records the recovery", async 
 
 void test("the terminal fact is published before enrichment, then the enriched revision", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   let releaseLayers!: () => void;
   const gate = new Promise<void>((resolve) => {
     releaseLayers = resolve;
@@ -137,7 +137,7 @@ void test("the terminal fact is published before enrichment, then the enriched r
 
 void test("result and layer reads name the PR they observe", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   const reads: string[] = [];
   const { recon } = make(root, {
     getResult: async (prKey) => {
@@ -158,7 +158,7 @@ void test("result and layer reads name the PR they observe", async (t) => {
 
 void test("a bottom-layer stack op (merge set of one) is enriched too", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   let called = 0;
   const { recon } = make(root, {
     getResult: async () => ({ kind: "status", status: "merged" }),
@@ -176,7 +176,7 @@ void test("a bottom-layer stack op (merge set of one) is enriched too", async (t
 
 void test("a failing layer refresh is retried on the next run", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   const results = [
     () => Promise.reject(new Error("x")),
     () => Promise.resolve([{ number: 1, outcome: "merged" as const }]),
@@ -196,7 +196,7 @@ void test("a failing layer refresh is retried on the next run", async (t) => {
 
 void test("an unknown outcome is not enriched; a later definitive merge is", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   const layerReads: string[] = [];
   const answers = [
     async (): Promise<MergeResultRead> => ({ kind: "not_found" }),
@@ -225,7 +225,7 @@ void test("an unknown outcome is not enriched; a later definitive merge is", asy
 
 void test("observe() is single-flighted per op", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   let calls = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -252,7 +252,7 @@ void test("observe() is single-flighted per op", async (t) => {
 
 void test("emits only on revision change", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   const { recon, published } = make(root);
   await writer.writeClaim("o/r#1", writer.newOpId(), claim());
   await recon.runOnce();
@@ -263,7 +263,7 @@ void test("emits only on revision change", async (t) => {
 
 void test("two reconcilers on one state dir see each other's observations", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   const a = make(root, {
     getResult: async () => ({ kind: "status", status: "merged", sha: "c".repeat(40) }),
   });
@@ -280,7 +280,7 @@ void test("layer results missing a merge-set layer stay unavailable and are retr
   // A layer GitHub no longer shows (a null node) must not shrink the report to
   // the layers it did show and call that complete (async-merge §3.7).
   const root = tmpDir(t, "purr-merge-ops-");
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   const results = [
     () => Promise.resolve([{ number: 1, outcome: "open" as const }]),
     () =>
@@ -324,7 +324,7 @@ void test("reconciler sanitizes unreadable records log text with terminalSafe", 
   });
   const { recon } = make(root, {
     store: {
-      ...createMergeOpStore(root),
+      ...storeIn(root),
       list: async () => {
         throw evilError;
       },
@@ -345,7 +345,7 @@ void test("merge reconciler re-arms periodic scheduling across account reset", a
 
   let tickCount = 0;
   const recon = createMergeOpReconciler({
-    store: createMergeOpStore(root),
+    store: storeIn(root),
     watched: () => [{ owner: "o", repo: "r", number: 1 }],
     getResult: async () => {
       tickCount++;
@@ -358,7 +358,7 @@ void test("merge reconciler re-arms periodic scheduling across account reset", a
     pollTickMs: 10,
   });
 
-  const writer = createMergeOpStore(root);
+  const writer = storeIn(root);
   const opId = writer.newOpId();
   const nowMs = Date.now();
   await writer.writeClaim(
@@ -394,7 +394,7 @@ void test("merge reconciler re-arms periodic scheduling across account reset", a
 void test("a merge read by another identity: not found stays pending, unless the change is gone", async (t) => {
   for (const gone of [false, true]) {
     const root = tmpDir(t, "purr-merge-ops-");
-    const writer = createMergeOpStore(root);
+    const writer = storeIn(root);
     const { recon } = make(root, {
       getResult: async () => ({
         kind: "not_found",

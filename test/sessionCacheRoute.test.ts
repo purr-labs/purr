@@ -235,14 +235,19 @@ void test("disk session cache restores session and review instantly on reopen, r
 
   // Setup saved session pointing to cloneDir so resolveRepoDir uses it
   const store = await import("../src/state.ts");
-  store.save("octo/diskcacheroute", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/diskcacheroute",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   // Respond for first open
   mockGhReviewResponses(fakeGh, headOid);

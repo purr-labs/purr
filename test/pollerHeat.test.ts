@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 
 import { createPoller, type PrStatus } from "../src/poller.ts";
 import type { PrRef } from "../src/sessions.ts";
+import { signedInAccount } from "./helpers/signedInAccount.ts";
 
 const refA: PrRef = { owner: "octo", repo: "purr", number: 1 };
 const refB: PrRef = { owner: "octo", repo: "purr", number: 2 };
@@ -19,6 +20,7 @@ const baseline: PrStatus = {
 void test("noteOpen expiry after 10 minutes and union across windows", (t) => {
   let currentTime = 1_000_000;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baseline,
     now: () => currentTime,
   });
@@ -60,6 +62,7 @@ void test("noteOpen expiry after 10 minutes and union across windows", (t) => {
 void test("modern mode: active heats for 5 minutes; activity and status/checks polls never heat", (t) => {
   let currentTime = 1_000_000;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baseline,
     now: () => currentTime,
   });
@@ -105,6 +108,7 @@ void test("modern mode: active heats for 5 minutes; activity and status/checks p
 void test("legacy mode (no active parameter seen for 5 minutes): PR-scoped requests heat as today", (t) => {
   let currentTime = 1_000_000;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baseline,
     now: () => currentTime,
     idleMs: 5 * 60 * 1000,
@@ -136,6 +140,7 @@ void test("legacy mode (no active parameter seen for 5 minutes): PR-scoped reque
 void test("the mode switches to modern on the first active-bearing request and back after 5 minutes without one", (t) => {
   let currentTime = 1_000_000;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => baseline,
     now: () => currentTime,
     idleMs: 5 * 60 * 1000,
@@ -183,6 +188,7 @@ void test("becoming hot polls at once, single-flight, at most once per 10s", asy
   };
 
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => {
       fetchCount++;
       return new Promise<PrStatus>((resolve, reject) => {
@@ -242,6 +248,7 @@ void test("interval tick joins a pending activation status poll", async (t) => {
   let calls = 0;
   const pending = Promise.withResolvers<PrStatus>();
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => {
       calls++;
       return pending.promise;
@@ -268,6 +275,7 @@ void test("interval tick in flight joins a subsequent activation status poll", a
   let calls = 0;
   const pending = Promise.withResolvers<PrStatus>();
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => {
       calls++;
       return pending.promise;
@@ -299,6 +307,7 @@ void test("hung activation flight abandoned after one interval; late resolution 
   const secondGate = Promise.withResolvers<PrStatus>();
 
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => {
       calls++;
       return calls === 1 ? firstGate.promise : secondGate.promise;
@@ -376,6 +385,7 @@ void test("abandoned flight paused in onPoll must not append events after replac
   const hookEntered = Promise.withResolvers<void>();
   const releaseHook = Promise.withResolvers<void>();
   const poller = createPoller({
+    account: signedInAccount,
     now: () => clock,
     intervalMs: 100_000,
     fetchStatus: async () => ({
@@ -421,6 +431,7 @@ void test("replacement observing same status must preserve the pending change ev
   const release = Promise.withResolvers<void>();
   const ref = { owner: "o", repo: "r", number: 1 };
   const poller = createPoller({
+    account: signedInAccount,
     now: () => clock,
     intervalMs: 100_000,
     fetchStatus: async () => ({ headOid: "B", updatedAt: "t1" }),
@@ -458,6 +469,7 @@ void test("async rejecting onDiff does not produce unhandled rejection and error
   let loggedError = "";
   const ref = { owner: "o", repo: "r", number: 1 };
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({ headOid: "B", updatedAt: "t1" }),
     onDiff: async () => {
       throw new Error("R4 async onDiff rejection");
@@ -483,6 +495,7 @@ void test("abandoned fetch cannot invoke publishing onPoll hook after replacemen
   const published: string[] = [];
   const ref = { owner: "o", repo: "r", number: 1 };
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     intervalMs: 100_000,
     fetchStatus: async () => (++calls === 1 ? first.promise : { headOid: "B", updatedAt: "t2" }),
@@ -509,6 +522,7 @@ void test("a paused hook must not publish after a newer observation", async (t) 
   const published: string[] = [];
   const ref = { owner: "o", repo: "r", number: 1 };
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     intervalMs: 100_000,
     fetchStatus: async () => ({ headOid: String(++calls), updatedAt: String(calls) }),
@@ -544,6 +558,7 @@ void test("settled on a PR not observed for an interval waits for a fresh check,
   let upstream: PrStatus = baseline;
   let fetches = 0;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => {
       fetches += 1;
       return upstream;
@@ -571,6 +586,7 @@ void test("settled on a PR observed within the interval answers without a GitHub
   let currentTime = 1_000_000;
   let fetches = 0;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => {
       fetches += 1;
       return baseline;
@@ -590,6 +606,7 @@ void test("settled does not retry a check that failed within the interval, so a 
   let currentTime = 1_000_000;
   let fetches = 0;
   const poller = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => {
       fetches += 1;
       throw new Error("API rate limit exceeded");

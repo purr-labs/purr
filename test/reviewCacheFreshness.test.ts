@@ -245,14 +245,19 @@ void test("a GET after the poller observed a new updatedAt serves cached payload
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
@@ -345,14 +350,19 @@ void test("a payload restored from disk is served instantly and refreshed in the
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
@@ -434,14 +444,19 @@ void test("review-changed is broadcast after the refresh", async (t) => {
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
@@ -500,14 +515,19 @@ void test("concurrent stale GETs start only one refresh", async (t) => {
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
@@ -583,14 +603,19 @@ void test("stale-flag race: marking stale during an in-flight refresh keeps the 
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
@@ -704,14 +729,19 @@ void test("own write not reverted by older background refresh: latest-started re
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   const originalThread = makeThreadNode("t1", "original comment text");
   mockGhReviewResponses(fakeGh, headOid, [originalThread]);
@@ -796,7 +826,7 @@ void test("own write not reverted by older background refresh: latest-started re
       "entry.reviewPayload must retain the post-edit body",
     );
 
-    const diskCached = sessionCache.loadReviewPayload(ref, principalOf(fakeGh));
+    const diskCached = sessionCache.loadReviewPayload(ref, principalOf(fakeGh), "github.com");
     assert.equal(
       diskCached?.threads[0]?.comments[0]?.body,
       "edited comment text",
@@ -868,14 +898,19 @@ void test("a review read started before a write cannot claim its revision", asyn
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   const originalThread = makeThreadNode("t1", "original comment text");
   mockGhReviewResponses(fakeGh, headOid, [originalThread]);
@@ -958,7 +993,7 @@ void test("a review read started before a write cannot claim its revision", asyn
       "entry.reviewPayload must retain the post-edit body",
     );
 
-    const diskCached = sessionCache.loadReviewPayload(ref, principalOf(fakeGh));
+    const diskCached = sessionCache.loadReviewPayload(ref, principalOf(fakeGh), "github.com");
     assert.equal(
       diskCached?.threads[0]?.comments[0]?.body,
       "edited comment text",
@@ -1001,14 +1036,19 @@ void test("checks-only poller tick does not mark review payload stale or broadca
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   const initialUpdatedAt = "2026-09-01T00:00:00Z";
   mockGhReviewResponses(fakeGh, headOid, [], "Smoke PR");
@@ -1087,14 +1127,19 @@ void test("offline: background refresh does not run offline, and refresh after r
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
@@ -1184,14 +1229,19 @@ void test("offline: updateReviewPayload does not clear stale flag when payload i
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
@@ -1243,14 +1293,19 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
@@ -1345,7 +1400,7 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
       "entry.reviewPayload must not have offline: true baked in",
     );
 
-    const diskCached = sessionCache.loadReviewPayload(ref, principalOf(fakeGh));
+    const diskCached = sessionCache.loadReviewPayload(ref, principalOf(fakeGh), "github.com");
     assert.ok(diskCached);
     assert.equal(diskCached.offline, undefined, "disk cache must not have offline: true baked in");
 
@@ -1386,14 +1441,19 @@ void test("a timeline failure yields timelineError with clean message and keeps 
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   const existingThread = makeThreadNode("thread_1", "an existing thread");
 
@@ -1457,14 +1517,19 @@ void test("background review refresh does not publish an answer that stopped bei
   const fakeGh = fakeGitHub(t);
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
@@ -1545,14 +1610,19 @@ void test("reaction acknowledgement survives an unavailable reread and a later r
   const { cloneDir, headOid } = makeScratchRepos(root);
   const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
   mockGhReviewResponses(gh, headOid, []);
   gh.github.addReaction = async () => {};
   const run = await startTestServer(gh);
@@ -1632,14 +1702,19 @@ void test("a successful resolve returns an acknowledgement even if its reread fa
   const { cloneDir, headOid } = makeScratchRepos(root);
   const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
   mockGhReviewResponses(gh, headOid, [makeThreadNode("t1", "body")]);
   const run = await startTestServer(gh);
   try {
@@ -1726,14 +1801,19 @@ void test("a review payload restored from another process has no stamp", async (
   const { cloneDir, headOid } = makeScratchRepos(root);
   const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
   mockGhReviewResponses(gh, headOid, [makeThreadNode("t1", "body")]);
   const run = await startTestServer(gh);
   try {
@@ -1788,14 +1868,19 @@ void test("a poll that sees the PR move upstream broadcasts status-changed, so t
   const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
-  store.save("octo/freshness", 1, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    repoPath: cloneDir,
-    title: "Smoke PR",
-  });
+  store.save(
+    "octo/freshness",
+    1,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      repoPath: cloneDir,
+      title: "Smoke PR",
+    },
+    "github.com",
+  );
   mockGhReviewResponses(fakeGh, headOid, [], "Smoke PR");
 
   const run = await startTestServer(fakeGh);

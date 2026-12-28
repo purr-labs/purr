@@ -165,7 +165,7 @@ void test("a bound session's build and review are saved for its identity while t
   assert.ok(existsSync(viewerFile(ref, hubot.userId)), "the build saved hubot's viewer file");
   assert.equal((await fetch(`${pr}/review`)).status, 200);
   assert.ok(
-    loadReviewPayload(ref, { host: "github.com", userId: hubot.userId }),
+    loadReviewPayload(ref, { host: "github.com", userId: hubot.userId }, "github.com"),
     "the review read saved hubot's review",
   );
 });
@@ -354,7 +354,7 @@ void test("the review of a bound session is read and composed as its identity", 
     "only hubot's requests were made",
   );
   // The payload saved under hubot's principal is the one hubot read.
-  const saved = loadReviewPayload(ref, { host: "github.com", userId: hubot.userId });
+  const saved = loadReviewPayload(ref, { host: "github.com", userId: hubot.userId }, "github.com");
   assert.equal(saved?.conversation[0]?.viewerCanUpdate, true, "hubot's read is saved as hubot's");
   // Its viewer part is remembered in hubot's slice only.
   const bound = identitiesOf(server)?.contextFor({ userId: hubot.userId });

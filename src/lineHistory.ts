@@ -878,7 +878,7 @@ const outcome = async (ctx: StepContext, work: () => Promise<StepResult>): Promi
     if (error instanceof ObjectMissing) {
       return { kind: "retry", reason: "unavailable", message: error.message };
     }
-    return { kind: "error", message: responseErrorText(error) };
+    return { kind: "error", message: responseErrorText(error, null) };
   }
 };
 

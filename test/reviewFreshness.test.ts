@@ -10,6 +10,7 @@ import { createPoller } from "../src/poller.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { initRepo, commitFile, startPrServer, boundOf } from "./helpers/prServer.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { signedInAccount } from "./helpers/signedInAccount.ts";
 
 const mockReviewQueries = (gh: FakeGh, login = "smoke", reviewNodes: any[] = []) => {
   gh.respondAlways(
@@ -91,6 +92,7 @@ void test("hot hook waits for asynchronous onDiff", async (t) => {
   let done = false;
   let ranBefore = false;
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({ ...base, updatedAt: "t1" }),
     onDiff: async () => {
       await gate.promise;
@@ -117,6 +119,7 @@ void test("queued hot hook does not run after poller disposal", async (t) => {
   const base = { headOid: "A", updatedAt: "t0" };
   let ticks = 0;
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({ ...base, updatedAt: "t1" }),
     onDiff: () => {
       p.stop();
@@ -139,6 +142,7 @@ void test("slow hooks coalesce multiple successful ticks", async (t) => {
   let calls = 0;
   let seq = 0;
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({ ...base, updatedAt: `t${++seq}` }),
     onDiff: async () => {
       calls++;
@@ -199,6 +203,7 @@ void test("coalesced diff survives unchanged ticks and arrivals during the secon
   let diffs = 0;
   let ticks = 0;
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({ headOid: "A", updatedAt: at }),
     onDiff: () => {
       diffs++;

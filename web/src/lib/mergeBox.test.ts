@@ -1070,6 +1070,23 @@ describe("operation notices (§4.4)", () => {
         .operationNotice,
     ).toBeNull();
   });
+  it("the notice for an unknown server names no server and links nowhere", () => {
+    const url = "https://github.com/octo/purr/pull/12";
+    const unknown = op({
+      state: "outcome_unknown",
+      number: 12,
+      url: "https://ghe.example/octo/purr/pull/12",
+    });
+    const pr = { locator: "L1", number: 12, url };
+    const notice = operationNotices([{ ...unknown, serverUnknown: true }], pr);
+    expect(notice?.text).toBe(
+      "Couldn't confirm whether #12 merged. purr doesn't know which server this merge was on. Dismissing it applies to #12 of this name on every server.",
+    );
+    expect(notice?.link).toBeNull(); // even though pr.url is set
+    expect(notice).toMatchObject({ role: "alert", dismissible: true });
+    // The flag alone decides: the same operation without it links to its own page.
+    expect(operationNotices([unknown], pr)?.link).toBe("https://ghe.example/octo/purr/pull/12");
+  });
   it("operationNotices works without a box", () => {
     const notice = operationNotices([op({ state: "outcome_unknown" })], {
       locator: "L1",

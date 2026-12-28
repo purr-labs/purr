@@ -130,6 +130,7 @@ void test("cacheClones: deduplicates concurrent clone calls; account generation 
   t.after(() => scope.dispose());
 
   const deps: ResolveDeps = {
+    host: "github.com",
     cwd: () => dir,
     remoteRepoOf: async () => null,
     savedSessions: () => [],
@@ -144,10 +145,10 @@ void test("cacheClones: deduplicates concurrent clone calls; account generation 
   };
 
   // Start first clone flight under G1
-  const flight1 = cacheCloneAt(dir, "owner/repo", deps);
+  const flight1 = cacheCloneAt(dir, { host: "github.com", owner: "owner", repo: "repo" }, deps);
 
   // Concurrent call under same generation joins in-flight promise
-  const flight2 = cacheCloneAt(dir, "owner/repo", deps);
+  const flight2 = cacheCloneAt(dir, { host: "github.com", owner: "owner", repo: "repo" }, deps);
   assert.equal(cloneCount, 1, "concurrent call joins existing flight");
 
   // Switch account to G2 while flight1 is running
@@ -166,7 +167,7 @@ void test("cacheClones: deduplicates concurrent clone calls; account generation 
       clone2Count++;
     },
   };
-  const flight3 = cacheCloneAt(dir, "owner/repo", deps2);
+  const flight3 = cacheCloneAt(dir, { host: "github.com", owner: "owner", repo: "repo" }, deps2);
   assert.notEqual(flight1, flight3, "new generation gets a distinct flight");
   assert.equal(clone2Started, false, "flight3 waits for flight1 to settle before cloning");
 
@@ -197,6 +198,7 @@ void test("cacheCloneAt: new generation waits for in-progress clone and does not
 
   let clone1Count = 0;
   const deps1: ResolveDeps = {
+    host: "github.com",
     cwd: () => dir,
     remoteRepoOf: async () => null,
     savedSessions: () => [],
@@ -210,7 +212,7 @@ void test("cacheCloneAt: new generation waits for in-progress clone and does not
     scope,
   };
 
-  const flight1 = cacheCloneAt(dir, "owner/repo", deps1);
+  const flight1 = cacheCloneAt(dir, { host: "github.com", owner: "owner", repo: "repo" }, deps1);
 
   // Switch account to advance generation
   await account.switchUser("tok2", { id: "U_2", login: "bob" });
@@ -228,7 +230,7 @@ void test("cacheCloneAt: new generation waits for in-progress clone and does not
     },
   };
 
-  const flight2 = cacheCloneAt(dir, "owner/repo", deps2);
+  const flight2 = cacheCloneAt(dir, { host: "github.com", owner: "owner", repo: "repo" }, deps2);
   assert.equal(clone2Started, false, "flight2 must wait for flight1 to settle before starting");
 
   // Reject flight1 with an error
@@ -250,6 +252,7 @@ void test("cacheClones: clone directory serialization spans owner scopes", async
   const { promise: gate, resolve } = Promise.withResolvers<void>();
   let calls = 0;
   const deps: ResolveDeps = {
+    host: "github.com",
     cwd: () => "/tmp/purr-shared-slot",
     remoteRepoOf: async () => null,
     savedSessions: () => [],
@@ -262,8 +265,16 @@ void test("cacheClones: clone directory serialization spans owner scopes", async
     account,
     scope: a,
   };
-  const first = cacheCloneAt("/tmp/purr-shared-slot", "o/r", deps);
-  const second = cacheCloneAt("/tmp/purr-shared-slot", "o/r", { ...deps, scope: b });
+  const first = cacheCloneAt(
+    "/tmp/purr-shared-slot",
+    { host: "github.com", owner: "o", repo: "r" },
+    deps,
+  );
+  const second = cacheCloneAt(
+    "/tmp/purr-shared-slot",
+    { host: "github.com", owner: "o", repo: "r" },
+    { ...deps, scope: b },
+  );
   const count = calls;
   resolve();
   await Promise.all([first, second]);
@@ -284,6 +295,7 @@ void test("cacheClones: disposing an owner scope does not drop in-flight flight 
   const { promise: gate, resolve } = Promise.withResolvers<void>();
   let calls = 0;
   const deps: ResolveDeps = {
+    host: "github.com",
     cwd: () => "/tmp/purr-dispose-flight",
     remoteRepoOf: async () => null,
     savedSessions: () => [],
@@ -296,9 +308,17 @@ void test("cacheClones: disposing an owner scope does not drop in-flight flight 
     account,
     scope: a,
   };
-  const first = cacheCloneAt("/tmp/purr-dispose-flight", "o/r", deps);
+  const first = cacheCloneAt(
+    "/tmp/purr-dispose-flight",
+    { host: "github.com", owner: "o", repo: "r" },
+    deps,
+  );
   a.dispose();
-  const second = cacheCloneAt("/tmp/purr-dispose-flight", "o/r", { ...deps, scope: b });
+  const second = cacheCloneAt(
+    "/tmp/purr-dispose-flight",
+    { host: "github.com", owner: "o", repo: "r" },
+    { ...deps, scope: b },
+  );
   assert.equal(calls, 1, "second caller joins flight while first clone is still held");
   resolve();
   await Promise.all([first, second]);

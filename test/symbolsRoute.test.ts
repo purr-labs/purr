@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -11,10 +11,13 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { startServer } from "../src/server.ts";
+import { DETECTOR_VERSION, MoveCache } from "../src/moveCache.ts";
+import { OUTLINE_VERSION } from "../src/symbols/extract.ts";
 import { HighlightService, OutlineUnavailableError } from "../src/highlightService.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { prApiPath } from "@purr/api-types";
 import { builtLocator } from "./helpers/builtKeys.ts";
+import { withEnv } from "./helpers/env.ts";
 
 /** A PR's route prefix on github.com, named by its locator as the client names it. */
 const prRoute = (owner: string, repo: string, number: number): string =>
@@ -359,6 +362,80 @@ void test("GET .../symbols returns oldOutline, newOutline, changed, and formatti
   assert.ok(Array.isArray(warmedOldLines) && warmedOldLines.length > 0);
   assert.ok(Array.isArray(warmedNewLines) && warmedNewLines.length > 0);
 });
+
+/** A server with PR 1 open, and the moves an earlier run found for it on disk only. */
+const serverWithDiskMoves = async (t: TestContext): Promise<{ base: string; headOid: string }> => {
+  const root = tmpDir(t, "purr-symbols-disk-moves-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  withEnv(t, { PURR_STATE_DIR: stateDir, PURR_CACHE_DIR: join(root, "cache") });
+  resetConnectivity();
+  t.after(() => resetConnectivity());
+
+  const { cloneDir, baseOid, headOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/symsmoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+  new MoveCache({ skipStartupSweep: true, outlineVersion: OUTLINE_VERSION }).write(
+    "octo/symsmoke",
+    baseOid,
+    headOid,
+    DETECTOR_VERSION,
+    {
+      base: baseOid,
+      head: headOid,
+      moves: [
+        {
+          id: "moved-fn",
+          source: { path: "src/scheduler.ts", startLine: 10, endLine: 15 },
+          target: { path: "src/added.ts", startLine: 4, endLine: 9 },
+          kind: "exact",
+        },
+      ],
+      limited: false,
+      complete: true,
+      skippedFiles: 0,
+      skippedPaths: [],
+    },
+  );
+
+  const gh = fakeGitHub(t);
+  const highlightService = new HighlightService({ cacheDir: join(root, "hl-cache"), poolSize: 1 });
+  t.after(() => highlightService.stop());
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    highlightService,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  gh.respond(prJson(headOid));
+  assert.equal((await fetch(`${base}${prRoute("octo", "symsmoke", 1)}/session`)).status, 200);
+  return { base, headOid };
+};
+
+// A server each: the moves one request reads from disk stay in memory for the next, whichever
+// change it names.
+for (const [route, symbolsAt] of [
+  ["a PR's", () => `${prRoute("octo", "symsmoke", 1)}/symbols`],
+  ["a commit's", (oid: string) => `/api/repos/octo/symsmoke/commits/${oid}/symbols`],
+] as const) {
+  void test(`${route} symbols read the moves an earlier run left on disk`, async (t) => {
+    const { base, headOid } = await serverWithDiskMoves(t);
+    const res = await fetch(`${base}${symbolsAt(headOid)}?path=src%2Fscheduler.ts`);
+    const moved = (await readJson(res)).changed.find((c) => c.path.at(-1)?.name === "movedFn");
+    assert.equal(moved?.status, "movedAway");
+    assert.deepEqual(moved?.movedTo, { path: "src/added.ts", line: 4 });
+  });
+}
 
 void test("GET .../symbols computes formattingOnlyRuns per change block for the requested whitespace mode (§6)", async (t) => {
   const root = tmpDir(t, "purr-symbols-fmt-route-");

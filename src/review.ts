@@ -708,7 +708,7 @@ const buildSession = async (
       state.lastInteractionAt = store.currentInteractionStamp(
         ledger.repo,
         ledger.number,
-        session.account?.host().host,
+        session.account.host().host,
       );
     }
     state.repoPath = dir;

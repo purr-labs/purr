@@ -101,7 +101,6 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST /api/prs/resolve", "a read: parses text to a PR ref; mutates nothing"],
   ["POST /api/storage/gc", "local clone cache only"],
   ["POST /api/usage/notice", "usage telemetry notice dismissal; local state only"],
-  ["POST /api/storage/import", "local storage copy only; touches no GitHub state"],
   ["POST highlight/bulk", "a read: many GET highlight requests in one body; mutates nothing"],
   ["POST highlight/snippets", "a read: syntax-highlights markdown code fences; mutates nothing"],
   ["POST diff/bulk", "a read: many GET diff requests in one body; mutates nothing"],

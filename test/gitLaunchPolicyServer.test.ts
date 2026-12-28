@@ -30,7 +30,7 @@ import { MoveService } from "../src/moveService.ts";
 import type { MoveWorkerDetectRequest } from "../src/moveWorker.ts";
 import { githubChangeRef } from "../src/providers/dispatch.ts";
 import { ensureLocalChangeDir } from "../src/providers/local/namespace.ts";
-import { cloneCachePath } from "../src/sessions.ts";
+import { cloneDirFor } from "../src/cloneLayout.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { makeScratchRemote, prJson, type ScratchRemote } from "./helpers/scratchRemote.ts";
@@ -196,7 +196,7 @@ void test("a cache slot under a symlink into a local namespace is probed and rea
 void test("a repo read with no session reads a symlinked cache slot at its canonical path", async (t) => {
   const { base, fixture } = await world(t);
   const real = cloneInNamespace(fixture, true);
-  const slot = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  const slot = cloneDirFor({ host: "github.com", owner: fixture.owner, repo: fixture.repo });
   mkdirSync(join(slot, ".."), { recursive: true });
   symlinkSync(real, slot);
   const launches = recordGitLaunches(t);

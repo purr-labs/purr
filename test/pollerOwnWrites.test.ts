@@ -18,6 +18,7 @@ import type {
 } from "@purr/api-types";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { reviewPillLabel } from "../web/src/lib/reviewPill.ts";
+import { signedInAccount } from "./helpers/signedInAccount.ts";
 
 const REF: PrRef = { owner: "o", repo: "r", number: 1 };
 
@@ -321,6 +322,7 @@ void test("queue events during own mutations behave as today", async (t) => {
   };
   let queueResponse: Map<string, QueueObservation> = new Map([["o/r#1", queue1]]);
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => statusNode({ updatedAt: "t0" }),
     fetchQueueStatus: async () => queueResponse,
     intervalMs: 1000,
@@ -398,6 +400,7 @@ const base: PrStatus = {
 void test("the server acknowledgement wiring cannot overwrite a newer poll with an older re-read", async (t) => {
   const gate = Promise.withResolvers<PrStatus>();
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({ ...base, prState: "CLOSED", updatedAt: "t2" }),
   });
   t.after(() => p.stop());
@@ -421,7 +424,7 @@ void test("the server acknowledgement wiring cannot overwrite a newer poll with 
 });
 
 void test("a head move first seen by the actual acknowledgement mapper becomes a commit event", (t) => {
-  const p = createPoller({ fetchStatus: async () => base });
+  const p = createPoller({ account: signedInAccount, fetchStatus: async () => base });
   t.after(() => p.stop());
   p.track(REF, base);
   p.beginOwnMutation(REF);
@@ -452,6 +455,7 @@ for (const path of ["identity", "head"] as const) {
   void test(`${path} observation during a write withholds generic activity`, async (t) => {
     let clock = 0;
     const p = createPoller({
+      account: signedInAccount,
       now: () => clock,
       intervalMs: 100000,
       fetchStatus: async () => ({ ...base, updatedAt: "t1" }),
@@ -490,7 +494,7 @@ for (const path of ["identity", "head"] as const) {
 }
 
 void test("an unrelated writer sees somebody else merge during its acknowledgement", (t) => {
-  const p = createPoller({ fetchStatus: async () => base });
+  const p = createPoller({ account: signedInAccount, fetchStatus: async () => base });
   t.after(() => p.stop());
   p.track(REF, base);
   p.beginOwnMutation(REF);
@@ -512,6 +516,7 @@ void test("an unrelated writer sees somebody else merge during its acknowledgeme
 
 void test("generic suppression observes mutation state at the actual commit, not before an await", async (t) => {
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => {
       queueMicrotask(() => queueMicrotask(() => p.beginOwnMutation(REF)));
       return { ...base, updatedAt: "t1" };
@@ -527,6 +532,7 @@ void test("generic suppression observes mutation state at the actual commit, not
 void test("acknowledgement waits for genuinely asynchronous own-operation state before classifying a merge", async (t) => {
   const gate = Promise.withResolvers<{ opId: string; settled: false }>();
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
     ownMergeState: () => gate.promise,
   });
@@ -559,6 +565,7 @@ void test("a delayed own-operation lookup must not replace its operation id with
   const gate = Promise.withResolvers<{ opId: string; settled: false }>();
   const merges = new Set(["o/r#1"]);
   const p = createPoller({
+    account: signedInAccount,
     mergesInFlight: merges,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
     ownMergeState: () => gate.promise,
@@ -586,7 +593,10 @@ void test("a delayed own-operation lookup must not replace its operation id with
 });
 
 void test("a newer generic poll during a write does not light the badge when an older ack is rejected", async (t) => {
-  const p = createPoller({ fetchStatus: async () => ({ ...base, updatedAt: "t2" }) });
+  const p = createPoller({
+    account: signedInAccount,
+    fetchStatus: async () => ({ ...base, updatedAt: "t2" }),
+  });
   t.after(() => p.stop());
   p.track(REF, base);
   p.beginOwnMutation(REF);
@@ -603,7 +613,10 @@ void test("a newer generic poll during a write does not light the badge when an 
 });
 
 void test("a failed own write does not expose generic-only drift that was hidden during its window", async (t) => {
-  const p = createPoller({ fetchStatus: async () => ({ ...base, updatedAt: "t1" }) });
+  const p = createPoller({
+    account: signedInAccount,
+    fetchStatus: async () => ({ ...base, updatedAt: "t1" }),
+  });
   t.after(() => p.stop());
   p.track(REF, base);
   p.beginOwnMutation(REF);
@@ -616,7 +629,11 @@ void test("a failed own write does not expose generic-only drift that was hidden
 
 void test("awaiting acknowledgement waits for classification and the accepted commit", async (t) => {
   const gate = Promise.withResolvers<null>();
-  const p = createPoller({ fetchStatus: async () => base, ownMergeState: () => gate.promise });
+  const p = createPoller({
+    account: signedInAccount,
+    fetchStatus: async () => base,
+    ownMergeState: () => gate.promise,
+  });
   t.after(() => {
     p.stop();
     gate.resolve(null);
@@ -657,7 +674,10 @@ void test("old anonymous rows with the same timestamp do not acquire a colliding
     headOid: "A",
     reviewDecision: "CHANGES_REQUESTED",
   });
-  const p = createPoller({ fetchStatus: async () => ({ ...base, review }) });
+  const p = createPoller({
+    account: signedInAccount,
+    fetchStatus: async () => ({ ...base, review }),
+  });
   t.after(() => p.stop());
   p.track(REF, { ...base, review });
   await p.pollNow(REF);
@@ -694,7 +714,7 @@ void test("two unchanged unknown authors must not replay review events on every 
     rawAnonReview("CHANGES_REQUESTED", "R2", "2026-01-02T00:00:00Z"),
   ]);
   const value = { headOid: "A", updatedAt: "t0", review: r };
-  const p = createPoller({ fetchStatus: async () => value });
+  const p = createPoller({ account: signedInAccount, fetchStatus: async () => value });
   t.after(() => p.stop());
   p.track(REF, value);
   await p.pollNow(REF);
@@ -708,6 +728,7 @@ void test("two unchanged unknown authors must not replay review events on every 
 
 void test("a second unknown author with the same review state is still a typed change", async (t) => {
   const p = createPoller({
+    account: signedInAccount,
     fetchStatus: async () => ({
       headOid: "A",
       updatedAt: "t1",
@@ -747,7 +768,10 @@ void test("anonymous reviews migrating from id-less legacy data treat first id o
     headOid: "A",
     reviewDecision: "APPROVED",
   });
-  const p = createPoller({ fetchStatus: async () => ({ ...base, review: withIdReview }) });
+  const p = createPoller({
+    account: signedInAccount,
+    fetchStatus: async () => ({ ...base, review: withIdReview }),
+  });
   t.after(() => p.stop());
   p.track(REF, { ...base, review: legacyReview });
   await p.pollNow(REF);
@@ -760,7 +784,11 @@ void test("anonymous reviews migrating from id-less legacy data treat first id o
 
 void test("handle acknowledgement rechecks applyIf after merge classification", async (t) => {
   const gate = Promise.withResolvers<null>();
-  const p = createPoller({ fetchStatus: async () => base, ownMergeState: () => gate.promise });
+  const p = createPoller({
+    account: signedInAccount,
+    fetchStatus: async () => base,
+    ownMergeState: () => gate.promise,
+  });
   t.after(() => {
     gate.resolve(null);
     p.stop();
@@ -818,7 +846,7 @@ void test("legacy migration suppresses anonymous events once, including genuinel
       ],
     },
   };
-  const p = createPoller({ fetchStatus: async () => status });
+  const p = createPoller({ account: signedInAccount, fetchStatus: async () => status });
   t.after(() => p.stop());
   p.track(REF, { ...base, review: legacy });
   await p.pollNow(REF);
@@ -874,7 +902,7 @@ void test("a full acknowledgement with unknown mergeability does not retain the 
   );
   assert.equal(after.mergeable, undefined);
   assert.equal(after.mergeStateStatus, undefined);
-  const p = createPoller({ fetchStatus: async () => after });
+  const p = createPoller({ account: signedInAccount, fetchStatus: async () => after });
   t.after(() => p.stop());
   p.track(REF, before);
   await p.acknowledgeOwnUpdate(p.beginObservation(REF), after);
@@ -888,7 +916,10 @@ void test("a full acknowledgement with unknown mergeability does not retain the 
 });
 
 void test("legacy runtime ref path must not mint currency for an old response", async (t) => {
-  const p = createPoller({ fetchStatus: async () => ({ headOid: "B", updatedAt: "new" }) });
+  const p = createPoller({
+    account: signedInAccount,
+    fetchStatus: async () => ({ headOid: "B", updatedAt: "new" }),
+  });
   t.after(() => p.stop());
   p.track(REF, { headOid: "A", updatedAt: "start" });
   const oldRead = Promise.withResolvers<{ headOid: string; updatedAt: string }>();

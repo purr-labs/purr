@@ -30,7 +30,6 @@
     "POST /api/pr/open",
     "POST /api/prs/resolve",
     "POST /api/storage/gc",
-    "POST /api/storage/import",
     "POST /api/usage/notice",
     "PUT /api/presence",
     "PUT /api/storage/policy",
@@ -987,7 +986,7 @@
           },
           "values": {},
           "code": "account-changed",
-          "error": "Your GitHub account changed while signing in — try again."
+          "error": "Your GitHub account changed while signing in \u2014 try again."
         },
         "{}": {
           "status": 400,
@@ -1334,7 +1333,7 @@
           },
           "values": {},
           "code": "account-changed",
-          "error": "Your GitHub account changed while signing in — try again."
+          "error": "Your GitHub account changed while signing in \u2014 try again."
         },
         "{}": {
           "status": 400,
@@ -1626,7 +1625,7 @@
           },
           "values": {},
           "code": "account-changed",
-          "error": "Your GitHub account changed while signing in — try again."
+          "error": "Your GitHub account changed while signing in \u2014 try again."
         },
         "{}": {
           "status": 400,
@@ -1793,7 +1792,7 @@
           },
           "values": {},
           "code": "account-changed",
-          "error": "Your GitHub account changed while signing in — try again."
+          "error": "Your GitHub account changed while signing in \u2014 try again."
         },
         "{}": {
           "status": 400,
@@ -3045,8 +3044,6 @@
           "accountRevision": "the account's",
           "body": {
             "cacheDir": "string",
-            "hasLegacyData": "boolean",
-            "host": "string",
             "lastRun": "null",
             "lastSweepAt": "null",
             "policy.history": "string",
@@ -3065,9 +3062,7 @@
             "stateDir": "string",
             "totalBytes": "number"
           },
-          "values": {
-            "host": ["github.com"]
-          }
+          "values": {}
         }
       },
       "signed out": {
@@ -3076,8 +3071,6 @@
           "accountRevision": "the account's",
           "body": {
             "cacheDir": "string",
-            "hasLegacyData": "boolean",
-            "host": "string",
             "lastRun": "null",
             "lastSweepAt": "null",
             "policy.history": "string",
@@ -3096,9 +3089,7 @@
             "stateDir": "string",
             "totalBytes": "number"
           },
-          "values": {
-            "host": ["github.com"]
-          }
+          "values": {}
         }
       },
       "signed in on Enterprise": {
@@ -3107,8 +3098,6 @@
           "accountRevision": "the account's",
           "body": {
             "cacheDir": "string",
-            "hasLegacyData": "boolean",
-            "host": "string",
             "lastRun": "null",
             "lastSweepAt": "null",
             "policy.history": "string",
@@ -3127,9 +3116,7 @@
             "stateDir": "string",
             "totalBytes": "number"
           },
-          "values": {
-            "host": ["ghe.example.com"]
-          }
+          "values": {}
         }
       }
     },
@@ -3261,7 +3248,7 @@
           },
           "values": {
             "effective.reason": [
-              "not sending yet — nobody has accepted the notice (`purr telemetry on`)"
+              "not sending yet \u2014 nobody has accepted the notice (`purr telemetry on`)"
             ],
             "optOut": [false],
             "payload.identities[].handle": ["octocat"],
@@ -3296,7 +3283,7 @@
           },
           "values": {
             "effective.reason": [
-              "not sending yet — nobody has accepted the notice (`purr telemetry on`)"
+              "not sending yet \u2014 nobody has accepted the notice (`purr telemetry on`)"
             ],
             "optOut": [false],
             "payload.identities[].handle": [null],
@@ -3519,76 +3506,6 @@
             "optOut": [false],
             "payload.identities[].handle": [null],
             "payload.identities[].host": ["github.com"]
-          }
-        }
-      }
-    },
-    "POST /api/storage/import": {
-      "signed in": {
-        "no body": {
-          "status": 400,
-          "accountRevision": "the account's",
-          "body": {
-            "error": "string"
-          },
-          "values": {},
-          "code": null,
-          "error": "cannot import legacy data into github.com"
-        },
-        "{}": {
-          "status": 400,
-          "accountRevision": "the account's",
-          "body": {
-            "error": "string"
-          },
-          "values": {},
-          "code": null,
-          "error": "cannot import legacy data into github.com"
-        }
-      },
-      "signed out": {
-        "no body": {
-          "status": 400,
-          "accountRevision": "the account's",
-          "body": {
-            "error": "string"
-          },
-          "values": {},
-          "code": null,
-          "error": "cannot import legacy data into github.com"
-        },
-        "{}": {
-          "status": 400,
-          "accountRevision": "the account's",
-          "body": {
-            "error": "string"
-          },
-          "values": {},
-          "code": null,
-          "error": "cannot import legacy data into github.com"
-        }
-      },
-      "signed in on Enterprise": {
-        "no body": {
-          "status": 200,
-          "accountRevision": "the account's",
-          "body": {
-            "copied[]": "string",
-            "kept": "array"
-          },
-          "values": {
-            "copied[]": ["octo__legacy__7.json"]
-          }
-        },
-        "{}": {
-          "status": 200,
-          "accountRevision": "the account's",
-          "body": {
-            "copied[]": "string",
-            "kept": "array"
-          },
-          "values": {
-            "copied[]": ["octo__legacy__7.json"]
           }
         }
       }

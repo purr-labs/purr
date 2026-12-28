@@ -648,7 +648,7 @@ void test("§5 test 16: seenMode survives persistence/reload and undo", async (t
   assert.equal(state.names[0]!.seenMode, "100755");
 
   // Persistence/reload
-  const reloaded = store.load(s.repo, s.pr.number);
+  const reloaded = store.load(s.repo, s.pr.number, "github.com");
   assert.equal(reloaded.names?.length, 1);
   assert.equal(reloaded.names[0]!.seenMode, "100755");
 
@@ -657,6 +657,6 @@ void test("§5 test 16: seenMode survives persistence/reload and undo", async (t
   assert.equal(undoRes.undone, true);
   assert.equal(s.state.names?.length, 0);
 
-  const reloadedAfterUndo = store.load(s.repo, s.pr.number);
+  const reloadedAfterUndo = store.load(s.repo, s.pr.number, "github.com");
   assert.equal(reloadedAfterUndo.names?.length, 0);
 });

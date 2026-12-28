@@ -27,7 +27,7 @@ import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import type { Principal } from "../src/account/account.ts";
-import { createMergeOpStore } from "../src/mergeOps.ts";
+import { storeIn } from "./helpers/mergeOpFixtures.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { MergeReadPayload, PrActivityPayload } from "@purr/api-types";
 import { prApiPath } from "@purr/api-types";
@@ -212,6 +212,7 @@ const createTestGitHubContext = (opts: {
   };
 
   return createGitHubContext({
+    host: "github.com",
     readGhToken: async () => token,
     settings: createInMemorySettingsStore({
       mode: { source: "gh" },
@@ -583,10 +584,11 @@ void test("restart: a running own merge found in the records holds the poll's ME
     markOnPut: false,
   });
   // Another (or an earlier) purr process submitted this merge; GitHub accepted it.
-  const store = createMergeOpStore(join(stateDir, "merge-ops"));
+  const store = storeIn(stateDir);
   const opId = store.newOpId();
   const now = new Date().toISOString();
   await store.writeClaim("octo/smoke#1", opId, {
+    host: "github.com",
     pid: 1,
     startedAt: now,
     submitDeadline: new Date(Date.now() + 150_000).toISOString(),

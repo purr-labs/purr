@@ -16,6 +16,8 @@ import {
 import { GitHubApiError, GitHubNetworkError, GitHubTimeoutError } from "../src/githubErrors.ts";
 import type { MergeErrorCode } from "@purr/api-types";
 
+const HOST = "github.com";
+
 /** A failed merge mutation or REST call as GitHubApiError reports it. */
 const apiFailure = (message: string, status = 422): GitHubApiError =>
   new GitHubApiError(message, {
@@ -55,7 +57,7 @@ const TABLE: [message: string, code: MergeErrorCode][] = [
 
 for (const [message, code] of TABLE) {
   void test(`"${message.slice(0, 44)}…" classifies as ${code}`, () => {
-    const classified = classifyMergeError(apiFailure(message));
+    const classified = classifyMergeError(apiFailure(message), HOST);
     assert.equal(classified.code, code);
     // The code is ADDED; GitHub's own sentence survives to the user.
     assert.equal(classified.message, message);
@@ -63,7 +65,10 @@ for (const [message, code] of TABLE) {
 }
 
 void test("an unrecognized message is `unknown` with GitHub's text verbatim", () => {
-  const classified = classifyMergeError(apiFailure("Something GitHub started saying in 2027"));
+  const classified = classifyMergeError(
+    apiFailure("Something GitHub started saying in 2027"),
+    HOST,
+  );
   assert.equal(classified.code, "unknown");
   assert.equal(classified.message, "Something GitHub started saying in 2027");
 });
@@ -71,6 +76,7 @@ void test("an unrecognized message is `unknown` with GitHub's text verbatim", ()
 void test("a network-shaped failure is `offline`, whatever else the text says", () => {
   const classified = classifyMergeError(
     new GitHubNetworkError("network failure connecting to github"),
+    HOST,
   );
   assert.equal(classified.code, "offline");
 });
@@ -81,7 +87,7 @@ void test("a child failure with raw stderr formats as <cmd> exited <code> and su
     cmd: "helper pulls/1/merge",
     stderr: "fatal: /secret/path/repo clone failed\nerror: something else",
   });
-  const classified = classifyMergeError(error);
+  const classified = classifyMergeError(error, HOST);
   assert.equal(classified.code, "unknown");
   assert.equal(classified.message, "helper exited 1");
   assert.ok(!JSON.stringify(classified).includes("/secret/path"));
@@ -89,13 +95,14 @@ void test("a child failure with raw stderr formats as <cmd> exited <code> and su
 
 void test("a bare Error with no stderr still classifies off its message", () => {
   assert.equal(
-    classifyMergeError(new Error("Head branch was modified. Review and try the merge again.")).code,
+    classifyMergeError(new Error("Head branch was modified. Review and try the merge again."), HOST)
+      .code,
     "head_moved",
   );
 });
 
 void test("a non-Error throw does not crash the classifier", () => {
-  const classified = classifyMergeError("just a string");
+  const classified = classifyMergeError("just a string", HOST);
   assert.equal(classified.code, "unknown");
   assert.equal(classified.message, "just a string");
 });
@@ -104,16 +111,19 @@ void test("a Buffer stderr is read, not stringified as [object Object]", () => {
   const error = Object.assign(new Error("Command failed"), {
     stderr: Buffer.from("Head branch was modified. Review and try the merge again."),
   });
-  assert.equal(classifyMergeError(error).code, "head_moved");
+  assert.equal(classifyMergeError(error, HOST).code, "head_moved");
 });
 
 void test("matching is case-insensitive — GitHub capitalizes inconsistently", () => {
-  assert.equal(classifyMergeError(apiFailure("HEAD BRANCH WAS MODIFIED.")).code, "head_moved");
+  assert.equal(
+    classifyMergeError(apiFailure("HEAD BRANCH WAS MODIFIED."), HOST).code,
+    "head_moved",
+  );
 });
 
 void test("a refusal whose matching phrase sits past 300 chars still gets its code", () => {
   const error = apiFailure("a".repeat(350) + " Head branch was modified.");
-  const classified = classifyMergeError(error);
+  const classified = classifyMergeError(error, HOST);
   assert.equal(classified.code, "head_moved");
 });
 
@@ -161,9 +171,24 @@ void test("classifyAsyncMergeResponse: known messages, errors[], status kept on 
   );
 });
 
+void test("a single sign-on refusal names its org only when it links to the account's own host", () => {
+  const refusal = (host: string): GitHubApiError =>
+    new GitHubApiError("Resource protected by organization SAML enforcement", {
+      status: 403,
+      headers: new Headers({ "x-github-sso": `required; url=https://${host}/orgs/my-org/sso` }),
+      body: { message: "Resource protected by organization SAML enforcement" },
+    });
+  const named = "Authorize purr for my-org's single sign-on.";
+  for (const classify of [classifyMergeError, classifyGraphqlMergeError]) {
+    assert.equal(classify(refusal(HOST), HOST).message, named);
+    assert.equal(classify(refusal("ghe.example"), "ghe.example").message, named);
+    assert.notEqual(classify(refusal(HOST), "ghe.example").message, named);
+  }
+});
+
 void test("a GitHubTimeoutError reads its timeout message", () => {
   const error = new GitHubTimeoutError("GitHub request timed out after 30000ms");
-  const classified = classifyMergeError(error);
+  const classified = classifyMergeError(error, HOST);
   assert.equal(classified.code, "unknown");
   assert.equal(classified.message, "GitHub request timed out after 30000ms");
 });
@@ -175,7 +200,7 @@ void test("classifyGraphqlMergeError reads errors[].type on GitHubApiError", () 
     body: { errors: [{ type: "FORBIDDEN", message: "Viewer cannot dequeue" }] },
     errors: [{ type: "FORBIDDEN", message: "Viewer cannot dequeue" }],
   });
-  const classified = classifyGraphqlMergeError(error);
+  const classified = classifyGraphqlMergeError(error, HOST);
   assert.equal(classified.code, "forbidden");
   assert.equal(classified.message, "Viewer cannot dequeue");
 });
@@ -188,11 +213,11 @@ void test("classifyGraphqlMergeError and classifyMergeError match message distin
       body: { errors: [{ message }] },
       errors: [{ message }],
     });
-    const fromGraphql = classifyGraphqlMergeError(error);
+    const fromGraphql = classifyGraphqlMergeError(error, HOST);
     assert.equal(fromGraphql.code, expectedCode, `classifyGraphqlMergeError for "${message}"`);
     assert.equal(fromGraphql.message, message);
 
-    const fromMerge = classifyMergeError(error);
+    const fromMerge = classifyMergeError(error, HOST);
     assert.equal(fromMerge.code, expectedCode, `classifyMergeError for "${message}"`);
     assert.equal(fromMerge.message, message);
   }
@@ -217,6 +242,6 @@ void test("a draft refusal is named only as GitHub's whole sentence, never insid
     "forbidden",
   );
   // Nor is it a draft refusal from the other envelopes.
-  assert.notEqual(classifyMergeError(apiFailure(rule, 403)).code, "not_mergeable");
-  assert.notEqual(classifyGraphqlMergeError(apiFailure(rule, 403)).code, "not_mergeable");
+  assert.notEqual(classifyMergeError(apiFailure(rule, 403), HOST).code, "not_mergeable");
+  assert.notEqual(classifyGraphqlMergeError(apiFailure(rule, 403), HOST).code, "not_mergeable");
 });

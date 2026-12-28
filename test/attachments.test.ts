@@ -299,7 +299,7 @@ const withSavedSession = (t: TestContext): void => {
   t.after(() => {
     process.env.PURR_STATE_DIR = previous;
   });
-  store.save("octo/widgets", 7, { collapsed: [], notes: [], marks: [], acks: [] });
+  store.save("octo/widgets", 7, { collapsed: [], notes: [], marks: [], acks: [] }, "github.com");
 };
 
 /** The saved session's PR's upload path on `host` (`withSavedSession`). */

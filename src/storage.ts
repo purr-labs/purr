@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import type { Dirent } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join, dirname, basename, relative, sep } from "node:path";
+import { join, dirname, basename, relative } from "node:path";
 
 import type {
   ClonePayload,
@@ -35,11 +35,22 @@ import type {
   StorageRepoStatus,
 } from "@purr/api-types";
 
-import { cacheDir, protectedCacheDirs, isEmptyDir } from "./sessions.ts";
-import type { SessionManager } from "./sessions.ts";
+import {
+  cloneIdAt,
+  containsOtherClone,
+  isCloneSlot,
+  isInReadersClone,
+  isWhereItsPathSays,
+  placesOnDisk,
+  type CloneId,
+  type ClonePlace,
+} from "./cloneLayout.ts";
+import { canonicalPath } from "./canonicalPath.ts";
+import { RepoMissingError } from "./git.ts";
+import { cacheDir, isEmptyDir } from "./sessions.ts";
 import { stateDir, listAllSessions } from "./state.ts";
 import type { SessionSummary } from "./state.ts";
-import { hasLegacyData, isPurrBareClone } from "./hostStorage.ts";
+import { isDefaultHost, isInsideCloneRoot, isPurrBareClone } from "./hostStorage.ts";
 import { createCache, type DisposerScope } from "./cache.ts";
 import { tryLock } from "./prLock.ts";
 import { isStateFileName, OUTBOX_SUFFIX, siblingsOfViewedFile } from "./prFiles.ts";
@@ -235,9 +246,13 @@ export const saveLastSweepAt = (lastSweepAt: string): void => {
 export interface RepoEntry {
   owner: string;
   repo: string;
+  /** The server it is a clone of; absent for github.com. */
   host?: string;
   dir: string;
+  /** Without the bytes of a clone nested in it, which are that clone's own. */
   bytes: number;
+  /** Another clone may be inside it (`containsOtherClone`), so it cannot be evicted. */
+  holdsClone?: true;
   /**
    * `max(mtime(FETCH_HEAD), max lastInteractionAt of state files whose
    * repoPath points here)`, epoch ms — design §2.2. Falls back to the
@@ -253,14 +268,11 @@ export interface Inventory {
 
 /** Everything `scanCache` touches, injectable so tests never read the real cache or state dir. */
 export interface ScanDeps {
-  cacheDir: () => string;
   listSessions: () => SessionSummary[];
-  /** `readdirSync(dir, { withFileTypes: true })`, empty on a missing/unreadable dir. */
-  readdir: (dir: string) => Dirent[];
   /** A path's mtime in epoch ms, or `null` if it doesn't exist. */
   statMtimeMs: (path: string) => number | null;
-  /** `st_blocks * 512` (allocated bytes — what `du` reports), summed recursively. */
-  sizeOfDir: (dir: string) => number;
+  /** `st_blocks * 512` (allocated bytes — what `du` reports), summed recursively, without what is in `except`. */
+  sizeOfDir: (dir: string, except: ReadonlySet<string>) => number;
 }
 
 const readdirSafe = (dir: string): Dirent[] => {
@@ -286,7 +298,7 @@ const statMtimeMsSafe = (path: string): number | null => {
  * Symlinked entries count their own directory
  * entry only (never followed) — a slot the user linked to a real clone owns
  * that clone, and following the link would double-count or read outside the
- * cache entirely.
+ * cache entirely. What is inside a directory of `except` is not counted.
  */
 /**
  * Partial pack/index files a KILLED fetch left behind. They are not cache
@@ -297,7 +309,7 @@ const statMtimeMsSafe = (path: string): number | null => {
  */
 const TEMP_PACK_PATTERN = /^tmp_(?:pack|idx)_/;
 
-export const sizeOfDir = (dir: string): number => {
+export const sizeOfDir = (dir: string, except?: ReadonlySet<string>): number => {
   let total = 0;
   for (const entry of readdirSafe(dir)) {
     if (TEMP_PACK_PATTERN.test(entry.name)) continue;
@@ -309,20 +321,23 @@ export const sizeOfDir = (dir: string): number => {
       continue;
     }
     total += stat.blocks * 512;
-    if (entry.isDirectory() && !entry.isSymbolicLink()) total += sizeOfDir(path);
+    if (entry.isDirectory() && !entry.isSymbolicLink() && !except?.has(path)) {
+      total += sizeOfDir(path, except);
+    }
   }
   return total;
 };
 
 export const defaultScanDeps: ScanDeps = {
-  cacheDir,
   listSessions: listAllSessions,
-  readdir: readdirSafe,
   statMtimeMs: statMtimeMsSafe,
   sizeOfDir,
 };
 
-/** `dir -> latest lastInteractionAt` across every state file whose `repoPath` names it (§2.2). */
+/**
+ * `dir -> latest lastInteractionAt` across every state file whose `repoPath` names it (§2.2),
+ * by the directory's real path: a link can give a clone more than one name.
+ */
 const lastInteractionByDir = (sessions: SessionSummary[]): Map<string, number> => {
   const byDir = new Map<string, number>();
   for (const session of sessions) {
@@ -332,97 +347,94 @@ const lastInteractionByDir = (sessions: SessionSummary[]): Map<string, number> =
     const current = byDir.get(session.repoPath);
     if (current === undefined || at > current) byDir.set(session.repoPath, at);
   }
-  return byDir;
+  const byRealDir = new Map<string, number>();
+  for (const [dir, at] of byDir) {
+    const real = canonicalPath(dir);
+    byRealDir.set(real, Math.max(at, byRealDir.get(real) ?? at));
+  }
+  return byRealDir;
 };
 
+/** A repository's names as an inventory row has them. */
+const entryNames = ({
+  host,
+  owner,
+  repo,
+}: CloneId): Pick<RepoEntry, "host" | "owner" | "repo"> => ({
+  owner,
+  repo,
+  ...(isDefaultHost(host) ? {} : { host }),
+});
+
 /**
- * Walks `cacheDir()/repos/<owner>/<repo>`. Skips symlinked slots (owned by
- * the user's own clone, never purr's to reclaim) and `.evicting-*`
+ * Whether a place holds what is left of an eviction that was cut short. Something of that name
+ * among the files of the reader's own clone is the reader's.
+ */
+const isLeftover = ({ dir, id }: ClonePlace): boolean =>
+  EVICTING_LEFTOVER_PATTERN.test(id.repo) && !isInReadersClone(dir);
+
+/** A directory inside such a leftover, which goes with it. */
+const isInsideLeftover = ({ id }: ClonePlace): boolean => EVICTING_LEFTOVER_PATTERN.test(id.owner);
+
+/**
+ * Every clone in the cache (`cloneLayout.ts` says which directory is one, and whose). Skips
+ * symlinked slots (owned by the user's own clone, never purr's to reclaim) and `.evicting-*`
  * leftovers (mid-deletion or crash debris — never a candidate). A leftover's
  * bytes ARE counted into `totalBytes`, though: until `reapEvicting` catches
  * up with it, it's still real disk usage, and silently excluding it would
  * under-report the cache's actual size to the user.
  */
-export const isHostDir = (name: string): boolean => name.includes(".") || name.includes(":");
-
 export const scanCache = (deps: ScanDeps = defaultScanDeps): Inventory => {
-  const root = join(deps.cacheDir(), "repos");
   const interactions = lastInteractionByDir(deps.listSessions());
-  const repos: RepoEntry[] = [];
-  let totalBytes = 0;
-
-  const processRepoSlot = (dir: string, owner: string, repo: string, host?: string): void => {
-    const bytes = deps.sizeOfDir(dir);
-    const fetchHeadAt = deps.statMtimeMs(join(dir, "FETCH_HEAD"));
-    const interactionAt = interactions.get(dir) ?? null;
-    const signals = [fetchHeadAt, interactionAt].filter((v): v is number => v !== null);
-    const lastUsedAt =
-      signals.length > 0 ? Math.max(...signals) : (deps.statMtimeMs(dir) ?? Date.now());
-    repos.push({
-      owner,
-      repo,
-      ...(host ? { host } : {}),
+  const places = placesOnDisk();
+  const leftovers = places.filter(isLeftover);
+  const slots = places.filter(
+    (place) => !isLeftover(place) && !isInsideLeftover(place) && isCloneSlot(place),
+  );
+  // Each of these is measured by itself, so one that is inside another is not counted twice.
+  const measured = new Set([...leftovers, ...slots].map(({ real }) => real));
+  const repos = slots.map(({ dir, id, real }): RepoEntry => {
+    const signals = [
+      deps.statMtimeMs(join(dir, "FETCH_HEAD")),
+      interactions.get(real) ?? null,
+    ].filter((v): v is number => v !== null);
+    return {
+      ...entryNames(id),
       dir,
-      bytes,
-      lastUsedAt,
-    });
-    totalBytes += bytes;
-  };
-
-  for (const entry1 of deps.readdir(root)) {
-    if (!entry1.isDirectory() || entry1.isSymbolicLink()) continue;
-    const dir1 = join(root, entry1.name);
-    if (isHostDir(entry1.name)) {
-      for (const ownerEntry of deps.readdir(dir1)) {
-        if (!ownerEntry.isDirectory() || ownerEntry.isSymbolicLink()) continue;
-        const ownerDir = join(dir1, ownerEntry.name);
-        for (const repoEntry of deps.readdir(ownerDir)) {
-          if (!repoEntry.isDirectory() || repoEntry.isSymbolicLink()) continue;
-          if (EVICTING_LEFTOVER_PATTERN.test(repoEntry.name)) {
-            totalBytes += deps.sizeOfDir(join(ownerDir, repoEntry.name));
-            continue;
-          }
-          const dir = join(ownerDir, repoEntry.name);
-          processRepoSlot(dir, ownerEntry.name, repoEntry.name, entry1.name);
-        }
-      }
-    } else {
-      for (const repoEntry of deps.readdir(dir1)) {
-        if (!repoEntry.isDirectory() || repoEntry.isSymbolicLink()) continue;
-        if (EVICTING_LEFTOVER_PATTERN.test(repoEntry.name)) {
-          totalBytes += deps.sizeOfDir(join(dir1, repoEntry.name));
-          continue;
-        }
-        const dir = join(dir1, repoEntry.name);
-        processRepoSlot(dir, entry1.name, repoEntry.name);
-      }
-    }
-  }
+      bytes: deps.sizeOfDir(real, measured),
+      ...(containsOtherClone(dir) ? { holdsClone: true } : {}),
+      lastUsedAt: signals.length > 0 ? Math.max(...signals) : (deps.statMtimeMs(dir) ?? Date.now()),
+    };
+  });
+  const totalBytes =
+    repos.reduce((sum, entry) => sum + entry.bytes, 0) +
+    leftovers.reduce((sum, { real }) => sum + deps.sizeOfDir(real, measured), 0);
   return { repos, totalBytes };
 };
 
 /* ------------------------------------------------------------------ plan */
 
 export type EvictReason = "idle" | "over-cap" | "all";
-export type KeepReason = "protected" | "grace" | "under-cap";
+/**
+ * `holds-clone`: another clone may be inside this one. It reaches the client only as text in
+ * `GcPlanItem.reason`; its row in Settings says `evictable: "no"`, as for any other kept clone.
+ */
+export type KeepReason = "protected" | "grace" | "holds-clone" | "under-cap";
 
 /**
- * Membership check with a case-insensitive fallback: on a case-preserving-
+ * Whether a path is one of `protectedDirs`, by any name. On a case-preserving-
  * but-insensitive filesystem (macOS's default APFS, Windows), two
  * differently-cased spellings of the same on-disk path are the SAME
- * directory, but a plain `Set.has` treats them as different strings. Exact
- * match is tried first (fast, and correct everywhere); the fallback can
- * only make a candidate MORE protected than a naive check would, never
- * less — the safe direction for anything upstream of a deletion.
+ * directory, and a link can give a directory a second name anywhere. So both
+ * the paths as given and where they really lead are compared, without case.
+ * That can only make a candidate MORE protected than a naive check would,
+ * never less — the safe direction for anything upstream of a deletion.
  */
-const isProtected = (protectedDirs: ReadonlySet<string>, path: string): boolean => {
-  if (protectedDirs.has(path)) return true;
-  if (protectedDirs.size === 0) return false;
-  const lower = path.toLowerCase();
-  for (const dir of protectedDirs) {
-    if (dir.toLowerCase() === lower) return true;
-  }
-  return false;
+const protectionBy = (protectedDirs: ReadonlySet<string>): ((path: string) => boolean) => {
+  const namesOf = (path: string): string[] =>
+    [path, canonicalPath(path)].map((name) => name.toLowerCase());
+  const names = new Set([...protectedDirs].flatMap(namesOf));
+  return (path) => names.size > 0 && namesOf(path).some((name) => names.has(name));
 };
 
 export interface EvictionItem {
@@ -444,16 +456,17 @@ export interface Plan {
   keep: KeepItem[];
 }
 
-const repoNameOf = (entry: RepoEntry): string =>
+const repoNameOf = (entry: Pick<RepoEntry, "host" | "owner" | "repo">): string =>
   entry.host ? `${entry.host}/${entry.owner}/${entry.repo}` : `${entry.owner}/${entry.repo}`;
 
 /**
  * Applies grace floor → idle TTL → size cap, in that order (§2.2). A
  * protected clone (a live or opening session holds it) is never a
- * candidate for either rule; a clone inside the grace floor survives both
- * rules regardless of policy. `graceFloorMs` is a parameter (not always
- * `GRACE_FLOOR_MS`) so `purr gc --all` can bypass it explicitly (§3) while
- * still consulting `protectedDirs`.
+ * candidate for either rule, nor is one that may hold another clone; a clone
+ * inside the grace floor survives both rules regardless of policy.
+ * `graceFloorMs` is a parameter (not always `GRACE_FLOOR_MS`) so
+ * `purr gc --all` can bypass it explicitly (§3) while still consulting
+ * `protectedDirs`.
  */
 export const planEviction = (
   inventory: Inventory,
@@ -462,14 +475,17 @@ export const planEviction = (
   now: number = Date.now(),
   graceFloorMs: number = GRACE_FLOOR_MS,
 ): Plan => {
+  const isProtected = protectionBy(protectedDirs);
   const evict: EvictionItem[] = [];
   const decided = new Map<string, KeepReason>();
   const idleMs = policy.idleDays > 0 ? policy.idleDays * 24 * 60 * 60 * 1000 : Infinity;
   const eligible: RepoEntry[] = [];
 
   for (const entry of inventory.repos) {
-    if (isProtected(protectedDirs, entry.dir)) {
+    if (isProtected(entry.dir)) {
       decided.set(entry.dir, "protected");
+    } else if (entry.holdsClone) {
+      decided.set(entry.dir, "holds-clone");
     } else if (now - entry.lastUsedAt < graceFloorMs) {
       decided.set(entry.dir, "grace");
     } else {
@@ -523,7 +539,7 @@ export const planEviction = (
 };
 
 /**
- * `purr gc --all`: every non-protected clone, regardless of idle time,
+ * `purr gc --all`: every clone neither protected nor holding another, regardless of idle time,
  * size cap, or the grace floor — the explicit escape hatch from the
  * recency-based cross-instance protection (§2.4/§3). A live/opening
  * session is still never a candidate. Labelled `"all"`, not `"idle"`: an
@@ -531,12 +547,15 @@ export const planEviction = (
  * not claim it was.
  */
 export const planEvictionAll = (inventory: Inventory, protectedDirs: ReadonlySet<string>): Plan => {
+  const isProtected = protectionBy(protectedDirs);
   const evict: EvictionItem[] = [];
   const keep: KeepItem[] = [];
   for (const entry of inventory.repos) {
     const repo = repoNameOf(entry);
-    if (isProtected(protectedDirs, entry.dir)) {
+    if (isProtected(entry.dir)) {
       keep.push({ dir: entry.dir, repo, bytes: entry.bytes, reason: "protected" });
+    } else if (entry.holdsClone) {
+      keep.push({ dir: entry.dir, repo, bytes: entry.bytes, reason: "holds-clone" });
     } else {
       evict.push({ dir: entry.dir, repo, bytes: entry.bytes, reason: "all" });
     }
@@ -551,7 +570,6 @@ export class NotEvictableError extends Error {}
 
 /** Everything `assertEvictable` touches, injectable for the guard tests below. */
 export interface AssertDeps {
-  cacheDir: () => string;
   realpath: (path: string) => string;
   lstat: (path: string) => { isSymbolicLink(): boolean };
   isPurrBareClone?: (path: string) => boolean;
@@ -559,7 +577,6 @@ export interface AssertDeps {
 }
 
 const defaultAssertDeps: AssertDeps = {
-  cacheDir,
   realpath: realpathSync,
   lstat: lstatSync,
   isPurrBareClone,
@@ -591,8 +608,8 @@ const alwaysOverlapsStateDir = (real: string, stateReal: string): boolean => {
 /**
  * The full guard C6 pins, refined by N2: `real` equals or contains the
  * state dir (`alwaysOverlapsStateDir`, always refused — see its own doc),
- * OR `real` sits inside the state dir AND is NOT also inside
- * `cacheRepoRootReal` (`cacheDir()/repos`, already resolved by the caller).
+ * OR `real` sits inside the state dir AND is NOT also inside one of the
+ * clone roots (`hostStorage.ts#cloneRoots`).
  * The second leg needs that carve-out because `PURR_CACHE_DIR` nested
  * inside `PURR_STATE_DIR` (`PURR_CACHE_DIR=$STATE/cache`) is a supported,
  * if unusual, config: every real clone then lives INSIDE the state dir by
@@ -600,11 +617,10 @@ const alwaysOverlapsStateDir = (real: string, stateReal: string): boolean => {
  * refuse" rule this replaces — would silently block eviction forever. The
  * actual invariant is narrower and still exactly what §2.5 needs: never
  * delete the state dir, and never delete anything under it that ISN'T
- * under `cacheDir()/repos`.
+ * under a clone root.
  */
 const overlapsStateDir = (
   real: string,
-  cacheRepoRootReal: string,
   stateDeps: AssertStateDeps,
   realpath: (path: string) => string,
 ): boolean => {
@@ -617,25 +633,18 @@ const overlapsStateDir = (
   if (alwaysOverlapsStateDir(real, stateReal)) return true;
   const intoState = relative(stateReal, real);
   const insideState = intoState !== "" && !intoState.startsWith("..");
-  if (!insideState) return false;
-  const intoCache = relative(cacheRepoRootReal, real);
-  const insideCacheRepos = intoCache !== "" && !intoCache.startsWith("..");
-  return !insideCacheRepos;
+  return insideState && !isInsideCloneRoot(real);
 };
 
 /**
- * The ONE gate every deletion in this module goes through (§2.5): `path`
- * must resolve to a real, non-symlink, direct grandchild of
- * `cacheDir()/repos` — i.e. exactly the shape `repos/<owner>/<repo>`
- * (`parts.length === 2`, never 1 — `repos/<owner>` — and never 3+ — a
- * subdirectory of a real clone), never `cacheDir()` itself, and never the
- * state dir or anything under it that ISN'T also under `cacheDir()/repos`
- * (checked independently of the shape test above — see `overlapsStateDir`,
- * whose second clause exists for `PURR_CACHE_DIR` nested inside
- * `PURR_STATE_DIR`, where every real clone lives inside the state dir by
- * construction) — and must not be a member of `protectedDirs`. Throws
+ * The ONE gate every eviction in this module goes through (§2.5): `path` must be a real,
+ * non-symlink directory that is a repository's slot in the cache (`cloneLayout.ts` decides which
+ * is, and no link may lead to it: a clone's users know it by its own path), holding purr's bare
+ * clone or nothing. It must not be in `protectedDirs`, not be or hold the state dir, not be under
+ * it outside the clone roots (`overlapsStateDir`), and not hold another clone. Throws
  * otherwise, BEFORE any rename: this is the invariant the "never touches a
- * precious file" test (test/storage.test.ts) pins.
+ * precious file" test (test/storage.test.ts) pins. The answer is about this moment, so nothing
+ * may be awaited between it and the rename.
  */
 export const assertEvictable = (
   path: string,
@@ -643,7 +652,7 @@ export const assertEvictable = (
   deps: AssertDeps = defaultAssertDeps,
   stateDeps: AssertStateDeps = defaultAssertStateDeps,
 ): void => {
-  if (isProtected(protectedDirs, path)) {
+  if (protectionBy(protectedDirs)(path)) {
     throw new NotEvictableError(`not evictable — a live or opening session holds it: ${path}`);
   }
   let isSymlink: boolean;
@@ -655,34 +664,25 @@ export const assertEvictable = (
   if (isSymlink) throw new NotEvictableError(`not evictable — a symlink: ${path}`);
 
   let real: string;
-  let root: string;
   try {
     real = deps.realpath(path);
-    root = deps.realpath(join(deps.cacheDir(), "repos"));
   } catch {
     throw new NotEvictableError(`not evictable — does not exist: ${path}`);
   }
-  if (overlapsStateDir(real, root, stateDeps, deps.realpath)) {
+  if (overlapsStateDir(real, stateDeps, deps.realpath)) {
     throw new NotEvictableError(`not evictable — overlaps the state dir: ${path}`);
   }
-  const rel = relative(root, real);
-  const parts = rel.split(sep);
-  const firstPart = parts[0];
-  const isDirectGrandchild =
-    firstPart !== undefined &&
-    rel !== "" &&
-    !rel.startsWith("..") &&
-    parts.every((part) => part !== "" && part !== ".") &&
-    ((parts.length === 2 && !isHostDir(firstPart)) || (parts.length === 3 && isHostDir(firstPart)));
-  if (!isDirectGrandchild) {
-    throw new NotEvictableError(
-      `not evictable — not a direct grandchild of the clone cache root: ${path}`,
-    );
+  const id = cloneIdAt(path);
+  if (!id || !isWhereItsPathSays(path) || !isCloneSlot({ dir: path, id })) {
+    throw new NotEvictableError(`not evictable — not a repository's slot in the cache: ${path}`);
   }
   const checkBare = deps.isPurrBareClone ?? isPurrBareClone;
   const checkEmpty = deps.isEmptyDir ?? isEmptyDir;
   if (!checkBare(real) && !checkEmpty(real)) {
     throw new NotEvictableError(`not evictable — not a bare clone purr created: ${path}`);
+  }
+  if (containsOtherClone(path)) {
+    throw new NotEvictableError(`not evictable — it may contain another clone: ${path}`);
   }
 };
 
@@ -800,14 +800,10 @@ export const applyPlan = (
 
 /** Everything `reapEvicting` touches, injectable for tests. */
 export interface ReapDeps {
-  cacheDir: () => string;
-  readdir: (dir: string) => Dirent[];
   rm: (dir: string) => void;
 }
 
 const defaultReapDeps: ReapDeps = {
-  cacheDir,
-  readdir: readdirSafe,
   rm: rmRecursive,
 };
 
@@ -827,47 +823,18 @@ const defaultReapDeps: ReapDeps = {
  * leftover exists. `reason: "reap"` distinguishes it from an `"apply"`
  * failure: a leftover is already-evicted debris, not a live repo still
  * occupying its slot.
+ *
+ * A leftover that may hold another clone is reported the same way and stays: an older purr
+ * renamed a clone without asking what was inside it.
  */
 export const reapEvicting = (deps: ReapDeps = defaultReapDeps): GcFailure[] => {
   const failed: GcFailure[] = [];
-  const root = join(deps.cacheDir(), "repos");
-  for (const entry1 of deps.readdir(root)) {
-    if (!entry1.isDirectory() || entry1.isSymbolicLink()) continue;
-    const dir1 = join(root, entry1.name);
-    for (const entry2 of deps.readdir(dir1)) {
-      if (!entry2.isDirectory() || entry2.isSymbolicLink()) continue;
-      if (EVICTING_LEFTOVER_PATTERN.test(entry2.name)) {
-        const targetDir = join(dir1, entry2.name);
-        try {
-          deps.rm(targetDir);
-        } catch (error) {
-          failed.push({
-            repo: `${entry1.name}/${entry2.name}`,
-            error: errorMessage(error),
-            reason: "reap",
-          });
-        }
-        continue;
-      }
-      const dir2 = join(dir1, entry2.name);
-      for (const entry3 of deps.readdir(dir2)) {
-        if (
-          !entry3.isDirectory() ||
-          entry3.isSymbolicLink() ||
-          !EVICTING_LEFTOVER_PATTERN.test(entry3.name)
-        )
-          continue;
-        const targetDir = join(dir2, entry3.name);
-        try {
-          deps.rm(targetDir);
-        } catch (error) {
-          failed.push({
-            repo: `${entry1.name}/${entry2.name}/${entry3.name}`,
-            error: errorMessage(error),
-            reason: "reap",
-          });
-        }
-      }
+  for (const { dir, id } of placesOnDisk().filter(isLeftover)) {
+    try {
+      if (containsOtherClone(dir)) throw new Error(`it may contain another clone: ${dir}`);
+      deps.rm(dir);
+    } catch (error) {
+      failed.push({ repo: repoNameOf(entryNames(id)), error: errorMessage(error), reason: "reap" });
     }
   }
   return failed;
@@ -1047,22 +1014,26 @@ const restrictToConfirmed = (plan: Plan, repos: string[] | undefined): Plan => {
   return { evict, keep };
 };
 
+/** Someone in this process who uses clones: an engine's open sessions, or its history downloads. */
+export interface StorageUser {
+  /** Directories that must not be deleted now. Asked at plan time and again at delete time. */
+  protectedDirs(): ReadonlySet<string>;
+  /** The history state of a clone of this host; undefined when the clone is not this host's. */
+  cloneState?(dir: string, id: CloneId): Promise<ClonePayload> | undefined;
+}
+
 /**
- * Composes `scanCache`/`planEviction`/`applyPlan` against a `SessionManager`'s
- * protected set (design §2.4) and `storage.json`'s policy — the one stateful
- * object `src/launch.ts#launchWeb` holds onto, constructs BEFORE any
- * `SessionManager` exists, and hands to `startServer({ storage })`.
+ * Composes `scanCache`/`planEviction`/`applyPlan` against what every `StorageUser` protects
+ * (design §2.4) and `storage.json`'s policy — the one stateful object
+ * `src/launch.ts#launchWeb` holds onto, constructs BEFORE anything that uses clones, and hands
+ * to `startServer({ storage })`.
  *
- * That ordering is why the `SessionManager` isn't a constructor argument:
- * `startServer` builds its own internal one (as it always has) and calls
- * `attachSessions` on whatever `storage` it was given, once, right after —
- * before that manager's `open` can run for the very first time. Every method
- * below that needs the protected set reads `sessions` (the attached
- * reference) at CALL time, so `launchWeb`'s later `sweep()` — fired from a
- * timer scheduled only after `startServer` has already resolved and
- * attached — sees a real one. Before attachment, the protected set is empty:
- * exactly correct for a `purr gc` CLI invocation, which never has a
- * `SessionManager` at all (§6, "cannot see a running server's open sessions").
+ * That ordering is why the users aren't a constructor argument: each is added (`addUser`) once
+ * it exists, before it can open or download its first clone. What they protect is read at CALL
+ * time, never kept. With no user nothing is protected: exactly correct for a `purr gc` CLI
+ * invocation, which never has a `SessionManager` at all (§6, "cannot see a running server's
+ * open sessions"). A user that throws stops the run, and no clone is deleted: what it uses is
+ * then unknown.
  *
  * `payload()` is a 60s single-flight cache so a Settings-modal open and a
  * poll tick a moment later don't each re-`scanCache` the whole tree — of the
@@ -1074,19 +1045,8 @@ const restrictToConfirmed = (plan: Plan, repos: string[] | undefined): Plan => {
  * to a minute after the user clicked it.
  */
 export interface StorageJanitor {
-  /** Called once by `startServer`, right after it builds its own `SessionManager`. */
-  attachSessions: (sessions: SessionManager, host?: string | (() => string)) => void;
-  /**
-   * Called once by whoever owns both this janitor and the `Deepener` — a
-   * getter, not the set, so it is read at plan AND apply time like the
-   * session set is. Not a constructor argument for the same reason
-   * `attachSessions` isn't: the deepener needs THIS object's
-   * `onCloneComplete`, so one of the two has to be wired after the other
-   * exists.
-   */
-  attachDeepen: (activeDirs: () => ReadonlySet<string>) => void;
-  /** A per-repo clone state for the inventory rows — set by whoever owns the `Deepener`. */
-  attachCloneState: (state: (dir: string, repo: string) => Promise<ClonePayload>) => void;
+  /** Adds someone whose clones must be left alone; the answer removes that user again. */
+  addUser: (user: StorageUser) => () => void;
   payload: () => Promise<StoragePayload>;
   /**
    * Drops the cached inventory, so the next `payload()` re-walks the tree. The
@@ -1112,13 +1072,31 @@ export interface StorageJanitorOptions {
 }
 
 /**
+ * How much history a clone seems to hold, by its own `shallow` file. Only for display, so unlike
+ * everything that decides by it (`git.ts#isShallowRepository`) it starts no git, which would
+ * cost a process per row and, in an empty slot, answer for a repository around the cache. A clone
+ * that cannot be looked at counts as full: there is nothing to download into it.
+ */
+const historyLooksLike = (dir: string): StorageRepoStatus["history"] => {
+  try {
+    return statSync(join(dir, "shallow")).size > 0 ? "shallow" : "full";
+  } catch {
+    return "full";
+  }
+};
+
+/**
  * The cached part of `StorageJanitor.payload()`: everything that needs a tree
  * walk or a file read. Rows carry their `dir` so the live pass
  * (`withCloneState`) can ask the `Deepener` about them on every read.
  */
 interface CachedPayload {
   base: Omit<StoragePayload, "repos">;
-  rows: { dir: string; row: StorageRepoStatus }[];
+  rows: {
+    dir: string;
+    id: CloneId;
+    row: Omit<StorageRepoStatus, "history" | "deepenPercent">;
+  }[];
 }
 
 export const createStorageJanitor = (options: StorageJanitorOptions): StorageJanitor => {
@@ -1139,26 +1117,26 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
     { scope, now },
     (k) => k,
   );
-  let sessions: SessionManager | null = null;
-  let sessionsHost: string | (() => string) | null = null;
-  let activeDeepenDirs: (() => ReadonlySet<string>) | null = null;
-  let cloneState: ((dir: string, repo: string) => Promise<ClonePayload>) | null = null;
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: who uses clones in this process
+  const users = new Set<StorageUser>();
 
-  const getProtectedDirs = (): ReadonlySet<string> => {
-    const protectedDirs = new Set<string>(activeDeepenDirs?.() ?? new Set());
-    if (sessions) {
-      if (sessions.openDirs) {
-        for (const dir of sessions.openDirs()) {
-          protectedDirs.add(dir);
-        }
+  const getProtectedDirs = (): ReadonlySet<string> =>
+    new Set([...users].flatMap((user) => [...user.protectedDirs()]));
+
+  /**
+   * The first user that knows this clone's host answers. Null when none does, or when the clone
+   * is gone: a row is up to a minute old, and one that vanished must not cost the others.
+   */
+  const cloneStateOf = async (dir: string, id: CloneId): Promise<ClonePayload | null> => {
+    try {
+      for (const user of users) {
+        const state = user.cloneState?.(dir, id);
+        if (state) return await state;
       }
-      const host =
-        typeof sessionsHost === "function" ? sessionsHost() : (sessionsHost ?? "github.com");
-      for (const dir of protectedCacheDirs(sessions, undefined, host)) {
-        protectedDirs.add(dir);
-      }
+    } catch (error) {
+      if (!(error instanceof RepoMissingError)) throw error;
     }
-    return protectedDirs;
+    return null;
   };
 
   const buildPayload = (): CachedPayload => {
@@ -1170,18 +1148,13 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
     const keepReason = new Map(plan.keep.map((item) => [item.dir, item.reason]));
     const rows: CachedPayload["rows"] = inventory.repos.map((entry) => ({
       dir: entry.dir,
+      id: { host: entry.host ?? "github.com", owner: entry.owner, repo: entry.repo },
       row: {
         repo: repoNameOf(entry),
         bytes: entry.bytes,
         lastUsedAt: new Date(entry.lastUsedAt).toISOString(),
         protected: keepReason.get(entry.dir) === "protected",
         evictable: evictReason.get(entry.dir) ?? "no",
-        // Placeholders: `withCloneState` fills both in per read, never from
-        // this cache. `full` and `null` are also the right answers when no
-        // `Deepener` is wired in (the routes that would report otherwise are
-        // 503 on such a server anyway).
-        history: "full",
-        deepenPercent: null,
       },
     }));
     return {
@@ -1193,7 +1166,6 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
         policy,
         lastRun: loadLastRun(),
         lastSweepAt: loadLastSweepAt(),
-        hasLegacyData: hasLegacyData(),
       },
       rows,
     };
@@ -1209,15 +1181,16 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
    * Not free, but bounded: each row's answer comes from the `Deepener`'s own
    * short-lived (2 s) read cache — the same one that makes the clone route's 1 Hz
    * poll cheap — so a burst of reads costs one `is-shallow-repository` per clone,
-   * not one per request. The tree walk stays on the cached side.
+   * not one per request. The tree walk stays on the cached side. A clone no user
+   * answers for has no download, and its row says what a look at it does (`historyLooksLike`).
    */
   const withCloneState = async ({ base, rows }: CachedPayload): Promise<StoragePayload> => {
     const repos: StoragePayload["repos"] = [];
-    for (const { dir, row } of rows) {
-      const clone = cloneState ? await cloneState(dir, row.repo) : null;
+    for (const { dir, id, row } of rows) {
+      const clone = await cloneStateOf(dir, id);
       repos.push({
         ...row,
-        history: clone?.state ?? row.history,
+        history: clone?.state ?? historyLooksLike(dir),
         deepenPercent: clone?.progress?.percent ?? null,
       });
     }
@@ -1252,6 +1225,10 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
   };
 
   const gc = async (gcOptions: GcOptions = {}): Promise<GcResult> => {
+    // Asked first, so that a user that cannot answer now stops the run before it deletes anything.
+    // One that answers here and throws below still saves every clone, but the leftovers of earlier
+    // evictions, and Viewed records with no review state, may be gone by then.
+    getProtectedDirs();
     // Crash debris from a previous run, cleaned up before anything else so
     // a stray leftover never lingers just because nobody happened to call
     // this directly. `reapEvicting` isolates each leftover itself (N1) —
@@ -1298,15 +1275,9 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
   };
 
   return {
-    attachSessions: (manager, host) => {
-      sessions = manager;
-      if (host !== undefined) sessionsHost = host;
-    },
-    attachDeepen: (activeDirs) => {
-      activeDeepenDirs = activeDirs;
-    },
-    attachCloneState: (state) => {
-      cloneState = state;
+    addUser: (user) => {
+      users.add(user);
+      return () => void users.delete(user);
     },
     payload,
     invalidatePayload: invalidate,

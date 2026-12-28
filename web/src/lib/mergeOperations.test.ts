@@ -28,6 +28,7 @@ const op = (over: Partial<MergeOperationView> = {}): MergeOperationView => ({
 const deps = () => ({
   invalidate: vi.fn(),
   invalidateBox: vi.fn(),
+  invalidateOperations: vi.fn(),
   toast: vi.fn(),
   ack: vi.fn().mockResolvedValue(undefined),
 });
@@ -126,6 +127,24 @@ describe("settleMergeOperation", () => {
     expect(d.ack.mock.calls[1]![0].revision).toBe("r2");
     settleMergeOperation(op({ state: "merged", revision: "r3", acked: true }), d);
     expect(d.ack).toHaveBeenCalledTimes(2);
+  });
+  it("one of unknown server re-reads the records alone, and the box once it changes", () => {
+    const d = deps();
+    const calls = () => [
+      d.invalidate.mock.calls.length,
+      d.invalidateBox.mock.calls.length,
+      d.invalidateOperations.mock.calls.length,
+    ];
+    const unknown = op({ state: "outcome_unknown", serverUnknown: true, revision: "r1" });
+    settleMergeOperation(unknown, d);
+    settleMergeOperation(unknown, d);
+    expect(calls()).toEqual([0, 0, 1]);
+    // Dismissed: the box may offer a merge again.
+    const dismissed = { ...unknown, acked: true, revision: "r2" };
+    settleMergeOperation(dismissed, d);
+    settleMergeOperation(dismissed, d);
+    expect(calls()).toEqual([0, 1, 1]);
+    expect([d.toast.mock.calls.length, d.ack.mock.calls.length]).toEqual([0, 0]);
   });
   it("failed is not auto-acknowledged", () => {
     const d = deps();

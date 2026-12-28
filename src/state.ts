@@ -180,15 +180,15 @@ export const normalizeRepo = (target: RepoTarget): string => {
 
 // The files are named by `prFiles.ts`, lowercased: GitHub repo names are case-insensitive,
 // and case-variant refs must not split one PR's history across two files.
-export const fileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
+export const fileFor = (repo: RepoTarget, pr: number, host: string): string =>
   stateFile(host, normalizeRepo(repo), pr);
 
 /** The PR's ownership lock (`prLock.ts`), next to its state file. */
-export const lockFileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
+export const lockFileFor = (repo: RepoTarget, pr: number, host: string): string =>
   lockFile(host, normalizeRepo(repo), pr);
 
 /** Who owns the PR now (`prOwners.ts`): read by a process the lock refused. */
-export const ownerFileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
+export const ownerFileFor = (repo: RepoTarget, pr: number, host: string): string =>
   ownerFile(host, normalizeRepo(repo), pr);
 
 const EMPTY: ReviewState = { collapsed: [], notes: [], marks: [], acks: [], names: [] };
@@ -316,11 +316,7 @@ const legacyLabels = (parsed: unknown): Note[] | undefined => {
  * its title drifted upstream — or now, for a brand-new session with no prior
  * position to preserve.
  */
-export const currentInteractionStamp = (
-  repo: RepoTarget,
-  pr: number,
-  host = "github.com",
-): string => {
+export const currentInteractionStamp = (repo: RepoTarget, pr: number, host: string): string => {
   try {
     return new Date(statSync(fileFor(repo, pr, host)).mtimeMs).toISOString();
   } catch {
@@ -328,7 +324,7 @@ export const currentInteractionStamp = (
   }
 };
 
-export const load = (repo: RepoTarget, pr: number, host = "github.com"): ReviewState =>
+export const load = (repo: RepoTarget, pr: number, host: string): ReviewState =>
   loadFile(fileFor(repo, pr, host));
 
 /** The review state in the state file at `path`: empty when there is none. */
@@ -397,12 +393,7 @@ export const loadFile = (path: string): ReviewState => {
  * failure (an unserializable state, a full disk) leaves the previous file as
  * it was. The rename is the commit point.
  */
-export const save = (
-  repo: RepoTarget,
-  pr: number,
-  state: ReviewState,
-  host = "github.com",
-): void => {
+export const save = (repo: RepoTarget, pr: number, state: ReviewState, host: string): void => {
   const repoSlug = normalizeRepo(repo);
   state.repo = repoSlug;
   state.pr = pr;
@@ -528,7 +519,7 @@ const toSummaries = (
 /**
  * Saved sessions for `host`, most recently used first.
  */
-export const listSessions = (host: string = "github.com"): SessionSummary[] => {
+export const listSessions = (host: string): SessionSummary[] => {
   const root = storageRoot("state", host);
   return toSummaries(scanSessionDir(root));
 };
@@ -572,8 +563,12 @@ export const listAllSessions = (): SessionSummary[] => {
  * reports: the card's footer then says `as of 3d ago` instead of implying the
  * title was confirmed now. An accepted imprecision (design §11).
  */
-export const savedIdentity = (repo: RepoTarget, pr: number): PrIdentity<PrStackRead> | null => {
-  const path = fileFor(repo, pr);
+export const savedIdentity = (
+  repo: RepoTarget,
+  pr: number,
+  host: string,
+): PrIdentity<PrStackRead> | null => {
+  const path = fileFor(repo, pr, host);
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (typeof parsed !== "object" || parsed === null) return null;

@@ -1599,7 +1599,11 @@ const restartFixture = async (
   });
   /** GitHub's current head, as the poller would report it. */
   const github = { head };
-  const make = (sync: ViewedSync, at = head, state = store.load("o/r", 1)): Session => ({
+  const make = (
+    sync: ViewedSync,
+    at = head,
+    state = store.load("o/r", 1, "github.com"),
+  ): Session => ({
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     ...sessionChangeOf({

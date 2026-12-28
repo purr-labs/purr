@@ -213,13 +213,8 @@ export { asMergeBody, asEnableAutoMergeBody, MergeDisabledError, MergeRefused };
 
 import * as store from "./state.ts";
 import * as uiStateStore from "./uiState.ts";
-import {
-  storageRoot,
-  importLegacy,
-  isDefaultHost,
-  isManagedCloneDir,
-  repoGitDir,
-} from "./hostStorage.ts";
+import { storageRoot, isManagedCloneDir, repoGitDir } from "./hostStorage.ts";
+import { cloneDirFor } from "./cloneLayout.ts";
 import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
@@ -227,7 +222,6 @@ import { stateActionsOf } from "./prStateActions.ts";
 import { createScopeDeps } from "./scopeResolver.ts";
 import {
   cacheDir as getCacheDir,
-  cloneCachePath,
   createOpenFn,
   createSessionManager,
   isKnownAttachmentRepo,
@@ -239,6 +233,7 @@ import {
   type SessionEntry,
   type ViewerRefreshOutcome,
   type SessionManager,
+  protectedCacheDirs,
 } from "./sessions.ts";
 import {
   createPrSearcher,
@@ -2493,13 +2488,11 @@ export const reconcilePendingComments = (
  */
 const EMPTY_REVIEW: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
 
-export const outboxStoreFor = (sessionOrHost?: GitHubSession | string): string => {
-  if (typeof sessionOrHost === "string") {
-    return storageRoot("state", sessionOrHost);
-  }
-  const host = sessionOrHost?.account?.host().host ?? "github.com";
-  return storageRoot("state", host);
-};
+export const outboxStoreFor = (sessionOrHost: GitHubSession | string): string =>
+  storageRoot(
+    "state",
+    typeof sessionOrHost === "string" ? sessionOrHost : sessionOrHost.account.host().host,
+  );
 
 /** `session`'s change in the outbox: its file's address, and the entries that are its own. */
 const outboxChangeOf = (session: GitHubSession): outbox.OutboxChange => ({
@@ -6655,6 +6648,7 @@ export const startServer = async ({
   const buildFileSymbolsPayload = async (
     dir: string,
     {
+      change,
       leftRev,
       rightRev,
       diffFile,
@@ -6663,6 +6657,8 @@ export const startServer = async ({
       knownRevs,
       onFormattingComplete,
     }: {
+      /** Whose cached moves are read. */
+      change: ChangeRef;
       leftRev: string;
       rightRev: string;
       diffFile:
@@ -6731,6 +6727,7 @@ export const startServer = async ({
               baseRev: leftRev,
               headRev: rightRev,
               whitespaceMode,
+              prRef: change,
             },
             { allowIncomplete: true },
           )
@@ -7566,13 +7563,16 @@ export const startServer = async ({
     }
     replayAcquired?.(ledger);
   });
-  // Storage's own methods read this reference lazily (at call time), so
-  // attaching it here — before `sessions.open` can run for the very first
-  // time, below — is enough for both the routes and
-  // `src/launch.ts#launchWeb`'s later, deferred `storage.sweep()` to see a
-  // real protected set (storage.ts's own `createStorageJanitor` doc
-  // explains why attachment can't happen any earlier than this).
-  storage?.attachSessions(sessions, () => account.host().host);
+  // Asked by storage at each plan and each deletion, so adding it here — before
+  // `sessions.open` can run for the very first time, below — is enough for both
+  // the routes and `src/launch.ts#launchWeb`'s later, deferred `storage.sweep()`.
+  storage?.addUser({
+    protectedDirs: () =>
+      new Set([
+        ...(sessions.openDirs?.() ?? []),
+        ...protectedCacheDirs(sessions, account.host().host),
+      ]),
+  });
 
   // Design 2026-09-24 §5: a shallow clone's since baselines are provisional
   // until its history completes, then every open session on that clone
@@ -8157,7 +8157,10 @@ export const startServer = async ({
     },
   });
 
-  const mergeOpStore = createMergeOpStore(join(store.stateDir(), "merge-ops"), mergeOpStoreOptions);
+  const mergeOpStore = createMergeOpStore(
+    { stateDir: store.stateDir(), host: account.host().host },
+    mergeOpStoreOptions,
+  );
   /**
    * Who reads a merge's observations: its starter while its context is live and signed in
    * (none is built for it: no background keychain read), else the PR's binding. Read so
@@ -8210,8 +8213,14 @@ export const startServer = async ({
     },
     publish: (view) => {
       eventBroker.broadcast("merge-operation", { ...view, host: account.host().host });
-      // A settled own merge decides any MERGED transition the poller is holding.
-      if (view.origin === "ours" && view.state !== "submitting" && view.state !== "pending") {
+      // A settled own merge decides any MERGED transition the poller is holding. One of unknown
+      // server decides nothing here: it may not have been this host's.
+      if (
+        view.origin === "ours" &&
+        view.state !== "submitting" &&
+        view.state !== "pending" &&
+        !view.serverUnknown
+      ) {
         poller.releaseMerged(
           refOfPrKey(view.prKey),
           view.opId,
@@ -8678,7 +8687,8 @@ export const startServer = async ({
   // titles as the offline floor. See src/prIdentity.ts.
   const prIdentities = createPrIdentityProvider({
     poller,
-    saved: (ref) => store.savedIdentity(`${ref.owner}/${ref.repo}`, ref.number),
+    saved: (ref) =>
+      store.savedIdentity(`${ref.owner}/${ref.repo}`, ref.number, account.host().host),
     skips: poller.skips,
   });
 
@@ -9596,6 +9606,7 @@ export const startServer = async ({
         diff.files.find((f) => f.path === path || f.oldPath === path || f.displayPath === path) ??
         diff.files[0];
       const payload = await buildFileSymbolsPayload(dir, {
+        change,
         leftRev: diff.revs.left === git.EMPTY_TREE_SHA ? "" : diff.revs.left,
         rightRev: diff.revs.right,
         diffFile,
@@ -11204,6 +11215,7 @@ export const startServer = async ({
       }
       const scopeParam = scopes.raw["query.commit"] ?? "head";
       return buildFileSymbolsPayload(entry.session.dir, {
+        change: entry.id,
         leftRev: resolved.left === git.EMPTY_TREE_SHA ? "" : resolved.left,
         rightRev: resolved.right,
         diffFile,
@@ -14817,11 +14829,7 @@ export const startServer = async ({
     /** Settings → Storage's data source (design §5), and `purr list`'s cache line. */
     "GET /api/storage": async (): Promise<StoragePayload> => {
       if (!storage) throw new StorageDisabledError();
-      const payload = await storage.payload();
-      return {
-        ...payload,
-        host: account.host().host,
-      };
+      return await storage.payload();
     },
 
     "PUT /api/storage/policy": async (_url, body): Promise<StoragePolicy> => {
@@ -14859,16 +14867,6 @@ export const startServer = async ({
       const ok = await recordDisclosure("gui", process.env, true, options);
       if (!ok) throw new Error("failed to record usage notice disclosure");
       return usagePayloadNow();
-    },
-
-    "POST /api/storage/import": async (): Promise<{ copied: string[]; kept: string[] }> => {
-      const host = account.host().host;
-      if (isDefaultHost(host)) {
-        throw new BadRequest("cannot import legacy data into github.com");
-      }
-      const result = await importLegacy(host);
-      storage?.invalidatePayload();
-      return result;
     },
   };
 
@@ -15146,7 +15144,7 @@ export const startServer = async ({
         }
         if (!deepen) throw new DeepenDisabledError();
         const ref = { owner: owner.toLowerCase(), repo: name.toLowerCase(), number: 0 };
-        const dir = cloneCachePath(ref, account.host().host);
+        const dir = cloneDirFor({ host: account.host().host, owner: ref.owner, repo: ref.repo });
         const repo = `${ref.owner}/${ref.repo}`;
         // 404, never a clone: the cache dir either exists or this repo has
         // never been opened on this machine, and a poll must not create it.
@@ -15211,7 +15209,6 @@ export const startServer = async ({
         }
         const owner = ownerRaw.toLowerCase();
         const repo = repoRaw.toLowerCase();
-        const ref = { owner, repo, number: 0 };
         // The clone as selected: a ready session's, the cache slot, the working directory or a
         // saved path.
         const select = async (): Promise<string | null> => {
@@ -15227,7 +15224,7 @@ export const startServer = async ({
             }
           }
           if (!selected) {
-            const cacheDir = cloneCachePath(ref, account.host().host);
+            const cacheDir = cloneDirFor({ host: account.host().host, owner, repo });
             if (existsSync(cacheDir)) {
               selected = cacheDir;
             } else if (matchingRefs[0]) {
@@ -15240,7 +15237,8 @@ export const startServer = async ({
               const cwd = process.cwd();
               if (
                 (await git.insideRepo()) &&
-                (await git.remoteRepoOf(cwd))?.toLowerCase() === `${owner}/${repo}`
+                (await git.remoteRepoOf(cwd, account.host().host))?.toLowerCase() ===
+                  `${owner}/${repo}`
               ) {
                 selected = cwd;
               } else {
@@ -15306,7 +15304,7 @@ export const startServer = async ({
         curState?.kind === "signed-in"
           ? curState.principal.login
           : (errorAccount?.lastKnownPrincipal()?.login ?? undefined);
-      const accountHost = errorAccount?.host().host;
+      const accountHost = errorAccount?.host().host ?? null;
       const accountSource = curState?.kind === "signed-in" ? curState.source : undefined;
       const samlOwner =
         change.ref && servedCtx

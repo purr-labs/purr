@@ -6,7 +6,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { computeChecksRollup } from "../src/checks.ts";
-import { join } from "node:path";
 import {
   eventually,
   hubot,
@@ -20,7 +19,7 @@ import {
 import { http } from "./helpers/asyncMergeHttp.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { pollerOf } from "../src/server.ts";
-import { createMergeOpStore } from "../src/mergeOps.ts";
+import { storeIn } from "./helpers/mergeOpFixtures.ts";
 import { addEntry, loadOutbox } from "../src/outbox.ts";
 import { storageRoot } from "../src/hostStorage.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
@@ -215,10 +214,11 @@ void test("a poll answer that settles after its identity changed is not committe
 
 void test("merge operation observations for a bound PR are read as its identity", async (t) => {
   const { gh, server, head, stateDirectory } = await start(t, "purr-bg-merge-ops-");
-  const store = createMergeOpStore(join(stateDirectory, "merge-ops"));
+  const store = storeIn(stateDirectory);
   const opId = store.newOpId();
   const now = new Date().toISOString();
   await store.writeClaim("octo/smoke#2", opId, {
+    host: "github.com",
     pid: 1,
     startedAt: now,
     submitDeadline: new Date(Date.now() + 150_000).toISOString(),

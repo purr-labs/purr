@@ -1711,8 +1711,8 @@ void test("legacy session cache file without principal drops viewer-dependent fi
   await account.ready;
 
   // Write a legacy payload with NO principal field and viewerLogin "other_user"
-  const file = sessionCache.sessionCacheFile(ref, deps);
-  mkdirSync(sessionCache.sessionCacheDir(deps), { recursive: true });
+  const file = sessionCache.sessionCacheFile(ref, "github.com", deps);
+  mkdirSync(sessionCache.sessionCacheDir("github.com", deps), { recursive: true });
   const legacyPayload = {
     version: 2,
     cachedAt: new Date().toISOString(),
@@ -1779,8 +1779,8 @@ void test("legacy session cache file without principal keeps viewer-dependent fi
   const account = fakeAccount({ login: "user1", userId: "U_user1" });
   await account.ready;
 
-  const file = sessionCache.sessionCacheFile(ref, deps);
-  mkdirSync(sessionCache.sessionCacheDir(deps), { recursive: true });
+  const file = sessionCache.sessionCacheFile(ref, "github.com", deps);
+  mkdirSync(sessionCache.sessionCacheDir("github.com", deps), { recursive: true });
   const legacyPayload = {
     version: 2,
     cachedAt: new Date().toISOString(),

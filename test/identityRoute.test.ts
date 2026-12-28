@@ -14,19 +14,23 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 
 import type { PrActivityPayload, PrIdentitiesPayload } from "@purr/api-types";
 
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { createPoller } from "../src/poller.ts";
 import { createPrIdentityProvider } from "../src/prIdentity.ts";
 import * as connectivity from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { startServer } from "../src/server.ts";
+import { ghIdentity } from "./helpers/accountFakes.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { signedInAccount } from "./helpers/signedInAccount.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -121,12 +125,12 @@ const queryOf = (req: FakeRecordedRequest | undefined): string => {
   return "";
 };
 
-/** A tab's locator for `owner/repo#n` on github.com, as the strip sends and the answer keys it. */
-const loc = (key: string): string => `github:github.com:${key}`;
+/** A tab's locator for `owner/repo#n` on `host`, as the strip sends and the answer keys it. */
+const loc = (key: string, host = "github.com"): string => `github:${host}:${key}`;
 
-/** The identity route asked for `keys` (each `owner/repo#n`) by their locators. */
-const url = (base: string, keys: string[]): string =>
-  `${base}/api/prs/identity?prs=${encodeURIComponent(keys.map(loc).join(","))}`;
+/** The identity route asked for `keys` (each `owner/repo#n`) by their locators on `host`. */
+const url = (base: string, keys: string[], host?: string): string =>
+  `${base}/api/prs/identity?prs=${encodeURIComponent(keys.map((key) => loc(key, host)).join(","))}`;
 
 /* --------------------------------------------------------- 22: one call, N refs */
 
@@ -346,6 +350,35 @@ void test("offline answers 'offline' with the saved titles of every previously-o
     undefined,
     "a PR never opened before has no fallback to serve",
   );
+});
+
+void test("an Enterprise tab never shows the saved title of github.com's PR of the same name", async (t) => {
+  const host = "ghe.example.com";
+  const stateDir = useTempStateDir(t);
+  writeSavedState(stateDir, "octo/smoke", 1, "github.com title");
+  const conn = connectivity.createConnectivity();
+  const gh = fakeGitHub(t, {
+    host,
+    defaultDeny: true,
+    connectivity: conn,
+    settings: createInMemorySettingsStore({
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat")],
+    }),
+  });
+  withHealthyBudget(t, gh);
+  gh.respondWhen("PrIdentityFields", { reject: "network" });
+  const base = await startTestServer(t, gh);
+  const savedTitle = async (): Promise<string | undefined> => {
+    const payload = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/smoke#1"], host)));
+    assert.equal(payload.remote.status, "offline");
+    return payload.identities[loc("octo/smoke#1", host)]?.title;
+  };
+
+  assert.equal(await savedTitle(), undefined);
+  writeSavedState(join(stateDir, host), "octo/smoke", 1, "enterprise title");
+  assert.equal(await savedTitle(), "enterprise title");
 });
 
 /* ---------------------------------------------------------- 26: rate limit */
@@ -917,6 +950,7 @@ for (const reason of ["route", "activation"] as const) {
   void test(`${reason} must skip offline calls, not merely back off after one`, async (t) => {
     let calls = 0;
     const p = createPoller({
+      account: signedInAccount,
       now: () => 1000,
       connectivity: { isOnline: () => false },
       fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
@@ -950,6 +984,7 @@ void test("route ensure batches at most fifty refs per reserved point", async (t
     snapshot: () => ({ remaining: 5000, limit: 5000, resetAt: null, exhaustedUntil: null }),
   };
   const p = createPoller({
+    account: signedInAccount,
     budget,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
     fetchIdentitiesDetailed: async (refs) => {
@@ -1006,6 +1041,7 @@ void test("automatic scheduling refreshes a spread batch every identity interval
   const times: number[] = [];
   const refs = Array.from({ length: 65 }, (_, i) => ({ ...probeRefA, number: i + 1 }));
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
     fetchIdentitiesDetailed: async (batch) => {
@@ -1071,6 +1107,7 @@ void test("scheduled identity fetch cancelled by account reset produces no unhan
 void test("scheduled identity fetch cancelled by poller stop produces no unhandled rejection", async (t) => {
   const entered = Promise.withResolvers<void>();
   const p = createPoller({
+    account: signedInAccount,
     identityIntervalMs: 5,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
     fetchIdentitiesDetailed: () => {
@@ -1090,6 +1127,7 @@ void test("regular open-list heartbeats do not indefinitely postpone the first o
   let clock = 1000;
   let calls = 0;
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
     fetchIdentitiesDetailed: async () => {
@@ -1144,6 +1182,7 @@ void test("route offline backoff re-arms an earlier due timer", async (t) => {
   let online = false;
   let calls = 0;
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     connectivity: { isOnline: () => online },
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
@@ -1169,6 +1208,7 @@ void test("past equal deadlines coalesce and stop clears the remaining timer", a
   let calls = 0;
   const refs = Array.from({ length: 50 }, (_, i) => ({ ...probeRefA, number: i + 1 }));
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
     fetchIdentitiesDetailed: async (batch) => {
@@ -1249,6 +1289,7 @@ void test("identityTier.invalidate forces GET /api/prs/identity to refetch stack
   } | null = null;
 
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "2026-11-22T00:00:00Z" }),
     fetchIdentitiesDetailed: async (batch) => {
@@ -1358,6 +1399,7 @@ void test("GET /api/prs/identity refetches when the status tier observes a newer
   } | null = null;
 
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({
       headOid: "A",
@@ -1430,6 +1472,7 @@ void test("identityTier.invalidate arriving during an in-flight fetch is not swa
   };
 
   const p = createPoller({
+    account: signedInAccount,
     now: () => clock,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "2026-11-22T00:00:00Z" }),
     fetchIdentitiesDetailed: async (batch) => {

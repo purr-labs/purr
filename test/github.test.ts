@@ -209,7 +209,7 @@ void test("cwd repo resolution follows gh's base-repo pick, not the origin remot
   process.chdir(root);
   t.after(() => process.chdir(cwd));
 
-  assert.equal(await remoteRepoOf(root), "someone/requests", "origin names the fork");
+  assert.equal(await remoteRepoOf(root, "github.com"), "someone/requests", "origin names the fork");
   assert.equal(await gh.github.currentRepoOrNull(), "psf/requests", "gh names the base repo");
 });
 

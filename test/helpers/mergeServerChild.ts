@@ -212,6 +212,7 @@ const childFetch: typeof fetch = async (url, init) => {
   return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
 };
 const ghCtx = createGitHubContext({
+  host: "github.com",
   readGhToken: async () => token,
   settings: createInMemorySettingsStore({
     mode: { source: "gh" },

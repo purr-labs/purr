@@ -315,11 +315,11 @@ void test("load() migrates a legacy `labels` array onto `notes` and strips `labe
   const pr = 7;
   writeFileSync(statePath(repo, pr), JSON.stringify({ collapsed: [], labels: [legacyNote] }));
 
-  const state = load(repo, pr);
+  const state = load(repo, pr, "github.com");
   assert.deepEqual(state.notes, [legacyNote]);
   assert.equal("labels" in state, false);
 
-  save(repo, pr, state);
+  save(repo, pr, state, "github.com");
   const onDisk: unknown = JSON.parse(readFileSync(statePath(repo, pr), "utf8"));
   if (!isRecord(onDisk)) {
     throw new Error("expected the saved state file to parse to an object");
@@ -349,7 +349,7 @@ void test("load() prefers `notes` over a legacy `labels` array when a file someh
     }),
   );
 
-  const state = load(repo, pr);
+  const state = load(repo, pr, "github.com");
   assert.deepEqual(state.notes, [currentNote]);
   assert.equal("labels" in state, false);
 });

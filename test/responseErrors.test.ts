@@ -99,12 +99,17 @@ void test("PAT hints: source token derives hint from route scope", () => {
     body: { message: "Resource not accessible by personal access token" },
   });
 
-  const respWritePr = responseError(err403, { accountSource: "token", scope: "write:prs" });
+  const respWritePr = responseError(err403, {
+    accountHost: null,
+    accountSource: "token",
+    scope: "write:prs",
+  });
   assert.equal(respWritePr.status, 403);
   assert.equal(respWritePr.code, "forbidden");
   assert.equal(respWritePr.hint, "pull requests write");
 
   const respWriteContents = responseError(err403, {
+    accountHost: null,
     accountSource: "token",
     scope: "write:contents",
   });
@@ -112,12 +117,17 @@ void test("PAT hints: source token derives hint from route scope", () => {
   assert.equal(respWriteContents.code, "forbidden");
   assert.equal(respWriteContents.hint, "contents write");
 
-  const respReadPr = responseError(err403, { accountSource: "token", scope: "read:prs" });
+  const respReadPr = responseError(err403, {
+    accountHost: null,
+    accountSource: "token",
+    scope: "read:prs",
+  });
   assert.equal(respReadPr.status, 403);
   assert.equal(respReadPr.code, "forbidden");
   assert.equal(respReadPr.hint, "pull requests read");
 
   const respReadContents = responseError(err403, {
+    accountHost: null,
     accountSource: "token",
     scope: "read:contents",
   });
@@ -125,12 +135,16 @@ void test("PAT hints: source token derives hint from route scope", () => {
   assert.equal(respReadContents.code, "forbidden");
   assert.equal(respReadContents.hint, "contents read");
 
-  const respDefault = responseError(err403, { accountSource: "token" });
+  const respDefault = responseError(err403, { accountHost: null, accountSource: "token" });
   assert.equal(respDefault.status, 403);
   assert.equal(respDefault.code, "forbidden");
   assert.equal(respDefault.hint, "contents read");
 
-  const respGh = responseError(err403, { accountSource: "gh", scope: "write:prs" });
+  const respGh = responseError(err403, {
+    accountHost: null,
+    accountSource: "gh",
+    scope: "write:prs",
+  });
   assert.equal(respGh.status, 403);
   assert.equal(respGh.code, "forbidden");
   assert.equal(respGh.hint, undefined);
@@ -180,6 +194,7 @@ void test("PAT hints: source token gets repository access hint on PR 404/NOT_FOU
   });
 
   const respToken = responseError(err404, {
+    accountHost: null,
     accountSource: "token",
     isPr: true,
     login: "octocat",
@@ -190,6 +205,7 @@ void test("PAT hints: source token gets repository access hint on PR 404/NOT_FOU
   assert.equal(respToken.hint, "repository access");
 
   const respGh = responseError(err404, {
+    accountHost: null,
     accountSource: "gh",
     isPr: true,
     login: "octocat",
@@ -262,7 +278,7 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
     body: { message: "SSO required" },
   });
   assert.equal(
-    JSON.stringify(bodyOf(responseError(ssoErr))),
+    JSON.stringify(bodyOf(responseError(ssoErr, { accountHost: "github.com" }))),
     JSON.stringify({
       error: "Authorize purr for my-org's single sign-on.",
       message: "Authorize purr for my-org's single sign-on.",
@@ -271,6 +287,9 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
       org: "my-org",
     }),
   );
+
+  // Without a host to compare it with, the header's link is not trusted.
+  assert.equal(responseError(ssoErr).code, "forbidden");
 
   // 8. org-restricted
   const orgErr = new GitHubApiError(
@@ -296,7 +315,9 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
     }),
   );
   assert.equal(
-    JSON.stringify(bodyOf(responseError(orgErr, { oauthClientId: "client_123" }))),
+    JSON.stringify(
+      bodyOf(responseError(orgErr, { accountHost: null, oauthClientId: "client_123" })),
+    ),
     JSON.stringify({
       error:
         "acme only allows apps its owners have approved. Ask an owner to approve purr, or use the GitHub CLI or a token instead.",
@@ -315,7 +336,9 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
     body: { message: "Not Found" },
   });
   assert.equal(
-    JSON.stringify(bodyOf(responseError(notFoundPrLogin, { isPr: true, login: "alice" }))),
+    JSON.stringify(
+      bodyOf(responseError(notFoundPrLogin, { accountHost: null, isPr: true, login: "alice" })),
+    ),
     JSON.stringify({
       error: "doesn't exist, or @alice can't see it",
       message: "doesn't exist, or @alice can't see it",
@@ -331,7 +354,7 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
     body: { message: "Not Found" },
   });
   assert.equal(
-    JSON.stringify(bodyOf(responseError(notFoundPrNoLogin, { isPr: true }))),
+    JSON.stringify(bodyOf(responseError(notFoundPrNoLogin, { accountHost: null, isPr: true }))),
     JSON.stringify({
       error: "doesn't exist, or you can't see it",
       message: "doesn't exist, or you can't see it",
@@ -473,7 +496,7 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
     body: { message: "SSO required" },
   });
   assert.equal(
-    JSON.stringify(bodyOf(responseError(ssoNoOrg))),
+    JSON.stringify(bodyOf(responseError(ssoNoOrg, { accountHost: "github.com" }))),
     JSON.stringify({
       error: "Authorize purr for single sign-on.",
       message: "Authorize purr for single sign-on.",
@@ -499,10 +522,13 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
 
 void test("a removed identity and a retired context's disposed caches answer a PR route like a changed account", () => {
   const accountChanged = { message: "account changed", code: "account-changed", status: 409 };
-  assert.deepEqual(responseError(new UnknownIdentityError(), { isPr: true }), accountChanged);
+  assert.deepEqual(
+    responseError(new UnknownIdentityError(), { accountHost: null, isPr: true }),
+    accountChanged,
+  );
   assert.deepEqual(responseError(new UnknownIdentityError()), accountChanged);
   assert.deepEqual(
-    responseError(new DisposedError('Cache "x" is disposed'), { isPr: true }),
+    responseError(new DisposedError('Cache "x" is disposed'), { accountHost: null, isPr: true }),
     accountChanged,
   );
   // Outside a PR route a disposed cache stays what it was: an internal error.

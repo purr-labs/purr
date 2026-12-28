@@ -35,7 +35,6 @@ import { createCorrespondenceService } from "../src/correspondenceService.ts";
 import { producerFor } from "../src/lineHistoryProducer.ts";
 import { gitAuth, purrGitConfig, verifyUrlUnchanged } from "../src/gitAuth.ts";
 import { createDisposerScope } from "../src/cache.ts";
-import { importLegacy } from "../src/hostStorage.ts";
 import {
   ensureLocalChangeDir,
   localChangeDir,
@@ -446,23 +445,6 @@ void test("local init and fetch refuse a planted link on the change's repository
   assert.deepEqual(readdirSync(target), [], "nothing is made where the link leads");
 });
 
-void test("a legacy import probes a saved path where it really leads", async (t) => {
-  const { dir } = localRepo(t);
-  const cache = process.env.PURR_CACHE_DIR ?? "";
-  const outside = realpathSync(tmpDir(t, "purr-policy-legacy-"));
-  symlinkSync(dir, join(outside, "saved"));
-  mkdirSync(join(cache, "sessions"));
-  writeFileSync(
-    join(cache, "sessions", "o-r-1.json"),
-    JSON.stringify({ dir: join(outside, "saved") }),
-  );
-  const launches = recordGitLaunches(t);
-  await importLegacy("ghes.example.com");
-  const probe = launches.find((launch) => launch.args.includes("remote.origin.url"));
-  assert.ok(probe);
-  assertLocal(probe);
-});
-
 void test("a cache clone's init starts in GitHub's own directory, local process cwd or not, and fails as before", async (t) => {
   const { cache } = storage(t);
   const nsDir = ensureLocalChangeDir("state", "demo", "sandbox", 1);
@@ -483,7 +465,7 @@ void test("a cache clone's init starts in GitHub's own directory, local process 
   writeFileSync(join(cache, "repos", "blocked"), "");
   const blocked = join(cache, "repos", "blocked", "widgets");
   await assert.rejects(
-    () => initCacheClone("blocked/widgets", blocked),
+    () => initCacheClone("blocked/widgets", blocked, "https://github.com/blocked/widgets.git"),
     (error: unknown) =>
       error instanceof GitError &&
       error.message.startsWith(`git init -q --bare ${blocked} exited `),

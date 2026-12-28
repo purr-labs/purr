@@ -81,7 +81,7 @@ const sessionFor = (state: ReviewState, fake?: FakeGitHub): GitHubSession => {
 void test("legacyLocalDrafts surfaces old draft keys and clearLegacyLocalDrafts removes them", (t) => {
   withStateDir(t);
   writeLegacyState();
-  const state = load("octo/widgets", 7);
+  const state = load("octo/widgets", 7, "github.com");
   const legacy = legacyLocalDrafts(state);
   assert.ok(legacy);
   assert.equal(legacy.drafts.length, 2);
@@ -93,7 +93,7 @@ void test("legacyLocalDrafts surfaces old draft keys and clearLegacyLocalDrafts 
 
 void test("legacyLocalDrafts is null for a state file with nothing to migrate", (t) => {
   withStateDir(t);
-  assert.equal(legacyLocalDrafts(load("octo/widgets", 7)), null);
+  assert.equal(legacyLocalDrafts(load("octo/widgets", 7, "github.com")), null);
 });
 
 void test("migration posts body + all drafts in ONE atomic mutation when no pending review exists", async (t) => {
@@ -113,7 +113,7 @@ void test("migration posts body + all drafts in ONE atomic mutation when no pend
     }),
   );
 
-  const state = load("octo/widgets", 7);
+  const state = load("octo/widgets", 7, "github.com");
   await migrateLocalDrafts(sessionFor(state, gh));
 
   const reqs = gh.requests();
@@ -162,7 +162,7 @@ void test("two sessions of one PR migrate its drafts once", async (t) => {
   );
   // The first session's pending-review lookup is held.
   const held = gh.respondWhenGated("reviews(states:[PENDING]", none);
-  const state = load("octo/widgets", 7);
+  const state = load("octo/widgets", 7, "github.com");
   const first = sessionFor(state, gh);
   // Another session of the same PR: same ledger and state, another session object.
   const second: GitHubSession = { ...first, snapshotId: "snapshot-other" };
@@ -208,7 +208,7 @@ void test("a superseded queued migration on an unconfirmed account does not hold
     }),
   );
   const held = gh.respondWhenGated("reviews(states:[PENDING]", none);
-  const state = load("octo/widgets", 7);
+  const state = load("octo/widgets", 7, "github.com");
   const first = sessionFor(state, gh);
   let bound = true;
   first.deps = { ...first.deps!, stillBound: () => bound };
@@ -267,7 +267,7 @@ void test("migration joins an existing pending review instead of creating a seco
     JSON.stringify({ data: { addPullRequestReviewThread: { thread: { id: "T1" } } } }),
     JSON.stringify({ data: { addPullRequestReviewThread: { thread: { id: "T2" } } } }),
   );
-  const state = load("octo/widgets", 7);
+  const state = load("octo/widgets", 7, "github.com");
   await migrateLocalDrafts(sessionFor(state, gh));
   const reqs = gh.requests();
   assert.equal(reqs.length, 4, "no addPullRequestReview call");
@@ -298,7 +298,7 @@ void test("a body-edit failure on an existing pending review is non-fatal — th
     JSON.stringify({ data: { addPullRequestReviewThread: { thread: { id: "T1" } } } }),
     JSON.stringify({ data: { addPullRequestReviewThread: { thread: { id: "T2" } } } }),
   );
-  const state = load("octo/widgets", 7);
+  const state = load("octo/widgets", 7, "github.com");
   await migrateLocalDrafts(sessionFor(state, gh));
   assert.equal(gh.requests().length, 4, "the threads were still added");
   assert.equal(legacyLocalDrafts(state), null, "the drafts migrated despite the body failure");
@@ -316,7 +316,7 @@ void test("a failed atomic creation posts nothing and keeps every draft — retr
     "!error",
   );
 
-  const state = load("octo/widgets", 7);
+  const state = load("octo/widgets", 7, "github.com");
   await migrateLocalDrafts(sessionFor(state, gh)); // must not reject
 
   assert.equal(gh.requests().length, 2, "nothing after the failed atomic call");
@@ -345,7 +345,7 @@ void test("a mid-loop failure while joining an existing review keeps ONLY the un
     "!error",
   );
 
-  const state = load("octo/widgets", 7);
+  const state = load("octo/widgets", 7, "github.com");
   await migrateLocalDrafts(sessionFor(state, gh)); // must not reject
 
   // The posted draft was cleared (and persisted) BEFORE the failure, so a
@@ -368,7 +368,7 @@ void test("a GitHub failure keeps the local drafts and does not throw", async (t
   const gh = fakeGitHub(t);
   gh.respond("!error");
 
-  const state = load("octo/widgets", 7);
+  const state = load("octo/widgets", 7, "github.com");
   await migrateLocalDrafts(sessionFor(state, gh)); // must not reject
 
   assert.ok(legacyLocalDrafts(state), "drafts survive for the next open");
@@ -380,7 +380,7 @@ void test("a GitHub failure keeps the local drafts and does not throw", async (t
 void test("a session with no legacy drafts never touches gh", async (t) => {
   withStateDir(t);
   const gh = fakeGitHub(t);
-  const state = load("octo/widgets", 7);
+  const state = load("octo/widgets", 7, "github.com");
   await migrateLocalDrafts(sessionFor(state, gh));
   assert.deepEqual(gh.requests(), []);
 });
@@ -403,7 +403,7 @@ void test("an account change during a body-only migration keeps the saved review
       },
     }),
   );
-  const state = load("octo/widgets", 7);
+  const state = load("octo/widgets", 7, "github.com");
   const migrating = migrateLocalDrafts(sessionFor(state, gh));
   await gate.reached();
   await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
@@ -418,7 +418,7 @@ void test("an account change during a body-only migration keeps the saved review
   assert.equal(writes.length, 0, "nothing is written after the account changed");
   assert.equal(legacyLocalDrafts(state)?.reviewBody, "A body", "the saved body stays in memory");
   assert.equal(
-    legacyLocalDrafts(load("octo/widgets", 7))?.reviewBody,
+    legacyLocalDrafts(load("octo/widgets", 7, "github.com"))?.reviewBody,
     "A body",
     "the saved body stays on disk",
   );

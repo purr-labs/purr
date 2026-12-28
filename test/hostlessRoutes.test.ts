@@ -65,9 +65,6 @@ const RECORDED_VALUES = [
   "needsAuthorising[].url",
   "subjects.github[]",
   "you[]",
-  // What the legacy import brought over, and what it left.
-  "copied[]",
-  "kept[]",
 ];
 
 /**
@@ -171,7 +168,6 @@ const asksOf = (state: AccountState): Record<string, Ask[]> => {
     "GET /api/usage": get,
     "PUT /api/usage": write({ optOut: true }),
     "POST /api/usage/notice": write(),
-    "POST /api/storage/import": write(),
   };
 };
 
@@ -187,7 +183,7 @@ const EXTRA_STATES: Partial<Record<AccountState, readonly string[]>> = {
     "POST /api/auth/confirm",
     "GET /api/prs/browse",
   ],
-  "signed in on Enterprise": ["GET /api/storage", "POST /api/storage/import"],
+  "signed in on Enterprise": ["GET /api/storage"],
 };
 
 /** GitHub's answers to the reads these routes make: one pull request in every list. */
@@ -305,14 +301,6 @@ const startOwnServer = async (t: TestContext, route: string, state: AccountState
     notes: [],
     marks: [],
   });
-  if (route === "POST /api/storage/import" && host === ENTERPRISE) {
-    // A review saved before there were hosts, for the import to find.
-    writeStateFile(storageRoot("state", "github.com"), "octo/legacy", 7, {
-      collapsed: [],
-      notes: [],
-      marks: [],
-    });
-  }
   const clone = join(root, "cache", "repos", "octo", "smoke.git");
   mkdirSync(clone, { recursive: true });
   writeFileSync(join(clone, "HEAD"), "ref: refs/heads/main\n");

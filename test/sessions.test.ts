@@ -14,7 +14,6 @@ import { execFileSync } from "node:child_process";
 import {
   cacheCloneAt,
   cacheDir,
-  cloneCachePath,
   createSessionManager as createManager,
   mergeRecentPrs,
   parsePrRef,
@@ -26,6 +25,7 @@ import {
   type PrRef,
   type ResolveDeps,
 } from "../src/sessions.ts";
+import { cloneDirFor, clonePlaces } from "../src/cloneLayout.ts";
 import { isPurrBareClone } from "../src/hostStorage.ts";
 import { offlineReviewPayload, parsePrPath, startServer } from "../src/server.ts";
 import { createChangeDispatch, githubChangeId } from "../src/providers/dispatch.ts";
@@ -229,10 +229,10 @@ void test("the clone cache follows XDG_CACHE_HOME, defaulting to ~/.cache", (t) 
   assert.equal(cacheDir(), "/tmp/explicit");
 });
 
-void test("cloneCachePath nests bare clones by owner and repo", (t) => {
+void test("cloneDirFor nests bare clones by owner and repo", (t) => {
   withEnv(t, { XDG_CACHE_HOME: "/tmp/xdg-cache", PURR_CACHE_DIR: undefined });
   assert.equal(
-    cloneCachePath({ owner: "faux-org", repo: "demo" }),
+    cloneDirFor({ host: "github.com", owner: "faux-org", repo: "demo" }),
     join("/tmp/xdg-cache", "purr", "repos", "faux-org", "demo"),
   );
 });
@@ -247,6 +247,7 @@ const makeDeps = (
   const cloned: string[] = [];
   const removed: string[] = [];
   return {
+    host: "github.com",
     account: fakeAccount(),
     scope: createDisposerScope(),
     cwd: () => "/work/elsewhere",
@@ -356,7 +357,7 @@ void test("cacheCloneAt falls through to not-empty check when empty-dir removal 
   });
 
   await assert.rejects(
-    () => cacheCloneAt(slotDir, "o/r", deps),
+    () => cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps),
     (err: unknown) => {
       assert.ok(err instanceof UnmanagedCloneError);
       assert.match(err.message, /not a bare clone/);
@@ -378,7 +379,7 @@ void test("cacheCloneAt proceeds to clone when empty-slot removal throws ENOENT"
     },
   });
 
-  await cacheCloneAt(slotDir, "o/r", deps);
+  await cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps);
   assert.deepEqual(deps.cloned, [`o/r -> ${slotDir}`], "clone must be called");
 });
 
@@ -393,7 +394,15 @@ void test("cacheCloneAt clones where a linked slot leads, and refuses one leadin
 
   // Cold: nothing at the slot yet, so the clone would create it inside the namespace.
   const cold = makeDeps({ exists: (dir) => existsSync(dir) });
-  await assert.rejects(() => cacheCloneAt(join(cache, "repos", "o", "r"), "o/r", cold), refused);
+  await assert.rejects(
+    () =>
+      cacheCloneAt(
+        join(cache, "repos", "o", "r"),
+        { host: "github.com", owner: "o", repo: "r" },
+        cold,
+      ),
+    refused,
+  );
   assert.deepEqual([cold.cloned, cold.removed], [[], []]);
 
   // An empty slot there, and a purr-shaped clone of another repository there.
@@ -416,7 +425,12 @@ void test("cacheCloneAt clones where a linked slot leads, and refuses one leadin
       },
     });
     await assert.rejects(
-      () => cacheCloneAt(join(cache, "repos", "o", name), `o/${name}`, deps),
+      () =>
+        cacheCloneAt(
+          join(cache, "repos", "o", name),
+          { host: "github.com", owner: "o", repo: name },
+          deps,
+        ),
       refused,
       name,
     );
@@ -428,7 +442,11 @@ void test("cacheCloneAt clones where a linked slot leads, and refuses one leadin
   const owner = realpathSync(tmpDir(t, "purr-owner-"));
   symlinkSync(owner, join(cache, "repos", "p"));
   const linked = makeDeps({ exists: (dir) => existsSync(dir) });
-  await cacheCloneAt(join(cache, "repos", "p", "r"), "p/r", linked);
+  await cacheCloneAt(
+    join(cache, "repos", "p", "r"),
+    { host: "github.com", owner: "p", repo: "r" },
+    linked,
+  );
   assert.deepEqual(linked.cloned, [`p/r -> ${join(owner, "r")}`]);
 });
 
@@ -462,7 +480,7 @@ void test("cacheCloneAt refuses a non-bare clone (with .git dir) and the dir sti
   });
 
   await assert.rejects(
-    () => cacheCloneAt(slotDir, "o/r", deps),
+    () => cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps),
     (err: unknown) => {
       assert.ok(err instanceof UnmanagedCloneError);
       assert.equal(err.code, "clone_unmanaged");
@@ -484,7 +502,7 @@ void test("cacheCloneAt refuses a dir containing a .git file and the dir still e
   });
 
   await assert.rejects(
-    () => cacheCloneAt(slotDir, "o/r", deps),
+    () => cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps),
     (err: unknown) => {
       assert.ok(err instanceof UnmanagedCloneError);
       assert.equal(err.code, "clone_unmanaged");
@@ -506,7 +524,7 @@ void test("cacheCloneAt refuses when existing slot is bare clone but remoteRepoO
   });
 
   await assert.rejects(
-    () => cacheCloneAt(slotDir, "o/r", deps),
+    () => cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps),
     (err: unknown) => {
       assert.ok(err instanceof UnmanagedCloneError);
       assert.equal(err.code, "clone_unmanaged");
@@ -520,34 +538,59 @@ void test("cacheCloneAt refuses when existing slot is bare clone but remoteRepoO
 
 void test("cacheCloneAt replaces real purr bare clone when remote is definitely a different GitHub repo", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
+  withEnv(t, { PURR_CACHE_DIR: cache });
   const slotDir = makeBareSlot(join(cache, "repos", "o", "r"));
   const deps = makeDeps({
     exists: (dir) => existsSync(dir),
     remoteRepoOf: () => "other/repo",
   });
 
-  await cacheCloneAt(slotDir, "o/r", deps);
+  await cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps);
   assert.deepEqual(deps.removed, [slotDir]);
   assert.deepEqual(deps.cloned, [`o/r -> ${slotDir}`]);
 });
 
-void test("GH_HOST round-trip: initCacheClone origin is recognized by remoteRepoOf and reused by cacheCloneAt", async (t) => {
-  withEnv(t, { GH_HOST: "ghe.example.com" });
+void test("Enterprise round-trip: initCacheClone origin is recognized by remoteRepoOf and reused by cacheCloneAt", async (t) => {
+  const host = "ghe.example.com";
   const cache = tmpDir(t, "purr-cache-ghe-");
   const slotDir = join(cache, "repos", "myowner", "myrepo");
   mkdirSync(join(cache, "repos", "myowner"), { recursive: true });
 
-  const { initCacheClone, remoteRepoOf } = await import("../src/git.ts");
-  await initCacheClone("myowner/myrepo", slotDir);
+  const { initCacheClone, remoteRepoOf, remoteUrlFor } = await import("../src/git.ts");
+  await initCacheClone("myowner/myrepo", slotDir, remoteUrlFor("myowner/myrepo", host));
 
-  assert.equal(await remoteRepoOf(slotDir), "myowner/myrepo");
+  assert.equal(await remoteRepoOf(slotDir, host), "myowner/myrepo");
 
   const deps = makeDeps({
     exists: (dir) => existsSync(dir),
-    remoteRepoOf: (dir) => remoteRepoOf(dir),
+    host,
+    remoteRepoOf,
   });
 
-  await cacheCloneAt(slotDir, "myowner/myrepo", deps);
+  await cacheCloneAt(slotDir, { host, owner: "myowner", repo: "myrepo" }, deps);
+  assert.deepEqual(deps.removed, [], "slot must not be removed");
+  assert.deepEqual(deps.cloned, [], "slot must not be re-cloned");
+});
+
+void test("a cache clone is reused when the reader's git config rewrites github.com to a caching mirror", async (t) => {
+  const cache = tmpDir(t, "purr-cache-rewrite-");
+  const config = join(cache, "gitconfig");
+  execFileSync("git", [
+    "config",
+    "-f",
+    config,
+    "url.https://git-cache.example/github.com/.insteadOf",
+    "https://github.com/",
+  ]);
+  withEnv(t, { GIT_CONFIG_GLOBAL: config });
+  const slotDir = join(cache, "repos", "o", "r");
+  mkdirSync(join(cache, "repos", "o"), { recursive: true });
+
+  const { initCacheClone, remoteRepoOf, remoteUrlFor } = await import("../src/git.ts");
+  await initCacheClone("o/r", slotDir, remoteUrlFor("o/r", "github.com"));
+
+  const deps = makeDeps({ exists: existsSync, remoteRepoOf });
+  await cacheCloneAt(slotDir, { host: "github.com", owner: "o", repo: "r" }, deps);
   assert.deepEqual(deps.removed, [], "slot must not be removed");
   assert.deepEqual(deps.cloned, [], "slot must not be re-cloned");
 });
@@ -733,15 +776,22 @@ void test("protectedCacheDirs covers a session mid-open, before any bytes land",
   // `open` registers the ref BEFORE the (possibly minutes-long) build starts
   // — see its own single-flight doc — so this is already true synchronously,
   // before `openFn` has run even one microtask: the "opening" state.
-  assert.deepEqual(protectedCacheDirs(manager), new Set([cloneCachePath(ref)]));
+  assert.deepEqual(
+    protectedCacheDirs(manager, "github.com"),
+    new Set(Object.values(clonePlaces({ host: "github.com", owner: "o", repo: "r" }))),
+  );
   await opening;
   assert.deepEqual(
-    protectedCacheDirs(manager),
-    new Set([cloneCachePath(ref)]),
+    protectedCacheDirs(manager, "github.com"),
+    new Set(Object.values(clonePlaces({ host: "github.com", owner: "o", repo: "r" }))),
     "still protected once open — it's a LIVE session now",
   );
   manager.invalidate(ref);
-  assert.deepEqual(protectedCacheDirs(manager), new Set(), "gone once no session holds it");
+  assert.deepEqual(
+    protectedCacheDirs(manager, "github.com"),
+    new Set(),
+    "gone once no session holds it",
+  );
 });
 
 void test("rebuild swaps in the fresh session on success", async () => {
@@ -1497,7 +1547,12 @@ void test("injected-offline session's revision-only read never calls the default
 
 void test("open acquires the PR before building, and the session serves the state read under the lock", async (t) => {
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
-  store.save("octo/smoke", 1, { ...store.load("octo/smoke", 1), epoch: 2, title: "disk" });
+  store.save(
+    "octo/smoke",
+    1,
+    { ...store.load("octo/smoke", 1, "github.com"), epoch: 2, title: "disk" },
+    "github.com",
+  );
   let built: Ledger | undefined;
   const manager = createSessionManager(
     (ref, ledger) => {
@@ -1682,7 +1737,7 @@ void test("opening a PR with legacy local drafts does not wait for confirmation"
     ),
   ]);
   assert.equal(res.status, 200);
-  const legacy = store.legacyLocalDrafts(store.load("octo/smoke", 1));
+  const legacy = store.legacyLocalDrafts(store.load("octo/smoke", 1, "github.com"));
   assert.equal(legacy?.drafts.length, 1, "the drafts stay local until the source is confirmed");
   assert.equal(
     gh.requests().filter((r) => /addPullRequestReview/.test(JSON.stringify(r.body))).length,

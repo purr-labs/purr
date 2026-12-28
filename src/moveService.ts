@@ -371,8 +371,6 @@ export class MoveService {
     }
     if (explicitRepo) return explicitRepo;
     if (prRef && prRef.ref.owner && prRef.ref.repo) return `${prRef.ref.owner}/${prRef.ref.repo}`;
-    const remote = await git.remoteRepoOf(repoDir);
-    if (remote) return remote;
     return basename(repoDir) || "repo";
   }
 

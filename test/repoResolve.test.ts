@@ -981,3 +981,17 @@ void test("repoResolve: a failed ssh -G is not remembered", async (t) => {
   assert.equal(second, "github.com");
   assert.equal(calls, 2);
 });
+
+void test("repoResolve: an alias ssh would read as an option never reaches ssh", async () => {
+  const asked: string[][] = [];
+  const { sshHostOf } = createRepoResolver({
+    runner: async (_file, args) => {
+      asked.push(args);
+      return { stdout: "hostname github.com\n", stderr: "" };
+    },
+  });
+  assert.equal(await sshHostOf("-Fconfig.github.com"), "-Fconfig.github.com");
+  assert.deepEqual(asked, []);
+  assert.equal(await sshHostOf("work"), "github.com");
+  assert.deepEqual(asked, [["-G", "work"]]);
+});

@@ -706,22 +706,27 @@ void test("reopening a PR whose title changed upstream does not promote it in re
     github: gh.github,
     connectivity: gh.connectivity,
   });
-  const afterFirstOpen = load("octo/smoke", 1);
+  const afterFirstOpen = load("octo/smoke", 1, "github.com");
   assert.equal(afterFirstOpen.title, "Original title");
   const stampAfterFirstOpen = afterFirstOpen.lastInteractionAt;
   assert.ok(stampAfterFirstOpen, "the first-ever open of a session seeds a stamp");
 
   // A real interaction on a SECOND, unrelated session, strictly after the
   // first open above — control for "did the order change" below.
-  save("other/repo", 2, {
-    collapsed: [],
-    notes: [],
-    marks: [],
-    acks: [],
-    lastInteractionAt: new Date(Date.now() + 1000).toISOString(),
-  });
+  save(
+    "other/repo",
+    2,
+    {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: [],
+      lastInteractionAt: new Date(Date.now() + 1000).toISOString(),
+    },
+    "github.com",
+  );
   assert.deepEqual(
-    listSessions().map((s) => s.repo),
+    listSessions("github.com").map((s) => s.repo),
     ["other/repo", "octo/smoke"],
     "the control session, interacted with more recently, sorts first",
   );
@@ -738,7 +743,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
     github: gh.github,
     connectivity: gh.connectivity,
   });
-  const afterSecondOpen = load("octo/smoke", 1);
+  const afterSecondOpen = load("octo/smoke", 1, "github.com");
   assert.equal(afterSecondOpen.title, "Renamed upstream", "the title itself still refreshes");
   assert.equal(
     afterSecondOpen.lastInteractionAt,
@@ -746,7 +751,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
     "a metadata-only reopen must not bump the interaction stamp",
   );
   assert.deepEqual(
-    listSessions().map((s) => s.repo),
+    listSessions("github.com").map((s) => s.repo),
     ["other/repo", "octo/smoke"],
     "reopening a renamed PR must not promote it in recents",
   );
@@ -1466,7 +1471,7 @@ void test("importViewedStates checks files marked VIEWED on GitHub in All change
   assert.equal((await summary(session, "shown")).reviewed, 1);
 
   // Persisted as marks in All changes.
-  const persisted = load(session.repo, session.pr.number);
+  const persisted = load(session.repo, session.pr.number, "github.com");
   assert.ok(persisted.marks.length > 0);
   assert.ok(persisted.marks.every((m) => m.path === "stable.ts" && m.context === "all"));
 });
@@ -1512,13 +1517,18 @@ void test("importViewedStates checks, in the current mode, a file legacy hidden-
     context: "head",
     hiddenOnly: true as const,
   };
-  save(session.repo, session.pr.number, {
-    ...session.state,
-    marks: [
-      { ...legacy, id: "legacy-left", oldRange: [2, 2], newRange: null },
-      { ...legacy, id: "legacy-right", oldRange: null, newRange: [4, 4] },
-    ],
-  });
+  save(
+    session.repo,
+    session.pr.number,
+    {
+      ...session.state,
+      marks: [
+        { ...legacy, id: "legacy-left", oldRange: [2, 2], newRange: null },
+        { ...legacy, id: "legacy-right", oldRange: null, newRange: [4, 4] },
+      ],
+    },
+    "github.com",
+  );
 
   await setWhitespaceMode("hidden");
   gh.respondWhen(
@@ -1542,7 +1552,7 @@ void test("importViewedStates checks, in the current mode, a file legacy hidden-
 
   const reopened = {
     ...fakeSession(root, base, head, { github: gh.github, connectivity: gh.connectivity }),
-    ...withLedger(load(session.repo, session.pr.number), {
+    ...withLedger(load(session.repo, session.pr.number, "github.com"), {
       repo: session.repo,
       number: session.pr.number,
     }),
@@ -1654,7 +1664,7 @@ void test("importViewedStates preserves lastInteractionAt and does not bump rece
 
   const oldStamp = "2026-08-01T00:00:00.000Z";
   session.state.lastInteractionAt = oldStamp;
-  save(session.repo, session.pr.number, session.state);
+  save(session.repo, session.pr.number, session.state, "github.com");
 
   gh.respondWhen(
     "viewerViewedState",
@@ -1674,7 +1684,7 @@ void test("importViewedStates preserves lastInteractionAt and does not bump rece
 
   await importViewedStates(session);
 
-  const persisted = load(session.repo, session.pr.number);
+  const persisted = load(session.repo, session.pr.number, "github.com");
   assert.equal(
     persisted.lastInteractionAt,
     oldStamp,
@@ -1829,7 +1839,7 @@ void test("importViewedStates keeps a gesture the serving session makes during t
     assert.equal(await fileReviewedAt(session, undefined, "stable.ts", "shown"), true);
     assert.equal(session.state.notes.length, 1);
   }
-  const persisted = load(serving.repo, serving.pr.number);
+  const persisted = load(serving.repo, serving.pr.number, "github.com");
   assert.ok(persisted.marks.some((m) => m.path === "churn.ts"));
   assert.ok(persisted.marks.some((m) => m.path === "stable.ts"));
   assert.equal(persisted.notes.length, 1);
@@ -1944,7 +1954,7 @@ void test("importViewedStates keeps an acknowledgement committed to disk during 
     await check(serving, "churn.ts", true, head);
   });
 
-  const persisted = load(session.repo, session.pr.number);
+  const persisted = load(session.repo, session.pr.number, "github.com");
   assert.equal(persisted.acks.length, 1, "the concurrent ack must survive the import's save");
   assert.equal(
     await fileReviewedAt(session, { kind: "commit", oid: head }, "churn.ts", "shown"),
@@ -1983,7 +1993,7 @@ void test("importViewedStates exits early and touches nothing if remote has no V
 
   await importViewedStates(session);
   assert.equal((await summary(session, "shown")).reviewed, 0);
-  const persisted = load(session.repo, session.pr.number);
+  const persisted = load(session.repo, session.pr.number, "github.com");
   assert.deepEqual(persisted.marks, []);
   assert.deepEqual(persisted.acks, []);
 });
@@ -2575,7 +2585,7 @@ void test("migrateLocalDrafts: account switch during initial pending-review read
 
   const gh = fakeGitHub(t);
   await gh.account.ready;
-  const state = load("octo/widgets", 7);
+  const state = load("octo/widgets", 7, "github.com");
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const session = {
     repo: "octo/widgets",

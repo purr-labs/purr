@@ -334,7 +334,10 @@ export interface MergeServiceTimeouts {
 
 export interface MergeServiceDeps {
   requireLiveWriter: (writer: GitHub) => void;
-  /** The served host, as `HostProfile.host`: what a merge operation's locator names it on. */
+  /**
+   * The served host, as `HostProfile.host`: what a merge operation's locator names it on, and
+   * whose record a new claim is. It must be `mergeOpStore`'s host, which refuses any other's.
+   */
   host: string;
   poller: Poller;
   sessions: SessionManager;
@@ -602,7 +605,9 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       if (blocking === "outcome_unknown") {
         throw new MergeRefused(
           "outcome_unknown",
-          "an earlier merge's outcome is unknown — check it on GitHub, then dismiss it",
+          view.serverUnknown
+            ? "an earlier merge's outcome is unknown — dismiss it first"
+            : "an earlier merge's outcome is unknown — check it on GitHub, then dismiss it",
           undefined,
           { operation: wired(view) },
         );
@@ -698,6 +703,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       ...(input.commitBody !== undefined && { commitMessage: input.commitBody }),
     };
     await deps.mergeOpStore.writeClaim(opsKey, opId, {
+      host: deps.host,
       pid: process.pid,
       startedAt: new Date(startedAt).toISOString(),
       submitDeadline: new Date(startedAt + submitDeadlineMs).toISOString(),

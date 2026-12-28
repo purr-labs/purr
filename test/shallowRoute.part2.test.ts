@@ -28,7 +28,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import type { ScratchRemote } from "./helpers/scratchRemote.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import { cloneCachePath } from "../src/sessions.ts";
+import { cloneDirFor } from "../src/cloneLayout.ts";
 import { createDeepener, spawnDeepenStep } from "../src/deepen.ts";
 import type { Deepener, DeepenSpawn } from "../src/deepen.ts";
 import { createStorageJanitor, savePolicy } from "../src/storage.ts";
@@ -135,8 +135,10 @@ const harness = async (
         });
   const storage = createStorageJanitor({ scope: createDisposerScope() });
   if (deepen) {
-    storage.attachDeepen(() => deepen.activeDirs());
-    storage.attachCloneState((dir, repo) => deepen.state(dir, repo));
+    storage.addUser({
+      protectedDirs: () => deepen.activeDirs(),
+      cloneState: (dir, { owner, repo }) => deepen.state(dir, `${owner}/${repo}`),
+    });
   }
   const server: Server = await startServer({
     initial: null,
@@ -157,7 +159,7 @@ const harness = async (
     fixture,
     gh,
     ...(deepen ? { deepen } : {}),
-    dir: cloneCachePath({ owner: fixture.owner, repo: fixture.repo }),
+    dir: cloneDirFor({ host: "github.com", owner: fixture.owner, repo: fixture.repo }),
     clonePath: `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`,
     prPath: `${base}${prRoute(fixture.owner, fixture.repo, fixture.number)}`,
     deepenSteps,
@@ -208,7 +210,7 @@ void test("eager: a policy change makes the NEXT new repo take the eager clone p
   h.gh.respondWhen("compare/", JSON.stringify({ merge_base_commit: { sha: h.fixture.mergeBase } }));
   const response = await fetch(`${h.base}${prRoute("octo", "eagerrepo", 2)}/session`);
   assert.notEqual(response.status, 200);
-  const clone = cloneCachePath({ owner: "octo", repo: "eagerrepo" });
+  const clone = cloneDirFor({ host: "github.com", owner: "octo", repo: "eagerrepo" });
   assert.equal(
     scratchGitResult(clone, "cat-file", "-e", h.fixture.rootOid).status,
     0,

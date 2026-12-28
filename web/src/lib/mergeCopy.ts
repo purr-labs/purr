@@ -509,6 +509,10 @@ export const layerResults = (
 export const outcomeUnknown = (number: number): string =>
   `Couldn't confirm whether #${number} merged — check on GitHub`;
 
+/** An old merge whose record names no server: there is none to check it on. */
+export const outcomeUnknownServer = (number: number): string =>
+  `Couldn't confirm whether #${number} merged. purr doesn't know which server this merge was on. Dismissing it applies to #${number} of this name on every server.`;
+
 export const DISMISS = "Dismiss";
 
 /** §5.4: the result strip/toast when the server's 90s poll budget ran out before

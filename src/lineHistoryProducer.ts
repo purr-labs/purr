@@ -273,7 +273,7 @@ export const producerFor = async (
         if (!signal.aborted) {
           lastFailure = {
             kind: "error",
-            message: responseErrorText(error),
+            message: responseErrorText(error, null),
           };
         }
         if (error instanceof RepoMissingError) throw error;

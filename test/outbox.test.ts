@@ -2,6 +2,7 @@
 // review payload as local comments, in-order replay through the normal gh
 // mutations, partial-failure semantics, and local edits/deletes.
 
+import { stateDir } from "../src/hostStorage.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -76,6 +77,7 @@ const queueComment = (body = "a comment"): ReturnType<typeof addEntry> =>
       comment: { path: "src/a.ts", subjectType: "LINE", line: 5, side: "RIGHT", body },
     },
     TEST_OWNER,
+    stateDir(),
   );
 
 const queueFileComment = (body = "a file comment"): ReturnType<typeof addEntry> =>
@@ -88,6 +90,7 @@ const queueFileComment = (body = "a file comment"): ReturnType<typeof addEntry> 
       comment: { path: "src/a.ts", subjectType: "FILE", body },
     },
     TEST_OWNER,
+    stateDir(),
   );
 
 const EMPTY: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
@@ -138,13 +141,13 @@ void test("addEntry persists to the state dir and survives a reload", (t) => {
   assert.deepEqual(readdirSync(dir), ["octo__repo__7.outbox.json"]);
 
   // A fresh load (what a restarted server does) sees the same entry.
-  const loaded = loadOutbox(REPO, PR);
+  const loaded = loadOutbox(REPO, PR, stateDir());
   assert.ok(loaded);
   assert.equal(loaded.entries[0]!.changeId, PR_ID);
   assert.equal(loaded.entries.length, 1);
   assert.equal(loaded.entries[0]!.id, entry.id);
   assert.equal(outboxCount(dir, onlySignedIn(TEST_OWNER)), 1);
-  assert.equal(listOutboxes().length, 1);
+  assert.equal(listOutboxes(stateDir()).length, 1);
 });
 
 void test("listOutboxes survives repo names containing '__' (contents, not filename, carry identity)", (t) => {
@@ -152,27 +155,33 @@ void test("listOutboxes survives repo names containing '__' (contents, not filen
   // GitHub allows "__" in repo names; a filename reverse-parse by "__" would
   // reconstruct "some/dunder" and orphan this outbox forever.
   const repo = "some/dunder__repo";
-  addEntry(repo, 12, "PR_dunder", { kind: "conversation", body: "queued" }, TEST_OWNER);
-  const listed = listOutboxes();
+  addEntry(repo, 12, "PR_dunder", { kind: "conversation", body: "queued" }, TEST_OWNER, stateDir());
+  const listed = listOutboxes(stateDir());
   assert.equal(listed.length, 1);
   assert.equal(listed[0]!.repo, repo);
   assert.equal(listed[0]!.number, 12);
   assert.equal(listed[0]!.entries[0]!.changeId, "PR_dunder");
   // The identity round-trips into the direct loader and removal too.
-  const loaded = loadOutbox(repo, 12);
+  const loaded = loadOutbox(repo, 12, stateDir());
   assert.ok(loaded);
   assert.equal(
-    removeEntries({ repo, number: 12, changeId: "PR_dunder" }, [loaded.entries[0]!.id]),
+    removeEntries({ repo, number: 12, changeId: "PR_dunder" }, [loaded.entries[0]!.id], stateDir()),
     1,
   );
-  assert.equal(listOutboxes().length, 0);
+  assert.equal(listOutboxes(stateDir()).length, 0);
 });
 
 void test("removeEntries deletes the file once the outbox empties", (t) => {
   const dir = useTempStateDir(t);
   const entry = queueComment();
-  assert.equal(removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [entry.id]), 1);
-  assert.equal(removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [entry.id]), 0);
+  assert.equal(
+    removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [entry.id], stateDir()),
+    1,
+  );
+  assert.equal(
+    removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [entry.id], stateDir()),
+    0,
+  );
   assert.equal(existsSync(join(dir, "octo__repo__7.outbox.json")), false);
   assert.equal(outboxCount(dir, onlySignedIn(TEST_OWNER)), 0);
 });
@@ -186,19 +195,28 @@ void test("updateEntryBody edits a queued entry in place and clears its syncErro
     PR_ID,
     { kind: "reply", threadId: "T1", body: "re" },
     TEST_OWNER,
+    stateDir(),
   );
 
   assert.equal(
-    updateEntryBody({ repo: REPO, number: PR, changeId: PR_ID }, comment.id, "edited"),
+    updateEntryBody({ repo: REPO, number: PR, changeId: PR_ID }, comment.id, "edited", stateDir()),
     true,
   );
   assert.equal(
-    updateEntryBody({ repo: REPO, number: PR, changeId: PR_ID }, reply.id, "re, edited"),
+    updateEntryBody(
+      { repo: REPO, number: PR, changeId: PR_ID },
+      reply.id,
+      "re, edited",
+      stateDir(),
+    ),
     true,
   );
-  assert.equal(updateEntryBody({ repo: REPO, number: PR, changeId: PR_ID }, "nope", "x"), false);
+  assert.equal(
+    updateEntryBody({ repo: REPO, number: PR, changeId: PR_ID }, "nope", "x", stateDir()),
+    false,
+  );
 
-  const loaded = loadOutbox(REPO, PR)!;
+  const loaded = loadOutbox(REPO, PR, stateDir())!;
   const storedComment = loaded.entries.find((entry) => entry.id === comment.id)!;
   assert.equal(storedComment.kind === "comment" && storedComment.comment.body, "edited");
   const storedReply = loaded.entries.find((entry) => entry.id === reply.id)!;
@@ -232,8 +250,14 @@ void test("mergeOutbox renders queued comments as local pending threads", (t) =>
       },
     },
     TEST_OWNER,
+    stateDir(),
   );
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER, onlySignedIn(TEST_OWNER));
+  const merged = mergeOutbox(
+    EMPTY,
+    loadOutbox(REPO, PR, stateDir()),
+    TEST_OWNER,
+    onlySignedIn(TEST_OWNER),
+  );
   assert.equal(merged.threads.length, 1);
   const thread = merged.threads[0]!;
   assert.equal(isLocalId(thread.id), true);
@@ -270,8 +294,14 @@ void test("mergeOutbox renders a queued single comment as NOT pending — it nev
       },
     },
     TEST_OWNER,
+    stateDir(),
   );
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER, onlySignedIn(TEST_OWNER));
+  const merged = mergeOutbox(
+    EMPTY,
+    loadOutbox(REPO, PR, stateDir()),
+    TEST_OWNER,
+    onlySignedIn(TEST_OWNER),
+  );
   const comment = merged.threads[0]!.comments[0]!;
   assert.equal(comment.local, true);
   assert.equal(comment.pending, false);
@@ -289,8 +319,14 @@ void test("mergeOutbox renders a queued FILE comment as a local file-level threa
       comment: { path: "src/a.ts", subjectType: "FILE", body: "whole-file note" },
     },
     TEST_OWNER,
+    stateDir(),
   );
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER, onlySignedIn(TEST_OWNER));
+  const merged = mergeOutbox(
+    EMPTY,
+    loadOutbox(REPO, PR, stateDir()),
+    TEST_OWNER,
+    onlySignedIn(TEST_OWNER),
+  );
   assert.equal(merged.threads.length, 1);
   const thread = merged.threads[0]!;
   assert.equal(thread.subjectType, "FILE");
@@ -319,8 +355,14 @@ void test("mergeOutbox renders a queued FILE+single comment as a local, non-pend
       },
     },
     TEST_OWNER,
+    stateDir(),
   );
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER, onlySignedIn(TEST_OWNER));
+  const merged = mergeOutbox(
+    EMPTY,
+    loadOutbox(REPO, PR, stateDir()),
+    TEST_OWNER,
+    onlySignedIn(TEST_OWNER),
+  );
   const thread = merged.threads[0]!;
   assert.equal(thread.subjectType, "FILE");
   assert.equal(thread.comments[0]!.pending, false);
@@ -329,15 +371,27 @@ void test("mergeOutbox renders a queued FILE+single comment as a local, non-pend
 
 void test("mergeOutbox appends replies to their thread and conversation comments to the conversation", (t) => {
   useTempStateDir(t);
-  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "local reply" }, TEST_OWNER);
-  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "local conv" }, TEST_OWNER);
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    { kind: "reply", threadId: "T1", body: "local reply" },
+    TEST_OWNER,
+    stateDir(),
+  );
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "local conv" }, TEST_OWNER, stateDir());
   const payload: ReviewPayload = {
     pending: null,
     threads: [realThread("T1")],
     conversation: [],
     timeline: [],
   };
-  const merged = mergeOutbox(payload, loadOutbox(REPO, PR), TEST_OWNER, onlySignedIn(TEST_OWNER));
+  const merged = mergeOutbox(
+    payload,
+    loadOutbox(REPO, PR, stateDir()),
+    TEST_OWNER,
+    onlySignedIn(TEST_OWNER),
+  );
 
   const thread = merged.threads.find((candidate) => candidate.id === "T1")!;
   assert.equal(thread.comments.length, 2);
@@ -361,8 +415,14 @@ void test("mergeOutbox keeps a reply visible even when its thread is missing fro
     PR_ID,
     { kind: "reply", threadId: "T_gone", body: "orphaned reply" },
     TEST_OWNER,
+    stateDir(),
   );
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER, onlySignedIn(TEST_OWNER));
+  const merged = mergeOutbox(
+    EMPTY,
+    loadOutbox(REPO, PR, stateDir()),
+    TEST_OWNER,
+    onlySignedIn(TEST_OWNER),
+  );
   assert.equal(merged.threads.length, 1);
   assert.equal(merged.threads[0]!.comments[0]!.body, "orphaned reply");
   assert.equal(merged.threads[0]!.comments[0]!.local, true);
@@ -431,9 +491,17 @@ void test("a synced single comment or reply reports a published review; pending 
       },
     },
     TEST_OWNER,
+    stateDir(),
   );
-  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "reply" }, TEST_OWNER);
-  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "conv" }, TEST_OWNER);
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    { kind: "reply", threadId: "T1", body: "reply" },
+    TEST_OWNER,
+    stateDir(),
+  );
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "conv" }, TEST_OWNER, stateDir());
   const published: string[] = [];
   const deps = {
     ...recordingDeps(),
@@ -441,7 +509,12 @@ void test("a synced single comment or reply reports a published review; pending 
       published.push(`${repo}#${number}`);
     },
   };
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
+  const outcome = await replayOutbox(
+    loadOutbox(REPO, PR, stateDir())!,
+    deps,
+    TEST_OWNER,
+    stateDir(),
+  );
   assert.deepEqual(outcome, { synced: 4, failed: 0, aborted: false });
   assert.deepEqual(published, [`${REPO}#${PR}`, `${REPO}#${PR}`]);
 });
@@ -456,6 +529,7 @@ void test("a change sees, edits, adopts and discards only its own entries at a s
     "PR_original",
     { kind: "conversation", body: "mine" },
     TEST_OWNER,
+    stateDir(),
   );
   // An ownerless entry: held, and adoptable, but only by its own change.
   const heldThere = addEntry(
@@ -464,6 +538,7 @@ void test("a change sees, edits, adopts and discards only its own entries at a s
     "PR_original",
     { kind: "conversation", body: "held" },
     undefined,
+    stateDir(),
   );
   const theirs = addEntry(
     REPO,
@@ -471,9 +546,10 @@ void test("a change sees, edits, adopts and discards only its own entries at a s
     "PR_replacement",
     { kind: "conversation", body: "theirs" },
     TEST_OWNER,
+    stateDir(),
   );
 
-  const view = outboxOf(replacement);
+  const view = outboxOf(replacement, stateDir());
   assert.deepEqual(
     view?.entries.map((entry) => entry.id),
     [theirs.id],
@@ -485,19 +561,19 @@ void test("a change sees, edits, adopts and discards only its own entries at a s
   );
   assert.deepEqual(merged.heldOutbox, [], "the other change's held entry is not offered");
 
-  assert.equal(updateEntryBody(replacement, mine.id, "rewritten"), false);
-  assert.equal(removeEntries(replacement, [mine.id]), 0);
+  assert.equal(updateEntryBody(replacement, mine.id, "rewritten", stateDir()), false);
+  assert.equal(removeEntries(replacement, [mine.id], stateDir()), 0);
   assert.equal(adoptEntries(replacement, [heldThere.id], TEST_OWNER, store), "adopted");
   assert.deepEqual(
-    outboxOf(original)?.entries.map((entry) => [entry.id, entry.owner?.login ?? null]),
+    outboxOf(original, stateDir())?.entries.map((entry) => [entry.id, entry.owner?.login ?? null]),
     [
       [mine.id, TEST_OWNER.login],
       [heldThere.id, null],
     ],
   );
   assert.equal(adoptEntries(original, [heldThere.id], TEST_OWNER, store), "adopted");
-  assert.equal(outboxOf(original)?.entries[1]?.owner?.login, TEST_OWNER.login);
-  assert.equal(removeEntries(original, [mine.id]), 1);
+  assert.equal(outboxOf(original, stateDir())?.entries[1]?.owner?.login, TEST_OWNER.login);
+  assert.equal(removeEntries(original, [mine.id], stateDir()), 1);
 });
 
 void test("the server reads and writes the outbox for a change, never by its address alone", () => {
@@ -515,10 +591,31 @@ void test("the server reads and writes the outbox for a change, never by its add
 
 void test("each entry replays to the pull request it was written on, not a later one at the same number", async (t) => {
   useTempStateDir(t);
-  addEntry(REPO, PR, "PR_original", { kind: "conversation", body: "first" }, TEST_OWNER);
-  addEntry(REPO, PR, "PR_original", { kind: "reply", threadId: "T1", body: "second" }, TEST_OWNER);
+  addEntry(
+    REPO,
+    PR,
+    "PR_original",
+    { kind: "conversation", body: "first" },
+    TEST_OWNER,
+    stateDir(),
+  );
+  addEntry(
+    REPO,
+    PR,
+    "PR_original",
+    { kind: "reply", threadId: "T1", body: "second" },
+    TEST_OWNER,
+    stateDir(),
+  );
   // The number now names another pull request there.
-  addEntry(REPO, PR, "PR_replacement", { kind: "conversation", body: "third" }, TEST_OWNER);
+  addEntry(
+    REPO,
+    PR,
+    "PR_replacement",
+    { kind: "conversation", body: "third" },
+    TEST_OWNER,
+    stateDir(),
+  );
 
   const posted: string[] = [];
   const deps: ReplayDeps = {
@@ -530,7 +627,12 @@ void test("each entry replays to the pull request it was written on, not a later
       posted.push(`${target.pullRequestId} conv ${body}`);
     },
   };
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
+  const outcome = await replayOutbox(
+    loadOutbox(REPO, PR, stateDir())!,
+    deps,
+    TEST_OWNER,
+    stateDir(),
+  );
   assert.deepEqual(outcome, { synced: 3, failed: 0, aborted: false });
   assert.deepEqual(posted, [
     "PR_original conv first",
@@ -554,21 +656,21 @@ void test("an outbox written with one pull request id for the whole file gives i
       host: "github.com",
     }),
   );
-  const loaded = loadOutbox(REPO, PR);
+  const loaded = loadOutbox(REPO, PR, stateDir());
   assert.deepEqual(
     loaded?.entries.map((entry) => entry.changeId),
     ["PR_written_before"],
   );
   assert.deepEqual(
-    listOutboxes().map((outbox) => outbox.entries[0]?.changeId),
+    listOutboxes(stateDir()).map((outbox) => outbox.entries[0]?.changeId),
     ["PR_written_before"],
   );
   // A new entry keeps its own id beside it, and the file is written in the current shape.
-  addEntry(REPO, PR, "PR_new", { kind: "conversation", body: "newer" }, TEST_OWNER);
+  addEntry(REPO, PR, "PR_new", { kind: "conversation", body: "newer" }, TEST_OWNER, stateDir());
   const rewritten: unknown = JSON.parse(readFileSync(file, "utf8"));
   assert.ok(rewritten && typeof rewritten === "object" && !("pullRequestId" in rewritten));
   assert.deepEqual(
-    loadOutbox(REPO, PR)?.entries.map((entry) => entry.changeId),
+    loadOutbox(REPO, PR, stateDir())?.entries.map((entry) => entry.changeId),
     ["PR_written_before", "PR_new"],
   );
 });
@@ -576,11 +678,16 @@ void test("an outbox written with one pull request id for the whole file gives i
 void test("replayOutbox dispatches in order through the normal mutations and drops successes", async (t) => {
   useTempStateDir(t);
   queueComment("one");
-  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "two" }, TEST_OWNER);
-  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "three" }, TEST_OWNER);
+  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "two" }, TEST_OWNER, stateDir());
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "three" }, TEST_OWNER, stateDir());
 
   const deps = recordingDeps();
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
+  const outcome = await replayOutbox(
+    loadOutbox(REPO, PR, stateDir())!,
+    deps,
+    TEST_OWNER,
+    stateDir(),
+  );
   assert.deepEqual(outcome, { synced: 3, failed: 0, aborted: false });
   assert.deepEqual(deps.log, [
     `comment ${REPO}#${PR} ${PR_ID} src/a.ts:5 one`,
@@ -588,7 +695,7 @@ void test("replayOutbox dispatches in order through the normal mutations and dro
     `reply ${REPO}#${PR} T1 two`,
     `conv ${REPO}#${PR} ${PR_ID} three`,
   ]);
-  assert.equal(loadOutbox(REPO, PR), null);
+  assert.equal(loadOutbox(REPO, PR, stateDir()), null);
 });
 
 void test("replayOutbox dispatches a single-comment entry through addSingleComment, never touching the pending review", async (t) => {
@@ -610,13 +717,19 @@ void test("replayOutbox dispatches a single-comment entry through addSingleComme
       },
     },
     TEST_OWNER,
+    stateDir(),
   );
 
   const deps = recordingDeps();
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
+  const outcome = await replayOutbox(
+    loadOutbox(REPO, PR, stateDir())!,
+    deps,
+    TEST_OWNER,
+    stateDir(),
+  );
   assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: false });
   assert.deepEqual(deps.log, [`single ${REPO}#${PR}@headsha1 src/a.ts:5 single`]);
-  assert.equal(loadOutbox(REPO, PR), null);
+  assert.equal(loadOutbox(REPO, PR, stateDir()), null);
 });
 
 void test("replayOutbox dispatches a queued FILE comment with no line/side", async (t) => {
@@ -624,10 +737,15 @@ void test("replayOutbox dispatches a queued FILE comment with no line/side", asy
   queueFileComment("needs a rewrite");
 
   const deps = recordingDeps();
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
+  const outcome = await replayOutbox(
+    loadOutbox(REPO, PR, stateDir())!,
+    deps,
+    TEST_OWNER,
+    stateDir(),
+  );
   assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: false });
   assert.deepEqual(deps.log, [`comment ${REPO}#${PR} ${PR_ID} src/a.ts:file needs a rewrite`]);
-  assert.equal(loadOutbox(REPO, PR), null);
+  assert.equal(loadOutbox(REPO, PR, stateDir()), null);
 });
 
 void test("replayOutbox dispatches a FILE+single entry through addSingleComment with no line/side", async (t) => {
@@ -647,27 +765,38 @@ void test("replayOutbox dispatches a FILE+single entry through addSingleComment 
       },
     },
     TEST_OWNER,
+    stateDir(),
   );
 
   const deps = recordingDeps();
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
+  const outcome = await replayOutbox(
+    loadOutbox(REPO, PR, stateDir())!,
+    deps,
+    TEST_OWNER,
+    stateDir(),
+  );
   assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: false });
   assert.deepEqual(deps.log, [`single ${REPO}#${PR}@headsha1 src/a.ts:file whole-file single`]);
-  assert.equal(loadOutbox(REPO, PR), null);
+  assert.equal(loadOutbox(REPO, PR, stateDir()), null);
 });
 
 void test("a real API failure keeps the entry with a syncError and continues", async (t) => {
   useTempStateDir(t);
   queueComment("fails");
-  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "lands" }, TEST_OWNER);
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "lands" }, TEST_OWNER, stateDir());
 
   const deps = recordingDeps({
     comment: () => Promise.reject(apiError("path diff too large")),
   });
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
+  const outcome = await replayOutbox(
+    loadOutbox(REPO, PR, stateDir())!,
+    deps,
+    TEST_OWNER,
+    stateDir(),
+  );
   assert.deepEqual(outcome, { synced: 1, failed: 1, aborted: false });
 
-  const kept = loadOutbox(REPO, PR)!;
+  const kept = loadOutbox(REPO, PR, stateDir())!;
   assert.equal(kept.entries.length, 1);
   assert.equal(kept.entries[0]!.kind, "comment");
   assert.match(kept.entries[0]!.syncError ?? "", /path diff too large/);
@@ -677,28 +806,49 @@ void test("a real API failure keeps the entry with a syncError and continues", a
   assert.match(merged.threads[0]!.comments[0]!.syncError ?? "", /path diff too large/);
   // …and the user can delete the stuck local comment by its local id.
   assert.equal(
-    removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [
-      fromLocalId(merged.threads[0]!.comments[0]!.id),
-    ]),
+    removeEntries(
+      { repo: REPO, number: PR, changeId: PR_ID },
+      [fromLocalId(merged.threads[0]!.comments[0]!.id)],
+      stateDir(),
+    ),
     1,
   );
-  assert.equal(loadOutbox(REPO, PR), null);
+  assert.equal(loadOutbox(REPO, PR, stateDir()), null);
 });
 
 void test("a network failure aborts the replay and keeps the remainder untouched", async (t) => {
   useTempStateDir(t);
   queueComment("first lands");
-  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "network dies here" }, TEST_OWNER);
-  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "never attempted" }, TEST_OWNER);
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    { kind: "conversation", body: "network dies here" },
+    TEST_OWNER,
+    stateDir(),
+  );
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    { kind: "conversation", body: "never attempted" },
+    TEST_OWNER,
+    stateDir(),
+  );
 
   const deps = recordingDeps({
     conversation: (body) =>
       body === "network dies here" ? Promise.reject(networkError()) : Promise.resolve(),
   });
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
+  const outcome = await replayOutbox(
+    loadOutbox(REPO, PR, stateDir())!,
+    deps,
+    TEST_OWNER,
+    stateDir(),
+  );
   assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: true });
 
-  const kept = loadOutbox(REPO, PR)!;
+  const kept = loadOutbox(REPO, PR, stateDir())!;
   assert.deepEqual(
     kept.entries.map((entry) => (entry.kind === "conversation" ? entry.body : entry.kind)),
     ["network dies here", "never attempted"],
@@ -719,16 +869,17 @@ void test("replayAllOutboxes is single-flight and reports its result once", asyn
 
   const results: OutboxSyncResult[] = [];
   const options = {
+    stateDir: stateDir(),
     currentPrincipal: TEST_OWNER,
     onSyncResult: (result: OutboxSyncResult) => void results.push(result),
   };
   const first = replayAllOutboxes(deps, options);
-  assert.equal(isReplaying(), true);
+  assert.equal(isReplaying(stateDir()), true);
   // A second trigger while the first runs is a no-op — never a double dispatch.
   const second = replayAllOutboxes(deps, options);
   release();
   await Promise.all([first, second]);
-  assert.equal(isReplaying(), false);
+  assert.equal(isReplaying(stateDir()), false);
 
   // Exactly one dispatch happened.
   assert.deepEqual(
@@ -747,13 +898,13 @@ void test("a second trigger for a running principal returns at once without repl
   const gate = Promise.withResolvers<void>();
   const deps = recordingDeps({ comment: () => gate.promise });
 
-  const first = replayAllOutboxes(deps, { currentPrincipal: TEST_OWNER });
+  const first = replayAllOutboxes(deps, { stateDir: stateDir(), currentPrincipal: TEST_OWNER });
   let secondSettled = false;
-  await replayAllOutboxes(deps, { currentPrincipal: TEST_OWNER }).then(() => {
+  await replayAllOutboxes(deps, { stateDir: stateDir(), currentPrincipal: TEST_OWNER }).then(() => {
     secondSettled = true;
   });
   assert.equal(secondSettled, true, "the second trigger returned while the first still runs");
-  assert.equal(isReplaying(), true);
+  assert.equal(isReplaying(stateDir()), true);
   gate.resolve();
   await first;
   assert.deepEqual(
@@ -775,6 +926,7 @@ void test("replays of two principals on one store run one after the other", asyn
       comment: { path: "src/a.ts", subjectType: "LINE", line: 5, side: "RIGHT", body: "hubot's" },
     },
     other,
+    stateDir(),
   );
   const order: string[] = [];
   const gate = Promise.withResolvers<void>();
@@ -791,8 +943,8 @@ void test("replays of two principals on one store run one after the other", asyn
     },
   });
 
-  const first = replayAllOutboxes(octoDeps, { currentPrincipal: TEST_OWNER });
-  const second = replayAllOutboxes(hubotDeps, { currentPrincipal: other });
+  const first = replayAllOutboxes(octoDeps, { stateDir: stateDir(), currentPrincipal: TEST_OWNER });
+  const second = replayAllOutboxes(hubotDeps, { stateDir: stateDir(), currentPrincipal: other });
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(order, ["start octo's"], "hubot's replay waits for octo's");
   gate.resolve();
@@ -801,7 +953,7 @@ void test("replays of two principals on one store run one after the other", asyn
   assert.deepEqual(order, ["start octo's", "end octo's", "start hubot's"]);
   assert.equal(octoDeps.log.length, 1);
   assert.equal(hubotDeps.log.length, 1);
-  assert.equal(loadOutbox(REPO, PR), null, "both entries were sent");
+  assert.equal(loadOutbox(REPO, PR, stateDir()), null, "both entries were sent");
   assert.equal(isReplaying(dir), false);
 });
 
@@ -818,25 +970,27 @@ void test("a rejected replay of one principal lets another principal's queued re
       comment: { path: "src/a.ts", subjectType: "LINE", line: 5, side: "RIGHT", body: "hubot's" },
     },
     other,
+    stateDir(),
   );
   const gate = Promise.withResolvers<void>();
   const octoDeps = recordingDeps({ comment: () => gate.promise });
   const hubotDeps = recordingDeps();
 
   const first = replayAllOutboxes(octoDeps, {
+    stateDir: stateDir(),
     currentPrincipal: TEST_OWNER,
     onSyncResult: () => {
       throw new Error("octo's run failed");
     },
   });
-  const second = replayAllOutboxes(hubotDeps, { currentPrincipal: other });
+  const second = replayAllOutboxes(hubotDeps, { stateDir: stateDir(), currentPrincipal: other });
   gate.resolve();
   await assert.rejects(first, /octo's run failed/);
   await second;
 
   assert.equal(octoDeps.log.length, 1);
   assert.equal(hubotDeps.log.length, 1, "hubot's replay ran after octo's rejected");
-  assert.equal(loadOutbox(REPO, PR), null, "both entries were sent");
+  assert.equal(loadOutbox(REPO, PR, stateDir()), null, "both entries were sent");
   assert.equal(isReplaying(dir), false);
 });
 
@@ -845,6 +999,7 @@ void test("an aborted replayAllOutboxes run does not report a completed sync", a
   queueComment("unreachable");
   const deps = recordingDeps({ comment: () => Promise.reject(networkError()) });
   await replayAllOutboxes(deps, {
+    stateDir: stateDir(),
     currentPrincipal: TEST_OWNER,
     onSyncResult: () => assert.fail("an aborted run is not a completed sync"),
   });
@@ -1085,13 +1240,15 @@ void test("updateEntryBody refuses an edit made from a body that has changed sin
   const comment = queueComment("- [x] a");
   const change = { repo: REPO, number: PR, changeId: PR_ID };
   assert.throws(
-    () => updateEntryBody(change, comment.id, "- [x] b", undefined, undefined, "- [ ] a"),
+    () => updateEntryBody(change, comment.id, "- [x] b", stateDir(), undefined, "- [ ] a"),
     (error: unknown) => error instanceof OutboxBodyChangedError && error.current === "- [x] a",
   );
-  const stored = loadOutbox(REPO, PR)!.entries.find((entry) => entry.id === comment.id)!;
+  const stored = loadOutbox(REPO, PR, stateDir())!.entries.find(
+    (entry) => entry.id === comment.id,
+  )!;
   assert.equal(stored.kind === "comment" && stored.comment.body, "- [x] a");
   assert.equal(
-    updateEntryBody(change, comment.id, "- [ ] a", undefined, undefined, "- [x] a"),
+    updateEntryBody(change, comment.id, "- [ ] a", stateDir(), undefined, "- [x] a"),
     true,
   );
 });

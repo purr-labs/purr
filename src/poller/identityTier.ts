@@ -31,8 +31,8 @@ export interface IdentityTierDeps {
   isDisposed: () => boolean;
   now: () => number;
   identityIntervalMs: number;
-  /** The account serving `ref` (undefined: no account at all), whose PRs are read in one group. */
-  accountOf: (ref: PrRef) => Account | null | undefined;
+  /** The account serving `ref`, whose PRs are read in one group. */
+  accountOf: (ref: PrRef) => Account | null;
   /** The budget of the identity serving `ref`. */
   budgetOf: (ref: PrRef) => PollerBudget | undefined;
   connectivity?: Pick<Connectivity, "isOnline">;

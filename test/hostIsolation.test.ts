@@ -23,6 +23,7 @@ import { builtLocator } from "./helpers/builtKeys.ts";
 import { githubKey } from "./helpers/changeKeys.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { builderGit } from "./helpers/fixtureGit.ts";
 import { answerReviews, answerRoutingByDefault, eventually } from "./helpers/multiAccountServer.ts";
 import {
   commitFile,
@@ -250,6 +251,22 @@ void test("on an Enterprise server, an unmark it refuses is owed in that host's 
     paths: ["file.txt"],
   });
   assert.equal(existsSync(join(s.stateDirectory, "octo__smoke__1.viewed.json")), false);
+});
+
+void test("on an Enterprise server, a repository read uses the working directory only as that host's clone", async (t) => {
+  const { s } = await enterpriseServer(t, "purr-ghe-cwd-");
+  const clone = initRepo(t, "purr-ghe-cwd-clone-");
+  const { oid } = commitFile(clone, "file.txt", "line1\n", "base");
+  const cwd = process.cwd();
+  process.chdir(clone);
+  t.after(() => process.chdir(cwd));
+  // Another repository than the served PR's: only the working directory can answer.
+  const read = async (host: string): Promise<number> => {
+    builderGit("remote", "set-url", "origin", `https://${host}/octo/elsewhere.git`);
+    return (await fetch(`${s.base}/api/repos/octo/elsewhere/commits/${oid}`)).status;
+  };
+  assert.equal(await read(GHE), 200);
+  assert.notEqual(await read(DOTCOM), 200);
 });
 
 void test("on an Enterprise server, Undo is offered and works", async (t) => {

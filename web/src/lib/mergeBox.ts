@@ -61,6 +61,7 @@ import {
   mergingInBackgroundSince,
   outOfDateDetail,
   outcomeUnknown,
+  outcomeUnknownServer,
   queueBehindDetail,
   queuedDetail,
   stackMergeButtonLabel,
@@ -430,13 +431,15 @@ export const operationNotices = (
       role: "alert",
     };
   }
+  const number = pr.number ?? unsettled.number;
   return {
     op: unsettled,
     tone: "warning",
-    text: outcomeUnknown(pr.number ?? unsettled.number),
+    text: unsettled.serverUnknown ? outcomeUnknownServer(number) : outcomeUnknown(number),
     lines: [],
     dismissible: true,
-    link: unsettled.url ?? pr.url ?? null,
+    // This PR may not be the one that merge was of, so neither page is offered as if it were.
+    link: unsettled.serverUnknown ? null : (unsettled.url ?? pr.url ?? null),
     role: "alert",
   };
 };

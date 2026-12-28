@@ -49,7 +49,12 @@ const fakeLocks = () => {
 
 void test("acquiring raises the stored epoch and serves the state read under the lock", async (t) => {
   withStateDir(t);
-  store.save("octo/smoke", 1, { ...store.load("octo/smoke", 1), epoch: 6, title: "on disk" });
+  store.save(
+    "octo/smoke",
+    1,
+    { ...store.load("octo/smoke", 1, "github.com"), epoch: 6, title: "on disk" },
+    "github.com",
+  );
   const owners = createPrOwners({
     tryLock: fakeLocks().tryLock,
     info: () => ({ port: 4100, cwd: "/w" }),
@@ -57,13 +62,15 @@ void test("acquiring raises the stored epoch and serves the state read under the
   const ledger = await owners.forHost("github.com").acquire("octo/smoke", 1);
   assert.equal(ledger.epoch, 7);
   assert.equal(ledger.state.title, "on disk");
-  assert.equal(store.load("octo/smoke", 1).epoch, 7, "persisted before serving");
+  assert.equal(store.load("octo/smoke", 1, "github.com").epoch, 7, "persisted before serving");
   assert.equal(
     await owners.forHost("github.com").acquire("octo/smoke", 1),
     ledger,
     "a held PR answers its ledger",
   );
-  const owner: unknown = JSON.parse(readFileSync(store.ownerFileFor("octo/smoke", 1), "utf8"));
+  const owner: unknown = JSON.parse(
+    readFileSync(store.ownerFileFor("octo/smoke", 1, "github.com"), "utf8"),
+  );
   assert.ok(typeof owner === "object" && owner !== null);
   assert.equal("port" in owner && owner.port, 4100);
   assert.equal("cwd" in owner && owner.cwd, "/w");
@@ -107,7 +114,7 @@ void test("past the budget the least recently used PR without a lease is release
   assert.deepEqual(released, ["o/r#2", "o/r#1"]);
   assert.equal(two.epoch, 2, "reopening raises the epoch");
   assert.throws(() => one.persist(), NotOwnerError, "a save by the released owner is refused");
-  assert.equal(store.load("o/r", 1).epoch, 1);
+  assert.equal(store.load("o/r", 1, "github.com").epoch, 1);
 });
 
 void test("a leased PR is never released; with no idle PR the open is refused", async (t) => {
@@ -286,7 +293,7 @@ void test("acquiring a state file from before lastInteractionAt keeps its recent
   const then = new Date("2025-01-01T00:00:00Z");
   utimesSync(file, then, then);
   await createPrOwners({ tryLock: fakeLocks().tryLock }).forHost("github.com").acquire("o/r", 1);
-  assert.equal(store.listSessions()[0]?.lastInteractionAt, then.toISOString());
+  assert.equal(store.listSessions("github.com")[0]?.lastInteractionAt, then.toISOString());
 });
 
 void test("opens racing at the budget fill it, and never more than it", async (t) => {
@@ -311,8 +318,8 @@ void test("a held PR's lock file, owner file, and state file are protected from 
   const dir = withStateDir(t);
   const owners = createPrOwners({ tryLock });
   await owners.forHost("github.com").acquire("octo/smoke", 1);
-  const lockPath = store.lockFileFor("octo/smoke", 1);
-  const ownerPath = store.ownerFileFor("octo/smoke", 1);
+  const lockPath = store.lockFileFor("octo/smoke", 1, "github.com");
+  const ownerPath = store.ownerFileFor("octo/smoke", 1, "github.com");
   const statePath = join(dir, "octo__smoke__1.json");
 
   assert.ok(existsSync(lockPath), "lock file must exist while owned");
@@ -396,9 +403,9 @@ void test("the same PR on two hosts is two locks, two files and two leases", asy
   assert.deepEqual([one.state.title, two.state.title], [undefined, "on ghe"]);
   assert.deepEqual(
     [...locks.taken].toSorted(),
-    [store.lockFileFor("o/r", 1), store.lockFileFor("o/r", 1, GHE)].toSorted(),
+    [store.lockFileFor("o/r", 1, "github.com"), store.lockFileFor("o/r", 1, GHE)].toSorted(),
   );
-  assert.ok(existsSync(store.ownerFileFor("o/r", 1)));
+  assert.ok(existsSync(store.ownerFileFor("o/r", 1, "github.com")));
   assert.ok(existsSync(store.ownerFileFor("o/r", 1, GHE)));
 
   owners.lease("w1", 1, [githubKey("o/r#1", GHE)]);
@@ -409,7 +416,7 @@ void test("the same PR on two hosts is two locks, two files and two leases", asy
   assert.equal(owners.holds(githubKey("o/r#1")), false);
   assert.equal(owners.holds(githubKey("o/r#1", GHE)), true);
   assert.equal(ghe.get("o/r", 1), two);
-  assert.ok(!existsSync(store.ownerFileFor("o/r", 1)));
+  assert.ok(!existsSync(store.ownerFileFor("o/r", 1, "github.com")));
   assert.ok(existsSync(store.ownerFileFor("o/r", 1, GHE)));
 });
 
