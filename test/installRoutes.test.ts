@@ -254,6 +254,12 @@ void test("activity: an active that is no locator is refused after the strip is 
   ]);
 });
 
+const activityOf = (payload: unknown): Record<string, PrActivityPayload> => {
+  assert.ok(typeof payload === "object" && payload !== null);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the route's own answer
+  return payload as Record<string, PrActivityPayload>;
+};
+
 const identitiesOf = (payload: unknown): PrIdentitiesPayload => {
   assert.ok(typeof payload === "object" && payload !== null && "identities" in payload);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the route's own answer
@@ -363,6 +369,40 @@ void test("identity: a host that fails is its own remote; the request fails only
 
   const both = install(t, { hosts: { [DOTCOM]: broken, [GHE]: broken } });
   await assert.rejects(both.ask("GET /api/prs/identity", { query }), /broken/);
+});
+
+void test("tab batches: a host that cannot say how it serves its PRs is left out, the other answered", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const broken: Partial<HostAnswers> = {
+    describe: () => {
+      throw new Error("broken");
+    },
+  };
+  const query = { prs: `${ON_DOTCOM},${ON_GHE}` };
+  for (const [bad, good, onGood] of [
+    [DOTCOM, GHE, ON_GHE],
+    [GHE, DOTCOM, ON_DOTCOM],
+  ] as const) {
+    logged.mock.resetCalls();
+    const both = { [DOTCOM]: {}, [GHE]: {}, [bad]: broken };
+    const { ask } = install(t, { hosts: both });
+    const observed = activityOf(await ask("GET /api/activity", { query }));
+    assert.deepEqual(Object.keys(observed), [onGood]);
+    assert.equal(observed[onGood]?.headOid, `head on ${good}`);
+    const answered = identitiesOf(await ask("GET /api/prs/identity", { query }));
+    assert.deepEqual(Object.keys(answered.identities), [onGood]);
+    assert.equal(answered.remote.status, "error");
+    assert.ok(answered.nextAttemptAt, "asked again soon");
+    assert.deepEqual(
+      logged.mock.calls.map(({ arguments: [, host] }) => host),
+      [bad, bad],
+    );
+  }
+  // The only host's failure is the request's.
+  const alone = install(t, { hosts: { [DOTCOM]: broken } });
+  for (const route of ["GET /api/activity", "GET /api/prs/identity"]) {
+    await assert.rejects(alone.ask(route, { query: { prs: ON_DOTCOM } }), /broken/, route);
+  }
 });
 
 void test("identity: a reference without a host goes to the only host, and to none of several", async (t) => {

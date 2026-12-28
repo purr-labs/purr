@@ -83,7 +83,10 @@ export interface PrOwnersOptions {
   info?: () => { port: number | null; cwd: string };
   /** After a ledger is closed and drained, before its lock closes: drop what holds it. */
   onRelease?: (ledger: Ledger, change: ChangeRef) => void;
-  /** After a ledger's lock is acquired and held: notified with the new ledger and its host. */
+  /**
+   * After a ledger's lock is acquired and held: notified with the new ledger and its host. The PR
+   * is owned by then, whatever fails here: a throw is logged and fails no acquisition.
+   */
   onAcquire?: (ledger: Ledger, host: string, change: ChangeRef) => void;
   /** Each ledger's operation registry bounds (defaults: `createOperationRegistry`'s). */
   operations?: OperationRegistryOptions;
@@ -154,7 +157,8 @@ export interface PrOwners {
   onRelease(listener: (ledger: Ledger, change: ChangeRef) => void): () => void;
   /**
    * Calls `listener` each time a lock is freshly acquired (never when an acquire answers a held
-   * ledger), with the PR's storage host; answers the unsubscribe.
+   * ledger), with the PR's storage host; answers the unsubscribe. One that throws is logged, and
+   * neither the acquisition nor another listener hears of it.
    */
   onAcquire(listener: (ledger: Ledger, host: string, change: ChangeRef) => void): () => void;
 }
@@ -311,6 +315,20 @@ export const createPrOwners = ({
   /** Set by `closeAll`: no acquisition lands after it. */
   let closed = false;
 
+  /** Runs `step` of a change that is held already: a failure is logged, and it stays held. */
+  const whileHeld = (change: ChangeRef, what: string, step: () => void): void => {
+    try {
+      step();
+    } catch (error) {
+      try {
+        console.error(`purr: ${what} of ${changeName(change)} failed`, error);
+      } catch {
+        // Not even a log that cannot be written may undo what is held.
+      }
+    }
+  };
+
+  /** Throws when it can't be written: a refused second instance then names no owner. */
   const writeOwner = (files: ChangeFiles): void => {
     const { cwd, port: infoPort } = info();
     const owner: OwnerInfo = {
@@ -327,10 +345,11 @@ export const createPrOwners = ({
       writeNewFile(temp, JSON.stringify(owner));
       made = true;
       renameSync(temp, file);
-    } catch {
-      // Best effort: a refused second instance then names no owner. Only a file made here is
-      // removed: whatever else stood at the temporary path is left as it was.
+    } catch (error) {
+      // Only a file made here is removed: whatever else stood at the temporary path is left as
+      // it was.
       if (made) rmSync(temp, { force: true });
+      throw error;
     }
   };
 
@@ -397,7 +416,7 @@ export const createPrOwners = ({
           .toSorted(([, a], [, b]) => a.lastUsed - b.lastUsed)[0];
         if (!victim) {
           throw new OwnerBudgetError(
-            `purr has ${budget} PRs open across your purr windows; close a tab and try again`,
+            `purr has ${budget} PRs open across your purr windows; close a tab and try again. If that doesn't help, restart purr`,
           );
         }
         const [key, { change }] = victim;
@@ -457,14 +476,15 @@ export const createPrOwners = ({
       lock.close();
       throw new NotOwnerError(change);
     }
+    let ledger: Ledger;
+    let lastUsed = now();
     try {
       const state = files.load();
       files.stampInteraction(state);
       const epoch = (state.epoch ?? 0) + 1;
       state.epoch = epoch;
       files.save(state);
-      let lastUsed = now();
-      const ledger = createLedger({
+      ledger = createLedger({
         change,
         repo,
         number: change.kind === "github" ? change.ref.number : change.number,
@@ -480,16 +500,18 @@ export const createPrOwners = ({
       });
       await prepare?.(ledger);
       if (closed) throw new NotOwnerError(change);
-      held.set(key, { ledger, lock, lastUsed, change, files });
-      onHeld();
-      writeOwner(files);
-      onAcquire?.(ledger, host, change);
-      for (const listener of acquireListeners) listener(ledger, host, change);
-      return ledger;
     } catch (error) {
       lock.close();
       throw error;
     }
+    // From here on the ledger is served, so its lock stays: nothing below fails the acquisition.
+    held.set(key, { ledger, lock, lastUsed, change, files });
+    onHeld();
+    whileHeld(change, "recording the owner", () => writeOwner(files));
+    for (const listener of [...(onAcquire ? [onAcquire] : []), ...acquireListeners]) {
+      whileHeld(change, "following the acquisition", () => listener(ledger, host, change));
+    }
+    return ledger;
   };
 
   /** The ledger for `target`, held or being acquired, or acquired now. */
@@ -635,7 +657,9 @@ export const createPrOwners = ({
     onAcquire: addAcquireListener,
     setPort: (p) => {
       port = p;
-      for (const h of held.values()) writeOwner(h.files);
+      for (const { change, files } of held.values()) {
+        whileHeld(change, "recording the owner", () => writeOwner(files));
+      }
     },
   };
 };

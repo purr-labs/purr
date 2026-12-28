@@ -18,7 +18,7 @@ import { correspondenceService } from "./correspondenceService.ts";
 import * as diffSearch from "./diffSearch.ts";
 import { publishFormattingUpdated } from "./events.ts";
 import * as git from "./git.ts";
-import { repoGitDir } from "./hostStorage.ts";
+import { repoGitDir } from "./cloneLayout.ts";
 import { MIME, requestSignal, sendJson, sendUntrustedBytes } from "./http.ts";
 import { lineBefore } from "./lineHistory.ts";
 import type { ProducerSession } from "./lineHistoryProducer.ts";

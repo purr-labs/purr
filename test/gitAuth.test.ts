@@ -35,6 +35,8 @@ import { createFetchQueue } from "../src/fetchQueue.ts";
 import { AccountChangedError } from "../src/account/account.ts";
 import { testLedger } from "./helpers/ledger.ts";
 import { withEnv } from "./helpers/env.ts";
+import { recordGitSpawns } from "./helpers/gitSpawnLog.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import { createScopeDeps, ensureScope } from "../src/scopeResolver.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -579,6 +581,35 @@ void test("URL with userinfo is refused before spawn", async (t) => {
 
 /* ------------------------------------------------------------------ Two-stage rewrite tests */
 
+void test("a reader's clone is fetched with the account's token, with the default port spelled or not", async (t) => {
+  // Nothing leaves this machine: git refuses every transport but a local one.
+  withEnv(t, { GIT_ALLOW_PROTOCOL: "file" });
+  for (const [host, origin, withToken] of [
+    ["ghe.example:443", "https://ghe.example/owner/repo.git", true],
+    ["ghe.example", "https://ghe.example:443/owner/repo", true],
+    ["ghe.example:443", "https://ghe.example:443/owner/repo.git", true],
+    ["ghe.example:8443", "https://ghe.example/owner/repo.git", false],
+    ["ghe.example", "https://ghe.example:8443/owner/repo.git", false],
+  ] as const) {
+    const dir = tmpDir(t, "purr-default-port-");
+    execFileSync("git", ["init", "-q", dir]);
+    execFileSync("git", ["-C", dir, "remote", "add", "origin", origin]);
+    const account = fakeAccount({ host, token: "token_port" });
+    // oxlint-disable-next-line no-await-in-loop -- one clone at a time
+    await account.ready;
+    const scope = createDisposerScope();
+    t.after(() => scope.dispose());
+    const spawned = recordGitSpawns(t);
+    const pr = { number: 1, baseRefName: "main", commits: [{ oid: "d".repeat(40) }] };
+    // oxlint-disable-next-line no-await-in-loop -- one clone at a time
+    await fetchPullRequest(pr, { dir, managed: false, account, scope }).catch(() => {});
+    const fetches = spawned.filter((args) => / fetch /.test(args));
+    assert.ok(fetches.length > 0, "it tried to fetch");
+    const authenticated = fetches.every((args) => args.includes("credential.https://ghe.example"));
+    assert.equal(authenticated, withToken, `${origin} for ${host}`);
+  }
+});
+
 void test("two-stage rewrite: Defense 1 (ls-remote --get-url check) via product fetch path sends no token", async (t) => {
   const dir = makeTempDir("def1-product-test");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -823,6 +854,22 @@ void test("user clone with local credential.* or http.*extraheader keys gets no 
 });
 
 /* ------------------------------------------------------------------ normalizeCacheClone tests */
+
+void test("normalizeCacheClone: `:443` is no port, `:8443` is another server's", async (t) => {
+  for (const [host, origin, expected] of [
+    ["ghe.example:443", "git@ghe.example:owner/repo.git", "https://ghe.example:443/owner/repo.git"],
+    ["ghe.example", "https://ghe.example:443/owner/repo", "https://ghe.example/owner/repo.git"],
+    ["ghe.example:8443", "git@ghe.example:owner/repo.git", "git@ghe.example:owner/repo.git"],
+  ] as const) {
+    const dir = tmpDir(t, "purr-norm-port-");
+    execFileSync("git", ["init", "-q", "--bare", dir]);
+    execFileSync("git", ["-C", dir, "config", "remote.origin.url", origin]);
+    // oxlint-disable-next-line no-await-in-loop -- one clone at a time
+    await normalizeCacheClone(dir, host, "owner/repo");
+    const now = execFileSync("git", ["-C", dir, "config", "remote.origin.url"]).toString().trim();
+    assert.equal(now, expected);
+  }
+});
 
 void test("normalizeCacheClone: SSH-origin cache clone normalized, other-host clone untouched", async (t) => {
   const dir = makeTempDir("norm-clone-test");

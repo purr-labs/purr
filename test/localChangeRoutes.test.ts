@@ -350,7 +350,7 @@ const world = async (
   const shared = {
     port: 0,
     open: false,
-    github: r.gh.github,
+    github: { ...r.gh.github, account: r.account },
     connectivity: r.gh.connectivity,
     account: r.account,
     providers: providersOf(r.providers),
@@ -661,7 +661,7 @@ void test("the terminal's status opens a registered local change through its pro
   const owners = createPrOwners();
   t.after(() => owners.closeAll());
   const deps = {
-    github: r.gh.github,
+    github: { ...r.gh.github, account: r.account },
     connectivity: r.gh.connectivity,
     account: r.account,
     youLogins: () => undefined,
@@ -1153,7 +1153,7 @@ void test("a local tab another purr owns is left out of the tab batches, and eve
     initial: null,
     port: 0,
     open: false,
-    github: w.gh.github,
+    github: { ...w.gh.github, account: w.account },
     connectivity: w.gh.connectivity,
     account: w.account,
     providers: w.providers,

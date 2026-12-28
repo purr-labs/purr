@@ -14,7 +14,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, readdir, rename, rm, unlink } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 
-import { normalizeHost } from "./account/hostProfile.ts";
+import { isSameServer, normalizeHost } from "./account/hostProfile.ts";
 import { hostStateDir } from "./hostStorage.ts";
 import { mergeOpDir } from "./prFiles.ts";
 import { refFromLegacyKey, type PrKeyRef } from "./providers/github/prKeys.ts";
@@ -150,7 +150,9 @@ export const hostOfClaim = ({ host, startedBy, prUrl }: MergeOpClaim): string | 
   if (named !== null) return named;
   const starter = hostFrom(() => startedBy?.host);
   const page = hostFrom(() => (prUrl === undefined ? undefined : new URL(prUrl).host));
-  return starter === null || page === null || starter === page ? (starter ?? page) : null;
+  return starter === null || page === null || isSameServer(starter, page)
+    ? (starter ?? page)
+    : null;
 };
 
 const OP_ID_PATTERN = /^[0-9a-f]{32}$/;
@@ -198,7 +200,7 @@ export const createMergeOpStore = (
   const roots = ownRoot === sharedRoot ? [sharedRoot] : [ownRoot, sharedRoot];
   const isAnotherHosts = (claim: MergeOpClaim): boolean => {
     const host = hostOfClaim(claim);
-    return host !== null && host !== storeHost;
+    return host !== null && !isSameServer(host, storeHost);
   };
   // Writer identity: pid plus a random per-instance tag, so two stores in one
   // process, or a reused pid after a restart, never pick the same file name.

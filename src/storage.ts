@@ -40,6 +40,7 @@ import {
   containsOtherClone,
   isCloneSlot,
   isInReadersClone,
+  isReadersClone,
   isWhereItsPathSays,
   placesOnDisk,
   type CloneId,
@@ -421,6 +422,9 @@ export type EvictReason = "idle" | "over-cap" | "all";
  */
 export type KeepReason = "protected" | "grace" | "holds-clone" | "under-cap";
 
+/** Whether a path is one that must not be deleted now. */
+type Protection = (path: string) => boolean;
+
 /**
  * Whether a path is one of `protectedDirs`, by any name. On a case-preserving-
  * but-insensitive filesystem (macOS's default APFS, Windows), two
@@ -428,9 +432,10 @@ export type KeepReason = "protected" | "grace" | "holds-clone" | "under-cap";
  * directory, and a link can give a directory a second name anywhere. So both
  * the paths as given and where they really lead are compared, without case.
  * That can only make a candidate MORE protected than a naive check would,
- * never less — the safe direction for anything upstream of a deletion.
+ * never less — the safe direction for anything upstream of a deletion. Each of `protectedDirs` is
+ * looked up on disk here, once, and the path when it is asked about: a run builds this once.
  */
-const protectionBy = (protectedDirs: ReadonlySet<string>): ((path: string) => boolean) => {
+const protectionBy = (protectedDirs: ReadonlySet<string>): Protection => {
   const namesOf = (path: string): string[] =>
     [path, canonicalPath(path)].map((name) => name.toLowerCase());
   const names = new Set([...protectedDirs].flatMap(namesOf));
@@ -651,15 +656,18 @@ const overlapsStateDir = (
  * it outside the clone roots (`overlapsStateDir`), and not hold another clone. Throws
  * otherwise, BEFORE any rename: this is the invariant the "never touches a
  * precious file" test (test/storage.test.ts) pins. The answer is about this moment, so nothing
- * may be awaited between it and the rename.
+ * may be awaited between it and the rename. A run over many clones passes the `protectionBy` it
+ * built once.
  */
 export const assertEvictable = (
   path: string,
-  protectedDirs: ReadonlySet<string>,
+  protectedDirs: ReadonlySet<string> | Protection,
   deps: AssertDeps = defaultAssertDeps,
   stateDeps: AssertStateDeps = defaultAssertStateDeps,
 ): void => {
-  if (protectionBy(protectedDirs)(path)) {
+  const isProtected =
+    typeof protectedDirs === "function" ? protectedDirs : protectionBy(protectedDirs);
+  if (isProtected(path)) {
     throw new NotEvictableError(`not evictable — a live or opening session holds it: ${path}`);
   }
   let isSymlink: boolean;
@@ -703,7 +711,7 @@ export interface ApplyDeps {
   rename: (from: string, to: string) => void;
   rm: (dir: string) => void;
   now: () => number;
-  assertEvictable: (path: string, protectedDirs: ReadonlySet<string>) => void;
+  assertEvictable: (path: string, isProtected: Protection) => void;
   saveLastRun: (run: LastRun) => void;
   saveLastSweepAt: (at: string) => void;
 }
@@ -773,9 +781,10 @@ export const applyPlan = (
   const evicted: EvictionItem[] = [];
   const failed: GcFailure[] = [];
   let freedBytes = 0;
+  const isProtected = protectionBy(protectedDirs);
   for (const item of plan.evict) {
     try {
-      deps.assertEvictable(item.dir, protectedDirs);
+      deps.assertEvictable(item.dir, isProtected);
       const staging = join(
         dirname(item.dir),
         `${EVICTING_PREFIX}${basename(item.dir)}-${randomUUID()}`,
@@ -815,6 +824,21 @@ const defaultReapDeps: ReapDeps = {
 };
 
 /**
+ * Throws unless the leftover `dir` may be removed, by what `assertEvictable` asks of a clone. Only
+ * its shape is not asked: the removal that was cut short may have begun with that. Its name alone
+ * proves little, for an older purr renamed a clone without asking what was inside it, and a
+ * repository can be named like one.
+ */
+const assertReapable = (dir: string, isProtected: Protection): void => {
+  if (isProtected(dir)) throw new Error(`a live or opening session holds it: ${dir}`);
+  if (overlapsStateDir(realpathSync(dir), defaultAssertStateDeps, realpathSync)) {
+    throw new Error(`it overlaps the state dir: ${dir}`);
+  }
+  if (isReadersClone(dir)) throw new Error(`it is the reader's: ${dir}`);
+  if (containsOtherClone(dir)) throw new Error(`it may contain another clone: ${dir}`);
+};
+
+/**
  * Removes any `.evicting-*` directory left behind by a crash mid-eviction
  * (§2.4) — `applyPlan` itself never leaves one under normal operation
  * (rename then `rm`, synchronously in sequence), but a process killed
@@ -831,14 +855,17 @@ const defaultReapDeps: ReapDeps = {
  * failure: a leftover is already-evicted debris, not a live repo still
  * occupying its slot.
  *
- * A leftover that may hold another clone is reported the same way and stays: an older purr
- * renamed a clone without asking what was inside it.
+ * A leftover `assertReapable` refuses is reported the same way and stays.
  */
-export const reapEvicting = (deps: ReapDeps = defaultReapDeps): GcFailure[] => {
+export const reapEvicting = (
+  protectedDirs: ReadonlySet<string>,
+  deps: ReapDeps = defaultReapDeps,
+): GcFailure[] => {
   const failed: GcFailure[] = [];
+  const isProtected = protectionBy(protectedDirs);
   for (const { dir, id } of placesOnDisk().filter(isLeftover)) {
     try {
-      if (containsOtherClone(dir)) throw new Error(`it may contain another clone: ${dir}`);
+      assertReapable(dir, isProtected);
       deps.rm(dir);
     } catch (error) {
       failed.push({ repo: repoNameOf(entryNames(id)), error: errorMessage(error), reason: "reap" });
@@ -1152,9 +1179,10 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
   };
 
   /**
-   * The first user that knows this clone's host answers; one that fails is passed over. Null when
-   * none does, or when the clone is gone: a row is up to a minute old, and one that vanished must
-   * not cost the others.
+   * The first user that knows this clone's host answers. One that fails is passed over, so it costs
+   * the others nothing. With no others the failure is the answer: a row can't say that its history
+   * is unknown, and must not pass for a whole one. Null when none knows, or when the clone is
+   * gone: a row is up to a minute old, and one that vanished must not cost the others.
    */
   const cloneStateOf = async (dir: string, id: CloneId): Promise<ClonePayload | null> => {
     for (const user of users) {
@@ -1163,6 +1191,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
         if (state) return await state;
       } catch (error) {
         if (error instanceof RepoMissingError) return null;
+        if (users.size === 1) throw error;
         console.error(
           `purr: ${user.host} does not know the history of ${dir}: ${errorMessage(error)}`,
         );
@@ -1263,14 +1292,14 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
     // Asked first, so that a user that cannot answer now stops the run before it deletes anything.
     // One that answers here and throws below still saves every clone, but the leftovers of earlier
     // evictions, and Viewed records with no review state, may be gone by then.
-    getProtectedDirs();
+    const inUse = getProtectedDirs();
     // Crash debris from a previous run, cleaned up before anything else so
     // a stray leftover never lingers just because nobody happened to call
-    // this directly. `reapEvicting` isolates each leftover itself (N1) —
+    // this directly; a dry run leaves it. `reapEvicting` isolates each leftover itself (N1) —
     // an unreapable one (permissions, still busy) is reported in `failed`
     // below, not thrown, so it can never block planning/evicting every
     // OTHER repo in the cache.
-    const reapFailed = reapEvicting();
+    const reapFailed = gcOptions.dryRun ? [] : reapEvicting(inUse);
     if (!gcOptions.dryRun) await sweepOrphanViewedRecords();
     const inventory = scanCache();
     const protectedDirs = getProtectedDirs();

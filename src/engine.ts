@@ -216,8 +216,8 @@ import {
   realDelay,
 } from "./mergeService.ts";
 import * as store from "./state.ts";
-import { storageRoot, isManagedCloneDir } from "./hostStorage.ts";
-import { cloneDirFor, clonePlaces } from "./cloneLayout.ts";
+import { storageRoot } from "./hostStorage.ts";
+import { cloneDirFor, clonePlaces, isManagedCloneDir } from "./cloneLayout.ts";
 import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
@@ -2274,6 +2274,12 @@ export const createEngine = async (
   if (explicitIdentities && explicitIdentities.default.account !== account) {
     throw new Error("identity contexts must be built over the server's account");
   }
+  // Else one host's PR would be read from the other's, under this one's name.
+  for (const client of [unadmittedRootGithub, explicitIdentities?.default.github]) {
+    if (client && client.account !== account) {
+      throw new Error(`the engine of ${host}: its client must read as its own account`);
+    }
+  }
   /** What lives as long as the engine: disposed by its `close`, never by the server's own scope. */
   const engineScope = createDisposerScope();
   if (unadmittedRootGithub.scope) {
@@ -4142,7 +4148,7 @@ export const createEngine = async (
     if (pendingResolution !== null && pendingResolution.generation === curGen) {
       return pendingResolution.promise;
     }
-    if (pendingLaunchTarget === null || account.state().kind !== "signed-in") {
+    if (stopped || pendingLaunchTarget === null || account.state().kind !== "signed-in") {
       return null;
     }
     const targetToResolve = pendingLaunchTarget;
@@ -4153,7 +4159,7 @@ export const createEngine = async (
           origin: hostProfile.web,
           capabilities: hostCapabilities(),
         });
-        if (account.generation() !== curGen || account.state().kind !== "signed-in") {
+        if (stopped || account.generation() !== curGen || account.state().kind !== "signed-in") {
           return null;
         }
         if (resolved) {
@@ -4168,7 +4174,9 @@ export const createEngine = async (
                 undefined,
                 census().severalActing ? { route: {} } : undefined,
               );
+              if (stopped) return;
               const entry = await sessions.open(resolved, boundDepsOf(ctx));
+              if (stopped) return;
               seedFingerprints(resolved, entry.session);
               startCarryOver(resolved, entry.session);
             } finally {
@@ -6954,11 +6962,13 @@ export const createEngine = async (
     launchError = error;
     const session = initial ? await openInitialOnGitHub(initial) : null;
 
-    account.onChange(() => {
-      if (account.state().kind === "signed-in" && pendingLaunchTarget !== null) {
-        void startPendingResolution();
-      }
-    });
+    engineScope.add(
+      account.onChange(() => {
+        if (account.state().kind === "signed-in" && pendingLaunchTarget !== null) {
+          void startPendingResolution();
+        }
+      }),
+    );
 
     if (pendingLaunchTarget !== null) {
       void startPendingResolution();
@@ -7980,6 +7990,8 @@ export const createEngine = async (
     }
   };
   let unsubscribeReplay = (): void => {};
+  /** Set by `stop`, which `close` runs too: nothing new is opened, though requests may still end. */
+  let stopped = false;
   let closed = false;
 
   /** What runs only once the launch's PR has been opened: replay, then the reach refresh. */
@@ -8078,13 +8090,15 @@ export const createEngine = async (
     for (const error of others) console.error("purr: %s could not end all it holds", host, error);
     throw first;
   };
-  const stop = (): void =>
+  const stop = (): void => {
+    stopped = true;
     endAll([
       () => poller.stop(),
       () => reachController?.dispose(),
       () => deviceFlow.dispose(),
       () => inFlightReviewRefreshes.clear(),
     ]);
+  };
   // Never leak debounced viewed-sync timers or stale cache maps past the server
   // they were started for (tests close and discard many servers over a run).
   const close = (): void => {

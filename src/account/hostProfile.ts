@@ -1,4 +1,4 @@
-import { isTenantHost } from "@purr/github-refs";
+import { canonicalWebOrigin, isTenantHost } from "@purr/github-refs";
 
 export type HostProfile = {
   host: string;
@@ -35,6 +35,18 @@ export const validateHost = (raw: string): string => {
  * destination a token is authorized for (spec §4.2).
  */
 export const normalizeHost = (raw: string): string => validateHost(raw);
+
+/**
+ * Whether two host names, as `normalizeHost` spells them, are one server's: `corp.example` and
+ * `corp.example:443` have one web origin, `corp.example:8443` another. The one rule for which
+ * server a remote, a page or an engine is on. What is stored is keyed by the name as it is.
+ */
+export const isSameServer = (a: string, b: string): boolean => {
+  if (a === b) return true;
+  if (!isValidHost(a) || !isValidHost(b)) return false;
+  const origin = canonicalWebOrigin(`https://${a}`);
+  return origin !== null && origin === canonicalWebOrigin(`https://${b}`);
+};
 
 // Based on GitHub CLI (cli/cli internal/ghinstance/host.go, v2.67.0).
 // The one-label tenant rule (parts.length === 3) is purr's deliberate tightening of

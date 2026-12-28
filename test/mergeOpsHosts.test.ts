@@ -243,6 +243,13 @@ void test("whose record it is", () => {
     ["both, the same", { ...startedOn(GHE), prUrl: page(GHE) }, GHE],
     ["both, one host in two spellings", { ...startedOn("GHE.Example"), prUrl: page(GHE) }, GHE],
     ["both, different", { ...startedOn(GHE), prUrl: page("github.com") }, null],
+    // A URL names no default port, whatever the account does; the starter's spelling is the account's.
+    [
+      "both, one with the default port",
+      { ...startedOn(`${GHE}:443`), prUrl: page(`${GHE}:443`) },
+      `${GHE}:443`,
+    ],
+    ["both, on two ports", { ...startedOn(`${GHE}:8443`), prUrl: page(GHE) }, null],
     ["neither", {}, null],
     ["a page that is no URL", { prUrl: "not a url" }, null],
     ["a page that is no URL, and a starter", { ...startedOn(GHE), prUrl: "not a url" }, GHE],
@@ -259,6 +266,29 @@ void test("whose record it is", () => {
   ];
   for (const [name, fields, host] of cases) {
     assert.equal(hostOfClaim(claim(fields)), host, name);
+  }
+});
+
+void test("an old record is its server's, whether the account spells the default port or not", async (t) => {
+  const { shared, storeOf } = scratch(t);
+  const [page, starter, both] = [opIdOf("a"), opIdOf("b"), opIdOf("c")];
+  const prUrl = `https://${GHE}/octo/smoke/pull/1`;
+  put(shared, page, { "claim.json": claim({ prUrl }) });
+  put(shared, starter, { "claim.json": claim(startedOn(GHE)) });
+  put(shared, both, { "claim.json": claim({ ...startedOn(`${GHE}:443`), prUrl }) });
+  for (const [host, seen] of [
+    [GHE, [page, starter, both]],
+    [`${GHE}:443`, [page, starter, both]],
+    [`${GHE}:8443`, []],
+    ["github.com", []],
+  ] as const) {
+    // oxlint-disable-next-line no-await-in-loop -- one store at a time
+    const ops = await storeOf(host).list(PR);
+    assert.deepEqual(ops.map(({ opId }) => opId).toSorted(), seen, host);
+    assert.ok(
+      ops.every(({ hostKnown }) => hostKnown),
+      host,
+    );
   }
 });
 

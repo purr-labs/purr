@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 
 import { normalizeHost, validateHost } from "./account/hostProfile.ts";
-import { canonicalPath } from "./canonicalPath.ts";
 
 export type StorageKind = "state" | "cache" | "repos";
 
@@ -115,30 +114,3 @@ const isInsideRoot = (root: string, real: string): boolean => {
 /** Whether the canonical `real` is strictly inside one of `cloneRoots()`. */
 export const isInsideCloneRoot = (real: string): boolean =>
   Object.values(cloneRoots()).some((root) => isInsideRoot(root, real));
-
-/**
- * Whether `dir` is a clone purr itself created — i.e. it resolves to
- * something under one of `cloneRoots()` and matches purr's bare clone shape.
- * A cwd clone, a saved `repoPath`, and a cache slot the user symlinked to their
- * own clone all answer false.
- */
-export const isManagedCloneDir = (dir: string): boolean => {
-  try {
-    if (lstatSync(dir).isSymbolicLink()) return false;
-    const real = realpathSync(dir);
-    return isInsideCloneRoot(real) && isPurrBareClone(real);
-  } catch {
-    // Either doesn't exist yet — in which case nothing purr owns is there.
-    return false;
-  }
-};
-
-/**
- * Where git runs for a repository directory purr selected. A clone purr created keeps the
- * path its fetch and deepen lanes are keyed by; any other (the working directory, a saved
- * path, a cache slot under a symlinked directory) is carried canonical, so the git launcher
- * classifies it by where it really is, from its first probe on. Ownership and removal
- * decisions keep the path as selected (`isManagedCloneDir`'s `lstat`).
- */
-export const repoGitDir = (selected: string): string =>
-  isManagedCloneDir(selected) ? selected : canonicalPath(selected);

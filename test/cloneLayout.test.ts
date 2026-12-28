@@ -21,11 +21,11 @@ import {
   clonePlaces,
   containsOtherClone,
   isCloneSlot,
+  isManagedCloneDir,
   isWhereItsPathSays,
   placesOnDisk,
   type CloneId,
 } from "../src/cloneLayout.ts";
-import { isManagedCloneDir } from "../src/hostStorage.ts";
 import {
   cacheCloneAt,
   resolveRepoDir,
@@ -149,6 +149,40 @@ void test("names that cannot overlap keep today's paths", async (t) => {
   assert.equal(cloneDirFor(smoke), slot, "the reader's clone in the slot");
   await assert.rejects(() => openClone(smoke), UnmanagedCloneError);
   assert.ok(existsSync(join(slot, "fixture", "HEAD")));
+});
+
+void test("a bare repository inside the reader's clone is none of purr's", (t) => {
+  const cache = useCache(t);
+  const alias = join(cache, "..", "alias");
+  symlinkSync(cache, alias);
+  const inReaders = (reader: string, bare: string): boolean[] => {
+    mkdirSync(join(cache, reader, ".git"), { recursive: true });
+    makeBareSlot(join(cache, bare));
+    return [cache, alias].map((root) => isManagedCloneDir(join(root, bare)));
+  };
+  for (const [reader, bare] of [
+    ["repos/ghe.example", "repos/ghe.example/octo/smoke"],
+    ["repos/ghe.example/octo", "repos/ghe.example/octo/tools"],
+    ["repos/octo/own", "repos/octo/own/fixture"],
+    ["repos/octo/own", "repos/octo/own/test/fixture"],
+    ["_clones/corp/octo/own", "_clones/corp/octo/own/fixture"],
+  ] as const) {
+    assert.deepEqual(inReaders(reader, bare), [false, false], bare);
+  }
+  // Only an owner's directory is above a clone of github.com.
+  assert.deepEqual(inReaders("repos/octo", "repos/octo/smoke"), [true, true]);
+});
+
+void test("the .git of a repository the reader made in the cache is not purr's, nor replaced", async (t) => {
+  const cache = useCache(t);
+  for (const reader of ["repos/octo", "_clones/github.com/octo"]) {
+    const dir = makeBareSlot(join(cache, reader, ".git"));
+    writeFileSync(join(dir, "mine"), "");
+    assert.equal(cloneIdAt(dir), null, reader);
+    assert.equal(isManagedCloneDir(dir), false, reader);
+    await openClone(github("octo", ".git"), { [dir]: "me/mine" }).catch(() => {});
+    assert.ok(existsSync(join(dir, "mine")), reader);
+  }
 });
 
 void test("corp/tools on github.com and tools/cli on corp never nest, in either order", async (t) => {
@@ -380,6 +414,39 @@ void test("every slot is found under both roots, and nothing inside a clone or b
   );
   assert.equal(containsOtherClone(smoke.dir), false, "a clone's own directories are not clones");
   assert.equal(containsOtherClone(join(cache, "repos", "octo", "linked")), false);
+});
+
+void test("a clone with a repository right inside it is not replaced, wherever it is", async (t) => {
+  const smoke = github("octo", "smoke");
+  const enterprise: CloneId = { host: "ghe.example", owner: "octo", repo: "smoke" };
+  const intranet: CloneId = { host: "corp", owner: "octo", repo: "smoke" };
+  for (const [id, place] of [
+    [smoke, "usual"],
+    [smoke, "separate"],
+    [enterprise, "usual"],
+    [intranet, "separate"],
+  ] as const) {
+    for (const inside of ["work/.git", "fixture/objects", "hooks/.git"]) {
+      useCache(t);
+      const { [place]: dir, separate } = clonePlaces(id);
+      makeBareSlot(dir);
+      assert.equal(containsOtherClone(dir), false);
+      mkdirSync(join(dir, inside), { recursive: true });
+      if (inside === "fixture/objects") makeBareSlot(join(dir, "fixture"));
+      const label = `${dir} ${inside}`;
+      assert.equal(containsOtherClone(dir), true, label);
+      const opened = openClone(id, { [dir]: "octo/renamed" });
+      if (dir === separate) await assert.rejects(opened, UnmanagedCloneError, label);
+      else assert.deepEqual(await opened, { dir: separate, cloned: [separate], removed: [] });
+      assert.ok(existsSync(join(dir, inside)), label);
+      // Removing a link leaves what it leads to.
+      rmSync(join(dir, inside.split("/")[0]!), { recursive: true });
+      const own = join(dir, "..", "..", "own");
+      mkdirSync(join(own, ".git"), { recursive: true });
+      symlinkSync(own, join(dir, "work"));
+      assert.equal(containsOtherClone(dir), false, label);
+    }
+  }
 });
 
 void test("a clone root may itself be a link: its clones are found, and nested ones still seen", (t) => {

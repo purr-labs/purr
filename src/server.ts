@@ -675,6 +675,10 @@ export const startServerWith = async ({
 
   /** What the server has once lives in this scope; what is one host's, in its engine's own. */
   const serverScope = createDisposerScope();
+  // A start that fails gives the caller no server to close: what is in here ends with it, and
+  // what the caller gave does not.
+  using unlessStarted = new DisposableStack();
+  unlessStarted.defer(() => serverScope.dispose());
   mkdirSync(store.stateDir(), { recursive: true });
   loadWhitespaceMode();
 
@@ -705,6 +709,7 @@ export const startServerWith = async ({
     (change.kind === "local" ? providerDependencyInsight.get(change.provider) : undefined) ??
     dependencyInsight;
   const eventBroker = explicitEventBroker ?? new EventBroker();
+  if (!explicitEventBroker) unlessStarted.defer(() => eventBroker.close());
   // Publish through THIS server's broker rather than the module-level fan-out, so an
   // event never reaches a different server's clients. Several servers share one process
   // in the test suite, and cross-server bleed there is a debugging tax we have already paid.
@@ -1209,7 +1214,14 @@ export const startServerWith = async ({
   if (storage) server.on("close", () => storage.dispose());
   server.on("close", () => void moveService.terminate());
   server.on("close", () => void highlightService.stop());
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  unlessStarted.move();
   askEach(hosts, "follow its unsettled merges", (engine) => engine.listening());
   const serverAddress = server.address();
   if (serverAddress === null || typeof serverAddress === "string") {

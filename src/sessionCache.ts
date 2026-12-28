@@ -36,7 +36,7 @@ import type { GitHubSession } from "./review.ts";
 import type { SessionOwner } from "./cache.ts";
 import { AccountChangedError, SignedOutError, type Account } from "./account/account.ts";
 import { cacheDir, type PrRef } from "./sessions.ts";
-import { isManagedCloneDir, repoGitDir } from "./hostStorage.ts";
+import { isManagedCloneDir, repoGitDir } from "./cloneLayout.ts";
 import type { Ledger } from "./ledger.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
 import { githubSavedPullRequest, githubSessionChange } from "./providers/github/operations.ts";

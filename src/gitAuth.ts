@@ -2,6 +2,7 @@ import { mkdtempSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Lease } from "./account/account.ts";
+import { isSameServer } from "./account/hostProfile.ts";
 import { defaultGitRunner, createGitRunner, githubGitDir, type GitRunner, gitEnv } from "./git.ts";
 import { isInsideLocalNamespace } from "./providers/local/namespace.ts";
 import { parseRepoUrl, defaultSshHostOf } from "./repoResolve.ts";
@@ -249,7 +250,7 @@ export const normalizeCacheClone = async (
   const parsed = await parseRepoUrl(origin, sshHostOf, host);
   if (!parsed) return;
 
-  if (parsed.host.toLowerCase() !== host.toLowerCase()) {
+  if (!isSameServer(parsed.host, host)) {
     return;
   }
 

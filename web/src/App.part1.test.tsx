@@ -1355,7 +1355,8 @@ describe("an unreachable GitHub never destroys the tab strip", () => {
   });
 
   it("no room for another PR keeps the tab and says so, not that GitHub is unreachable", async () => {
-    const message = "purr has 32 PRs open across your purr windows; close a tab and try again";
+    const message =
+      "purr has 32 PRs open across your purr windows; close a tab and try again. If that doesn't help, restart purr";
     vi.stubGlobal(
       "fetch",
       vi.fn(() => Promise.resolve(ownershipResponse(503, "owner_budget", message))),

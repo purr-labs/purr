@@ -362,6 +362,12 @@ export const initShallowClone = (fixture: ScratchRemote, dir: string): string =>
   return dir;
 };
 
+/** Makes `dir` a bare clone of github.com's `repo` with nothing fetched yet. */
+export const initEmptyClone = (dir: string, repo: string): void => {
+  execFileSync("git", ["init", "-q", "--bare", dir]);
+  scratchGit(dir, "remote", "add", "origin", `https://github.com/${repo}.git`);
+};
+
 export interface PrJsonOverrides {
   commits?: { oid: string }[];
   headRefOid?: string;

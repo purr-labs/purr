@@ -239,6 +239,21 @@ void test("another PR's version, and one its key doesn't own, answer not-held wh
   assert.deepEqual(loaded, found);
 });
 
+void test("a version held of a PR on one host is not found on the PR of that name on another", async (t) => {
+  const service = serviceOf(t);
+  const mine = art("1", "needle");
+  const namesake = githubKey("octo/smoke#1", "ghe.example.com");
+  await service.newest(opsOf([[mine]]), PR_A, CTX, undefined);
+  const search = (prKey: ChangeKey) =>
+    searchArtifacts(service.body, prKey, [versionOf(mine)], parseQuery("needle"));
+  assert.equal((await search(PR_A)).total, 1);
+  assert.deepEqual(await search(namesake), {
+    matches: [],
+    total: 0,
+    notSearched: [{ ...versionOf(mine), reason: "not-held" }],
+  });
+});
+
 void test("a 1 MB line's excerpt and context stay within their limits", async (t) => {
   const service = serviceOf(t);
   const long = "é".repeat(500_000);

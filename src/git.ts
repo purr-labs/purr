@@ -38,7 +38,7 @@ import {
 import type { DiffFile, DiffHunk, FileStatus, LineMapHunk, LineMapPayload } from "@purr/api-types";
 import { hunkCursor, hunkLine, parseHunkHeader, type HunkCursor } from "@purr/diff";
 import { AccountChangedError, type Account, type Lease } from "./account/account.ts";
-import { isValidHost, normalizeHost } from "./account/hostProfile.ts";
+import { isSameServer, isValidHost, normalizeHost } from "./account/hostProfile.ts";
 import {
   gitAuth,
   purrGitConfig,
@@ -49,7 +49,7 @@ import {
 } from "./gitAuth.ts";
 import { createCache, createDisposerScope, type Cache, type DisposerScope } from "./cache.ts";
 import { cacheDir } from "./hostStorage.ts";
-import { defaultSshHostOf, parseRepoUrl } from "./repoResolve.ts";
+import { defaultSshHostOf, isGitUrl, parseRepoUrl } from "./repoResolve.ts";
 import { canonicalPath } from "./canonicalPath.ts";
 import { isInsideLocalNamespace } from "./providers/local/namespace.ts";
 
@@ -975,6 +975,9 @@ export const mergeBasesAll = async (a: string, b: string, dir?: string): Promise
   }
 };
 
+/** An https URL spelled without `:443`, which is no port; any other as it is. */
+const withoutDefaultPort = (url: string): string => url.replace(/^(https:\/\/[^/@]+):443\//, "$1/");
+
 /**
  * The `owner/repo` that `remote` (a clone's remote, as git takes it) names on `wanted`, a host as
  * `normalizeHost` spells it; null when it names none there.
@@ -997,8 +1000,11 @@ const repoOnHost = async (
       .replace(/\.git$/, "")
       .split("/")
       .slice(-3);
-    return segment === wanted && owner && repo ? `${owner}/${repo}` : null;
+    const named =
+      segment !== undefined && segment === segment.toLowerCase() && isSameServer(segment, wanted);
+    return named && owner && repo ? `${owner}/${repo}` : null;
   }
+  if (!isGitUrl(url)) return null;
   let overSsh = false;
   const parsed = await parseRepoUrl(
     // ssh's `host:/owner/repo` is `host:owner/repo`, spelled from the root.
@@ -1012,7 +1018,7 @@ const repoOnHost = async (
   if (!parsed || !isValidHost(parsed.host)) return null;
   // `normalizeHost` folds every `*.github.com`, an alias that leads elsewhere included.
   const actual = overSsh ? parsed.host : normalizeHost(parsed.host);
-  return actual === wanted ? `${parsed.owner}/${parsed.repo}` : null;
+  return isSameServer(actual, wanted) ? `${parsed.owner}/${parsed.repo}` : null;
 };
 
 /**
@@ -1966,8 +1972,9 @@ export async function fetchPullRequest(
           const isCanonicalHttps =
             !hasDisallowed &&
             repo !== null &&
-            (originUrl === `https://${host}/${repo}.git` ||
-              originUrl === `https://${host}/${repo}`);
+            [`https://${host}/${repo}.git`, `https://${host}/${repo}`]
+              .map(withoutDefaultPort)
+              .includes(withoutDefaultPort(originUrl));
 
           if (isCanonicalHttps) {
             if (!scope) {

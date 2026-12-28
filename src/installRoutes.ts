@@ -382,9 +382,7 @@ export interface InstallDeps {
   readonly localChanges: Pick<LocalChanges, "describe" | "activity" | "identity">;
   readonly owners: Pick<PrOwners, "connect" | "lease">;
   readonly events: Pick<EventBroker, "isClosed" | "handleConnection">;
-  readonly storage:
-    | Pick<StorageJanitor, "payload" | "setPolicy" | "gc" | "invalidatePayload">
-    | undefined;
+  readonly storage: Pick<StorageJanitor, "payload" | "setPolicy" | "gc"> | undefined;
   readonly mermaidFrame: ReturnType<typeof createMermaidFrameDocument>;
   readonly shell: "desktop" | undefined;
   readonly onThemeChange: ((theme: ThemePref) => void) | undefined;
@@ -483,16 +481,35 @@ export const createInstallRoutes = ({
       ),
     );
   /**
-   * The tab identities of the PRs `asked` of each host. One host that fails is that host's own
-   * `remote`, to be asked again soon, and the others answer all the same; when every one fails, so
-   * does the request.
+   * What a host `said` of the dispatched `prs`, its own, each with its ref (`wire`): the ref too is
+   * the host's part of a batch, for the host describes the PR.
+   */
+  const withRefs = <T extends object>(
+    prs: readonly { key: string; id: ChangeId }[],
+    said: Readonly<Record<string, T>>,
+  ): Record<string, T & { ref: WireRef }> =>
+    Object.fromEntries(
+      prs.flatMap(({ key, id }) => {
+        const answer = id.kind === "github" ? said[key] : undefined;
+        return answer ? [[key, { ...answer, ref: wire(id) }] as const] : [];
+      }),
+    );
+  /**
+   * The tab identities of the PRs `asked` of each host, those of `prs` with their refs. One host
+   * that fails is that host's own `remote`, to be asked again soon, and the others answer all the
+   * same; when every one fails, so does the request.
    */
   const identitiesOnHosts = async (
     asked: ReadonlyMap<HostAnswers, readonly AskedPr[]>,
+    prs: readonly { key: string; id: ChangeId }[],
   ): Promise<PrIdentitiesPayload> => {
     const names = [...asked.keys()].map(({ host }) => host);
     const parts = await Promise.allSettled(
-      [...asked].map(async ([host, prs]) => await host.identity(prs)),
+      [...asked].map(async ([host, own]) => {
+        const answer = await host.identity(own);
+        const { identities } = answer;
+        return { ...answer, identities: { ...identities, ...withRefs(prs, identities) } };
+      }),
     );
     const failed = parts.filter((part) => part.status === "rejected");
     if (failed.length === parts.length) throw failed[0]?.reason;
@@ -698,14 +715,15 @@ export const createInstallRoutes = ({
       }
       const parts = askEach(hosts, "say what happened on its tabs", (host) => {
         const onHost = activePr?.host === host.host ? activePr.ref : null;
-        return host.activity(asked.get(host) ?? [], saysActive ? onHost : undefined);
+        const said = host.activity(asked.get(host) ?? [], saysActive ? onHost : undefined);
+        return withRefs(prs, said);
       });
       const observed: Record<string, PrActivityPayload> = Object.assign({}, ...parts);
       const entries = await Promise.all(
         prs.map(async ({ key, id }) => {
           const activity: PrActivityPayload | undefined =
             id.kind === "github"
-              ? observed[key] && { ...observed[key], ref: wire(id) }
+              ? observed[key]
               : await batchPart(key, () => localChanges.activity(id));
           return activity === undefined ? null : ([key, activity] as const);
         }),
@@ -751,14 +769,8 @@ export const createInstallRoutes = ({
         // Local changes only: nothing of any host's is read.
         return { identities: localIdentities, remote: { status: "ok", remaining: null } };
       }
-      const answered = await identitiesOnHosts(asked);
-      const byKey: Record<string, PrIdentity> = { ...answered.identities, ...localIdentities };
-      for (const { key, id } of prs) {
-        if (id.kind === "local") continue;
-        const identity = answered.identities[key];
-        if (identity) byKey[key] = { ...identity, ref: wire(id) };
-      }
-      return { ...answered, identities: byKey };
+      const answered = await identitiesOnHosts(asked, prs);
+      return { ...answered, identities: { ...answered.identities, ...localIdentities } };
     },
 
     /**
