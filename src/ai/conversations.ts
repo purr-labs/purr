@@ -101,6 +101,11 @@ interface GoOnRequest extends Pick<StartRequest, "start" | "open"> {
   goOn: string;
 }
 
+interface MoreRequest extends Pick<StartRequest, "start" | "open"> {
+  /** As `AiMoreBody.moreOn`. */
+  moreOn: string;
+}
+
 export interface FollowUpRequest extends Pick<StartRequest, "start" | "open"> {
   text: string;
   /** What else of the change it is about. */
@@ -115,8 +120,8 @@ export interface FollowUpRequest extends Pick<StartRequest, "start" | "open"> {
   };
 }
 
-/** One more question in a conversation, or its last answer goes on. */
-export type ReplyRequest = FollowUpRequest | GoOnRequest;
+/** One more question in a conversation, or more of its last answer. */
+export type ReplyRequest = FollowUpRequest | GoOnRequest | MoreRequest;
 
 /** One page following one turn. Both are called synchronously, and nothing after either ends it. */
 export interface Follower {
@@ -241,12 +246,25 @@ const REVISION_GONE = new AiRefusedError("ai-version-gone").message;
 /** Failures of what was chosen to answer: it will not come back for this conversation. */
 const LASTING_FAILURES: readonly string[] = ["no-model", "no-effort"];
 
+/** The question the last answer in `turns` is to; an answer that went on has none of its own. */
+const lastAsked = (turns: readonly Pick<Turn, "question">[]): string | null =>
+  turns.findLast((turn) => turn.question !== null)?.question ?? null;
+
+/** How to ask for more of the last answer in `turns`; null when it is not a whole, short one. */
+const moreOf = (
+  { more }: Feature,
+  turns: readonly Pick<Turn, "question" | "outcome">[],
+): string | null =>
+  more !== undefined && turns.at(-1)?.outcome === "done" && more.isShort(lastAsked(turns))
+    ? more.text
+    : null;
+
 /**
  * Asks for the rest of the last answer in `turns`, which a limit stopped. It names the question:
  * a model that starts again may be told only a part of what was asked.
  */
 const goOnWith = (turns: readonly Pick<Turn, "question">[]): string => {
-  const question = turns.findLast((turn) => turn.question !== null)?.question;
+  const question = lastAsked(turns);
   return [
     "You were stopped before you had finished your answer.",
     ...(question ? [`The question was:\n${question}`] : []),
@@ -1270,16 +1288,21 @@ export const createAiConversations = (options: {
           if ("goOn" in request && (last?.id !== request.goOn || last.outcome !== "limit")) {
             throw new BadRequest("That answer was not stopped by a limit, or already went on.");
           }
+          const more = moreOf(feature, turns);
+          if ("moreOn" in request && (last?.id !== request.moreOn || more === null)) {
+            throw new BadRequest("That answer is not a short one, or more was asked since.");
+          }
+          const question = "goOn" in request ? null : "moreOn" in request ? more : request.text;
           const followUp = async (): Promise<FollowUp> => {
-            if ("goOn" in request) return { prompt: goOnWith(turns), subject: null };
-            const { text, more } = request;
-            if (more === undefined) return { prompt: text, subject: null };
-            const follow = (places: readonly AiAskedPlace[]) => more.follow(places, repo, signal);
-            return await feature.read(more.subject).followUp({ repo, follow, signal }, text);
+            if (question === null) return { prompt: goOnWith(turns), subject: null };
+            const brought = "text" in request ? request.more : undefined;
+            if (brought === undefined) return { prompt: question, subject: null };
+            const follow = (places: readonly AiAskedPlace[]) =>
+              brought.follow(places, repo, signal);
+            return await feature.read(brought.subject).followUp({ repo, follow, signal }, question);
           };
           const { prompt, subject } = await followUp();
           const isUnlimited = "goOn" in request;
-          const question = "goOn" in request ? null : request.text;
           return () => {
             // The window that asked may have been closed since.
             if (isUnlimited && !isShown(owner.saved.change)) {
@@ -1479,16 +1502,22 @@ export const createAiConversations = (options: {
     over: head.over ?? whyNot(head.answerer.provider),
   });
 
-  /** A conversation as a page reads it. No `limits` are known when its feature is gone. */
+  /** A conversation as a page reads it. It takes no more when its feature is gone. */
   const readOf = (
     head: Head,
     turns: readonly Turn[],
-    limits: ConversationLimits | null,
+    feature: Feature | undefined,
   ): AiConversation => {
     const summary = summaryOf(head);
     const { over, last } = summary;
-    const takesMore = over === null && limits !== null && turns.length < limits.turns;
-    return { ...summary, turns: turns.map(shown), canGoOn: takesMore && last === "limit" };
+    const takesMore =
+      over === null && feature !== undefined && turns.length < limitsOf(feature).turns;
+    return {
+      ...summary,
+      turns: turns.map(shown),
+      canGoOn: takesMore && last === "limit",
+      canAskMore: takesMore && moreOf(feature, turns) !== null,
+    };
   };
 
   /**
@@ -1555,7 +1584,9 @@ export const createAiConversations = (options: {
       const asked =
         "goOn" in request
           ? digest([id, { goOn: request.goOn }])
-          : digest([id, request.text, request.more?.subject ?? null]);
+          : "moreOn" in request
+            ? digest([id, { moreOn: request.moreOn }])
+            : digest([id, request.text, request.more?.subject ?? null]);
       const known = begun(key, asked);
       if (known !== null) return await again({ owner, open }, known);
       return await onlyOnce(key, { asked, by: null }, () => ask(owner, id, request, asked));
@@ -1619,12 +1650,12 @@ export const createAiConversations = (options: {
     read: (owner, id) => {
       const conversation = inMemory(owner, id);
       if (conversation !== null) {
-        return readOf(headOf(conversation), conversation.turns, conversation.limits);
+        return readOf(headOf(conversation), conversation.turns, conversation.feature);
       }
       const file = findSaved(owner, id);
       const turns = file.turns.map(turnFrom);
       const feature = options.features.find(({ id: one }) => one === file.feature);
-      return readOf(headOfFile(file), turns, feature === undefined ? null : limitsOf(feature));
+      return readOf(headOfFile(file), turns, feature);
     },
     seen: (owner, id, turn) => {
       const conversation = inMemory(owner, id);

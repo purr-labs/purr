@@ -11,11 +11,11 @@ import {
 } from "react";
 import { ArrowLeft } from "lucide-react";
 import { sva } from "styled-system/css";
-import type { AiView } from "@purr/api-types";
+import { AI_MORE_DETAIL, type AiView } from "@purr/api-types";
 
 import { Button, EmptyState, Flex, IconButton, Notice, Text, Tooltip } from "@/ui";
 import { failureToast, refresh } from "../../actions.ts";
-import { ASK, explainAgain, openQuestion, useOpenQuestion } from "../../ask.ts";
+import { ASK, explainAgain, moreDetail, openQuestion, useOpenQuestion } from "../../ask.ts";
 import { askedPlacesOf, askSubjectOf } from "../../lib/aiPlaces.ts";
 import type { PrTab } from "../../lib/prRef.ts";
 import { HEAD_SCOPE } from "../../lib/scope.ts";
@@ -28,6 +28,7 @@ import {
   useAiConversation,
   useAiConversations,
   useAiProvider,
+  useAiReady,
   useAiViewState,
   useDeleteAiConversation,
   useLastAiStart,
@@ -38,6 +39,7 @@ import {
 import { LoadingLine } from "../Spinner.tsx";
 import { AiConversationView } from "./AiConversation.tsx";
 import { AskAgain } from "./AskAgain.tsx";
+import { AskOn } from "./AskOn.tsx";
 import { Places } from "./Places.tsx";
 import { QuestionBox } from "./QuestionBox.tsx";
 import { QuestionList } from "./QuestionList.tsx";
@@ -169,6 +171,7 @@ const Loaded = ({
   id: string;
   boxRef: Ref<HTMLTextAreaElement>;
 }): ReactNode => {
+  const isReady = useAiReady();
   const { data, error, refetch } = useAiConversation(owner, id);
   const isGone = isConversationGone(error);
   const toQuestions = (): void => openQuestion(null, pr);
@@ -192,6 +195,7 @@ const Loaded = ({
       </>
     );
   }
+  const last = data.turns.at(-1)?.id;
   return (
     <>
       <Header
@@ -206,7 +210,16 @@ const Loaded = ({
         pr={pr}
         conversation={data}
         again={(isOlder) => <AskAgain owner={owner} conversation={data} isOlder={isOlder} />}
-        hint={data.last === "done" && <LinesHint owner={owner} />}
+        hint={
+          data.last === "done" && (
+            <>
+              {isReady && data.canAskMore && last !== undefined && (
+                <AskOn key={last} label={AI_MORE_DETAIL} ask={() => moreDetail(id, last)} />
+              )}
+              <LinesHint owner={owner} />
+            </>
+          )
+        }
         boxRef={boxRef}
       />
       {error !== null && (

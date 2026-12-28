@@ -118,7 +118,7 @@ const place = z.strictObject({
   to: z.int(),
 });
 
-type FeatureOptions = Partial<Pick<Feature, "limits" | "tools" | "unwatched">>;
+type FeatureOptions = Partial<Pick<Feature, "limits" | "more" | "tools" | "unwatched">>;
 
 /** Asks about one line, and may ask about another one later. */
 export const lineFeature = (options: FeatureOptions = {}): Feature =>

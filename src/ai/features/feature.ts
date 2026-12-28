@@ -67,6 +67,14 @@ export interface ResultType {
   tool(repo: RepoSides): Tool;
 }
 
+/** How a reader gets more than a short answer. */
+export interface MoreOfShort {
+  /** What is asked then, as if the reader had written it. */
+  text: string;
+  /** Whether `question` is answered in short; null when the reader asked none. */
+  isShort: (question: string | null) => boolean;
+}
+
 export interface Feature {
   id: string;
   results: readonly ResultType[];
@@ -76,6 +84,8 @@ export interface Feature {
   limits: Partial<ConversationLimits>;
   /** What becomes of a turn nobody follows. */
   unwatched: { stopAfterMs: number } | "runs-on";
+  /** For a feature that answers some questions in short. */
+  more?: MoreOfShort | undefined;
   /** Checks what a request says the conversation is about; a `BadRequest` when it is wrong. */
   read(subject: unknown): {
     subject: unknown;
@@ -107,12 +117,14 @@ export const defineFeature = <Subject>(definition: {
   tools?: readonly Tool[];
   limits?: Partial<ConversationLimits>;
   unwatched: Feature["unwatched"];
+  more?: MoreOfShort | undefined;
 }): Feature => ({
   id: definition.id,
   results: definition.results ?? [],
   tools: definition.tools ?? [],
   limits: definition.limits ?? {},
   unwatched: definition.unwatched,
+  more: definition.more,
   read: (raw) => {
     const parsed = definition.subject.safeParse(raw);
     if (!parsed.success) throw new BadRequest(`subject: ${z.prettifyError(parsed.error)}`);

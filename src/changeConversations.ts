@@ -194,7 +194,7 @@ export const createChangeConversations = (
   ): Promise<AiStarted> => {
     const reply = replyBodyOf(body);
     const opened = { open: async () => (await sessionOf()).dir };
-    if ("goOn" in reply) return await conversations.reply(owner, id, { ...reply, ...opened });
+    if (!("text" in reply)) return await conversations.reply(owner, id, { ...reply, ...opened });
     const { subject, ...rest } = reply;
     const asked = { ...rest, ...opened };
     if (subject === undefined) return await conversations.reply(owner, id, asked);

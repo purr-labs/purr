@@ -1,6 +1,7 @@
 // Asking AI: from lines of the diff, the comment box or the tab's own box, to a conversation in the
 // Inspector.
 import {
+  AI_EXPLAIN_LINES,
   MAX_AI_PLACES,
   type AiAskedPlace,
   type AiAskSubject,
@@ -61,9 +62,6 @@ import {
 
 /** The feature's id, and its tab's. */
 export const ASK = "ask";
-
-/** What a follow-up that only brings lines asks about them. */
-const EXPLAIN_THESE = "Explain these lines.";
 
 const ownerOf = (pr: PrTab): AiOwner => ({ ref: pr, incarnation: incarnationOfPr(prKey(pr)) });
 
@@ -276,7 +274,7 @@ export const askDraft = async (conversation: string): Promise<void> => {
       });
     } else {
       const body = {
-        text: question === "" ? EXPLAIN_THESE : question,
+        text: question === "" ? AI_EXPLAIN_LINES : question,
         ...(places.length === 0 ? {} : { subject }),
       };
       await sendAs(asks, conversation, body, (sent) =>
@@ -298,6 +296,14 @@ export const askDraft = async (conversation: string): Promise<void> => {
 export const keepGoing = async (conversation: string, turn: string): Promise<AiStarted> => {
   const { owner, binding, asks } = askerOf(askingTab());
   return await sendAs(asks, conversation, { goOn: turn }, (body) =>
+    replyToAi({ owner, binding, conversation, body }),
+  );
+};
+
+/** Asks for more than the short answer of `turn`, the last of `conversation`. */
+export const moreDetail = async (conversation: string, turn: string): Promise<AiStarted> => {
+  const { owner, binding, asks } = askerOf(askingTab());
+  return await sendAs(asks, conversation, { moreOn: turn }, (body) =>
     replyToAi({ owner, binding, conversation, body }),
   );
 };

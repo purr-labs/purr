@@ -549,6 +549,10 @@ purr can answer questions about the pull request while you review it:
 
 The command palette has "Explain selected lines with AI" too.
 
+An explanation is short: why the lines are there, what they do, and what to check
+if the model found a problem. **More detail** under it asks for the rest, such as
+who calls the code and which cases it misses.
+
 The answer appears in the Ask AI tab. The model reads the rest of the repository
 as it needs to, at the versions under review, and what the pull request changes
 in other files. Places it names in the code become links into the diff or the

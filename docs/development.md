@@ -229,8 +229,8 @@ a draft by hand.
 ### AI features
 
 A feature is one definition in `src/ai/features/` (what it is asked about, the
-instructions, the tools and result types it has, its limits), listed in
-`src/launch.ts`, and its own UI. The rest knows no feature: `providers/` and
+instructions, the tools and result types it has, its limits, which questions it
+answers in short and how a reader gets more), listed in `src/launch.ts`, and its own UI. The rest knows no feature: `providers/` and
 `agents/` run one turn, `tools/` reads the repository at the conversation's
 revisions, and `conversations.ts` owns turns, limits, Stop and what followers
 get. `saved.ts` keeps conversations on disk, and `openChanges.ts` tells which

@@ -2,6 +2,7 @@
 // turns whose records a test sends when it likes.
 import {
   AI_AGENTS,
+  AI_MORE_DETAIL,
   AI_VENDORS,
   type AiAnsweredBy,
   type AiAskedPlace,
@@ -100,6 +101,7 @@ export const makeConversation = (over: Partial<AiConversation> = {}): AiConversa
   resolution: makeSession().identities.head,
   revs: { left: "a".repeat(40), right: "b".repeat(40) },
   canGoOn: false,
+  canAskMore: false,
   turns: [],
   ...over,
 });
@@ -185,6 +187,7 @@ export const fakeAiServer = (): FakeAiServer => {
           conversation.last = record.outcome;
           conversation.isNew = true;
           conversation.canGoOn = record.outcome === "limit";
+          conversation.canAskMore = record.outcome === "done" && turn.question === null;
         }
         for (const { of, to } of followers) {
           if (of !== turn) continue;
@@ -212,6 +215,7 @@ export const fakeAiServer = (): FakeAiServer => {
     conversation.last = null;
     conversation.isNew = false;
     conversation.canGoOn = false;
+    conversation.canAskMore = false;
     conversation.turns = [
       ...conversation.turns,
       { id, question, subject, answeredBy: BY_CLAUDE, state: "running", records: [], lastSeq: 0 },
@@ -258,7 +262,11 @@ export const fakeAiServer = (): FakeAiServer => {
       return json({});
     }
     if (route.endsWith("/turns"))
-      return startTurn(conversation, body.text ?? null, body.subject ?? null);
+      return startTurn(
+        conversation,
+        body.moreOn === undefined ? (body.text ?? null) : AI_MORE_DETAIL,
+        body.subject ?? null,
+      );
     if (route.endsWith("/stop")) {
       conversation.turns.at(-1)!.state = "stopping";
       return json({});

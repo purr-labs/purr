@@ -5811,6 +5811,8 @@ export interface AiConversation extends Omit<AiConversationSummary, "running"> {
   turns: AiTurn[];
   /** Whether a limit stopped the last answer, and it can go on (`AiGoOnBody`). */
   canGoOn: boolean;
+  /** Whether the last answer is a short one, which more can be asked of (`AiMoreBody`). */
+  canAskMore: boolean;
 }
 
 /** `POST ai/conversations?snapshot=`. */
@@ -5894,8 +5896,14 @@ export interface AiPlacesPayload {
 /** The longest question a reader may ask. */
 export const MAX_AI_QUESTION_CHARS = 20_000;
 
-/** `POST ai/conversations/:id/turns`: one more question, or the last answer goes on. */
-export type AiReplyBody = AiFollowUpBody | AiGoOnBody;
+/** What the Ask feature is asked of lines that come without a question. */
+export const AI_EXPLAIN_LINES = "Explain these lines.";
+
+/** What asks it for more than the short explanation it gives of those. */
+export const AI_MORE_DETAIL = "More detail";
+
+/** `POST ai/conversations/:id/turns`: one more question, or more of the last answer. */
+export type AiReplyBody = AiFollowUpBody | AiGoOnBody | AiMoreBody;
 
 export interface AiFollowUpBody {
   /** As `AiStartBody.start`. */
@@ -5911,6 +5919,14 @@ export interface AiGoOnBody {
   start: string;
   /** The turn that was stopped, which is the conversation's last. */
   goOn: string;
+}
+
+/** Asks for more than a short answer said, in the words its feature has for that. */
+export interface AiMoreBody {
+  /** As `AiStartBody.start`. */
+  start: string;
+  /** The turn with that answer, which is the conversation's last. */
+  moreOn: string;
 }
 
 /** `POST ai/conversations/:id/seen`: the reader saw how `turn` ended. */

@@ -41,9 +41,9 @@ afterEach(() => {
   queryClient.clear();
 });
 
-const show = () =>
+const show = (isReady = true) =>
   renderWithData(
-    <AiReadyContext value={true}>
+    <AiReadyContext value={isReady}>
       <AskPanel pr={fixtureRef} />
     </AiReadyContext>,
     { client: queryClient, session: makeSession({ snapshotId: "snap-1" }) },
@@ -61,9 +61,9 @@ const asking = async (): Promise<void> => {
 };
 
 /** Shows the tab with a question that was asked before. */
-const showOpen = (id = "c1"): void => {
+const showOpen = (id = "c1", isReady = true): void => {
   openQuestion(id);
-  show();
+  show(isReady);
 };
 
 const send = async (...parts: Parameters<FakeAiServer["send"]>): Promise<void> => {
@@ -516,6 +516,79 @@ describe("going on with it", () => {
     expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
   });
 
+  it("a short explanation can be followed by more detail, once", async () => {
+    await asking();
+    await send({ kind: "text", text: "**Why:** it was slow." });
+    expect(screen.queryByRole("button", { name: "More detail" })).toBeNull();
+    await send({ kind: "end", outcome: "done" });
+    server.next("conversations/c1/turns", () =>
+      Response.json({ error: "Too much runs already.", code: "ai-busy" }, { status: 429 }),
+    );
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "And th" } });
+    fireEvent.click(await screen.findByRole("button", { name: "More detail" }));
+    await screen.findByText("Too much runs already.");
+    fireEvent.click(button("More detail"));
+    await screen.findByText("Claude Code is answering…");
+    const [one, two] = server.of("POST", "/turns").map(({ body }) => body);
+    expect(two).toEqual({ start: expect.any(String), moreOn: "t1" });
+    expect(two).toEqual(one);
+    // What is being written in the box is another question.
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("And th");
+    await send({ kind: "text", text: "Its caller retries." }, { kind: "end", outcome: "done" });
+    await screen.findByText("Its caller retries.");
+    expect(screen.queryByRole("button", { name: "More detail" })).toBeNull();
+  });
+
+  it("more detail is offered when the server says so, and AI is on", async () => {
+    const offered = async (canAskMore: boolean, isReady: boolean): Promise<boolean> => {
+      cleanup();
+      queryClient.clear();
+      server.conversation = makeConversation({
+        canAskMore,
+        turns: [
+          {
+            id: "t1",
+            question: null,
+            subject: SUBJECT,
+            answeredBy: BY_CLAUDE,
+            state: "ended",
+            records: [
+              { seq: 1, kind: "text", text: "It adds." },
+              { seq: 2, kind: "end", outcome: "done" },
+            ],
+            lastSeq: 2,
+          },
+        ],
+      });
+      showOpen("c1", isReady);
+      await screen.findByText("It adds.");
+      return screen.queryByRole("button", { name: "More detail" }) !== null;
+    };
+    expect(await offered(true, true)).toBe(true);
+    expect(await offered(false, true)).toBe(false);
+    expect(await offered(true, false)).toBe(false);
+  });
+
+  it("a click whose answer was lost is not repeated for a later explanation", async () => {
+    await answered();
+    server.next("conversations/c1/turns", () => Promise.reject(new TypeError("Lost.")));
+    fireEvent.click(await screen.findByRole("button", { name: "More detail" }));
+    await waitFor(() => expect(server.of("POST", "/turns")).toHaveLength(1));
+    await screen.findByRole("alert");
+    // The other lines were explained from another window.
+    act(() => {
+      const conversation = server.conversation!;
+      conversation.turns = [...conversation.turns, { ...conversation.turns[0]!, id: "t2" }];
+      void queryClient.invalidateQueries();
+    });
+    await waitFor(() => expect(screen.getAllByText("One.")).toHaveLength(2));
+    fireEvent.click(button("More detail"));
+    await waitFor(() => expect(server.of("POST", "/turns")).toHaveLength(2));
+    const [one, two] = server.of("POST", "/turns").map(({ body }) => body);
+    expect([one?.moreOn, two?.moreOn]).toEqual(["t1", "t2"]);
+    expect(two?.start).not.toBe(one?.start);
+  });
+
   it("an answer the reader stopped does not offer to go on", async () => {
     await asking();
     await send({ kind: "text", text: "One." }, { kind: "end", outcome: "stopped" });
@@ -548,10 +621,24 @@ describe("going on with it", () => {
   });
 
   it("says why it takes no more, in place of the box", async () => {
-    server.conversation = makeConversation({ over: "This was the last answer." });
+    server.conversation = makeConversation({
+      over: "This was the last answer.",
+      turns: [
+        {
+          id: "t1",
+          question: null,
+          subject: SUBJECT,
+          answeredBy: BY_CLAUDE,
+          state: "ended",
+          records: [{ seq: 1, kind: "end", outcome: "done" }],
+          lastSeq: 1,
+        },
+      ],
+    });
     showOpen();
     await screen.findByText("This was the last answer.");
     expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "More detail" })).toBeNull();
   });
 
   it("says so once the change moved on, and leads to no line of another version", async () => {

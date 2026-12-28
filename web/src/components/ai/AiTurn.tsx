@@ -2,7 +2,6 @@
 // said, in order, and how it ended. While it is being written only its last block changes, so
 // nothing above it moves.
 import { memo, useDeferredValue, useMemo, type ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
 import { css } from "styled-system/css";
 import type { AiConversation, AiOutcome, AiTurn } from "@purr/api-types";
@@ -18,7 +17,8 @@ import { jump } from "../../reviewNavigation.ts";
 import { useUi } from "../../store.ts";
 import { failureToast } from "../../actions.ts";
 import { RenderedMarkdown } from "../RenderedMarkdown.tsx";
-import { ButtonProgress, LoadingLine } from "../Spinner.tsx";
+import { LoadingLine } from "../Spinner.tsx";
+import { AskOn } from "./AskOn.tsx";
 
 type CodeLinks = ReadonlyMap<string, () => void>;
 
@@ -182,30 +182,6 @@ const ENDED: Readonly<Record<AiOutcome, string | null>> = {
 const tokens = ({ inputTokens, outputTokens }: AiUsage): string =>
   `${(inputTokens + outputTokens).toLocaleString("en-US")} tokens`;
 
-/** Has an answer that a limit stopped go on without one. */
-const KeepGoing = ({ conversation, turn }: { conversation: string; turn: string }): ReactNode => {
-  const { mutate, error, isPending } = useMutation({
-    networkMode: "always",
-    mutationFn: () => keepGoing(conversation, turn),
-  });
-  return (
-    <Flex css={{ alignItems: "center", justifyContent: "space-between", gap: "3" }}>
-      {error === null ? (
-        <Text size="caption" tone="muted">
-          It can go on without a limit on steps, time or tokens.
-        </Text>
-      ) : (
-        <Text size="caption" tone="danger" role="alert">
-          {aiErrorText(error)}
-        </Text>
-      )}
-      <Button size="sm" disabled={isPending} onClick={() => mutate()}>
-        <ButtonProgress busy={isPending} idleLabel="Keep going" busyLabel="Asking…" />
-      </Button>
-    </Flex>
-  );
-};
-
 export const AiTurnView = ({
   owner,
   conversation,
@@ -313,7 +289,13 @@ export const AiTurnView = ({
           {[ended, name, modelName, effortName, usage && tokens(usage)].filter(Boolean).join(" · ")}
         </Text>
       )}
-      {!running && canGoOn && <KeepGoing conversation={conversation.id} turn={turn.id} />}
+      {!running && canGoOn && (
+        <AskOn
+          label="Keep going"
+          note="It can go on without a limit on steps, time or tokens."
+          ask={() => keepGoing(conversation.id, turn.id)}
+        />
+      )}
     </Stack>
   );
 };

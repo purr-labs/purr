@@ -873,6 +873,7 @@ void test("a reload reads the whole conversation at once, and following from the
     usedAt: read.usedAt,
     over: null,
     canGoOn: false,
+    canAskMore: false,
     turns: [
       {
         id: started.turn,
@@ -894,7 +895,7 @@ void test("a reload reads the whole conversation at once, and following from the
   more.resolve();
   await rest.ended;
   assert.equal(text(rest.records), "d");
-  const { turns: _turns, canGoOn: _canGoOn, ...summary } = read;
+  const { turns: _turns, canGoOn: _canGoOn, canAskMore: _canAskMore, ...summary } = read;
   const over = { last: "done", isNew: true, running: null };
   assert.deepEqual(conversations.list(owner), [{ ...summary, ...over }]);
 });
@@ -1185,6 +1186,102 @@ void test("a page is told whether the last answer can go on", async (t) => {
     assert.equal(canGoOn(), expected);
     assert.equal(whenUnset(), false);
     assert.equal(conversations.read(owner, other.conversation).canGoOn, false);
+  }
+});
+
+/** Answers in short when it is asked nothing, or only to look. */
+const inShort = {
+  text: "Say more",
+  isShort: (question: string | null) => question !== "Is it safe?",
+};
+
+/** Takes two steps before it says anything. */
+const looksTwice: Script = async function* ({ call }) {
+  await call("list_dir", { side: "after" });
+  await call("list_dir", { side: "after" });
+  yield says("Too late.");
+};
+
+void test("more is asked of a short answer once, however many windows show it", async (t) => {
+  const { ai, askMore, conversations, owner, repo, request } = world(t, [hello], {
+    features: [lineFeature({ more: inShort })],
+  });
+  const first = await conversations.start(request());
+  const { conversation, turn } = first;
+  const canAskMore = () => conversations.read(owner, conversation).canAskMore;
+  assert.equal(canAskMore(), false);
+  await watch(conversations, owner, first).ended;
+  assert.equal(canAskMore(), true);
+  const click = { start: newStart(), moreOn: turn, open: async () => repo.dir };
+  const more = await conversations.reply(owner, conversation, click);
+  await watch(conversations, owner, more).ended;
+  assert.deepEqual(ai.prompts.slice(1), ["Say more"]);
+  const { question, subject } = conversations.read(owner, conversation).turns[1]!;
+  assert.deepEqual([question, subject], ["Say more", null]);
+  // The answer to the click was lost.
+  assert.deepEqual(await conversations.reply(owner, conversation, click), more);
+  // Another window still shows the button.
+  const another = { ...click, start: newStart() };
+  await assert.rejects(conversations.reply(owner, conversation, another), BadRequest);
+  // The same click is not taken for one on a later answer.
+  const later = await askMore(conversation, { text: "Look here" });
+  await watch(conversations, owner, later).ended;
+  await assert.rejects(
+    conversations.reply(owner, conversation, { ...click, moreOn: later.turn }),
+    refusal("ai-start-reused"),
+  );
+  await assert.rejects(conversations.reply(owner, conversation, another), BadRequest);
+  assert.equal(ai.prompts.length, 3);
+});
+
+void test("a page is told whether the last answer was a short one that can be asked more of", async (t) => {
+  const all = { ceilings: { conversations: 1 } };
+  const short = lineFeature({ more: inShort, limits: { steps: 1 } });
+  for (const [why, script, feature, question, expected] of [
+    ["short", hello, short, undefined, true],
+    ["to a question", hello, short, "Is it safe?", false],
+    ["cut by a limit", looksTwice, short, undefined, false],
+    [
+      "the last that can be asked",
+      hello,
+      lineFeature({ more: inShort, limits: { turns: 1 } }),
+      undefined,
+      false,
+    ],
+    ["of a feature without", hello, lineFeature(), undefined, false],
+  ] as const) {
+    const { conversations, owner, repo, request } = world(t, [script, hello], {
+      ...all,
+      features: [feature],
+    });
+    const asked = await conversations.start(request({ question }));
+    await watch(conversations, owner, asked).ended;
+    const canAskMore = () => conversations.read(owner, asked.conversation).canAskMore;
+    assert.equal(canAskMore(), expected, why);
+    // From its file too.
+    await watch(conversations, owner, await conversations.start(request())).ended;
+    assert.ok(!inMemory(conversations, owner).includes(asked.conversation));
+    assert.equal(canAskMore(), expected, why);
+    if (expected) continue;
+    const click = { start: newStart(), moreOn: asked.turn, open: async () => repo.dir };
+    await assert.rejects(conversations.reply(owner, asked.conversation, click), why);
+  }
+});
+
+void test("a short answer that went on past a limit is still one", async (t) => {
+  const { conversations, owner, repo, request } = world(t, [looksTwice, hello, looksTwice, hello], {
+    features: [lineFeature({ more: inShort, limits: { steps: 1 } })],
+  });
+  for (const [question, expected] of [
+    [undefined, true],
+    ["Is it safe?", false],
+  ] as const) {
+    const asked = await conversations.start(request({ question }));
+    await watch(conversations, owner, asked).ended;
+    const goOn = { start: newStart(), goOn: asked.turn, open: async () => repo.dir };
+    const rest = await conversations.reply(owner, asked.conversation, goOn);
+    await watch(conversations, owner, rest).ended;
+    assert.equal(conversations.read(owner, asked.conversation).canAskMore, expected);
   }
 });
 

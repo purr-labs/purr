@@ -263,6 +263,8 @@ void test("a request that is not well formed is refused before anything is read"
     { start: newStart() },
     { start: newStart(), goOn: 7 },
     { start: newStart(), goOn: "x", text: "Why?" },
+    { start: newStart(), moreOn: 7 },
+    { start: newStart(), moreOn: "x", text: "Why?" },
     null,
   ]) {
     assert.equal((await send("POST", `/${conversation}/turns`, body)).status, 400);

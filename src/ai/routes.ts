@@ -64,6 +64,7 @@ const placesBody: z.ZodType<AiPlacesBody> = z.strictObject({
 const replyBody: z.ZodType<AiReplyBody> = z.union([
   z.strictObject({ start: startId, text: question, subject: z.unknown().optional() }),
   z.strictObject({ start: startId, goOn: z.string() }),
+  z.strictObject({ start: startId, moreOn: z.string() }),
 ]);
 
 const seenBody: z.ZodType<AiSeenBody> = z.strictObject({ turn: z.string() });
