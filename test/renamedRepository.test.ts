@@ -4,12 +4,13 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { MarkBatchResponse, UndoResult } from "@purr/api-types";
 
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import { cloneDirFor } from "../src/cloneLayout.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { withEnv } from "./helpers/env.ts";
 import { sessionsOf } from "../src/server.ts";
@@ -174,4 +175,26 @@ void test("an unmark GitHub has not taken stands after the PR's repository was r
   await eventually(() => reviewed().includes("other.txt"), "GitHub's Viewed flags are imported");
   assert.deepEqual(reviewed(), ["other.txt"]);
   await eventually(() => !existsSync(record), "the owed unmark is sent");
+});
+
+void test("a repository's reads are served from a clone whose origin has its other name", async (t) => {
+  const { s } = await openedThenRenamed(t, "purr-renamed-reads-");
+  const saved = initRepo(t, "purr-renamed-reads-clone-");
+  const { oid } = commitFile(saved, "kept.txt", "line1\n", "base");
+  const readAs = async (dir: string, origin: string | null): Promise<number> => {
+    if (origin === null) execFileSync("git", ["-C", dir, "remote", "remove", "origin"]);
+    else execFileSync("git", ["-C", dir, "config", "remote.origin.url", origin]);
+    return (await fetch(`${s.base}/api/repos/octo/before/commits/${oid}`)).status;
+  };
+  const origins = ["https://github.com/octo/after.git", "git@github.com:octo/after.git", null];
+
+  // The reader's own clone, its origin set to the new name since the PR was opened.
+  const state = join(process.env.PURR_STATE_DIR ?? "", "octo__before__1.json");
+  writeFileSync(state, JSON.stringify({ repo: "octo/before", pr: 1, repoPath: saved }));
+  for (const origin of origins) assert.equal(await readAs(saved, origin), 200, `saved, ${origin}`);
+  rmSync(state);
+
+  const slot = cloneDirFor({ host: "github.com", owner: "octo", repo: "before" });
+  execFileSync("git", ["clone", "-q", "--bare", saved, slot]);
+  for (const origin of origins) assert.equal(await readAs(slot, origin), 200, `slot, ${origin}`);
 });
