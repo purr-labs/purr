@@ -4,7 +4,6 @@ import {
   GITHUB_PROVIDER,
   legacyKey,
   legacyKeyAsGivenOfSlug,
-  legacyKeyOfSlug,
   refFromLegacyKey,
 } from "./providers/github/prKeys.ts";
 import { identityKey, userIdOfKey } from "./providers/github/identityKeys.ts";
@@ -478,6 +477,7 @@ import {
   githubChangeRef,
   siblingChangeId,
   type ChangeDispatch,
+  type ChangeKey,
   type ChangeRef,
   type ChangeRefusal,
   type Resolution,
@@ -2428,14 +2428,14 @@ export const PENDING_DISCARD_WINDOW_MS = 30_000;
  * practice: an entry is pruned by `isRecentPendingDiscard` as soon as it's
  * read past the window, and any actively-reviewed PR is read constantly.
  */
-/** Records that WE just discarded the pending review for `key` (a PR). */
+/** Records that WE just discarded the pending review for `key` (a PR's `reviewKey`). */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: fallback pending comment discards
-const fallbackPendingDiscards = new Map<string, number>();
+const fallbackPendingDiscards = new Map<ChangeKey, number>();
 
 export const recordPendingDiscard = (
-  key: string,
+  key: ChangeKey,
   now: number = Date.now(),
-  discards: Map<string, number> = fallbackPendingDiscards,
+  discards: Map<ChangeKey, number> = fallbackPendingDiscards,
 ): void => {
   discards.set(key, now);
 };
@@ -2448,9 +2448,9 @@ export const recordPendingDiscard = (
  * the entry once expired. Exported for tests.
  */
 export const isRecentPendingDiscard = (
-  key: string,
+  key: ChangeKey,
   now: number = Date.now(),
-  discards: Map<string, number> = fallbackPendingDiscards,
+  discards: Map<ChangeKey, number> = fallbackPendingDiscards,
 ): boolean => {
   const at = discards.get(key);
   if (at === undefined) return false;
@@ -2469,14 +2469,11 @@ export const isRecentPendingDiscard = (
  */
 export const reconcilePendingComments = (
   payload: ReviewPayload,
-  key: string,
+  key: ChangeKey,
   now: number = Date.now(),
-  discards: Map<string, number> = fallbackPendingDiscards,
+  discards: Map<ChangeKey, number> = fallbackPendingDiscards,
 ): ReviewPayload =>
   isRecentPendingDiscard(key, now, discards) ? dropStalePendingComments(payload) : payload;
-
-/** Per-PR key for pending-review discard bookkeeping. */
-const prKey = (session: GitHubSession): string => legacyKeyOfSlug(session.repo, session.pr.number);
 
 /**
  * The whole comment picture for a PR, fetched fresh from GitHub — pending
@@ -2605,7 +2602,7 @@ export const reviewPayload = async (
     github: GitHub;
     connectivity: Connectivity;
     reviews?: ReviewCaches;
-    pendingDiscards?: Map<string, number>;
+    pendingDiscards?: Map<ChangeKey, number>;
     mergeOutbox?: boolean;
     /** The server's signed-in owners (see `offlineReviewPayload`). */
     signedIn: SignedInSet;
@@ -2674,7 +2671,7 @@ export const reviewPayload = async (
     await mergeThreadOriginalCommits(session, payload.threads);
   }
   const reconciled = reconcile
-    ? reconcilePendingComments(payload, prKey(session), undefined, discards)
+    ? reconcilePendingComments(payload, reviewKey(session), undefined, discards)
     : payload;
   // Outbox entries still waiting (a replay in flight, or kept with a
   // syncError) stay visible as local comments even in a fresh online read.
@@ -3515,7 +3512,7 @@ const localRouteChange = (
 
 /** GitHub's PR `ref`, served from `entry`, as a change route reads it. */
 const githubRouteChange = (entry: SessionEntry, ref: PrRef): RouteChange => ({
-  id: githubChangeRef(ref),
+  id: githubChangeRef(entry.session.account.host().host, ref),
   display: { owner: ref.owner, repo: ref.repo },
   session: entry.session,
   commitViews: (mode) => entry.commitViews(mode),
@@ -5400,7 +5397,8 @@ const batchOfMark = (single: MarkSingleRequest): MarkBatchRequest => ({
 });
 
 const acknowledgeReviewWrite = (entry: SessionEntry, ref: PrRef) => {
-  const stamp = { epoch: entry.reviewEpoch, revision: nextReviewRevision(githubChangeRef(ref)) };
+  const change = githubChangeRef(entry.session.account.host().host, ref);
+  const stamp = { epoch: entry.reviewEpoch, revision: nextReviewRevision(change) };
   entry.reviewPayloadStale = true;
   entry.reviewStaleGen++;
   return stamp;
@@ -5466,7 +5464,7 @@ export const refreshViewerState = async (
     }
     readCurrent = lastReviewResult.isCurrent;
 
-    const readSeq = nextReviewRevision(githubChangeRef(ref));
+    const readSeq = nextReviewRevision(githubChangeRef(session.account.host().host, ref));
     const payload = await deps.getReviewPayload(session, true);
     if (payload.offline) {
       return failureOutcome();
@@ -5738,13 +5736,15 @@ export const startServer = async ({
     onSurprise: (ctx, event) => reachController?.surprise(ctx, event),
     onClearedSso: (owner) => publishPrActingUnder([owner]),
   });
+  /** The GitHub PR `ref` on the host this server serves, as what hosts share names it. */
+  const changeOnHost = (ref: PrRef): ChangeRef => githubChangeRef(account.host().host, ref);
   let migratingPublished: string[] | null = null;
   let defaultMigration: { generation: number; keys: readonly string[] } | null = null;
   // Both hooks run only once a request or an account change reaches the bindings, after the
   // server below has defined what they call.
   const publishPrActing = (ref: { owner: string; repo: string; number: number }): void => {
     migratingPublished?.push(legacyKey(ref));
-    eventBroker.publishPrActing(githubChangeRef(ref));
+    eventBroker.publishPrActing(changeOnHost(ref));
   };
   /**
    * The bound PRs under `owners` (lowercased logins) re-read their acting answer: its
@@ -5763,7 +5763,7 @@ export const startServer = async ({
       leave: (ref, from) => leavePr(ref, from),
       changed: publishPrActing,
       // A window shows a tab for the PR: it leases it (`PUT /api/presence`).
-      shown: (ref) => owners.leased(legacyKey(ref)),
+      shown: (ref) => hostOwners.leased(ref),
       // A session open or opening keeps its PR's binding (S4-05).
       sessionKeys: () => new Set(sessions.openRefs().map(legacyKey)),
       windowLive: (window) => owners.windowLive(window),
@@ -5795,8 +5795,9 @@ export const startServer = async ({
   // createGitHubContext): requests must not race the initial verification
   // and observe a transient unverified state.
   await account.ready;
-  // Owed-Viewed records are written only while this process owns the PR (`owners`, below).
-  const ownsPr = (key: string): boolean => owners.holds(key);
+  // Owed-Viewed records are written only while this process owns the PR (`hostOwners`, below).
+  // They are named by the PR's `legacyKey`, on this server's host.
+  const ownsPr = (key: string): boolean => hostOwners.holds(refOfPrKey(key));
   const dispatch = getOrCreateAppDispatch(unadmittedRootGithub, connectivity, {
     account,
     scope: serverDisposerScope,
@@ -6097,7 +6098,7 @@ export const startServer = async ({
     dependencyInsight;
   const annotationsCache =
     explicitAnnotationsCache ?? createAnnotationsCache({ account, scope: serverDisposerScope });
-  const eventBroker = explicitEventBroker ?? new EventBroker({ host: account.host().host });
+  const eventBroker = explicitEventBroker ?? new EventBroker();
   // Publish through THIS server's broker rather than the module-level fan-out, so an
   // event never reaches a different server's clients. Several servers share one process
   // in the test suite, and cross-server bleed there is a debugging tax we have already paid.
@@ -6870,7 +6871,7 @@ export const startServer = async ({
   // The cap-only post-clone sweep (design §3) only exists to wire up when a
   // janitor was actually handed in — `createOpenFn()` with no argument (the
   // default `defaultOpen` inside sessions.ts) is exactly today's behavior.
-  const owners = explicitOwners ?? createPrOwners({ host: () => account.host().host });
+  const owners = explicitOwners ?? createPrOwners();
   let onBackgroundRebuild:
     | ((
         ref: PrRef,
@@ -6889,6 +6890,8 @@ export const startServer = async ({
       connectivity,
       capabilities: hostCapabilities(),
     });
+  /** The registry as this server's host sees it: what serves GitHub's PRs asks only this. */
+  const hostOwners = owners.forHost(account.host().host);
   const sessions = createSessionManager(
     // Every open and rebuild that reads GitHub (never a restore from memory or disk): a built
     // session is a fresh read as its identity, which clears its repo owner's SAML warning. A
@@ -6926,7 +6929,7 @@ export const startServer = async ({
           delete: (ref) => sessionCache.deleteSession(ref, identities.default.account.host().host),
         }
       : undefined,
-    owners,
+    hostOwners,
     // Every open and rebuild names its identity's deps (`boundDepsOf`), resolved once by
     // its caller; these are the parts every identity shares.
     () => ({
@@ -7056,7 +7059,7 @@ export const startServer = async ({
   ): Promise<SessionPayload> => {
     const id = session.change;
     const requireServing = (): void => {
-      if (session.ledger.closing) throw new NotOwnerError(changeKey(id));
+      if (session.ledger.closing) throw new NotOwnerError(id);
     };
     requireServing();
     const { value, stamp } = await session.ledger.read((s) =>
@@ -7184,7 +7187,7 @@ export const startServer = async ({
    */
   const operationStatus = <Stored extends OperationOutcome = OperationOutcome>(
     ledger: Ledger | undefined,
-    key: string,
+    key: ChangeKey,
     id: string,
     epochParam: string | null,
     stored?: () => Stored | undefined,
@@ -7533,13 +7536,11 @@ export const startServer = async ({
     });
   };
   /** Replays a freshly acquired PR's outbox (set with the replay machinery below). */
-  let replayAcquired: ((ledger: Ledger, host: string) => void) | undefined;
+  let replayAcquired: ((ledger: Ledger) => void) | undefined;
   // A released PR drops its session here (spec §2.5 step 3): the next
   // request acquires it again. A local change's release is its own sessions'
   // (`createLocalSessions`): nothing of GitHub's.
-  const stopOwnerReleases = owners.onRelease((_ledger, change) => {
-    if (change.kind !== "github") return;
-    const { ref } = change;
+  const stopOwnerReleases = hostOwners.onRelease((_ledger, ref) => {
     sessions.drop(ref);
     forgetViewerReviews(ref);
     // Another process may own the PR next: owed-Viewed records are read again on reacquiring.
@@ -7550,22 +7551,20 @@ export const startServer = async ({
   });
   // A local change's acquisition consults no GitHub session, outbox, replay or identity: its
   // provider recovered it, and its publications are named by its own sessions.
-  const stopOwnerAcquires = owners.onAcquire((ledger, host, change) => {
-    if (change.kind !== "github") return;
-    const { ref } = change;
+  const stopOwnerAcquires = hostOwners.onAcquire((ledger, ref) => {
     ledger.onPublish((stamp) => {
-      eventBroker.publishReviewPublished(change, { stamp });
+      eventBroker.publishReviewPublished(changeOnHost(ref), { stamp });
       const current = sessions.peek(ref);
       if (current) startCarryOver(ref, current);
     });
     try {
       // A fresh acquisition: no live process is posting this PR's outbox, so a `sending`
       // mark left here is a crashed process's.
-      outbox.settleAbandonedSending(ledger.repo, ledger.number, hostStateDir(host));
+      outbox.settleAbandonedSending(ledger.repo, ledger.number, hostStateDir());
     } catch (error) {
-      console.error(`purr: clearing ${ledger.key}'s outbox marks failed`, error);
+      console.error(`purr: clearing ${ledger.name}'s outbox marks failed`, error);
     }
-    replayAcquired?.(ledger, host);
+    replayAcquired?.(ledger);
   });
   // Storage's own methods read this reference lazily (at call time), so
   // attaching it here — before `sessions.open` can run for the very first
@@ -7589,7 +7588,7 @@ export const startServer = async ({
     number,
     ...event
   }: PurrEventPayloadMap["scope-baseline-changed"]): void =>
-    eventBroker.publishScopeBaselineChanged(githubChangeRef({ owner, repo, number }), event);
+    eventBroker.publishScopeBaselineChanged(changeOnHost({ owner, repo, number }), event);
   /**
    * What every PR request needs from the since resolver before its handler
    * reads it from the cache: the session reconciled with its clone, every
@@ -7664,7 +7663,7 @@ export const startServer = async ({
   const reviewPublished = createReviewPublisher({
     served: (ref) => sessions.peek?.(ref),
     reread: review.rereadLastReview,
-    publish: (event) => eventBroker.publishLastReviewChanged(githubChangeRef(event), event),
+    publish: (event) => eventBroker.publishLastReviewChanged(changeOnHost(event), event),
   });
 
   const seedFingerprints = (ref: PrRef, session: GitHubSession): void => {
@@ -7760,7 +7759,7 @@ export const startServer = async ({
     });
     if (!result.changed) return;
     pushImplicitViewed(session, ref, result.headChanges);
-    eventBroker.publishReviewRecordsUpdated(githubChangeRef(ref));
+    eventBroker.publishReviewRecordsUpdated(changeOnHost(ref));
   };
 
   /**
@@ -7822,7 +7821,7 @@ export const startServer = async ({
       return;
     }
     lastCompletedFingerprints.set(key, fingerprint);
-    eventBroker.publishCheckAnnotationsUpdated(githubChangeRef(ref), {
+    eventBroker.publishCheckAnnotationsUpdated(changeOnHost(ref), {
       commit,
     });
   };
@@ -7920,7 +7919,7 @@ export const startServer = async ({
         stillCurrent,
       );
       if (installed && stillCurrent())
-        eventBroker.publishLastReviewChanged(githubChangeRef(ref), {
+        eventBroker.publishLastReviewChanged(changeOnHost(ref), {
           anchor: session.lastReview?.anchor ?? null,
         });
     })().catch((error: unknown) => console.error("purr: refreshing last review failed", error));
@@ -8061,7 +8060,7 @@ export const startServer = async ({
           checksForCommit: (commit) => checksForCommit(ref, session, commit, polledOverride),
           fetcher: (commit) => fetchCommitAnnotations(session, commit),
           onSettled: (commit) =>
-            eventBroker.publishCheckAnnotationsUpdated(githubChangeRef(ref), {
+            eventBroker.publishCheckAnnotationsUpdated(changeOnHost(ref), {
               commit,
             }),
         });
@@ -8127,12 +8126,12 @@ export const startServer = async ({
       // `GET status` compares `updatedAt` with the session's baseline, so this
       // is exactly when its answer changes: tell viewers now rather than at
       // their next status poll.
-      eventBroker.publishStatusChanged(githubChangeRef(ref));
+      eventBroker.publishStatusChanged(changeOnHost(ref));
       const entry = sessions.peekEntry(ref);
       if (entry) {
         entry.reviewPayloadStale = true;
         entry.reviewStaleGen = (entry.reviewStaleGen ?? 0) + 1;
-        eventBroker.publishReviewChanged(githubChangeRef(ref));
+        eventBroker.publishReviewChanged(changeOnHost(ref));
         const session = sessions.peek(ref);
         if (session) {
           if (!stillCurrent()) return;
@@ -8210,7 +8209,7 @@ export const startServer = async ({
       );
     },
     publish: (view) => {
-      eventBroker.broadcast("merge-operation", view);
+      eventBroker.broadcast("merge-operation", { ...view, host: account.host().host });
       // A settled own merge decides any MERGED transition the poller is holding.
       if (view.origin === "ours" && view.state !== "submitting" && view.state !== "pending") {
         poller.releaseMerged(
@@ -8758,14 +8757,14 @@ export const startServer = async ({
     return (fingerprint, key) => frameTokens.mint({ change, incarnation, key, fingerprint });
   };
   /**
-   * Answers frame token `named` once its change and incarnation are checked: the stored version
-   * as a sandboxed document, or the expired page once the store no longer holds it. Nothing is
-   * asked of GitHub.
+   * Answers frame token `named` once its change (`change`, the request's own) and incarnation are
+   * checked: the stored version as a sandboxed document, or the expired page once the store no
+   * longer holds it. Nothing is asked of GitHub.
    */
-  const answerArtifactFrame = (res: ServerResponse, named: FrameToken): void => {
+  const answerArtifactFrame = (res: ServerResponse, change: ChangeKey, named: FrameToken): void => {
     // Looked up in the token's own change only: another PR's version is "expired", like an
     // evicted one, and never says it exists elsewhere.
-    const stored = artifacts.body(named.change, named.fingerprint);
+    const stored = artifacts.body(change, named.fingerprint);
     // An omitted body (over the served limit) is never minted a token; were one asked for, it
     // answers as gone rather than as an empty document.
     if (stored === undefined || stored.id !== named.key || stored.omittedBody !== undefined) {
@@ -8819,7 +8818,7 @@ export const startServer = async ({
   const forgetViewerSlice = (ctx: IdentityContext, ref: PrRef): void => {
     const { dispatch: viewer } = perIdentity(ctx);
     viewer.viewerReviews.delete(legacyKey(ref));
-    viewer.pendingDiscards.delete(legacyKey(ref));
+    viewer.pendingDiscards.delete(changeKey(changeOnHost(ref)));
     // A provider without reviewed-file marks has no pushes to drop; its owed record stays on disk.
     if (hostCapabilities().reviewedFiles) viewer.viewedSync.forget(legacyKey(ref));
   };
@@ -9140,7 +9139,7 @@ export const startServer = async ({
         if (entry) {
           entry.reviewPayloadStale = true;
           entry.reviewStaleGen += 1;
-          eventBroker.publishReviewChanged(githubChangeRef(ref));
+          eventBroker.publishReviewChanged(changeOnHost(ref));
         }
       },
     };
@@ -9677,7 +9676,7 @@ export const startServer = async ({
     payload: ReviewPayload;
     outcome: "adopted" | "offline-fallback" | "superseded";
   }> => {
-    const readSeq = nextReviewRevision(githubChangeRef(ref));
+    const readSeq = nextReviewRevision(changeOnHost(ref));
     const genAtStart = entry.reviewStaleGen;
     const { account: ctxAccount } = ctxOf(entry.session);
     const accountGenAtStart = ctxAccount.generation();
@@ -9870,7 +9869,7 @@ export const startServer = async ({
         }
         if (outcome === "adopted" || outcome === "superseded") {
           reviewRefreshFailing.delete(key);
-          eventBroker.publishReviewChanged(githubChangeRef(ref));
+          eventBroker.publishReviewChanged(changeOnHost(ref));
         } else {
           entry.reviewPayloadStale = true;
           if (!reviewRefreshFailing.has(key)) {
@@ -10323,7 +10322,7 @@ export const startServer = async ({
         return await serveRepoRead(res, url, req.method, body, {
           ...read,
           select: async () => session.dir,
-          change: githubChangeRef({ owner: read.owner, repo: read.repo, number: 0 }),
+          change: changeOnHost({ owner: read.owner, repo: read.repo, number: 0 }),
           // Its line history is read for the PR's own session, as the PR route's is.
           producer: () => session,
           // Its history is downloaded as the PR's binding, never another PR's identity.
@@ -10532,13 +10531,12 @@ export const startServer = async ({
       identityFree: true,
       github: {
         direct: async ({ res, url, ref, params }) => {
-          const slug = `${ref.owner}/${ref.repo}`;
           return sendJson(
             res,
             200,
             operationStatus(
-              owners.get(slug, ref.number),
-              legacyKeyOfSlug(slug, ref.number),
+              owners.getChange(changeOnHost(ref)),
+              changeKey(changeOnHost(ref)),
               decodeURIComponent(params[1] ?? ""),
               url.searchParams.get("epoch"),
             ),
@@ -10659,24 +10657,26 @@ export const startServer = async ({
       github: {
         direct: async ({ res, ref, params, scopedRead }) => {
           const named = frameTokens.redeem(params[1] ?? "");
-          if (named === null || named.change !== legacyKey(ref)) {
+          const change = changeKey(changeOnHost(ref));
+          if (named === null || named.change !== change) {
             return sendJson(res, 404, { error: "no such artifact preview" });
           }
           if (scopedRead?.incarnation !== named.incarnation) throw new BindingGoneError();
-          answerArtifactFrame(res, named);
+          answerArtifactFrame(res, change, named);
         },
       },
       local: {
         read: async ({ res, id, params }) => {
           const named = frameTokens.redeem(params[1] ?? "");
+          const change = changeKey(id);
           if (
             named === null ||
-            named.change !== changeKey(id) ||
+            named.change !== change ||
             named.incarnation !== LOCAL_FRAME_INCARNATION
           ) {
             return sendJson(res, 404, { error: "no such artifact preview" });
           }
-          answerArtifactFrame(res, named);
+          answerArtifactFrame(res, change, named);
         },
       },
     },
@@ -10711,7 +10711,7 @@ export const startServer = async ({
             res,
             url,
             body,
-            githubChangeRef(ref),
+            changeOnHost(ref),
             githubRouteChange(await openSession(), ref),
             snapshot,
           ),
@@ -10736,7 +10736,7 @@ export const startServer = async ({
           requireSnapshot(snapshot, () => entry.session.snapshotId);
           try {
             const path = requireRepoPath(url.searchParams.get("path"));
-            await prepareScopes(githubChangeRef(ref), entry.session, url, body, "GET raw");
+            await prepareScopes(changeOnHost(ref), entry.session, url, body, "GET raw");
             const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
             const buf = await git.rawBlob(rev, path, entry.session.dir);
             checkRawIncarnation();
@@ -11451,7 +11451,7 @@ export const startServer = async ({
             if (entry.reviewPayloadStale) {
               triggerBackgroundReviewRefresh(entry, ref);
             }
-            const key = prKey(entry.session);
+            const key = reviewKey(entry.session);
             const reconciled = reconcilePendingComments(
               entry.reviewPayload,
               key,
@@ -12005,7 +12005,7 @@ export const startServer = async ({
             // write lag, observed live) — without this evidence, a later plain GET
             // racing another client's pending review must not strip anything.
             recordPendingDiscard(
-              prKey(session),
+              reviewKey(session),
               undefined,
               servedAs(session).dispatch.pendingDiscards,
             );
@@ -12352,7 +12352,7 @@ export const startServer = async ({
             localSessions.write(session, () => localSessions.refresh(id)),
           );
           // Released while it read: the rebuilt session was never installed, and there is no other.
-          if (session.ledger.closing) throw new NotOwnerError(changeKey(id));
+          if (session.ledger.closing) throw new NotOwnerError(id);
           // Every window of the change learns it is served from another snapshot now.
           eventBroker.publishSnapshotChanged(id, { snapshotId: session.ledger.session.snapshotId });
           eventBroker.publishReviewChanged(id);
@@ -12364,7 +12364,7 @@ export const startServer = async ({
           const mode = currentWhitespaceMode();
           if (!opts?.served) throw new AccountChangedError("account changed");
           const refreshed = opts.rebuilt ? entry : await rebuildForRefresh(ref, opts.served);
-          eventBroker.publishSnapshotChanged(githubChangeRef(ref), {
+          eventBroker.publishSnapshotChanged(changeOnHost(ref), {
             snapshotId: refreshed.session.snapshotId,
           });
           seedFingerprints(ref, refreshed.session);
@@ -12501,7 +12501,7 @@ export const startServer = async ({
                 );
               },
               onSettled: () =>
-                eventBroker.publishCheckAnnotationsUpdated(githubChangeRef(ref), {
+                eventBroker.publishCheckAnnotationsUpdated(changeOnHost(ref), {
                   commit,
                 }),
               fetcher: () => {
@@ -12601,7 +12601,7 @@ export const startServer = async ({
           sendJson<ArtifactSearchPayload>(
             res,
             200,
-            await searchHeldArtifacts(githubChangeRef(ref), body, requestSignal(res)),
+            await searchHeldArtifacts(changeOnHost(ref), body, requestSignal(res)),
           ),
       },
       local: {
@@ -13497,7 +13497,7 @@ export const startServer = async ({
     const { session, end } = await localSessions.enter(id);
     // The snapshot serving the change once the route ran: none to serve once a release began.
     const serving = (): string => {
-      if (session.ledger.closing) throw new NotOwnerError(changeKey(id));
+      if (session.ledger.closing) throw new NotOwnerError(id);
       return session.ledger.session.snapshotId;
     };
     try {
@@ -13748,7 +13748,7 @@ export const startServer = async ({
       if (route.write && !writeCtx) admitIncarnation(req, bindings.incarnationOf(ref));
       preAdmitted = { writeCtx, admission };
       if (route.write && op !== null && epochParam !== null) {
-        const held = owners.get(`${ref.owner}/${ref.repo}`, ref.number);
+        const held = hostOwners.get(`${ref.owner}/${ref.repo}`, ref.number);
         state.writeOpContext = registerOperation(res, held, op, epochParam, (ledger) => {
           state.endWriteAdmit = ledger.admit();
         });
@@ -13804,7 +13804,7 @@ export const startServer = async ({
     try {
       let scopes: RequestScopes;
       try {
-        scopes = await prepareScopes(githubChangeRef(ref), entry.session, url, body, routeKey);
+        scopes = await prepareScopes(changeOnHost(ref), entry.session, url, body, routeKey);
       } catch (error) {
         if (routeKey === "POST refresh" && !rebuiltEntry && error instanceof LocalCopyGoneError) {
           entry = await rebuildForRefresh(ref, servedOrRefused());
@@ -13812,7 +13812,7 @@ export const startServer = async ({
           if (res.closed || res.destroyed) end();
           else res.on("close", end);
           rebuiltEntry = true;
-          scopes = await prepareScopes(githubChangeRef(ref), entry.session, url, body, routeKey);
+          scopes = await prepareScopes(changeOnHost(ref), entry.session, url, body, routeKey);
         } else {
           throw error;
         }
@@ -14018,7 +14018,9 @@ export const startServer = async ({
     const registration = providers.get(provider);
     if (registration === undefined) return;
     try {
-      await pruneRetiredLocalChanges(provider, registration, (locator) => owners.holds(locator));
+      await pruneRetiredLocalChanges(provider, registration, (change) =>
+        owners.holds(changeKey(change)),
+      );
     } catch (error) {
       console.error(`purr: ${provider}'s retired changes could not be pruned`, error);
     }
@@ -14421,8 +14423,8 @@ export const startServer = async ({
       const presence = asPresenceBody(body);
       const { window, seq } = presence;
       // The wire names changes by locator and identities by key; ownership leases a change under
-      // its `changeKey`, and hints keep GitHub's own PR keys and user ids. A locator this purr
-      // does not serve, or a key that names no identity here, is none of this purr's.
+      // its `changeKey`, and hints keep GitHub's own PR keys (`legacyKey`) and user ids. A locator
+      // this purr does not serve, or a key that names no identity here, is none of this purr's.
       const resolved = await Promise.all(
         presence.prs.map(async (value) => {
           const resolution = await changeDispatch.resolveLocator(value);
@@ -14453,7 +14455,7 @@ export const startServer = async ({
         const hinted = new Map(
           githubHints.flatMap(([id, key]) => {
             const named = userIdOfKey(key, host);
-            return "userId" in named ? [[changeKey(id), named.userId] as const] : [];
+            return "userId" in named ? [[legacyKey(id.ref), named.userId] as const] : [];
           }),
         );
         bindings.noteRemembered(window, census().severalStored ? hinted : new Map());
@@ -15262,7 +15264,7 @@ export const startServer = async ({
           repo,
           tail,
           select,
-          change: githubChangeRef({ owner, repo, number: 0 }),
+          change: changeOnHost({ owner, repo, number: 0 }),
           producer: repoProducerSessionFor,
           // A global read downloads with a reader of the repository's open PRs.
           deepenWith: () => deepenClientOf(owner, repo),
@@ -15288,7 +15290,7 @@ export const startServer = async ({
           ? new IdentitySignedOutError(storedLoginOf(servedCtx.kind.pinned))
           : answeredError(caught);
       if (change.writeOpContext && error instanceof NotOwnerError) {
-        const current = owners.get(
+        const current = hostOwners.get(
           `${change.ref?.owner}/${change.ref?.repo}`,
           change.ref?.number ?? 0,
         );
@@ -15585,51 +15587,49 @@ export const startServer = async ({
   // another live process owns is left to that process.
   /** PR keys whose lock a replay is taking: that acquisition must not trigger another replay. */
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR locks being taken by a replay
-  const replayClaims = new Map<string, number>();
-  const claimForReplay =
-    (host: string) =>
-    async (box: outbox.Outbox): Promise<(() => void) | null> => {
-      const repo = box.repo.toLowerCase();
-      const key = legacyKeyOfSlug(repo, box.number);
-      // Taken only for this replay: given back once it settles, so another purr window can
-      // open the PR (a held PR answers it `owned_elsewhere`).
-      const fresh = owners.get(repo, box.number) === undefined;
-      replayClaims.set(key, (replayClaims.get(key) ?? 0) + 1);
-      let ledger: Ledger;
-      try {
-        ledger = await owners.acquire(repo, box.number, host);
-      } catch (error) {
-        if (
-          error instanceof OwnedElsewhereError ||
-          error instanceof NotOwnerError ||
-          error instanceof OwnerBudgetError
-        ) {
-          return null;
-        }
-        throw error;
-      } finally {
-        const left = (replayClaims.get(key) ?? 1) - 1;
-        if (left === 0) replayClaims.delete(key);
-        else replayClaims.set(key, left);
+  const replayClaims = new Map<ChangeKey, number>();
+  const claimForReplay = async (box: outbox.Outbox): Promise<(() => void) | null> => {
+    const repo = box.repo.toLowerCase();
+    const [owner = "", name = ""] = repo.split("/");
+    const ref: PrRef = { owner, repo: name, number: box.number };
+    const key = changeKey(changeOnHost(ref));
+    // Taken only for this replay: given back once it settles, so another purr window can
+    // open the PR (a held PR answers it `owned_elsewhere`).
+    const fresh = hostOwners.get(repo, box.number) === undefined;
+    replayClaims.set(key, (replayClaims.get(key) ?? 0) + 1);
+    let ledger: Ledger;
+    try {
+      ledger = await hostOwners.acquire(repo, box.number);
+    } catch (error) {
+      if (
+        error instanceof OwnedElsewhereError ||
+        error instanceof NotOwnerError ||
+        error instanceof OwnerBudgetError
+      ) {
+        return null;
       }
-      let end: () => void;
-      try {
-        end = ledger.admit();
-      } catch (error) {
-        if (error instanceof NotOwnerError) return null;
-        throw error;
-      }
-      return () => {
-        end();
-        if (!fresh) return;
-        // A tab that opened the PR meanwhile (a session, or one still building) keeps it.
-        const [owner = "", name = ""] = repo.split("/");
-        const ref: PrRef = { owner, repo: name, number: box.number };
-        const opened = sessions.openRefs().some((other) => legacyKey(other) === legacyKey(ref));
-        if (opened || ledger.admitted > 0 || owners.leased(key)) return;
-        void owners.release(key);
-      };
+      throw error;
+    } finally {
+      const left = (replayClaims.get(key) ?? 1) - 1;
+      if (left === 0) replayClaims.delete(key);
+      else replayClaims.set(key, left);
+    }
+    let end: () => void;
+    try {
+      end = ledger.admit();
+    } catch (error) {
+      if (error instanceof NotOwnerError) return null;
+      throw error;
+    }
+    return () => {
+      end();
+      if (!fresh) return;
+      // A tab that opened the PR meanwhile (a session, or one still building) keeps it.
+      const opened = sessions.openRefs().some((other) => legacyKey(other) === legacyKey(ref));
+      if (opened || ledger.admitted > 0 || hostOwners.leased(ref)) return;
+      void hostOwners.release(ref);
     };
+  };
   const runReplayFor = async (ctx: IdentityContext, only?: { repo: string; number: number }) => {
     if (!connectivity.isOnline()) return;
     const host = ctx.account.host().host;
@@ -15638,7 +15638,7 @@ export const startServer = async ({
       await outbox.replayAllOutboxes(activeReplayDeps, {
         stateDir: hostStateDir(host),
         currentPrincipal: lease.principal,
-        claim: claimForReplay(host),
+        claim: claimForReplay,
         ...(only ? { only } : {}),
         onSyncResult: (res) => {
           dispatch.setLastSync(res);
@@ -15659,13 +15659,13 @@ export const startServer = async ({
   };
   // A fresh acquisition replays the PR's queued entries: a PR whose owner exited is replayed
   // by the next process to take it, even one that stays online.
-  replayAcquired = (ledger, host) => {
+  replayAcquired = (ledger) => {
     if (replayClaims.has(ledger.key) || !connectivity.isOnline()) return;
     const only = { repo: ledger.repo, number: ledger.number };
     const replayers = outbox.queuedOwnersAt(
       ledger.repo,
       ledger.number,
-      hostStateDir(host),
+      hostStateDir(),
       identities.signedIn,
     );
     for (const owner of replayers) {
@@ -15675,7 +15675,7 @@ export const startServer = async ({
         await ctx.account.ready;
         await runReplayFor(ctx, only);
       })().catch((error: unknown) => {
-        console.error(`purr: replaying ${ledger.key}'s outbox failed`, error);
+        console.error(`purr: replaying ${ledger.name}'s outbox failed`, error);
       });
     }
   };

@@ -34,6 +34,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
 import { prApiPath } from "@purr/api-types";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 const emptyConn = (field: string): string =>
   JSON.stringify({
@@ -408,7 +409,7 @@ void test("a posted comment's lookup names the ledger revision it committed at, 
   );
   // Review reads move the review's own counter, never the ledger's.
   for (let i = 0; i < 3; i++) await fetch(`${server.pr}/review?refresh=1`);
-  const ledger = owners.get("octo/smoke", 1);
+  const ledger = owners.forHost("github.com").get("octo/smoke", 1);
   assert.ok(ledger);
 
   const res = await sendWrite("POST", "review/conversation", "op-domains", { body: "posted" });
@@ -710,7 +711,7 @@ void test("a committed id the registry evicted is answered from its receipt at t
   const first = await sendWrite("POST", "reviewed", "op-evicted", mark);
   assert.equal(first.status, 200, await first.clone().text());
   const { committed } = await parseJson(first);
-  const ledger = owners.get("octo/smoke", 1);
+  const ledger = owners.forHost("github.com").get("octo/smoke", 1);
   assert.ok(ledger);
 
   // Past the registry's age, a full registry evicts the settled id on the next registration. The
@@ -1149,7 +1150,7 @@ void test("write admission stays held after client disconnect until the handler 
 
   // Starting a release MUST wait while the handler is still running.
   let released = false;
-  const releasePromise = owners.release("octo/smoke#1").then(() => {
+  const releasePromise = owners.release(githubKey("octo/smoke#1")).then(() => {
     released = true;
   });
   await new Promise((r) => setTimeout(r, 40));

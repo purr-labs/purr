@@ -466,7 +466,7 @@ const fencedManager = (
       return fakeSession(ref, ledger, gh.account, gh.scope);
     },
     save ? { save } : undefined,
-    testOwners(),
+    testOwners().forHost("github.com"),
     {
       capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,

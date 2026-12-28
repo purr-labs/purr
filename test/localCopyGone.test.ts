@@ -84,7 +84,7 @@ void test("isGone is checked before any cache hit", async () => {
         return { outcome: "restored", session: dummySession, viewerStale: false };
       },
     },
-    testOwners(),
+    testOwners().forHost("github.com"),
     {
       capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
@@ -393,7 +393,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
           return { outcome: "restored", session: dummySession, viewerStale: false };
         },
       },
-      testOwners(),
+      testOwners().forHost("github.com"),
       {
         capabilities: PROVIDER_COLUMNS.github,
         youLogins: () => undefined,
@@ -431,7 +431,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
           return { outcome: "restored", session, viewerStale: false };
         },
       },
-      testOwners(),
+      testOwners().forHost("github.com"),
       {
         capabilities: PROVIDER_COLUMNS.github,
         youLogins: () => undefined,
@@ -573,7 +573,7 @@ void test("mismatch with missing clone marks gone and preserves old file", async
         deletes++;
       },
     },
-    testOwners(),
+    testOwners().forHost("github.com"),
     { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, github: gh.github, scope },
   );
   await assert.rejects(manager.open(ref), LocalCopyGoneError);

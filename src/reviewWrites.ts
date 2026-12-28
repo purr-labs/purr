@@ -53,8 +53,8 @@ import * as marks from "./marks.ts";
 import type { DiffFileInput, ScopeArg, SideChange } from "./marks.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
 import * as review from "./review.ts";
-import type { Session } from "./review.ts";
-import { changeKey } from "./providers/dispatch.ts";
+import type { GitHubSession, Session } from "./review.ts";
+import type { ChangeKey } from "./providers/dispatch.ts";
 import type { RecordFields } from "./ledger.ts";
 import {
   prepareTransaction,
@@ -126,14 +126,21 @@ export interface ReviewWriteResult {
 }
 
 /**
- * The key Undo transactions and the write lane are held under: one per change, stable across
- * session rebuilds, and the key its ledger publishes Undo under (`changeKey`), so a local change
- * and a GitHub PR showing the same owner, repo and number never share one.
+ * The key Undo transactions and the write lane are held under: its ledger's, which publishes Undo
+ * under it. One per change, so a local change and a GitHub PR showing the same owner, repo and
+ * number never share one, and stable across session rebuilds: a rebuild that finds the PR's
+ * repository renamed changes `session.repo`, never the ledger.
  */
-export const reviewKey = (session: Session): string =>
-  review.isGitHubSession(session)
-    ? legacyKeyOfSlug(session.repo, session.pr.number)
-    : changeKey(session.change);
+export const reviewKey = (session: Session): ChangeKey => session.ledger.key;
+
+/**
+ * What `session`'s owed-Viewed record is kept under, in memory and as its file's stem: the
+ * `legacyKey` earlier versions named the file by, within one host's directory (`viewedFile`).
+ * The name its ledger was acquired by, which the pushes are queued under, not `session.repo`: a
+ * repository renamed since would leave the record where nothing looks for it.
+ */
+export const viewedKey = (session: GitHubSession): string =>
+  legacyKeyOfSlug(session.ledger.repo, session.ledger.number);
 
 type Shape = { status: FileStatus; path: string; oldPath?: string | null };
 
@@ -521,10 +528,10 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
  * state every session of it shares. A writer's failure does not stop the next.
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: review write serialization chains
-const writeChains = new Map<string, Promise<unknown>>();
+const writeChains = new Map<ChangeKey, Promise<unknown>>();
 /** Writers waiting or running, per PR. */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: review write chain depth counters
-const writeDepth = new Map<string, number>();
+const writeDepth = new Map<ChangeKey, number>();
 /**
  * Runs `run` in the change's write lane: once every writer queued ahead of it settled. A review
  * write enters it through `applyReviewWrite`; a local change's provider writes (its threads, its

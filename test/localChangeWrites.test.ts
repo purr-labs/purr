@@ -40,6 +40,7 @@ import { fetchWithoutClient } from "./helpers/currentClient.ts";
 import { withEnv } from "./helpers/env.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { localKey } from "./helpers/changeKeys.ts";
 
 const COLUMN = { ...LOCAL_TEST_COLUMN, batchedReview: true };
 
@@ -476,12 +477,12 @@ void test("releasing a change waits for its running write", async (t) => {
   await answer(await fetch(`${base}${PATH}/session`));
   const reset = send(base, `${PATH}/${TEST_PROVIDER}/reset`, "POST", {});
   while (parked.entered() === 0) await new Promise((done) => setTimeout(done, 5));
-  const released = owners.release(KEY);
+  const released = owners.release(localKey(KEY));
   assert.equal(await settledSoon(released), "pending");
   parked.open();
   await answer(await reset);
   await released;
-  assert.equal(owners.holds(KEY), false);
+  assert.equal(owners.holds(localKey(KEY)), false);
 });
 
 void test("a local pending review is created, edited, discarded and submitted", async (t) => {
@@ -630,7 +631,7 @@ void test("a local change is owned by one process, and released and reacquired b
   );
 
   // The other process lets it go; the survivor acquires it and sees what was written.
-  await other.owners.release(KEY);
+  await other.owners.release(localKey(KEY));
   const seen = await review(survivor.base);
   assert.equal(seen.threads?.[0]?.comments[0]?.body, "a note");
   assert.ok(seen.pending);
@@ -639,8 +640,8 @@ void test("a local change is owned by one process, and released and reacquired b
   assert.equal(progress.summary?.reviewed, 1);
 
   // Released and reacquired in the survivor, GitHub's PR of the same name keeps its session.
-  await survivorOwners.release(KEY);
-  assert.equal(survivorOwners.holds(KEY), false);
+  await survivorOwners.release(localKey(KEY));
+  assert.equal(survivorOwners.holds(localKey(KEY)), false);
   const kept = await answer(await fetch(`${survivor.pr}/session`));
   assert.equal(kept.snapshotId, github.snapshotId);
   const again = await review(survivor.base);
@@ -678,7 +679,7 @@ void test("a mark carrying a previous owner's epoch is refused under its success
   const tip = origin();
   const { base, owners } = await serve(t, durableRegistration({}));
   const previous = await epochOf(base);
-  await owners.release(KEY);
+  await owners.release(localKey(KEY));
   const current = await epochOf(base);
   assert.notEqual(current, previous);
   const mergeBase = builderGit("-C", localOriginDir(TEST_PROVIDER, "sandbox"), "rev-parse", "main");
@@ -1007,7 +1008,7 @@ void test("a provider named as a PR route begins fails startup before its launch
     /cannot be named review/,
   );
   assert.equal(lookups, 0);
-  assert.equal(owners.holds("review:local:sandbox#1"), false);
+  assert.equal(owners.holds(localKey("review:local:sandbox#1")), false);
   assert.equal(existsSync(localChangeFiles("review", "sandbox", 1).lock), false);
 });
 
@@ -1225,7 +1226,7 @@ void test("a comment queued behind a push while the change is released is refuse
     mode: "single",
   });
   assert.equal(await settledSoon(comment), "pending");
-  const released = owners.release(KEY);
+  const released = owners.release(localKey(KEY));
   parked.open();
   await answer(await push);
   assert.equal((await answer(await comment, 409)).code, "owner_changed");
@@ -1278,7 +1279,7 @@ void test("a comment whose store fails before it committed is refused, and never
   // The conflict cleared, an unrelated write is stored: the refused comment is not with it.
   builderGit("-C", dir, "update-ref", "-d", HEAD_REF);
   await answer(await send(base, `${PATH}/review/body`, "POST", { body: "later" }));
-  await owners.release(KEY);
+  await owners.release(localKey(KEY));
   const reread = await review(base);
   assert.deepEqual(reread.threads, []);
   assert.equal(reread.pending?.body, "later");
@@ -1300,7 +1301,7 @@ void test("a comment refused before its refs moved is not recovered by the next 
   const ops = await answer(await fetch(`${base}${PATH}/review/ops/op-comment?epoch=${epoch}`));
   assert.equal(ops.status, "refused");
   failing = false;
-  await owners.release(KEY);
+  await owners.release(localKey(KEY));
   assert.deepEqual((await review(base)).threads, []);
 });
 
@@ -1326,7 +1327,7 @@ void test("a reset refused by a ref conflict keeps the review, and a later write
   // The conflict cleared, an unrelated write is stored: the review it keeps is the one shown.
   builderGit("-C", dir, "update-ref", HEAD_REF, pushed);
   await answer(await send(base, `${PATH}/review/body`, "POST", { body: "later" }));
-  await owners.release(KEY);
+  await owners.release(localKey(KEY));
   assert.equal((await review(base)).threads?.length, 1);
   assert.deepEqual((await sessionOf(base)).provider, { [TEST_PROVIDER]: { resets: 0 } });
 });
@@ -1399,7 +1400,7 @@ void test("after an unresolved reset, later writes are refused until the change 
   );
   assert.equal(later.code, "change_needs_recovery");
   // Acquired again: recovered, the reset finished, from the provider's state on disk.
-  await owners.release(KEY);
+  await owners.release(localKey(KEY));
   assert.deepEqual((await sessionOf(base)).provider, { [TEST_PROVIDER]: { resets: 1 } });
   assert.deepEqual((await review(base)).threads ?? [], []);
   await answer(await send(base, `${PATH}/review/body`, "POST", { body: "after" }));
@@ -1468,7 +1469,7 @@ void test("a comment whose rollback cannot be written is committed, and recovere
   assert.equal(ops.status, "committed");
   assert.equal((await review(base)).threads?.length, 1);
   // The next owner's recovery finishes it once.
-  await owners.release(KEY);
+  await owners.release(localKey(KEY));
   assert.equal((await review(base)).threads?.length, 1);
 });
 
@@ -1633,7 +1634,7 @@ void test("Recover now releases and reacquires an unresolved change; its old ids
 void test("a restarted process answers an unresolved write's old id from the state store's receipt", async (t) => {
   const { owners, epoch } = await unresolvedReset(t);
   // As a process restart: the ownership is released, and this process kept nothing of it.
-  await owners.release(KEY);
+  await owners.release(localKey(KEY));
   const fresh = await serve(t, durableRegistration({}));
   assert.notEqual(await epochOf(fresh.base), epoch);
   const status = await answer(
@@ -1673,9 +1674,9 @@ void test("a mark's receipt answers its id at a new epoch, and is unknown once 2
   );
   // Released twice: the ownership that registered the ids is no longer the last one released,
   // so only the review state's receipts can answer them.
-  await owners.release(KEY);
+  await owners.release(localKey(KEY));
   await epochOf(base);
-  await owners.release(KEY);
+  await owners.release(localKey(KEY));
   const next = await epochOf(base);
   assert.notEqual(next, epoch);
   const status = async (op: string) =>
@@ -1687,7 +1688,7 @@ void test("a mark's receipt answers its id at a new epoch, and is unknown once 2
     // oxlint-disable-next-line no-await-in-loop -- one write after another, as a reviewer makes them
     await answer(await mark(`op-${String(i)}`, i % 2 === 0, next));
   }
-  await owners.release(KEY);
+  await owners.release(localKey(KEY));
   await epochOf(base);
   assert.equal(await status("op-mark"), "unknown-owner");
 });
@@ -1899,7 +1900,7 @@ void test("a change a failed refresh left stale is read again only once a reques
   while (parked.entered === 0) await new Promise((done) => setTimeout(done, 5));
   parked.armed = false;
   // The read was admitted before its fetch: the release waits for it.
-  const released = owners.release(KEY);
+  const released = owners.release(localKey(KEY));
   assert.equal(await settledSoon(released), "pending");
   // Another window's read meanwhile never reads the change beside it, under the next ownership.
   const other = fetch(`${base}${PATH}/session`);
@@ -2016,13 +2017,13 @@ void test("a refresh whose change is released while it reads is refused, and nev
   const refresh = send(base, `${PATH}/refresh`, "POST", {});
   while (parked.entered === 0) await new Promise((done) => setTimeout(done, 5));
   // The release waits for the refresh it admitted.
-  const released = owners.release(KEY);
+  const released = owners.release(localKey(KEY));
   assert.equal(await settledSoon(released), "pending");
   open();
   assert.equal((await answer(await refresh, 409)).code, "owner_changed");
   await released;
   // Nothing acquired the change again on the refresh's behalf.
-  assert.equal(owners.holds(KEY), false);
+  assert.equal(owners.holds(localKey(KEY)), false);
 });
 
 void test("a submitted review on a provider without review edits is offered to no one for editing", async (t) => {
@@ -2217,7 +2218,7 @@ void test("a note saved just before its ownership's release is answered as saved
   const persist = ledger.persist.bind(ledger);
   ledger.persist = (options) => {
     persist(options);
-    released ??= owners.release(KEY);
+    released ??= owners.release(localKey(KEY));
   };
   const created = await answer(
     await send(
@@ -2385,7 +2386,7 @@ void test("a session read a release overtakes is refused, never answered with th
   const read = fetch(`${base}${PATH}/session`);
   while (parked.entered === 0) await new Promise((done) => setTimeout(done, 5));
   parked.armed = false;
-  const released = owners.release(KEY);
+  const released = owners.release(localKey(KEY));
   open();
   assert.equal((await answer(await read, 409)).code, "owner_changed");
   await released;
@@ -2399,7 +2400,7 @@ void test("a repo read naming another repository is refused before the change is
   const stale = await fetch(`${first.base}${PATH}/repo/octo/smoke/blob?path=a.ts&rev=${head}`);
   assert.equal((await answer(stale, 400)).code, "repo-mismatch");
   // Nothing was acquired: another process reads the change.
-  assert.equal(first.owners.holds(KEY), false);
+  assert.equal(first.owners.holds(localKey(KEY)), false);
   const second = await serve(t, durableRegistration({}));
   const read = await fetch(`${second.base}${PATH}/repo/local/sandbox/blob?path=a.ts&rev=${head}`);
   assert.equal(read.status, 200, await read.clone().text());

@@ -61,10 +61,15 @@ import { save } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 import { createSessionManager as createManager } from "../src/sessions.ts";
 import type { GitHubSession } from "../src/review.ts";
+import type { HostOwners } from "../src/prOwners.ts";
 import { withLedger, testOwners } from "./helpers/ledger.ts";
 
 /** The manager under test, on its own owner registry (a temp state directory, no file locks). */
-const createSessionManager: typeof createManager = (openFn, cache, owners) =>
+const createSessionManager = (
+  openFn: Parameters<typeof createManager>[0],
+  cache?: Parameters<typeof createManager>[1],
+  owners: HostOwners = testOwners().forHost("github.com"),
+): ReturnType<typeof createManager> =>
   createManager(
     async (ref, ledger, previous) => {
       // These doubles build their sessions up front: move each onto the
@@ -78,7 +83,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
       return session;
     },
     cache,
-    owners ?? testOwners(),
+    owners,
     {
       capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,

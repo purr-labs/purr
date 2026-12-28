@@ -339,7 +339,7 @@ void test("commitViews memo: caches views per whitespace mode; invalidates on le
   const mgr = createSessionManager(
     async (_ref, ledger) => ({ ...session, ledger, state: ledger.state }),
     undefined,
-    owners1,
+    owners1.forHost("github.com"),
     { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   );
 
@@ -392,7 +392,7 @@ void test("session commit-view cache does not retain dropped session in owner sc
           state: ledger.state,
         }) as unknown as GitHubSession,
       undefined,
-      testOwners(),
+      testOwners().forHost("github.com"),
       { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
     );
     const pr = { owner: "owner", repo: "repo-gc-test", number: 1 };

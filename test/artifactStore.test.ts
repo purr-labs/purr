@@ -11,6 +11,7 @@ import {
 } from "../src/artifacts/identity.ts";
 import { MAX_ARTIFACT_BODY_BYTES } from "@purr/api-types";
 import { createArtifactStore, type StoredPage } from "../src/artifacts/store.ts";
+import { githubKey, localKey } from "./helpers/changeKeys.ts";
 
 const art = (over: Partial<ProviderArtifact> = {}): ProviderArtifact => ({
   id: "a1",
@@ -27,7 +28,7 @@ const art = (over: Partial<ProviderArtifact> = {}): ProviderArtifact => ({
   ...over,
 });
 const page = (items: ProviderArtifact[]): StoredPage => ({ validator: "v", items, hasNext: false });
-const PR = "octo/smoke#1";
+const PR = githubKey("octo/smoke#1");
 /** Page 1 of PR `prKey`'s list for commit `name`. */
 const pk = (name: string, prKey = PR): string =>
   artifactPageKey(artifactListKey(prKey, { commit: name }), 1);
@@ -123,23 +124,25 @@ void test("byFingerprint searches only the asking PR's pages", () => {
   const store = createArtifactStore();
   const a = art({ id: "a", body: "PR A's" });
   const b = art({ id: "b", body: "PR B's, private" });
-  store.putPage(pk("c1", "octo/smoke#1"), page([a]));
-  store.putPage(artifactPageKey(artifactListKey("octo/smoke#2", "all"), 1), page([b]));
-  assert.deepEqual(store.byFingerprint("octo/smoke#2", artifactFingerprint(b)), b);
-  assert.equal(store.byFingerprint("octo/smoke#1", artifactFingerprint(b)), undefined);
-  assert.equal(store.byFingerprint("octo/smoke#2", artifactFingerprint(a)), undefined);
+  store.putPage(pk("c1", githubKey("octo/smoke#1")), page([a]));
+  store.putPage(artifactPageKey(artifactListKey(githubKey("octo/smoke#2"), "all"), 1), page([b]));
+  assert.deepEqual(store.byFingerprint(githubKey("octo/smoke#2"), artifactFingerprint(b)), b);
+  assert.equal(store.byFingerprint(githubKey("octo/smoke#1"), artifactFingerprint(b)), undefined);
+  assert.equal(store.byFingerprint(githubKey("octo/smoke#2"), artifactFingerprint(a)), undefined);
 });
 
 void test("a PR's pages are told apart exactly, never by a bare prefix", () => {
-  const list = artifactListKey("x", { commit: "abc" });
-  assert.ok(isArtifactPageOf(artifactPageKey(list, 3), "x"));
-  assert.ok(isArtifactPageOf(artifactPageKey(artifactListKey("x", "all"), 1), "x"));
+  const list = artifactListKey(localKey("x"), { commit: "abc" });
+  assert.ok(isArtifactPageOf(artifactPageKey(list, 3), localKey("x")));
+  assert.ok(
+    isArtifactPageOf(artifactPageKey(artifactListKey(localKey("x"), "all"), 1), localKey("x")),
+  );
   // PR "x|commit:abc" (a key that begins with "x|") is not PR "x", nor the other way round.
-  const longer = artifactPageKey(artifactListKey("x|commit:abc", "all"), 1);
-  assert.ok(isArtifactPageOf(longer, "x|commit:abc"));
-  assert.equal(isArtifactPageOf(longer, "x"), false);
-  assert.equal(isArtifactPageOf(artifactPageKey(list, 1), "x|commit:abc"), false);
-  assert.equal(isArtifactPageOf(artifactPageKey(list, 1), "y"), false);
+  const longer = artifactPageKey(artifactListKey(localKey("x|commit:abc"), "all"), 1);
+  assert.ok(isArtifactPageOf(longer, localKey("x|commit:abc")));
+  assert.equal(isArtifactPageOf(longer, localKey("x")), false);
+  assert.equal(isArtifactPageOf(artifactPageKey(list, 1), localKey("x|commit:abc")), false);
+  assert.equal(isArtifactPageOf(artifactPageKey(list, 1), localKey("y")), false);
 });
 
 void test("a body over the served limit is not held: metadata, size and hash only", () => {

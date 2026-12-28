@@ -702,7 +702,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
-    ledger: await testOwners().acquire("octo/smoke", 1),
+    ledger: await testOwners().forHost("github.com").acquire("octo/smoke", 1),
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -734,7 +734,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
-    ledger: await testOwners().acquire("octo/smoke", 1),
+    ledger: await testOwners().forHost("github.com").acquire("octo/smoke", 1),
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -807,7 +807,7 @@ void test("openSessionFor shares one review state across sessions of the PR", as
     updatedAt: "2026-09-01T00:00:00Z",
   });
 
-  const ledger = await testOwners().acquire("octo/smoke", 1);
+  const ledger = await testOwners().forHost("github.com").acquire("octo/smoke", 1);
   gh.respond(prJson);
   const a = await openSessionFor({
     capabilities: PROVIDER_COLUMNS.github,
@@ -912,7 +912,7 @@ void test("openSessionFor lists all 300 commits from the local clone when GitHub
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
-    ledger: await testOwners().acquire("octo/smoke", 1),
+    ledger: await testOwners().forHost("github.com").acquire("octo/smoke", 1),
     github: gh.github,
     connectivity: gh.connectivity,
   });

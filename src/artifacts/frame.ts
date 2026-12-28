@@ -11,7 +11,7 @@
 
 /** What a frame URL's token names. */
 export interface FrameToken {
-  /** The change's key (`changeKey`: GitHub's legacy key, a local change's locator). */
+  /** The change's `changeKey`, as signed: compared with a request's own, never used as one. */
   readonly change: string;
   /** The binding incarnation the content was read under (a local change has none: a constant). */
   readonly incarnation: string;

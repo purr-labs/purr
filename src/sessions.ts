@@ -29,7 +29,7 @@ import type { GitHubSession } from "./review.ts";
 import * as store from "./state.ts";
 import type { SessionSummary } from "./state.ts";
 import { publishOn, type Ledger } from "./ledger.ts";
-import { createPrOwners, type PrOwners } from "./prOwners.ts";
+import type { HostOwners } from "./prOwners.ts";
 import type {
   RestoredOutcome,
   UnrestorableReason,
@@ -841,7 +841,7 @@ export interface SessionCacheOps {
 /** A session must serve its ledger's state: anything else was loaded before the lock. */
 const owned = (session: GitHubSession, ledger: Ledger): GitHubSession => {
   if (session.ledger !== ledger || session.state !== ledger.state) {
-    throw new Error(`a session for ${ledger.key} was built on another ledger`);
+    throw new Error(`a session for ${ledger.name} was built on another ledger`);
   }
   return session;
 };
@@ -888,9 +888,9 @@ export const createSessionManager = (
     options?: RebuildOptions,
     bound?: BoundDeps,
   ) => GitHubSession | Promise<GitHubSession>,
-  cache?: SessionCacheOps,
-  /** Who owns which PR in this process: every open acquires its PR first (spec §2.5). */
-  owners: PrOwners = createPrOwners(),
+  cache: SessionCacheOps | undefined,
+  /** Who owns which of the host's PRs here: every open acquires its PR first (spec §2.5). */
+  owners: HostOwners,
   /** Fixed, or per PR: the deps of the identity the PR's session is bound to. */
   reviewDeps?: review.ReviewDeps | ((ref: PrRef) => review.ReviewDeps),
   onBackgroundRebuild?: (
@@ -984,7 +984,7 @@ export const createSessionManager = (
         if (updated) {
           managed.resetViews();
         }
-        publishCheckAnnotationsUpdated(githubChangeRef(ref), {
+        publishCheckAnnotationsUpdated(githubChangeRef(session.account.host().host, ref), {
           commit: session.head,
         });
       },

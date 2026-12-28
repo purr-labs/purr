@@ -3,6 +3,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { operationIssuedAt } from "@purr/api-types";
 import type { OperationStatus, WriteReceipt } from "@purr/api-types";
+import type { ChangeKey } from "./providers/dispatch.ts";
 
 /** What one ownership's registry records of an operation id. */
 export type OperationOutcome = Exclude<
@@ -181,7 +182,7 @@ export interface ReleasedOperations {
 export interface ReleasedOperationsHistory {
   /** Keeps what `key`'s released ownership leaves, in place of an older one of the same key. */
   keep(
-    key: string,
+    key: ChangeKey,
     ownership: {
       epoch: number;
       ops: OperationRegistry;
@@ -190,7 +191,7 @@ export interface ReleasedOperationsHistory {
     },
   ): void;
   /** The last released ownership of `key`, while it is young enough to keep. */
-  get(key: string): ReleasedOperations | undefined;
+  get(key: ChangeKey): ReleasedOperations | undefined;
 }
 
 /**
@@ -223,7 +224,7 @@ export const createReleasedOperations = (
   const outcomesLimit = options.outcomesLimit ?? 1024;
   const now = options.now ?? Date.now;
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: released ownerships' outcomes, bounded
-  const kept = new Map<string, ReleasedOperations & { releasedAt: number }>();
+  const kept = new Map<ChangeKey, ReleasedOperations & { releasedAt: number }>();
   const expired = (at: number): boolean => now() - at >= maxAgeMs;
   return {
     keep: (key, { epoch, ops, recentOps = [], unresolved }) => {

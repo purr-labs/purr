@@ -94,7 +94,7 @@ const connectSse = async (
 
 const startTestServer = async (
   t: TestContext,
-  brokerOrOptions?: EventBroker | { heartbeatIntervalMs?: number; host?: string },
+  brokerOrOptions?: EventBroker | { heartbeatIntervalMs?: number },
 ): Promise<{
   url: string;
   server: http.Server;
@@ -102,9 +102,7 @@ const startTestServer = async (
 }> => {
   resetForTests();
   const eventBroker =
-    brokerOrOptions instanceof EventBroker
-      ? brokerOrOptions
-      : new EventBroker({ host: "github.com", ...brokerOrOptions });
+    brokerOrOptions instanceof EventBroker ? brokerOrOptions : new EventBroker(brokerOrOptions);
   const gh = fakeGitHub(t, { defaultDeny: true });
   const server = await startServer({
     initial: null,
@@ -182,7 +180,7 @@ void test("a client connects and receives a broadcast event with correct SSE fra
     head: "fedcba9876543210fedcba9876543210fedcba98",
   };
 
-  publishMoveIndexUpdated(githubChangeRef(payload), bodyOf(payload));
+  publishMoveIndexUpdated(githubChangeRef("github.com", payload), bodyOf(payload));
 
   const raw = await client.waitFor((chunks) =>
     chunks.some((c) => c.includes("event: move-index-updated\n")),
@@ -216,7 +214,7 @@ void test("two clients both receive a broadcast", async (t) => {
     head: "head-sha",
   };
 
-  publishMoveIndexUpdated(githubChangeRef(payload), bodyOf(payload));
+  publishMoveIndexUpdated(githubChangeRef("github.com", payload), bodyOf(payload));
 
   const expectedFraming = `event: move-index-updated\ndata: ${JSON.stringify(moveOnWire(payload))}\n\n`;
 
@@ -255,7 +253,7 @@ void test("a disconnected client is deregistered and does not break a later broa
   };
 
   assert.doesNotThrow(() => {
-    publishMoveIndexUpdated(githubChangeRef(payload), bodyOf(payload));
+    publishMoveIndexUpdated(githubChangeRef("github.com", payload), bodyOf(payload));
   });
 
   const expectedFraming = `event: move-index-updated\ndata: ${JSON.stringify(moveOnWire(payload))}\n\n`;
@@ -314,10 +312,10 @@ void test("broadcasting with no listeners is a no-op, not an error", async (t) =
 
   // Must not throw when 0 listeners exist
   assert.doesNotThrow(() => {
-    publishMoveIndexUpdated(githubChangeRef(payload), bodyOf(payload));
+    publishMoveIndexUpdated(githubChangeRef("github.com", payload), bodyOf(payload));
   });
   assert.doesNotThrow(() => {
-    broker.broadcastAbout("move-index-updated", githubChangeRef(payload), payload);
+    broker.broadcastAbout("move-index-updated", githubChangeRef("github.com", payload), payload);
   });
 });
 
@@ -353,7 +351,7 @@ void test("a client connects and receives a check-annotations-updated broadcast 
     commit: "fedcba9876543210fedcba9876543210fedcba98",
   };
 
-  publishCheckAnnotationsUpdated(githubChangeRef(payload), bodyOf(payload));
+  publishCheckAnnotationsUpdated(githubChangeRef("github.com", payload), bodyOf(payload));
 
   const raw = await client.waitFor((chunks) =>
     chunks.some((c) => c.includes("event: check-annotations-updated\n")),
@@ -376,7 +374,7 @@ void test("a client connects and receives a review-records-updated broadcast eve
   assert.equal(broker.connectionCount, 1);
 
   const payload: ReviewRecordsUpdated = { owner: "octo", repo: "purr", number: 173 };
-  publishReviewRecordsUpdated(githubChangeRef(payload));
+  publishReviewRecordsUpdated(githubChangeRef("github.com", payload));
 
   const raw = await client.waitFor((chunks) =>
     chunks.some((c) => c.includes("event: review-records-updated\n")),
@@ -405,14 +403,17 @@ void test("every connection opens with the server's boot id, the same for the pr
   assert.equal(first, BOOT_ID);
 });
 
-void test("a PR event goes out with its locator on the broker's host in place of its ref; other events are as given", async (t) => {
-  const { url, broker } = await startTestServer(t, { host: "GHE.example:8443" });
+void test("a PR event goes out with its locator on the PR's host in place of its ref; other events are as given", async (t) => {
+  const { url, broker } = await startTestServer(t);
+  const host = "GHE.example:8443";
   const client = await connectSse(url);
   t.after(() => client.close());
   await client.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
-  broker.publishStatusChanged(githubChangeRef({ owner: "Octo", repo: "Purr", number: 7 }));
+  broker.publishStatusChanged(githubChangeRef(host, { owner: "Octo", repo: "Purr", number: 7 }));
   // A number no locator can name: the event is not sent.
-  broker.publishStatusChanged(githubChangeRef({ owner: "Octo", repo: "Purr", number: 1234567890 }));
+  broker.publishStatusChanged(
+    githubChangeRef(host, { owner: "Octo", repo: "Purr", number: 1234567890 }),
+  );
   broker.publishWhitespaceModeChanged({ mode: "hidden" });
   broker.publishAuthChanged();
   const raw = await client.waitFor((chunks) => chunks.join("").includes("event: auth-changed"));
@@ -432,14 +433,16 @@ void test("a PR event goes out with its locator on the broker's host in place of
 });
 
 void test("a local change's event goes out under its own locator, never re-located as GitHub's", async (t) => {
-  const { url, broker } = await startTestServer(t, { host: "github.com" });
+  const { url, broker } = await startTestServer(t);
   const client = await connectSse(url);
   t.after(() => client.close());
   await client.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
   // Shown as GitHub's `octo/purr#7`, and still its own change.
   const local = await testChangeId("purr", 7, { owner: "octo", repo: "purr" });
   broker.publishStatusChanged(local);
-  broker.publishStatusChanged(githubChangeRef({ owner: "octo", repo: "purr", number: 7 }));
+  broker.publishStatusChanged(
+    githubChangeRef("github.com", { owner: "octo", repo: "purr", number: 7 }),
+  );
   broker.publishAuthChanged();
   const raw = await client.waitFor((chunks) => chunks.join("").includes("event: auth-changed"));
   // Each named by its locator alone: a local change's own, never re-located as GitHub's.
@@ -453,4 +456,45 @@ void test("a local change's event goes out under its own locator, never re-locat
       `expected ${JSON.stringify(framing)} in ${JSON.stringify(raw)}`,
     );
   }
+});
+
+void test("one broker names two hosts' changes with their own locators", async (t) => {
+  const { url, broker } = await startTestServer(t);
+  const client = await connectSse(url);
+  t.after(() => client.close());
+  await client.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+  const ref = { owner: "octo", repo: "purr", number: 7 };
+  const hosts = ["github.com", "ghe.example"];
+  for (const host of hosts) {
+    broker.publishStatusChanged(githubChangeRef(host, ref));
+    broker.broadcast("merge-operation", {
+      host,
+      prKey: "octo/purr#7",
+      opId: "op-1",
+      origin: "ours",
+      state: "pending",
+      startedAt: "2026-12-27T00:00:00Z",
+      revision: "r1",
+      clientToken: "token-1",
+      requested: { action: "merge", bypass: false },
+      target: "main",
+      layers: null,
+      acked: false,
+    });
+  }
+  broker.publishAuthChanged();
+  const raw = await client.waitFor((chunks) => chunks.join("").includes("event: auth-changed"));
+  const sent = [...raw.matchAll(/^event: (status-changed|merge-operation)\ndata: (.*)$/gm)].map(
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+    ([, name, data]) => [name, JSON.parse(data!) as Record<string, unknown>] as const,
+  );
+  assert.deepEqual(
+    sent.map(([name, data]) => [name, data.locator]),
+    hosts.flatMap((host) => [
+      ["status-changed", `github:${host}:octo/purr#7`],
+      ["merge-operation", `github:${host}:octo/purr#7`],
+    ]),
+  );
+  // The locator alone says which host: what goes over the wire gains no field.
+  for (const [, data] of sent) assert.ok(!("host" in data) && !("prKey" in data));
 });

@@ -17,12 +17,15 @@ import {
   undoTop,
 } from "../src/reviewUndo.ts";
 import type { Mark, ReviewState } from "../src/state.ts";
+import { changeKey, githubChangeRef } from "../src/providers/dispatch.ts";
 
+const SMOKE = githubChangeRef("github.com", { owner: "octo", repo: "smoke", number: 1 });
 const empty = (): ReviewState => ({ collapsed: [], notes: [], marks: [], acks: [], names: [] });
 
 void test("persist saves the canonical state and stamps an interaction unless told not to", () => {
   const saved: ReviewState[] = [];
   const ledger = createLedger({
+    change: SMOKE,
     repo: "Octo/Smoke",
     number: 1,
     epoch: 4,
@@ -33,13 +36,15 @@ void test("persist saves the canonical state and stamps an interaction unless to
   assert.equal(saved[0]?.lastInteractionAt, undefined);
   ledger.persist();
   assert.equal(typeof saved[1]?.lastInteractionAt, "string");
-  assert.equal(ledger.key, "octo/smoke#1");
+  assert.equal(ledger.key, changeKey(SMOKE));
+  assert.equal(ledger.name, "octo/smoke#1", "messages name the PR without its host");
   assert.equal(ledger.epoch, 4);
 });
 
 void test("once closing, no request is admitted and no save is made", async () => {
   let saves = 0;
   const ledger = createLedger({
+    change: SMOKE,
     repo: "octo/smoke",
     number: 1,
     epoch: 1,
@@ -62,7 +67,14 @@ void test("once closing, no request is admitted and no save is made", async () =
 });
 
 void test("ending a request twice counts once", () => {
-  const ledger = createLedger({ repo: "o/r", number: 1, epoch: 1, state: empty(), save: () => {} });
+  const ledger = createLedger({
+    change: githubChangeRef("github.com", { owner: "o", repo: "r", number: 1 }),
+    repo: "o/r",
+    number: 1,
+    epoch: 1,
+    state: empty(),
+    save: () => {},
+  });
   const end = ledger.admit();
   ledger.admit();
   end();
@@ -71,7 +83,7 @@ void test("ending a request twice counts once", () => {
 });
 
 void test("a read-only ledger never saves", () => {
-  const ledger = createReadOnlyLedger("octo/smoke", 1, empty());
+  const ledger = createReadOnlyLedger(SMOKE, "octo/smoke", 1, empty());
   assert.equal(ledger.readOnly, true);
   assert.throws(() => ledger.persist(), ReadOnlyError);
 });
@@ -90,7 +102,15 @@ const sampleMark = (id = "m1"): Mark => ({
 
 const attached = (init: Partial<LedgerInit> = {}) => {
   const state = empty();
-  const ledger = createLedger({ repo: "o/r", number: 1, epoch: 2, state, save: () => {}, ...init });
+  const ledger = createLedger({
+    change: githubChangeRef("github.com", { owner: "o", repo: "r", number: 1 }),
+    repo: "o/r",
+    number: 1,
+    epoch: 2,
+    state,
+    save: () => {},
+    ...init,
+  });
   // oxlint-disable-next-line no-unsafe-type-assertion -- the ledger only hands the session back
   ledger.attach({ state, ledger } as unknown as Session);
   return { ledger, state };
@@ -357,6 +377,7 @@ void test("publishOn building session honors stillCurrent", async () => {
 void test("a publish for an operation saves its receipt with its change, or alone when nothing changes", async () => {
   const saved: ReviewState[] = [];
   const ledger = createLedger({
+    change: SMOKE,
     repo: "octo/smoke",
     number: 1,
     epoch: 1,

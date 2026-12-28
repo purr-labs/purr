@@ -4,6 +4,7 @@
 // the same state (a test's "rebuild") share it.
 import { randomUUID } from "node:crypto";
 import { createLedger, type Ledger, type LedgerInit } from "../../src/ledger.ts";
+import { githubChangeRef } from "../../src/providers/dispatch.ts";
 import { processTmpDir } from "./tmp.ts";
 import { createPrOwners, type PrOwners, type PrOwnersOptions } from "../../src/prOwners.ts";
 import type { ReviewState } from "../../src/state.ts";
@@ -15,7 +16,16 @@ const ledgers = new WeakMap<ReviewState, Ledger>();
 export const testLedger = (state: ReviewState, init: Partial<LedgerInit> = {}): Ledger => {
   let ledger = ledgers.get(state);
   if (!ledger) {
-    ledger = createLedger({ repo: "octo/smoke", number: 1, epoch: 1, state, ...init });
+    const { repo: slug = "octo/smoke", number = 1 } = init;
+    const [owner = "", repo = ""] = slug.split("/");
+    ledger = createLedger({
+      change: githubChangeRef("github.com", { owner, repo, number }),
+      repo: slug,
+      number,
+      epoch: 1,
+      state,
+      ...init,
+    });
     ledgers.set(state, ledger);
   }
   return ledger;

@@ -16,10 +16,11 @@ import {
   isRecentPendingDiscard,
   reconcilePendingComments,
 } from "../src/server.ts";
-import { addEntry, replayAllOutboxes, lastSyncResult, resetReplayForTests } from "../src/outbox.ts";
+import { addEntry, replayAllOutboxes, resetReplayForTests } from "../src/outbox.ts";
 import type { ConnectivityPayload, OutboxSyncResult, ReviewPayload } from "@purr/api-types";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { viewedTarget } from "./helpers/viewedTarget.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 void test("isolation: repository-id cache and eviction are scoped to each client", async (t) => {
   const fakeA = fakeGitHub(t);
@@ -302,10 +303,16 @@ void test("isolation: same-PR discards and merges are isolated between two conte
   const dispatchB = getOrCreateAppDispatch(fakeB.github, fakeB.connectivity, { owns: () => true });
 
   // 1. Discards isolation
-  recordPendingDiscard("octo/repo#1", Date.now(), dispatchA.pendingDiscards);
+  recordPendingDiscard(githubKey("octo/repo#1"), Date.now(), dispatchA.pendingDiscards);
 
-  assert.equal(isRecentPendingDiscard("octo/repo#1", Date.now(), dispatchA.pendingDiscards), true);
-  assert.equal(isRecentPendingDiscard("octo/repo#1", Date.now(), dispatchB.pendingDiscards), false);
+  assert.equal(
+    isRecentPendingDiscard(githubKey("octo/repo#1"), Date.now(), dispatchA.pendingDiscards),
+    true,
+  );
+  assert.equal(
+    isRecentPendingDiscard(githubKey("octo/repo#1"), Date.now(), dispatchB.pendingDiscards),
+    false,
+  );
 
   const sampleThread = {
     id: "T1",
@@ -350,7 +357,7 @@ void test("isolation: same-PR discards and merges are isolated between two conte
   // Context A strips pending comments because Context A discarded them
   const reconciledA = reconcilePendingComments(
     samplePayload,
-    "octo/repo#1",
+    githubKey("octo/repo#1"),
     Date.now(),
     dispatchA.pendingDiscards,
   );
@@ -359,7 +366,7 @@ void test("isolation: same-PR discards and merges are isolated between two conte
   // Context B preserves pending comments because Context B did NOT discard them
   const reconciledB = reconcilePendingComments(
     samplePayload,
-    "octo/repo#1",
+    githubKey("octo/repo#1"),
     Date.now(),
     dispatchB.pendingDiscards,
   );
@@ -568,7 +575,8 @@ void test("isolation: server /api/connectivity uses app dispatch lastSync withou
     resetReplayForTests();
   });
 
-  // Run a global replay to set global outbox.lastSync
+  // A replay no server ran: its result is nobody's last sync.
+  let replayed = false;
   const globalStore = tmpDir(t, "purr-global-outbox-");
   const globalOwner = { host: "github.com", userId: "U_global", login: "global" };
   addEntry(
@@ -586,10 +594,15 @@ void test("isolation: server /api/connectivity uses app dispatch lastSync withou
       replyToThread: () => Promise.resolve(),
       addConversationComment: () => Promise.resolve(),
     },
-    { stateDir: globalStore, currentPrincipal: globalOwner },
+    {
+      stateDir: globalStore,
+      currentPrincipal: globalOwner,
+      onSyncResult: () => {
+        replayed = true;
+      },
+    },
   );
-
-  assert.ok(lastSyncResult() !== null, "global outbox lastSync must be non-null");
+  assert.ok(replayed, "the replay completed");
 
   const fakeA = fakeGitHub(t);
   fakeA.respondAlways(
@@ -614,8 +627,7 @@ void test("isolation: server /api/connectivity uses app dispatch lastSync withou
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const connA = (await resA.json()) as ConnectivityPayload;
 
-  // Server A has not replayed any outbox for its app, so lastSync must be null,
-  // NOT falling back to outbox.lastSyncResult()
+  // Server A has not replayed any outbox for its app, so its lastSync is null.
   assert.equal(connA.lastSync, null);
 });
 
@@ -668,8 +680,8 @@ void test("two clients' dispatches share the shared reviews and keep their own v
   shared.sharedReviews.put(key, { kind: "ok", value: sharedPart });
   mine.viewerReviews.put(key, { kind: "ok", value: viewer });
   theirs.viewerReviews.put(key, { kind: "ok", value: viewer });
-  mine.pendingDiscards.set(key, 1);
-  theirs.pendingDiscards.set(key, 2);
+  mine.pendingDiscards.set(githubKey(key), 1);
+  theirs.pendingDiscards.set(githubKey(key), 2);
 
   // The default account changes user: only its own viewer state resets.
   const theirGeneration = ctx.account.generation();
@@ -680,7 +692,7 @@ void test("two clients' dispatches share the shared reviews and keep their own v
   assert.equal(mine.viewerReviews.peek(key), undefined);
   assert.equal(mine.pendingDiscards.size, 0);
   assert.equal(theirs.viewerReviews.peek(key)?.value, viewer);
-  assert.equal(theirs.pendingDiscards.get(key), 2);
+  assert.equal(theirs.pendingDiscards.get(githubKey(key)), 2);
   assert.equal(shared.sharedReviews.peek(key)?.value, sharedPart);
 });
 

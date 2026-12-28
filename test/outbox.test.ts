@@ -22,7 +22,6 @@ import {
   fromLocalId,
   isLocalId,
   isReplaying,
-  lastSyncResult,
   listOutboxes,
   loadOutbox,
   mergeOutbox,
@@ -47,7 +46,7 @@ import { GitHubNetworkError } from "../src/githubErrors.ts";
 import type { PrTarget } from "../src/github.ts";
 import type { Principal } from "../src/account/account.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import type { ReviewPayload, ReviewThreadPayload } from "@purr/api-types";
+import type { OutboxSyncResult, ReviewPayload, ReviewThreadPayload } from "@purr/api-types";
 
 const TEST_OWNER: Principal = { host: "github.com", userId: "U_octo", login: "octo" };
 
@@ -708,7 +707,7 @@ void test("a network failure aborts the replay and keeps the remainder untouched
   assert.equal(kept.entries[0]!.syncError, undefined);
 });
 
-void test("replayAllOutboxes is single-flight and records the last sync result", async (t) => {
+void test("replayAllOutboxes is single-flight and reports its result once", async (t) => {
   useTempStateDir(t);
   queueComment("only");
 
@@ -718,11 +717,15 @@ void test("replayAllOutboxes is single-flight and records the last sync result",
   });
   const deps = recordingDeps({ comment: () => gate });
 
-  assert.equal(lastSyncResult(), null);
-  const first = replayAllOutboxes(deps, { currentPrincipal: TEST_OWNER });
+  const results: OutboxSyncResult[] = [];
+  const options = {
+    currentPrincipal: TEST_OWNER,
+    onSyncResult: (result: OutboxSyncResult) => void results.push(result),
+  };
+  const first = replayAllOutboxes(deps, options);
   assert.equal(isReplaying(), true);
   // A second trigger while the first runs is a no-op — never a double dispatch.
-  const second = replayAllOutboxes(deps, { currentPrincipal: TEST_OWNER });
+  const second = replayAllOutboxes(deps, options);
   release();
   await Promise.all([first, second]);
   assert.equal(isReplaying(), false);
@@ -732,10 +735,10 @@ void test("replayAllOutboxes is single-flight and records the last sync result",
     deps.log.filter((line) => line.startsWith("comment")),
     [`comment ${REPO}#${PR} ${PR_ID} src/a.ts:5 only`],
   );
-  const result = lastSyncResult();
-  assert.ok(result);
-  assert.equal(result.synced, 1);
-  assert.equal(result.failed, 0);
+  assert.deepEqual(
+    results.map(({ synced, failed }) => ({ synced, failed })),
+    [{ synced: 1, failed: 0 }],
+  );
 });
 
 void test("a second trigger for a running principal returns at once without replaying", async (t) => {
@@ -837,12 +840,14 @@ void test("a rejected replay of one principal lets another principal's queued re
   assert.equal(isReplaying(dir), false);
 });
 
-void test("an aborted replayAllOutboxes run does not record a completed sync", async (t) => {
+void test("an aborted replayAllOutboxes run does not report a completed sync", async (t) => {
   const dir = useTempStateDir(t);
   queueComment("unreachable");
   const deps = recordingDeps({ comment: () => Promise.reject(networkError()) });
-  await replayAllOutboxes(deps, { currentPrincipal: TEST_OWNER });
-  assert.equal(lastSyncResult(), null);
+  await replayAllOutboxes(deps, {
+    currentPrincipal: TEST_OWNER,
+    onSyncResult: () => assert.fail("an aborted run is not a completed sync"),
+  });
   assert.equal(outboxCount(dir, onlySignedIn(TEST_OWNER)), 1);
 });
 

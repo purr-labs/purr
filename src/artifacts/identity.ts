@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { ChangeKey } from "../providers/dispatch.ts";
 import type { ArtifactSelection, ProviderArtifact } from "../providers/operations.ts";
 
 /** SHA-256 hex of an artifact body. */
@@ -42,7 +43,7 @@ export const listedArtifact = (a: ProviderArtifact): ListedArtifact => {
  * The key one PR's list for `selection` is held under (`prKey` is `changeKey`'s): the list cache's
  * key, and the prefix of its pages' keys in the store (`artifactPageKey`).
  */
-export const artifactListKey = (prKey: string, selection: ArtifactSelection): string =>
+export const artifactListKey = (prKey: ChangeKey, selection: ArtifactSelection): string =>
   `${prKey}|${selection === "all" ? "all" : `commit:${selection.commit}`}`;
 
 export const artifactPageKey = (listKey: string, page: number): string => `${listKey}#${page}`;
@@ -54,5 +55,5 @@ const PAGE_KEY_TAIL = /^(?:all|commit:[^|#]+)#\d+$/;
  * Whether store page `pageKey` is one of PR `prKey`'s. Exact, not a bare prefix test: the tail
  * holds no `|`, so a PR whose key begins with another's plus `|` is never taken for it.
  */
-export const isArtifactPageOf = (pageKey: string, prKey: string): boolean =>
+export const isArtifactPageOf = (pageKey: string, prKey: ChangeKey): boolean =>
   pageKey.startsWith(`${prKey}|`) && PAGE_KEY_TAIL.test(pageKey.slice(prKey.length + 1));

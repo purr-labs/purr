@@ -16,6 +16,7 @@ import { ghIdentity } from "./helpers/accountFakes.ts";
 import { startWith } from "./helpers/multiAccountServer.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
 import { viewedTarget } from "./helpers/viewedTarget.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 const RECORD = "octo__smoke__1.viewed.json";
 
@@ -106,7 +107,7 @@ void test("a reviewed toggle's failing push keeps the PR owned until its failure
 
   // The tab closes and the PR is let go while the unmark is out.
   let released = false;
-  const releasing = owners.release(legacyKey(s.ref)).then(() => {
+  const releasing = owners.release(githubKey(legacyKey(s.ref))).then(() => {
     released = true;
   });
   await new Promise((r) => setTimeout(r, 50));
@@ -126,13 +127,13 @@ void test("a server that owns a PR again reads the owed record another owner wro
   const served = getOrCreateAppDispatch(github, s.gh.connectivity, { owns: () => true });
   served.viewedSync.loadOwed(key);
   assert.equal(record(), null, "nothing owed yet");
-  await owners.release(key);
+  await owners.release(githubKey(key));
 
   // Another owner owes a sync for other.ts.
   const other = createPrOwners();
   t.after(() => other.closeAll());
-  await other.acquire("octo/smoke", 1);
-  const elsewhere = createViewedSync({ github, owns: (k) => other.holds(k) });
+  await other.forHost("github.com").acquire("octo/smoke", 1);
+  const elsewhere = createViewedSync({ github, owns: (k) => other.holds(githubKey(k)) });
   t.after(() => elsewhere.stop());
   await elsewhere.pushViewedChanges(
     key,
@@ -140,11 +141,11 @@ void test("a server that owns a PR again reads the owed record another owner wro
     [{ path: "other.ts", reviewed: false }],
     () => Promise.reject(new Error("offline")),
   );
-  await other.release(key);
+  await other.release(githubKey(key));
   assert.deepEqual(record(), { version: 2, owner: "U_octocat", paths: ["other.ts"] });
 
   // The server owns the PR again: its controller reads the record anew.
-  await owners.acquire("octo/smoke", 1);
+  await owners.forHost("github.com").acquire("octo/smoke", 1);
   served.viewedSync.loadOwed(key);
   assert.equal(served.viewedSync.keepsLocalDecision(key, "other.ts"), true);
 });

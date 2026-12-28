@@ -20,6 +20,8 @@ import {
   type RecordSet,
 } from "../src/reviewUndo.ts";
 import type { Session } from "../src/review.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
+import type { ChangeKey } from "../src/providers/dispatch.ts";
 
 const byId = <T extends { id: string }>(a: T, b: T): number => a.id.localeCompare(b.id);
 
@@ -326,7 +328,7 @@ void test("a background re-check after a push that left the file alone keeps an 
 });
 
 /** Reverts the newest transaction on a bare record set, as `undoReviewWrite` does minus the save. */
-const undoTop = (key: string, state: RecordSet): boolean => {
+const undoTop = (key: ChangeKey, state: RecordSet): boolean => {
   const prepared = prepareUndo(key, undefined, state);
   if (prepared.kind !== "ok") return false;
   state.marks = prepared.restored.marks;
@@ -337,7 +339,7 @@ const undoTop = (key: string, state: RecordSet): boolean => {
 
 void test("the stack keeps the newest 200 actions", () => {
   resetUndo();
-  const key = "octo/bound#1";
+  const key = githubKey("octo/bound#1");
   const state: { marks: Mark[]; acks: FileAck[] } = { marks: [], acks: [] };
   for (let i = 0; i <= UNDO_LIMIT; i++) {
     const before = { marks: state.marks, acks: state.acks };

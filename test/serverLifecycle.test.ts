@@ -308,8 +308,8 @@ void test("closing releases every lock and leaves no timer or stream", async (t)
   const { baseOid, headOid } = seedPr1(t, stateDirectory);
   const gh = githubWithPr1(t, headOid);
   const timers = watchTimers(t);
-  const owners = createPrOwners({ host: HOST });
-  const eventBroker = new EventBroker({ host: HOST });
+  const owners = createPrOwners();
+  const eventBroker = new EventBroker();
   const first = await start(t, gh, { owners, eventBroker });
   const stream = await openEvents(first.base, { window: "w1" });
   assert.equal((await fetch(`${first.pr}/session`)).status, 200);

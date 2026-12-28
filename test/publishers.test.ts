@@ -17,6 +17,7 @@ import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { attachLastReview, invalidateCommitShapes } from "../src/review.ts";
 import { createScopeDeps, ensureScope, entryStateOf } from "../src/scopeResolver.ts";
 import type { Session } from "../src/review.ts";
+import { githubChangeRef } from "../src/providers/dispatch.ts";
 
 const makeSessionDeps = (gh: ReturnType<typeof fakeGitHub>) => {
   const scopeDeps = createScopeDeps({
@@ -113,7 +114,13 @@ void test("attachLastReview on an unattached (building) session assigns fields w
     commitTree(root, { "a.ts": "1\n2\n" }, "c1"),
   ];
   const state = emptyReviewState();
-  const ledger = createLedger({ repo: "octo/smoke", number: 1, epoch: 1, state });
+  const ledger = createLedger({
+    change: githubChangeRef("github.com", { owner: "octo", repo: "smoke", number: 1 }),
+    repo: "octo/smoke",
+    number: 1,
+    epoch: 1,
+    state,
+  });
   const gh = fakeGitHub(t);
   const building: Session = {
     snapshotId: "snapshot-test",

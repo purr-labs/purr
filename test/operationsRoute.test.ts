@@ -5,6 +5,7 @@ import { CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER } from "@purr/api-types";
 import { createPrOwners } from "../src/prOwners.ts";
 import { commitFile, initRepo, postJson, startPrServer } from "./helpers/prServer.ts";
 import { scenario } from "./helpers/reviewScenario.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 void test("a write with a stale epoch -> 409 stale_epoch with current epoch, and lookup answers refused", async (t) => {
   const s = await scenario(t, [{ "a.ts": "1\n" }, { "a.ts": "1\n2\n" }]);
@@ -257,7 +258,7 @@ void test("epoch must remain pinned while request body is arriving", async (t) =
     await (await fetch(`${srv.pr}/review/ops/slow-body?epoch=${before.stamp.epoch}`)).json(),
     { status: "pending" },
   );
-  const release = owners.release("octo/smoke#1");
+  const release = owners.release(githubKey("octo/smoke#1"));
   srv.answerOpen();
   req.end(`"a.ts","reviewed":true,"expectedHead":"${before.head}"}`);
   const result = await response;

@@ -16,6 +16,7 @@ import type {
   ArtifactsPageResult,
   ProviderArtifact,
 } from "../src/providers/operations.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 const art = (over: Partial<ProviderArtifact> = {}): ProviderArtifact => ({
   id: "77",
@@ -91,8 +92,8 @@ const bodiesIn = (roots: readonly unknown[]): Set<string> => {
   return found;
 };
 
-const PR_A = "octo/smoke#1";
-const PR_B = "octo/private#2";
+const PR_A = githubKey("octo/smoke#1");
+const PR_B = githubKey("octo/private#2");
 const mint = (fingerprint: string, key: string): string => `token:${key}:${fingerprint}`;
 
 void test("content: another PR's fingerprint answers as an unknown one (version gone)", async (t) => {

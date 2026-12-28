@@ -305,7 +305,7 @@ void test("a local change and GitHub's PR with the same owner, repo and number k
 
   // Review stamps count per change.
   const before = nextReviewRevision(id);
-  nextReviewRevision(githubChangeRef({ owner: "octo", repo: "smoke", number: 1 }));
-  nextReviewRevision(githubChangeRef({ owner: "octo", repo: "smoke", number: 1 }));
+  nextReviewRevision(githubChangeRef("github.com", { owner: "octo", repo: "smoke", number: 1 }));
+  nextReviewRevision(githubChangeRef("github.com", { owner: "octo", repo: "smoke", number: 1 }));
   assert.equal(nextReviewRevision(id), before + 1);
 });

@@ -47,10 +47,16 @@ import {
   resolvedScope,
   type ScopeDeps,
 } from "../src/scopeResolver.ts";
+import type { HostOwners } from "../src/prOwners.ts";
 import { withLedger, testOwners } from "./helpers/ledger.ts";
 
 /** The manager under test, on its own owner registry (a temp state directory, no file locks). */
-const createSessionManager: typeof createManager = (openFn, cache, owners, reviewDeps) => {
+const createSessionManager = (
+  openFn: Parameters<typeof createManager>[0],
+  cache?: Parameters<typeof createManager>[1],
+  owners: HostOwners = testOwners().forHost("github.com"),
+  reviewDeps?: Parameters<typeof createManager>[3],
+): ReturnType<typeof createManager> => {
   const scope = createDisposerScope();
   return createManager(
     async (ref, ledger, previous) => {
@@ -65,7 +71,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners, revie
       return session;
     },
     cache,
-    owners ?? testOwners(),
+    owners,
     typeof reviewDeps === "function"
       ? (ref) => ({ scope, ...reviewDeps(ref) })
       : { scope, youLogins: () => undefined, capabilities: PROVIDER_COLUMNS.github, ...reviewDeps },

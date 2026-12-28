@@ -45,6 +45,7 @@ import { fetchWithoutClient } from "./helpers/currentClient.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { localKey } from "./helpers/changeKeys.ts";
 
 /** TypeScript's scenario, and the name its change goes by: what the provider offers it as. */
 const TYPESCRIPT = await loadDemoScenario(join(demoScenariosDir(), "typescript"));
@@ -409,7 +410,7 @@ void test("the demo's merge records the change merged in its own state: no commi
   // A second merge changes nothing, and a restart keeps it.
   await answer(await post(base, "/demo/merge", {}));
   assert.equal((await get(base, "/review")).timeline?.filter((e) => e.type === "merged").length, 1);
-  await owners.release(LOCATOR);
+  await owners.release(localKey(LOCATOR));
   const again = await serve(t);
   assert.equal((await get(again.base, "/session")).provider?.demo?.merged, true);
 });
@@ -746,12 +747,12 @@ void test("a mark's outcome before a reset is still found under its id: while th
   const lookup = async (base: string, path: string, id = op): Promise<string | undefined> =>
     (await answer(await read(base, path, `/review/ops/${encodeURIComponent(id)}?epoch=${epoch}`)))
       .status;
-  assert.ok(owners.holds(LOCATOR));
+  assert.ok(owners.holds(localKey(LOCATOR)));
   assert.equal(await lookup(first.base, PATH), "committed");
   assert.equal(await lookup(first.base, PATH, refusedOp), "refused");
   assert.notEqual(await lookup(first.base, NEXT_PATH), "committed");
   letGo();
-  await eventually(() => !owners.holds(LOCATOR), "the old change is let go");
+  await eventually(() => !owners.holds(localKey(LOCATOR)), "the old change is let go");
   assert.equal(await lookup(first.base, PATH), "committed");
   assert.equal(await lookup(first.base, PATH, refusedOp), "refused");
   await first.close();
@@ -811,7 +812,7 @@ void test("repeated resets keep one clone: a retired change keeps only its recei
     );
     assert.ok(replacedBy);
     const old = locator;
-    await eventually(() => !owners.holds(old), "the replaced change is let go");
+    await eventually(() => !owners.holds(localKey(old)), "the replaced change is let go");
     locator = replacedBy.locator;
     path = `/api/pr/${encodeURIComponent(locator)}`;
     epoch = (await answer(await read(base, path, "/session"))).stamp?.epoch;
@@ -896,7 +897,7 @@ void test("a reset whose new change cannot be looked up afterwards still answers
   assert.equal(held.receipt?.replacedBy?.locator, NEXT_LOCATOR);
   // Restarted, the lookup reads the published record, and still cannot look the new change up.
   await first.close();
-  await eventually(() => !first.owners.holds(LOCATOR), "the old change is let go");
+  await eventually(() => !first.owners.holds(localKey(LOCATOR)), "the old change is let go");
   const { base } = await serve(t, createPrOwners(), failing);
   const stored = await lookupReset(base);
   assert.equal(stored.status, "committed");
@@ -924,7 +925,7 @@ void test("a mark's outcome is still found by a poll running across more resets 
     );
     assert.ok(replacedBy);
     const old = locator;
-    await eventually(() => !owners.holds(old), "the replaced change is let go");
+    await eventually(() => !owners.holds(localKey(old)), "the replaced change is let go");
     locator = replacedBy.locator;
     path = `/api/pr/${encodeURIComponent(locator)}`;
     epoch = (await answer(await read(base, path, "/session"))).stamp?.epoch;
@@ -942,7 +943,7 @@ void test("a change its provider does not serve at startup, with no change publi
   const note = { blobSha, line: 1, side: "RIGHT", name: "kept" };
   await answer(await writeTo(first.base, PATH, "POST", "/notes", epoch, note));
   await first.close();
-  await first.owners.release(LOCATOR);
+  await first.owners.release(localKey(LOCATOR));
   // The provider finds nothing at startup (unavailable, say), yet still offers its name.
   const unavailable: LocalProviderRegistration = {
     ...demoRegistration(),

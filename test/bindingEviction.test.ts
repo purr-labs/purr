@@ -33,6 +33,7 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
 import { viewedTarget } from "./helpers/viewedTarget.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 type Started = Awaited<ReturnType<typeof startWith>>;
 
@@ -171,7 +172,7 @@ void test("an owed Viewed record survives eviction and reopen", async (t) => {
   // This process owns the PR (no session yet); an unmark whose push fails is owed on disk.
   await show(s, 1, [s.ref]);
   await bodyOf<PrActingPayload>(await getActing(s, s.ref));
-  await owners.acquire("octo/smoke", 1);
+  await owners.forHost("github.com").acquire("octo/smoke", 1);
   await viewedSync.pushViewedChanges(
     key,
     viewedTarget("PR_1"),
@@ -183,14 +184,14 @@ void test("an owed Viewed record survives eviction and reopen", async (t) => {
   assert.deepEqual(onDisk(), owed);
 
   // The PR is let go and its tab closed: no session, so its binding is evicted, memory only.
-  await owners.release(key);
+  await owners.release(githubKey(key));
   await show(s, 2, []);
   assert.equal(s.hook.identityOf(s.ref), undefined, "evicted");
   assert.deepEqual(onDisk(), owed, "the owed record stays on disk");
   assert.equal(viewedSync.willOweOnSwitch(key, principal), true, "and in memory");
 
   // A fresh controller (a restart) reads the record back from disk.
-  const fresh = createViewedSync({ github, owns: (k) => owners.holds(k) });
+  const fresh = createViewedSync({ github, owns: (k) => owners.holds(githubKey(k)) });
   t.after(() => fresh.stop());
   fresh.loadOwed(key);
   assert.equal(fresh.keepsLocalDecision(key, "a.ts"), true, "the unmark stays protected");

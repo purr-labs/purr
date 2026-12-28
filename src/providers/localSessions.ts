@@ -14,6 +14,7 @@ import {
   fromProvider,
   unservedChange,
   type ChangeDispatch,
+  type ChangeKey,
   type LocalChangeId,
 } from "./dispatch.ts";
 import { initLocalRepository } from "./local/git.ts";
@@ -125,7 +126,7 @@ export const createLocalSessions = ({
   onPublish?: (id: LocalChangeId, stamp: Stamp) => void;
 }): LocalSessions => {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: each local change's one session build per ownership, by change key
-  const built = new Map<string, Promise<Served>>();
+  const built = new Map<ChangeKey, Promise<Served>>();
 
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: the ownerships (ledgers) a write left unresolved, until the change is acquired again
   const unresolved = new WeakSet<Ledger>();

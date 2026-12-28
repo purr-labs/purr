@@ -18,6 +18,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { testOwners } from "./helpers/ledger.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 const shell = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" }).trim();
@@ -178,7 +179,7 @@ void test("openSession on a GHES host scopes the ledger and state files to the G
   );
 
   assert.equal(session.account?.host().host, ghesHost);
-  assert.equal(session.ledger.key, `octo/smoke#1`);
+  assert.equal(session.ledger.key, githubKey("octo/smoke#1", ghesHost));
   const ghesStateFile = join(stateDir, ghesHost, "octo__smoke__1.json");
   assert.equal(existsSync(ghesStateFile), true, "state file written under GHES host folder");
   const defaultStateFile = join(stateDir, "octo__smoke__1.json");

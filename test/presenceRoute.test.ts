@@ -6,6 +6,7 @@ import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { tryLock } from "../src/prLock.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 const SMOKE_1 = builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 });
 
@@ -47,12 +48,12 @@ void test("a window's stream and presence lease its PRs until a minute after the
   const { owners, stream, presence, advance } = await serve(t);
   const close = await stream("w1");
   assert.equal((await presence({ window: "w1", seq: 1, prs: [SMOKE_1] })).status, 200);
-  assert.ok(owners.leased("octo/smoke#1"));
+  assert.ok(owners.leased(githubKey("octo/smoke#1")));
   await close();
   advance(59_000);
-  assert.ok(owners.leased("octo/smoke#1"), "within the minute");
+  assert.ok(owners.leased(githubKey("octo/smoke#1")), "within the minute");
   advance(2_000);
-  assert.equal(owners.leased("octo/smoke#1"), false);
+  assert.equal(owners.leased(githubKey("octo/smoke#1")), false);
 });
 
 void test("a reload's new stream keeps the lease through the old stream's close", async (t) => {
@@ -62,7 +63,7 @@ void test("a reload's new stream keeps the lease through the old stream's close"
   const next = await stream("w1");
   await old();
   advance(120_000);
-  assert.ok(owners.leased("octo/smoke#1"));
+  assert.ok(owners.leased(githubKey("octo/smoke#1")));
   await next();
 });
 

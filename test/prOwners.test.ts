@@ -22,6 +22,7 @@ import * as store from "../src/state.ts";
 import { tryLock } from "../src/prLock.ts";
 import { createPrOwners, OwnedElsewhereError, OwnerBudgetError } from "../src/prOwners.ts";
 import { NotOwnerError } from "../src/ledger.ts";
+import { githubKey } from "./helpers/changeKeys.ts";
 
 const withStateDir = (t: TestContext): string => {
   const dir = tmpDir(t, "purr-owners-");
@@ -53,11 +54,15 @@ void test("acquiring raises the stored epoch and serves the state read under the
     tryLock: fakeLocks().tryLock,
     info: () => ({ port: 4100, cwd: "/w" }),
   });
-  const ledger = await owners.acquire("octo/smoke", 1);
+  const ledger = await owners.forHost("github.com").acquire("octo/smoke", 1);
   assert.equal(ledger.epoch, 7);
   assert.equal(ledger.state.title, "on disk");
   assert.equal(store.load("octo/smoke", 1).epoch, 7, "persisted before serving");
-  assert.equal(await owners.acquire("octo/smoke", 1), ledger, "a held PR answers its ledger");
+  assert.equal(
+    await owners.forHost("github.com").acquire("octo/smoke", 1),
+    ledger,
+    "a held PR answers its ledger",
+  );
   const owner: unknown = JSON.parse(readFileSync(store.ownerFileFor("octo/smoke", 1), "utf8"));
   assert.ok(typeof owner === "object" && owner !== null);
   assert.equal("port" in owner && owner.port, 4100);
@@ -69,14 +74,14 @@ void test("a PR another process holds is refused, naming that owner", async (t) 
   const locks = fakeLocks();
   const a = createPrOwners({ tryLock: locks.tryLock, info: () => ({ port: 4100, cwd: "/a" }) });
   const b = createPrOwners({ tryLock: locks.tryLock, info: () => ({ port: 4200, cwd: "/b" }) });
-  await a.acquire("octo/smoke", 1);
-  await assert.rejects(b.acquire("octo/smoke", 1), (error: unknown) => {
+  await a.forHost("github.com").acquire("octo/smoke", 1);
+  await assert.rejects(b.forHost("github.com").acquire("octo/smoke", 1), (error: unknown) => {
     assert.ok(error instanceof OwnedElsewhereError);
     assert.equal(error.owner?.port, 4100);
     assert.match(error.message, /port 4100, in \/a/);
     return true;
   });
-  assert.ok(await b.acquire("octo/smoke", 2), "another PR opens as today");
+  assert.ok(await b.forHost("github.com").acquire("octo/smoke", 2), "another PR opens as today");
 });
 
 void test("past the budget the least recently used PR without a lease is released, and reopening raises its epoch", async (t) => {
@@ -87,18 +92,18 @@ void test("past the budget the least recently used PR without a lease is release
     budget: 2,
     now: () => clock,
     tryLock: fakeLocks().tryLock,
-    onRelease: (ledger) => released.push(ledger.key),
+    onRelease: (ledger) => released.push(ledger.name),
   });
-  const one = await owners.acquire("o/r", 1);
+  const one = await owners.forHost("github.com").acquire("o/r", 1);
   clock = 1;
-  await owners.acquire("o/r", 2);
+  await owners.forHost("github.com").acquire("o/r", 2);
   clock = 2;
   one.admit()(); // PR 1 used last
   clock = 3;
-  await owners.acquire("o/r", 3);
+  await owners.forHost("github.com").acquire("o/r", 3);
   assert.deepEqual(released, ["o/r#2"]);
   assert.deepEqual(owners.held().toSorted(), ["o/r#1", "o/r#3"]);
-  const two = await owners.acquire("o/r", 2);
+  const two = await owners.forHost("github.com").acquire("o/r", 2);
   assert.deepEqual(released, ["o/r#2", "o/r#1"]);
   assert.equal(two.epoch, 2, "reopening raises the epoch");
   assert.throws(() => one.persist(), NotOwnerError, "a save by the released owner is refused");
@@ -109,15 +114,18 @@ void test("a leased PR is never released; with no idle PR the open is refused", 
   withStateDir(t);
   let clock = 0;
   const owners = createPrOwners({ budget: 1, now: () => clock, tryLock: fakeLocks().tryLock });
-  await owners.acquire("o/r", 1);
+  await owners.forHost("github.com").acquire("o/r", 1);
   const disconnect = owners.connect("w1");
-  owners.lease("w1", 1, ["O/R#1"]);
-  await assert.rejects(owners.acquire("o/r", 2), OwnerBudgetError);
+  owners.lease("w1", 1, [githubKey("O/R#1")]);
+  await assert.rejects(owners.forHost("github.com").acquire("o/r", 2), OwnerBudgetError);
   disconnect();
   clock = 59_999;
-  await assert.rejects(owners.acquire("o/r", 2), OwnerBudgetError);
+  await assert.rejects(owners.forHost("github.com").acquire("o/r", 2), OwnerBudgetError);
   clock = 60_000;
-  assert.ok(await owners.acquire("o/r", 2), "the lease lapsed a minute after the stream dropped");
+  assert.ok(
+    await owners.forHost("github.com").acquire("o/r", 2),
+    "the lease lapsed a minute after the stream dropped",
+  );
   assert.deepEqual(owners.held(), ["o/r#2"]);
 });
 
@@ -126,20 +134,20 @@ void test("a reload keeps the lease, and a reconnect within the minute keeps it 
   let clock = 0;
   const owners = createPrOwners({ now: () => clock, tryLock: fakeLocks().tryLock });
   const first = owners.connect("w1");
-  owners.lease("w1", 1, ["o/r#1"]);
+  owners.lease("w1", 1, [githubKey("o/r#1")]);
   const second = owners.connect("w1"); // the new stream opens before the old one closes
   first();
   clock = 120_000;
-  assert.ok(owners.leased("o/r#1"), "one stream is still open");
+  assert.ok(owners.leased(githubKey("o/r#1")), "one stream is still open");
   second();
   clock = 150_000;
-  assert.ok(owners.leased("o/r#1"));
+  assert.ok(owners.leased(githubKey("o/r#1")));
   const third = owners.connect("w1");
   clock = 500_000;
-  assert.ok(owners.leased("o/r#1"), "reconnected within the minute");
+  assert.ok(owners.leased(githubKey("o/r#1")), "reconnected within the minute");
   third();
   clock = 560_001;
-  assert.equal(owners.leased("o/r#1"), false);
+  assert.equal(owners.leased(githubKey("o/r#1")), false);
 });
 
 void test("an older lease update never replaces a newer one, and other windows still protect a PR", (t) => {
@@ -147,13 +155,13 @@ void test("an older lease update never replaces a newer one, and other windows s
   const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
   owners.connect("a");
   owners.connect("b");
-  owners.lease("a", 2, ["o/r#2"]);
-  owners.lease("a", 1, ["o/r#1"]);
-  assert.equal(owners.leased("o/r#1"), false);
-  assert.ok(owners.leased("o/r#2"));
-  owners.lease("b", 1, ["o/r#2"]);
+  owners.lease("a", 2, [githubKey("o/r#2")]);
+  owners.lease("a", 1, [githubKey("o/r#1")]);
+  assert.equal(owners.leased(githubKey("o/r#1")), false);
+  assert.ok(owners.leased(githubKey("o/r#2")));
+  owners.lease("b", 1, [githubKey("o/r#2")]);
   owners.lease("a", 3, []);
-  assert.ok(owners.leased("o/r#2"));
+  assert.ok(owners.leased(githubKey("o/r#2")));
 });
 
 void test("two opens at the budget release two different PRs and never hold more than the budget", async (t) => {
@@ -170,8 +178,11 @@ void test("two opens at the budget release two different PRs and never hold more
       return lock;
     },
   });
-  for (const n of [1, 2, 3]) await owners.acquire("o/r", n);
-  const [a, b] = await Promise.all([owners.acquire("o/r", 4), owners.acquire("o/r", 5)]);
+  for (const n of [1, 2, 3]) await owners.forHost("github.com").acquire("o/r", n);
+  const [a, b] = await Promise.all([
+    owners.forHost("github.com").acquire("o/r", 4),
+    owners.forHost("github.com").acquire("o/r", 5),
+  ]);
   assert.ok(a && b);
   assert.deepEqual(owners.held().toSorted(), ["o/r#3", "o/r#4", "o/r#5"]);
   assert.ok(most <= 3, `held at most ${most} locks`);
@@ -180,11 +191,11 @@ void test("two opens at the budget release two different PRs and never hold more
 void test("release waits for admitted requests; a request arriving meanwhile is refused", async (t) => {
   withStateDir(t);
   const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
-  const ledger = await owners.acquire("o/r", 1);
+  const ledger = await owners.forHost("github.com").acquire("o/r", 1);
   const end = ledger.admit();
-  const releasing = owners.release("o/r#1");
+  const releasing = owners.release(githubKey("o/r#1"));
   assert.throws(() => ledger.admit(), NotOwnerError);
-  assert.equal(owners.get("o/r", 1), undefined);
+  assert.equal(owners.forHost("github.com").get("o/r", 1), undefined);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(owners.held(), ["o/r#1"], "the lock is held until the request ends");
   end();
@@ -195,10 +206,10 @@ void test("release waits for admitted requests; a request arriving meanwhile is 
 void test("acquiring a PR that is being released waits for the release, then acquires it fresh", async (t) => {
   withStateDir(t);
   const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
-  const first = await owners.acquire("o/r", 1);
+  const first = await owners.forHost("github.com").acquire("o/r", 1);
   const end = first.admit();
-  const releasing = owners.release("o/r#1");
-  const reopening = owners.acquire("o/r", 1);
+  const releasing = owners.release(githubKey("o/r#1"));
+  const reopening = owners.forHost("github.com").acquire("o/r", 1);
   end();
   await releasing;
   const second = await reopening;
@@ -210,22 +221,28 @@ void test("with the real lock, two registries in one process get exactly one own
   withStateDir(t);
   const a = createPrOwners({ tryLock });
   const b = createPrOwners({ tryLock });
-  const results = await Promise.allSettled([a.acquire("o/r", 1), b.acquire("o/r", 1)]);
+  const results = await Promise.allSettled([
+    a.forHost("github.com").acquire("o/r", 1),
+    b.forHost("github.com").acquire("o/r", 1),
+  ]);
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
   await a.closeAll();
   await b.closeAll();
-  assert.ok(await createPrOwners({ tryLock }).acquire("o/r", 1), "closing released the lock");
+  assert.ok(
+    await createPrOwners({ tryLock }).forHost("github.com").acquire("o/r", 1),
+    "closing released the lock",
+  );
 });
 
 void test("a PR with a request running is never released to make room; with no idle PR the open is refused", async (t) => {
   withStateDir(t);
   const owners = createPrOwners({ budget: 1, tryLock: fakeLocks().tryLock });
-  const busy = await owners.acquire("o/r", 1);
+  const busy = await owners.forHost("github.com").acquire("o/r", 1);
   const end = busy.admit();
-  await assert.rejects(owners.acquire("o/r", 2), OwnerBudgetError);
+  await assert.rejects(owners.forHost("github.com").acquire("o/r", 2), OwnerBudgetError);
   assert.equal(busy.closing, false);
   end();
-  assert.ok(await owners.acquire("o/r", 2), "idle once its request ended");
+  assert.ok(await owners.forHost("github.com").acquire("o/r", 2), "idle once its request ended");
 });
 
 void test("closeAll covers an acquisition still waiting for its lock", async (t) => {
@@ -238,7 +255,7 @@ void test("closeAll covers an acquisition still waiting for its lock", async (t)
       return locks.tryLock(path);
     },
   });
-  const pending = owners.acquire("o/r", 1);
+  const pending = owners.forHost("github.com").acquire("o/r", 1);
   await new Promise((resolve) => setImmediate(resolve));
   const closing = owners.closeAll();
   letLock?.();
@@ -246,20 +263,20 @@ void test("closeAll covers an acquisition still waiting for its lock", async (t)
   await closing;
   assert.deepEqual(owners.held(), []);
   assert.equal(locks.taken.size, 0, "the late lock was let go");
-  await assert.rejects(owners.acquire("o/r", 2), NotOwnerError);
+  await assert.rejects(owners.forHost("github.com").acquire("o/r", 2), NotOwnerError);
 });
 
 void test("a presence update renews the leases of a window whose stream is not open", (t) => {
   withStateDir(t);
   let clock = 0;
   const owners = createPrOwners({ now: () => clock, tryLock: fakeLocks().tryLock });
-  owners.lease("w1", 1, ["o/r#1"]);
+  owners.lease("w1", 1, [githubKey("o/r#1")]);
   clock = 50_000;
-  owners.lease("w1", 2, ["o/r#1"]);
+  owners.lease("w1", 2, [githubKey("o/r#1")]);
   clock = 70_000;
-  assert.ok(owners.leased("o/r#1"));
+  assert.ok(owners.leased(githubKey("o/r#1")));
   clock = 110_001;
-  assert.equal(owners.leased("o/r#1"), false);
+  assert.equal(owners.leased(githubKey("o/r#1")), false);
 });
 
 void test("acquiring a state file from before lastInteractionAt keeps its recents position", async (t) => {
@@ -268,18 +285,21 @@ void test("acquiring a state file from before lastInteractionAt keeps its recent
   writeFileSync(file, JSON.stringify({ title: "old" }));
   const then = new Date("2025-01-01T00:00:00Z");
   utimesSync(file, then, then);
-  await createPrOwners({ tryLock: fakeLocks().tryLock }).acquire("o/r", 1);
+  await createPrOwners({ tryLock: fakeLocks().tryLock }).forHost("github.com").acquire("o/r", 1);
   assert.equal(store.listSessions()[0]?.lastInteractionAt, then.toISOString());
 });
 
 void test("opens racing at the budget fill it, and never more than it", async (t) => {
   withStateDir(t);
   const one = createPrOwners({ budget: 1, tryLock: fakeLocks().tryLock });
-  const pair = await Promise.allSettled([one.acquire("o/r", 1), one.acquire("o/r", 2)]);
+  const pair = await Promise.allSettled([
+    one.forHost("github.com").acquire("o/r", 1),
+    one.forHost("github.com").acquire("o/r", 2),
+  ]);
   assert.equal(pair.filter((r) => r.status === "fulfilled").length, 1);
   const owners = createPrOwners({ budget: 32, tryLock: fakeLocks().tryLock });
   const results = await Promise.allSettled(
-    Array.from({ length: 33 }, (_, i) => owners.acquire("o/r", i + 1)),
+    Array.from({ length: 33 }, (_, i) => owners.forHost("github.com").acquire("o/r", i + 1)),
   );
   // The 33rd takes the place of an idle one, or is refused when none is idle
   // yet; either way the 32 earlier opens all succeed and no more are held.
@@ -290,7 +310,7 @@ void test("opens racing at the budget fill it, and never more than it", async (t
 void test("a held PR's lock file, owner file, and state file are protected from deletion and owner file is deleted only on release", async (t) => {
   const dir = withStateDir(t);
   const owners = createPrOwners({ tryLock });
-  await owners.acquire("octo/smoke", 1);
+  await owners.forHost("github.com").acquire("octo/smoke", 1);
   const lockPath = store.lockFileFor("octo/smoke", 1);
   const ownerPath = store.ownerFileFor("octo/smoke", 1);
   const statePath = join(dir, "octo__smoke__1.json");
@@ -300,7 +320,7 @@ void test("a held PR's lock file, owner file, and state file are protected from 
   assert.ok(existsSync(statePath), "state file must exist while owned");
 
   // Releasing the PR deletes the owner file, but leaves lock and state files intact
-  await owners.release("octo/smoke#1");
+  await owners.release(githubKey("octo/smoke#1"));
   assert.ok(!existsSync(ownerPath), "owner file must be deleted on release");
   assert.ok(existsSync(lockPath), "lock file must remain on release");
   assert.ok(existsSync(statePath), "state file must remain on release");
@@ -355,4 +375,96 @@ void test("a link planted at the owner file's temporary path is not written thro
   owners.setPort(4321);
   assert.equal(readFileSync(outside, "utf8"), "kept");
   assert.equal(lstatSync(temp).isSymbolicLink(), true);
+});
+
+const GHE = "ghe.example";
+
+void test("the same PR on two hosts is two locks, two files and two leases", async (t) => {
+  withStateDir(t);
+  const locks = fakeLocks();
+  const owners = createPrOwners({ tryLock: locks.tryLock });
+  const [dotcom, ghe] = [owners.forHost("github.com"), owners.forHost(GHE)];
+  store.save("o/r", 1, { ...store.load("o/r", 1, GHE), title: "on ghe" }, GHE);
+
+  const one = await dotcom.acquire("o/r", 1);
+  assert.equal(ghe.holds({ owner: "o", repo: "r", number: 1 }), false);
+  assert.equal(ghe.get("o/r", 1), undefined);
+  const two = await ghe.acquire("O/R", 1);
+  assert.notEqual(one, two);
+  assert.equal(dotcom.get("O/R", 1), one, "a name in another case is the same PR");
+  assert.equal(ghe.get("o/r", 1), two);
+  assert.deepEqual([one.state.title, two.state.title], [undefined, "on ghe"]);
+  assert.deepEqual(
+    [...locks.taken].toSorted(),
+    [store.lockFileFor("o/r", 1), store.lockFileFor("o/r", 1, GHE)].toSorted(),
+  );
+  assert.ok(existsSync(store.ownerFileFor("o/r", 1)));
+  assert.ok(existsSync(store.ownerFileFor("o/r", 1, GHE)));
+
+  owners.lease("w1", 1, [githubKey("o/r#1", GHE)]);
+  assert.equal(ghe.leased({ owner: "O", repo: "R", number: 1 }), true);
+  assert.equal(dotcom.leased({ owner: "o", repo: "r", number: 1 }), false);
+
+  await dotcom.release({ owner: "O", repo: "R", number: 1 });
+  assert.equal(owners.holds(githubKey("o/r#1")), false);
+  assert.equal(owners.holds(githubKey("o/r#1", GHE)), true);
+  assert.equal(ghe.get("o/r", 1), two);
+  assert.ok(!existsSync(store.ownerFileFor("o/r", 1)));
+  assert.ok(existsSync(store.ownerFileFor("o/r", 1, GHE)));
+});
+
+void test("one host's listeners never hear of another host's PR", async (t) => {
+  withStateDir(t);
+  const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
+  const heard: string[] = [];
+  const listen = (host: string): (() => void) => {
+    const view = owners.forHost(host);
+    const stops = [
+      view.onAcquire((_ledger, { owner, repo, number }) => {
+        heard.push(`${host} acquired ${owner}/${repo}#${number}`);
+      }),
+      view.onRelease((_ledger, { owner, repo, number }) => {
+        heard.push(`${host} released ${owner}/${repo}#${number}`);
+      }),
+    ];
+    return () => stops.forEach((stop) => stop());
+  };
+  const stopDotcom = listen("github.com");
+  // A host is the same however it is spelled.
+  listen("GHE.example");
+  ensureLocalProvidersRoot("state");
+  await owners.acquireChange(await testChangeId());
+  assert.deepEqual(heard, [], "a local change is on no host");
+
+  await owners.forHost(GHE).acquire("O/R", 1);
+  await owners.forHost("github.com").acquire("o/r", 2);
+  await owners.forHost(GHE).release({ owner: "o", repo: "r", number: 1 });
+  assert.deepEqual(heard, [
+    "GHE.example acquired o/r#1",
+    "github.com acquired o/r#2",
+    "GHE.example released o/r#1",
+  ]);
+  stopDotcom();
+  await owners.closeAll();
+  assert.equal(heard.length, 3, "a stopped listener hears nothing more");
+});
+
+void test("two hosts share one budget: the oldest idle PR goes, whichever host it is on", async (t) => {
+  withStateDir(t);
+  let clock = 0;
+  const owners = createPrOwners({
+    budget: 2,
+    now: () => ++clock,
+    tryLock: fakeLocks().tryLock,
+  });
+  const [dotcom, ghe] = [owners.forHost("github.com"), owners.forHost(GHE)];
+  await dotcom.acquire("o/r", 1);
+  await ghe.acquire("o/r", 1);
+  await ghe.acquire("o/r", 2);
+  assert.equal(dotcom.get("o/r", 1), undefined, "github.com's was the oldest");
+  assert.ok(ghe.get("o/r", 1));
+  await dotcom.acquire("o/r", 3);
+  assert.equal(ghe.get("o/r", 1), undefined, "then the other host's");
+  assert.ok(ghe.get("o/r", 2));
+  assert.equal(owners.held().length, 2);
 });
