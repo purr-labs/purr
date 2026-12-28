@@ -1312,8 +1312,11 @@ void test("the inventory is shown when a user cannot say what it uses, and offer
     },
   });
   const errors = captureErrors(t);
+  // The scan lists clones in the order the disk returns them, so the test sorts by name.
   const shown = async () =>
-    (await storage.payload()).repos.map((row) => [row.repo, row.evictable, row.protected]);
+    (await storage.payload()).repos
+      .toSorted((x, y) => x.repo.localeCompare(y.repo))
+      .map((row) => [row.repo, row.evictable, row.protected]);
 
   assert.deepEqual(await shown(), [
     ["o/a", "no", true],
