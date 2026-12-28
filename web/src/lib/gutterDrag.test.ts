@@ -115,7 +115,7 @@ describe("a drag over the lines of a removal", () => {
       id: "9f3",
       count: 5,
       line,
-      onCommit: (from, to) => commits.push({ from, to }),
+      onCommit: (pressed, head) => commits.push({ from: pressed, to: head }),
     });
   const painted = (): number[] =>
     rows.flatMap((row, index) => (row.hasAttribute("data-dragged") ? [index] : []));
@@ -134,7 +134,7 @@ describe("a drag over the lines of a removal", () => {
     release();
     stop();
     expect(changed).not.toHaveBeenCalled();
-    expect(commits).toEqual([{ from: 2, to: 3 }]);
+    expect(commits).toEqual([{ from: 3, to: 2 }]);
     expect(painted()).toEqual([]);
   });
 

@@ -12,7 +12,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { DiffHunk, RemovalItem, RemovedTextPayload } from "@purr/api-types";
 
@@ -22,28 +22,33 @@ import {
   isSpotOpen,
   linesLeft,
   NO_REMOVALS,
+  parseRemovalKey,
   placeRemovals,
   removalRowsSignature,
   removedLineKey,
   removedLinesText,
   spotCount,
+  spotOfKey,
   type FileRemovals,
   type RemovalKey,
   type RemovalRow,
   type ShownSpot,
 } from "../lib/removals.ts";
-import { setRemovedLinesReviewed, setSpotReviewed } from "../actions.ts";
+import { selectRemovedRange, setRemovedLinesReviewed, setSpotReviewed } from "../actions.ts";
 import {
   asHtmlElement,
   clearGutterClickSuppression,
   consumeGutterClickSuppression,
   startRemovalDrag,
 } from "../lib/gutterDrag.ts";
-import { inRemovedSelection } from "../lib/lineSelection.ts";
+import { extendRemovedSelection, inRemovedSelection } from "../lib/lineSelection.ts";
+import { Tooltip } from "./BaselineNote.tsx";
+import { ACTION_SLOT_ELEMENT } from "./LineActionSlot.tsx";
 import { MoveLaneAcross } from "./MoveLaneCell.tsx";
 import { lineHtml } from "../lib/useBlobHighlight.ts";
 import { useRemovedTexts, useSession } from "../queries.ts";
 import {
+  clearLineSelection,
   focusOnRow,
   selectRemovedLine,
   showsRemovals,
@@ -223,10 +228,13 @@ export interface RemovalColumns {
   rest: readonly ("blame" | "gutter" | "lane" | "code")[];
 }
 
-const removedSentence = (lines: number): string =>
-  lines === 1
-    ? "1 line you reviewed was removed here"
-    : `${lines} lines you reviewed were removed here`;
+/** `lines` is every row the spot opens to, the ones reviewed since included. */
+const removedSentence = (lines: number, left: number): string =>
+  `${
+    lines === 1
+      ? "1 line you reviewed was removed here"
+      : `${lines} lines you reviewed were removed here`
+  }${left < lines ? ` · ${left} left` : ""}`;
 
 /** How the row `key` looks for where the reader is, in this pane: the row they are on, or were just taken to. */
 const useRowFocus = (key: RemovalKey): { className: string; pinned: true | undefined } => {
@@ -259,8 +267,8 @@ const SpotRow = ({
     if (document.activeElement === document.body) button.current?.focus({ preventScroll: true });
   }, [spot.key, toggled]);
   const left = linesLeft(spot);
+  const count = spot.removals.reduce((sum, { item }) => sum + item.count, 0);
   const label = `Mark ${removedLinesText(left)} reviewed`;
-  const isPartlyDone = spot.removals.some(({ item }) => item.left < item.count);
   const Chevron = isOpen ? ChevronDown : ChevronRight;
   // It starts where the code does.
   const before = code.indexOf("code");
@@ -272,21 +280,18 @@ const SpotRow = ({
     >
       {before > 0 && (
         <td colSpan={before}>
-          {/* One near a changed line goes with that line's hunk. */}
-          {!spot.owned && (
-            <input
-              type="checkbox"
-              className="hunk-check"
-              aria-label={label}
-              title={label}
-              checked={false}
-              ref={(el) => {
-                if (el) el.indeterminate = isPartlyDone;
-              }}
-              // A refusal has said why already (`batchSetMarks`).
-              onChange={() => void setSpotReviewed(path, spot, panelId).catch(() => {})}
-            />
-          )}
+          <input
+            type="checkbox"
+            className="hunk-check"
+            aria-label={label}
+            title={label}
+            checked={false}
+            ref={(el) => {
+              if (el) el.indeterminate = left < count;
+            }}
+            // A refusal has said why already (`batchSetMarks`).
+            onChange={() => void setSpotReviewed(path, spot, panelId).catch(() => {})}
+          />
         </td>
       )}
       <td colSpan={code.length - before + rest.length}>
@@ -308,8 +313,10 @@ const SpotRow = ({
             }}
           >
             <Chevron size={12} aria-hidden="true" />
-            <span className="removal-count">{removedSentence(left)}</span>
-            <code className="removal-first-line">{spot.removals[0]!.item.firstLine.trim()}</code>
+            <span className="removal-count">{removedSentence(count, left)}</span>
+            {!isOpen && (
+              <code className="removal-first-line">{spot.removals[0]!.item.firstLine.trim()}</code>
+            )}
           </button>
           {failed.has(spot.key) && (
             <span className="removal-failed">
@@ -348,7 +355,7 @@ const RemovedLineRow = ({
   const reviewed = item.done.some(([start, end]) => start <= line && line <= end)
     ? "true"
     : undefined;
-  // The row's one ✓ sits in its first number cell.
+  // The row's one ✓, and the button for it, sit in its first number cell.
   const tickAt = columns.code.indexOf("gutter");
   return (
     <tr
@@ -373,8 +380,10 @@ const RemovedLineRow = ({
               className="num del"
               data-side={side}
               data-reviewed={index === tickAt ? reviewed : undefined}
-              // A press selects the line, for the keyboard to mark; a drag marks what it covers,
-              // in the revisions it started on.
+              data-action-host={index === tickAt ? "" : undefined}
+              data-action-removal={index === tickAt ? key : undefined}
+              // As on a line of the code, a press selects the line and a drag the ones it covers;
+              // only the ✓ writes.
               onPointerDown={(event) => {
                 if (event.button !== 0) return;
                 const pinned = rowRevs ?? undefined;
@@ -383,15 +392,14 @@ const RemovedLineRow = ({
                   id: item.id,
                   count: item.count,
                   line,
-                  onCommit: (from, to) =>
-                    // A refusal has said why already (`batchSetMarks`).
-                    void setRemovedLinesReviewed(
+                  onCommit: (from, head) =>
+                    selectRemovedRange(
                       path,
-                      { fileId: spot.fileId, item },
-                      { start: from, end: to },
+                      { id: item.id, place: removal.place.key },
+                      { line: from, head },
                       panelId,
                       pinned,
-                    ).catch(() => {}),
+                    ),
                 });
               }}
               // No text is selected by it.
@@ -399,9 +407,16 @@ const RemovedLineRow = ({
               onClick={(event) => {
                 event.stopPropagation();
                 if (consumeGutterClickSuppression()) return;
-                selectRemovedLine(path, { key, id: item.id, line }, event.shiftKey, panelId);
+                selectRemovedLine(
+                  path,
+                  { key, id: item.id, line },
+                  event.shiftKey ? "extend" : null,
+                  panelId,
+                );
               }}
-            />
+            >
+              {index === tickAt && ACTION_SLOT_ELEMENT}
+            </td>
           );
         }
         return (
@@ -441,6 +456,89 @@ const RemovedLineRow = ({
         ),
       )}
     </tr>
+  );
+};
+
+/**
+ * The hover strip of a removed line, `rowKey`: a ✓ that marks it reviewed, or the lines dragged to
+ * from it, or the ones selected around it. None on a line that is reviewed.
+ */
+export const RemovedLineActions = ({
+  path,
+  rowKey,
+  placed,
+  panelId,
+  rowRevs,
+}: {
+  path: string;
+  rowKey: string;
+  /** The removals among the rows the table shows. */
+  placed: FileRemovals;
+  panelId: string | undefined;
+  rowRevs: { left: string; right: string } | null;
+}): ReactNode => {
+  const parsed = parseRemovalKey(rowKey);
+  const line = parsed?.kind === "line" ? parsed : null;
+  const isSelected = useUi(
+    ({ lineSelection }) => line !== null && inRemovedSelection(lineSelection, line.id, line.line),
+  );
+  const spot = line && spotOfKey(placed, rowKey);
+  const item = spot?.removals.find((removal) => removal.item.id === line?.id)?.item;
+  if (!line || !spot || !item) return null;
+  if (item.done.some(([start, end]) => start <= line.line && line.line <= end)) return null;
+  const mark = (from: number, to: number): void => {
+    clearLineSelection();
+    // A refusal has said why already (`batchSetMarks`).
+    void setRemovedLinesReviewed(
+      path,
+      { fileId: spot.fileId, item },
+      { start: Math.min(from, to), end: Math.max(from, to) },
+      panelId,
+      rowRevs ?? undefined,
+    ).catch(() => {});
+  };
+  const label = isSelected ? "Mark selected lines reviewed" : "Mark line reviewed";
+  return (
+    <span className="line-actions">
+      <Tooltip content={label}>
+        <button
+          type="button"
+          className={`comment-button mark-button${isSelected ? " selected" : ""}`}
+          aria-label={label}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            clearGutterClickSuppression();
+            // Captured by the cell: the strip hides while a drag goes on.
+            startRemovalDrag(event.pointerId, event.currentTarget.closest("td"), {
+              id: item.id,
+              count: item.count,
+              line: line.line,
+              onCommit: mark,
+            });
+          }}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (consumeGutterClickSuppression()) return;
+            const { lineSelection } = useUi.getState();
+            const marked =
+              isSelected && lineSelection && !event.shiftKey
+                ? lineSelection
+                : extendRemovedSelection(
+                    event.shiftKey ? lineSelection : null,
+                    path,
+                    item.id,
+                    line.line,
+                  );
+            mark(marked.anchor, marked.head);
+          }}
+        >
+          <Check size={11} strokeWidth={2.6} aria-hidden="true" />
+        </button>
+      </Tooltip>
+    </span>
   );
 };
 

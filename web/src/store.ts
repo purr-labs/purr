@@ -3263,17 +3263,28 @@ export const followReader = (
 export const focusOnRow = (key: string, path?: string, panelId?: string): void =>
   useUi.setState((state) => focusedOn(state, key, path, panelId));
 
-/** Selects `line` of the removal `id`, whose row is `key`, or extends the selection there to it. */
+/**
+ * Selects `line` of the removal `id`, whose row is `key`: with the lines from `anchor`, or as the
+ * end of the selection there (`"extend"`), or alone.
+ */
 export const selectRemovedLine = (
   path: string,
   { key, id, line }: { key: RemovalKey; id: string; line: number },
-  extend: boolean,
+  anchor: number | "extend" | null,
   panelId?: string,
 ): void =>
-  useUi.setState((state) => ({
-    ...focusedOn(state, key, path, panelId),
-    lineSelection: extendRemovedSelection(extend ? state.lineSelection : null, path, id, line),
-  }));
+  useUi.setState((state) => {
+    const from =
+      anchor === "extend"
+        ? state.lineSelection
+        : anchor === null
+          ? null
+          : extendRemovedSelection(null, path, id, anchor);
+    return {
+      ...focusedOn(state, key, path, panelId),
+      lineSelection: extendRemovedSelection(from, path, id, line),
+    };
+  });
 
 /** Registers an open inline comment editor on `path` (see `editingPaths`). */
 export const registerEditing = (path: string): void => {
@@ -3968,11 +3979,12 @@ export const setShowDependencyInsights = (showDependencyInsights: boolean): void
   persistGlobal({ showDependencyInsights });
 };
 
-export const toggleShowRemoved = (): void => {
-  const showRemoved = !useUi.getState().showRemoved;
+export const setShowRemoved = (showRemoved: boolean): void => {
   useUi.setState({ showRemoved, removalsRevealedFor: null });
   persistGlobal({ showRemoved });
 };
+
+export const toggleShowRemoved = (): void => setShowRemoved(!useUi.getState().showRemoved);
 
 /** Whether a text diff of `path` shows its lines, not a rendering of them, which has no place for removed ones. */
 export const showsSource = (

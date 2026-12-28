@@ -6,6 +6,7 @@ import {
   moveFile,
   refresh,
   sessionOffers,
+  shownLineBeside,
   toggleCurrentHunkReviewed,
   toggleFocusedHunkSymbol,
   toggleFolderView,
@@ -24,6 +25,7 @@ import {
   closeActiveModal,
   isSide,
   openExclusiveModal,
+  openFileComposer,
   openHelpTab,
   openNoteForm,
   setIdentityMenuOpenFor,
@@ -38,6 +40,7 @@ import {
   toggleHideReviewed,
   toggleInbox,
   toggleSessionsMenu,
+  toggleShowRemoved,
   toggleSidebar,
   triggerRabbitHoleFromActiveCode,
   useUi,
@@ -254,6 +257,15 @@ export const STANDALONE_COMMANDS = [
     scope: "prOrCommit",
     run: toggleWhitespace,
   },
+  {
+    id: "pr.toggleRemoved",
+    section: "Files & diff",
+    order: 47,
+    title: "Toggle removed lines",
+    keywords: ["removed", "deleted", "since", "review", "hide", "show"],
+    scope: "pr",
+    run: toggleShowRemoved,
+  },
 ] as const satisfies readonly StandaloneCommandSpec[];
 
 export type StandaloneCommandId = (typeof STANDALONE_COMMANDS)[number]["id"];
@@ -296,7 +308,17 @@ export const runLineComment = (): void => {
     return;
   }
   if (parseRemovalKey(focusLine)) {
-    toast("Removed lines can't have comments");
+    if (path === null) return;
+    const beside = shownLineBeside(path, focusLine);
+    toast(
+      "Removed lines can't have comments",
+      beside
+        ? {
+            label: `Comment on ${beside.side === "LEFT" ? "old " : ""}line ${beside.line}`,
+            run: () => openComposer(beside.side, beside.line, path),
+          }
+        : { label: "Comment on the file", run: () => openFileComposer(path) },
+    );
     return;
   }
   const [side, line] = focusLine.split(":");

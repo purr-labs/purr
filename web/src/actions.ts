@@ -281,6 +281,7 @@ import {
   ownedSpots,
   parseRemovalKey,
   partWrites,
+  removedLineKey,
   removedLinesText,
   spotKey,
   spotOfKey,
@@ -374,7 +375,10 @@ import {
   setInboxReplyOpen,
   openArtifact,
   openReviewDrawer,
+  selectRemovedLine,
   setInspectorTab,
+  showsRemovals,
+  showsSource,
   setHideWhitespace,
   setView,
   setWrap,
@@ -4859,6 +4863,8 @@ export const batchSetMarks = async (
     names?: { path: string }[];
     /** Changed-since items to review with the lines, as they are shown (All changes only). */
     items?: readonly ItemWrite[];
+    /** `MarkBatchRequest.withRemovals`. */
+    withRemovals?: boolean;
   },
 ): Promise<MarkBatchResponse | undefined> => {
   const pr = writablePr(useUi.getState().pr);
@@ -4926,6 +4932,7 @@ export const batchSetMarks = async (
           mode: modeOf(useUi.getState()),
           ...(options?.names ? { names: options.names } : {}),
           ...(options?.items ? { items: options.items } : {}),
+          ...(options?.withRemovals ? { withRemovals: true } : {}),
         },
         operation.binding,
       ),
@@ -5025,6 +5032,7 @@ const writeOn = async (
   model: ReviewModel,
   changes: MarkChange[],
   items: readonly ItemWrite[] = [],
+  withRemovals = false,
 ): Promise<void> => {
   if (changes.length === 0 && items.length === 0) return;
   const { pr } = useUi.getState();
@@ -5032,9 +5040,14 @@ const writeOn = async (
     ...(model.revs ? { expectedBase: model.revs.left, expectedHead: model.revs.right } : {}),
     ...(model.scope ? { scope: model.scope } : {}),
     ...(items.length > 0 ? { items } : {}),
+    ...(withRemovals ? { withRemovals } : {}),
   });
   if (pr && res && items.length > 0) {
-    offerUndo(pr, withRemovedLines("Marked reviewed", res.removedLines), res.transactionId);
+    const text =
+      changes.length === 0
+        ? `Marked ${removedLinesText(res.removedLines)} reviewed`
+        : withRemovedLines("Marked reviewed", res.removedLines);
+    offerUndo(pr, text, res.transactionId);
   }
 };
 
@@ -5119,7 +5132,8 @@ export const setRangeReviewed = async (
 
 /**
  * Toggles a displayed hunk reviewed: the toggle rule over its lines to review and the removals
- * that belong to it. Unmarking a finished hunk brings no removal back: Undo does.
+ * that belong to it. Unmarking it brings back the ones reviewed since, which only the server still
+ * knows, unless removals are hidden.
  */
 export const toggleHunkMark = async (
   path: string,
@@ -5137,7 +5151,11 @@ export const toggleHunkMark = async (
     owned.length > 0 && hunkProgress(hunk, coverage).left === 0
       ? { changes: [] }
       : reviewWrite(path, hunk.lines, { coverage });
-  await writeOn(model, changes, spotWrites(owned));
+  const isUnmark = changes.length > 0 && changes.every(({ on }) => !on);
+  const ui = useUi.getState();
+  const hasRemovals =
+    (model.scope ?? "head") === "head" && showsSource(ui, path) && showsRemovals(ui, path);
+  await writeOn(model, changes, spotWrites(owned), isUnmark && hasRemovals);
 };
 
 /** Reviews what is left of the removals at `spot`, a place in `path`'s displayed table. */
@@ -5167,6 +5185,35 @@ export const setRemovedLinesReviewed = async (
   const model = displayedModel(panelId, path);
   if (!model || !isPinnedTo(model, pinned)) return;
   await writeOn(model, [], partWrites(fileId, item, start, end));
+};
+
+/**
+ * Selects the lines from `line` to `head` of the removal `id`, for the keyboard to mark. `pinned`
+ * as in `setRangeReviewed`: rows a push replaced are not the ones dragged over.
+ */
+export const selectRemovedRange = (
+  path: string,
+  { id, place }: { id: string; place: string },
+  { line, head }: { line: number; head: number },
+  panelId?: string,
+  pinned?: { left: string; right: string },
+): void => {
+  const model = displayedModel(panelId, path);
+  if (!model || !isPinnedTo(model, pinned)) return;
+  selectRemovedLine(path, { key: removedLineKey(id, place, head), id, line: head }, line, panelId);
+};
+
+/** The line shown nearest to the removal whose row is `key`: what a comment about it can go on. */
+export const shownLineBeside = (path: string, key: string): { side: Side; line: number } | null => {
+  const model = displayedModel(undefined, path);
+  const spot = spotOfKey(model?.removals ?? NO_REMOVALS, key);
+  if (!model || !spot) return null;
+  const { above, owner, headLine } = spot.removals[0]!.place;
+  return (
+    [above, owner, { side: "RIGHT" as const, line: headLine - 1 }].find(
+      (at) => at !== null && rowsIn(model, at.side, { start: at.line, end: at.line }).length > 0,
+    ) ?? null
+  );
 };
 
 /**

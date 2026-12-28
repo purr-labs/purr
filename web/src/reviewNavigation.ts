@@ -74,6 +74,7 @@ import {
   useUi,
   type NavCursor,
   type RevealRequest,
+  setShowRemoved,
 } from "./store.ts";
 
 const FAILED_TOAST = "Couldn't load the next change — try again";
@@ -613,15 +614,19 @@ const NONE_TOASTS = {
   only: "This is the only unreviewed change",
 } as const;
 
-/** Nothing is left but lines the view hides: Show goes to the first of them. */
+/**
+ * Nothing is left but lines the setting hides: showing them goes to the first. The setting itself
+ * is turned on, not one file's lines shown, or the next step would find nothing again.
+ */
 const toastRemovedOnly = ({ files, path }: Extract<NavResult, { reason: "removed-only" }>): void =>
   toast(
     files === 1
       ? "1 file left has removed lines only"
       : `${files} files left have removed lines only`,
     {
-      label: "Show",
+      label: "Show removed lines",
       run: () => {
+        setShowRemoved(true);
         const entry = removalEntries("head").get(path);
         if (entry) openRemovedLines(entry);
       },

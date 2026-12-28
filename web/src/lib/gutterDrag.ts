@@ -29,7 +29,8 @@ export interface RemovalDrag {
   count: number;
   /** The line pressed, 1-based. */
   line: number;
-  onCommit: (from: number, to: number) => void;
+  /** `head` is the line it ended on, which may be above the one pressed. */
+  onCommit: (line: number, head: number) => void;
 }
 
 let isGutterDraggingState = false;
@@ -122,9 +123,7 @@ export const handleGutterDragEnd = (): void => {
   const head = gutterDragHead;
   const hadMoved = endGutterDrag();
   if (removal) {
-    if (head !== null && head !== removal.line) {
-      removal.onCommit(Math.min(head, removal.line), Math.max(head, removal.line));
-    }
+    if (head !== null && head !== removal.line) removal.onCommit(removal.line, head);
     return;
   }
   if (hadMoved) {

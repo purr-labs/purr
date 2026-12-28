@@ -5492,6 +5492,11 @@ export interface MarkBatchRequest {
   names?: { path: string }[];
   /** All changes only. One that is not as it was shown rejects the batch (`stale_revisions`). */
   items?: ItemWrite[];
+  /**
+   * All changes only. The lines the write unmarks take with them the removals that belong to them
+   * (`RemovalPlacement.owner`): those reviewed since have to be reviewed again.
+   */
+  withRemovals?: true;
   mode: WhitespaceMode;
 }
 

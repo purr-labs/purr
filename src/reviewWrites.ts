@@ -111,6 +111,8 @@ export interface ReviewWrite {
   names?: { path: string }[];
   /** Items of the changed-since signal to review (head scope only), as they were shown. */
   items?: ItemWrite[];
+  /** `MarkBatchRequest.withRemovals` (head scope, and only with lines unmarked). */
+  withRemovals?: true;
   /**
    * File checks cover the files' lines and leave their changed-since items standing. The Viewed
    * import sets it: GitHub never showed the reviewer what a push removed.
@@ -755,6 +757,35 @@ const clearingMarks = (
   return { marks: added, removedLines: gone.length + picked.length, lookedAt: undone.size };
 };
 
+/**
+ * The reviewed lines of the removals that belong to one of `lines`, the changed lines a write
+ * unmarks, by the blob they were read in.
+ */
+const reviewedBeside = (
+  removals: readonly RemovalRun[],
+  lines: readonly marks.SideChange[],
+): Map<string, number[]> => {
+  const byBlob = new Map<string, number[]>();
+  for (const { item, evidence } of removals) {
+    const belongs =
+      item.kind === "removed" &&
+      item.placements.some(({ owner }) =>
+        lines.some(
+          (ch) =>
+            owner?.side === ch.side && !ch.on && owner.line >= ch.start && owner.line <= ch.end,
+        ),
+      );
+    if (!belongs) continue;
+    for (const { line: it, standing } of evidence) {
+      if (standing) continue;
+      const at = byBlob.get(it.mark.newBlob);
+      if (at) at.push(it.line);
+      else byBlob.set(it.mark.newBlob, [it.line]);
+    }
+  }
+  return byBlob;
+};
+
 /** A write drafted against one revision of the records, not yet published. */
 interface PreparedWrite {
   /** The revision the draft read: the publish installs it only there. */
@@ -1069,6 +1100,9 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     if (wantedItems.length > 0 && scope.kind !== "head") {
       throw new BadRequest("items only accepted in head scope");
     }
+    if (write.withRemovals && (scope.kind !== "head" || write.changes.some(({ on }) => on))) {
+      throw new BadRequest("removals only come back with lines unmarked in head scope");
+    }
     const itemFiles = new Set(wantedItems.map((w) => w.fileId));
     if (
       new Set(wantedItems.map((w) => [w.fileId, w.id, w.at ?? ""].join("\x1f"))).size <
@@ -1136,6 +1170,13 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       ep.sideChanges.push(...marks.clipToChangedLines(ch, ep.lines.add, ep.lines.del));
     }
 
+    const unmarkedIn = new Set(
+      [...endpoints.values()].flatMap(({ target: { incarnation } }) =>
+        write.withRemovals && incarnation !== null ? [incarnation] : [],
+      ),
+    );
+    const unmarkedRuns = await removalsOf(session, state.marks, unmarkedIn);
+
     // The records are rewritten on a draft, and replace the state's in one
     // synchronous step once every git read is done: a read that runs while
     // this write awaits never sees it half applied.
@@ -1160,6 +1201,25 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         },
         session,
       );
+      // A reviewed removal is a deletion reviewed between two versions of the file: unmarked as
+      // one, whichever view or gesture reviewed it.
+      const found = unmarkedRuns?.get(ep.target.incarnation ?? "");
+      for (const [blob, lines] of reviewedBeside(found?.runs ?? [], ep.sideChanges)) {
+        await marks.updateMarksForBlobPair(
+          draft,
+          {
+            oldBlob: blob,
+            newBlob: ep.newBlob,
+            changes: runs(lines).map(([start, end]) => ({ side: "LEFT", start, end, on: false })),
+            markedAt: revs.head,
+            path: ep.path,
+            context,
+            target: ep.target,
+            identityAt: ep.identityAt,
+          },
+          session,
+        );
+      }
     }
     if (forgotten.length > 0) {
       const relatesToForgotten = (record: {

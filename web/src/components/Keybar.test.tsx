@@ -135,6 +135,25 @@ describe("Keybar", () => {
     }
   });
 
+  it("says that the hunk key marks the removal the reader is on", () => {
+    resetUi({
+      pr: fixtureRef,
+      path: "src/widget.ts",
+      focusLine: removedLineKey("r1", "RIGHT:3", 1),
+      lineSelection: null,
+      inspector: { open: false, tab: "convo" },
+      showKeybar: true,
+    });
+    renderWithClient(<Keybar />);
+    const bar = getKeybar();
+    expect(bar.textContent).toContain("Mark file");
+    expect(bar.textContent).toContain("removal");
+    expect(bar.textContent).not.toContain("hunk");
+    act(() => useUi.setState({ focusLine: "RIGHT:3" }));
+    expect(bar.textContent).toContain("hunk");
+    expect(bar.textContent).not.toContain("removal");
+  });
+
   it("offers no comment or note on a selection of removed lines", () => {
     resetUi({
       pr: fixtureRef,

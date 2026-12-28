@@ -412,6 +412,7 @@ describe("shortcut registry & collision infrastructure", () => {
       "diff",
       "diffSelection",
       "removedSelection",
+      "removal",
       "commit",
       "inbox",
       "rabbitHole",

@@ -963,9 +963,11 @@ import {
   type RemovalRow,
   type ShownSpot,
 } from "../lib/removals.ts";
+import { ACTION_SLOT_ELEMENT } from "./LineActionSlot.tsx";
 import {
   RemovalsContext,
   RemovalTableRow,
+  RemovedLineActions,
   useFileRemovals,
   useShowsRemovedLines,
   useOpenRemovals,
@@ -5558,7 +5560,12 @@ const PaneLineActions = ({
     observer.observe(node, { childList: true, subtree: true });
     observer.observe(host, {
       attributes: true,
-      attributeFilter: ["data-action-side", "data-action-line", "data-action-changed"],
+      attributeFilter: [
+        "data-action-side",
+        "data-action-line",
+        "data-action-changed",
+        "data-action-removal",
+      ],
     });
     return () => observer.disconnect();
   }, [pane, host]);
@@ -5593,6 +5600,19 @@ const PaneLineActions = ({
     [model],
   );
   if (!host || !slot) return null;
+  const { actionRemoval } = host.dataset;
+  if (path && actionRemoval !== undefined) {
+    return createPortal(
+      <RemovedLineActions
+        path={path}
+        rowKey={actionRemoval}
+        placed={model?.removals ?? NO_REMOVALS}
+        panelId={panelId}
+        rowRevs={rowRevs}
+      />,
+      slot,
+    );
+  }
   const side = host.dataset.actionSide;
   const line = Number(host.dataset.actionLine);
   if (!path || (side !== "LEFT" && side !== "RIGHT") || !Number.isFinite(line)) return null;
@@ -5856,16 +5876,6 @@ const actionHostProps = (action: { side: Side; line: number; changed: boolean } 
         "data-action-changed": action.changed ? "true" : "false",
       }
     : {};
-
-/**
- * The hover strip's mount point inside an action host (see `PaneLineActions`).
- * The strip portals into this empty element, never into the host cell: React
- * owns the cell's own children, and a cell whose only child is its number
- * writes it through `textContent`, which wipes anything else inside it. It
- * generates no box (`display: contents`), so it changes nothing about the
- * cell's layout.
- */
-const ACTION_SLOT_ELEMENT = <span className="line-actions-slot" data-action-slot="" />;
 
 const GutterCell = ({
   path,

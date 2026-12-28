@@ -137,10 +137,12 @@ with the merge box at the foot of it.
   Marks are durable, blob-keyed intervals that persist across rebases and
   renames, rolling up into partial file progress and whole-file approvals.
 - Removed since your review: when a push takes away lines you had reviewed, All
-  changes shows them where the code was, folded to one line per place. Open one
-  to read it, tick it (or the hunk beside it, or the file) to review it, or drag
-  over its lines to review a part. `n` stops at each, and **Removed** hides and
-  shows them.
+  changes shows them where the code was, folded to one line per place. Tick one
+  to review it without opening it, or tick the hunk beside it, or the file. Open
+  one to read it, and use the ✓ on its lines, or select some and press `Shift+R`,
+  to review a part. Unticking a hunk brings back the ones reviewed beside it. `n`
+  stops at each, and **Removed** (also "Toggle removed lines" in the command
+  palette) hides and shows them.
 - Code move comparison: Compare markers open a focused side-by-side modal with
   intra-line diffing, "Mark both sides reviewed" tri-state toggle, and
   independent per-line or Shift-click range marks. Revisions are pinned to

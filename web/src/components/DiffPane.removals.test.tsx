@@ -374,6 +374,8 @@ const heads = (): HTMLButtonElement[] =>
   screen.queryAllByRole<HTMLButtonElement>("button", {
     name: /you reviewed (was|were) removed here/,
   });
+const headWith = (text: string): HTMLButtonElement =>
+  heads().find((head) => head.textContent.includes(text))!;
 const removedLines = (): string[] =>
   [...pane.querySelectorAll("tr[data-removed-line]")].map(
     (row) => row.textContent?.replace(/^−/, "") ?? "",
@@ -523,8 +525,13 @@ describe.each(["unified", "split"] as const)("removed lines in %s view", (view) 
 
   it("are red rows with no numbers, ticked where they were reviewed", async () => {
     await open([removal("some", 3, above(14, 15), { left: 2, done: [[2, 2]] })]);
-    expect(heads()[0]!.textContent).toContain("2 lines you reviewed were removed here");
+    // Every row it opens to is one of the lines it says.
+    expect(heads()[0]!.textContent).toBe(
+      "3 lines you reviewed were removed here · 2 leftsome says 1",
+    );
     await click(heads()[0]!);
+    // The first line shows below by now.
+    expect(heads()[0]!.textContent).toBe("3 lines you reviewed were removed here · 2 left");
     const rows = [...pane.querySelectorAll<HTMLTableRowElement>("tr[data-removed-line]")];
     expect(rows.map((row) => row.querySelector("[data-reviewed]") !== null)).toEqual([
       false,
@@ -1115,6 +1122,57 @@ describe("ticking", () => {
     expect(heads()).toHaveLength(1);
   });
 
+  it("one beside a changed line has its own box too, and needs no opening", async () => {
+    await openHere([near, far]);
+    const own = box("Mark 4 removed lines reviewed");
+    expect(own.closest("tr")!.getAttribute("data-removal-key")).toBe(removalKeyAt("four"));
+    await click(own);
+    expect(removedLines()).toEqual([]);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.body.changes).toEqual([]);
+    expect(writes[0]!.body.items).toEqual([tick("four")]);
+    expect(heads().map((head) => head.textContent)).toEqual([
+      "2 lines you reviewed were removed herefar says 1",
+    ]);
+    // The hunk's own lines are still to review, and no removal goes with them now.
+    expect(screen.getAllByRole("checkbox", { name: "Mark hunk reviewed" })).toHaveLength(2);
+    writes[0]!.answer([far], 4);
+    await waitFor(() =>
+      expect(useUi.getState().toast).toMatchObject({
+        message: "Marked 4 removed lines reviewed",
+        action: { label: "Undo" },
+      }),
+    );
+  });
+
+  it("unmarking a hunk asks for the removals reviewed with it, unless they are hidden", async () => {
+    await openHere([], allMarked);
+    const done = (): HTMLElement =>
+      screen.getAllByRole("checkbox", { name: "Unmark hunk reviewed" })[0]!;
+    await click(done());
+    expect(writes[0]!.body).toMatchObject({
+      changes: [
+        { side: "RIGHT", start: 15, end: 15, on: false },
+        { side: "LEFT", start: 15, end: 15, on: false },
+      ],
+      withRemovals: true,
+    });
+  });
+
+  it("unmarking a hunk leaves the removals that are hidden", async () => {
+    act(() => toggleShowRemoved());
+    await openHere([], allMarked);
+    await click(screen.getAllByRole("checkbox", { name: "Unmark hunk reviewed" })[0]!);
+    expect(writes[0]!.body.changes).toHaveLength(2);
+    expect(writes[0]!.body.withRemovals).toBeUndefined();
+  });
+
+  it("marking a hunk brings none back", async () => {
+    await openHere([near]);
+    await click(box("Mark hunk reviewed, including 4 removed lines"));
+    expect(writes[0]!.body.withRemovals).toBeUndefined();
+  });
+
   it("a hunk with only removals left is partly reviewed, and one click completes it", async () => {
     await openHere([near], allMarked);
     const hunkBox = box("Mark hunk reviewed, including 4 removed lines");
@@ -1167,6 +1225,15 @@ describe("ticking", () => {
     expect(screen.getAllByRole("checkbox", { name: "Mark hunk reviewed" }).length).toBeGreaterThan(
       0,
     );
+  });
+
+  it("a comment about one between hunks goes on the file", async () => {
+    await openHere([removal("gap", 2, above(40))]);
+    act(() => focusOnRow(removalKeyAt("gap"), PATH));
+    act(() => runLineComment());
+    expect(useUi.getState().toast?.action?.label).toBe("Comment on the file");
+    act(() => useUi.getState().toast!.action!.run());
+    expect(useUi.getState().fileComposerPath).toBe(PATH);
   });
 
   it("one whose line is hidden has its own box", async () => {
@@ -1265,7 +1332,7 @@ describe("ticking", () => {
     });
 
     it("are selected no more once the reader is on another removal, which the shortcut reviews", async () => {
-      await click(heads().find((head) => head.textContent.includes("four says"))!);
+      await click(headWith("4 lines"));
       expect(pane.querySelectorAll("[data-selected]")).toHaveLength(0);
       await shortcut();
       expect(writes[0]!.body.items).toEqual([tick("four")]);
@@ -1278,7 +1345,7 @@ describe("ticking", () => {
     });
 
     it("nor once it is folded: the shortcut reviews all of it", async () => {
-      await click(heads().find((head) => head.textContent.includes("far says"))!);
+      await click(headWith("2 lines"));
       await shortcut();
       expect(writes[0]!.body.items).toEqual([tick("far")]);
     });
@@ -1320,25 +1387,78 @@ describe("ticking", () => {
       Reflect.deleteProperty(document, "elementFromPoint");
     });
 
-    it("dragging over lines reviews those lines", async () => {
+    it("dragging over lines selects them, and writes nothing", async () => {
       await drag(3, 5);
+      expect(writes).toEqual([]);
+      expect(selected()).toEqual([3, 4, 5]);
+      expect(useUi.getState().composer).toBeNull();
+      await shortcut();
       expect(writes).toHaveLength(1);
       expect(writes[0]!.body.changes).toEqual([]);
       expect(writes[0]!.body.items).toEqual([tick("ten", { done: [[1, 2]], lines: [[3, 5]] })]);
-      expect(heads()[0]!.textContent).toContain("5 lines you reviewed were removed here");
+      expect(heads()[0]!.textContent).toContain("10 lines you reviewed were removed here · 5 left");
       expect(selected()).toEqual([]);
       writes[0]!.answer([{ ...ten, left: 5, done: [[1, 5]] }], 3);
       await waitFor(() =>
         expect(useUi.getState().toast).toMatchObject({
-          message: "Marked reviewed, including 3 removed lines",
+          message: "Marked 3 removed lines reviewed",
           action: { label: "Undo" },
         }),
       );
     });
 
-    it("dragging over reviewed lines sends nothing", async () => {
-      await drag(1, 2);
-      expect(writes).toEqual([]);
+    it("dragging up selects as well, and shift extends it from where it began", async () => {
+      await drag(6, 4);
+      expect(selected()).toEqual([4, 5, 6]);
+      fireEvent.click(gutter(8), { shiftKey: true });
+      await frames(2);
+      expect(selected()).toEqual([6, 7, 8]);
+    });
+
+    describe("the line's ✓", () => {
+      const check = async (line: number): Promise<HTMLElement> => {
+        fireEvent.pointerOver(gutter(line));
+        await frames(2);
+        return within(gutter(line)).getByRole("button");
+      };
+      const press = async (line: number, to = line): Promise<void> => {
+        const button = await check(line);
+        fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+        document.elementFromPoint = () => gutter(to);
+        fireEvent.pointerMove(window, { pointerId: 1 });
+        fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
+        // A drag's click goes to the cell that captured the pointer.
+        await click(to === line ? button : gutter(line));
+      };
+
+      it("reviews that line, which a one-line removal has too", async () => {
+        expect((await check(4)).getAttribute("aria-label")).toBe("Mark line reviewed");
+        await press(4);
+        expect(writes).toHaveLength(1);
+        expect(writes[0]!.body.items).toEqual([tick("ten", { done: [[1, 2]], lines: [[4, 4]] })]);
+        expect(selected()).toEqual([]);
+      });
+
+      it("dragged from, reviews the lines it passes", async () => {
+        await press(6, 4);
+        expect(writes).toHaveLength(1);
+        expect(writes[0]!.body.items).toEqual([tick("ten", { done: [[1, 2]], lines: [[4, 6]] })]);
+        expect(selected()).toEqual([]);
+      });
+
+      it("reviews the lines selected around it", async () => {
+        await drag(3, 5);
+        expect((await check(4)).getAttribute("aria-label")).toBe("Mark selected lines reviewed");
+        await press(4);
+        expect(writes[0]!.body.items).toEqual([tick("ten", { done: [[1, 2]], lines: [[3, 5]] })]);
+        expect(selected()).toEqual([]);
+      });
+
+      it("is on no line that is reviewed", async () => {
+        fireEvent.pointerOver(gutter(2));
+        await frames(2);
+        expect(within(gutter(2)).queryByRole("button")).toBeNull();
+      });
     });
 
     it("a press that slips within its line selects it", async () => {
@@ -1375,7 +1495,7 @@ describe("ticking", () => {
       expect(writes).toHaveLength(1);
     });
 
-    it("a push during a drag marks nothing: the lines are not the ones it was over", async () => {
+    it("a push during a drag selects nothing: the lines are not the ones it was over", async () => {
       fireEvent.pointerDown(gutter(4), { button: 0, pointerId: 1 });
       document.elementFromPoint = () => gutter(6);
       fireEvent.pointerMove(window, { pointerId: 1 });
@@ -1392,17 +1512,23 @@ describe("ticking", () => {
       await frames(4);
       fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
       await frames(2);
+      expect(selected()).toEqual([]);
       expect(writes).toEqual([]);
     });
 
-    it("takes no comment and no note", async () => {
+    it("takes no note, and a comment only on the line beside it", async () => {
       await click(gutter(4));
-      runLineComment();
-      expect(useUi.getState().composer).toBeNull();
-      expect(useUi.getState().toast?.message).toBe("Removed lines can't have comments");
-      runLineNote();
+      act(() => runLineNote());
       expect(useUi.getState().noteForm).toBeNull();
       expect(useUi.getState().toast?.message).toBe("Removed lines can't have notes");
+      act(() => runLineComment());
+      expect(useUi.getState().composer).toBeNull();
+      expect(useUi.getState().toast).toMatchObject({
+        message: "Removed lines can't have comments",
+        action: { label: "Comment on line 11" },
+      });
+      act(() => useUi.getState().toast!.action!.run());
+      expect(useUi.getState().composer).toMatchObject({ path: PATH, side: "RIGHT", line: 11 });
     });
   });
 });

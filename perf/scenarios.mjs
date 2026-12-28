@@ -550,16 +550,19 @@ const codeRows = () => [...sc.querySelectorAll("tr[data-right-key]:not([data-rem
 const nameOf = (tr) => NAME.exec(tr.textContent)[1];
 const rowNamed = (name) => codeRows().find((tr) => nameOf(tr) === name);
 const firstRead = () => codeRows().find((tr) => tr.getBoundingClientRect().top >= readingTop() - 0.5);
-/** Puts the first code row below the element at the top of what is read; answers its name. */
-const readBelow = async (element) => {
-  const row = codeRows().find((tr) => element.compareDocumentPosition(tr) & Node.DOCUMENT_POSITION_FOLLOWING);
-  const name = nameOf(row);
+/** Puts the code row of that name, which is mounted, at the top of what is read. */
+const readFrom = async (name) => {
   for (let i = 0; i < 3; i++) {
     sc.scrollTop += rowNamed(name).getBoundingClientRect().top - readingTop() - 1;
     await quiet(sc, 300);
   }
   await wait(700); // past any hold
   if (nameOf(firstRead()) !== name) throw new Error("not reading " + name + " but " + nameOf(firstRead()));
+};
+/** Reads from the first code row below the element; answers its name. */
+const readBelow = async (element) => {
+  const name = nameOf(codeRows().find((tr) => element.compareDocumentPosition(tr) & Node.DOCUMENT_POSITION_FOLLOWING));
+  await readFrom(name);
   return name;
 };
 const click = (cell) => { for (const type of ["mousedown", "mouseup"]) cell.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0 })); cell.click(); };
@@ -585,7 +588,8 @@ const change = async (label, name, act, isDone) => {
   drift.steps.push(label + ":" + moved.toFixed(2));
   return moved;
 };
-const blockSpot = () => spotOf(${JSON.stringify(BLOCK_TEXT)});
+/** The block's own row: folded it shows the block's first line, and it is the only one opened. */
+const blockSpot = () => spotOf(${JSON.stringify(BLOCK_TEXT)}) ?? spots().find((tr) => toggleOf(tr)?.getAttribute("aria-expanded") === "true");
 /** The block's rows are part of the pane's height. */
 const isTall = (height) => sc.scrollHeight >= height + ${REMOVED_BLOCK_LINES} * 20 - 100;
 `;
@@ -618,7 +622,7 @@ await change(label("open"), name, () => toggleOf(blockSpot()).click(), () => isT
 await change(label("close"), name, () => toggleOf(blockSpot()).click(), () => !isTall(height));
 await change(label("open-again"), name, () => toggleOf(blockSpot()).click(), () => isTall(height));
 
-// The end of the removal comes into view, and a drag over its numbers reviews two of its lines.
+// The end of the removal comes into view, and Shift+R reviews the two lines a drag selected.
 const removedRows = () => [...sc.querySelectorAll("tr[data-removed-line]")];
 const back = readingTop() - removedRows().at(-5).getBoundingClientRect().top;
 sc.scrollTop -= back;
@@ -634,12 +638,22 @@ await change(label("review-part"), name, () => {
   pointer("pointerdown", from, from.getBoundingClientRect());
   pointer("pointermove", window, to.getBoundingClientRect());
   pointer("pointerup", window, to.getBoundingClientRect());
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "R", shiftKey: true, bubbles: true }));
 }, isPartDone);
 
-// Then all of it, by its own box, with the removal wholly above.
-sc.scrollTop += back;
+// Then all of it, by its own box, with the removal wholly above. Its row stays mounted while it has
+// the focus, which the drag took: it is pressed again first.
+const readAt = sc.scrollTop + back;
+sc.scrollTop -= ${REMOVED_BLOCK_LINES} * 20;
+await until(() => blockSpot());
+blockSpot().click();
 await quiet(sc, 300);
-await wait(700);
+// Rows drawn on the way can be taller than they were taken for, so the line is not quite there.
+for (sc.scrollTop = readAt; !rowNamed(name); sc.scrollTop += 300) {
+  if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) throw new Error("no line " + name);
+  await painted();
+}
+await readFrom(name);
 await change(label("review-all"), name, () => {
   const box = blockSpot()?.querySelector('input[type="checkbox"]');
   if (!box) throw new Error("the open removal's own row is not mounted");

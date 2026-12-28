@@ -317,7 +317,7 @@ describe("n / p and lines a push removed", () => {
     }
   });
 
-  it("says which files have only hidden ones left, and Show goes to the first", async () => {
+  it("says which files have only hidden ones left, and showing them goes to the first", async () => {
     const items = [gone("x", 2)];
     const files = [changed("a.ts", items), changed("b.ts", items)];
     seedRemoved([...files, fileView("c.ts", 1)], { "a.ts": items, "b.ts": items });
@@ -337,10 +337,12 @@ describe("n / p and lines a push removed", () => {
     await navigateUnreviewed(1);
     expect(toastText()).toBe("2 files left have removed lines only");
     const { action } = useUi.getState().toast!;
-    expect(action?.label).toBe("Show");
+    expect(action?.label).toBe("Show removed lines");
     action!.run();
     await vi.waitFor(() => expect(useUi.getState().focusLine).toBe(spotAt("a.ts", 2)));
-    expect(useUi.getState()).toMatchObject({ showRemoved: false, path: "a.ts" });
+    // All of them, so that the next step finds the ones after it.
+    expect(useUi.getState()).toMatchObject({ showRemoved: true, path: "a.ts" });
+    expect(await steps(2)).toEqual([spotAt("a.ts", 2), spotAt("b.ts", 2)]);
 
     seedRemoved([files[0]!], { "a.ts": items });
     useUi.setState({ showRemoved: false });

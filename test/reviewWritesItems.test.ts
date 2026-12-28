@@ -124,6 +124,102 @@ void test("a hunk's lines and its removal clear in one write and undo in one ste
   assert.deepEqual((await shownOf(s)).items, shown.items);
 });
 
+/** The write of a hunk's tick taken back: `changes` of `f`, and the removals that belong to them. */
+const untick = (s: Session, changes: Omit<MarkChange, "path" | "on">[]) =>
+  write(s, [], {
+    changes: changes.map((c) => ({ ...c, path: "f", on: false })),
+    withRemovals: true,
+  });
+
+void test("unmarking a hunk's lines brings back the removals that belong to them, in one step", async (t) => {
+  // "near" went beside the change at line 2; "far" stood ten lines from any.
+  const { s } = await pushed(t, "untick", {
+    base: text("1", ...ten((n) => `k${String(n)}`), "2"),
+    reviewed: text("1", "near", "near too", ...ten((n) => `k${String(n)}`), "far", "2"),
+    head: text("1", "new", ...ten((n) => `k${String(n)}`), "2"),
+  });
+  const shown = await shownOf(s);
+  assert.deepEqual(
+    shown.items.map(({ firstLine }) => firstLine),
+    ["near", "far"],
+  );
+  const changes: MarkChange[] = [{ path: "f", side: "RIGHT", start: 2, end: 2, on: true }];
+  await write(s, [named(shown, 0), named(shown, 1)], { changes });
+  assert.deepEqual((await shownOf(s)).items, []);
+
+  const depth = stackDepth(reviewKey(s));
+  const { response } = await untick(s, [{ side: "RIGHT", start: 2, end: 2 }]);
+  assert.equal(response.files[0]!.reviewed, false);
+  assert.deepEqual((await shownOf(s)).items, [shown.items[0]]);
+  assert.equal(stackDepth(reviewKey(s)), depth + 1);
+  await undoReviewWrite(s, undefined, "shown");
+  assert.deepEqual((await shownOf(s)).items, []);
+});
+
+void test("unmarking lines alone leaves the removals beside them reviewed", async (t) => {
+  const { s } = await pushed(t, "untick-lines", {
+    base: text("1", "2"),
+    reviewed: text("1", "gone", "2"),
+    head: text("1", "new", "2"),
+  });
+  const shown = await shownOf(s);
+  const change: MarkChange = { path: "f", side: "RIGHT", start: 2, end: 2, on: true };
+  await write(s, [named(shown)], { changes: [change] });
+  await write(s, [], { changes: [{ ...change, on: false }] });
+  assert.deepEqual((await shownOf(s)).items, []);
+});
+
+void test("a removal comes back whole however it was reviewed: in parts, or with its file", async (t) => {
+  for (const how of ["parts", "file"] as const) {
+    const { pr, s } = await pushed(t, `untick-${how}`, {
+      base: text("1", "2"),
+      reviewed: text("1", "a", "b", "b", "2"),
+      head: text("1", "new", "2"),
+    });
+    const shown = await shownOf(s);
+    if (how === "file") await pr.check(s, "f");
+    else {
+      await write(s, [named(shown, 0, { lines: [[2, 3]] })]);
+      await write(s, [named(await shownOf(s))], {
+        changes: [{ path: "f", side: "RIGHT", start: 2, end: 2, on: true }],
+      });
+    }
+    assert.deepEqual((await shownOf(s)).items, []);
+    await untick(s, [{ side: "RIGHT", start: 2, end: 2 }]);
+    assert.deepEqual((await shownOf(s)).items, shown.items, how);
+  }
+});
+
+void test("unmarking a hunk brings back none that still belongs to a change left reviewed", async (t) => {
+  const keep = ten((n) => `k${String(n)}`);
+  const { s } = await pushed(t, "untick-two", {
+    base: text("1", ...keep, "2"),
+    reviewed: text("1", "same();", ...keep, "same();", "2"),
+    head: text("1", "new", ...keep, "new too", "2"),
+  });
+  const shown = await shownOf(s);
+  assert.equal(shown.items.length, 2);
+  await write(s, [named(shown, 0), named(shown, 1)], {
+    changes: [{ path: "f", side: "RIGHT", start: 1, end: 13, on: true }],
+  });
+  await untick(s, [{ side: "RIGHT", start: 13, end: 13 }]);
+  assert.deepEqual((await shownOf(s)).items, [shown.items[1]]);
+});
+
+void test("only a write that unmarks lines in All changes takes removals with it", async (t) => {
+  const { s } = await pushed(t, "untick-scope", {
+    base: text("1", "2"),
+    reviewed: text("1", "gone", "2"),
+    head: text("1", "new", "2"),
+  });
+  const change: MarkChange = { path: "f", side: "RIGHT", start: 2, end: 2, on: true };
+  await assert.rejects(write(s, [], { changes: [change], withRemovals: true }), BadRequest);
+  await assert.rejects(
+    write(s, [], { scope: s.head, changes: [{ ...change, on: false }], withRemovals: true }),
+    BadRequest,
+  );
+});
+
 void test("an unknown item, another file's, or one whose file moved on rejects the whole write", async (t) => {
   const { pr, oids, s } = await pushed(t, "stale", {
     base: text("1", "2"),
@@ -579,6 +675,19 @@ void test("an item reviewed by the write queued ahead does not reject the lines 
   assert.deepEqual([first.response.removedLines, second.response.removedLines], [1, 0]);
   assert.equal(second.response.files[0]!.reviewed, true);
   assert.equal(pr.state.marks.filter((m) => m.markedAt === s.head && m.oldRange).length, 1);
+});
+
+void test("a batch request says whether unmarked lines take their removals with them", () => {
+  const body = {
+    expectedBase: "b",
+    expectedHead: "h",
+    mode: "shown",
+    changes: [{ path: "f", side: "RIGHT", start: 1, end: 1, on: false }],
+  };
+  assert.equal(asMarkBatchBody(body).withRemovals, undefined);
+  assert.equal(asMarkBatchBody({ ...body, withRemovals: true }).withRemovals, true);
+  assert.equal(asMarkBatchBody({ ...body, withRemovals: false }).withRemovals, undefined);
+  assert.throws(() => asMarkBatchBody({ ...body, withRemovals: "yes" }), BadRequest);
 });
 
 void test("a batch request may name items alone, and says what is wrong with one", () => {
