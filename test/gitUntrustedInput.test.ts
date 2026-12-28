@@ -262,6 +262,21 @@ void test("blobsAtChecked returns null when output line count does not match pat
   assert.deepEqual(ok, { "a.txt": "1".repeat(40) });
 });
 
+void test("blobsSince reads any path, and leaves out what went and what stayed", async (t) => {
+  const dir = tmpDir(t, "purr-blobs-since-");
+  sh(dir, "git init -q && git config user.email a@b && git config user.name a");
+  const names = ["plain.txt", "new\nline", "tab\tand space", ":100644 a b c M", "gone", "same"];
+  for (const name of names.slice(3)) writeFileSync(join(dir, name), "old\n");
+  sh(dir, "git add -A && git commit -qm one");
+  const from = sh(dir, "git rev-parse HEAD");
+  for (const name of names.slice(0, 4)) writeFileSync(join(dir, name), "new\n");
+  sh(dir, "git rm -q gone && git add -A && git commit -qm two");
+  const blob = sh(dir, "git rev-parse HEAD:plain.txt");
+  const blobs = await git.blobsSince(from, "HEAD", dir);
+  assert.deepEqual(blobs, new Map(names.slice(0, 4).map((name) => [name, blob])));
+  assert.deepEqual(await git.blobsSince("1".repeat(40), "HEAD", dir), new Map());
+});
+
 void test("fetchPullRequest validates baseRefName via check-ref-format and fetches with safe argv", async (t) => {
   const dir = tmpDir(t, "purr-fetch-base-");
   sh(dir, "git init -q --bare");

@@ -5,6 +5,7 @@
 // and records no transaction — persists once, pushes the Undo entry, and
 // reports each affected file's All-changes transition for the Viewed push.
 
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import type {
   FileAck,
@@ -45,6 +46,7 @@ import {
   fileIncarnation,
   identityAtHead,
   identityRevOf,
+  isLost,
   recordIdentity,
   recordRelatesAtHead,
   relationTarget,
@@ -57,8 +59,11 @@ import {
   allRemovalsOf,
   ensureSignalScopes,
   removalsOf,
+  namesakesFor,
+  withCopiesNamed,
   type FileRuns,
   type Item,
+  type Namesake,
 } from "./changedSinceReview.ts";
 import type { RemovalRun } from "./removalItems.ts";
 import * as marks from "./marks.ts";
@@ -68,12 +73,15 @@ import * as review from "./review.ts";
 import type { GitHubSession, Session } from "./review.ts";
 import type { ChangeKey } from "./providers/dispatch.ts";
 import type { RecordFields } from "./ledger.ts";
+import { versionsOf } from "./savedReviews.ts";
 import {
   prepareTransaction,
   prepareUndo,
+  replaceUndoableSaved,
   stackDepth,
   topTransactionId,
   undoTop,
+  undoableSaved,
   type PreparedTransaction,
   type RecordSet,
   type TransactionMeta,
@@ -382,6 +390,8 @@ const rowsForPaths = async (
  */
 interface ClearedItems {
   removedLines: number;
+  /** Whether it reviewed that some lines could not be compared, which no count has. */
+  isUncompared: boolean;
   /** Lines at the old place of moved code: not among `removedLines`. */
   movedLines: number;
   /** Head lines reviewed because an item asked for them. */
@@ -421,7 +431,7 @@ const transactionMeta = (
       first ??= { ep, side: ch.side, line: ch.start };
     }
   }
-  const { removedLines, place } = cleared;
+  const { removedLines, place, isUncompared } = cleared;
   if (lines + removedLines > 0) {
     const verb = write.changes[0]?.on === false ? "unreviewed" : "reviewed";
     const counts = [
@@ -438,6 +448,10 @@ const transactionMeta = (
       location: { scope: where, path: first.ep.path, side: first.side, line: first.line },
       lineBlob: first.side === "RIGHT" ? first.ep.newBlob : first.ep.oldBlob,
     };
+  }
+  if (isUncompared) {
+    const label = "Marked lines that could not be compared reviewed";
+    return { label, ...(place ?? { location: { scope: where, path: "" } }) };
   }
   const names = write.names ?? [];
   if (names.length > 0) {
@@ -514,6 +528,69 @@ export const REVIEW_HEADS_LIMIT = 10;
 /** `heads` with `head` moved to the end, keeping the last `REVIEW_HEADS_LIMIT`. */
 export const withHead = (heads: readonly string[] | undefined, head: string): string[] =>
   [...(heads ?? []).filter((h) => h !== head), head].slice(-REVIEW_HEADS_LIMIT);
+
+/**
+ * What `state` says of the heads of the PR once a review is made in `session`. The carry-overs to its
+ * head are past when another was opened in between (`carryOversNow`).
+ */
+const reviewedUnder = (
+  state: store.ReviewState,
+  { base, head }: Session,
+): Pick<RecordFields, "heads" | "bases" | "carryOvers"> => {
+  const heads = withHead(state.heads, head);
+  const bases = { ...state.bases, [head]: base };
+  return {
+    heads,
+    bases: Object.fromEntries(heads.flatMap((h) => (bases[h] ? [[h, bases[h]]] : []))),
+    ...(state.heads && state.heads.at(-1) !== head && state.carryOvers
+      ? {
+          carryOvers: state.carryOvers.map((entry) =>
+            entry.head === head ? { ...entry, past: true as const } : entry,
+          ),
+        }
+      : {}),
+  };
+};
+
+/**
+ * Keeps the head of `session` in a PR with reviews, or with ones an undo may bring back, though
+ * nothing is reviewed under it: a file renamed by then is followed through it when a force-push takes
+ * it away. No answer shows it, so the revision stays.
+ */
+export const noteHead = (session: Session): void => {
+  const { state, ledger } = session;
+  const reviews = state.marks.length + state.acks.length + (state.saved?.length ?? 0);
+  if (reviews + stackDepth(reviewKey(session)) === 0) return;
+  if (ledger.readOnly || ledger.closing || ledger.standing(session) !== "current") return;
+  const under = reviewedUnder(state, session);
+  if (isDeepStrictEqual([under.heads, under.bases], [state.heads, state.bases])) return;
+  Object.assign(state, under);
+  ledger.persist({ interaction: false });
+};
+
+/**
+ * Keeps what the head of `session` says of the reviews before it, once it is opened and what there is
+ * to carry over is: the head itself (`noteHead`), and the names that reviewed files are found under,
+ * also those of a review that an undo would bring back. False when git could not say all, to be tried
+ * again.
+ */
+export const noteOpened = (session: Session): Promise<boolean> =>
+  serialized(session, async () => {
+    noteHead(session);
+    const { state, ledger } = session;
+    const key = reviewKey(session);
+    const saved = state.saved ?? [];
+    const all = [...saved, ...undoableSaved(key)];
+    const { named, isComplete } = await withCopiesNamed(session, all);
+    if (ledger.readOnly || ledger.closing || ledger.standing(session) !== "current") return true;
+    const byId = new Map(named.map((each) => [each.id, each]));
+    replaceUndoableSaved(key, byId);
+    if (saved.some((each) => byId.get(each.id) !== each)) {
+      state.saved = saved.map((each) => byId.get(each.id)!);
+      ledger.persist({ interaction: false });
+    }
+    return isComplete;
+  });
 
 /**
  * Caches the diffs a write reads, its scope's and the head's, off the event
@@ -674,15 +751,20 @@ interface Chosen {
   picked: readonly Item[];
   /** Head lines of one place of an item. */
   look: readonly number[];
+  /** Whether it is that a review could not be compared (`RemovalKind` "unread"). */
+  isUnread?: boolean;
 }
 
 /** Every line that still stands. */
 const standingOf = (all: readonly RemovalRun[]): Chosen => ({
-  lines: all.flatMap(({ evidence }) =>
-    evidence.flatMap(({ line, standing }) => (standing ? [line] : [])),
+  lines: all.flatMap(({ item, evidence }) =>
+    item.kind === "unread"
+      ? []
+      : evidence.flatMap(({ line, standing }) => (standing ? [line] : [])),
   ),
   picked: [],
   look: [],
+  isUnread: all.some(({ item }) => item.kind === "unread" && item.left > 0),
 });
 
 const numbersIn = (ranges: [number, number][]): number[] =>
@@ -692,6 +774,9 @@ const numbersIn = (ranges: [number, number][]): number[] =>
 
 /** What `wanted` names of `run`, had still to be reviewed when it was shown, and has to now. */
 const chosenOf = ({ item, evidence }: RemovalRun, wanted: ItemWrite): Chosen => {
+  if (item.kind === "unread") {
+    return { lines: [], picked: [], look: [], isUnread: item.left > 0 && wanted.done.length === 0 };
+  }
   const place = item.placements.find((p) => p.key === wanted.at);
   const skipped = new Set(numbersIn([...wanted.done, ...(place?.done ?? [])]));
   if (place) {
@@ -885,6 +970,7 @@ const changedPathsOf = (before: RecordSet, after: RecordSet): Set<string> => {
   diffBy(before.marks, after.marks, markPaths);
   diffBy(before.acks, after.acks, ackPaths);
   diffBy(before.names ?? [], after.names ?? [], namePaths);
+  diffBy(before.saved ?? [], after.saved ?? [], ({ path }) => [path]);
   return paths;
 };
 
@@ -948,9 +1034,10 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
   // assign new arrays rather than mutating these.
   const priorMarks = state.marks;
   const priorAcks = state.acks;
-  const priorHeads = state.heads;
   const priorNames = state.names ?? [];
   let draftNames = priorNames;
+  const priorSaved = state.saved ?? [];
+  let draftSaved = priorSaved;
 
   {
     const affected = new Map<string, Affected>();
@@ -1353,6 +1440,26 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       acks = acks.filter((a) => !forgotten.some((target) => forgets(ackRecord(a), target)));
       const kept = draftNames.filter((n) => !relatesToForgotten(n));
       if (kept.length !== draftNames.length) draftNames = kept;
+      const namesakes = await namesakesFor(session, inc, draftSaved);
+      const filesOf = (saved: store.SavedReview): Namesake[] => {
+        if (!namesakes?.isWhole(saved)) {
+          throw new Error("could not read which files were reviewed; nothing written");
+        }
+        return namesakes.filesOf(saved);
+      };
+      draftSaved = draftSaved.flatMap((saved) => {
+        if (relatesToForgotten(saved)) return [];
+        const files = filesOf(saved);
+        if (!files.some(relatesToForgotten)) return [saved];
+        // It may be another file that went: only here is there nothing to ask any more.
+        const returned = files.map((file): store.ReturnedFile => {
+          const { id: _, blob, ...place } = file;
+          const settled = { blob, lines: saved.before.lines };
+          return relatesToForgotten(file) ? { ...place, settled } : place;
+        });
+        const lost = (saved.returned ?? []).filter(isLost);
+        return [{ ...saved, id: randomUUID(), returned: [...lost, ...returned] }];
+      });
     }
     // Each item still standing on a checked file once its head lines are
     // drafted is cleared, once per incarnation; a file of unknown identity
@@ -1366,10 +1473,13 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       removedLines: 0,
       movedLines: 0,
       lookedAt: 0,
+      isUncompared: false,
       place: null,
     };
     /** By file, the head lines looked at again: several items can ask for one. */
     const lookedAtIn = new Map<string, Set<number>>();
+    /** The records of which it is reviewed that they could not be compared. */
+    const seenUncompared = new Set<string>();
     /** Drafts what clears `chosen` of `file`; whether there was anything to clear. */
     const clear = (
       fileId: string,
@@ -1378,6 +1488,11 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       anchor: Parameters<typeof clearingMarks>[2],
     ): boolean => {
       const { marks: records, removedLines, lookedAt } = clearingMarks(file, chosen, anchor);
+      if (chosen.isUnread) {
+        const unread = file.runs.find(({ item }) => item.kind === "unread");
+        for (const id of unread?.records ?? []) seenUncompared.add(id);
+        cleared.isUncompared = true;
+      }
       for (const m of records) added.push(m);
       cleared.removedLines += removedLines;
       const known = lookedAtIn.get(fileId) ?? new Set();
@@ -1385,7 +1500,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       for (const line of lookedAt) known.add(line);
       lookedAtIn.set(fileId, known);
       cleared.lookedAt += known.size - before;
-      return records.length > 0;
+      return records.length > 0 || chosen.isUnread === true;
     };
     const lineDraft = draft.marks;
     /** The files a check covered every item of. */
@@ -1490,6 +1605,14 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       }
     }
     if (added.length > 0) draft.marks = [...draft.marks, ...added];
+    if (seenUncompared.size > 0) {
+      const seen = <T extends Mark | store.SavedReview>(record: T): T =>
+        seenUncompared.has(record.id)
+          ? { ...record, id: randomUUID(), uncomparedSeen: true }
+          : record;
+      draft.marks = draft.marks.map(seen);
+      draftSaved = draftSaved.map(seen);
+    }
     const priorMarkIds = new Set(priorMarks.map((m) => m.id));
     const priorAckIds = new Set(priorAcks.map((a) => a.id));
     const usedObsIds = new Set<string>();
@@ -1505,10 +1628,25 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       }
     }
     const names = newNames.length > 0 ? [...draftNames, ...newNames] : draftNames;
-    const prior: RecordSet = { marks: priorMarks, acks: priorAcks, names: priorNames };
-    const drafted: RecordSet = { marks: draft.marks, acks, names };
+    const prior: RecordSet = {
+      marks: priorMarks,
+      acks: priorAcks,
+      names: priorNames,
+      saved: priorSaved,
+      versions: state.versions,
+    };
+    const drafted: RecordSet = {
+      marks: draft.marks,
+      acks,
+      names,
+      saved: draftSaved,
+      versions: versionsOf(draftSaved, state.versions),
+    };
     const changed =
-      !sameIds(priorMarks, draft.marks) || !sameIds(priorAcks, acks) || !sameIds(priorNames, names);
+      !sameIds(priorMarks, draft.marks) ||
+      !sameIds(priorAcks, acks) ||
+      !sameIds(priorNames, names) ||
+      !sameIds(priorSaved, draftSaved);
     const changedPaths = changedPathsOf(prior, drafted);
     // The records are still the prior ones: these are the rows the answer
     // reports, as they were (what an Undo of this write restores).
@@ -1524,9 +1662,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       affected,
       headBefore,
       // `heads` moves only with the records (part 2 plan revision 12).
-      fields: changed
-        ? { marks: draft.marks, acks, names, heads: withHead(priorHeads, session.head) }
-        : {},
+      fields: changed ? { ...drafted, ...reviewedUnder(state, session) } : {},
       transaction:
         write.undoable === false
           ? null
@@ -1877,19 +2013,18 @@ const undoReviewWriteNow = async (
       marks: state.marks,
       acks: state.acks,
       names: state.names ?? [],
+      saved: state.saved,
+      versions: state.versions,
     };
     paths = changedPathsOf(beforeRecords, prepared.restored);
     records = [beforeRecords, prepared.restored].flatMap((set) => [
       ...set.marks,
       ...set.acks.map(ackRecord),
       ...(set.names ?? []),
+      ...(set.saved ?? []),
     ]);
     const outcome = await session.ledger.publish({
-      fields: {
-        marks: prepared.restored.marks,
-        acks: prepared.restored.acks,
-        names: prepared.restored.names ?? [],
-      },
+      fields: prepared.restored,
       undo: { kind: "pop", id: prepared.id },
       ...(op === undefined ? {} : { op }),
     });
@@ -1963,6 +2098,8 @@ export interface CarryOverResult {
   entry?: store.CarryOverLogEntry;
   /** Files whose All-changes verdict flipped: what the GitHub Viewed push needs. */
   headChanges: ViewedChange[];
+  /** The records changed while it was planned: nothing was written, and it is to be planned again. */
+  moved?: true;
 }
 
 /** How many carry-overs `ReviewState.carryOvers` keeps. */
@@ -2047,18 +2184,17 @@ const applyCarryOverNow = async (
     }
   }
 
-  const before =
-    live.length > 0 || namesChanged ? await readCoverage(session, undefined, mode) : null;
+  const { saved } = plan;
+  const recordsChanged = live.length > 0 || namesChanged || saved !== undefined;
+  const before = recordsChanged ? await readCoverage(session, undefined, mode) : null;
   const priorMarks = state.marks;
   const priorAcks = state.acks;
   const priorLog = state.carryOvers;
-  const priorHeads = state.heads;
   const priorNames = state.names ?? [];
 
   let draftMarks = priorMarks;
   let draftAcks = priorAcks;
   let draftNames = priorNames;
-  let draftHeads = priorHeads;
 
   if (live.length > 0 || namesChanged) {
     if (live.length > 0) {
@@ -2146,19 +2282,21 @@ const applyCarryOverNow = async (
         };
       });
     }
-    draftHeads = withHead(priorHeads, session.head);
   }
 
-  const draftCarryOvers = [...(priorLog ?? []), entry].slice(-CARRY_OVER_LOG_LIMIT);
-  const recordsChanged = live.length > 0 || namesChanged;
+  const under = reviewedUnder(state, session);
+  const draftCarryOvers = [...(under.carryOvers ?? priorLog ?? []), entry].slice(
+    -CARRY_OVER_LOG_LIMIT,
+  );
   const fields: Partial<RecordFields> = {
+    ...under,
     carryOvers: draftCarryOvers,
     ...(recordsChanged
       ? {
           marks: draftMarks,
           acks: draftAcks,
           names: draftNames,
-          heads: draftHeads,
+          ...saved,
         }
       : {}),
   };
@@ -2167,6 +2305,8 @@ const applyCarryOverNow = async (
   const outcome = await session.ledger.publish({
     fields,
     interaction: false,
+    // What was settled when it was planned may not be any more, all of it included.
+    expectRevision: plan.revision,
     ...(stillCurrent !== undefined ? { stillCurrent } : {}),
     ...(recordsChanged ? { undo: { kind: "clear" as const } } : {}),
   });
@@ -2174,6 +2314,7 @@ const applyCarryOverNow = async (
   if (outcome.abandoned) {
     return { applied: false, changed: false, headChanges: [] };
   }
+  if (outcome.moved) return { applied: false, changed: false, headChanges: [], moved: true };
 
   if (before === null) return { applied: true, changed: false, entry, headChanges: [] };
   return {

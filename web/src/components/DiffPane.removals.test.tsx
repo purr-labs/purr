@@ -1563,6 +1563,22 @@ describe("ticking", () => {
     expect(useUi.getState().fileComposerPath).toBe(PATH);
   });
 
+  it("reviews that could not be compared have a line to tick, and nothing to open", async () => {
+    await openHere([removal("lost", 1, above(1), { kind: "unread", firstLine: "" }), far]);
+    const row = screen
+      .getByText("Some lines you reviewed before a force-push could not be compared")
+      .closest("tr")!;
+    expect(within(row).queryByRole("button")).toBeNull();
+    await click(box("Mark the lines that could not be compared reviewed"));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.body.changes).toEqual([]);
+    expect(writes[0]!.body.items).toEqual([tick("lost")]);
+    expect(row.isConnected).toBe(false);
+    expect(heads()).toHaveLength(1);
+    writes[0]!.answer([far], 0);
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Marked reviewed"));
+  });
+
   it("one whose line is hidden has its own box", async () => {
     // Line 200 changed only in whitespace, so no row shows it.
     await openHere([removal("four", 4, above(12, 200))]);

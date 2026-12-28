@@ -674,11 +674,12 @@ void test("gitEnv closes every interactive prompt, and every git spawn in the mo
   ];
   assert.equal(direct.length, 2, "git must be launched only through the launcher");
   // An env a caller passes in place of the default must still start from it, or, for the local
-  // policy's launches, from its allowlisted environment (which closes the prompt too).
+  // policy's launches, from its allowlisted environment (which closes the prompt too). The launcher
+  // adds to what it was passed, or to the default.
   for (const match of source.matchAll(/(?:const env = |env: )(\{[^}]*)/g)) {
     assert.match(
       match[1] ?? "",
-      /\.\.\.(?:gitEnv|localGitEnv)\(\)/,
+      /\.\.\.(?:gitEnv|localGitEnv|\(options\.env \?\? gitEnv)\(\)/,
       `an env override drops gitEnv():\n${match[0]}`,
     );
   }

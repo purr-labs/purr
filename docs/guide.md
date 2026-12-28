@@ -136,13 +136,15 @@ with the merge box at the foot of it.
   gutter checkmark buttons, hunk header checkboxes, or gutter drag gestures.
   Marks are durable, blob-keyed intervals that persist across rebases and
   renames, rolling up into partial file progress and whole-file approvals.
-- Removed since your review: when a push takes away lines you had reviewed, All
-  changes shows them where the code was, folded to one line per place. Tick one
-  to review it without opening it, or tick the hunk beside it, or the file. Open
-  one to read it, and use the ✓ on its lines, or select some and press `Shift+R`,
-  to review a part. Unticking a hunk brings back the ones reviewed beside it. `n`
-  stops at each, and **Removed** (also "Toggle removed lines" in the command
-  palette) hides and shows them.
+- Removed since your review: when a push, or a force-push, takes away lines you
+  had reviewed, All changes shows them where the code was, folded to one line
+  per place. Tick one to review it without opening it, or tick the hunk beside
+  it, or the file. Open one to read it, and use the ✓ on its lines, or select
+  some and press `Shift+R`, to review a part. Unticking a hunk brings back the
+  ones reviewed beside it. `n` stops at each, and **Removed** (also "Toggle
+  removed lines" in the command palette) hides and shows them. If a review from
+  before a force-push can no longer be compared, the file says so on a line you
+  can tick.
 - Code move comparison: Compare markers open a focused side-by-side modal with
   intra-line diffing, "Mark both sides reviewed" tri-state toggle, and
   independent per-line or Shift-click range marks. Revisions are pinned to

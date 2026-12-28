@@ -18,10 +18,10 @@ const entry = (overrides: Partial<CarryOverEntry> = {}): CarryOverEntry => ({
 describe("carryOverLine", () => {
   it("says how many lines were kept and how many changed", () => {
     expect(carryOverLine(entry())).toBe(
-      "Carried your review across the rewrite: 5 lines kept, 2 changed",
+      "Carried your review across the rewrite: 5 lines kept, 2 changed or removed",
     );
     expect(carryOverLine(entry({ keptLines: 1, lostLines: 0 }))).toBe(
-      "Carried your review across the rewrite: 1 line kept, 0 changed",
+      "Carried your review across the rewrite: 1 line kept, 0 changed or removed",
     );
   });
 
@@ -30,12 +30,12 @@ describe("carryOverLine", () => {
       "Carried your review across the rewrite: 1 file check kept, 1 dropped",
     );
     expect(carryOverLine(entry({ keptChecks: 2 }))).toBe(
-      "Carried your review across the rewrite: 5 lines kept, 2 changed; 2 file checks kept, 0 dropped",
+      "Carried your review across the rewrite: 5 lines kept, 2 changed or removed; 2 file checks kept, 0 dropped",
     );
   });
 
   it("says why a carry-over went by content only", () => {
-    const prefix = "Carried your review across the rewrite: 5 lines kept, 2 changed";
+    const prefix = "Carried your review across the rewrite: 5 lines kept, 2 changed or removed";
     expect(carryOverLine(entry({ mode: "content", reason: "shallow" }))).toBe(
       `${prefix}, by content only, because the clone is shallow`,
     );

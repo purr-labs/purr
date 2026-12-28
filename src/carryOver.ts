@@ -14,6 +14,7 @@ import { ancestryBy } from "./parentMap.ts";
 import {
   claimedPaths,
   identityRevOf,
+  isLost,
   relationTarget,
   sessionIncarnations,
   type RelationTarget,
@@ -21,11 +22,13 @@ import {
 import { mapBounded } from "./mapBounded.ts";
 import * as marks from "./marks.ts";
 import type { DiffFileInput } from "./marks.ts";
+import type { OldChain } from "./changedSinceReview.ts";
+import { planSaved, type LeftLines, type SavedPlan } from "./savedReviewPlan.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
 import { isGitHubSession, type Session } from "./review.ts";
 import { pathOf } from "./reviewWrites.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
-import { ABSENT_BLOB } from "./state.ts";
+import { ABSENT_BLOB, carryOversNow } from "./state.ts";
 
 /** What planning may do to reach old commits the clone no longer has. */
 export interface CarryOverEnv {
@@ -77,6 +80,8 @@ export interface CarrySource {
 }
 
 export interface CarryOverPlan {
+  /** The ledger's revision the records were read at. */
+  revision: number;
   /** The revisions the plan was made at; a session on others discards it. */
   base: string;
   head: string;
@@ -98,6 +103,8 @@ export interface CarryOverPlan {
   unmatched: number;
   sources: CarrySource[];
   names: CarryNamePlan[];
+  /** What is left of reviews that were carried nowhere, when that changes. */
+  saved?: Pick<SavedPlan, "saved" | "versions">;
   stillCurrent?: () => boolean;
 }
 
@@ -120,6 +127,7 @@ export const strandedRevisions = async (session: Session): Promise<string[]> => 
   const made = [
     ...session.state.marks.map((m) => m.markedAt),
     ...session.state.acks.map((a) => a.markedAt),
+    ...(session.state.saved ?? []).map((s) => s.markedAt),
   ].filter((rev): rev is string => rev !== undefined && OID.test(rev));
   // An unreviewed PR, the common case, never builds the chain index.
   if (made.length === 0) return [];
@@ -130,9 +138,11 @@ export const strandedRevisions = async (session: Session): Promise<string[]> => 
 /**
  * The stranded revisions a carry-over should run for, or null when there is
  * nothing to do: none is stranded, or the log holds an entry for this head
- * that covered them all. An entry git could not finish never settles: the
- * next session build retries its stranded marks or acks, while a stranded
- * observation waits for a carry-over with marks or acks to place. A
+ * that covered them all. It does not count once the PR was opened at another
+ * head since: records can be back at those revisions, and more made there. An
+ * entry git could not finish never settles: the next session build retries its
+ * stranded marks or acks, while a stranded observation waits for a carry-over
+ * with marks or acks to place. A
  * content-only entry made offline, or in a shallow clone, does not count
  * once that no longer holds: the retry can read the old commits. A failed
  * fetch is not retried at the same head.
@@ -144,8 +154,7 @@ export const needsCarryOver = async (
   if (session.commitsPaging) return null;
   const revisions = await strandedRevisions(session);
   if (revisions.length === 0) return null;
-  const settled = (session.state.carryOvers ?? []).some((e) => {
-    if (e.head !== session.head) return false;
+  const settled = carryOversNow(session.state, session.head).some((e) => {
     if (e.incomplete) return false;
     if (e.mode === "content" && e.reason === "offline" && env.online) return false;
     if (e.mode === "content" && e.reason === "shallow" && !env.shallow) return false;
@@ -239,6 +248,21 @@ interface ViewDiffs {
 }
 
 /**
+ * The commits the PR had when a review was last made at its head `tip`: over the base it had then,
+ * which can have been rewritten too. Null when that is not known.
+ */
+const chainAsNoted = async (
+  { state }: Session,
+  tip: string,
+  dir: string,
+): Promise<OldChain | null> => {
+  const noted = state.bases?.[tip];
+  const base = noted === undefined ? null : await git.mergeBaseOf(tip, noted, dir);
+  const commits = base === null ? null : await git.chainLog(base, tip, dir);
+  return base !== null && commits?.length ? { base, commits } : null;
+};
+
+/**
  * Plans carrying every stranded record onto the session's chain; null when
  * nothing is stranded (see `needsCarryOver`) or git cannot read the chain.
  * Reads only. A record that cannot be placed yet (its blobs or history are
@@ -254,6 +278,7 @@ export const planCarryOver = async (
   const revisions = await needsCarryOver(session, env);
   if (revisions === null) return null;
   // The records as they are now; the write re-reads each one by id.
+  const { revision } = session.ledger;
   const stranded = new Set(revisions);
   const strandedMarks = session.state.marks.filter((m) => stranded.has(m.markedAt));
   const strandedAcks = session.state.acks.filter(
@@ -327,13 +352,23 @@ export const planCarryOver = async (
   const claimed = new Set<string>();
   const usedNew = new Set<string>();
   const oldTips: string[] = [];
+  // By a commit, the old chains that have it, the newest tip's first: each as noted, then from where the
+  // tip leaves the base of now. That is not the pairing: the PR can have been moved onto a commit that
+  // was reviewed in it, which only the noted one has, or that renamed a file, which only the other has.
+  const chainsOf = new Map<string, OldChain[]>();
+  const addChain = (chain: OldChain): void => {
+    for (const { oid } of chain.commits) chainsOf.set(oid, [...(chainsOf.get(oid) ?? []), chain]);
+  };
   let matched = 0;
   let unmatched = 0;
   for (const tip of tips) {
+    const noted = await chainAsNoted(session, tip, dir);
+    if (noted) addChain(noted);
     const oldBase = await git.mergeBaseOf(tip, base, dir);
     if (oldBase === null) continue;
     const log = await git.chainLog(oldBase, tip, dir);
     if (log === null) continue;
+    if (noted?.base !== oldBase) addChain({ base: oldBase, commits: log });
     // A head whose chain holds no stranded revision an earlier chain has not
     // handled has nothing left to carry.
     if (!stranded.has(tip) && !log.some((c) => stranded.has(c.oid) && !claimed.has(c.oid))) {
@@ -375,6 +410,12 @@ export const planCarryOver = async (
     }
     matched += pairs.size;
     unmatched += oldCommits.length - pairs.size;
+  }
+
+  // A head that a later one goes on from can have been over an earlier base, with a rename since.
+  for (const rev of [...present, ...heads]) {
+    const noted = await chainAsNoted(session, rev, dir);
+    if (noted && !chainsOf.get(rev)?.some(({ base: from }) => from === noted.base)) addChain(noted);
   }
 
   /** A revision's counterpart on the new chain, or null when it has none. */
@@ -613,6 +654,8 @@ export const planCarryOver = async (
     strandedMarks,
     GIT_CONCURRENCY,
     async (m): Promise<CarrySource | null> => {
+      // It is of a file no commit has: whatever has its name now is another.
+      if (isLost(m)) return { kind: "mark", id: m.id, pieces: [], acks: [], counted: [], kept: [] };
       const context = m.context || ALL_CONTEXT;
       const removal = m.newBlob === ABSENT_BLOB;
       const place = await placeOf(
@@ -693,8 +736,40 @@ export const planCarryOver = async (
     },
   );
 
+  const markOf = new Map(strandedMarks.map((m) => [m.id, m]));
+  const carriedMarks = markSources.filter((s) => s !== null);
+  const linesOf = (keys: Iterable<string>, tag: "L" | "R"): number[] =>
+    [...keys].flatMap((key) =>
+      key.startsWith(`${tag}:`) ? [Number(key.slice(key.lastIndexOf(":") + 1))] : [],
+    );
+  // A line that another record of the file carries is not left.
+  const keptIn = new Map<string, Set<string>>();
+  for (const { id, kept } of carriedMarks) {
+    const path = markOf.get(id)!.path ?? "";
+    let keys = keptIn.get(path);
+    if (!keys) keptIn.set(path, (keys = new Set()));
+    for (const key of kept) keys.add(key);
+  }
+  const left = carriedMarks.map(({ id, counted }): LeftLines => {
+    const mark = markOf.get(id)!;
+    const kept = keptIn.get(mark.path ?? "")!;
+    const keys = counted.filter((key) => !kept.has(key));
+    return { mark, added: linesOf(keys, "R"), deleted: linesOf(keys, "L") };
+  });
+  const { bases = {}, saved: saves = [] } = session.state;
+  const named = [...strandedMarks, ...saves].flatMap(({ identityAt }) =>
+    identityAt !== undefined && OID.test(identityAt) ? [identityAt] : [],
+  );
+  const unreadable = await git.missingObjects([...named, ...Object.values(bases)], dir);
+  const leftOver = await planSaved({ ...session, dir }, left, stranded, {
+    chainsOf: (rev) => chainsOf.get(rev) ?? [],
+    canRead: (rev) => !absent.has(rev) && !unreadable.has(rev),
+    follow: followPath,
+  });
+  if (leftOver.incomplete) incomplete = true;
+
   const sources: CarrySource[] = [...markSources, ...ackSources].filter(
-    (s): s is CarrySource => s !== null,
+    (s): s is CarrySource => s !== null && !leftOver.unread.has(s.id),
   );
 
   const strandedObs = (session.state.names ?? []).filter((n) => !inc.hasRev(n.markedAt));
@@ -819,7 +894,9 @@ export const planCarryOver = async (
     );
   }
 
+  const hasSaved = leftOver.saved.length + (session.state.saved?.length ?? 0) > 0;
   return {
+    revision,
     base,
     head,
     revisions,
@@ -831,5 +908,6 @@ export const planCarryOver = async (
     unmatched,
     sources,
     names: namePlans,
+    ...(hasSaved ? { saved: { saved: leftOver.saved, versions: leftOver.versions } } : {}),
   };
 };

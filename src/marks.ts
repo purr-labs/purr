@@ -17,6 +17,7 @@ import { mapBounded } from "./mapBounded.ts";
 import {
   claimedPaths,
   indexRecords,
+  isLost,
   recordRelates,
   relationTarget,
   sessionIncarnations,
@@ -229,6 +230,17 @@ export const subtractInterval = (
   }
   return mergeIntervals(result);
 };
+
+/** `intervals` without any line of `removed`. */
+export const subtractIntervals = (
+  intervals: readonly LineInterval[],
+  removed: readonly LineInterval[],
+): [number, number][] =>
+  removed.reduce((left, range) => subtractInterval(left, range), mergeIntervals(intervals));
+
+/** The lines `ranges` names, one by one: what `setToIntervals` puts together. */
+export const linesOfRanges = (ranges: readonly (readonly [number, number])[]): number[] =>
+  ranges.flatMap(([from, to]) => Array.from({ length: to - from + 1 }, (_, i) => from + i));
 
 /** Converts a set/iterable of individual line numbers into sorted disjoint intervals. */
 export const setToIntervals = (lines: Iterable<number>): [number, number][] => {
@@ -536,7 +548,7 @@ export const withoutOldLines = (
   marks.flatMap((m) => {
     const lines = cuts.get(m);
     if (!lines || m.oldRange === null) return [m];
-    return cutOld(m, setToIntervals(lines).reduce(subtractInterval, [m.oldRange]));
+    return cutOld(m, subtractIntervals([m.oldRange], setToIntervals(lines)));
   });
 
 const updateMarksSync = (
@@ -1599,6 +1611,7 @@ export const unplacedReviewCount = async (session: Session): Promise<number> => 
   const knownBlobs = answer.value;
   let unplaced = 0;
   for (const mark of marks) {
+    if (isLost(mark)) continue;
     const hasNew = mark.newBlob !== ABSENT_BLOB && knownBlobs.has(mark.newBlob);
     const hasOld = mark.oldBlob !== ABSENT_BLOB && knownBlobs.has(mark.oldBlob);
     if (!hasNew && !hasOld) {

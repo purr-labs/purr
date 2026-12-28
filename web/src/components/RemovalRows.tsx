@@ -20,6 +20,7 @@ import { RowRevsContext } from "../lib/rowRevs.ts";
 import {
   allSpots,
   hasOldText,
+  isAtHead,
   isSpotOpen,
   isMark,
   linesLeft,
@@ -280,6 +281,9 @@ export interface RemovalColumns {
 const sentenceOf = (form: SpotForm, lines: number, left: number): string => {
   const one = lines === 1;
   let text = "Check this: a removal you reviewed may have come back";
+  if (form === "unread") {
+    return "Some lines you reviewed before a force-push could not be compared";
+  }
   if (form === "removed") {
     text = one
       ? "1 line you reviewed was removed here"
@@ -297,9 +301,9 @@ const linesOf = ({ form, removals }: ShownSpot): number =>
   removals.reduce(
     (sum, { item, place }) =>
       sum +
-      (hasOldText(form)
-        ? item.count
-        : place.look.reduce((lines, [start, end]) => lines + end - start + 1, 0)),
+      (isAtHead(form)
+        ? place.look.reduce((lines, [start, end]) => lines + end - start + 1, 0)
+        : item.count),
     0,
   );
 
@@ -366,13 +370,14 @@ const SpotRow = ({
   const left = linesLeft([spot]);
   const lines = linesOf(spot);
   const isRemoved = hasOldText(spot.form);
-  const label = `Mark ${takenLinesText({
-    removed: isRemoved ? left : 0,
-    restored: isRemoved ? 0 : left,
-  })} reviewed`;
+  const what =
+    spot.form === "unread"
+      ? "the lines that could not be compared"
+      : takenLinesText({ removed: isRemoved ? left : 0, restored: isRemoved ? 0 : left });
+  const label = `Mark ${what} reviewed`;
   const sentence = <span className="removal-count">{sentenceOf(spot.form, lines, left)}</span>;
   // Code that came back is right below its line, as far as it is on screen.
-  const canOpen = isRemoved || spot.isCut || isOpen;
+  const canOpen = isRemoved || spot.isCut || (isOpen && isAtHead(spot.form));
   const Chevron = isOpen ? ChevronDown : ChevronRight;
   // It starts where the code does.
   const before = code.indexOf("code");

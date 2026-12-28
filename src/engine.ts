@@ -110,6 +110,7 @@ import {
 } from "@purr/github-refs";
 import { camoEligibleHref, createCamoResolver, type CamoResolver } from "./camo.ts";
 import * as git from "./git.ts";
+import { historyGeneration } from "./historyGeneration.ts";
 import * as review from "./review.ts";
 import { lineHistoryRoute } from "./lineHistoryRoute.ts";
 import type { ProducerSession } from "./lineHistoryProducer.ts";
@@ -117,10 +118,12 @@ import { changeOperationsOf, type GitHubSession, type Session } from "./review.t
 import * as marks from "./marks.ts";
 import {
   applyCarryOver,
+  noteOpened,
   reviewKey,
   serialized,
   undoReviewWrite,
   pushViewedForModeFlip,
+  type CarryOverResult,
   type ReviewWrite,
 } from "./reviewWrites.ts";
 import type { OperationRegistry } from "./operations.ts";
@@ -2979,11 +2982,19 @@ export const createEngine = async (
     }
   };
 
-  /** Sessions a carry-over was considered for: each session object is scanned once. */
-  let carryOverSeen = new WeakSet<GitHubSession>();
+  /** A history generation that no session has: it is still to be noted (`noteOpened`). */
+  const UNNOTED = -1;
+  /**
+   * Sessions a carry-over was considered for, each once, with the history generation it was last noted
+   * at (`noteOpened`), or `UNNOTED`.
+   */
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: the sessions a carry-over was considered for
+  let carryOverSeen = new WeakMap<GitHubSession, number>();
   /** Per clone, the carry-over queued or running there: one at a time per clone. */
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: the carry-over running per clone
   const carryOverLanes = new Map<string, Promise<void>>();
+  /** How often a carry-over is planned while the records change under it. */
+  const CARRY_OVER_ATTEMPTS = 3;
   /** Per account, ref and head: the account generation a retryFetch was last started in. */
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: fetches already retried
   const fetchRetried = new Map<string, number>();
@@ -2991,8 +3002,13 @@ export const createEngine = async (
   /** An account change has its identity's sessions scanned again. */
   const resetCarryOver = (ctx: IdentityContext): void => {
     if (ctx === identities.default) {
-      const kept = openSessionsBesides(ctx).filter((session) => carryOverSeen.has(session));
-      carryOverSeen = new WeakSet<GitHubSession>(kept);
+      const seen = carryOverSeen;
+      carryOverSeen = new WeakMap(
+        openSessionsBesides(ctx).flatMap((session) => {
+          const generation = seen.get(session);
+          return generation === undefined ? [] : [[session, generation]];
+        }),
+      );
       return;
     }
     for (const { entry } of openEntriesOf(ctx)) carryOverSeen.delete(entry.session);
@@ -3045,48 +3061,27 @@ export const createEngine = async (
     gen: number,
   ): Promise<void> => {
     if (session.commitsPaging) return;
-    const plan = await planCarryOver(session, env);
-    if (plan === null || session.commitsPaging || !isLiveSession(ref, session)) return;
     const { account: ctxAccount } = ctxOf(session);
-    const result = await applyCarryOver(session, plan, {
-      stillCurrent: () => ctxAccount.generation() === gen,
-    });
-    if (!result.changed) return;
+    let result: CarryOverResult | undefined;
+    // Planned again when the reviewer went on meanwhile; past that, by a later session build.
+    for (let attempt = 0; attempt < CARRY_OVER_ATTEMPTS; attempt += 1) {
+      const plan = await planCarryOver(session, env);
+      if (plan === null || session.commitsPaging || !isLiveSession(ref, session)) return;
+      result = await applyCarryOver(session, plan, {
+        stillCurrent: () => ctxAccount.generation() === gen,
+      });
+      if (!result.moved) break;
+    }
+    if (!result?.changed) return;
     pushImplicitViewed(session, ref, result.headChanges);
     eventBroker.publishReviewRecordsUpdated(changeOnHost(ref));
   };
 
-  /**
-   * Schedules a carry-over for a freshly built session holding stranded
-   * records. Off the request path: it starts after the current request has
-   * answered, with the records as they are, and waits for any carry-over
-   * already running in the same clone.
-   */
-  const startCarryOver = (ref: PrRef, session: GitHubSession): void => {
-    if (session.commitsPaging || carryOverSeen.has(session)) return;
-    carryOverSeen.add(session);
-    const dir = session.dir;
-    if (!dir) return;
-    const { account: ctxAccount } = ctxOf(session);
-    const key = `${ctxAccount.key()}\u0000${legacyKey(ref)}\u0000${session.head}`;
-    const online = connectivity.isOnline();
-    const retryFetch = online && fetchRetried.get(key) !== ctxAccount.generation();
-    if (retryFetch) {
-      fetchRetried.set(key, ctxAccount.generation());
-    }
-    const gen = ctxAccount.generation();
+  /** Runs `run` once the current request has answered and what runs in the clone `dir` is done. */
+  const inCarryOverLane = (ref: PrRef, dir: string, run: () => Promise<void>): void => {
     const lane = (carryOverLanes.get(dir) ?? Promise.resolve())
       .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
-      .then(async () => {
-        // Nothing stranded (the common case): no carry-over to plan.
-        if ((await strandedRevisions(session)).length === 0) return;
-        const env: CarryOverEnv = {
-          online: connectivity.isOnline(),
-          shallow: await git.isShallowRepository(dir),
-          retryFetch,
-        };
-        await runCarryOver(ref, session, env, gen);
-      })
+      .then(run)
       .catch((error: unknown) => {
         console.error(
           `purr: carrying review across the rewrite of ${legacyKey(ref)} failed`,
@@ -3096,6 +3091,56 @@ export const createEngine = async (
     carryOverLanes.set(dir, lane);
     void lane.finally(() => {
       if (carryOverLanes.get(dir) === lane) carryOverLanes.delete(dir);
+    });
+  };
+
+  /**
+   * Schedules a carry-over for a freshly built session holding stranded
+   * records. Off the request path: it starts after the current request has
+   * answered, with the records as they are, and waits for any carry-over
+   * already running in the same clone.
+   */
+  const startCarryOver = (ref: PrRef, session: GitHubSession): void => {
+    if (session.commitsPaging) return;
+    const generation = historyGeneration(session);
+    const seen = carryOverSeen.get(session);
+    if (seen === generation) return;
+    carryOverSeen.set(session, generation);
+    const dir = session.dir;
+    if (!dir) return;
+    const note = async (): Promise<void> => {
+      const isNoted = await noteOpened(session);
+      // Git failed: the next request tries again.
+      if (!isNoted && carryOverSeen.get(session) === generation) {
+        carryOverSeen.set(session, UNNOTED);
+      }
+    };
+    if (seen !== undefined) {
+      // History that came since can say where a reviewed file is.
+      inCarryOverLane(ref, dir, note);
+      return;
+    }
+    const { account: ctxAccount } = ctxOf(session);
+    const key = `${ctxAccount.key()}\u0000${legacyKey(ref)}\u0000${session.head}`;
+    const online = connectivity.isOnline();
+    const retryFetch = online && fetchRetried.get(key) !== ctxAccount.generation();
+    if (retryFetch) {
+      fetchRetried.set(key, ctxAccount.generation());
+    }
+    const gen = ctxAccount.generation();
+    inCarryOverLane(ref, dir, async () => {
+      try {
+        // Nothing stranded (the common case): no carry-over to plan.
+        if ((await strandedRevisions(session)).length === 0) return;
+        const env: CarryOverEnv = {
+          online: connectivity.isOnline(),
+          shallow: await git.isShallowRepository(dir),
+          retryFetch,
+        };
+        await runCarryOver(ref, session, env, gen);
+      } finally {
+        await note();
+      }
     });
   };
 
@@ -5531,6 +5576,10 @@ export const createEngine = async (
           );
           if (outcome.undone) {
             pushImplicitViewed(entry.session, ref, headChanges);
+            // It can bring back reviews from before a rewrite that had none to carry over.
+            const current = sessions.peek?.(ref) ?? entry.session;
+            carryOverSeen.delete(current);
+            startCarryOver(ref, current);
           }
           return outcome;
         });

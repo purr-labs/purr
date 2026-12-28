@@ -68,6 +68,65 @@ export const withRecentOp = (
 ): RecentOp[] =>
   [...recentOps.filter((op) => op.id !== id), { id, committed }].slice(-RECENT_OPS_LIMIT);
 
+/** Lines of one version of a file, by blob. */
+interface SavedLines {
+  blob: string;
+  lines: [number, number][];
+}
+
+/**
+ * A file that may be one that went (`SavedReview.returned`), as a mark names it. One that went too
+ * (`isLost`) is a name to look for again.
+ */
+export interface ReturnedFile {
+  path: string;
+  identityAt: string;
+  markedAt: string;
+  /** The version of it last looked at, and the reviewed deletions nothing is asked of in it. */
+  settled: SavedLines;
+}
+
+/**
+ * What a rewrite of the PR's commits left of one reviewed version: the lines no mark speaks for.
+ * The changed-since-review signal reads it as a mark older than all others; nothing else does.
+ * It stays until the next rewrite finds its lines reviewed as gone.
+ */
+export interface SavedReview {
+  id: string;
+  /** The commit it was made at. No clone need have it. */
+  reviewedAt: string;
+  /** The name it was reviewed under. */
+  reviewedPath: string;
+  /** Where its file is now, as on a mark: followed at each carry-over. */
+  path: string;
+  /** As on a mark, or an identity of its own when head has no such file (`lostIdentity`). */
+  identityAt: string;
+  markedAt: string;
+  /** The version reviewed, and the reviewed lines of it that head did not have. */
+  after: SavedLines;
+  /** The version it was compared with, and the reviewed deletions that were undone. */
+  before: SavedLines;
+  /** The file in the PR's base as it was then: `ABSENT_BLOB` when it had none, null if not known. */
+  base: string | null;
+  /** As in `ReturnedFile`. */
+  settled?: SavedLines;
+  /**
+   * Other files that had a name of its, as each may be the one that was reviewed (`namesakesFor`), and
+   * the other names that it and they had.
+   */
+  returned?: ReturnedFile[];
+  /** As on a mark (`Mark.uncomparedSeen`): it could not be compared. */
+  uncomparedSeen?: true;
+}
+
+/** A version of a file, so that it can be compared once no clone has it. */
+export interface SavedVersion {
+  /** Its blob's oid. */
+  id: string;
+  /** Its bytes, deflated, in base64. */
+  text: string;
+}
+
 export interface ReviewState {
   collapsed: string[];
   /** Purr-local named notes on diff lines (feature 7 of the v2 design). */
@@ -87,16 +146,22 @@ export interface ReviewState {
    */
   carryOvers?: CarryOverLogEntry[];
   /**
-   * The PR heads review writes were made under, the last 10, oldest first
-   * (rebase carry-over spec §3.1). After a force-push they say where each old
+   * The PR heads review writes were made under, or that a PR with reviews was
+   * opened at, the last 10, oldest first (rebase carry-over spec §3.1). After a force-push they say where each old
    * chain ended: a record made in a commit view names only that commit.
    */
   heads?: string[];
+  /** The base each of `heads` had when it was last noted. */
+  bases?: Record<string, string>;
   /**
    * Observations of file names when reviewed (design 2026-10-01 §2).
    * Keyed by where the file is now for relation; `seen` records the name seen.
    */
   names?: NameObservation[];
+  /** What carry-overs could place nowhere and head no longer has. */
+  saved?: SavedReview[];
+  /** The versions `saved` names that the PR's base does not hold, each once. */
+  versions?: SavedVersion[];
   /** The local clone this PR was last reviewed from, so reopening can reuse it. */
   repoPath?: string;
   /**
@@ -260,6 +325,38 @@ export const isNameObservationLike = (value: unknown): value is NameObservation 
   typeof value.markedAt === "string" &&
   (value.seenMode === undefined || typeof value.seenMode === "string");
 
+const isSavedLinesLike = (value: unknown): value is SavedLines =>
+  isRecord(value) &&
+  typeof value.blob === "string" &&
+  Array.isArray(value.lines) &&
+  value.lines.every(isRange);
+
+const isReturnedFileLike = (value: unknown): value is ReturnedFile =>
+  isRecord(value) &&
+  [value.path, value.identityAt, value.markedAt].every((field) => typeof field === "string") &&
+  isSavedLinesLike(value.settled);
+
+/** Structurally validates one saved review read from disk. */
+export const isSavedReviewLike = (value: unknown): value is SavedReview =>
+  isRecord(value) &&
+  [
+    value.id,
+    value.reviewedAt,
+    value.reviewedPath,
+    value.path,
+    value.identityAt,
+    value.markedAt,
+  ].every((field) => typeof field === "string") &&
+  (value.base === null || typeof value.base === "string") &&
+  isSavedLinesLike(value.after) &&
+  isSavedLinesLike(value.before) &&
+  (value.settled === undefined || isSavedLinesLike(value.settled)) &&
+  (value.returned === undefined ||
+    (Array.isArray(value.returned) && value.returned.every(isReturnedFileLike)));
+
+const isSavedVersionLike = (value: unknown): value is SavedVersion =>
+  isRecord(value) && typeof value.id === "string" && typeof value.text === "string";
+
 /** One carry-over as the log keeps it: the summary entry plus the revisions it handled. */
 export interface CarryOverLogEntry extends CarryOverEntry {
   revisions: string[];
@@ -269,7 +366,21 @@ export interface CarryOverLogEntry extends CarryOverEntry {
    * carry-over with marks or acks (see `CarryOverPlan.incomplete`).
    */
   incomplete?: true;
+  /** The PR was opened at another head since: records can be back at `revisions`, or new there. */
+  past?: true;
 }
+
+/**
+ * The carry-overs to `head` since the PR was last opened at another: what they covered needs no other
+ * one. Without `heads`, as in a state from before they were noted, none is known to be past.
+ */
+export const carryOversNow = (
+  { carryOvers = [], heads }: Pick<ReviewState, "carryOvers" | "heads">,
+  head: string,
+): CarryOverLogEntry[] =>
+  (heads?.at(-1) ?? head) === head
+    ? carryOvers.filter((entry) => entry.head === head && !entry.past)
+    : [];
 
 const isStringArray = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((v) => typeof v === "string");
@@ -294,6 +405,7 @@ export const isCarryOverLogEntryLike = (value: unknown): value is CarryOverLogEn
   typeof value.lostLines === "number" &&
   typeof value.at === "string" &&
   (value.incomplete === undefined || value.incomplete === true) &&
+  (value.past === undefined || value.past === true) &&
   (value.keptChecks === undefined || typeof value.keptChecks === "number") &&
   (value.lostChecks === undefined || typeof value.lostChecks === "number") &&
   isStringArray(value.revisions);
@@ -370,6 +482,11 @@ export const loadFile = (path: string): ReviewState => {
     delete state.carryOvers;
   }
   if (!isStringArray(state.heads)) delete state.heads;
+  if (!isRecord(state.bases) || !isStringArray(Object.values(state.bases))) delete state.bases;
+  if (Array.isArray(state.saved)) state.saved = state.saved.filter(isSavedReviewLike);
+  else delete state.saved;
+  if (Array.isArray(state.versions)) state.versions = state.versions.filter(isSavedVersionLike);
+  else delete state.versions;
   if (!(typeof state.epoch === "number" && Number.isInteger(state.epoch) && state.epoch > 0)) {
     delete state.epoch;
   }
@@ -402,12 +519,15 @@ export const save = (repo: RepoTarget, pr: number, state: ReviewState, host: str
   saveFile(fileFor(repo, pr, host), state);
 };
 
-/** Writes `state` whole to the state file at `file`, in a directory that exists, as `save` does. */
+/**
+ * Writes `state` whole to the state file at `file`, in a directory that exists, as `save` does.
+ * Its owner alone can read it: it can hold lines of the code under review.
+ */
 export const saveFile = (file: string, state: ReviewState): void => {
   const text = JSON.stringify(state, null, 2);
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temp, text);
+    writeFileSync(temp, text, { mode: 0o600 });
     renameSync(temp, file);
   } catch (error) {
     rmSync(temp, { force: true });

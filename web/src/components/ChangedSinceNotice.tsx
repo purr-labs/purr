@@ -21,7 +21,7 @@ import { css, sva } from "styled-system/css";
 import { carryOverLine } from "../lib/carryOver.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { listedPath } from "../lib/goneFiles.ts";
-import { itemsText } from "../lib/removals.ts";
+import { changedLines, itemsText } from "../lib/removals.ts";
 import { parseScope, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { SNIPPET_CONTEXT, useMovedSinceReview, useScopeDiff, useSession } from "../queries.ts";
 import {
@@ -29,6 +29,7 @@ import {
   openHelpTab,
   openSinceNotice,
   showAllSince,
+  showSource,
   showsSource,
   useUi,
 } from "../store.ts";
@@ -282,7 +283,7 @@ export const ChangedSinceNotice = (): ReactNode => {
 
   if (!visible || !session) return null;
 
-  const lines = entries.reduce((sum, entry) => sum + entry.lines, 0);
+  const lines = entries.reduce((sum, entry) => sum + changedLines(entry), 0);
   const carried = carryOver === null ? null : carryOverLine(carryOver);
   const renames = entries.filter((entry) => Boolean(entry.renamedFrom)).length;
   const modeChanges = entries.filter(
@@ -302,7 +303,10 @@ export const ChangedSinceNotice = (): ReactNode => {
         : parts.length === 2
           ? `${parts[0]!} and ${parts[1]!}`
           : `${parts[0]!}, ${parts[1]!} and ${parts[2]!}`;
-    tip = `${list} changed since your review`;
+    tip =
+      parts.length === 0
+        ? "Some lines you reviewed could not be compared"
+        : `${list} changed since your review`;
   } else if (unplaced > 0) {
     label = plural(unplaced, "unplaced review", "unplaced reviews");
     tip = unplacedSentence(unplaced);
@@ -437,7 +441,10 @@ const SinceEntry = ({
         ? entry.renamedFrom
           ? "renamed since your review"
           : "mode changed since your review"
-        : plural(entry.lines, "line no longer stands", "lines no longer stand");
+        : changedLines(entry) === 0
+          ? "could not be compared"
+          : plural(changedLines(entry), "line no longer stands", "lines no longer stand");
+  const before = entry.linesBeforeForcePush ?? 0;
   const headPath = entry.headPath ?? entry.path;
   // The file's own diff shows all of it where it happened, so the panel only leads there.
   const isSource = useUi((state) => showsSource(state, listedPath(entry)));
@@ -482,9 +489,26 @@ const SinceEntry = ({
       )}
       {isShownInline && (
         <div className={classes.movedRow}>
-          <span>{itemsText(entry.items)}</span>
+          <span>
+            {itemsText(entry.items)}
+            {before >= entry.lines && ", reviewed before a force-push"}
+          </span>
           <Button variant="ghost" onClick={() => openTakenLines(entry)}>
             Show in diff
+          </Button>
+        </div>
+      )}
+      {!isShownInline && before > 0 && (
+        <div className={classes.movedRow}>
+          <span>{plural(before, "line", "lines")} reviewed before a force-push</span>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              showSource(listedPath(entry));
+              openTakenLines(entry);
+            }}
+          >
+            Show source
           </Button>
         </div>
       )}

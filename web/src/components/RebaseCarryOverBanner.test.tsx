@@ -109,7 +109,7 @@ describe("RebaseCarryOverBanner", () => {
     renderWithData(<RebaseCarryOverBanner />, { session });
     const banner = screen.getByRole("status");
     expect(banner.textContent).toContain(
-      "Carried your review across the rewrite: 5 lines kept, 0 changed",
+      "Carried your review across the rewrite: 5 lines kept, 0 changed or removed",
     );
   });
 

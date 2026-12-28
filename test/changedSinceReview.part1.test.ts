@@ -185,12 +185,77 @@ void test("reviewing another line of the same version on a parallel branch does 
   await resolve(s, b3);
   await pr.check(s, "f", b3);
   assert.deepEqual(await standingIn(s), [["f", 1]]);
+  // Nor when what is reviewed of that other line is from before a force-push.
+  const blob = git(pr.root, "rev-parse", `${b1}:f`);
+  pr.state.saved = [
+    {
+      id: "tag",
+      reviewedAt: b1,
+      reviewedPath: "f",
+      path: "f",
+      identityAt: merge,
+      markedAt: merge,
+      after: { blob, lines: [[5, 5]] },
+      before: { blob: git(pr.root, "rev-parse", `${base}:f`), lines: [] },
+      base: null,
+    },
+  ];
+  const withSaved = await pr.atResolved([base, a, b1, b2, b3, merge]);
+  assert.deepEqual(await standingIn(withSaved), [["f", 1]]);
+  // Nor when the line itself is, too: the review on this branch is still one that nothing answers.
+  pr.state.saved = pr.state.saved.map((saved) => ({
+    ...saved,
+    after: {
+      blob,
+      lines: [
+        [2, 2],
+        [5, 5],
+      ],
+    },
+  }));
+  const withBoth = await pr.atResolved([base, a, b1, b2, b3, merge]);
+  assert.deepEqual(await standingIn(withBoth), [["f", 1]]);
+  pr.state.saved = [];
   await resolve(s, b1);
   await mark(s, b1, 5);
   assert.deepEqual(await standingIn(s), [["f", 1]]);
   // The line itself, seen on that branch too: now the removals built on it say what became of it.
   await mark(s, b1, 2);
   assert.deepEqual(await standingIn(s), []);
+});
+
+void test("a removal reviewed since a commit that is gone does not clear an equal line reviewed before the rewrite", async (t) => {
+  const pr = setup(t, "purr-csr-since-gone-");
+  const base = pr.commit({ f: "function publish() {\n  write();\n}\n" }, "base");
+  const reviewed = pr.commit({ f: "function publish() {\n  authorize();\n  write();\n}\n" });
+  const gone = pr.commit({ f: "function preview() {\n  authorize();\n  render();\n}\n" });
+  git(pr.root, "checkout", "-q", "--detach", base);
+  const c1 = pr.commit({ g: "x\n" });
+  const c2 = pr.commit({ f: "function preview() {\n  render();\n}\n" });
+  const blobIn = (rev: string): string => git(pr.root, "rev-parse", `${rev}:f`);
+  pr.state.saved = [
+    {
+      id: "saved",
+      reviewedAt: reviewed,
+      reviewedPath: "f",
+      path: "f",
+      identityAt: c2,
+      markedAt: c2,
+      after: { blob: blobIn(reviewed), lines: [[2, 2]] },
+      before: { blob: blobIn(base), lines: [] },
+      base: blobIn(base),
+    },
+  ];
+  const s = pr.at([base, c1, c2]);
+  assert.deepEqual(await standingIn(s), [["f", 1]]);
+  s.reviewCommits = [gone];
+  await resolve(s, `since:${gone}`);
+  await pr.check(s, "f", `since:${gone}`);
+  assert.equal(
+    pr.state.marks.some((m) => m.oldBlob === blobIn(gone)),
+    true,
+  );
+  assert.deepEqual(await standingIn(s), [["f", 1]]);
 });
 
 void test("a removal reviewed after a merge clears a line reviewed on either branch it joined", async (t) => {

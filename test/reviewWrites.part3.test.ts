@@ -318,6 +318,7 @@ void test("Carry-over: a plan that changes nothing still publishes (the log rota
   const session = sessionFor(root, oids, state);
   const revBefore = session.ledger.revision;
   const plan: CarryOverPlan = {
+    revision: revBefore,
     base: session.base,
     head: session.head,
     oldTips: [oids[0]!],

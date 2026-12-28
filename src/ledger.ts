@@ -41,9 +41,25 @@ export class ReadOnlyError extends Error {
 }
 
 /** The owned record fields a publish may replace. */
-export type RecordFields = Pick<ReviewState, "marks" | "acks" | "names" | "heads" | "carryOvers">;
+export type RecordFields = Pick<
+  ReviewState,
+  "marks" | "acks" | "names" | "heads" | "bases" | "carryOvers" | "saved" | "versions"
+>;
 
-const RECORD_FIELDS = ["marks", "acks", "names", "heads", "carryOvers"] as const;
+const RECORD_FIELDS = [
+  "marks",
+  "acks",
+  "names",
+  "heads",
+  "bases",
+  "carryOvers",
+  "saved",
+  "versions",
+] as const;
+
+/** Of those, the lists a state without any leaves out: absent is empty. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: fixed set of fields
+const OPTIONAL_LISTS: ReadonlySet<keyof RecordFields> = new Set(["names", "saved", "versions"]);
 
 /** A prepared change, installed in one step by `publish`. */
 export interface Change {
@@ -231,9 +247,9 @@ export const createLedger = ({
     const fields: Partial<RecordFields> = {};
     for (const field of RECORD_FIELDS) {
       const next = change.fields?.[field];
-      // An absent `names` is no observations, like an empty one.
-      const now = field === "names" ? (state.names ?? []) : state[field];
-      const then = field === "names" ? (next ?? []) : next;
+      const [now, then] = OPTIONAL_LISTS.has(field)
+        ? [state[field] ?? [], next ?? []]
+        : [state[field], next];
       if (change.fields && field in change.fields && !isDeepStrictEqual(then, now)) {
         Object.assign(fields, { [field]: next });
       }

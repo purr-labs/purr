@@ -23,7 +23,7 @@ import {
   sessionKey,
   SNIPPET_CONTEXT,
 } from "../queries.ts";
-import { openSinceNotice, useUi } from "../store.ts";
+import { closeSinceNotice, openSinceNotice, useUi } from "../store.ts";
 import {
   fixtureRef,
   makeFile,
@@ -64,7 +64,7 @@ const CARRIED: CarryOverEntry = {
   lostLines: 1,
   at: "2026-09-28T10:00:00.000Z",
 };
-const CARRIED_LINE = "Carried your review across the rewrite: 12 lines kept, 1 changed";
+const CARRIED_LINE = "Carried your review across the rewrite: 12 lines kept, 1 changed or removed";
 
 const withCarryOver = (
   session: SessionPayload,
@@ -302,6 +302,56 @@ describe("ChangedSinceNotice", () => {
       expect(dialog.textContent).toContain("1 line rewritten, 2 restored");
       expect(within(dialog).getByRole("button", { name: "Show in diff" })).toBeTruthy();
       expect(within(dialog).queryByRole("button", { name: "Mark reviewed" })).toBeNull();
+    });
+
+    describe("reviewed before a force-push, which no commit of the PR shows", () => {
+      const before = (path: string, over: Partial<ChangedSinceReviewEntry> = {}) => ({
+        ...removedEntry(path),
+        groups: [],
+        linesBeforeForcePush: 2,
+        ...over,
+      });
+
+      it("say so beside the link to them", async () => {
+        renderNotice(withSignal([before("src/widget.ts")]));
+        const dialog = await openPanel("1 changed since review");
+        expect(dialog.textContent).toContain("2 lines removed, reviewed before a force-push");
+        expect(within(dialog).getByRole("button", { name: "Show in diff" })).toBeTruthy();
+      });
+
+      it("lead to the source of a file that shows rendered", async () => {
+        const openSpy = vi.spyOn(actions, "openTakenLines").mockImplementation(() => {});
+        const entry = before("docs/a.md");
+        renderNotice(withSignal([entry]));
+        const dialog = await openPanel("1 changed since review");
+        expect(dialog.textContent).toContain("2 lines reviewed before a force-push");
+        fireEvent.click(within(dialog).getByRole("button", { name: "Show source" }));
+        expect(useUi.getState().markdownDiffMode).toBe("raw");
+        expect(openSpy).toHaveBeenCalledWith(entry);
+      });
+
+      it("are not counted when they could not be compared", async () => {
+        const unread = before("src/widget.ts", {
+          items: [item({ kind: "unread", count: 1, left: 1 })],
+          lines: 1,
+          linesBeforeForcePush: 1,
+        });
+        const { unmount } = renderNotice(withSignal([unread]));
+        fireEvent.focus(screen.getByText("1 changed since review"));
+        expect((await screen.findByRole("tooltip")).textContent).toBe(
+          "Some lines you reviewed could not be compared",
+        );
+        const dialog = await openPanel("1 changed since review");
+        expect(dialog.textContent).toContain("some lines could not be compared");
+        expect(dialog.textContent).not.toContain("no longer stand");
+        act(() => closeSinceNotice());
+        unmount();
+        const both = { ...unread, items: [item(), ...unread.items], lines: 3 };
+        renderNotice(withSignal([both]));
+        const second = await openPanel("1 changed since review");
+        expect(second.textContent).toContain("2 lines no longer stand");
+        expect(second.textContent).toContain("2 lines removed, some could not be compared");
+      });
     });
 
     it("keep their snippet where the diff shows the file rendered", async () => {

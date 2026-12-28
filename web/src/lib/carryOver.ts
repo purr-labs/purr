@@ -47,7 +47,7 @@ export const carryOverLine = (entry: CarryOverEntry): string => {
   const parts: string[] = [];
   if (entry.keptLines + entry.lostLines > 0 || keptChecks + lostChecks === 0) {
     const kept = `${entry.keptLines} ${entry.keptLines === 1 ? "line" : "lines"} kept`;
-    parts.push(`${kept}, ${entry.lostLines} changed`);
+    parts.push(`${kept}, ${entry.lostLines} changed or removed`);
   }
   if (keptChecks + lostChecks > 0) {
     const kept = `${keptChecks} file ${keptChecks === 1 ? "check" : "checks"} kept`;

@@ -15,7 +15,7 @@ import type {
   SessionPayload,
   WhitespaceMode,
 } from "@purr/api-types";
-import type { CarryOverLogEntry } from "../../src/state.ts";
+import type { CarryOverLogEntry, SavedReview } from "../../src/state.ts";
 import { resetForTests as resetUndo } from "../../src/reviewUndo.ts";
 import { initRepo, startPrServer } from "./prServer.ts";
 import type { FakeGh } from "./fakeGitHubEngine.ts";
@@ -90,6 +90,10 @@ export interface Scenario {
     names: NameObservation[];
     carryOvers: CarryOverLogEntry[];
   };
+  /** The heads the PR is noted to have had. */
+  heads: () => string[];
+  /** The saved reviews on disk. */
+  saved: () => SavedReview[];
   /**
    * Rewrites the records on disk with `edit` and restarts the server on
    * them, as a newer purr reading a file an older one wrote.
@@ -142,6 +146,9 @@ export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scena
       mode: WhitespaceMode;
     };
   };
+  const onDisk = (): unknown =>
+    JSON.parse(readFileSync(join(server.stateDirectory, "octo__smoke__1.json"), "utf8"));
+
   return {
     root,
     get pr() {
@@ -196,11 +203,8 @@ export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scena
       return (await res.json()) as SessionPayload;
     },
     records: () => {
-      const raw: unknown = JSON.parse(
-        readFileSync(join(server.stateDirectory, "octo__smoke__1.json"), "utf8"),
-      );
       // oxlint-disable-next-line no-unsafe-type-assertion -- test state file
-      const state = raw as {
+      const state = onDisk() as {
         marks?: Mark[];
         acks?: FileAck[];
         names?: NameObservation[];
@@ -213,6 +217,10 @@ export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scena
         carryOvers: state.carryOvers ?? [],
       };
     },
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test state file
+    heads: () => (onDisk() as { heads?: string[] }).heads ?? [],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test state file
+    saved: () => (onDisk() as { saved?: SavedReview[] }).saved ?? [],
     editRecords: async (edit) => {
       await server.close();
       const file = join(server.stateDirectory, "octo__smoke__1.json");

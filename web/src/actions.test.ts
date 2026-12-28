@@ -2497,6 +2497,35 @@ describe("file checks apply the server's per-view updates", () => {
         expect(useUi.getState().toast?.action?.label).toBe("Undo");
       });
 
+      it("a check that leaves lines nobody could compare says so, without a number", async () => {
+        const answer = blockedFileAnswer("");
+        const [entry] = answer.summary.changedSinceReview;
+        const unread = {
+          id: "u",
+          version: "v1",
+          kind: "unread" as const,
+          count: 1,
+          left: 1,
+          done: [],
+          firstLine: "",
+          placements: [],
+        };
+        const changedSinceReview = [{ ...entry!, lines: 1, items: [unread] }];
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            [
+              "/reviewed",
+              () => okJson({ ...answer, summary: { ...answer.summary, changedSinceReview } }),
+            ],
+          ]),
+        );
+        await setReviewed("src/widget.ts", true);
+        expect(useUi.getState().toast?.message).toBe(
+          "some lines you reviewed could not be compared",
+        );
+      });
+
       it("a check that wrote nothing says what is left and offers no Undo", async () => {
         vi.stubGlobal("fetch", routedFetch([["/reviewed", () => okJson(blockedFileAnswer(""))]]));
         await setReviewed("src/widget.ts", true);
