@@ -132,7 +132,7 @@ const holdsCloneRoot = (dir: string): boolean =>
   );
 
 /** Whether `dir` is the reader's own clone, with its `.git`. True when that cannot be read. */
-const isReadersClone = (dir: string): boolean => {
+export const isReadersClone = (dir: string): boolean => {
   try {
     return entryAt(join(dir, ".git")) !== null;
   } catch {

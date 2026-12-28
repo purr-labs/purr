@@ -40,6 +40,7 @@ import {
   containsOtherClone,
   isCloneSlot,
   isInReadersClone,
+  isReadersClone,
   isWhereItsPathSays,
   placesOnDisk,
   type CloneId,
@@ -815,6 +816,21 @@ const defaultReapDeps: ReapDeps = {
 };
 
 /**
+ * Throws unless the leftover `dir` may be removed, by what `assertEvictable` asks of a clone. Only
+ * its shape is not asked: the removal that was cut short may have begun with that. Its name alone
+ * proves little, for an older purr renamed a clone without asking what was inside it, and a
+ * repository can be named like one.
+ */
+const assertReapable = (dir: string, isProtected: (path: string) => boolean): void => {
+  if (isProtected(dir)) throw new Error(`a live or opening session holds it: ${dir}`);
+  if (overlapsStateDir(realpathSync(dir), defaultAssertStateDeps, realpathSync)) {
+    throw new Error(`it overlaps the state dir: ${dir}`);
+  }
+  if (isReadersClone(dir)) throw new Error(`it is the reader's: ${dir}`);
+  if (containsOtherClone(dir)) throw new Error(`it may contain another clone: ${dir}`);
+};
+
+/**
  * Removes any `.evicting-*` directory left behind by a crash mid-eviction
  * (§2.4) — `applyPlan` itself never leaves one under normal operation
  * (rename then `rm`, synchronously in sequence), but a process killed
@@ -831,14 +847,17 @@ const defaultReapDeps: ReapDeps = {
  * failure: a leftover is already-evicted debris, not a live repo still
  * occupying its slot.
  *
- * A leftover that may hold another clone is reported the same way and stays: an older purr
- * renamed a clone without asking what was inside it.
+ * A leftover `assertReapable` refuses is reported the same way and stays.
  */
-export const reapEvicting = (deps: ReapDeps = defaultReapDeps): GcFailure[] => {
+export const reapEvicting = (
+  protectedDirs: ReadonlySet<string>,
+  deps: ReapDeps = defaultReapDeps,
+): GcFailure[] => {
   const failed: GcFailure[] = [];
+  const isProtected = protectionBy(protectedDirs);
   for (const { dir, id } of placesOnDisk().filter(isLeftover)) {
     try {
-      if (containsOtherClone(dir)) throw new Error(`it may contain another clone: ${dir}`);
+      assertReapable(dir, isProtected);
       deps.rm(dir);
     } catch (error) {
       failed.push({ repo: repoNameOf(entryNames(id)), error: errorMessage(error), reason: "reap" });
@@ -1263,14 +1282,14 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
     // Asked first, so that a user that cannot answer now stops the run before it deletes anything.
     // One that answers here and throws below still saves every clone, but the leftovers of earlier
     // evictions, and Viewed records with no review state, may be gone by then.
-    getProtectedDirs();
+    const inUse = getProtectedDirs();
     // Crash debris from a previous run, cleaned up before anything else so
     // a stray leftover never lingers just because nobody happened to call
-    // this directly. `reapEvicting` isolates each leftover itself (N1) —
+    // this directly; a dry run leaves it. `reapEvicting` isolates each leftover itself (N1) —
     // an unreapable one (permissions, still busy) is reported in `failed`
     // below, not thrown, so it can never block planning/evicting every
     // OTHER repo in the cache.
-    const reapFailed = reapEvicting();
+    const reapFailed = gcOptions.dryRun ? [] : reapEvicting(inUse);
     if (!gcOptions.dryRun) await sweepOrphanViewedRecords();
     const inventory = scanCache();
     const protectedDirs = getProtectedDirs();

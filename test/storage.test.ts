@@ -830,7 +830,7 @@ void test("reapEvicting removes a stray .evicting-* leftover from a crash", (t) 
   const stray = makeEvictingLeftover(cache, "o", "stale");
   makeClone(cache, "o", "keep", daysAgo(1));
 
-  const failed = reapEvicting();
+  const failed = reapEvicting(new Set());
 
   assert.deepEqual(failed, []);
   assert.ok(!existsSync(stray));
@@ -853,7 +853,7 @@ void test("reapEvicting isolates an unreapable leftover — reports it failed, n
 
   const okStray = makeEvictingLeftover(cache, "ok", "fine");
 
-  const failed = reapEvicting();
+  const failed = reapEvicting(new Set());
 
   assert.equal(failed.length, 1);
   assert.match(failed[0]?.repo ?? "", /broken\/\.evicting-stale-/);
@@ -903,7 +903,7 @@ void test("a repo dir literally named .evicting-x is not reaped; a real eviction
   // A real eviction leftover: .evicting-<repo>-<uuid>
   const leftoverDir = makeEvictingLeftover(cache, "o", "target");
 
-  const failed = reapEvicting();
+  const failed = reapEvicting(new Set());
   assert.deepEqual(failed, []);
   assert.ok(existsSync(repoDir), "repo dir literally named .evicting-x must NOT be reaped");
   assert.ok(!existsSync(leftoverDir), "real eviction leftover MUST be reaped");
@@ -914,7 +914,7 @@ void test("reapEvicting reaps an eviction leftover that lost HEAD mid-eviction",
   const leftoverDir = join(cache, "repos", "o", `${EVICTING_PREFIX}target-${randomUUID()}`);
   mkdirSync(join(leftoverDir, "objects"), { recursive: true });
 
-  const failed = reapEvicting();
+  const failed = reapEvicting(new Set());
   assert.deepEqual(failed, []);
   assert.ok(!existsSync(leftoverDir), "leftover that lost HEAD must be reaped");
 });
@@ -1118,13 +1118,15 @@ void test("createStorageJanitor.gc restricts eviction to the confirmed repos lis
   );
 });
 
-void test("createStorageJanitor.gc reaps .evicting-* leftovers before planning", async (t) => {
+void test("createStorageJanitor.gc reaps .evicting-* leftovers, a dry run nothing", async (t) => {
   const { cache } = useTempDirs(t);
   const stray = makeEvictingLeftover(cache, "o", "stale");
 
   const storage = createStorageJanitorScoped();
   await storage.gc({ dryRun: true });
-  assert.ok(!existsSync(stray), "reaped even on a dry-run gc call");
+  assert.ok(existsSync(stray), "a dry run deletes nothing");
+  await storage.gc({ dryRun: false });
+  assert.ok(!existsSync(stray));
 });
 
 void test("createStorageJanitor.sweep never rejects, even when the filesystem refuses the eviction", async (t) => {
@@ -1566,7 +1568,7 @@ void test("a leftover that holds another clone is reported, not reaped", (t) => 
   useTempDirs(t);
   const leftover = makeBareSlot(makeLeftoverOf(clonePlaces(OUTER).usual));
   const inside = makeBareSlot(join(leftover, "cli"));
-  const failed = reapEvicting();
+  const failed = reapEvicting(new Set());
   assert.deepEqual(
     failed.map((item) => [item.repo, item.reason]),
     [[`corp/${basename(leftover)}`, "reap"]],
@@ -1575,6 +1577,40 @@ void test("a leftover that holds another clone is reported, not reaped", (t) => 
   assert.ok(existsSync(join(inside, "HEAD")));
   const { repos, totalBytes } = scanCache();
   assert.deepEqual([repos, totalBytes], [[], sizeOfDir(leftover)]);
+});
+
+void test("a leftover is reaped only when its clone could be evicted", async (t) => {
+  const { cache } = useTempDirs(t);
+  const inUse = makeEvictingLeftover(cache, "octo", "used");
+  const own = makeEvictingLeftover(cache, "octo", "own");
+  mkdirSync(join(own, ".git"));
+  const holding = makeLeftoverOf(clonePlaces(INNER).separate);
+  mkdirSync(join(holding, "work", ".git"), { recursive: true });
+  const aroundState = makeEvictingLeftover(cache, "octo", "state");
+  withEnv(t, { PURR_STATE_DIR: join(aroundState, "state") });
+  mkdirSync(join(aroundState, "state"));
+  const stray = makeEvictingLeftover(cache, "octo", "stray");
+  // Known to its user by another name.
+  const alias = join(cache, "alias");
+  symlinkSync(inUse, alias);
+
+  const storage = createStorageJanitorScoped();
+  storage.addUser({ host: "github.com", protectedDirs: () => new Set([alias]) });
+  const { evicted, failed } = await storage.gc();
+  assert.deepEqual(evicted, []);
+  const why = new Map(failed.map(({ repo, error, reason }) => [basename(repo), { error, reason }]));
+  for (const [dir, expected] of [
+    [inUse, /live or opening session/],
+    [own, /reader's/],
+    [holding, /may contain another clone/],
+    [aroundState, /overlaps the state dir/],
+  ] as const) {
+    assert.match(why.get(basename(dir))?.error ?? "", expected);
+    assert.equal(why.get(basename(dir))?.reason, "reap");
+    assert.ok(existsSync(dir), dir);
+  }
+  assert.equal(failed.length, 4);
+  assert.ok(!existsSync(stray));
 });
 
 void test("a clone with the reader's working clone right inside it is never evicted", async (t) => {
@@ -1638,7 +1674,7 @@ void test("what looks like a leftover among the reader's files is not reaped", (
   const own = join(cache, "repos", "octo", "own");
   mkdirSync(join(own, ".git"), { recursive: true });
   const kept = makeEvictingLeftover(cache, "octo/own", "x");
-  assert.deepEqual(reapEvicting(), []);
+  assert.deepEqual(reapEvicting(new Set()), []);
   assert.ok(existsSync(join(kept, "HEAD")));
   assert.equal(scanCache().totalBytes, sizeOfDir(own), "its bytes are the reader's clone's");
 });
