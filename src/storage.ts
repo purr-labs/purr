@@ -1179,9 +1179,10 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
   };
 
   /**
-   * The first user that knows this clone's host answers; one that fails is passed over. Null when
-   * none does, or when the clone is gone: a row is up to a minute old, and one that vanished must
-   * not cost the others.
+   * The first user that knows this clone's host answers. One that fails is passed over, so it costs
+   * the others nothing. With no others the failure is the answer: a row can't say that its history
+   * is unknown, and must not pass for a whole one. Null when none knows, or when the clone is
+   * gone: a row is up to a minute old, and one that vanished must not cost the others.
    */
   const cloneStateOf = async (dir: string, id: CloneId): Promise<ClonePayload | null> => {
     for (const user of users) {
@@ -1190,6 +1191,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
         if (state) return await state;
       } catch (error) {
         if (error instanceof RepoMissingError) return null;
+        if (users.size === 1) throw error;
         console.error(
           `purr: ${user.host} does not know the history of ${dir}: ${errorMessage(error)}`,
         );

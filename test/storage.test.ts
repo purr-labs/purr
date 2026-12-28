@@ -1421,6 +1421,29 @@ void test("a user that fails to describe a clone costs the others nothing", asyn
   assert.match(errors.join("\n"), /ghe\.example.*no answer/);
 });
 
+void test("with one user, a clone whose history it cannot tell fails the answer", async (t) => {
+  useTempDirs(t);
+  makeIdleAt(clonePlaces({ host: "github.com", owner: "octo", repo: "smoke" }).usual);
+  const storage = createStorageJanitorScoped();
+  let broken = true;
+  storage.addUser({
+    host: "github.com",
+    protectedDirs: () => new Set(),
+    cloneState: (_dir, { owner, repo }) =>
+      broken
+        ? Promise.reject(new Error("git is broken"))
+        : Promise.resolve({ ...LARGE, repo: `${owner}/${repo}` }),
+  });
+  await assert.rejects(storage.payload(), /git is broken/, "not shown as whole");
+  broken = false;
+  const { repos } = await storage.payload();
+  assert.deepEqual(
+    repos.map((row) => row.history),
+    ["large"],
+    "the next answer is a new one",
+  );
+});
+
 void test("the first user that knows a clone's host answers for its history", async (t) => {
   useTempDirs(t);
   const smoke: CloneId = { host: "github.com", owner: "octo", repo: "smoke" };
@@ -1824,9 +1847,7 @@ void test("a clone that vanished after the inventory was read leaves the answer 
     },
   });
   const errors = captureErrors(t);
-  await storage.payload();
-  assert.match(errors.join("\n"), /git is broken/, "any other failure is reported");
-  errors.length = 0;
+  await assert.rejects(storage.payload(), /git is broken/, "any other failure is reported");
   for (const dir of [own, other]) rmSync(dir, { recursive: true });
   assert.deepEqual(
     new Map((await storage.payload()).repos.map((row) => [row.repo, row.history])),
