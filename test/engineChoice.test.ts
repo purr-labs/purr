@@ -4,6 +4,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:net";
 import {
   CLIENT_OUTDATED,
   prApiPath,
@@ -27,6 +28,7 @@ import {
   type PurrServer,
   type TopLayerOptions,
 } from "../src/server.ts";
+import { EventBroker, getActiveBrokers } from "../src/events.ts";
 import { servedHosts } from "../src/hostAnswers.ts";
 import { createStorageJanitor } from "../src/storage.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
@@ -34,6 +36,7 @@ import { fetchWithoutClient } from "./helpers/currentClient.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./helpers/fakeGitHub.ts";
 import { eventually } from "./helpers/multiAccountServer.ts";
+import { LOCAL_TEST_COLUMN } from "./helpers/localProvider.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const DOTCOM = "github.com";
@@ -429,6 +432,58 @@ void test("where one engine cannot be made, none is left running", async (t) => 
     assert.ok(disposed.callCount() > 0, "and what it held is let go");
     disposed.resetCalls();
   }
+});
+
+void test("a start that fails ends the event broker it made, and nothing it was given", async (t) => {
+  ownDirectories(t);
+  const taken = createServer();
+  await new Promise<void>((resolve) => taken.listen(0, "127.0.0.1", () => resolve()));
+  t.after(() => taken.close());
+  const address = taken.address();
+  assert.ok(address !== null && typeof address === "object");
+  const { port } = address;
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
+  t.after(() => storage.dispose());
+  const { gh, options } = engineOn(t, DOTCOM, []);
+  const deepen = createDeepener({ github: gh.github, scope: createDisposerScope() });
+  const given = [
+    t.mock.method(gh.scope, "dispose"),
+    t.mock.method(deepen, "stopAll"),
+    t.mock.method(storage, "dispose"),
+  ];
+  const brokers = getActiveBrokers().size;
+  const broker = new EventBroker();
+  t.after(() => broker.close());
+  const start = (top: Partial<TopLayerOptions>, engine: Partial<EngineOptions> = {}) =>
+    startServerWith({ open: false, storage, ...top, engines: [{ ...options, deepen, ...engine }] });
+
+  const other = engineOn(t, DOTCOM, []).options.identities;
+  await assert.rejects(start({}, { identities: other }), /identity contexts must be built/);
+  assert.equal(getActiveBrokers().size, brokers + 1, "before the engines are made");
+  // What a provider keeps for its server is in the server's own scope.
+  const ended = t.mock.fn();
+  const providers: TopLayerOptions["providers"] = new Map([
+    [
+      "local",
+      {
+        capabilities: LOCAL_TEST_COLUMN,
+        lookup: async () => null,
+        dependencyInsight: (scope) => {
+          scope.add(ended);
+          return { insight: () => assert.fail("asked"), screen: () => assert.fail("asked") };
+        },
+      },
+    ],
+  ]);
+  await assert.rejects(start({ port, providers }), /EADDRINUSE|in use/);
+  assert.equal(getActiveBrokers().size, brokers + 1, "after they are");
+  assert.equal(ended.mock.callCount(), 1);
+  await assert.rejects(start({ port, eventBroker: broker }), /EADDRINUSE|in use/);
+  assert.ok(getActiveBrokers().has(broker), "one it was given goes on");
+  assert.deepEqual(
+    given.map(({ mock }) => mock.callCount()),
+    [0, 0, 0],
+  );
 });
 
 void test("where engines cannot be made, all that were are ended, and the first reason is given", async (t) => {
