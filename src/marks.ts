@@ -26,6 +26,7 @@ import {
   type RelationTarget,
 } from "./incarnations.ts";
 import * as review from "./review.ts";
+import { recordReadIncomplete } from "./readCollector.ts";
 import { shownDiffFiles } from "./shownDiff.ts";
 import { diffEntryFor, overlayFilesOf } from "./whitespace.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
@@ -783,6 +784,34 @@ const updateMarksSync = (
 /** A line map's key in a write's prefetched set. */
 const pairKey = (from: string, to: string): string => `${from}\x1f${to}`;
 
+/**
+ * The session's line maps for one read that may want a pair many times. What git gives no answer
+ * for is asked once, so all of its lines are read alike, and leaves the read incomplete.
+ */
+export const lineMapReader = (
+  session: Session,
+): {
+  of: (from: string, to: string, path?: string) => git.BlobLineMap | Promise<git.BlobLineMap>;
+  isComplete: () => boolean;
+} => {
+  const unread = new Map<string, git.BlobLineMap>();
+  return {
+    of: (from, to, path) => {
+      const held = peekBlobLineMap(session, from, to, path);
+      if (held) return held;
+      const key = `${from}\x1f${to}\x1f${path ?? ""}`;
+      return (
+        unread.get(key) ??
+        getBlobLineMap(session, from, to, path).then((map) => {
+          if (map.unread) unread.set(key, map);
+          return map;
+        })
+      );
+    },
+    isComplete: () => unread.size === 0,
+  };
+};
+
 export const updateMarksForBlobPair = async (
   state: ReviewState,
   args: Parameters<typeof updateMarksSync>[1],
@@ -1357,11 +1386,20 @@ export const projectMarks = async (
   commitOrRange: ScopeArg,
   mode: WhitespaceMode,
   options?: ProjectMarksOptions,
-): Promise<Map<string, ProjectedFile>> => {
+): Promise<Map<string, ProjectedFile>> =>
+  (await readProjection(session, commitOrRange, mode, options)).files;
+
+/** `projectMarks`, saying whether git answered all it was asked: without that, lines may be missing. */
+export const readProjection = async (
+  session: Session,
+  commitOrRange: ScopeArg,
+  mode: WhitespaceMode,
+  options?: ProjectMarksOptions,
+): Promise<{ files: Map<string, ProjectedFile>; complete: boolean }> => {
   const marksRef = session.state.marks;
   const marks = marksRef ?? [];
   if (marks.length === 0) {
-    return new Map();
+    return { files: new Map(), complete: true };
   }
 
   const cacheable = !options?.diffFiles && !options?.lineMapFn && !options?.incarnations;
@@ -1379,7 +1417,7 @@ export const projectMarks = async (
       cached.marksRef === session.state.marks &&
       (cached.historyGeneration ?? cached.generation) === gen
     ) {
-      return cached.result;
+      return { files: cached.result, complete: true };
     }
   }
 
@@ -1391,6 +1429,8 @@ export const projectMarks = async (
   const inc = options?.incarnations ?? (await sessionIncarnations(session));
 
   const result = new Map<string, ProjectedFile>();
+
+  const lineMaps = lineMapReader(session);
 
   /**
    * The line map from a record's blob to the target's: none needed for the
@@ -1405,10 +1445,7 @@ export const projectMarks = async (
     if (markBlob === targetBlob) return SAME_LINE_MAP;
     if (markBlob === ABSENT_BLOB || targetBlob === ABSENT_BLOB) return null;
     if (options?.lineMapFn) return options.lineMapFn(markBlob, targetBlob);
-    return (
-      peekBlobLineMap(session, markBlob, targetBlob, path) ??
-      getBlobLineMap(session, markBlob, targetBlob, path)
-    );
+    return lineMaps.of(markBlob, targetBlob, path);
   };
 
   /** Adds `range`'s lines that land on `changed` in the target blob, owned by `owner`. */
@@ -1463,18 +1500,21 @@ export const projectMarks = async (
     }
   }
 
-  // A projection over a load that was not cached (a failed lookup) is not
-  // cached either, so the next read retries instead of keeping its gaps. It
-  // is keyed by the marks it read: a write that landed while it ran makes
-  // the entry miss rather than serve a stale projection as current.
-  if (cacheable && load.cached && cache && historyGeneration(session) === gen) {
+  // A projection over a load that was not cached, or over versions git could
+  // not compare (a failed lookup), is not cached either, so the next read
+  // retries instead of keeping its gaps. It is keyed by the marks it read: a
+  // write that landed while it ran makes the entry miss rather than serve a
+  // stale projection as current.
+  const complete = load.cached && lineMaps.isComplete();
+  if (!complete) recordReadIncomplete();
+  if (cacheable && complete && cache && historyGeneration(session) === gen) {
     cache.put(session, scopeKey, {
       kind: "ok",
       value: { marksRef, historyGeneration: gen, generation: gen, result },
     });
   }
 
-  return result;
+  return { files: result, complete };
 };
 
 /** One side of a projection as sorted lines and each line's sorted owners, in parallel. */

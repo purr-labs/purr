@@ -2941,10 +2941,26 @@ const lineMapFromBlobDiff = (text: string, forcedText: boolean): LineMapPayload 
  * closed on any remaining "no hunks" output rather than mapping every line to
  * itself.
  */
-/** A line map of two blobs, which says when it is `absent` because git gave no answer. */
+/**
+ * A line map of two blobs, which says when it is `absent` because git gave no answer (a version
+ * missing from the clone is one).
+ */
 export interface BlobLineMap extends LineMapPayload {
   unread?: true;
 }
+
+/** Whether git says that the clone lacks one of `oids`; false when it cannot say. */
+const areAnyGone = async (oids: readonly string[], dir?: string): Promise<boolean> => {
+  try {
+    const { status, stdout } = await runGit(
+      inDir(dir, ["cat-file", "--batch-check=%(objectname)"]),
+      `${oids.join("\n")}\n`,
+    );
+    return status === 0 && / missing$/m.test(stdout);
+  } catch {
+    return false;
+  }
+};
 
 /**
  * How lines between two blobs correspond to each other: identical blobs
@@ -2959,7 +2975,11 @@ export const lineMapBlobs = async (
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
   const text = await gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)));
-  if (text === null) return { status: "absent", hunks: [], unread: true };
+  if (text === null) {
+    // A version the clone does not have is an answer: asking again gives no other.
+    const isGone = await areAnyGone([fromBlob, toBlob], dir);
+    return { status: "absent", hunks: [], ...(isGone ? {} : { unread: true as const }) };
+  }
   return lineMapFromBlobDiff(text, forcedText);
 };
 

@@ -4,10 +4,10 @@ import { execFileSync } from "node:child_process";
 import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { writeStateFile } from "./helpers/stateFile.ts";
-import { coverageCounts, scopeCoverage, type FileCoverage } from "../src/coverage.ts";
+import { coverageCounts, readCoverage, scopeCoverage, type FileCoverage } from "../src/coverage.ts";
 import { mapLine, mapRange, projectMarks, scopeDiffFiles, scopeKeyOf } from "../src/marks.ts";
 import { blobAt, commitFile, initRepo, sessionFor } from "./helpers/prServer.ts";
-import { flakyCatFile } from "./helpers/flakyGit.ts";
+import { flakyCatFile, flakyLineMap } from "./helpers/flakyGit.ts";
 import { load, type ReviewState } from "../src/state.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import type { DiffFile } from "@purr/api-types";
@@ -44,6 +44,64 @@ void test("checking in a commit view covers that commit's lines only, not inheri
     outstanding: 0,
     reviewed: false,
   });
+});
+
+void test("coverage read while git could not compare two versions is read again", async (t) => {
+  const root = initRepo(t, "purr-cov-unread-map-");
+  const base = commitFile(root, "a.ts", "a\nb\n", "base");
+  const c1 = commitFile(root, "a.ts", "a\n1\n2\n3\n4\nb\n", "c1");
+  const c2 = commitFile(root, "a.ts", "a\n1\n2\n3\n4\nnew\nb\n", "c2");
+  const state = empty();
+  for (const line of [2, 3, 4, 5]) {
+    state.marks.push({
+      id: `m${line}`,
+      oldBlob: base.blob,
+      newBlob: c1.blob,
+      oldRange: null,
+      newRange: [line, line],
+      markedAt: c1.oid,
+      path: "a.ts",
+      context: "",
+      identityAt: c1.oid,
+    });
+  }
+  const session = sessionFor(root, [base.oid, c1.oid, c2.oid], state);
+  const covered = async (): Promise<number[]> => [
+    ...(await projectMarks(session, "head", "shown")).get("a.ts")!.newLines,
+  ];
+  const gits = flakyLineMap(t);
+  gits.fail();
+  assert.deepEqual(await covered(), []);
+  assert.equal(gits.failures(), 1, "one try for the pair, whatever the marks on it");
+  assert.equal((await scopeCoverage(session, "head", "shown")).get("a.ts")?.covered, 0);
+  gits.heal();
+  assert.deepEqual(await covered(), [2, 3, 4, 5]);
+  assert.equal((await scopeCoverage(session, "head", "shown")).get("a.ts")?.covered, 4);
+});
+
+void test("a reviewed version that is not in the clone any more is not asked for again", async (t) => {
+  const root = initRepo(t, "purr-cov-gone-blob-");
+  const base = commitFile(root, "a.ts", "a\n", "base");
+  const c1 = commitFile(root, "a.ts", "a\nb\n", "c1");
+  const state = empty();
+  state.marks.push({
+    id: "m",
+    oldBlob: base.blob,
+    newBlob: "1".repeat(40),
+    oldRange: null,
+    newRange: [2, 2],
+    markedAt: c1.oid,
+    path: "a.ts",
+    context: "",
+    identityAt: c1.oid,
+  });
+  const session = sessionFor(root, [base.oid, c1.oid], state);
+  const read = await readCoverage(session, "head", "shown");
+  assert.equal(read.coverage.get("a.ts")?.covered, 0);
+  assert.equal(read.diffRead, true);
+  const gits = flakyLineMap(t, { proveUnused: true });
+  gits.fail();
+  assert.equal((await readCoverage(session, "head", "shown")).coverage, read.coverage);
 });
 
 void test("a line-less change is reviewed only by an ack with an equal ChangeIdentity", async (t) => {

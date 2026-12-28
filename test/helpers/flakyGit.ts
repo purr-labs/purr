@@ -95,5 +95,5 @@ export const flakyCatFile = (t: TestContext): FlakyGit => flakyGit(t, "cat-file"
 export const flakyBlobRead = (t: TestContext): FlakyGit => flakyGit(t, "cat-file", "blob");
 
 /** `flakyGit` failing the diff of two blobs that a line map is read from. */
-export const flakyLineMap = (t: TestContext): FlakyGit =>
-  flakyGit(t, "diff", undefined, { glob: "diff*-U0*" });
+export const flakyLineMap = (t: TestContext, options?: FlakyGitOptions): FlakyGit =>
+  flakyGit(t, "diff", undefined, { ...options, glob: "diff*-U0*" });

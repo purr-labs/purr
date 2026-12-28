@@ -144,8 +144,8 @@ export const scopeTally = (
 /**
  * Coverage from the review records (marks, acks) alone, and in All changes
  * the signal's standing lines (`signal`, null elsewhere). `cacheable` is
- * false when the scope diff behind it was not cached (a failed lookup), so
- * the answer is recomputed rather than kept.
+ * false when git failed to give the scope diff behind it, or to compare two
+ * versions of a file, so the answer is recomputed rather than kept.
  */
 const recordCoverage = async (
   session: Session,
@@ -167,7 +167,8 @@ const recordCoverage = async (
   const revs = await marks.scopeRevs(session, scope);
   const { files, cached } = await marks.scopeDiffLoad(session, revs, mode);
   const claimed = claimedPaths(files);
-  const projected = markList.length > 0 ? await marks.projectMarks(session, scope, mode) : null;
+  const projection = markList.length > 0 ? await marks.readProjection(session, scope, mode) : null;
+  const projected = projection?.files;
   let inc: Incarnations | null = null;
 
   for (const file of files) {
@@ -213,7 +214,7 @@ const recordCoverage = async (
       ...(renamed ? { renamed: true } : {}),
     });
   }
-  return { result: out, cacheable: cached };
+  return { result: out, cacheable: cached && (projection?.complete ?? true) };
 };
 
 /** Whether some ack reviews a line-less file: an equal ChangeIdentity on the same file. */

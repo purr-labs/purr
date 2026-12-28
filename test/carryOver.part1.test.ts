@@ -26,7 +26,7 @@ import { applyCarryOver, applyReviewWrite, undoReviewWrite } from "../src/review
 import { resetForTests as resetUndo } from "../src/reviewUndo.ts";
 import { ABSENT_BLOB, type CarryOverLogEntry, type ReviewState } from "../src/state.ts";
 
-import { flakyGit } from "./helpers/flakyGit.ts";
+import { flakyGit, flakyLineMap } from "./helpers/flakyGit.ts";
 import { blobAt, initRepo, sessionFor } from "./helpers/prServer.ts";
 import { commitTree, type Commit } from "./helpers/reviewScenario.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -705,6 +705,19 @@ const rebasedOntoChange = async (
   );
   return { next: sessionFor(root, [base2, c1b], state), c1b };
 };
+
+void test("reviewed lines whose versions git could not compare stay stranded, and are carried later", async (t) => {
+  const { next } = await rebasedOntoChange(t, "purr-carry-unread-map-");
+  const stranded = markOn(next, "a.ts");
+  const gits = flakyLineMap(t);
+  gits.fail();
+  const { plan } = await carry(next);
+  assert.equal(plan.incomplete, true);
+  assert.deepEqual(markOn(next, "a.ts"), stranded, "left stranded");
+  gits.heal();
+  await carry(next);
+  assert.deepEqual(await covered(next, "head", "a.ts"), [7, 8]);
+});
 
 void test("a carry-over reports each file whose All-changes verdict flipped", async (t) => {
   const root = setup(t, "purr-carry-viewed-");

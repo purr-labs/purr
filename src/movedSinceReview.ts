@@ -4,7 +4,7 @@ import * as git from "./git.ts";
 import { historyGeneration } from "./historyGeneration.ts";
 import { fileIncarnation, recordIdentity, sessionIncarnations } from "./incarnations.ts";
 import {
-  getBlobLineMap,
+  lineMapReader,
   mergeIntervals,
   scopeDiffLoad,
   scopeRevs,
@@ -165,6 +165,7 @@ export const movedSinceReview = async (
 
   // Identify anchor revisions with lost reviewed intervals
   const anchorsWithLoss = new Set<string>();
+  const lineMaps = lineMapReader(session);
   for (const m of candidateMarks) {
     const id = recordIdentity(inc, m);
     if (id === null) continue; // Identity unavailable -> unknown, contributes nothing
@@ -181,7 +182,7 @@ export const movedSinceReview = async (
       // Identical post-image at head -> unchanged, nothing lost
       lost = [];
     } else {
-      const map = await getBlobLineMap(session, m.newBlob, H, headPath);
+      const map = await lineMaps.of(m.newBlob, H, headPath);
       if (map.status === "mapped") {
         lost = unmappedIntervals(map.hunks, m.newRange!);
       } else if (map.status === "same") {
@@ -197,8 +198,9 @@ export const movedSinceReview = async (
     }
   }
 
+  const allCompared = lineMaps.isComplete();
   if (anchorsWithLoss.size === 0) {
-    return { moves: [], pending: false, incomplete: false };
+    return { moves: [], pending: false, incomplete: !allCompared };
   }
 
   // Sort anchors newest R first (descending rank in session.pr.commits)
@@ -206,7 +208,7 @@ export const movedSinceReview = async (
     (a, b) => (rankOf.get(b) ?? 0) - (rankOf.get(a) ?? 0),
   );
 
-  let incomplete = false;
+  let incomplete = !allCompared;
   let selectedAnchors = sortedAnchors;
   if (sortedAnchors.length > 4) {
     incomplete = true;
@@ -396,8 +398,9 @@ export const movedSinceReview = async (
     incomplete,
   };
 
-  // Without the All changes diff the moves lack their changed lines: the next read tries again.
-  if (!headDiffRead) return payload;
+  // Without the All changes diff the moves lack their changed lines, and without all versions
+  // compared, some may be missing: the next read tries again.
+  if (!headDiffRead || !allCompared) return payload;
   caches.payloadCache.put(session, {
     kind: "ok",
     value: {
