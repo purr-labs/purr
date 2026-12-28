@@ -1,7 +1,9 @@
 // The server sidecar's lifecycle: spawn, watch, restart, stop.
 //
-// The server is the official Bun binary (`externalBin`, placed next to this
-// executable) running the bundled `server/desktopMain.mjs` resource. Named
+// The server is `purr-helper` (`externalBin`, placed next to this executable):
+// the official Bun build compiled around a small loader, with Bun's
+// command-line tools trimmed away (`bin/purr-helper.ts`), running the bundled
+// `server/desktopMain.mjs` resource. Named
 // `purr-helper`, the usual "<app> Helper" name for an app's background
 // process, because macOS shows it by that name (in the keychain's access
 // prompt, for one). Not `bun`: on Linux the .deb installs it as
@@ -22,7 +24,6 @@
 // period to stop its background `git fetch` children before it exits.
 
 use std::collections::VecDeque;
-use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
@@ -52,10 +53,11 @@ const STDERR_TAIL_BYTES: usize = 64 * 1024;
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 /// Environment variables that make Bun load code or configuration the bundle
-/// did not ship. `BUN_OPTIONS` is parsed like extra command-line arguments, so
-/// `--preload=x` in it bypasses `--no-env-file` and `--config=`;
-/// `BUN_INSPECT_PRELOAD` runs a script before the entry point; `BUN_INSPECT` and
-/// `BUN_INSPECT_CONNECT_TO` open or join a debugger session.
+/// did not ship. `BUN_OPTIONS` is parsed like extra command-line arguments,
+/// even by a compiled Bun such as `purr-helper`, so `--preload=x` in it runs a
+/// script the app never shipped; `BUN_INSPECT_PRELOAD` runs a script before the
+/// entry point; `BUN_INSPECT` and `BUN_INSPECT_CONNECT_TO` open or join a
+/// debugger session.
 const REMOVED_ENV: [&str; 4] = [
     "BUN_OPTIONS",
     "BUN_INSPECT_PRELOAD",
@@ -276,22 +278,16 @@ fn spawn(app: &AppHandle) -> Result<Child, String> {
         .map_err(|err| format!("{}: {err}", runtime.display()))
 }
 
-/// The server's command line and environment. Bun reads `./bunfig.toml` (its
-/// `preload` scripts included) and `./.env` from the current directory, and a
-/// terminal launch can sit in any repo. So: no .env, the bundle's own empty
-/// bunfig, the bundle's directory as the cwd (never the launch directory), and
-/// none of the environment variables that inject code or configuration.
+/// The server's command line and environment. `purr-helper` reads no
+/// `bunfig.toml` or `.env` and has the system CA store on, all fixed when it is
+/// built (`compileHelper` in scripts/build-desktop-sidecar.ts), so the command
+/// line is just the entry. The working directory is the bundle's, never the
+/// launch directory (a terminal launch can sit in any repo), and none of the
+/// environment variables that inject code or configuration reach it.
 fn server_command(runtime: &Path, server_dir: &Path) -> Command {
-    // `--config=<path>` needs the `=`: `--config <path>` is silently ignored by
-    // Bun (it then loads the cwd's bunfig.toml as if no config were given).
-    let mut config = OsString::from("--config=");
-    config.push(server_dir.join("bunfig.toml"));
     let mut command = Command::new(runtime);
     command
         .current_dir(server_dir)
-        .arg("--no-env-file")
-        .arg(config)
-        .arg("--use-system-ca")
         .arg(server_dir.join("desktopMain.mjs"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -780,32 +776,7 @@ mod tests {
             );
         }
         let args: Vec<_> = command.get_args().collect();
-        assert_eq!(
-            args,
-            [
-                "--no-env-file",
-                "--config=/app/server/bunfig.toml",
-                "--use-system-ca",
-                "/app/server/desktopMain.mjs"
-            ]
-        );
+        assert_eq!(args, ["/app/server/desktopMain.mjs"]);
         assert_eq!(command.get_current_dir(), Some(Path::new("/app/server")));
-    }
-
-    #[test]
-    fn the_server_command_includes_use_system_ca_before_script() {
-        let command = server_command(Path::new("/app/purr-helper"), Path::new("/app/server"));
-        let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
-        let ca_pos = args.iter().position(|&a| a == "--use-system-ca");
-        let script_pos = args
-            .iter()
-            .position(|&a| a == "/app/server/desktopMain.mjs");
-        assert!(ca_pos.is_some(), "--use-system-ca must be in argv");
-        assert!(script_pos.is_some(), "desktopMain.mjs must be in argv");
-        assert_eq!(
-            ca_pos.unwrap() + 1,
-            script_pos.unwrap(),
-            "--use-system-ca must be immediately before desktopMain.mjs"
-        );
     }
 }

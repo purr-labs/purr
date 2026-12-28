@@ -213,8 +213,13 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           TARGET: ${{ matrix.target }}
           BUNDLE: ${{ matrix.bundle }}
+          # linuxdeploy strips every binary it bundles, and `strip` refuses the
+          # compiled purr-helper (it exits 1, so the AppImage fails). The shell is
+          # stripped by Cargo and the official Bun ships stripped; see
+          # compileHelper in scripts/build-desktop-sidecar.ts.
+          NO_STRIP: "1"
         run: >-
-          bunx --bun tauri build --target "$TARGET" --bundles "$BUNDLE"
+          bunx --bun tauri build --verbose --target "$TARGET" --bundles "$BUNDLE"
           --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --profile dist
 
       - name: Package the release assets

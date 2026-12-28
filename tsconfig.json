@@ -22,6 +22,7 @@
   "exclude": [
     "test/compileInclude.test.ts",
     "test/desktopBundle.test.ts",
+    "test/purrHelper.test.ts",
     "test/sidecarUnzip.test.ts",
     "test/siteWorker.test.ts",
     "test/thirdPartyNotices.test.ts"
