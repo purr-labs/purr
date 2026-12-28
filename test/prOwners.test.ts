@@ -302,6 +302,48 @@ void test("closeAll waits for every PR, also when one cannot be let go", async (
   );
 });
 
+void test("a PR that can't be let go stays among its own host's being released", async (t) => {
+  withStateDir(t);
+  const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
+  const github = owners.forHost("github.com");
+  const ghe = owners.forHost("ghe.example.com");
+  for (const host of [github, ghe]) await host.acquire("o/r", 1);
+  assert.deepEqual(github.releasing(), []);
+  const owner = store.ownerFileFor("o/r", 1, "github.com");
+  rmSync(owner);
+  mkdirSync(owner);
+  const ref = { owner: "o", repo: "r", number: 1 };
+
+  const stuck = github.release(ref);
+  assert.deepEqual(github.releasing(), [ref]);
+  await assert.rejects(stuck);
+  assert.deepEqual(github.releasing(), [ref]);
+  assert.deepEqual(ghe.releasing(), []);
+  await ghe.release(ref);
+  assert.deepEqual(ghe.releasing(), []);
+});
+
+void test("a PR that can't be let go takes its slot, and stops no other host's PR from opening", async (t) => {
+  withStateDir(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const owners = createPrOwners({ budget: 2, tryLock: fakeLocks().tryLock });
+  const github = owners.forHost("github.com");
+  await owners.forHost("ghe.example.com").acquire("o/r", 1);
+  await github.acquire("o/r", 1);
+  const owner = store.ownerFileFor("o/r", 1, "ghe.example.com");
+  rmSync(owner);
+  mkdirSync(owner);
+
+  for (const number of [2, 3]) {
+    await github.acquire("o/r", number);
+    assert.deepEqual(owners.held(), ["o/r#1", `o/r#${number}`]);
+  }
+  assert.deepEqual(
+    logged.mock.calls.map(({ arguments: [line] }): unknown => line),
+    ["purr: releasing o/r#1 failed"],
+  );
+});
+
 void test("a presence update renews the leases of a window whose stream is not open", (t) => {
   withStateDir(t);
   let clock = 0;
@@ -503,4 +545,58 @@ void test("two hosts share one budget: the oldest idle PR goes, whichever host i
   assert.equal(ghe.get("o/r", 1), undefined, "then the other host's");
   assert.ok(ghe.get("o/r", 2));
   assert.equal(owners.held().length, 2);
+});
+
+void test("with every PR stuck, an open is refused at once, on either host", async (t) => {
+  withStateDir(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const owners = createPrOwners({ budget: 2, tryLock: fakeLocks().tryLock });
+  const hosts = ["github.com", GHE];
+  for (const host of hosts) {
+    await owners.forHost(host).acquire("o/r", 1);
+    const owner = store.ownerFileFor("o/r", 1, host);
+    rmSync(owner);
+    mkdirSync(owner);
+  }
+  const lines = (): unknown[] => logged.mock.calls.map(({ arguments: [line] }) => line);
+  const failed = ["purr: releasing o/r#1 failed", "purr: releasing o/r#1 failed"];
+  // The first open tries to let both go; the later ones ask nothing of either again.
+  for (const host of [...hosts, ...hosts]) {
+    await assert.rejects(owners.forHost(host).acquire("o/r", 2), OwnerBudgetError);
+    assert.deepEqual(lines(), failed);
+  }
+  assert.deepEqual(owners.held(), ["o/r#1", "o/r#1"]);
+});
+
+void test("opens racing on two hosts at the budget never hold more than it", async (t) => {
+  withStateDir(t);
+  const locks = fakeLocks();
+  let most = 0;
+  const owners = createPrOwners({
+    budget: 2,
+    tryLock: async (path) => {
+      const lock = await locks.tryLock(path);
+      most = Math.max(most, locks.taken.size);
+      return lock;
+    },
+  });
+  const views = [owners.forHost("github.com"), owners.forHost(GHE)];
+  const race = async (number: number) =>
+    await Promise.allSettled(views.map((view) => view.acquire("o/r", number)));
+  const served = (results: readonly PromiseSettledResult<unknown>[]): boolean[] =>
+    results.map(({ status }) => status === "fulfilled");
+
+  assert.deepEqual(served(await race(1)), [true, true]);
+  assert.deepEqual(served(await race(2)), [true, true], "both idle PRs make room");
+  // One of the two is in use now, which leaves one slot: whoever finds none is told so.
+  const inUse = views[0]!.get("o/r", 2)?.admit();
+  assert.ok(inUse);
+  const results = await race(3);
+  assert.ok(served(results).includes(true));
+  for (const result of results) {
+    if (result.status === "rejected") assert.ok(result.reason instanceof OwnerBudgetError);
+  }
+  assert.equal(owners.held().length, 2);
+  assert.equal(most, 2);
+  inUse();
 });

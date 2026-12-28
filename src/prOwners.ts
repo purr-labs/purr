@@ -62,6 +62,16 @@ export class OwnerBudgetError extends Error {
   readonly code = "owner_budget";
 }
 
+/**
+ * A PR can't be let go (`cause`): its lock stays held until the process ends, and it can't be
+ * acquired again before that.
+ */
+export class ReleaseFailedError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 export interface PrOwnersOptions {
   /** How many PR locks the process holds at most. */
   budget?: number;
@@ -98,8 +108,10 @@ export interface HostOwners {
   leased(ref: PrRef): boolean;
   /** Whether this process holds the PR's lock now (closing included). */
   holds(ref: PrRef): boolean;
-  /** Releases the PR, as `PrOwners.release`. */
+  /** Releases the PR, as `PrOwners.release`: it rejects with `ReleaseFailedError` alone. */
   release(ref: PrRef): Promise<void>;
+  /** This host's PRs being released, with those whose release failed: their locks are still held. */
+  releasing(): PrRef[];
   /** `PrOwners.onAcquire`, for this host's PRs. */
   onAcquire(listener: (ledger: Ledger, ref: PrRef) => void): () => void;
   /** `PrOwners.onRelease`, for this host's PRs. */
@@ -250,6 +262,8 @@ interface Held {
   files: ChangeFiles;
   /** Set once a release started; resolves when the lock is closed. */
   releasing?: Promise<void>;
+  /** Its release failed: the lock stays held, and its slot taken, until the process ends. */
+  stuck?: boolean;
 }
 
 interface Window {
@@ -336,18 +350,22 @@ export const createPrOwners = ({
     const entry = held.get(key);
     if (!entry) return Promise.resolve();
     entry.releasing ??= (async () => {
-      await entry.ledger.close();
       try {
-        onRelease?.(entry.ledger, entry.change);
-        for (const listener of releaseListeners) listener(entry.ledger, entry.change);
-        clearTransactions(entry.ledger.key);
-      } catch (error) {
-        console.error(`purr: releasing ${entry.ledger.name} failed`, error);
-      } finally {
+        await entry.ledger.close();
+        try {
+          onRelease?.(entry.ledger, entry.change);
+          for (const listener of releaseListeners) listener(entry.ledger, entry.change);
+          clearTransactions(entry.ledger.key);
+        } catch (error) {
+          console.error(`purr: releasing ${entry.ledger.name} failed`, error);
+        }
         // The owner file goes first: once the lock is free it names nobody.
         rmSync(entry.files.owner, { force: true });
         entry.lock.close();
         held.delete(key);
+      } catch (error) {
+        entry.stuck = true;
+        throw new ReleaseFailedError(error);
       }
     })();
     return entry.releasing;
@@ -363,11 +381,14 @@ export const createPrOwners = ({
    * idle, unleased PRs until the held locks not being released, the slots
    * already taken and this one fit the budget, then waits until the locks
    * still closing have closed, so the process never holds more than
-   * `budget`. Throws OwnerBudgetError when nothing idle can make room.
+   * `budget`. One that can't be let go keeps its slot, and the next idle one
+   * goes. Throws OwnerBudgetError when nothing idle can make room.
    */
   const takeSlot = async (): Promise<void> => {
     for (;;) {
-      const releasing = [...held.values()].flatMap((h) => (h.releasing ? [h.releasing] : []));
+      const releasing = [...held.values()].flatMap((h) =>
+        h.releasing && !h.stuck ? [h.releasing] : [],
+      );
       if (held.size - releasing.length + reserved + 1 > budget) {
         // A PR with a request running (a build included: the session
         // manager holds one while it builds) is in use, not idle.
@@ -379,14 +400,18 @@ export const createPrOwners = ({
             `purr has ${budget} PRs open across your purr windows; close a tab and try again`,
           );
         }
-        void release(victim[0]);
+        const [key, { change }] = victim;
+        void release(key).catch((error: unknown) => {
+          console.error(`purr: releasing ${changeName(change)} failed`, error);
+        });
         continue;
       }
       if (held.size + reserved + 1 <= budget) {
         reserved += 1;
         return;
       }
-      await Promise.race(releasing);
+      // One that fails is `stuck` now: the next turn passes over it.
+      await Promise.race(releasing).catch(() => {});
     }
   };
 
@@ -522,6 +547,10 @@ export const createPrOwners = ({
       leased: (ref) => leased(keyOf(ref)),
       holds: (ref) => held.has(keyOf(ref)),
       release: (ref) => release(keyOf(ref)),
+      releasing: () =>
+        [...held.values()].flatMap(({ change, releasing }) =>
+          releasing && change.kind === "github" && change.host === host ? [change.ref] : [],
+        ),
       onAcquire: (listener) =>
         addAcquireListener((ledger, _host, change) =>
           ifOurs(change, (ref) => listener(ledger, ref)),

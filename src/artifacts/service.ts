@@ -139,17 +139,19 @@ export const createArtifactService = (deps: {
   /**
    * The version number of `artifact`'s content; an unreadable history is "unknown" (null). An
    * account error (signed out, the account changed) is not an unreadable history: it fails the
-   * read, as it does every other read under that account.
+   * read, as it does every other read under that account. Kept for the PR it was read for: two
+   * hosts can hold one artifact to the last byte, each with a history of its own.
    */
   const versionOf = async (
     ops: ArtifactOps,
+    prKey: ChangeKey,
     artifact: ProviderArtifact,
     fingerprint: string,
     account: CacheAccount | undefined,
   ): Promise<number | null> => {
     try {
       const answer = await versions.get(
-        fingerprint,
+        `${prKey}|${fingerprint}`,
         async () => ({ kind: "ok", value: await resolveVersionNumber(ops, artifact) }),
         account === undefined ? undefined : { account },
       );
@@ -214,7 +216,7 @@ export const createArtifactService = (deps: {
       }
       // A fingerprint names one artifact's version: under another key it is not this one's.
       if (artifact === undefined || artifact.id !== key) throw new ArtifactVersionGoneError();
-      const version = await versionOf(ops, artifact, fingerprint, account);
+      const version = await versionOf(ops, prKey, artifact, fingerprint, account);
       const tooLarge = artifactBodyBytes(artifact) > MAX_ARTIFACT_BODY_BYTES;
       const head = { key, fingerprint, version, tooLarge };
       if (artifact.format === "markdown") {

@@ -67,7 +67,12 @@ import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
 import { GITHUB_PROVIDER, legacyKey, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
 import { identityKey, userIdOfKey } from "./providers/github/identityKeys.ts";
 import { NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
-import { OwnedElsewhereError, OwnerBudgetError, type PrOwners } from "./prOwners.ts";
+import {
+  OwnedElsewhereError,
+  OwnerBudgetError,
+  ReleaseFailedError,
+  type PrOwners,
+} from "./prOwners.ts";
 import type { ChangeServices } from "./changeServices.ts";
 import { noteIdRoute } from "./changeNotes.ts";
 import {
@@ -212,7 +217,7 @@ import {
 } from "./mergeService.ts";
 import * as store from "./state.ts";
 import { storageRoot, isManagedCloneDir } from "./hostStorage.ts";
-import { cloneDirFor } from "./cloneLayout.ts";
+import { cloneDirFor, clonePlaces } from "./cloneLayout.ts";
 import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
@@ -2847,6 +2852,10 @@ export const createEngine = async (
       new Set([
         ...(sessions.openDirs?.() ?? []),
         ...protectedCacheDirs(sessions, host),
+        // A PR's session goes before its lock does, and the lock stays when letting go of it fails.
+        ...hostOwners
+          .releasing()
+          .flatMap(({ owner, repo }) => Object.values(clonePlaces({ host, owner, repo }))),
         ...(deepen?.activeDirs() ?? []),
       ]),
     // The downloads run under this host's accounts, so only its clones are theirs to describe.
@@ -6000,7 +6009,7 @@ export const createEngine = async (
           if (adopted === "foreign") {
             throw new OutboxConflictError("cannot adopt entries that already have an owner");
           }
-          void runReplayFor(ctxOf(entry.session));
+          replayUnawaited(() => runReplayFor(ctxOf(entry.session)));
           return answerOutboxWrite(entry, ref, acknowledgeOutboxChange(entry, ref, true));
         }),
     },
@@ -6042,10 +6051,12 @@ export const createEngine = async (
             lease!.principal,
           );
           if (!requeued) throw new BadRequest("no matching outbox entries to requeue");
-          void runReplayFor(ctxOf(entry.session), {
-            repo: entry.session.repo,
-            number: entry.session.pr.number,
-          });
+          replayUnawaited(() =>
+            runReplayFor(ctxOf(entry.session), {
+              repo: entry.session.repo,
+              number: entry.session.pr.number,
+            }),
+          );
           return answerOutboxWrite(entry, ref, acknowledgeOutboxChange(entry, ref, true));
         }),
     },
@@ -7904,6 +7915,11 @@ export const createEngine = async (
       ) {
         return null;
       }
+      // Passed over: its comments stay queued, and the PRs after it are replayed all the same.
+      if (error instanceof ReleaseFailedError) {
+        console.error(`purr: replaying ${legacyKey(ref)}'s outbox failed`, error);
+        return null;
+      }
       throw error;
     } finally {
       const left = (replayClaims.get(key) ?? 1) - 1;
@@ -7923,8 +7939,19 @@ export const createEngine = async (
       // A tab that opened the PR meanwhile (a session, or one still building) keeps it.
       const opened = sessions.openRefs().some((other) => legacyKey(other) === legacyKey(ref));
       if (opened || ledger.admitted > 0 || hostOwners.leased(ref)) return;
-      void hostOwners.release(ref);
+      void hostOwners.release(ref).catch((error: unknown) => {
+        console.error(`purr: releasing ${legacyKey(ref)} failed`, error);
+      });
     };
+  };
+  /**
+   * Lets `replay` run with nobody waiting for it: what it fails with is logged with the host,
+   * since a rejection left to nobody ends the process, and every host's PRs with it.
+   */
+  const replayUnawaited = (replay: () => Promise<void>): void => {
+    void replay().catch((error: unknown) => {
+      console.error("purr: %s could not replay its queued comments", host, error);
+    });
   };
   const runReplayFor = async (ctx: IdentityContext, only?: { repo: string; number: number }) => {
     if (!connectivity.isOnline()) return;
@@ -8005,17 +8032,17 @@ export const createEngine = async (
     };
 
     triggerReplay = (ctx) => {
-      void runReplayFor(ctx);
+      replayUnawaited(() => runReplayFor(ctx));
     };
 
     unsubscribeReplay = connectivity.onTransition((online) => {
-      if (online) void runReplay();
+      if (online) replayUnawaited(runReplay);
     });
     // Entries left over from a previous run (the server was killed while
     // offline) replay on startup too — if GitHub is still unreachable, the
     // first dispatch fails, flips the tracker offline, and aborts cleanly.
     if (outbox.outboxCount(hostStateDir(), identities.signedIn) > 0) {
-      void runReplay();
+      replayUnawaited(runReplay);
     }
     if (reachRefresh) {
       // Last, once every hook it calls exists: it starts refreshing live contexts at once (and
@@ -8033,33 +8060,54 @@ export const createEngine = async (
     }
   };
 
-  const stop = (): void => {
-    poller.stop();
-    reachController?.dispose();
-    deviceFlow.dispose();
-    inFlightReviewRefreshes.clear();
+  /**
+   * Runs every one of `steps`, in order: what ends the engine is not left out because a step
+   * before it failed. The first failure is the caller's, once all have run; any other is logged.
+   */
+  const endAll = (steps: readonly (() => void)[]): void => {
+    const failures: unknown[] = [];
+    for (const step of steps) {
+      try {
+        step();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 0) return;
+    const [first, ...others] = failures;
+    for (const error of others) console.error("purr: %s could not end all it holds", host, error);
+    throw first;
   };
+  const stop = (): void =>
+    endAll([
+      () => poller.stop(),
+      () => reachController?.dispose(),
+      () => deviceFlow.dispose(),
+      () => inFlightReviewRefreshes.clear(),
+    ]);
   // Never leak debounced viewed-sync timers or stale cache maps past the server
   // they were started for (tests close and discard many servers over a run).
   const close = (): void => {
     if (closed) return;
     closed = true;
-    stop();
-    engineScope.dispose();
-    unsubscribeReplay();
-    lastCompletedFingerprints.clear();
-    rollupRefreshFailing.clear();
-    reviewRefreshFailing.clear();
-    dispatch.stop();
-    // Never leave a git child writing into a cache dir the NEXT purr instance's
-    // at-start sweep might rename out from under it (design §3.4.6). NOT the whole
-    // story on its own: the server's `close` does not fire while any request is still in
-    // flight, so `bin/purr.ts` calls `stopAll` on the signal itself, before this —
-    // see `installShutdownHandlers`. This still covers every OTHER way a
-    // server is stopped (a test's own close, an embedder's).
-    deepen?.stopAll();
-    unsubscribeShallowRefresh?.();
-    mergeOps.stop();
+    endAll([
+      stop,
+      () => engineScope.dispose(),
+      () => unsubscribeReplay(),
+      () => lastCompletedFingerprints.clear(),
+      () => rollupRefreshFailing.clear(),
+      () => reviewRefreshFailing.clear(),
+      () => dispatch.stop(),
+      // Never leave a git child writing into a cache dir the NEXT purr instance's
+      // at-start sweep might rename out from under it (design §3.4.6). NOT the whole
+      // story on its own: the server's `close` does not fire while any request is still in
+      // flight, so `bin/purr.ts` calls `stopAll` on the signal itself, before this —
+      // see `installShutdownHandlers`. This still covers every OTHER way a
+      // server is stopped (a test's own close, an embedder's).
+      () => deepen?.stopAll(),
+      () => unsubscribeShallowRefresh?.(),
+      () => mergeOps.stop(),
+    ]);
   };
 
   return {

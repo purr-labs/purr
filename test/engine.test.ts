@@ -4,6 +4,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { ClonePayload } from "@purr/api-types";
+import { createDeviceFlow } from "../src/account/deviceFlow.ts";
 import { createArtifactService } from "../src/artifacts/service.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { createChangeOperations } from "../src/changeOperations.ts";
@@ -170,6 +171,53 @@ void test("an engine that never started closes once, and leaves the other runnin
   await takeAndRelease(onGhe);
   assert.deepEqual(published, [changeKey(onGhe)]);
   assert.deepEqual([github.dropped, ghe.dropped], [["octo/smoke#1"], ["octo/smoke#1"]]);
+});
+
+void test("each step of an engine's close runs, also after one that keeps failing", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  ownDirectories(t);
+  const deepen = createDeepener({
+    github: fakeGitHub(t).github,
+    scope: createDisposerScope(),
+  });
+  let unfollowed = 0;
+  const onComplete = deepen.onComplete.bind(deepen);
+  t.mock.method(deepen, "onComplete", (listener: Parameters<typeof onComplete>[0]) => {
+    const stopFollowing = onComplete(listener);
+    return () => {
+      unfollowed += 1;
+      stopFollowing();
+    };
+  });
+  const signIn = createDeviceFlow({ account: fakeGitHub(t).account });
+  const signInEnds = t.mock.method(signIn, "dispose").mock;
+  const { engine, gh, pollerStops, mergeStops } = await engineFor(t, GHE, sharedServices(t), {
+    deepen,
+    deviceFlow: signIn,
+  });
+  const stillPolling = new Error("still polling");
+  const stillDownloading = new Error("still downloading");
+  pollerStops.mockImplementation(() => {
+    throw stillPolling;
+  });
+  const downloadStops = t.mock.method(deepen, "stopAll", () => {
+    throw stillDownloading;
+  }).mock;
+  const scopeEnds = t.mock.method(gh.scope, "dispose").mock;
+
+  assert.throws(() => engine.close(), stillPolling, "the first failure is the caller's");
+  assert.deepEqual(
+    [signInEnds, scopeEnds, downloadStops, mergeStops].map((step) => step.callCount()),
+    [1, 1, 1, 1],
+  );
+  assert.equal(unfollowed, 1);
+  assert.deepEqual(
+    logged.mock.calls.map(({ arguments: [, host, error] }) => [host, error]),
+    [[GHE, stillDownloading]],
+    "and any other is logged",
+  );
+  engine.close();
+  assert.equal(downloadStops.callCount(), 1, "a second close does nothing");
 });
 
 void test("stopping an engine ends its polling and leaves its merges to its close", async (t) => {

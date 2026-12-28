@@ -5,6 +5,7 @@ import {
   askEach,
   askGuarded,
   createHostRegistry,
+  endEach,
   servedHosts,
   type HostRegistry,
 } from "./hostAnswers.ts";
@@ -1187,13 +1188,13 @@ export const startServerWith = async ({
   const rawClose = server.close.bind(server);
   server.close = (callback?: (err?: Error) => void): Server => {
     eventBroker.close();
-    askEach(hosts, "stop", (engine) => engine.stop());
+    endEach(hosts, "stop", (engine) => engine.stop());
     void localChanges.close();
     // The PR locks go with the server, released before `callback` runs, so a
     // server started after it (a test's restart, another worktree) owns them.
     return rawClose((err) => {
       void owners.closeAll().finally(() => {
-        askEach(hosts, "let go of its clones", (engine) => engine.detach());
+        endEach(hosts, "let go of its clones", (engine) => engine.detach());
         callback?.(err);
       });
     });
@@ -1202,7 +1203,7 @@ export const startServerWith = async ({
   // Never leak debounced viewed-sync timers or stale cache maps past the server
   // they were started for (tests close and discard many servers over a run).
   server.on("close", () => {
-    askEach(hosts, "close", (engine) => engine.close());
+    endEach(hosts, "close", (engine) => engine.close());
     serverScope.dispose();
   });
   if (storage) server.on("close", () => storage.dispose());

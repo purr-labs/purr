@@ -9,11 +9,13 @@ import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { prApiPath, type BootPayload } from "@purr/api-types";
 
+import { createDisposerScope } from "../src/cache.ts";
 import { EventBroker } from "../src/events.ts";
 import { addEntry, loadOutbox } from "../src/outbox.ts";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
 import { pollerOf, startServer, type PurrServer, type StartServerOptions } from "../src/server.ts";
 import { ownerFileFor } from "../src/state.ts";
+import { createStorageJanitor } from "../src/storage.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./helpers/fakeGitHub.ts";
@@ -384,6 +386,43 @@ void test("a PR that cannot be let go does not keep a closing server from ending
     logged.mock.calls.some(
       ({ arguments: [line] }) => line === "purr: releasing octo/smoke#1 failed",
     ),
+  );
+});
+
+void test("closing the only host's server frees its locks, also when each step of its engine fails", async (t) => {
+  const stateDirectory = ownDirectories(t);
+  const { headOid } = seedPr1(t, stateDirectory);
+  const owners = createPrOwners();
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
+  const stuck = (): never => {
+    throw new Error("still in use");
+  };
+  const addUser = storage.addUser.bind(storage);
+  t.mock.method(storage, "addUser", (...[user]: Parameters<typeof addUser>) => {
+    const remove = addUser(user);
+    return () => {
+      remove();
+      stuck();
+    };
+  });
+  const storageEnds = t.mock.method(storage, "dispose").mock;
+  const { server, pr, close } = await start(t, githubWithPr1(t, headOid), { owners, storage });
+  const poller = pollerOf(server);
+  assert.ok(poller);
+  assert.equal((await fetch(`${pr}/session`)).status, 200);
+  const stop = poller.stop.bind(poller);
+  t.mock.method(poller, "stop", () => {
+    stop();
+    stuck();
+  });
+  const logged = t.mock.method(console, "error", () => {});
+
+  await close();
+  assert.deepEqual(owners.held(), []);
+  assert.equal(storageEnds.callCount(), 1, "what ends after the engine ends too");
+  assert.deepEqual(
+    logged.mock.calls.map(({ arguments: [line, host] }): unknown => [line, host]),
+    ["stop", "close", "let go of its clones"].map((what) => [`purr: %s could not ${what}`, HOST]),
   );
 });
 
