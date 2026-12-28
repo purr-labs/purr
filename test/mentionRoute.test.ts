@@ -11,7 +11,8 @@ import assert from "node:assert/strict";
 import { sessionChangeOf } from "./helpers/sessionChange.ts";
 
 import type { PrInfo } from "@purr/api-types";
-import { mentionParticipants, prInfo, reviewPayload } from "../src/server.ts";
+import { prInfo } from "../src/sessionPayload.ts";
+import { mentionParticipants, reviewPayload } from "../src/server.ts";
 import { normalizePullRequest } from "../src/github.ts";
 import { mapGhPullRequest } from "../src/prQueries.ts";
 import { rawPr, type RawPrInput } from "./helpers/rawPrFixture.ts";

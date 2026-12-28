@@ -7,7 +7,7 @@
 // to a raw answer, nested nodes included (stack layers, rows, aliases, timeline items), where
 // the answer is parsed: before anything derives from it (readiness, blockers, stack layers,
 // timeline items), caches it, or chooses a read or a target by it. Saved copies go through the
-// same function when they are loaded. Route refusals stay in `server.ts`.
+// same function when they are loaded. Route refusals are `admitRoute`'s.
 
 import type {
   ProviderCapabilities,

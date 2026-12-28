@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { tmpDir } from "./helpers/tmp.ts";
 import { sessionFor } from "./helpers/sinceScenarios.ts";
-import { ALL_SCOPE_PARAMS, ensureScopesForRequest } from "../src/server.ts";
+import { ALL_SCOPE_PARAMS, ensureScopesForRequest } from "../src/requestScopes.ts";
 import { diffFor, rangeView } from "../src/review.ts";
 import { resolvedScope } from "../src/scopeResolver.ts";
 

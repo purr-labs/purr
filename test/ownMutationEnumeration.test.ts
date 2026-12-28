@@ -19,8 +19,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseSync } from "oxc-parser";
+import { serverSources } from "./helpers/serverSources.ts";
 
-const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "server.ts");
 const MERGE_SERVICE = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "mergeService.ts");
 
 /**
@@ -152,15 +152,25 @@ const DELEGATES: ReadonlyMap<string, Delegate> = new Map([
   ["POST merge/update-branch", { helper: "mergeService.updateBranch" }],
   ["POST merge/rebase-stack", { helper: "mergeService.rebaseStack" }],
 ]);
-/** Every route key in `server.ts`, with the source between it and the next key. */
+/**
+ * Every route key in the files the server's routes are served in, with the source between it and
+ * the next key of its file: for a route in both GitHub's and the local handler table, both.
+ */
 const routeBodies = (): Map<string, string> => {
-  const source = readFileSync(SERVER, "utf-8");
-  const keys = [...source.matchAll(/\n {4}"((?:GET|POST|PATCH|DELETE) [^"]+)":/g)];
   const bodies = new Map<string, string>();
-  for (const [index, match] of keys.entries()) {
-    const start = match.index;
-    const end = index + 1 < keys.length ? keys[index + 1]!.index : source.length;
-    bodies.set(match[1]!, source.slice(start, end));
+  for (const { file, source } of serverSources()) {
+    // Its route keys name the scopes each route takes, and handle none.
+    if (file === "requestScopes.ts") continue;
+    // In `server.ts` a table of handlers is inside `startServer`.
+    const key = /\n( +)"((?:GET|POST|PATCH|DELETE) [^"]+)":/g;
+    const keys = [...source.matchAll(key)].filter(
+      ([, indent]) => file !== "server.ts" || indent === "    ",
+    );
+    for (const [index, match] of keys.entries()) {
+      const start = match.index;
+      const end = index + 1 < keys.length ? keys[index + 1]!.index : source.length;
+      bodies.set(match[2]!, (bodies.get(match[2]!) ?? "") + source.slice(start, end));
+    }
   }
   return bodies;
 };

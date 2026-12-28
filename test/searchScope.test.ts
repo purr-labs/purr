@@ -5,11 +5,11 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   ALL_SCOPE_PARAMS,
-  BadRequest,
   ensureScopesForRequest,
   requestScopes,
   routeScopeParams,
-} from "../src/server.ts";
+} from "../src/requestScopes.ts";
+import { BadRequest } from "../src/server.ts";
 import { resolvedScope, createScopeDeps } from "../src/scopeResolver.ts";
 import { runSearch, searchSourcesFor } from "../src/diffSearch.ts";
 import type { GitHubSession } from "../src/review.ts";

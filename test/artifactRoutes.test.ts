@@ -17,7 +17,13 @@ import { mapArtifact } from "../src/providers/github/artifacts.ts";
 import { pollerOf } from "../src/server.ts";
 import type { FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeAnswer, FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
-import { startTwoIdentities, startWith, statusAnswer } from "./helpers/multiAccountServer.ts";
+import {
+  answerBuildAs,
+  hubot,
+  startTwoIdentities,
+  startWith,
+  statusAnswer,
+} from "./helpers/multiAccountServer.ts";
 
 const LIST = "repos/octo/smoke/pulls/1/artifacts";
 const MOVED = "f".repeat(40);
@@ -194,6 +200,30 @@ void test("second poll sends If-None-Match per page and answers the same payload
   assert.equal(reads[0]!.headers?.["If-None-Match"], undefined);
   assert.equal(reads[1]!.headers?.["If-None-Match"], `"all-1-0"`);
   assert.deepEqual(second, first);
+});
+
+void test("a list read while its account changes is not kept: the next read asks GitHub again", async (t) => {
+  const s = await start(t, { lists: { all: [wire()] }, rev: 0 });
+  await read(await fetch(`${s.pr}/session`));
+  // The tab follows the account to its next user, as whom the PR is opened again.
+  answerBuildAs(s.gh, 1, s.head.oid, hubot.login);
+  const newest = (): Promise<Response> => fetch(`${s.pr}/artifacts/newest`);
+  const held = s.gh.respondWhenGated(LIST, { status: 200, body: [wire({ name: "Theirs" })] });
+
+  const first = newest();
+  await held.reached();
+  const before = s.gh.account.generation();
+  await s.gh.account.replaceUser("token_hubot", { id: hubot.userId, login: hubot.login });
+  assert.notEqual(s.gh.account.generation(), before, "the account changed during the read");
+  held.release();
+  await (await first).text();
+
+  const second = await read<ArtifactsPayload>(await newest());
+  assert.equal(listRequests(s.gh).length, 2, "the second read is not answered from the first");
+  assert.deepEqual(
+    second.artifacts.map((artifact) => artifact.newest.title),
+    ["Review guide"],
+  );
 });
 
 void test("upstream 404 → 404 artifacts-unavailable; capability off → 404 unsupported", async (t) => {

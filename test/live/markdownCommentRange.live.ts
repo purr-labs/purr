@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { defaultCaptureRunner } from "../../scripts/capturePrParity.ts";
-import { asReviewCommentBody } from "../../src/server.ts";
+import { asReviewCommentBody } from "../../src/writeBodies.ts";
 
 interface GraphQLResult<T> {
   data?: T;

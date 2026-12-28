@@ -582,7 +582,7 @@ export const savedIdentity = (
 /* ------------------------------------------------------------------- notes
  *
  * Notes are stored pre-validated: the server's route parsers (see
- * `asNoteCreateBody` / `asNotePatchBody` in src/server.ts) reject malformed
+ * `asNoteCreateBody` / `asNotePatchBody` in src/changeNotes.ts) reject malformed
  * input before it ever reaches this model.
  */
 

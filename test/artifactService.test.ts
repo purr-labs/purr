@@ -54,12 +54,10 @@ const opsOf = (items: (selection: ArtifactSelection) => readonly ProviderArtifac
 
 /** A service over `store`; every map its caches keep, to look into. */
 const serviceOf = (t: TestContext, store: ArtifactStore) => {
-  const account: CacheAccount = { generation: () => 1, registerScoped: () => () => {} };
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
   const maps: object[] = [];
   const service = createArtifactService({
-    account,
     scope,
     store,
     makeMap: <MK, MV>() => {
@@ -102,24 +100,57 @@ void test("content: another PR's fingerprint answers as an unknown one (version 
   const theirs = art({ id: "77", body: "<p>PR B's, private</p>", commitOid: "b".repeat(40) });
   const opsA = opsOf(() => [mine]);
   const opsB = opsOf(() => [theirs]);
-  await service.scoped(opsB, PR_B, ctx("b".repeat(40)));
+  await service.scoped(opsB, PR_B, ctx("b".repeat(40)), undefined);
   // B's version is held, and served through B.
   const fpB = artifactFingerprint(theirs);
-  const throughB = await service.content(opsB, PR_B, ctx("b".repeat(40)), "77", fpB, mint);
+  const throughB = await service.content(
+    opsB,
+    PR_B,
+    ctx("b".repeat(40)),
+    "77",
+    fpB,
+    mint,
+    undefined,
+  );
   assert.equal(throughB.format === "html" && throughB.source, theirs.body);
   // Through A, under the same artifact key: the same answer as a fingerprint nobody holds.
-  const cross = await service.content(opsA, PR_A, ctx("a".repeat(40)), "77", fpB, mint).then(
-    () => "served",
-    (error: unknown) => error,
-  );
+  const cross = await service
+    .content(opsA, PR_A, ctx("a".repeat(40)), "77", fpB, mint, undefined)
+    .then(
+      () => "served",
+      (error: unknown) => error,
+    );
   const unknown = await service
-    .content(opsA, PR_A, ctx("a".repeat(40)), "77", "x".repeat(22), mint)
+    .content(opsA, PR_A, ctx("a".repeat(40)), "77", "x".repeat(22), mint, undefined)
     .then(
       () => "served",
       (error: unknown) => error,
     );
   assert.ok(cross instanceof ArtifactVersionGoneError, String(cross));
   assert.ok(unknown instanceof ArtifactVersionGoneError, String(unknown));
+});
+
+void test("a read is cached under the account it is given, and under none's when given none", async (t) => {
+  const { service } = serviceOf(t, createArtifactStore());
+  let generation = 1;
+  const account: CacheAccount = { generation: () => generation, registerScoped: () => () => {} };
+  let reads = 0;
+  const provided = opsOf(() => [art()]);
+  /** Its provider's list, during whose every read the account changes. */
+  const ops = {
+    ...provided,
+    artifactsPage: async (selection: ArtifactSelection): Promise<ArtifactsPageResult> => {
+      reads++;
+      generation++;
+      return await provided.artifactsPage(selection);
+    },
+  };
+  await service.newest(ops, PR_A, ctx("a".repeat(40)), account);
+  await service.newest(ops, PR_A, ctx("a".repeat(40)), account);
+  assert.equal(reads, 2, "an account's read is not kept once the account changed");
+  await service.newest(ops, PR_B, ctx("b".repeat(40)), undefined);
+  await service.newest(ops, PR_B, ctx("b".repeat(40)), undefined);
+  assert.equal(reads, 3, "a read with no account is kept");
 });
 
 void test("content: an account error reading the history fails the read, never 'Version unknown'", async (t) => {
@@ -132,10 +163,10 @@ void test("content: an account error reading the history fails the read, never '
         throw accountError;
       },
     };
-    await service.scoped(ops, PR_A, ctx("a".repeat(40)));
+    await service.scoped(ops, PR_A, ctx("a".repeat(40)), undefined);
     const fingerprint = artifactFingerprint(item);
     const answer = await service
-      .content(ops, PR_A, ctx("a".repeat(40)), "77", fingerprint, mint)
+      .content(ops, PR_A, ctx("a".repeat(40)), "77", fingerprint, mint, undefined)
       .then(
         (content) => content,
         (error: unknown) => error,
@@ -153,7 +184,7 @@ void test("content: another unreadable history answers 'Version unknown' (null)"
       throw new Error("history 404");
     },
   };
-  await service.scoped(ops, PR_A, ctx("a".repeat(40)));
+  await service.scoped(ops, PR_A, ctx("a".repeat(40)), undefined);
   const content = await service.content(
     ops,
     PR_A,
@@ -161,6 +192,7 @@ void test("content: another unreadable history answers 'Version unknown' (null)"
     "77",
     artifactFingerprint(item),
     mint,
+    undefined,
   );
   assert.equal(content.version, null);
 });
@@ -173,11 +205,13 @@ void test("body (frame route): another PR's fingerprint is not found, as an evic
     opsOf(() => [mine]),
     PR_A,
     ctx("a".repeat(40)),
+    undefined,
   );
   await service.scoped(
     opsOf(() => [theirs]),
     PR_B,
     ctx("b".repeat(40)),
+    undefined,
   );
   assert.equal(service.body(PR_B, artifactFingerprint(theirs))?.body, theirs.body);
   assert.equal(service.body(PR_A, artifactFingerprint(mine))?.body, mine.body);
@@ -195,7 +229,7 @@ void test("the store's byte bound bounds every body the service's caches hold", 
       ? []
       : [art({ commitOid: selection.commit, body: `${selection.commit}:`.padEnd(1_000, "x") })],
   );
-  for (const commit of commits) await service.scoped(ops, PR_A, ctx(commit));
+  for (const commit of commits) await service.scoped(ops, PR_A, ctx(commit), undefined);
   // Bodies only the list caches hold (none, once lists keep no bodies) plus what the store holds.
   const listed = [...bodiesIn(maps)];
   const listedBytes = listed.reduce((sum, body) => sum + Buffer.byteLength(body), 0);
@@ -212,6 +246,7 @@ void test("the store's byte bound bounds every body the service's caches hold", 
     "77",
     artifactFingerprint(first),
     mint,
+    undefined,
   );
   assert.equal(again.format === "html" && again.source, first.body);
 });
@@ -224,9 +259,9 @@ void test("scoped: a fresh commit list paired with a cached older `all` list off
   let published = v1;
   const ops = opsOf(() => [published]);
   // Discovery reads (and caches, 5 s) `all` at v1; v2 is then published for C.
-  await service.newest(ops, PR_A, ctx(C));
+  await service.newest(ops, PR_A, ctx(C), undefined);
   published = v2;
-  const payload = await service.scoped(ops, PR_A, ctx(C));
+  const payload = await service.scoped(ops, PR_A, ctx(C), undefined);
   const [summary] = payload.artifacts;
   assert.equal(summary?.selected?.fingerprint, artifactFingerprint(v2));
   assert.equal(summary?.newest.fingerprint, artifactFingerprint(v2));
@@ -249,7 +284,7 @@ void test("scoped: C's list cut short by a failed page leaves its absent artifac
     },
     artifactHistoryPage: async () => ({ versions: [], hasNext: false }),
   };
-  const payload = await service.scoped(ops, PR_A, ctx(C));
+  const payload = await service.scoped(ops, PR_A, ctx(C), undefined);
   assert.equal(payload.truncated, true);
   const byKey = new Map(payload.artifacts.map((a) => [a.key, a]));
   assert.equal(byKey.get("1")?.selectedKnown, true);
@@ -285,7 +320,7 @@ void test("content: a version recovery just read is served even when the next pa
     artifactHistoryPage: async () => ({ versions: [], hasNext: false }),
   };
   const fingerprint = artifactFingerprint(requested);
-  const content = await service.content(ops, PR_A, ctx(C), "77", fingerprint, mint);
+  const content = await service.content(ops, PR_A, ctx(C), "77", fingerprint, mint, undefined);
   // The bound held: the commit page was evicted.
   assert.equal(store.byFingerprint(PR_A, fingerprint), undefined);
   assert.equal(content.format === "html" && content.source, requested.body);
@@ -296,7 +331,7 @@ void test("content: a stored version over the served limit answers tooLarge, wit
   const big = art({ id: "77", body: "x".repeat(MAX_ARTIFACT_BODY_BYTES + 1) });
   const md = art({ id: "78", format: "markdown", body: "y".repeat(MAX_ARTIFACT_BODY_BYTES + 1) });
   const ops = opsOf(() => [big, md]);
-  await service.scoped(ops, PR_A, ctx("a".repeat(40)));
+  await service.scoped(ops, PR_A, ctx("a".repeat(40)), undefined);
   const html = await service.content(
     ops,
     PR_A,
@@ -304,6 +339,7 @@ void test("content: a stored version over the served limit answers tooLarge, wit
     "77",
     artifactFingerprint(big),
     mint,
+    undefined,
   );
   assert.equal(html.tooLarge, true);
   assert.ok(html.format === "html");
@@ -316,6 +352,7 @@ void test("content: a stored version over the served limit answers tooLarge, wit
     "78",
     artifactFingerprint(md),
     mint,
+    undefined,
   );
   assert.equal(markdown.tooLarge, true);
   assert.ok(markdown.format === "markdown");

@@ -4803,8 +4803,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     /**
      * Pages one page further back than the reviews `viewerLastReview` already
      * knows about, for a `since:` oid that names an older review's commit
-     * (design 2026-09-24 §7) — `ensureSinceForRequest` (server.ts) calls this only
-     * when an oid misses and a page is known to remain (`reviewCommitsBefore`).
+     * (design 2026-09-24 §7) — `ensureSinceForRequest` (requestScopes.ts) calls this
+     * only when an oid misses and a page is known to remain (`reviewCommitsBefore`).
      */
     const olderReviewCommits = async (
       repo: string,

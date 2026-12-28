@@ -70,7 +70,7 @@ import {
   prepareRemoteLastReview,
   syncViewed,
 } from "../src/review.ts";
-import { prInfo } from "../src/server.ts";
+import { prInfo } from "../src/sessionPayload.ts";
 import { computeChecksRollup } from "../src/checks.ts";
 import {
   createScopeDeps,

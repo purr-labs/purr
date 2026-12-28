@@ -4,7 +4,8 @@
  *
  * Shared caches hold successful provider data only (`{ on: "shared" }`, failures never kept):
  * a load fails by throwing, so an error is answered under the identity that asked and never
- * reused. Viewer-relative data is not computed here.
+ * reused. Viewer-relative data is not computed here. A read is cached under the epoch of the
+ * account it is given, and one given none (a local change's) under no account's.
  */
 import {
   MAX_ARTIFACT_BODY_BYTES,
@@ -27,20 +28,27 @@ import { resolveVersionNumber } from "./versions.ts";
 
 type ArtifactOps = Pick<ChangeOperations, "artifactsPage" | "artifactHistoryPage">;
 
+/** What a read with no account is cached under: an epoch no account change moves. */
+const NO_ACCOUNT: CacheAccount = { generation: () => 0, registerScoped: () => () => {} };
+
+/**
+ * Every read is given the `account` serving it, or `undefined` for a change that needs none.
+ * Required, so a caller that forgets it does not cache a read no account change ends.
+ */
 export interface ArtifactService {
   /** Discovery: each artifact's newest version, judged against `ctx.commit` (the displayed head). */
   newest(
     ops: ArtifactOps,
     prKey: ChangeKey,
     ctx: RelationContext,
-    account?: CacheAccount,
+    account: CacheAccount | undefined,
   ): Promise<ArtifactsPayload>;
   /** The scope's list (`ctx.commit`'s versions) joined with each artifact's newest version. */
   scoped(
     ops: ArtifactOps,
     prKey: ChangeKey,
     ctx: RelationContext,
-    account?: CacheAccount,
+    account: CacheAccount | undefined,
   ): Promise<ArtifactsPayload>;
   /** The exact version `fingerprint` of artifact `key`; gone upstream is `ArtifactVersionGoneError`. */
   content(
@@ -50,7 +58,7 @@ export interface ArtifactService {
     key: string,
     fingerprint: string,
     mintPreview: (fingerprint: string, key: string) => string,
-    account?: CacheAccount,
+    account: CacheAccount | undefined,
   ): Promise<ArtifactContentPayload>;
   /**
    * The stored version `fingerprint` of PR `prKey` (the frame token's change), for the frame
@@ -65,12 +73,11 @@ export interface ArtifactService {
     ops: ArtifactOps,
     prKey: ChangeKey,
     onPage: (items: readonly ProviderArtifact[]) => Promise<void>,
-    account?: CacheAccount,
+    account: CacheAccount | undefined,
   ): Promise<void>;
 }
 
 export const createArtifactService = (deps: {
-  account: CacheAccount;
   scope: DisposerScope;
   store?: ArtifactStore;
   /** Test seam: the caches' maps (`createCache`'s own `makeMap`), so a test can see what they hold. */
@@ -78,7 +85,7 @@ export const createArtifactService = (deps: {
 }): ArtifactService => {
   const store = deps.store ?? createArtifactStore();
   const owner = {
-    account: deps.account,
+    account: NO_ACCOUNT,
     scope: deps.scope,
     ...(deps.makeMap ? { makeMap: deps.makeMap } : {}),
   };
@@ -126,7 +133,7 @@ export const createArtifactService = (deps: {
     return answer.value;
   };
 
-  const newestList = (ops: ArtifactOps, prKey: ChangeKey, account?: CacheAccount) =>
+  const newestList = (ops: ArtifactOps, prKey: ChangeKey, account: CacheAccount | undefined) =>
     listOf(ops, prKey, "all", account);
 
   /**

@@ -352,6 +352,16 @@ const githubOperationsOn = (
   capabilities: ProviderCapabilities,
 ): ChangeOperations => githubChangeOperations(gh, githubChangeOf(session), capabilities);
 
+/** The review workflow's operations on `session`'s change, through `gh` (its serving client). */
+export const changeOperationsOf = (
+  session: GitHubSession,
+  gh: GitHub,
+  capabilities: ProviderCapabilities,
+): ChangeOperations =>
+  githubChangeOperations(gh, githubChangeOf(session), capabilities, (commit, path, side, line) =>
+    commitDiffPosition(session, commit, path, side, line),
+  );
+
 /** What every open review holds, whichever provider serves its change. */
 interface SessionCommon {
   snapshotId: string;

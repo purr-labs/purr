@@ -18,7 +18,7 @@ import {
   resolvedScope,
   ScopeNotResolvedError,
 } from "../src/scopeResolver.ts";
-import { ensureScopesForRequest, scopesOfRequest, ALL_SCOPE_PARAMS } from "../src/server.ts";
+import { ALL_SCOPE_PARAMS, ensureScopesForRequest, scopesOfRequest } from "../src/requestScopes.ts";
 import { blobLinesFor, lineMapFor, rangeView } from "../src/review.ts";
 
 void test("resolveSince accepts review commits and resolves an abbreviation across every candidate", () => {

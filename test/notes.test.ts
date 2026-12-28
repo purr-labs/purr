@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 
 import { addNote, load, removeNote, save, stateDir, updateNote } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
-import { asNoteCreateBody, asNotePatchBody } from "../src/server.ts";
+import { asNoteCreateBody, asNotePatchBody } from "../src/changeNotes.ts";
 import { commitViews, noteLocator } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 import { testLedger } from "./helpers/ledger.ts";

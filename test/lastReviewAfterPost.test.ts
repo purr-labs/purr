@@ -13,17 +13,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { serverSources } from "./helpers/serverSources.ts";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "server.ts");
 
 /**
- * The body of route `key` in the server's change route table (`changeRoutes`), up to the next
- * route key. A local change's writes are its provider's: they have no last GitHub review to re-read.
+ * The body of route `key` in the server's table of GitHub's handlers (`githubHandlers`), up to the
+ * next route key. A local change's writes are its provider's: they have no last GitHub review to
+ * re-read.
  */
 const routeBody = (source: string, key: string): string => {
-  const table = source.indexOf(
-    "const changeRoutes: Readonly<Record<string, ChangeRouteEntry>> = {",
-  );
+  const table = source.indexOf("const githubHandlers: GitHubHandlers = {");
   assert.notEqual(table, -1, "the GitHub route table");
   const start = source.indexOf(`    "${key}":`, table);
   assert.notEqual(start, -1, `route ${key} not found`);
@@ -68,6 +68,7 @@ void test("an offline comment or reply that syncs later re-reads the last review
 });
 
 void test("the routes answer with the review alone: the client learns of a moved last review by event", () => {
-  const source = readFileSync(SERVER, "utf8");
-  assert.doesNotMatch(source, /lastReviewMoved/);
+  for (const { file, source } of serverSources()) {
+    assert.doesNotMatch(source, /lastReviewMoved/, file);
+  }
 });

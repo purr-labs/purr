@@ -6,7 +6,7 @@ import { sameLogin } from "./author.ts";
  * self-approval / self-request-changes with HTTP 422, so the UI can explain it
  * upfront and disable the button.
  *
- * This MUST stay the same rule as the server's eventBlockedReason (src/server.ts).
+ * This MUST stay the same rule as the server's eventBlockedReason (src/changeWrites.ts).
  * An unknown viewer (e.g. session built offline) leaves all events enabled.
  * A bot author is never the human viewer, so bot PRs are never blocked.
  */

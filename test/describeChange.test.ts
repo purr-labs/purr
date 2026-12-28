@@ -1,19 +1,15 @@
 // A local provider's own column (its registration's, which its changes' operations answer) is
-// read by one function of the server, `describeChange`: every ref, session payload, route gate
-// and narrowing takes the capabilities a change is served from it, never from the provider's
-// column, which can offer what no local route serves.
+// read by one function, `describe` in `localChanges.ts`, which the server's `describeChange`
+// asks: every ref, session payload, route gate and narrowing takes the capabilities a change is
+// served from it, never from the provider's column, which can offer what no local route serves.
 //
 // A source scan, as `ownMutationEnumeration.test.ts` is: the property is that no other reader
 // exists, which a runtime test can only check for the readers someone remembered.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseSync } from "oxc-parser";
-
-const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "server.ts");
+import { serverSources } from "./helpers/serverSources.ts";
 
 interface AstNode {
   type: string;
@@ -44,39 +40,43 @@ const walk = (node: unknown, cb: (n: AstNode) => void): void => {
 /** A member read of `.capabilities` on a provider's registration or on a change's operations. */
 const RAW_COLUMN = /(?:\bregistration|\bregistrationOf\([^)]*\)|\boperations|\bops)$/;
 
-void test("only describeChange reads a local provider's own column", () => {
-  const source = readFileSync(SERVER, "utf-8");
-  const parsed = parseSync(SERVER, source, { lang: "ts", sourceType: "module" });
-  assert.equal(parsed.errors.length, 0, "oxc parse errors in server.ts");
+const OWNER_FILE = "localChanges.ts";
+
+void test("only LocalChanges.describe reads a local provider's own column", () => {
   let owner: AstNode | undefined;
-  const reads: AstNode[] = [];
-  walk(parsed.program, (node) => {
-    if (
-      node.type === "VariableDeclarator" &&
-      isAstNode(node.id) &&
-      node.id.name === "describeChange"
-    ) {
-      owner = node;
-    }
-    if (node.type !== "MemberExpression" && node.type !== "StaticMemberExpression") return;
-    const property = node.property;
-    const object = node.object;
-    if (!isAstNode(property) || property.name !== "capabilities" || !isAstNode(object)) return;
-    if (RAW_COLUMN.test(source.slice(object.start, object.end).replace(/\s+/g, ""))) {
-      reads.push(node);
-    }
-  });
-  assert.ok(owner, "describeChange must exist in server.ts");
-  // Not vacuous: it reads the column itself.
-  assert.ok(
-    reads.some((read) => read.start >= owner!.start && read.end <= owner!.end),
-    "describeChange must read the provider's column",
-  );
-  const outside = reads
-    .filter((read) => read.start < owner!.start || read.end > owner!.end)
-    .map((read) => {
-      const line = source.slice(0, read.start).split("\n").length;
-      return `server.ts:${line}: ${source.slice(read.start, read.end)}`;
+  const reads: { file: string; source: string; start: number; end: number }[] = [];
+  for (const { file, source } of serverSources()) {
+    const parsed = parseSync(file, source, { lang: "ts", sourceType: "module" });
+    assert.equal(parsed.errors.length, 0, `oxc parse errors in ${file}`);
+    walk(parsed.program, (node) => {
+      if (
+        file === OWNER_FILE &&
+        node.type === "VariableDeclarator" &&
+        isAstNode(node.id) &&
+        node.id.name === "describe"
+      ) {
+        owner = node;
+      }
+      if (node.type !== "MemberExpression" && node.type !== "StaticMemberExpression") return;
+      const property = node.property;
+      const object = node.object;
+      if (!isAstNode(property) || property.name !== "capabilities" || !isAstNode(object)) return;
+      if (RAW_COLUMN.test(source.slice(object.start, object.end).replace(/\s+/g, ""))) {
+        reads.push({ file, source, start: node.start, end: node.end });
+      }
     });
-  assert.deepEqual(outside, [], "these read a provider's column outside describeChange");
+  }
+  assert.ok(owner, `describe must exist in ${OWNER_FILE}`);
+  const { start, end } = owner;
+  const inOwner = (read: (typeof reads)[number]): boolean =>
+    read.file === OWNER_FILE && read.start >= start && read.end <= end;
+  // Not vacuous: it reads the column itself.
+  assert.ok(reads.some(inOwner), "describe must read the provider's column");
+  const outside = reads
+    .filter((read) => !inOwner(read))
+    .map((read) => {
+      const line = read.source.slice(0, read.start).split("\n").length;
+      return `${read.file}:${line}: ${read.source.slice(read.start, read.end)}`;
+    });
+  assert.deepEqual(outside, [], "these read a provider's column outside describe");
 });

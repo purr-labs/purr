@@ -34,12 +34,8 @@ const testScopeDeps = (extra?: Partial<ScopeDeps>): ScopeDeps => {
     ...extra,
   };
 };
-import {
-  ensureScopesForRequest,
-  startServer,
-  sessionsOf,
-  ALL_SCOPE_PARAMS,
-} from "../src/server.ts";
+import { ALL_SCOPE_PARAMS, ensureScopesForRequest } from "../src/requestScopes.ts";
+import { startServer, sessionsOf } from "../src/server.ts";
 import { endpointsOf } from "../src/scopeResolver.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 

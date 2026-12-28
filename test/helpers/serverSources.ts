@@ -1,0 +1,49 @@
+// The source files the server's routes are written in, for the tests that scan them: a handler
+// moved out of `server.ts` is still seen by a scan that reads them all.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const SRC = join(import.meta.dirname, "../../src");
+
+/** The files of `src/` the handlers any provider's change is served through are written in. */
+export const NEUTRAL_SOURCES: readonly string[] = [
+  "changeServices.ts",
+  "changeArtifacts.ts",
+  "changeDependencies.ts",
+  "changeNotes.ts",
+  "changeSymbols.ts",
+  "lineHistoryRoute.ts",
+  "routeReads.ts",
+];
+
+/** The files of `src/` a local provider's changes are served in, its writes' handlers among them. */
+export const LOCAL_SOURCES: readonly string[] = ["localChanges.ts"];
+
+/**
+ * The files of `src/` the routes the install answers are written in, whoever hosts the changes a
+ * request names, with the one interface they ask a host through.
+ */
+export const INSTALL_SOURCES: readonly string[] = ["installRoutes.ts", "hostAnswers.ts"];
+
+/**
+ * The files of `src/` every provider's route handlers are written with: a request's admission,
+ * scopes and body, its write's checks and operation id, its repo reads, and its answer.
+ */
+export const SHARED_SOURCES: readonly string[] = [
+  "assetUrls.ts",
+  "changeOperations.ts",
+  "changeRequests.ts",
+  "changeWrites.ts",
+  "http.ts",
+  "repoReads.ts",
+  "requestScopes.ts",
+  "sessionPayload.ts",
+  "writeBodies.ts",
+];
+
+/** Each file a route is served in, `server.ts` first, with its text. */
+export const serverSources = (): { readonly file: string; readonly source: string }[] =>
+  ["server.ts", ...NEUTRAL_SOURCES, ...LOCAL_SOURCES, ...INSTALL_SOURCES, ...SHARED_SOURCES].map(
+    (file) => ({ file, source: readFileSync(join(SRC, file), "utf8") }),
+  );

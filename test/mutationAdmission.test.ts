@@ -1,13 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { initRepo, commitFile, startPrServer } from "./helpers/prServer.ts";
 import { builtIdentityKey } from "./helpers/builtKeys.ts";
+import { serverSources } from "./helpers/serverSources.ts";
 
 void test("mutation admission: switch source to B, advance TTL, POST reaction with A revision -> 409 and zero remote writes", async (t) => {
   const gh = fakeGitHub(t);
@@ -257,8 +256,10 @@ void test("default-bound responses keep the default revision", async (t) => {
   assert.equal(refused.headers.get("x-purr-account"), gh.account.revision());
 });
 
-void test("source-scan discipline: mutation handlers in server.ts do not reference unadmittedRootGithub", () => {
-  const serverTs = readFileSync(join(import.meta.dirname, "../src/server.ts"), "utf8");
+void test("source-scan discipline: mutation handlers do not reference unadmittedRootGithub", () => {
+  const [server, ...moved] = serverSources();
+  assert.equal(server?.file, "server.ts");
+  const serverTs = server.source;
 
   // Verify that options.github was renamed to unadmittedRootGithub
   assert.ok(
@@ -266,17 +267,19 @@ void test("source-scan discipline: mutation handlers in server.ts do not referen
     "server.ts must name root client unadmittedRootGithub",
   );
 
-  // Extract the change route table
-  const prRoutesStart = serverTs.indexOf(
-    "const changeRoutes: Readonly<Record<string, ChangeRouteEntry>> = {",
-  );
-  assert.ok(prRoutesStart !== -1, "the change route table must exist");
+  // The change routes' handler tables: GitHub's in `server.ts`, a local change's and the neutral
+  // ones in files of their own. A route both GitHub and a local change serve is in each one's.
+  const prRoutesStart = serverTs.indexOf("const githubHandlers: GitHubHandlers = {");
+  assert.ok(prRoutesStart !== -1, "the change route handler tables must exist");
   const prRoutesEnd = serverTs.indexOf(
-    "const routes: Record<string, RouteHandler> = {",
+    "const hostRoutes: Readonly<Record<string, RouteHandler>> = {",
     prRoutesStart,
   );
   assert.ok(prRoutesEnd !== -1, "routes table must exist");
-  const prRoutesCode = serverTs.slice(prRoutesStart, prRoutesEnd);
+  const prRoutesCode = [
+    serverTs.slice(prRoutesStart, prRoutesEnd),
+    ...moved.map(({ source }) => source),
+  ].join("\n");
 
   // Extract MUTATION_ROUTES handlers from prRoutesCode
   // None of the mutation route bodies may contain unadmittedRootGithub
@@ -311,13 +314,16 @@ void test("source-scan discipline: mutation handlers in server.ts do not referen
   ];
 
   for (const key of mutationRouteKeys) {
-    const keyIdx = prRoutesCode.indexOf(`"${key}":`);
-    assert.ok(keyIdx !== -1, `mutation route ${key} must exist in the change route table`);
-    const nextKeyIdx = prRoutesCode.indexOf('":', keyIdx + key.length + 3);
-    const handlerBody = prRoutesCode.slice(keyIdx, nextKeyIdx !== -1 ? nextKeyIdx : undefined);
-    assert.ok(
-      !handlerBody.includes("unadmittedRootGithub"),
-      `mutation route ${key} must not reference unadmittedRootGithub`,
-    );
+    let keyIdx = prRoutesCode.indexOf(`"${key}":`);
+    assert.ok(keyIdx !== -1, `mutation route ${key} must exist in the handler tables`);
+    while (keyIdx !== -1) {
+      const nextKeyIdx = prRoutesCode.indexOf('":', keyIdx + key.length + 3);
+      const handlerBody = prRoutesCode.slice(keyIdx, nextKeyIdx !== -1 ? nextKeyIdx : undefined);
+      assert.ok(
+        !handlerBody.includes("unadmittedRootGithub"),
+        `mutation route ${key} must not reference unadmittedRootGithub`,
+      );
+      keyIdx = prRoutesCode.indexOf(`"${key}":`, keyIdx + 1);
+    }
   }
 });

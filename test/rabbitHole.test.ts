@@ -22,7 +22,8 @@ import {
   type RabbitHoleDeps,
   type RabbitHoleRequest,
 } from "../src/rabbitHole.ts";
-import { routeScopeParams, startServer } from "../src/server.ts";
+import { routeScopeParams } from "../src/requestScopes.ts";
+import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { attachOutlineBindings, type ServerBlobOutline } from "../src/symbols/extract.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";

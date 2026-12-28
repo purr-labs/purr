@@ -38,9 +38,8 @@ import { createSessionManager, type SessionEntry, type PrRef } from "../src/sess
 import { AccountChangedError, type Account } from "../src/account/account.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { createInMemorySecretStore, ghIdentity } from "./helpers/accountFakes.ts";
+import { ALL_SCOPE_PARAMS, ensureScopesForRequest } from "../src/requestScopes.ts";
 import {
-  ALL_SCOPE_PARAMS,
-  ensureScopesForRequest,
   offlineReviewPayload,
   refreshViewerState,
   reviewPayload,
