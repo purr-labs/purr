@@ -4,10 +4,14 @@ import { describe, expect, it } from "vitest";
 import { splitPairs } from "./diff.ts";
 import { buildChunks, CHUNK_ROWS, keyInRanges, type RowAnchors } from "./largeDiff.ts";
 import {
+  allSpots,
   displayAnchors,
   displayRows,
   isRemovalRow,
+  itemsText,
   gapRows,
+  linesAround,
+  markedLines,
   NO_REMOVALS,
   ownedSpots,
   parseRemovalKey,
@@ -20,6 +24,8 @@ import {
   type FileRemovals,
   type ShownSpot,
   spotCount,
+  spotWrites,
+  takenLinesText,
 } from "./removals.ts";
 
 const ctx = (oldNumber: number, newNumber: number): DiffLine => ({
@@ -57,6 +63,7 @@ const place = (above: Row, owner: Row | null, headLine = above.line): RemovalPla
   headLine,
   owner,
   look: [],
+  onChanged: false,
   done: [],
   left: 1,
 });
@@ -131,11 +138,9 @@ describe("placeRemovals", () => {
 
   it("gives a file with none the shared empty answer", () => {
     expect(placeRemovals(HUNKS, FILE, [])).toBe(NO_REMOVALS);
-    // Kinds this step does not show yet are none too.
-    const others = (["rewritten", "back", "check"] as const).map((kind) =>
-      item(kind, place(R(12), null), { kind }),
-    );
-    expect(placeRemovals(HUNKS, FILE, others)).toBe(NO_REMOVALS);
+    // Nor one all of whose places were looked at.
+    const looked = item("back", { ...place(R(12), null), look: [[12, 12]], left: 0 });
+    expect(placeRemovals(HUNKS, FILE, [{ ...looked, kind: "back" }])).toBe(NO_REMOVALS);
   });
 
   it("puts what stood above the first line first, also when the first hunk starts later", () => {
@@ -241,6 +246,27 @@ describe("placeRemovals", () => {
     expect(new Set(here.map((spot) => spot.key)).size).toBe(2);
   });
 
+  it("words what a tick covers", () => {
+    expect(takenLinesText({ removed: 1, restored: 0 })).toBe("1 removed line");
+    expect(takenLinesText({ removed: 0, restored: 2 })).toBe("2 restored lines");
+    expect(takenLinesText({ removed: 3, restored: 1 })).toBe("3 removed lines and 1 restored line");
+  });
+
+  it("words what a push did to a file by kind", () => {
+    const of = (kind: RemovalItem["kind"], left: number): RemovalItem =>
+      item(kind, place(R(12), null), { kind, left });
+    expect(itemsText([of("removed", 1)])).toBe("1 line removed");
+    expect(
+      itemsText([
+        of("removed", 1),
+        of("back", 2),
+        of("removed", 1),
+        of("check", 1),
+        of("rewritten", 4),
+      ]),
+    ).toBe("2 lines removed, 4 rewritten, 3 restored");
+  });
+
   it("counts a file's spots without its hunks", () => {
     expect(
       spotCount([
@@ -248,10 +274,150 @@ describe("placeRemovals", () => {
         item("y", place(R(12), L(13))),
         item("z", place(R(12), null)),
         item("w", place(R(31), null)),
-        item("not removed", place(R(33), null), { kind: "check" }),
+        item("back", { ...place(R(12), L(13)), look: [[12, 12]] }, { kind: "back" }),
+        // Marks on a changed line.
+        item("was", { ...place(R(33), R(33)), onChanged: true }, { kind: "rewritten" }),
+        item("mark", { ...place(R(33), R(33)), onChanged: true }, { kind: "check" }),
+        // The view shows its line as unchanged.
+        item("own", place(R(34), R(34)), { kind: "rewritten" }),
       ]),
-    ).toBe(3);
+    ).toBe(5);
     expect(spotCount([])).toBe(0);
+  });
+});
+
+describe("forms", () => {
+  const look = (
+    above: Row,
+    owner: Row | null,
+    end = above.line,
+    isOnChanged = above.line === owner?.line && end === above.line,
+  ): RemovalPlacement => ({
+    ...place(above, owner),
+    look: [[above.line, end]],
+    onChanged: isOnChanged,
+    left: end - above.line + 1,
+  });
+  const forms = (items: RemovalItem[], hunks = HUNKS): unknown[] =>
+    allSpots(placeRemovals(hunks, FILE, items)).map((spot) => [
+      ids([spot]).join("+"),
+      spot.form,
+      spot.owned,
+    ]);
+
+  it("puts what a line was before at its end, and as a folded line where it shows as unchanged", () => {
+    const was = item("was", look(R(13), R(13)), { kind: "rewritten" });
+    expect(forms([was])).toEqual([["was", "was", true]]);
+    const hidden = [
+      hunk(
+        10,
+        10,
+        [10, 11, 12, 13, 14].map((n) => ctx(n, n)),
+      ),
+    ];
+    expect(forms([was], hidden)).toEqual([["was", "removed", false]]);
+    expect(forms([was], [])).toEqual([["was", "removed", false]]);
+    // The server says so where the rows on screen do not yet.
+    const own = item("was", look(R(13), R(13), 13, false), { kind: "rewritten" });
+    expect(forms([own])).toEqual([["was", "removed", true]]);
+    // Not all that took its place is on screen as a change.
+    const more = item("was", look(R(13), R(13), 14, true), { kind: "rewritten" });
+    expect(forms([more])).toEqual([["was", "removed", true]]);
+  });
+
+  it("marks a changed line that came back, and gives an unchanged one a line of its own", () => {
+    for (const kind of ["back", "check"] as const) {
+      expect(forms([item("x", look(R(13), R(13)), { kind })])).toEqual([
+        ["x", `${kind}-mark`, true],
+      ]);
+      expect(forms([item("x", look(R(12), R(13)), { kind })])).toEqual([["x", kind, true]]);
+      // One of its lines is a change, the other is not.
+      expect(forms([item("x", look(R(13), R(13), 14), { kind })])).toEqual([["x", kind, true]]);
+      expect(forms([item("x", look(R(22), null), { kind })])).toEqual([["x", kind, false]]);
+    }
+  });
+
+  it("shows only the places of a check that are left", () => {
+    const [first, second] = [look(R(12), R(13)), look(R(32), R(33))];
+    const both = item("x", first, { kind: "check", placements: [first, second] });
+    expect(forms([both])).toHaveLength(2);
+    expect(
+      forms([{ ...both, placements: [{ ...first, left: 0, done: [[12, 12]] }, second] }]),
+    ).toEqual([["x", "check", true]]);
+  });
+
+  it("keeps a removal and code that came back at one place apart, each with its own key", () => {
+    const spots = allSpots(
+      placeRemovals(HUNKS, FILE, [
+        item("gone", place(R(12), R(13))),
+        item("back", look(R(12), R(13)), { kind: "back" }),
+      ]),
+    );
+    expect(spots.map(({ form }) => form)).toEqual(["removed", "back"]);
+    expect(new Set(spots.map(({ key }) => key)).size).toBe(2);
+    for (const { key } of spots) {
+      expect(parseRemovalKey(key)).toEqual({ kind: "spot", fileId: FILE, at: "RIGHT:12" });
+    }
+  });
+
+  it("gives what is marked on a line no row, and an open one the rows of its old text alone", () => {
+    const placed = placeRemovals(HUNKS, FILE, [
+      item("was", look(R(13), R(13)), { kind: "rewritten", count: 2 }),
+    ]);
+    const [spot] = allSpots(placed);
+    const kinds = (open: ReadonlySet<string>): string[] =>
+      displayRows(HUNKS[0]!.lines, placed.inHunk.get(0), open).map((row) =>
+        isRemovalRow(row) ? row.kind : `${row.type}${row.newNumber ?? row.oldNumber}`,
+      );
+    expect(kinds(new Set())).toHaveLength(8);
+    expect(kinds(new Set([spot!.key])).slice(2, 7)).toEqual([
+      "context12",
+      "del13",
+      "removed-line",
+      "removed-line",
+      "add13",
+    ]);
+    expect(markedLines(placed)).toEqual(new Map([["RIGHT:13", [spot]]]));
+    expect(ownedSpots(placed, 0)).toEqual([]);
+  });
+
+  it("writes code that came back by its place, with what that place had done", () => {
+    const [first, second] = [
+      { ...look(R(20), null, 22), done: [[21, 21]] as [number, number][], left: 2 },
+      look(R(32), R(33)),
+    ];
+    const spots = allSpots(
+      placeRemovals(HUNKS, FILE, [
+        item("x", first, { kind: "check", placements: [first, second] }),
+      ]),
+    );
+    expect(spotWrites([spots.find(({ removals }) => removals[0]!.place === first)!])).toEqual([
+      { fileId: FILE, id: "x", version: "v1", done: [[21, 21]], at: "RIGHT:20" },
+    ]);
+  });
+
+  it("shows the lines around all of what came back between two hunks", () => {
+    const placed = placeRemovals(HUNKS, FILE, [
+      item("x", look(R(20), null, 24), { kind: "back" }),
+      item("y", place(R(27), null)),
+    ]);
+    const all = new Set(allSpots(placed).map(({ key }) => key));
+    expect(linesAround(placed, all)).toEqual([
+      { from: 17, to: 27 },
+      { from: 24, to: 29 },
+    ]);
+  });
+
+  it("opens one whose lines are not all on screen, though the first is in a hunk", () => {
+    const cut = item("cut", look(R(15), R(13), 24), { kind: "back" });
+    const whole = item("whole", look(R(12), R(13)), { kind: "back" });
+    const placed = placeRemovals(HUNKS, FILE, [whole, cut]);
+    expect(allSpots(placed).map((spot) => [ids([spot]).join(), spot.isCut])).toEqual([
+      ["whole", false],
+      ["cut", true],
+    ]);
+    const all = new Set(allSpots(placed).map(({ key }) => key));
+    expect(linesAround(placed, all)).toEqual([{ from: 12, to: 27 }]);
   });
 });
 

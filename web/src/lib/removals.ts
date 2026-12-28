@@ -19,9 +19,36 @@ export type RemovalKey = `REMOVED:${string}`;
 
 type RowRef = { side: Side; line: number };
 
-/** `at` is the place's key; two spots of one place differ by the changed line they belong to. */
-export const spotKey = (fileId: string, at: string, owner: RowRef | null): RemovalKey =>
-  `REMOVED:${fileId}@${at}@${owner ? `${owner.side}:${owner.line}` : "none"}`;
+/**
+ * How a spot shows. A folded line of its own: code that was removed, or that came back (`check`:
+ * that may have). Or a mark at the end of a changed line, which is read and ticked as that line:
+ * what it `was` before, or that it is what came back.
+ */
+export type SpotForm = "removed" | "back" | "check" | "was" | "back-mark" | "check-mark";
+
+/** How an item of `kind` shows: `isOnLines` when with the changed lines it is about. */
+const formOf = (kind: RemovalItem["kind"], isOnLines: boolean): SpotForm => {
+  if (kind === "removed") return kind;
+  if (kind === "rewritten") return isOnLines ? "was" : "removed";
+  return isOnLines ? `${kind}-mark` : kind;
+};
+
+/** Whether `form` is a mark at the end of a changed line, with no row of its own. */
+export const isMark = (form: SpotForm): boolean => form === "was" || form.endsWith("-mark");
+
+/** Whether `form` opens to lines that are gone, which have to be read; the others are at head. */
+export const hasOldText = (form: SpotForm): boolean => form === "removed" || form === "was";
+
+/** `at` is the place's key; spots of one place differ by the changed line they belong to, and their form. */
+export const spotKey = (
+  fileId: string,
+  at: string,
+  owner: RowRef | null,
+  form: SpotForm = "removed",
+): RemovalKey =>
+  `REMOVED:${fileId}@${at}@${owner ? `${owner.side}:${owner.line}` : "none"}${
+    form === "removed" ? "" : `~${form}`
+  }`;
 
 /** `line` is 1-based in the item. */
 export const removedLineKey = (id: string, at: string, line: number): RemovalKey =>
@@ -33,7 +60,7 @@ export type ParsedRemovalKey =
 
 // Read from the end: a file's id can hold a path, and a path any character.
 const LINE_KEY = /^REMOVED:(.+)@([^@]+)#(\d+)$/s;
-const SPOT_KEY = /^REMOVED:(.+)@([^@]+)@(?:none|(?:LEFT|RIGHT):\d+)$/s;
+const SPOT_KEY = /^REMOVED:(.+)@([^@]+)@(?:none|(?:LEFT|RIGHT):\d+)(?:~[a-z-]+)?$/s;
 
 export const parseRemovalKey = (key: string): ParsedRemovalKey | null => {
   const spot = SPOT_KEY.exec(key);
@@ -52,10 +79,13 @@ export interface ShownRemoval {
   place: RemovalPlacement;
 }
 
-/** The removals of one place that belong to the same changed line: one folded row, opened together. */
+/** The removals of one place, form and changed line: one folded row or mark, opened together. */
 export interface ShownSpot {
   key: RemovalKey;
   fileId: string;
+  form: SpotForm;
+  /** Not all it is about is on screen: it stands between two hunks, or some lines to look at do. */
+  isCut: boolean;
   /** The changed line they belong to is on screen in this hunk. */
   owned: boolean;
   /** In file order. */
@@ -107,22 +137,37 @@ export const placeRemovals = (
   fileId: string,
   items: readonly RemovalItem[],
 ): FileRemovals => {
-  const shown = items
-    .filter((item) => item.kind === "removed")
-    .flatMap((item) => item.placements.map((place): ShownRemoval => ({ item, place })));
+  const shown = items.flatMap((item) =>
+    item.placements.flatMap((place): ShownRemoval[] => (place.left > 0 ? [{ item, place }] : [])),
+  );
   if (shown.length === 0) return NO_REMOVALS;
 
   const find = rowFinder(hunks);
+  const isAdded = (line: number): boolean => {
+    const at = find({ side: "RIGHT", line });
+    return at !== null && hunks[at.hunk]!.lines[at.row]!.type === "add";
+  };
+  const isEvery = (look: RemovalPlacement["look"], is: (line: number) => boolean): boolean =>
+    look.every(([start, end]) => {
+      for (let line = start; line <= end; line++) if (!is(line)) return false;
+      return true;
+    });
+  /** The rows can be of an answer before or after `items`: a mark needs its lines among them, as changes. */
+  const formNow = ({ item: { kind }, place: { onChanged, look } }: ShownRemoval): SpotForm =>
+    formOf(kind, onChanged && isEvery(look, isAdded));
   const starts = hunks.map((hunk) => hunkStart(hunk).startNew);
   const inHunk = new Map<number, Map<number, ShownSpot[]>>();
   const inGap = new Map<number, ShownSpot[]>();
   const spots = new Map<RemovalKey, ShownSpot>();
   for (const removal of shown) {
-    const { key: at, above, headLine, owner } = removal.place;
-    const key = spotKey(fileId, at, owner);
+    const { key: at, above, headLine, owner, look } = removal.place;
+    const form = formNow(removal);
+    const key = spotKey(fileId, at, owner, form);
+    const isCut = !isEvery(look, (line) => find({ side: "RIGHT", line }) !== null);
     const known = spots.get(key);
     if (known) {
       known.removals.push(removal);
+      known.isCut ||= isCut;
       continue;
     }
     // One that shows as unchanged (only its whitespace did) is no line of its hunk's to review.
@@ -136,9 +181,11 @@ export const placeRemovals = (
     if (row === null && ownerHunk !== null && hunkSpan(hunks[ownerHunk]!).nextNew === headLine) {
       row = { hunk: ownerHunk, row: hunks[ownerHunk]!.lines.length };
     }
-    const spot = {
+    const spot: ShownSpot = {
       key,
       fileId,
+      form,
+      isCut: row === null || isCut,
       owned: row !== null && row.hunk === ownerHunk,
       removals: [removal],
     };
@@ -161,29 +208,118 @@ export const allSpots = ({ inHunk, inGap }: FileRemovals): ShownSpot[] => [
   ...[...inGap.values()].flat(),
 ];
 
-/** How many spots `items` have, wherever they are: the folded lines they add to their file. */
-export const spotCount = (items: readonly RemovalItem[]): number =>
-  allSpots(placeRemovals([], "", items)).length;
+/** How many folded lines `items` add to their file, as far as they say without its hunks. */
+export const spotCount = (items: readonly RemovalItem[]): number => {
+  const folded = items.map((item) => ({
+    ...item,
+    placements: item.placements.filter(({ onChanged }) => !onChanged),
+  }));
+  return allSpots(placeRemovals([], "", folded)).length;
+};
 
-/** The spots a tick of hunk `hunk` covers: the ones that belong to a changed line of it. */
+/**
+ * The spots a tick of hunk `hunk` covers beside its lines: the folded ones that belong to a changed
+ * line of it. What is marked on a line is done with the line.
+ */
 export const ownedSpots = ({ inHunk }: FileRemovals, hunk: number): ShownSpot[] =>
-  [...(inHunk.get(hunk)?.values() ?? [])].flat().filter(({ owned }) => owned);
+  [...(inHunk.get(hunk)?.values() ?? [])]
+    .flat()
+    .filter(({ owned, form }) => owned && !isMark(form));
+
+const NO_MARKED: ReadonlyMap<string, readonly ShownSpot[]> = new Map();
+
+/** What is marked at the end of the file's changed lines, by the line's key. */
+export const markedLines = ({
+  inHunk,
+}: FileRemovals): ReadonlyMap<string, readonly ShownSpot[]> => {
+  const lines = new Map<string, ShownSpot[]>();
+  for (const rows of inHunk.values()) {
+    for (const spot of [...rows.values()].flat()) {
+      if (isMark(spot.form)) push(lines, `RIGHT:${spot.removals[0]!.place.headLine}`, spot);
+    }
+  }
+  return lines.size === 0 ? NO_MARKED : lines;
+};
+
+/**
+ * What a removal is open as at `head`: its item, which can move. Of an item with several places it
+ * is the one place, which is folded again at another head: another can stand there then.
+ */
+export const openName = ({ item: { id, placements }, place }: ShownRemoval, head: string): string =>
+  placements.length > 1 ? `${id}@${place.key}@${head}` : id;
 
 /** Whether the reader opened `spot`: any of its removals, so one that joins it opens with it. */
-export const isSpotOpen = ({ removals }: ShownSpot, openIds: ReadonlySet<string>): boolean =>
-  removals.some(({ item }) => openIds.has(item.id));
+export const isSpotOpen = (
+  { removals }: ShownSpot,
+  openNames: ReadonlySet<string>,
+  head: string,
+): boolean => removals.some((removal) => openNames.has(openName(removal, head)));
 
-/** How many lines `spot` still has to review. */
-export const linesLeft = ({ removals }: ShownSpot): number =>
-  removals.reduce((sum, { place }) => sum + place.left, 0);
+/** The changed line that `spot`, a mark, is read and reviewed with; null for one with a row of its own. */
+export const lineOfMark = ({ form, removals }: ShownSpot): string | null =>
+  isMark(form) ? `RIGHT:${removals[0]!.place.headLine}` : null;
+
+/** The numbers in `ranges`, whose ends are both in them. */
+export const numbersIn = (ranges: readonly [number, number][]): Set<number> => {
+  const numbers = new Set<number>();
+  for (const [start, end] of ranges) for (let n = start; n <= end; n++) numbers.add(n);
+  return numbers;
+};
+
+/** How many lines `spots` of one file still have to review. One at head counts once, however many ask for it. */
+export const linesLeft = (spots: readonly ShownSpot[]): number => {
+  let gone = 0;
+  const atHead = new Set<number>();
+  for (const { form, removals } of spots) {
+    for (const { place } of removals) {
+      if (hasOldText(form)) {
+        gone += place.left;
+        continue;
+      }
+      const done = numbersIn(place.done);
+      for (const line of numbersIn(place.look)) if (!done.has(line)) atHead.add(line);
+    }
+  }
+  return gone + atHead.size;
+};
 
 export const removedLinesText = (lines: number): string =>
   lines === 1 ? "1 removed line" : `${lines} removed lines`;
 
-/** The write that reviews all that is left at `spots`, as they are shown. */
+/** Lines a later push took since their review, and lines it put back after their removal was reviewed. */
+export interface TakenLines {
+  removed: number;
+  restored: number;
+}
+
+export const takenLinesText = ({ removed, restored }: TakenLines): string =>
+  [
+    ...(removed > 0 ? [removedLinesText(removed)] : []),
+    ...(restored > 0 ? [restored === 1 ? "1 restored line" : `${restored} restored lines`] : []),
+  ].join(" and ");
+
+/** What a push did to a file's reviewed lines, by kind: "2 lines removed, 1 rewritten". */
+export const itemsText = (items: readonly RemovalItem[]): string => {
+  const left = { removed: 0, rewritten: 0, restored: 0 };
+  for (const { kind, left: lines } of items) {
+    left[kind === "removed" || kind === "rewritten" ? kind : "restored"] += lines;
+  }
+  return Object.entries(left)
+    .filter(([, lines]) => lines > 0)
+    .map(([kind, lines], i) =>
+      i > 0 ? `${lines} ${kind}` : `${lines} ${lines === 1 ? "line" : "lines"} ${kind}`,
+    )
+    .join(", ");
+};
+
+/** The write that reviews all that is left at `spots`, as they are shown: code that came back by its place. */
 export const spotWrites = (spots: readonly ShownSpot[]): ItemWrite[] =>
-  spots.flatMap(({ fileId, removals }) =>
-    removals.map(({ item: { id, version, done } }) => ({ fileId, id, version, done })),
+  spots.flatMap(({ fileId, form, removals }) =>
+    removals.map(({ item: { id, version, done }, place }) =>
+      hasOldText(form)
+        ? { fileId, id, version, done }
+        : { fileId, id, version, done: place.done, at: place.key },
+    ),
   );
 
 /**
@@ -214,19 +350,37 @@ export const spotOfKey = (placed: FileRemovals, key: string): ShownSpot | undefi
   );
 };
 
+/**
+ * The row that shows what `key` names, a spot or a line of an item: the spot's own, or the changed
+ * line it is marked on. Null when it is not there.
+ */
+export const landingOf = (placed: FileRemovals, key: string): string | null => {
+  const spot = spotOfKey(placed, key);
+  return spot ? (lineOfMark(spot) ?? spot.key) : null;
+};
+
 /** Lines shown on either side of a removal opened between two hunks. */
 const AROUND = 3;
 
-/** The head lines to show around the spots of `open` that stand between hunks. */
+/** The head lines to show around the spots of `open` that are not all on screen. */
 export const linesAround = (
-  { inGap }: FileRemovals,
+  placed: FileRemovals,
   open: ReadonlySet<string>,
 ): { from: number; to: number }[] => {
-  const lines = new Set<number>();
-  for (const spots of inGap.values()) {
-    for (const spot of spots) if (open.has(spot.key)) lines.add(spot.removals[0]!.place.headLine);
+  const ranges = new Map<number, number>();
+  for (const spot of allSpots(placed)) {
+    if (!spot.isCut || !open.has(spot.key)) continue;
+    for (const { place } of spot.removals) {
+      const { headLine, look } = place;
+      // A removal is above its line, so that one is the first of those below it.
+      const last = look.at(-1)?.[1] ?? headLine - 1;
+      ranges.set(headLine, Math.max(last, ranges.get(headLine) ?? 0));
+    }
   }
-  return [...lines].map((line) => ({ from: Math.max(1, line - AROUND), to: line + AROUND - 1 }));
+  return [...ranges].map(([line, last]) => ({
+    from: Math.max(1, line - AROUND),
+    to: last + AROUND,
+  }));
 };
 
 /** Changes whenever the rows the removals add do: which there are, of what, where, and which are open. */
@@ -287,8 +441,8 @@ const spotRows = (
 ): RemovalRow[] => {
   const rows: RemovalRow[] = [];
   for (const spot of spots) {
-    rows.push({ kind: "spot", spot, index });
-    if (!open.has(spot.key)) continue;
+    if (!isMark(spot.form)) rows.push({ kind: "spot", spot, index });
+    if (!open.has(spot.key) || !hasOldText(spot.form)) continue;
     for (const removal of spot.removals) {
       for (let line = 1; line <= removal.item.count; line++) {
         rows.push({ kind: "removed-line", spot, index, removal, line });

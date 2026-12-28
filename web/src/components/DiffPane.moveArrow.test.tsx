@@ -144,6 +144,7 @@ describe("DiffPane move arrows", () => {
             headLine: line,
             owner: null,
             look: [],
+            onChanged: false,
             done: [],
             left: 2,
           },

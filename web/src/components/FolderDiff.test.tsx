@@ -141,11 +141,27 @@ const removalAt = (id: string, line: number, lines = 1): RemovalItem => ({
       headLine: line,
       owner: null,
       look: [],
+      onChanged: false,
       done: [],
       left: lines,
     },
   ],
 });
+
+/** A reviewed line that changed line `line` of the new file replaced. */
+const rewriteOf = (line: number): RemovalItem => {
+  const item = removalAt(`was-${line}`, line);
+  return {
+    ...item,
+    kind: "rewritten",
+    placements: item.placements.map((place) => ({
+      ...place,
+      owner: { side: "RIGHT", line },
+      look: [[line, line]],
+      onChanged: true,
+    })),
+  };
+};
 
 /** The folder's session, with what a later push took from its files. */
 const sessionWithRemovals = (removed: Record<string, RemovalItem[]>): SessionPayload => {
@@ -556,8 +572,14 @@ describe("FolderDiff", () => {
       }
       const before = heightOf("src/tail.ts");
       const removed = sessionWithRemovals({
-        // Two gone from one place share a line.
-        "src/tail.ts": [removalAt("one", 8, 5), removalAt("two", 8), removalAt("three", 20)],
+        "src/tail.ts": [
+          // Two gone from one place share a line.
+          removalAt("one", 8, 5),
+          removalAt("two", 8),
+          removalAt("three", 20),
+          // What a changed line was is said at its end: no line of its own.
+          ...Array.from({ length: 12 }, (_, i) => rewriteOf(9 + i)),
+        ],
       });
       act(() => seedSession(queryClient, fixtureRef, removed));
       await waitFor(() => expect(heightOf("src/tail.ts")).toBe(before + 2 * ROW_HEIGHT));

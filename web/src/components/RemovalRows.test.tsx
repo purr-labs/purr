@@ -32,6 +32,7 @@ const removedFrom = (headPath: string): ReviewSummary["changedSinceReview"][numb
           headLine: 2,
           owner: null,
           look: [],
+          onChanged: false,
           done: [],
           left: 1,
         },

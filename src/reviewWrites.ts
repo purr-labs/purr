@@ -718,7 +718,7 @@ const clearingMarks = (
   { H, copies }: FileRuns,
   { lines, picked, look }: Chosen,
   anchor: Pick<Mark, "markedAt" | "path" | "context" | "identityAt" | "nameId">,
-): { marks: Mark[]; removedLines: number; lookedAt: number } => {
+): { marks: Mark[]; removedLines: number; lookedAt: ReadonlySet<number> } => {
   const added: Mark[] = [];
   const undone = new Set(look);
   const remove = (gone: readonly Item[], exact: boolean): void => {
@@ -760,7 +760,7 @@ const clearingMarks = (
       ...anchor,
     });
   }
-  return { marks: added, removedLines: gone.length + picked.length, lookedAt: undone.size };
+  return { marks: added, removedLines: gone.length + picked.length, lookedAt: undone };
 };
 
 const unreadRemovals = (): Error =>
@@ -769,25 +769,33 @@ const unreadRemovals = (): Error =>
 const lineKey = (it: Item): string => `${it.mark.newBlob}\x1f${String(it.line)}`;
 
 /**
- * The reviewed lines (`lineKey`) of the removals that belong to one of `lines`, the changed lines
- * a write unmarks: in each version they were reviewed in.
+ * What was reviewed of the items that belong to one of `lines`, the changed lines a write unmarks:
+ * the lines that are gone (`lineKey`), in each version they were reviewed in, and the head lines
+ * that came back.
  */
 const reviewedBeside = (
-  removals: readonly RemovalRun[],
+  items: readonly RemovalRun[],
   lines: readonly marks.SideChange[],
-): string[] =>
-  removals.flatMap(({ item, evidence }) => {
-    const belongs =
-      item.kind === "removed" &&
-      item.placements.some(({ owner }) =>
-        lines.some(
-          (ch) =>
-            owner?.side === ch.side && !ch.on && owner.line >= ch.start && owner.line <= ch.end,
-        ),
-      );
-    if (!belongs) return [];
-    return evidence.flatMap(({ reviews, standing }) => (standing ? [] : reviews.map(lineKey)));
-  });
+): { gone: string[]; restored: number[] } => {
+  const isUnmarked = ({ owner }: RemovalPlacement): boolean =>
+    lines.some(
+      (ch) => owner?.side === ch.side && !ch.on && owner.line >= ch.start && owner.line <= ch.end,
+    );
+  const gone: string[] = [];
+  const restored: number[] = [];
+  for (const { item, evidence } of items) {
+    const beside = item.placements.filter(isUnmarked);
+    if (beside.length === 0) continue;
+    if (item.kind === "back" || item.kind === "check") {
+      restored.push(...beside.flatMap(({ done }) => numbersIn(done)));
+      continue;
+    }
+    for (const { reviews, standing } of evidence) {
+      if (!standing) gone.push(...reviews.map(lineKey));
+    }
+  }
+  return { gone, restored };
+};
 
 /**
  * `records` without what they say of the removed `lines` (`lineKey`), by file. A line's review is
@@ -838,6 +846,8 @@ interface PreparedWrite {
   before: FileViewUpdate[];
   /** Lines removed since their review that this write reviews. */
   removedLines: number;
+  /** Lines whose reviewed removal was undone, that this write reviews as such. */
+  restoredLines: number;
   preparedIdentities: Record<string, string>;
 }
 
@@ -1168,8 +1178,8 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       if ((wanted.at === undefined) !== (run.evidence[0]!.line.kind === "gone")) {
         throw new BadRequest("code that came back is reviewed by place, and only that");
       }
-      if (wanted.lines && (run.item.kind !== "removed" || wanted.at !== undefined)) {
-        throw new BadRequest("only a removal is reviewed line by line");
+      if (wanted.lines && wanted.at !== undefined) {
+        throw new BadRequest("only removed lines are reviewed line by line");
       }
       if (!isAsShown(run.item, wanted)) throw staleItem(wanted);
     }
@@ -1238,9 +1248,30 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       const { incarnation } = ep.target;
       const found = incarnation === null ? undefined : unmarkedRuns.get(incarnation);
       if (incarnation === null || !found) continue;
+      const { gone, restored } = reviewedBeside(found.runs, ep.sideChanges);
       const lines = broughtBack.get(incarnation) ?? new Set();
       broughtBack.set(incarnation, lines);
-      for (const line of reviewedBeside(found.runs, ep.sideChanges)) lines.add(line);
+      for (const line of gone) lines.add(line);
+      if (restored.length === 0) continue;
+      await marks.updateMarksForBlobPair(
+        draft,
+        {
+          oldBlob: ep.oldBlob,
+          newBlob: ep.newBlob,
+          changes: runs(restored).map(([start, end]) => ({
+            side: "RIGHT",
+            start,
+            end,
+            on: false,
+          })),
+          markedAt: revs.head,
+          path: ep.path,
+          context,
+          target: ep.target,
+          identityAt: ep.identityAt,
+        },
+        session,
+      );
     }
     if (broughtBack.size > 0) {
       draft.marks = await withoutRemovalsOf(session, draft.marks, broughtBack);
@@ -1265,8 +1296,11 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     );
     const added: Mark[] = [];
     const cleared: ClearedItems = { removedLines: 0, lookedAt: 0, place: null };
-    /** Drafts what clears `chosen`; whether there was anything to clear. */
+    /** By file, the head lines looked at again: several items can ask for one. */
+    const lookedAtIn = new Map<string, Set<number>>();
+    /** Drafts what clears `chosen` of `file`; whether there was anything to clear. */
     const clear = (
+      fileId: string,
       file: FileRuns,
       chosen: Chosen,
       anchor: Parameters<typeof clearingMarks>[2],
@@ -1274,7 +1308,11 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       const { marks: records, removedLines, lookedAt } = clearingMarks(file, chosen, anchor);
       for (const m of records) added.push(m);
       cleared.removedLines += removedLines;
-      cleared.lookedAt += lookedAt;
+      const known = lookedAtIn.get(fileId) ?? new Set();
+      const before = known.size;
+      for (const line of lookedAt) known.add(line);
+      lookedAtIn.set(fileId, known);
+      cleared.lookedAt += known.size - before;
       return records.length > 0;
     };
     const lineDraft = draft.marks;
@@ -1298,7 +1336,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
           ...(a.identityAt ? { identityAt: a.identityAt } : {}),
           ...(a.obs ? { nameId: a.obs.id } : {}),
         };
-        clear(found, standingOf(found.runs), anchor);
+        clear(incarnation, found, standingOf(found.runs), anchor);
         checked.add(incarnation);
       }
     }
@@ -1319,7 +1357,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         const { path: reviewedPath, identityAt: reviewedAt } = run.evidence[0]!.line.mark;
         const identityAt = at ? (await touch(at)).identityAt : reviewedAt;
         const path = at ? pathOf(at) : reviewedPath;
-        const isCleared = clear(file, chosenOf(run, wanted), {
+        const isCleared = clear(wanted.fileId, file, chosenOf(run, wanted), {
           markedAt: revs.head,
           context,
           ...(path === undefined ? {} : { path }),
@@ -1387,6 +1425,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       changedPaths,
       before,
       removedLines: cleared.removedLines,
+      restoredLines: cleared.lookedAt,
       preparedIdentities: await (async () => {
         const map: Record<string, string> = {};
         const writtenScopeKey = marks.scopeKeyOf(scope);
@@ -1619,6 +1658,7 @@ const answerReviewWrite = async (
           transactionId,
           blocked: [...blocked],
           removedLines: prepared.removedLines,
+          restoredLines: prepared.restoredLines,
           identities,
           mode,
         },

@@ -82,6 +82,16 @@ describe("moveReview", () => {
       expect(coverage.coveredLines.has(12)).toBe(true);
     });
 
+    it("does not take a check made with whitespace hidden for lines it did not show", () => {
+      const headFiles = [makeFile("src/utils.ts", { reviewed: true })];
+      const session = makeSession({ headFiles, mode: "hidden" });
+      const covered = (mode: "shown" | "hidden"): number =>
+        getSideCoverage(session, { ...marksOf(), mode }, "head", "src/utils.ts", "RIGHT", 10, 12)
+          .coveredCount;
+      expect(covered("shown")).toBe(0);
+      expect(covered("hidden")).toBe(3);
+    });
+
     it("uses oldLines for LEFT side coverage when file is unreviewed", () => {
       const session = makeSession({
         headFiles: [makeFile("src/utils.ts", { reviewed: false })],

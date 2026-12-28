@@ -831,6 +831,7 @@ import {
   isLineCovered,
   isReviewLine,
   progressLabel,
+  isWhollyReviewed,
 } from "../lib/reviewProgress.ts";
 import { lineHtml, useFileHighlight } from "../lib/useBlobHighlight.ts";
 import { fullPrefetchItem, fullPrefetchQueueFor } from "../lib/fullPrefetch.ts";
@@ -950,13 +951,15 @@ import {
   displayRows,
   isRemovalRow,
   gapRows,
+  isRemovalKey,
+  landingOf,
   linesAround,
   NO_REMOVALS,
   ownedSpots,
   placedInPairs,
   placeRemovals,
   removalKeyOf,
-  removedLinesText,
+  takenLinesText,
   type DisplayRow,
   type FileRemovals,
   type PlacedSpots,
@@ -966,9 +969,11 @@ import {
 import { ACTION_SLOT_ELEMENT } from "./LineActionSlot.tsx";
 import {
   RemovalsContext,
+  LineTaken,
   RemovalTableRow,
   RemovedLineActions,
   useFileRemovals,
+  RemovalsNotRendered,
   useShowsRemovedLines,
   useOpenRemovals,
   useRemovalsView,
@@ -1063,7 +1068,12 @@ import {
 } from "../lib/threadPlacement.ts";
 import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
 import type { LaneRow } from "../lib/moveLanes.ts";
-import { flashCommitFocus, navigateHunk, resolveThreadReveal } from "../reviewNavigation.ts";
+import {
+  flashCommitFocus,
+  navigateHunk,
+  resolveRemovalReveal,
+  resolveThreadReveal,
+} from "../reviewNavigation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import {
@@ -4056,6 +4066,39 @@ const ThreadLanding = ({
   return null;
 };
 
+/** The jump to a removal's row aimed at this file in this panel, if any. */
+const useRemovalLandingRequest = (path: string, enabled: boolean): RevealRequest | null => {
+  const panelId = useContext(PanelIdContext);
+  return useUi(({ revealRequest: request }) =>
+    enabled &&
+    request?.scroll === "line" &&
+    request.panelId === panelId &&
+    request.path === path &&
+    request.target !== undefined &&
+    isRemovalKey(request.target)
+      ? request
+      : null,
+  );
+};
+
+/**
+ * Lands a jump to a removal on the row that shows it. Where it stands among the changes is known
+ * from the diff only: a line of its own, or the changed line it is marked on.
+ */
+const RemovalLanding = ({
+  request,
+  removals,
+}: {
+  request: RevealRequest;
+  removals: FileRemovals;
+}): null => {
+  useEffect(() => {
+    const row = landingOf(removals, request.target!);
+    if (row !== null && row !== request.target) resolveRemovalReveal(request, row);
+  }, [request, removals]);
+  return null;
+};
+
 const NO_HUNKS: readonly DiffHunk[] = [];
 
 const PlacementsProvider = <F extends PlacementFile>({
@@ -4106,7 +4149,7 @@ const PlacementsProvider = <F extends PlacementFile>({
     () => placeRemovals(file.hunks ?? [], removed.fileId, removed.items),
     [file.hunks, removed.fileId, removed.items],
   );
-  const removals = useOpenRemovals(removedAmong);
+  const removals = useOpenRemovals(removedAmong, removed.head);
   const readyKeys = useMemo(() => [...removals.ready].toSorted().join("\0"), [removals.ready]);
   const settledReady = useWhenStill(removals.ready, readyKeys, removed.fileId);
   // Folding does not wait: only lines that are still wanted show.
@@ -4150,10 +4193,9 @@ const PlacementsProvider = <F extends PlacementFile>({
   );
   // Only the diff's own placements land a jump: not a commit tab's, nor an
   // inbox excerpt's (no expansion), nor a pinned other scope's.
-  const landing = useThreadLandingRequest(
-    filePath,
-    !isCommit && expandThreads && scopeOverride === undefined,
-  );
+  const canLand = !isCommit && expandThreads && scopeOverride === undefined;
+  const landing = useThreadLandingRequest(filePath, canLand);
+  const removalLanding = useRemovalLandingRequest(filePath, canLand);
   const matching = useDependencyItemsFor(isCommit ? "" : (file.displayPath ?? ""));
   const dependencyItemsMap = useMemo(() => {
     if (!matching || matching.length === 0) return NO_DEPENDENCY_ITEMS;
@@ -4177,6 +4219,9 @@ const PlacementsProvider = <F extends PlacementFile>({
                 {expansionMount}
                 {landing && (
                   <ThreadLanding request={landing} placements={placements} path={filePath} />
+                )}
+                {removalLanding && (
+                  <RemovalLanding request={removalLanding} removals={removedAmong} />
                 )}
                 {!isCommit && showUnplaced && (
                   <>
@@ -6005,19 +6050,21 @@ const HunkHead = ({
     changed: totalChanged,
     left,
     removed,
+    restored,
   } = isCommitSurface
-    ? { changed: 0, left: 0, removed: 0 }
+    ? { changed: 0, left: 0, removed: 0, restored: 0 }
     : hunkProgress(hunk, { coveredNew, coveredOld }, owned);
   const totalCovered = totalChanged - left;
 
   const isAllCovered = totalChanged > 0 && totalCovered === totalChanged;
-  const isDone = isAllCovered && removed === 0;
+  const isDone = isAllCovered && removed + restored === 0;
   const isPartiallyDone = totalCovered > 0 && !isDone;
+  const taken = takenLinesText({ removed, restored });
   const checkLabel = isDone
     ? "Unmark hunk reviewed"
-    : removed > 0
-      ? `Mark hunk reviewed, including ${removedLinesText(removed)}`
-      : "Mark hunk reviewed";
+    : taken === ""
+      ? "Mark hunk reviewed"
+      : `Mark hunk reviewed, including ${taken}`;
 
   // The "N left" slot (spec 2026-10-05 §2.8): when the hunk turns done while the
   // slot's button has focus, focus moves to the checkbox before paint.
@@ -6079,7 +6126,14 @@ const HunkHead = ({
             >
               {progressLabel(left)}
             </button>
-            {removed > 0 && <span className="hunk-removed">{`${String(removed)} removed`}</span>}
+            {removed + restored > 0 && (
+              <span className="hunk-removed">
+                {[
+                  ...(removed > 0 ? [`${String(removed)} removed`] : []),
+                  ...(restored > 0 ? [`${String(restored)} restored`] : []),
+                ].join(", ")}
+              </span>
+            )}
           </span>
         )}
         {/* Comment-expanded rows (lib/threadPlacement.ts `spliceContext`) are rendered by
@@ -6240,10 +6294,13 @@ const UnifiedRow = memo(function UnifiedRow({
   moveLane,
   displayRow,
   fold,
+  taken,
 }: {
   path: string;
   line: DiffLine;
   prevLine?: DiffLine;
+  /** What a later push did to reviewed code here, if the line is marked with it. */
+  taken?: readonly ShownSpot[];
   /** The line's intraline marks, from its hunk's layout (`hunkLayout`). */
   marks: readonly Segment[] | undefined;
   placements: ThreadPlacements;
@@ -6614,6 +6671,7 @@ const UnifiedRow = memo(function UnifiedRow({
                 html={html}
               />
             )}
+            {taken && <LineTaken spots={taken} />}
             <NoteChips notes={lineNotes} dependencyItems={dependencyItems} />
           </div>
         </td>
@@ -7025,7 +7083,7 @@ const UnifiedRows = memo(function UnifiedRows({
     [file],
   );
   const linesByHunk = useMemo(() => file.hunks.map((hunk) => hunk.lines), [file]);
-  const { placed, open: openRemovals } = useContext(RemovalsContext);
+  const { placed, marked, open: openRemovals } = useContext(RemovalsContext);
   const chunks = useMemo(
     () =>
       chunksWithRemovals(file.hunks, linesByHunk, unifiedAnchors, placed, openRemovals, (hunk) =>
@@ -7065,6 +7123,7 @@ const UnifiedRows = memo(function UnifiedRows({
       noteGroups={noteGroups}
       oneSided={oneSided}
       moveLane={moveLane}
+      taken={line.type === "add" ? marked.get(`RIGHT:${line.newNumber}`) : undefined}
       fold={
         hasFolds && line.type === "context" && line.newNumber !== null
           ? foldsByRightLine.get(line.newNumber)
@@ -7168,7 +7227,9 @@ const SplitCell = ({
   inDraftRange,
   fold,
   foldRow,
+  taken,
 }: {
+  taken?: readonly ShownSpot[];
   path: string;
   line: DiffLine | null;
   prevLine?: DiffLine | null;
@@ -7272,6 +7333,7 @@ const SplitCell = ({
               html={html ?? ""}
             />
           )}
+          {taken && <LineTaken spots={taken} />}
           <NoteChips notes={notes} dependencyItems={dependencyItems} />
         </div>
       </td>
@@ -7327,7 +7389,10 @@ const SplitRow = memo(function SplitRow({
   noteGroups,
   rightFold,
   moveLane,
+  taken,
 }: {
+  /** As `UnifiedRow`'s, for the right side. */
+  taken?: readonly ShownSpot[];
   /** The pair's display row: its index over all hunks' pairs (`MoveLaneCell.tsx`). */
   displayRow: number;
   /** Whether the table has the move lane between its sides (`splitColumnLayout`). */
@@ -7515,6 +7580,7 @@ const SplitRow = memo(function SplitRow({
           inDraftRange={rightInDraftRange}
           fold={rightFold}
           foldRow={isRightFolded}
+          taken={taken}
         />
       </tr>
       <SplitCommentRow
@@ -7594,7 +7660,7 @@ const SplitRows = memo(function SplitRows({
     () => file.hunks.map((hunk) => hunkLayout(hunk.lines, whitespaceMarks(file)).marks),
     [file],
   );
-  const { placed, open: openRemovals } = useContext(RemovalsContext);
+  const { placed, marked, open: openRemovals } = useContext(RemovalsContext);
   const chunks = useMemo(
     () =>
       chunksWithRemovals(file.hunks, pairsByHunk, splitAnchors, placed, openRemovals, (hunk) => {
@@ -7632,6 +7698,7 @@ const SplitRows = memo(function SplitRows({
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
       moveLane={moveLane}
+      taken={pair.right?.type === "add" ? marked.get(`RIGHT:${pair.right.newNumber}`) : undefined}
       rightFold={
         hasFolds && pair.right?.type === "context" && pair.right.newNumber !== null
           ? foldsByRightLine.get(pair.right.newNumber)
@@ -9978,11 +10045,11 @@ export const FileDiffBody = memo(function FileDiffBody({
     const targetPath = file?.path ?? file?.oldPath ?? path;
     if (!targetPath) return undefined;
 
-    const isReviewed = Boolean(
+    const viewFile =
       session &&
-      (fileInScope(session, scope ?? "head", targetPath)?.reviewed ??
-        (file?.oldPath ? fileInScope(session, scope ?? "head", file.oldPath)?.reviewed : false)),
-    );
+      (fileInScope(session, scope ?? "head", targetPath) ??
+        (file?.oldPath ? fileInScope(session, scope ?? "head", file.oldPath) : null));
+    const isReviewed = isWhollyReviewed(viewFile, session, marksPayload);
     // Without the file's rows, a reviewed file counts every line covered.
     const own = file
       ? effectiveCoverage({
@@ -10146,6 +10213,11 @@ export const FileDiffBody = memo(function FileDiffBody({
       {replayConflict && (
         <PlaceBlock>
           <ReplayConflictNote session={session ?? undefined} />
+        </PlaceBlock>
+      )}
+      {isHeadScope && !gate.collapsed && !file?.binary && (
+        <PlaceBlock>
+          <RemovalsNotRendered path={path} />
         </PlaceBlock>
       )}
     </>
@@ -10532,8 +10604,8 @@ export const DiffTableWithMarks = ({
     const file =
       fileInScope(session, scope, targetPath) ??
       (shown.oldPath ? fileInScope(session, scope, shown.oldPath) : null);
-    return file?.reviewed ?? false;
-  }, [revsMatch, session, targetPath, scope, shown.oldPath]);
+    return isWhollyReviewed(file, session, marksPayload);
+  }, [revsMatch, session, marksPayload, targetPath, scope, shown.oldPath]);
 
   const fileCov =
     revsMatch && targetPath && marksPayload?.coverage

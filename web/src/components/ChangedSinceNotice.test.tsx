@@ -88,7 +88,6 @@ const entryFor = (path: string, headPath: string | null = path): ChangedSinceRev
       viewPath: path,
       rows: [{ side: "LEFT", start: 12, end: 13 }],
       viewRows: [{ side: "LEFT", start: 12, end: 13 }],
-      removedRows: [],
     },
   ],
 });
@@ -263,6 +262,7 @@ describe("ChangedSinceNotice", () => {
           headLine: 12,
           owner: null,
           look: [],
+          onChanged: false,
           done: [],
           left: 2,
         },
@@ -270,31 +270,21 @@ describe("ChangedSinceNotice", () => {
       ...over,
     });
     const gone = { side: "LEFT", start: 12, end: 13 } as const;
-    const back = { side: "RIGHT", start: 13, end: 13 } as const;
-    const removedEntry = (path: string, restored = false): ChangedSinceReviewEntry => {
+    const removedEntry = (path: string): ChangedSinceReviewEntry => {
       const entry = entryFor(path);
-      const rows = restored ? [gone, back] : [gone];
+      const rows = [gone];
       return {
         ...entry,
         items: [item()],
-        groups: [{ ...entry.groups[0]!, rows, viewRows: rows, removedRows: [gone] }],
+        groups: [{ ...entry.groups[0]!, rows, viewRows: rows }],
       };
     };
-    const mixedHunk: DiffHunk = {
-      ...listedHunk,
-      lines: [
-        ...listedHunk.lines,
-        { type: "add", oldNumber: null, newNumber: 13, text: "restored();" },
-        { type: "add", oldNumber: null, newNumber: 14, text: "unrelated();" },
-      ],
-    };
-
     it("are a link to them, with no snippet of their own", async () => {
-      const openSpy = vi.spyOn(actions, "openRemovedLines").mockImplementation(() => {});
+      const openSpy = vi.spyOn(actions, "openTakenLines").mockImplementation(() => {});
       const entry = removedEntry("src/widget.ts");
       renderNotice(withSignal([entry]), [widgetDiff()]);
       const dialog = await openPanel("1 changed since review");
-      expect(dialog.textContent).toContain("2 removed lines");
+      expect(dialog.textContent).toContain("2 lines removed");
       expect(within(dialog).queryByRole("button", { name: "Mark reviewed" })).toBeNull();
       expect(screen.queryByText("reviewedOne();")).toBeNull();
       expect(within(dialog).queryByRole("button", { name: "Open" })).toBeNull();
@@ -302,18 +292,16 @@ describe("ChangedSinceNotice", () => {
       expect(openSpy).toHaveBeenCalledWith(entry);
     });
 
-    it("are left standing by Mark reviewed on the rest of their hunk", async () => {
-      const markSpy = vi.spyOn(actions, "markChangedSinceReviewed").mockResolvedValue(undefined);
-      renderNotice(withSignal([removedEntry("src/widget.ts", true)]), [
-        ["src/widget.ts", diffFile("src/widget.ts", "src/widget.ts", [mixedHunk])],
-      ]);
-      await openPanel("1 changed since review");
-      expect(screen.getByRole("button", { name: "Show in diff" })).toBeTruthy();
-      fireEvent.click(await screen.findByRole("button", { name: "Mark reviewed" }));
-      expect(markSpy).toHaveBeenCalledWith(SINCE, "src/widget.ts", {
-        ...mixedHunk,
-        lines: [mixedHunk.lines[5]],
-      });
+    it("are so whatever happened to them", async () => {
+      const entry = removedEntry("src/widget.ts");
+      const items = (["rewritten", "back", "check"] as const).map((kind) =>
+        item({ id: kind, kind, left: 1 }),
+      );
+      renderNotice(withSignal([{ ...entry, items }]), [widgetDiff()]);
+      const dialog = await openPanel("1 changed since review");
+      expect(dialog.textContent).toContain("1 line rewritten, 2 restored");
+      expect(within(dialog).getByRole("button", { name: "Show in diff" })).toBeTruthy();
+      expect(within(dialog).queryByRole("button", { name: "Mark reviewed" })).toBeNull();
     });
 
     it("keep their snippet where the diff shows the file rendered", async () => {
@@ -492,7 +480,6 @@ describe("ChangedSinceNotice", () => {
           viewPath: "src/widget.ts",
           rows: [{ side: "LEFT", start: 20, end: 20 }],
           viewRows: [{ side: "LEFT", start: 20, end: 20 }],
-          removedRows: [],
         },
       ],
     };
@@ -660,7 +647,6 @@ describe("ChangedSinceNotice", () => {
           viewPath: "src/b.ts",
           rows: [{ side: "LEFT", start: 1, end: 2 }],
           viewRows: [{ side: "LEFT", start: 1, end: 2 }],
-          removedRows: [],
         },
       ],
       renamedFrom: "src/a.ts",
@@ -687,7 +673,6 @@ describe("ChangedSinceNotice", () => {
           viewPath: "src/run.sh",
           rows: [{ side: "LEFT", start: 1, end: 2 }],
           viewRows: [{ side: "LEFT", start: 1, end: 2 }],
-          removedRows: [],
         },
       ],
       renamedFrom: null,
@@ -728,7 +713,6 @@ describe("ChangedSinceNotice", () => {
           viewPath: "src/widget.ts",
           rows: [{ side: "LEFT", start: 10, end: 10 }],
           viewRows: [{ side: "LEFT", start: 110, end: 110 }],
-          removedRows: [],
         },
       ],
     };
@@ -755,7 +739,6 @@ describe("ChangedSinceNotice", () => {
           viewPath: null,
           rows: [{ side: "LEFT", start: 1, end: 2 }],
           viewRows: [],
-          removedRows: [],
         },
       ],
     };
@@ -788,7 +771,6 @@ describe("ChangedSinceNotice", () => {
           viewPath: "src/config/parse.ts",
           rows: [{ side: "LEFT", start: 12, end: 15 }],
           viewRows: [{ side: "LEFT", start: 12, end: 15 }],
-          removedRows: [],
         },
       ],
     };
@@ -855,7 +837,6 @@ describe("ChangedSinceNotice", () => {
           viewPath: null,
           rows: [{ side: "LEFT", start: 4, end: 9 }],
           viewRows: [{ side: "LEFT", start: 4, end: 9 }],
-          removedRows: [],
         },
       ],
     };

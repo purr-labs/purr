@@ -282,13 +282,14 @@ import {
 import {
   allSpots,
   codeKeyOf,
+  isMark,
+  lineOfMark,
   NO_REMOVALS,
   ownedSpots,
   parseRemovalKey,
   partWrites,
   removedLineKey,
-  removedLinesText,
-  spotKey,
+  takenLinesText,
   spotOfKey,
   spotWrites,
   type ShownSpot,
@@ -2113,9 +2114,13 @@ type RefusedOutcome = Extract<LandedOutcome<unknown>, { kind: "refused" }>;
 
 const ITEMS_CHANGED_TEXT = "Not marked reviewed: these lines changed since they were shown";
 
-/** A queued mark or check refused: stale marks are read again, any other refusal is named. */
+/**
+ * A queued mark or check refused: stale marks are read again, any other refusal is named. A write
+ * is of the lines the whitespace setting showed when it was made, not of what it shows by now.
+ */
 const markFailed = ({ code, reason }: RefusedOutcome): void => {
-  if (code !== "stale_mode" && code !== "stale_revisions") failureToast("Mark failed", reason);
+  if (code === "stale_mode") toast("Not marked reviewed: the whitespace setting changed");
+  else if (code !== "stale_revisions") failureToast("Mark failed", reason);
 };
 
 /**
@@ -2194,15 +2199,16 @@ const queueCheck = <
   cached: SessionWithRanges,
   scope: string,
   verdicts: ReadonlyMap<string, boolean>,
-  request: (expectedHead: string, operation: Operation) => Promise<R>,
+  request: (expectedHead: string, operation: Operation, mode: WhitespaceMode) => Promise<R>,
   landed: (result: R, writeToken: number) => void,
 ): Promise<void> => {
   const identities = captureIdentities(cached, scope);
+  const mode = modeOf(useUi.getState());
   const entry: PendingReview = {
     scope,
     revs: scopeRevs(cached, scope),
     headRevs: scopeRevs(cached, "head"),
-    change: { kind: "check", verdicts },
+    change: { kind: "check", verdicts, mode },
     seq: nextPendingSeq(),
     requestedPin: getNormalizedPin(pr),
   };
@@ -2213,7 +2219,7 @@ const queueCheck = <
 
   return enqueue<R>(pr, {
     intent: entry,
-    send: (operation) => request(expectedHead, operation),
+    send: (operation) => request(expectedHead, operation, mode),
     landed: (outcome) => {
       reviewWriteLanded(pr, writeToken);
       if (outcome.kind === "answered") {
@@ -2294,7 +2300,7 @@ const setReviewedFor = (
     cached,
     scope,
     new Map([[path, reviewed]]),
-    (expectedHead, operation) =>
+    (expectedHead, operation, mode) =>
       post<ReviewedResult>(
         withOperation(prUrl(pr, "/reviewed"), operation),
         {
@@ -2302,7 +2308,7 @@ const setReviewedFor = (
           commit: scope,
           reviewed,
           expectedHead,
-          mode: modeOf(useUi.getState()),
+          mode,
         },
         operation.binding,
       ),
@@ -2372,9 +2378,14 @@ const standingDetail = (summary: ReviewSummary, path: string): string => {
   return `${plural(lines, "line", "lines")} changed since your review`;
 };
 
-/** `marked`, naming the removed lines a check covered: they may be folded, or not shown. */
-const withRemovedLines = (marked: string, removedLines: number): string =>
-  removedLines > 0 ? `${marked}, including ${removedLinesText(removedLines)}` : marked;
+/** `marked`, naming the removed and restored lines a check covered: they may be folded, or not shown. */
+const withTakenLines = (
+  marked: string,
+  { removedLines, restoredLines }: { removedLines: number; restoredLines: number },
+): string => {
+  const taken = takenLinesText({ removed: removedLines, restored: restoredLines });
+  return taken === "" ? marked : `${marked}, including ${taken}`;
+};
 
 /**
  * What a check's answer tells the reviewer (pending-optimism spec §3.3).
@@ -2425,6 +2436,7 @@ const landedReviewed = (
     committed: result.committed,
     identities: result.identities,
     before: result.before,
+    mode: result.mode,
     token: writeToken,
   };
   if (reviewed) {
@@ -2432,7 +2444,7 @@ const landedReviewed = (
     const remainder = blocked[0] === undefined ? "" : standingDetail(result.summary, blocked[0]);
     landedCheck(
       pr,
-      withRemovedLines("Marked reviewed", result.removedLines),
+      withTakenLines("Marked reviewed", result),
       remainder,
       blocked,
       result.transactionId,
@@ -2449,6 +2461,8 @@ export interface OfferedUndoInfo {
   committed?: number;
   identities?: Record<string, string>;
   before?: readonly FileViewUpdate[];
+  /** The whitespace setting `before` counts lines under. */
+  mode?: WhitespaceMode;
   token?: number;
 }
 
@@ -2741,7 +2755,10 @@ export const undoLastReview = async (
     scope: "head",
     revs: scopeRevs(cached, "head"),
     headRevs: scopeRevs(cached, "head"),
-    change: isInstant && beforeRows ? { kind: "restore", rows: beforeRows } : { kind: "undo" },
+    change:
+      isInstant && beforeRows
+        ? { kind: "restore", rows: beforeRows, mode: currentServerOffered?.info?.mode }
+        : { kind: "undo" },
     seq: nextPendingSeq(),
     requestedPin: getNormalizedPin(pr),
   };
@@ -2807,6 +2824,7 @@ export const undoLastReview = async (
           rows: answer.views,
           summary: answer.summary,
           undoTop: answer.undoTop ?? null,
+          mode: answer.mode,
         });
         if (epoch !== epochOf(pr)) {
           needAll(pr, "fresh");
@@ -2891,7 +2909,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
     cached,
     scope,
     new Map(paths.map((path) => [path, reviewed])),
-    (expectedHead, operation) =>
+    (expectedHead, operation, mode) =>
       post<ReviewedBulkResult>(
         withOperation(prUrl(pr, "/reviewed/bulk"), operation),
         {
@@ -2899,7 +2917,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
           commit: scope,
           reviewed,
           expectedHead,
-          mode: modeOf(useUi.getState()),
+          mode,
         },
         operation.binding,
       ),
@@ -2909,6 +2927,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
         committed: result.committed,
         identities: result.identities,
         before: result.before,
+        mode: result.mode,
         token: writeToken,
       };
       const files = `${paths.length} ${paths.length === 1 ? "file" : "files"}`;
@@ -2918,7 +2937,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
         const blockedCount = result.blocked.length;
         landedCheck(
           pr,
-          withRemovedLines(`Marked ${files} reviewed`, result.removedLines),
+          withTakenLines(`Marked ${files} reviewed`, result),
           result.transactionId === ""
             ? `${plural(blockedCount, "file", "files")} changed since your review`
             : `${blockedCount} of them still changed since your review`,
@@ -4884,8 +4903,9 @@ export const batchSetMarks = async (
   const scope = options?.scope ?? useUi.getState().scope ?? "head";
 
   const snapshotId = session.snapshotId ?? "unbound";
-  const ws = session.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
-  const prevMarks = queryClient.getQueryData(marksQuery(pr, snapshotId, scope, ws).queryKey);
+  // Of the rows the write is made on: what is sent, and what shows of it meanwhile.
+  const mode = modeOf(from);
+  const prevMarks = queryClient.getQueryData(marksQuery(pr, snapshotId, scope, mode).queryKey);
 
   // Require server-provided base and head revisions. When unavailable, do not attempt the write
   // or guess locally; surface as not-ready rather than attempting a doomed write.
@@ -4916,8 +4936,8 @@ export const batchSetMarks = async (
       ...(options?.items ? { items: options.items } : {}),
       // The revisions the rows were drawn against: the stored payload's when there is one.
       marks: prevMarks
-        ? { base: prevMarks.base, head: prevMarks.head, mode: prevMarks.mode }
-        : { base: expectedBase, head: expectedHead, mode: modeOf(useUi.getState()) },
+        ? { base: prevMarks.base, head: prevMarks.head, mode }
+        : { base: expectedBase, head: expectedHead, mode },
     },
     seq: nextPendingSeq(),
     requestedPin: getNormalizedPin(pr),
@@ -4936,7 +4956,7 @@ export const batchSetMarks = async (
           expectedBase,
           expectedHead,
           changes,
-          mode: modeOf(useUi.getState()),
+          mode,
           ...(options?.names ? { names: options.names } : {}),
           ...(options?.items ? { items: options.items } : {}),
           ...(options?.withRemovals ? { withRemovals: true } : {}),
@@ -5065,8 +5085,8 @@ const writeOn = async (
   if (pr && res && items.length > 0) {
     const text =
       changes.length === 0
-        ? `Marked ${removedLinesText(res.removedLines)} reviewed`
-        : withRemovedLines("Marked reviewed", res.removedLines);
+        ? `Marked ${takenLinesText({ removed: res.removedLines, restored: res.restoredLines })} reviewed`
+        : withTakenLines("Marked reviewed", res);
     offerUndo(pr, text, res.transactionId);
   }
 };
@@ -5198,14 +5218,18 @@ const refuseLostPlace = (path: string): void => {
   toastLostPlace();
 };
 
-/** Whether `model` shows `removal` at `place` still, with the same lines. */
+/** Whether `model` shows `removal` at `place` still, with the same lines, as something to review by itself. */
 const showsRemoval = (
   { removals }: ReviewModel,
   { removal, place }: { removal: RemovalRef; place: string },
-): boolean =>
-  spotOfKey(removals ?? NO_REMOVALS, removedLineKey(removal.id, place, 1))?.removals.some(
-    ({ item }) => isSameRemoval(item, removal),
-  ) ?? false;
+): boolean => {
+  const spot = spotOfKey(removals ?? NO_REMOVALS, removedLineKey(removal.id, place, 1));
+  return (
+    spot !== undefined &&
+    !isMark(spot.form) &&
+    spot.removals.some(({ item }) => isSameRemoval(item, removal))
+  );
+};
 
 /**
  * Reviews lines `from` to `to` of a removal in `path`'s displayed table. `item` is the removal as
@@ -5353,14 +5377,25 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
     toastLostPlace();
     return;
   }
-  // One that is gone was reviewed: that is no reason to mark some hunk instead.
+  let codeLine = focusLine;
   if (focusLine && parseRemovalKey(focusLine)) {
     const spot = spotOfKey(removals, focusLine);
-    if (spot) await setSpotReviewed(path, spot);
-    return;
+    // One that is gone was reviewed: that is no reason to mark some hunk instead.
+    if (!spot) return;
+    codeLine = lineOfMark(spot);
+    if (codeLine === null) {
+      await setSpotReviewed(path, spot);
+      return;
+    }
   }
 
-  if (lineSelection && lineSelection.path === path && lineSelection.anchor !== lineSelection.head) {
+  // Lines selected before the reader went to a mark's rows are not what they are on.
+  if (
+    codeLine === focusLine &&
+    lineSelection &&
+    lineSelection.path === path &&
+    lineSelection.anchor !== lineSelection.head
+  ) {
     await toggleLineMark(path, lineSelection.side, lineSelection.head, false);
     return;
   }
@@ -5369,8 +5404,8 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
   if (!model || model.hunks.length === 0) return;
 
   let targetHunk: DiffHunk | undefined;
-  if (focusLine) {
-    const [side, lineStr] = focusLine.split(":");
+  if (codeLine) {
+    const [side, lineStr] = codeLine.split(":");
     const lineNum = Number(lineStr);
     targetHunk = model.hunks.find((h: DiffHunk) =>
       h.lines.some(
@@ -5443,21 +5478,21 @@ export const openChangedSinceHead = (path: string): void => {
   });
 };
 
-/** Goes to the first lines a later push removed from `entry`'s file, and shows them there if they are hidden. */
-export const openRemovedLines = ({
-  headPath: path,
-  fileId,
-  items,
-}: ChangedSinceReviewEntry): void => {
-  const place = items.find(({ kind }) => kind === "removed")?.placements[0];
-  if (path === null || !place) return;
+/** Goes to the first of what a later push did to `entry`'s file, and shows it there if it is hidden. */
+export const openTakenLines = ({ headPath: path, items }: ChangedSinceReviewEntry): void => {
+  const [first] = items.flatMap(({ id, placements }) =>
+    placements.flatMap((place) => (place.left > 0 ? [removedLineKey(id, place.key, 1)] : [])),
+  );
+  if (path === null || !first) return;
   void jump(() => {
     closeSinceNotice();
     return {
       kind: "diff",
       scope: "head",
       path,
-      target: { kind: "removal", key: spotKey(fileId, place.key, place.owner) },
+      // Named by what it is: its folded line, or the changed line it is marked on, the rows say
+      // (`landingOf`), which can be of an answer before or after this one.
+      target: { kind: "removal", key: first },
       afterSelect: () => {
         const ui = useUi.getState();
         const { pr } = ui;

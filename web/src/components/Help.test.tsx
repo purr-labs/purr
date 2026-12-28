@@ -520,6 +520,60 @@ describe("Navigation bindings", () => {
     await waitFor(() => expect(useUi.getState().focusLine).toBe("RIGHT:2"));
   });
 
+  it("N left jumps to a line the file was checked without showing", async () => {
+    const diff: DiffResponse = {
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: false,
+      files: [
+        {
+          path: "a.ts",
+          oldPath: "a.ts",
+          oldBlob: null,
+          newBlob: null,
+          status: "modified",
+          binary: false,
+          displayPath: "a.ts",
+          additions: 2,
+          deletions: 0,
+          hunks: [
+            {
+              header: "",
+              oldStart: 1,
+              newStart: 1,
+              lines: [
+                { type: "add", oldNumber: null, newNumber: 1, text: "one" },
+                { type: "add", oldNumber: null, newNumber: 2, text: "two" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const marks: MarksPayload = makeMarks({}, { base: "base-sha", head: "head-sha" });
+    await bootApp(
+      makeSession({
+        headFiles: [makeFile("a.ts", { additions: 2, reviewed: true })],
+        mode: "hidden",
+      }),
+      (client) => {
+        for (const ws of [true, false]) {
+          client.setQueryData(
+            diffQueryOptions(fixtureRef, "unbound", "head", "a.ts", 3, ws).queryKey,
+            diff,
+          );
+        }
+        client.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), marks);
+      },
+    );
+    act(() => setActivePanelPath("a.ts"));
+    const slot = await screen.findByRole("button", {
+      name: "2 unreviewed lines in this hunk — jump to the first",
+    });
+    expect(slot.textContent).toBe("2 left");
+    fireEvent.click(slot);
+    await waitFor(() => expect(useUi.getState().focusLine).toBe("RIGHT:1"));
+  });
+
   it("] / [ move between commits", async () => {
     covers("] / [");
     await bootApp(

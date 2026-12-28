@@ -8,6 +8,7 @@ import type { DiffResponse, RabbitHolePayload, RabbitHoleReturnContext } from "@
 import * as actions from "../actions.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { inflightKeys } from "../lib/inflight.ts";
+import type { SessionWithRanges } from "../lib/scope.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { diffKey, marksKey, sessionKey } from "../queries.ts";
 import { rabbitHoleKey, repoRabbitHoleKey, type RabbitHoleQueryParams } from "../queries/keys.ts";
@@ -250,6 +251,21 @@ describe("RabbitHole M3+M4 UI", () => {
       "162 · 1",
     ]);
     expect(container.querySelector("[data-rabbit-hidden-count]")?.textContent).toBe("6 hidden");
+  });
+
+  it.each<["shown" | "hidden", string]>([
+    ["shown", "2/2 reviewed"],
+    ["hidden", "0/2 reviewed"],
+  ])("a file checked with whitespace %s reads %s with it shown", (mode, text) => {
+    seedQueryData(makeMarks({}, { base: "base-sha-111", head: "head-sha-222" }));
+    queryClient.setQueryData<SessionWithRanges>(sessionKey(fixtureRef), (session) => ({
+      ...session!,
+      mode,
+      headFiles: session!.headFiles.map((file) => ({ ...file, reviewed: true })),
+    }));
+    openRabbitHole(BASE_SEED);
+    const { container } = renderTree(<RabbitHoleDock />);
+    expect(container.querySelector("[data-rabbit-progress]")?.textContent).toBe(text);
   });
 
   it("supports n/p unreviewed stepping and Shift+R footprint marking via batchSetMarks", async () => {

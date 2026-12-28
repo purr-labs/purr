@@ -71,7 +71,7 @@ import type { Note, ReviewState } from "./state.ts";
 import { createReadOnlyLedger, publishOn, type Ledger } from "./ledger.ts";
 import { sameLogin } from "./routing.ts";
 import { OwnedElsewhereError, type PrOwners } from "./prOwners.ts";
-import { changedSinceReview } from "./changedSinceReview.ts";
+import { entriesInMode, linesOnChanges } from "./changedSinceReview.ts";
 import {
   coverageCounts,
   headCoverageInFull,
@@ -2862,7 +2862,8 @@ export const unlistedGenerated = async (
  * not part of what merges, so they no longer count. What a later push took
  * away from a review (§5.7) keeps progress short of done until it is
  * reviewed: a file All changes no longer lists is one more pending file, and
- * every standing line adds to the size totals.
+ * every standing line adds to the size totals, but for one read as part of a
+ * changed line, which is there already.
  */
 /**
  * The newest carry-over onto the current head that kept or lost a line or a file check, as
@@ -2897,9 +2898,9 @@ export const summary = async (session: Session, mode: WhitespaceMode): Promise<R
   const tally = scopeTally(files, coverage, mode);
   const size = { ...tally.lines };
   const sizeExcludingGenerated = { ...tally.linesExcludingGenerated };
-  const signal = await changedSinceReview(session);
+  const entries = await entriesInMode(session, mode);
   let pending = 0;
-  if (signal.entries.length > 0) {
+  if (entries.length > 0) {
     // Keyed the way the signal names a head path: a removal by its old path.
     const generatedAt = new Map(
       files.map(
@@ -2914,15 +2915,16 @@ export const summary = async (session: Session, mode: WhitespaceMode): Promise<R
     // match on the path, whether or not head holds the file.
     const unlisted = await unlistedGenerated(
       session,
-      signal.entries.filter((entry) => entry.headPath === null).map((entry) => entry.path),
+      entries.filter((entry) => entry.headPath === null).map((entry) => entry.path),
     );
-    for (const entry of signal.entries) {
+    for (const entry of entries) {
       if (entry.headPath === null) pending += 1;
       const generated =
         entry.headPath !== null
           ? (generatedAt.get(entry.headPath) ?? false)
           : (unlisted.get(entry.path) ?? false);
-      const units = entry.lines + (entry.renamedFrom != null || entry.modeFrom != null ? 1 : 0);
+      const isRenamed = entry.renamedFrom != null || entry.modeFrom != null;
+      const units = entry.lines - linesOnChanges(entry) + (isRenamed ? 1 : 0);
       size.total += units;
       if (!generated) sizeExcludingGenerated.total += units;
     }
@@ -2933,7 +2935,7 @@ export const summary = async (session: Session, mode: WhitespaceMode): Promise<R
     remaining: tally.counted.length + pending - tally.reviewed,
     size,
     sizeExcludingGenerated,
-    changedSinceReview: signal.entries,
+    changedSinceReview: entries,
     unplacedReviews: await unplacedReviewCount(session),
     carryOver: currentCarryOver(session),
     mode,

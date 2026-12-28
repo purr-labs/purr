@@ -11,7 +11,7 @@ import {
   focusCommitFileLine,
   getSessionNow,
   navOrderFiles,
-  openRemovedLines,
+  openTakenLines,
   returnToPrReview,
   selectCommitFile,
   selectFile,
@@ -30,7 +30,7 @@ import {
 import { FULL_CONTEXT, whitespaceMarks } from "./lib/diff.ts";
 import { isGated } from "./lib/largeDiff.ts";
 import { isInflight, refreshKey } from "./lib/inflight.ts";
-import { effectiveCoverage, hunkTargets } from "./lib/reviewProgress.ts";
+import { effectiveCoverage, hunkTargets, isWhollyReviewed } from "./lib/reviewProgress.ts";
 import { placeRows } from "./lib/panels.ts";
 import { codeKeyOf, isRemovalKey, type RemovalKey } from "./lib/removals.ts";
 import { nextTarget, type NavFile, type NavResult, type Position } from "./lib/reviewNav.ts";
@@ -139,38 +139,46 @@ const removalEntries = (scope: string): ReadonlyMap<string, ChangedSinceReviewEn
   const state = useUi.getState();
   return new Map(
     entries?.flatMap((entry) =>
-      entry.headPath !== null && removedLeft(entry) > 0 && showsSource(state, entry.headPath)
+      entry.headPath !== null && linesInDiff(entry) > 0 && showsSource(state, entry.headPath)
         ? [[entry.headPath, entry] as const]
         : [],
     ),
   );
 };
 
-const removedLeft = ({ items }: ChangedSinceReviewEntry): number =>
-  items.reduce((sum, { kind, left }) => sum + (kind === "removed" ? left : 0), 0);
+/** The lines of `entry` that have a row in the diff, or a changed line there: all but its new name or mode. */
+const linesInDiff = ({ items }: ChangedSinceReviewEntry): number =>
+  items.reduce((sum, { left }) => sum + left, 0);
 
 const toNavFile = (
   file: FileView,
   queued: ReadonlySet<string>,
   loaded: ReadonlySet<string>,
   removed: ChangedSinceReviewEntry | undefined,
+  isCounted: boolean,
 ): NavFile => {
   const { covered = 0, total = 0, outstanding = 0 } = file.coverage ?? {};
   const isLineless = file.lineless === true;
-  const isElsewhere = outstanding > (removed ? removedLeft(removed) : 0);
+  const isElsewhere = outstanding > (removed ? linesInDiff(removed) : 0);
   const hasRemovals = removed !== undefined && showsRemovals(useUi.getState(), file.path);
-  return {
+  // A lineless file is itself something to review.
+  const isRemovedOnly =
+    removed !== undefined && !hasRemovals && !isElsewhere && !isLineless && covered === total;
+  const nothingToReview = file.nothingToReview === true;
+  const gated = isGated(file, loaded);
+  const facts = {
     path: file.path,
-    reviewed: file.reviewed,
     lineless: isLineless,
-    gated: isGated(file, loaded),
+    gated,
     outstanding: isElsewhere,
     hasRemovals,
-    // A lineless file is itself something to review.
-    removedOnly: removed && !hasRemovals && !isElsewhere && !isLineless && covered === total,
     queued: queued.has(file.path),
-    nothingToReview: file.nothingToReview === true,
   };
+  // What was counted as done, but not of all the lines that show now.
+  if (!isCounted && !isLineless && (file.reviewed || nothingToReview || isRemovedOnly)) {
+    return { ...facts, reviewed: false, uncounted: !gated, removedOnly: isRemovedOnly && !gated };
+  }
+  return { ...facts, reviewed: file.reviewed, removedOnly: isRemovedOnly, nothingToReview };
 };
 
 /** The view's files in navigation order, with each one's facts, and the removals their rows show. */
@@ -192,7 +200,10 @@ const navFiles = (
   );
   const loaded = useUi.getState().loadedLargeDiffs;
   const removals = removalEntries(i.scope);
-  const nav = files.map((file) => toNavFile(file, queued, loaded, removals.get(file.path)));
+  const isCounted = i.hideWhitespace || getSessionNow()?.mode !== "hidden";
+  const nav = files.map((file) =>
+    toNavFile(file, queued, loaded, removals.get(file.path), isCounted),
+  );
   return {
     files,
     nav,
@@ -420,6 +431,21 @@ export const resolveThreadReveal = (
   });
 };
 
+/** Lands a jump to a removal on `row`, the one the pane shows it by (`landingOf`). */
+export const resolveRemovalReveal = (request: RevealRequest, row: string): void => {
+  if (useUi.getState().revealRequest !== request) return;
+  navMutate(() => {
+    useUi.setState(({ navCursor }) => ({
+      revealRequest: { ...request, target: row },
+      navCursor:
+        navCursor?.target.kind === "line" && navCursor.target.key === request.target
+          ? { ...navCursor, target: { kind: "line", key: row } }
+          : navCursor,
+    }));
+    flashRow(row);
+  });
+};
+
 export type JumpDestination =
   | {
       kind: "diff";
@@ -620,8 +646,8 @@ const NONE_TOASTS = {
 const toastRemovedOnly = ({ files, path }: Extract<NavResult, { reason: "removed-only" }>): void =>
   toast(
     files === 1
-      ? "1 file left has removed lines only"
-      : `${files} files left have removed lines only`,
+      ? "1 file left has only lines removed or restored since your review"
+      : `${files} files left have only lines removed or restored since your review`,
     {
       label: "Show removed lines",
       run: () => {
@@ -629,7 +655,7 @@ const toastRemovedOnly = ({ files, path }: Extract<NavResult, { reason: "removed
         if (!pr) return;
         useUi.setState({ removalsRevealedFor: { prTab: pr.locator, path: null } });
         const entry = removalEntries("head").get(path);
-        if (entry) openRemovedLines(entry);
+        if (entry) openTakenLines(entry);
       },
     },
   );
@@ -760,7 +786,7 @@ export const navigateHunk = (path: string, hunk: DiffHunk, panelId: string): Pro
           ? effectiveCoverage({
               revs: diff.revs,
               marks,
-              fileReviewed: viewFile?.reviewed ?? false,
+              fileReviewed: isWhollyReviewed(viewFile, session, marks),
               path,
               hunks: shown.hunks,
             })

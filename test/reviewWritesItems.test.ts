@@ -157,6 +157,31 @@ void test("unmarking a hunk's lines brings back the removals that belong to them
   assert.deepEqual((await shownOf(s)).items, []);
 });
 
+void test("unmarking a hunk's lines brings back the code beside them whose removal was undone", async (t) => {
+  // The reviewed removal of `old` is undone next to the change at line 3, and that of `far` elsewhere.
+  const { s } = await pushed(t, "untick-restored", {
+    base: text("1", "old", "2", ...ten((n) => `k${String(n)}`), "far", "3"),
+    reviewed: text("1", "2", ...ten((n) => `k${String(n)}`), "3"),
+    head: text("1", "old", "new", "2", ...ten((n) => `k${String(n)}`), "far", "3"),
+  });
+  const shown = await shownOf(s);
+  assert.deepEqual(
+    shown.items.map((i) => [i.kind, i.placements[0]!.key, i.placements[0]!.owner?.line]),
+    [
+      ["back", "RIGHT:2", 3],
+      ["back", "RIGHT:15", undefined],
+    ],
+  );
+  const line: MarkChange = { path: "f", side: "RIGHT", start: 3, end: 3, on: true };
+  const all = shown.items.map((i, n) => named(shown, n, { at: i.placements[0]!.key }));
+  await write(s, all, { changes: [line] });
+  assert.deepEqual((await shownOf(s)).items, []);
+  await untick(s, [{ side: "RIGHT", start: 3, end: 3 }]);
+  assert.deepEqual((await shownOf(s)).items, [shown.items[0]]);
+  await undoReviewWrite(s, undefined, "shown");
+  assert.deepEqual((await shownOf(s)).items, []);
+});
+
 void test("unmarking lines alone leaves the removals beside them reviewed", async (t) => {
   const { s } = await pushed(t, "untick-lines", {
     base: text("1", "2"),
@@ -209,6 +234,39 @@ void test("a removal comes back when an equal line beside it was reviewed as rem
   assert.deepEqual((await shownOf(s)).items, []);
   await untick(s, [{ side: "RIGHT", start: 2, end: 2 }]);
   assert.deepEqual((await shownOf(s)).items, shown.items);
+});
+
+void test("a rewritten line is reviewed with the changed lines that took its place, and no others", async (t) => {
+  const { s } = await pushed(t, "rewrite-changed", {
+    base: text("1", "keep(one, two);", "2"),
+    reviewed: text("1", "run(alpha, beta);", "2"),
+    head: text("1", "keep(one, two);", "run(alpha, gamma);", "2"),
+  });
+  const kinds = async () =>
+    (await shownOf(s)).items.map(({ kind, placements }) => [kind, placements[0]!.look]);
+  // The base's own line came back in the same edit: All changes has nothing to tick there.
+  assert.deepEqual(await kinds(), [
+    ["back", [[2, 2]]],
+    ["rewritten", [[3, 3]]],
+  ]);
+  await markLines(s, "head", "RIGHT", 3);
+  assert.deepEqual(await kinds(), [["back", [[2, 2]]]]);
+});
+
+void test("a line that only an unchanged line took over is a removal with a tick of its own", async (t) => {
+  const { s } = await pushed(t, "rewrite-unchanged", {
+    base: text("1", "run(alpha, beta, old);", "2"),
+    reviewed: text("1", "run(alpha, beta, new);", "2"),
+    head: text("1", "run(alpha, beta, old);", "other();", "2"),
+  });
+  const standing = async () =>
+    (await shownOf(s)).items.filter(({ firstLine }) => firstLine.includes("new"));
+  assert.deepEqual(
+    (await standing()).map(({ kind }) => kind),
+    ["removed"],
+  );
+  await markLines(s, "head", "RIGHT", 3);
+  assert.equal((await standing()).length, 1);
 });
 
 void test("unmarking a hunk writes nothing while git cannot read what was removed", async (t) => {
@@ -907,17 +965,18 @@ void test("a line brought back by an Undo is not covered by a tick made before i
   }
 });
 
-void test("a rewritten line is not reviewed as some lines of a removal", async (t) => {
+void test("some lines of a rewrite are reviewed, and the rest stay", async (t) => {
   const { s } = await pushed(t, "rewritten", {
     base: text("1", "2"),
-    reviewed: text("1", "let x = 1", "2"),
-    head: text("1", "let x = 2", "2"),
+    reviewed: text("1", "let x = 1", "let y = 1", "2"),
+    head: text("1", "let x = 2", "let y = 2", "2"),
   });
   const shown = await shownOf(s);
-  assert.equal(shown.items[0]!.kind, "rewritten");
-  await assert.rejects(
-    write(s, [named(shown, 0, { lines: [[1, 1]] })]),
-    (error) => error instanceof BadRequest && !isStale(error),
+  assert.deepEqual([shown.items[0]!.kind, shown.items[0]!.count], ["rewritten", 2]);
+  await write(s, [named(shown, 0, { lines: [[1, 1]] })]);
+  assert.deepEqual(
+    (await shownOf(s)).items.map((i) => [i.kind, i.left, i.done]),
+    [["rewritten", 1, [[1, 1]]]],
   );
 });
 
@@ -1046,7 +1105,8 @@ void test("a place covers the lines it was shown to have left, not others left s
   assert.equal(response.transactionId, "");
   assert.deepEqual((await shownOf(s)).items, now.items);
   // As it is now, it is the one line.
-  await write(s, [named(now, 0, { at: place!.key })]);
+  const done = await write(s, [named(now, 0, { at: place!.key })]);
+  assert.deepEqual([done.response.restoredLines, done.response.removedLines], [1, 0]);
   assert.equal(undoTop(reviewKey(s))?.label, "Marked 1 line reviewed");
   assert.deepEqual((await shownOf(s)).items, []);
 });
@@ -1069,4 +1129,29 @@ void test("code that came back is named place by place, several at once", async 
   await assert.rejects(write(s, [both[0]!, both[0]!]), BadRequest);
   await write(s, both);
   assert.ok(!(await shownOf(s)).items.some((i) => i.id === id));
+});
+
+void test("one head line that two removals ask to look at again is one restored line", async (t) => {
+  // `tick()` once at head: surely one removed line that is back, perhaps the other.
+  const pr = setup(t, "purr-write-items-shared-");
+  const oids = [pr.commit({ f: text("a", "b") }, "base")];
+  oids.push(pr.commit({ f: text("a", "tick()", "tick()", "b") }));
+  await pr.check(pr.at(oids), "f");
+  oids.push(pr.commit({ f: text("tick()", "b") }));
+  await markLines(pr.at(oids), `since:${oids[1]!}`, "LEFT", 1, 2);
+  oids.push(pr.commit({ f: text("a", "tick()", "b") }));
+  const s = pr.at(oids);
+  const shown = await shownOf(s);
+  const back = shown.items.flatMap(({ kind, placements }, index) =>
+    kind === "back" || kind === "check"
+      ? placements.map(({ key, look }) => ({ index, key, look }))
+      : [],
+  );
+  assert.ok(back.length > 1, JSON.stringify(shown.items));
+  const lines = new Set(back.flatMap(({ look }) => look.flat()));
+  const { response } = await write(
+    s,
+    back.map(({ index, key }) => named(shown, index, { at: key })),
+  );
+  assert.equal(response.restoredLines, lines.size, JSON.stringify(back));
 });

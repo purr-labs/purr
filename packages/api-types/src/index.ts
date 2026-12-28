@@ -271,8 +271,6 @@ export interface ChangedSinceReviewEntry {
     viewPath: string | null;
     rows: { side: Side; start: number; end: number }[];
     viewRows: { side: Side; start: number; end: number }[];
-    /** The lines of `viewRows` that All changes shows among the file's own, as `removed` items. */
-    removedRows: { side: Side; start: number; end: number }[];
   }[];
   /** The path the file was seen under when reviewed, or null when not renamed since review. */
   renamedFrom?: string | null;
@@ -303,8 +301,13 @@ export interface RemovalPlacement {
   headLine: number;
   /** The changed line it belongs to; null when none is within three unchanged lines. */
   owner: { side: Side; line: number } | null;
-  /** The head lines to look at here. Empty for removed lines. */
+  /** The head lines to look at here: what came back, or what took a rewritten line's place. Empty for removed lines. */
   look: [number, number][];
+  /**
+   * Whether all of `look` are changed lines of All changes, hiding whitespace as the view does. The
+   * item is then read and reviewed as part of them, with no line of its own.
+   */
+  onChanged: boolean;
   /** The ones of `look` that have been reviewed. */
   done: [number, number][];
   /** What is left here: lines of `look`, or for removed lines the item's `left`. */
@@ -2124,6 +2127,8 @@ export interface ReviewedResult extends FileReviewResult {
   blocked: string[];
   /** Lines removed since their review that checking the files in All changes marked reviewed with them. */
   removedLines: number;
+  /** Lines at head this write reviewed as the place of a reviewed removal that a push undid. */
+  restoredLines: number;
   committed: number;
   at: number;
   epoch: number;
@@ -2149,6 +2154,8 @@ export interface ReviewedBulkResult {
   blocked: string[];
   /** Lines removed since their review that checking the files in All changes marked reviewed with them. */
   removedLines: number;
+  /** Lines at head this write reviewed as the place of a reviewed removal that a push undid. */
+  restoredLines: number;
   committed: number;
   at: number;
   epoch: number;
@@ -5553,6 +5560,8 @@ export interface MarkBatchResponse {
   blocked: string[];
   /** Lines removed since their review that checking the files in All changes marked reviewed with them. */
   removedLines: number;
+  /** Lines at head this write reviewed as the place of a reviewed removal that a push undid. */
+  restoredLines: number;
   committed: number;
   at: number;
   epoch: number;

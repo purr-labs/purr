@@ -35,7 +35,12 @@ import { pushDismissible } from "../lib/dismissStack.ts";
 import { isSubsequence } from "../lib/fuzzy.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 import { pointerMoved } from "../lib/pointerMoved.ts";
-import { fileCoverage, progressLabel, symbolProgress } from "../lib/reviewProgress.ts";
+import {
+  fileCoverage,
+  isWhollyReviewed,
+  progressLabel,
+  symbolProgress,
+} from "../lib/reviewProgress.ts";
 import { scopeRevs } from "../lib/scope.ts";
 import { prKey } from "../queries/keys.ts";
 import { useMarks } from "../queries/marks.ts";
@@ -701,14 +706,15 @@ const ChangedSymbolsOpenPopup = ({
   const marksMatch =
     marks !== undefined && revs !== null && marks.base === revs.base && marks.head === revs.head;
 
+  const isReviewed = isWhollyReviewed(file, session, marks);
   const coverage = useMemo(
     () =>
       fileCoverage(
         marksMatch ? marks : undefined,
         [path, ...(file?.oldPath ? [file.oldPath] : [])],
-        file?.reviewed ?? false,
+        isReviewed,
       ),
-    [marksMatch, marks, path, file?.oldPath, file?.reviewed],
+    [marksMatch, marks, path, file?.oldPath, isReviewed],
   );
 
   const filteredChanged = useMemo(

@@ -5,7 +5,7 @@ import type { MarksPayload, PrLocated, SessionPayload, WhitespaceMode } from "@p
 import type { PendingReview } from "../lib/pendingReview.ts";
 import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
 import { SupersededAnswer, adopts } from "../lib/adoption.ts";
-import { adoptMode, modeGen } from "../lib/whitespaceMode.ts";
+import { adoptMode, modeGen, modeOf } from "../lib/whitespaceMode.ts";
 import { queryClient } from "../queryClient.ts";
 import { snapshotApi } from "./snapshot.ts";
 import { useUi } from "../store.ts";
@@ -109,8 +109,8 @@ export const useMarks = (
   const snapshotFromHook = useSnapshotId(session ? null : pr, snapshotOptions);
   const snapshotId = session ? (session.snapshotId ?? "unbound") : snapshotFromHook;
   const normalizedScope = useMemo(() => marksScopeOf(scope), [scope]);
-  const hideWhitespace = useUi((s) => s.hideWhitespace);
-  const mode: WhitespaceMode = hideWhitespace ? "hidden" : (session?.mode ?? "shown");
+  // That of the rows on screen, which the session follows with its next read.
+  const mode = useUi(modeOf);
 
   const query = useMemo(
     () =>
@@ -136,8 +136,8 @@ export const useMarks = (
   const { data: stored } = useQuery<MarksPayload>(queryOptions as any);
   const writes = useLineWritesIn(pr, normalizedScope);
   const data = useMemo(
-    () => composeMarks(stored, normalizedScope, writes),
-    [stored, normalizedScope, writes],
+    () => composeMarks(stored, normalizedScope, writes, mode),
+    [stored, normalizedScope, writes, mode],
   );
   return { data };
 };
@@ -145,11 +145,12 @@ export const useMarks = (
 export const composedMarks = (ref: PrLocated, scope: string): MarksPayload | undefined => {
   const session = queryClient.getQueryData(sessionQuery(ref).queryKey);
   const snapshotId = session?.snapshotId ?? "unbound";
-  const ws = session?.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
+  const mode = modeOf(useUi.getState());
   return composeMarks(
-    queryClient.getQueryData(marksQuery(ref, snapshotId, scope, ws).queryKey),
+    queryClient.getQueryData(marksQuery(ref, snapshotId, scope, mode).queryKey),
     scope,
     pendingFor(ref),
+    mode,
   );
 };
 

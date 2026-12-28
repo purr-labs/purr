@@ -7,6 +7,7 @@ import {
   NO_COVERAGE,
   countsForReview,
   effectiveCoverage,
+  isWhollyReviewed,
   fileCoverage,
   hunkProgress,
   isLineCovered,
@@ -84,6 +85,28 @@ describe("fileCoverage: the precedence every reader shares", () => {
   });
 });
 
+describe("isWhollyReviewed", () => {
+  const reviewed = { reviewed: true };
+  it("takes a verdict given with whitespace hidden for rows that hide it alone", () => {
+    const holds = (counted?: "shown" | "hidden", shown?: "shown" | "hidden"): boolean =>
+      isWhollyReviewed(reviewed, { mode: counted }, shown && { mode: shown });
+    expect(holds("hidden", "hidden")).toBe(true);
+    expect(holds("hidden", "shown")).toBe(false);
+    // Which rows it is for is not known without the marks.
+    expect(holds("hidden")).toBe(false);
+    // With whitespace shown it was given of every line there is.
+    expect(holds("shown", "shown")).toBe(true);
+    expect(holds("shown", "hidden")).toBe(true);
+    expect(holds("shown")).toBe(true);
+    expect(holds(undefined, "shown")).toBe(true);
+  });
+
+  it("is never so of a file that is not reviewed, or not there", () => {
+    expect(isWhollyReviewed({ reviewed: false }, { mode: "shown" }, undefined)).toBe(false);
+    expect(isWhollyReviewed(null, undefined, undefined)).toBe(false);
+  });
+});
+
 describe("effectiveCoverage", () => {
   const hunks = [hunk([del(1), add(1), add(2), ctx(2, 3)])];
 
@@ -138,11 +161,20 @@ describe("hunkProgress and isLineCovered", () => {
       changed: 3,
       left: 1,
       removed: 0,
+      restored: 0,
     });
   });
 
   it("counts apart what is left of the removals that belong to the hunk", () => {
-    const place = { key: "RIGHT:1", above: null, headLine: 1, owner: null, look: [], done: [] };
+    const place = {
+      key: "RIGHT:1",
+      above: null,
+      headLine: 1,
+      owner: null,
+      look: [],
+      onChanged: false,
+      done: [],
+    };
     const item = (id: string, left: number): RemovalItem => ({
       id,
       version: "v",
@@ -156,11 +188,27 @@ describe("hunkProgress and isLineCovered", () => {
     const spot: ShownSpot = {
       key: spotKey("f", "RIGHT:1", null),
       fileId: "f",
+      form: "removed",
+      isCut: false,
       owned: true,
       removals: [item("a", 3), item("b", 4)].map((of) => ({ item: of, place: of.placements[0]! })),
     };
     const all = { coveredNew: new Set([1]), coveredOld: new Set<number>() };
-    expect(hunkProgress(hunk([add(1)]), all, [spot])).toEqual({ changed: 1, left: 0, removed: 7 });
+    // Four lines came back, one is reviewed, and two items ask for the same ones.
+    const back: ShownSpot = {
+      ...spot,
+      form: "back",
+      removals: spot.removals.map((removal) => ({
+        ...removal,
+        place: { ...removal.place, look: [[1, 4]], done: [[2, 2]], left: 3 },
+      })),
+    };
+    expect(hunkProgress(hunk([add(1)]), all, [spot, back])).toEqual({
+      changed: 1,
+      left: 0,
+      removed: 7,
+      restored: 3,
+    });
   });
 });
 
@@ -335,6 +383,7 @@ describe("removalRows", () => {
         headLine: line,
         owner,
         look: [],
+        onChanged: false,
         done: [],
         left,
       },
@@ -409,6 +458,15 @@ describe("removalRows", () => {
       at(7),
     ]);
     expect(rowsWith([gone("a", 7, null, 0)]).targets).not.toContain(at(7));
+  });
+
+  it("what is marked on a changed line adds no row and no stop: the line is one", () => {
+    const own = gone("was", 3, three);
+    const place = { ...own.placements[0]!, look: [[3, 3]] as [number, number][], onChanged: true };
+    const was = { ...own, kind: "rewritten" as const, placements: [place] };
+    const plain = rowsWith([]);
+    expect(rowsWith([was])).toEqual(plain);
+    expect(rowsWith([was], { covered: threeReviewed }).targets).toEqual(["RIGHT:41"]);
   });
 
   it("a file with no hunks still has them", () => {

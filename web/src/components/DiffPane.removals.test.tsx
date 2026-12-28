@@ -52,7 +52,7 @@ import {
   makeSession,
   resetUi,
 } from "../test/fixtures.tsx";
-import { openRemovedLines, toggleCurrentHunkReviewed } from "../actions.ts";
+import { openTakenLines, toggleCurrentHunkReviewed } from "../actions.ts";
 import { runLineComment, runLineNote } from "../lib/commandPalette.ts";
 import { resetPendingReview } from "../lib/pendingReview.ts";
 import { queryClient } from "../queryClient.ts";
@@ -123,6 +123,7 @@ const above = (
   headLine: line,
   owner: owner === null ? null : { side: "RIGHT", line: owner },
   look: [],
+  onChanged: false,
   done: [],
   left: 1,
 });
@@ -144,8 +145,8 @@ const removal = (
   ...over,
 });
 
-const sessionWith = (items: RemovalItem[]): SessionPayload => {
-  const base = makeSession({ headFiles: [makeFile(PATH, { blob: "blob-at-head" })] });
+const sessionWith = (items: RemovalItem[], path = PATH): SessionPayload => {
+  const base = makeSession({ headFiles: [makeFile(path, { blob: "blob-at-head" })] });
   return {
     ...base,
     summary: {
@@ -155,8 +156,8 @@ const sessionWith = (items: RemovalItem[]): SessionPayload => {
           ? []
           : [
               {
-                path: PATH,
-                headPath: PATH,
+                path,
+                headPath: path,
                 status: "changed",
                 lines: items.reduce((sum, item) => sum + item.left, 0),
                 groups: [],
@@ -183,11 +184,15 @@ const answer = (payload: unknown): Promise<unknown> => {
 /** The writes sent, each answered (with the items it left) or refused by the test. */
 const writes: {
   body: MarkBatchRequest;
-  answer: (left: RemovalItem[], removedLines: number) => void;
+  answer: (left: RemovalItem[], removedLines: number, restoredLines?: number) => void;
   refuse: (code: string) => void;
 }[] = [];
 
-const batchAnswer = (left: RemovalItem[], removedLines: number): Partial<MarkBatchResponse> => {
+const batchAnswer = (
+  left: RemovalItem[],
+  removedLines: number,
+  restoredLines = 0,
+): Partial<MarkBatchResponse> => {
   const session = sessionWith(left);
   return {
     base: session.base,
@@ -199,6 +204,7 @@ const batchAnswer = (left: RemovalItem[], removedLines: number): Partial<MarkBat
     transactionId: "t1",
     blocked: [],
     removedLines,
+    restoredLines,
     at: 2,
     committed: 2,
     epoch: 1,
@@ -218,8 +224,8 @@ const stubFetch = (): void => {
         return new Promise((resolve) => {
           writes.push({
             body,
-            answer: (left, removedLines) =>
-              resolve({ ok: true, json: () => Promise.resolve(batchAnswer(left, removedLines)) }),
+            answer: (...left) =>
+              resolve({ ok: true, json: () => Promise.resolve(batchAnswer(...left)) }),
             refuse: (code) =>
               resolve({
                 ok: false,
@@ -257,6 +263,17 @@ const stubFetch = (): void => {
           from,
           to,
           lines: Array.from({ length: to - from + 1 }, (_, index) => `L${from + index}`),
+        });
+      }
+      if (url.includes("/blob?")) {
+        return answer({
+          owner: "acme",
+          repo: "widgets",
+          rev: params.get("rev") ?? "",
+          oid: "b".repeat(40),
+          path: params.get("path") ?? "",
+          size: 9_000_000,
+          tooLarge: true,
         });
       }
       return new Promise(() => {});
@@ -330,7 +347,14 @@ const open = async (
     on,
     diff = DIFF,
     panelId,
-  }: { marks?: MarksPayload; on?: QueryClient; diff?: DiffResponse; panelId?: string } = {},
+    path = PATH,
+  }: {
+    marks?: MarksPayload;
+    on?: QueryClient;
+    diff?: DiffResponse;
+    panelId?: string;
+    path?: string;
+  } = {},
 ): Promise<void> => {
   items = shown;
   client =
@@ -338,7 +362,7 @@ const open = async (
     new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-  const session = sessionWith(shown);
+  const session = sessionWith(shown, path);
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
   client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
@@ -354,7 +378,7 @@ const open = async (
   client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, marks);
   client.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
   for (const hidden of [true, false]) {
-    client.setQueryData(diffKey(fixtureRef, "unbound", scope, PATH, 3, hidden), diff);
+    client.setQueryData(diffKey(fixtureRef, "unbound", scope, path, 3, hidden), diff);
   }
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -493,6 +517,95 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+/** Code that came back (or for "check", that may have) at lines `from` to `to`. */
+const returned = (
+  kind: "back" | "check",
+  from: number,
+  to: number,
+  owner: number | null = null,
+): RemovalItem => {
+  const left = to - from + 1;
+  const place = {
+    ...above(from, owner),
+    look: [[from, to]] as [number, number][],
+    onChanged: from === owner && from === to,
+    left,
+  };
+  return removal(kind, left, place, { kind, placements: [place] });
+};
+const rewrite = (lines: number, line: number): RemovalItem =>
+  removal(
+    "old",
+    lines,
+    { ...above(line, line), look: [[line, line]], onChanged: true },
+    { kind: "rewritten" },
+  );
+const wasButton = (): HTMLButtonElement =>
+  screen.getByRole<HTMLButtonElement>("button", { name: "Show what this line was" });
+
+describe.each(["unified", "split"] as const)(
+  "other changes to reviewed code in %s view",
+  (view) => {
+    beforeEach(() => act(() => useUi.setState({ view, hideWhitespace: false })));
+
+    it("a rewritten line says so at its end, and opens to what it was, right above it", async () => {
+      await open([rewrite(2, 15)]);
+      expect(heads()).toHaveLength(0);
+      const line = rowAt(15);
+      expect(line.contains(wasButton())).toBe(true);
+      expect(requests).toEqual([]);
+      const rows = pane.querySelectorAll("tr").length;
+      await click(wasButton());
+      expect(removedLines()).toEqual(["old says 1", "old says 2"]);
+      expect(rowAt(15).previousElementSibling!.textContent).toContain("old says 2");
+      expect(wasButton().getAttribute("aria-expanded")).toBe("true");
+      // It is reviewed with the new line, so nothing here ticks it.
+      expect(pane.querySelectorAll("[data-removed-line] [data-action-host]")).toHaveLength(0);
+      expect(pane.querySelectorAll("tr")).toHaveLength(rows + 2);
+      await click(wasButton());
+      expect(removedLines()).toEqual([]);
+    });
+
+    it("a changed line that came back is marked at its end, with no line more", async () => {
+      await open([]);
+      const rows = pane.querySelectorAll("tr").length;
+      cleanup();
+      await open([returned("back", 15, 15, 15), returned("check", 100, 100, 100)]);
+      expect(pane.querySelectorAll("tr")).toHaveLength(rows);
+      expect(within(rowAt(15)).getByText("back again")).toBeTruthy();
+      expect(within(rowAt(100)).getByText("check this")).toBeTruthy();
+    });
+
+    it("one that shows as unchanged has a line of its own above it, with nothing to open", async () => {
+      await open([returned("back", 12, 13), returned("check", 103, 103)]);
+      const back = screen.getByText("2 lines are back that you saw removed").closest("tr")!;
+      expect(back.nextElementSibling).toBe(rowAt(12));
+      const check = screen
+        .getByText("Check this: a removal you reviewed may have come back")
+        .closest("tr")!;
+      expect(check.nextElementSibling).toBe(rowAt(103));
+      for (const row of [back, check]) expect(within(row).queryByRole("button")).toBeNull();
+    });
+  },
+);
+
+describe("code that came back between two hunks", () => {
+  it("opens to its lines and the ones around them, read from the file", async () => {
+    await open([returned("back", 30, 31)]);
+    const head = screen.getByRole("button", { name: /2 lines are back that you saw removed/ });
+    await click(head);
+    await waitFor(() => expect(rowAt(30)).toBeTruthy());
+    expect([27, 28, 29, 30, 31, 32, 33, 34].map((n) => rowAt(n) !== null)).toEqual(
+      Array.from({ length: 8 }, () => true),
+    );
+    expect(rowAt(35)).toBeNull();
+    // Its lines are at head: there is no removed text to ask for.
+    expect(requests).toEqual([]);
+    await click(screen.getByRole("button", { name: /2 lines are back that you saw removed/ }));
+    expect(rowAt(30)).toBeNull();
+  });
 });
 
 describe.each(["unified", "split"] as const)("removed lines in %s view", (view) => {
@@ -766,7 +879,7 @@ describe("removed lines", () => {
     await open([]);
     const without = pane.querySelector("table")!.outerHTML;
     cleanup();
-    await open([removal("back", 1, above(14, 15), { kind: "back" })]);
+    await open([removal("seen", 1, { ...above(14, 15), left: 0 }, { left: 0 })]);
     expect(pane.querySelector("table")!.outerHTML).toBe(without);
     expect(requests).toEqual([]);
   });
@@ -1000,11 +1113,65 @@ describe("in a file with no rows of its own", () => {
     expect(heads()).toEqual([]);
     // A link to them brings them back, and lands.
     const [entry] = sessionWith(items).summary.changedSinceReview;
-    act(() => openRemovedLines(entry!));
+    act(() => openTakenLines(entry!));
     await frames(8);
     expect(heads()).toHaveLength(1);
     expect(useUi.getState().revealRequest).toBeNull();
     expect(pane.querySelector("tr[data-removal-key][data-pin]")).not.toBeNull();
+  });
+});
+
+describe.each([
+  ["Markdown", "docs/guide.md", "markdownDiffMode"],
+  ["SVG", "art/logo.svg", "svgDiffMode"],
+  ["Mermaid", "docs/flow.mmd", "mermaidDiffMode"],
+] as const)("a rendered %s file", (_, path, mode) => {
+  const named: DiffResponse = {
+    ...DIFF,
+    files: [{ ...DIFF.files[0]!, path, oldPath: path, displayPath: path }],
+  };
+  const openRendered = (shown: RemovalItem[], scope = "head"): Promise<void> => {
+    act(() => {
+      setActivePanelPath(path);
+      useUi.setState({ [mode]: "rendered" });
+    });
+    return open(shown, scope, { diff: named, path });
+  };
+  const notice = (): HTMLElement | null =>
+    screen.queryByText(/since your review (isn't|aren't) shown in the rendered view/);
+
+  it("says how many changes it does not show, and shows them in the source", async () => {
+    await openRendered([removal("many", 3, above(62)), rewrite(2, 15)]);
+    expect(notice()!.textContent).toBe(
+      "2 changes since your review aren't shown in the rendered view",
+    );
+    await click(screen.getByRole("button", { name: "Show source" }));
+    expect(notice()).toBeNull();
+    expect(useUi.getState()[mode]).toBe("raw");
+    expect(heads()).toHaveLength(1);
+    expect(wasButton()).toBeTruthy();
+  });
+
+  it("counts one change as one", async () => {
+    await openRendered([removal("many", 3, above(62))]);
+    expect(notice()!.textContent).toBe(
+      "1 change since your review isn't shown in the rendered view",
+    );
+  });
+
+  it("says nothing with nothing to show, with Removed off, or in a commit", async () => {
+    await openRendered([]);
+    expect(notice()).toBeNull();
+    cleanup();
+    await openRendered([removal("many", 3, above(62))]);
+    expect(notice()).not.toBeNull();
+    act(() => toggleShowRemoved());
+    expect(notice()).toBeNull();
+    act(() => toggleShowRemoved());
+    cleanup();
+    act(() => useUi.setState({ scope: "c1" }));
+    await openRendered([removal("many", 3, above(62))], "c1");
+    expect(notice()).toBeNull();
   });
 });
 
@@ -1120,6 +1287,30 @@ describe("ticking", () => {
       }),
     );
     expect(heads()).toHaveLength(1);
+  });
+
+  it("code that came back is ticked by its place, alone or with the hunk it is beside", async () => {
+    const back = returned("back", 14, 14, 15);
+    await openHere([back]);
+    await click(box("Mark 1 restored line reviewed"));
+    expect(writes[0]!.body.changes).toEqual([]);
+    expect(writes[0]!.body.items).toEqual([tick("back", { at: "RIGHT:14" })]);
+    writes[0]!.answer([], 0, 1);
+    await waitFor(() =>
+      expect(useUi.getState().toast).toMatchObject({ message: "Marked 1 restored line reviewed" }),
+    );
+    cleanup();
+    writes.length = 0;
+    resetPendingReview();
+    await openHere([back, near]);
+    await click(box("Mark hunk reviewed, including 4 removed lines and 1 restored line"));
+    expect(writes[0]!.body.items).toEqual([tick("back", { at: "RIGHT:14" }), tick("four")]);
+  });
+
+  it("a rewrite is no more than its line: the hunk's box says and writes nothing of it", async () => {
+    await openHere([rewrite(1, 15)]);
+    await click(screen.getAllByRole("checkbox", { name: "Mark hunk reviewed" })[0]!);
+    expect(writes[0]!.body.items).toBeUndefined();
   });
 
   it("one beside a changed line has its own box too, and needs no opening", async () => {
@@ -1257,6 +1448,188 @@ describe("ticking", () => {
     expect(heads()[0]!.textContent).toContain("far says 1");
     expect(useUi.getState().toast?.message).toBe(
       "Not marked reviewed: these lines changed since they were shown",
+    );
+  });
+
+  describe.each(["unified", "split"] as const)("an item with several places in %s view", (view) => {
+    const places = [30, 45].map((line) => ({
+      ...above(line),
+      look: [[line, line]] as [number, number][],
+      left: 1,
+    }));
+    const twice = removal("check", 1, above(30), { kind: "check", placements: places });
+    const rowsOfIt = (): HTMLTableRowElement[] => [
+      ...pane.querySelectorAll<HTMLTableRowElement>("tr.removal-spot"),
+    ];
+    beforeEach(() => act(() => useUi.setState({ view })));
+
+    it("opens and is ticked one place at a time, and the row pressed stays put", async () => {
+      await openHere([twice]);
+      const second = rowsOfIt()[1]!;
+      const top = topOf(second);
+      await click(within(second).getByRole("button"));
+      await waitFor(() => expect(rowAt(45)).not.toBeNull());
+      expect(rowAt(30)).toBeNull();
+      expect(topOf(rowsOfIt()[1]!)).toBe(top);
+      await shortcut();
+      expect(writes.map(({ body }) => body.items)).toEqual([[tick("check", { at: "RIGHT:45" })]]);
+      // It is gone, and the reader is not on the other one instead.
+      expect(rowsOfIt()).toHaveLength(1);
+      await shortcut();
+      expect(writes).toHaveLength(1);
+    });
+
+    it("the open one folds when a push moves it, and none opens for having its line now", async () => {
+      await openHere([twice]);
+      await click(within(rowsOfIt()[1]!).getByRole("button"));
+      await waitFor(() => expect(rowAt(45)).not.toBeNull());
+      const moved = [45, 55].map((line) => ({
+        ...above(line),
+        look: [[line, line]] as [number, number][],
+        left: 1,
+      }));
+      act(() => {
+        client.setQueryData(sessionKey(fixtureRef), {
+          ...sessionWith([{ ...twice, placements: moved }]),
+          head: "pushed-sha",
+        });
+      });
+      await frames(6);
+      expect(rowsOfIt()).toHaveLength(2);
+      expect([rowAt(45), rowAt(55)]).toEqual([null, null]);
+    });
+  });
+
+  describe.each(["unified", "split"] as const)("what a line was, in %s view", (view) => {
+    beforeEach(() => act(() => useUi.setState({ view })));
+
+    it("is not reviewed by itself: the shortcut on it is the hunk's", async () => {
+      await openHere([rewrite(3, 15)]);
+      await click(wasButton());
+      const [, second] = pane.querySelectorAll<HTMLTableRowElement>("tr[data-removed-line]");
+      await click(removedGutter(second!));
+      expect(useUi.getState().lineSelection).toBeNull();
+      await shortcut();
+      expect(writes).toHaveLength(1);
+      expect(writes[0]!.body.items).toBeUndefined();
+      expect(writes[0]!.body.changes).toEqual([
+        { path: PATH, side: "RIGHT", start: 15, end: 15, on: true },
+        { path: PATH, side: "LEFT", start: 15, end: 15, on: true },
+      ]);
+    });
+
+    it.each([
+      ["what it was", () => removedGutter(pane.querySelector("tr[data-removed-line]")!)],
+      ["its button", wasButton],
+    ])("is not taken for lines selected elsewhere before: %s", async (_, pressed) => {
+      await openHere([rewrite(3, 100)]);
+      await click(wasButton());
+      act(() => {
+        beginLineSelection(PATH, "RIGHT", 14, false);
+        beginLineSelection(PATH, "RIGHT", 16, true);
+      });
+      await click(pressed());
+      await shortcut();
+      expect(writes.map(({ body }) => body.changes)).toEqual([
+        [
+          { path: PATH, side: "RIGHT", start: 100, end: 100, on: true },
+          { path: PATH, side: "LEFT", start: 100, end: 100, on: true },
+        ],
+      ]);
+    });
+
+    it.each([
+      ["from the start", true],
+      ["by the time the drag ends", false],
+    ])("cannot be dragged over, %s", async (_, onChanged) => {
+      const line = rewrite(3, 15);
+      const [place] = line.placements;
+      await openHere([{ ...line, placements: [{ ...place!, onChanged }] }]);
+      await click(onChanged ? wasButton() : heads()[0]!);
+      const gutter = (index: number): HTMLElement =>
+        removedGutter(pane.querySelectorAll<HTMLTableRowElement>("tr[data-removed-line]")[index]!);
+      try {
+        document.elementFromPoint = () => gutter(2);
+        fireEvent.pointerDown(gutter(0), { button: 0, pointerId: 1 });
+        fireEvent.pointerMove(window, { pointerId: 1 });
+        await frames(2);
+        expect(pane.querySelectorAll("[data-dragged]")).toHaveLength(onChanged ? 0 : 3);
+        act(() => void client.setQueryData(sessionKey(fixtureRef), sessionWith([line])));
+        await frames(4);
+        fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
+        // The cell that was pressed holds the pointer, and gets the click a drag ends with.
+        if (!onChanged) {
+          await click(gutter(0));
+          expect(useUi.getState().focusLine).toBeNull();
+        }
+      } finally {
+        Reflect.deleteProperty(document, "elementFromPoint");
+      }
+      expect(useUi.getState().lineSelection).toBeNull();
+      expect(writes).toEqual([]);
+    });
+
+    it("is let go when a folded line in focus becomes one", async () => {
+      const folded = rewrite(3, 15);
+      const [place] = folded.placements;
+      await openHere([{ ...folded, placements: [{ ...place!, onChanged: false }] }]);
+      act(() => focusOnRow(removalKeyAt("old"), PATH));
+      act(() => void client.setQueryData(sessionKey(fixtureRef), sessionWith([folded])));
+      await frames(4);
+      expect(wasButton()).toBeTruthy();
+      expect(useUi.getState().focusLine).toBeNull();
+      await shortcut();
+      expect(writes).toEqual([]);
+      expect(useUi.getState().toast?.message).toBe(LOST);
+    });
+  });
+
+  it("a link lands on what shows, though the signal says it is on a changed line", async () => {
+    const panelId = useUi.getState().panels.active;
+    // Line 62 shows as unchanged: the answer is of the other whitespace setting.
+    const ahead = rewrite(1, 62);
+    await open([ahead], "head", { marks: noneMarked, on: queryClient, panelId });
+    expect(heads()).toHaveLength(1);
+    act(() => openTakenLines(sessionWith([ahead]).summary.changedSinceReview[0]!));
+    await frames(8);
+    expect(useUi.getState().revealRequest).toBeNull();
+    expect(useUi.getState().focusLine).toBe(removalKeyAt("old"));
+    // And on the line itself where that has it.
+    cleanup();
+    const onLine = rewrite(1, 100);
+    await open([onLine], "head", { marks: noneMarked, on: queryClient, panelId });
+    act(() => openTakenLines(sessionWith([onLine]).summary.changedSinceReview[0]!));
+    await frames(8);
+    expect(useUi.getState().revealRequest).toBeNull();
+    expect(useUi.getState().focusLine).toBe("RIGHT:100");
+  });
+
+  it("a link lands on what it was for, not on another that has its folded line by now", async () => {
+    const panelId = useUi.getState().panels.active;
+    const now = rewrite(1, 100);
+    const other = removal("other", 1, above(100, 100));
+    await open([now, other], "head", { marks: noneMarked, on: queryClient, panelId });
+    // Made while whitespace was hidden: both were on one folded line then.
+    const before = { ...now, placements: [{ ...now.placements[0]!, onChanged: false }] };
+    act(() => openTakenLines(sessionWith([before, other]).summary.changedSinceReview[0]!));
+    await frames(8);
+    expect(useUi.getState().focusLine).toBe("RIGHT:100");
+  });
+
+  it("a write is of the whitespace setting it was made under", async () => {
+    await openHere([near, far]);
+    await click(box("Mark 4 removed lines reviewed"));
+    // Waits behind the first, and the setting changes meanwhile.
+    await click(box("Mark 2 removed lines reviewed"));
+    act(() => useUi.setState({ hideWhitespace: true }));
+    writes[0]!.answer([far], 4);
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1]!.body.mode).toBe("shown");
+    writes[1]!.refuse("stale_mode");
+    await waitFor(() =>
+      expect(useUi.getState().toast?.message).toBe(
+        "Not marked reviewed: the whitespace setting changed",
+      ),
     );
   });
 

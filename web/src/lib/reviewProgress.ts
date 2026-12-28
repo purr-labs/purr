@@ -11,10 +11,19 @@ import type {
   MarkChange,
   MarksPayload,
   Side,
+  WhitespaceMode,
 } from "@purr/api-types";
 
 import type { WhitespaceMarks } from "./blockDiff.ts";
-import { linesLeft, placedInPairs, type FileRemovals, type ShownSpot } from "./removals.ts";
+import {
+  hasOldText,
+  isMark,
+  linesLeft,
+  placedInPairs,
+  type FileRemovals,
+  type ShownSpot,
+  type TakenLines,
+} from "./removals.ts";
 import { effectiveView, splitPairs, whitespaceMarks } from "./diff.ts";
 
 /** A file's covered line numbers: new-side numbers of additions, old-side of deletions. */
@@ -46,6 +55,17 @@ const reviewNumbers = (hunks: readonly DiffHunk[], type: "add" | "del"): Set<num
   }
   return out;
 };
+
+/**
+ * Whether `file` is reviewed as to every line of the rows `marks` are for. A verdict `counted` with
+ * whitespace hidden says nothing of lines that differ in whitespace alone, which only rows that
+ * show it have.
+ */
+export const isWhollyReviewed = (
+  file: { reviewed?: boolean } | null | undefined,
+  counted: { mode?: WhitespaceMode } | null | undefined,
+  marks: { mode?: WhitespaceMode } | null | undefined,
+): boolean => file?.reviewed === true && (counted?.mode !== "hidden" || marks?.mode === "hidden");
 
 /** A file the marks list with nothing covered. */
 const NOTHING: FileCoveragePayload = { newLines: [], oldLines: [] };
@@ -142,13 +162,13 @@ export const isLineCovered = (line: DiffLine, coverage: Coverage): boolean =>
 
 /**
  * How many of a hunk's lines to review there are, how many are still unreviewed, and how many
- * `removed` lines are left to review in the removals that belong to it (`owned`).
+ * `removed` and `restored` lines are left to review in the spots that belong to it (`owned`).
  */
 export const hunkProgress = (
   hunk: DiffHunk,
   coverage: Coverage,
   owned: readonly ShownSpot[] = [],
-): { changed: number; left: number; removed: number } => {
+): { changed: number; left: number } & TakenLines => {
   let changed = 0;
   let left = 0;
   for (const l of hunk.lines) {
@@ -156,7 +176,12 @@ export const hunkProgress = (
     changed++;
     if (!isLineCovered(l, coverage)) left++;
   }
-  return { changed, left, removed: owned.reduce((sum, spot) => sum + linesLeft(spot), 0) };
+  return {
+    changed,
+    left,
+    removed: linesLeft(owned.filter(({ form }) => hasOldText(form))),
+    restored: linesLeft(owned.filter(({ form }) => !hasOldText(form))),
+  };
 };
 
 /**
@@ -392,8 +417,9 @@ export const removalRows = (
     if (!spots) return;
     const isReachedBeside = beside.some((key) => key !== null && isTarget.has(key));
     for (const spot of spots) {
+      if (isMark(spot.form)) continue;
       rows.push(spot.key);
-      if (linesLeft(spot) > 0 && !(spot.owned && isReachedBeside)) isTarget.add(spot.key);
+      if (linesLeft([spot]) > 0 && !(spot.owned && isReachedBeside)) isTarget.add(spot.key);
     }
   };
   file.hunks.forEach((hunk, index) => {

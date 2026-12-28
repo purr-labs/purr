@@ -8,12 +8,14 @@ import type {
   MarksPayload,
   PrRefPayload,
   RemovalItem,
+  RemovalPlacement,
 } from "@purr/api-types";
 import { EMPTY_TREE_SHA } from "@purr/scope";
 import {
   addPending,
   applyPendingReview,
   composeMarks,
+  NO_PENDING,
   pendingFor,
   type PendingReview,
 } from "./pendingReview.ts";
@@ -150,7 +152,11 @@ const off = (path: string, start: number, end = start): MarkChange => ({
 
 const lines = (
   changes: MarkChange[],
-  marks = { base: "base-sha", head: "head-sha", mode: "shown" as const },
+  marks: { base: string; head: string; mode: "shown" | "hidden" } = {
+    base: "base-sha",
+    head: "head-sha",
+    mode: "shown",
+  },
   scope = "head",
 ): PendingReview => {
   const s = session();
@@ -168,6 +174,102 @@ describe("composeMarks", () => {
     expect(composeMarks(stored, "head", [])).toBe(stored);
     expect(composeMarks(stored, "c1oid", [lines([on("a.ts", 2)])])).toBe(stored);
     expect(composeMarks(stored, "head", [check(session(), [["a.ts", true]])])).toBe(stored);
+  });
+
+  it("an answer of the other whitespace setting says only which lines were written", () => {
+    const stored: MarksPayload = {
+      ...marksAt({ "a.ts": { newLines: [1], oldLines: [] } }),
+      mode: "hidden",
+      stamp: { epoch: 1, revision: 1 },
+    };
+    const answered = (mode: "shown" | "hidden"): PendingReview => ({
+      ...lines([on("a.ts", 2)]),
+      ack: {
+        at: 2,
+        epoch: 1,
+        mode,
+        identities: {},
+        marks: { scope: "head", coverage: { "a.ts": { newLines: [1, 2, 3], oldLines: [] } } },
+      },
+    });
+    const linesAfter = (mode: "shown" | "hidden") =>
+      composeMarks(stored, "head", [answered(mode)])!.coverage["a.ts"]!.newLines;
+    expect(linesAfter("shown")).toEqual([1, 2]);
+    expect(linesAfter("hidden")).toEqual([1, 2, 3]);
+  });
+
+  it("an older answer of the other whitespace setting says nothing after a newer one", () => {
+    const stored: MarksPayload = {
+      ...marksAt({ "a.ts": { newLines: [1], oldLines: [] } }),
+      mode: "shown",
+      stamp: { epoch: 1, revision: 1 },
+    };
+    const answered = (
+      change: MarkChange,
+      mode: "shown" | "hidden",
+      revision: number,
+      newLines: number[],
+    ): PendingReview => ({
+      ...lines([change]),
+      seq: revision,
+      ack: {
+        at: revision,
+        epoch: 1,
+        mode,
+        identities: {},
+        marks: { scope: "head", coverage: { "a.ts": { newLines, oldLines: [] } } },
+      },
+    });
+    const marked = answered(on("a.ts", 2), "hidden", 2, [2]);
+    const unmarked = answered(off("a.ts", 2), "shown", 3, [1]);
+    const linesOf = (...pending: PendingReview[]) =>
+      composeMarks(stored, "head", pending)!.coverage["a.ts"]!.newLines;
+    expect(linesOf(marked, unmarked)).toEqual([1]);
+    // One made after it still counts, before what is not answered yet.
+    const again = answered(on("a.ts", 3), "hidden", 4, [3]);
+    expect(linesOf(marked, unmarked, again)).toEqual([1, 3]);
+    expect(linesOf(marked, unmarked, again, lines([off("a.ts", 3)]))).toEqual([1]);
+  });
+
+  it("a hunk marked with whitespace hidden leaves its lines that did not show as they were", () => {
+    const stored: MarksPayload = {
+      ...marksAt({ "a.ts": { newLines: [2, 3], oldLines: [] } }),
+      mode: "shown",
+      stamp: { epoch: 1, revision: 1 },
+    };
+    const revs = { base: "base-sha", head: "head-sha" };
+    // The rows from 4 to 8, of which 6 showed no change: the server says so, the write cannot.
+    const marked = lines([on("a.ts", 4, 8)], { ...revs, mode: "hidden" });
+    const answered: PendingReview = {
+      ...marked,
+      ack: {
+        at: 2,
+        epoch: 1,
+        mode: "hidden",
+        identities: {},
+        marks: { scope: "head", coverage: { "a.ts": { newLines: [2, 4, 5, 7, 8], oldLines: [] } } },
+      },
+    };
+    const linesOf = (...pending: PendingReview[]) =>
+      composeMarks(stored, "head", pending)!.coverage["a.ts"]!.newLines;
+    expect(linesOf(marked)).toEqual([2, 3]);
+    expect(linesOf(answered)).toEqual([2, 3, 4, 5, 7, 8]);
+    // Unmarked, all of them are to be reviewed until the server says which are.
+    expect(linesOf(answered, lines([off("a.ts", 2, 5)], { ...revs, mode: "hidden" }))).toEqual([
+      7, 8,
+    ]);
+    // Over the view it was made in, it is what it says.
+    expect(
+      composeMarks({ ...stored, mode: "hidden" }, "head", [marked])!.coverage["a.ts"]!.newLines,
+    ).toEqual([2, 3, 4, 5, 6, 7, 8]);
+  });
+
+  it("is marks for the rows it is read for, whichever setting they were answered under", () => {
+    const stored: MarksPayload = { ...marksAt({}), mode: "hidden" };
+    expect(composeMarks(stored, "head", [], "hidden")).toBe(stored);
+    const other = composeMarks(stored, "head", NO_PENDING, "shown")!;
+    expect(other).toEqual({ ...stored, mode: "shown" });
+    expect(composeMarks(stored, "head", NO_PENDING, "shown")).toBe(other);
   });
 
   it("applies line writes in click order, keeping untouched files' references", () => {
@@ -495,6 +597,7 @@ describe("removals ticked while their write is out", () => {
         headLine: 1,
         owner: null,
         look: [],
+        onChanged: false,
         done: [],
         left: 10,
       },
@@ -626,6 +729,135 @@ describe("removals ticked while their write is out", () => {
     expect(file(whole, "a.ts")).toMatchObject({ reviewed: false, coverage: { outstanding: 3 } });
     const part = tick(s, [write("x", { done: [[1, 3]], lines: [[2, 5]] })]);
     expect(itemsOf(applyPendingReview(s, [part]))).toEqual([["x", 8, [[4, 5]]]]);
+  });
+
+  it("code that came back leaves place by place, and counts until its last one", () => {
+    const place = (line: number, over: Partial<RemovalPlacement> = {}): RemovalPlacement => ({
+      key: `RIGHT:${line}`,
+      above: { side: "RIGHT", line },
+      headLine: line,
+      owner: null,
+      look: [[line, line + 1]],
+      onChanged: false,
+      done: [],
+      left: 2,
+      ...over,
+    });
+    const s = standing([
+      item("x", { kind: "check", count: 1, left: 1, placements: [place(3), place(9)] }),
+    ]);
+    const first = tick(s, [write("x", { at: "RIGHT:3" })]);
+    const one = applyPendingReview(s, [first]);
+    expect(one.summary.changedSinceReview[0]!.items[0]!.placements).toEqual([
+      place(3, { done: [[3, 4]], left: 0 }),
+      place(9),
+    ]);
+    expect(file(one, "a.ts").coverage?.outstanding).toBe(1);
+    const both = applyPendingReview(s, [first, tick(s, [write("x", { at: "RIGHT:9" })])]);
+    expect(both.summary.changedSinceReview).toEqual([]);
+    expect(file(both, "a.ts").reviewed).toBe(true);
+  });
+
+  it("a line at head looked at for one is looked at for the others that ask for it", () => {
+    const place = (from: number, to: number): RemovalPlacement => ({
+      key: `RIGHT:${from}`,
+      above: { side: "RIGHT", line: from },
+      headLine: from,
+      owner: null,
+      look: [[from, to]],
+      onChanged: false,
+      done: [],
+      left: to - from + 1,
+    });
+    const s = standing([
+      item("a", { kind: "back", count: 1, left: 1, placements: [place(3, 3)] }),
+      item("b", { kind: "check", count: 1, left: 1, placements: [place(3, 3)] }),
+      item("c", { kind: "back", count: 2, left: 2, placements: [place(3, 4)] }),
+      item("d"),
+    ]);
+    const { items } = applyPendingReview(s, [tick(s, [write("a", { at: "RIGHT:3" })])]).summary
+      .changedSinceReview[0]!;
+    expect(items.map(({ id }) => id)).toEqual(["c", "d"]);
+    expect(items[0]!.placements).toEqual([{ ...place(3, 4), done: [[3, 3]], left: 1 }]);
+  });
+
+  it("an answer of the other whitespace setting says only what the write did", () => {
+    const s = { ...standing([item("x"), item("y")]), mode: "hidden" as const };
+    const answered = (mode: "shown" | "hidden"): PendingReview => ({
+      ...tick(s, [write("x")]),
+      ack: {
+        at: 2,
+        epoch: 1,
+        mode,
+        identities: { head: "head-id" },
+        summary: standing([item("y", { firstLine: mode })]).summary,
+        rows: [
+          {
+            scope: "head",
+            path: "a.ts",
+            reviewed: false,
+            coverage: { covered: 40, total: 40, outstanding: 10 },
+          },
+        ],
+      },
+    });
+    const other = applyPendingReview(s, [answered("shown")]);
+    expect(other.summary.changedSinceReview[0]!.items).toEqual([item("y")]);
+    expect(file(other, "a.ts").coverage).toMatchObject({ covered: 4, total: 4 });
+    const same = applyPendingReview(s, [answered("hidden")]);
+    expect(same.summary.changedSinceReview[0]!.items[0]!.firstLine).toBe("hidden");
+    expect(file(same, "a.ts").coverage).toMatchObject({ covered: 40, total: 40 });
+  });
+
+  it.each([
+    ["not answered yet", false],
+    ["answered", true],
+  ])("a check with whitespace hidden covers no line it did not show: %s", (_, isAnswered) => {
+    const checked = (s: SessionWithRanges, mode: "shown" | "hidden"): PendingReview => ({
+      ...check(s, [["a.ts", true]]),
+      change: { kind: "check", verdicts: new Map([["a.ts", true]]), mode },
+      ...(isAnswered
+        ? { ack: { at: 2, epoch: 1, mode, identities: { head: "head-id" }, rows: [] } }
+        : {}),
+    });
+    const after = (covered: number, made: "shown" | "hidden", now: "shown" | "hidden") => {
+      const s = { ...standing([item("x")], { covered }), mode: now };
+      const out = applyPendingReview(s, [checked(s, made)]);
+      expect(out.summary.changedSinceReview.map(({ path }) => path)).not.toContain("a.ts");
+      return file(out, "a.ts");
+    };
+    const all = { reviewed: true, coverage: { covered: 4, total: 4 } };
+    // What it took with it is gone; whether the lines shown only now are left, the server says.
+    expect(after(1, "hidden", "shown")).toMatchObject({
+      reviewed: false,
+      coverage: { covered: 1, total: 4, outstanding: 0 },
+    });
+    expect(after(4, "hidden", "shown")).toMatchObject(all);
+    expect(after(1, "shown", "hidden")).toMatchObject(all);
+    expect(after(1, "hidden", "hidden")).toMatchObject(all);
+  });
+
+  it("an undo with rows of the other whitespace setting restores none of them", () => {
+    const s = { ...standing([]), mode: "hidden" as const };
+    const undo = (mode: "shown" | "hidden"): PendingReview => ({
+      scope: "head",
+      revs: at(s),
+      headRevs: at(s),
+      change: {
+        kind: "restore",
+        mode,
+        rows: [
+          { scope: "head", path: "a.ts", reviewed: false, coverage: { covered: 9, total: 9 } },
+        ],
+      },
+    });
+    expect(file(applyPendingReview(s, [undo("shown")]), "a.ts").coverage?.covered).toBe(4);
+    expect(file(applyPendingReview(s, [undo("hidden")]), "a.ts").coverage?.covered).toBe(9);
+  });
+
+  it("a rewritten line that shows as one of its own leaves as a removed one does", () => {
+    const s = standing([item("x", { kind: "rewritten" })]);
+    expect(itemsOf(applyPendingReview(s, [tick(s, [write("x")])]))).toEqual([]);
   });
 
   it("one ticked at another head stays: its write will be refused", () => {

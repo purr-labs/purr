@@ -6,7 +6,13 @@ import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-import type { DiffResponse, MarksPayload, SessionPayload, WhitespaceMode } from "@purr/api-types";
+import type {
+  DiffLine,
+  DiffResponse,
+  MarksPayload,
+  SessionPayload,
+  WhitespaceMode,
+} from "@purr/api-types";
 import { cleanupGutterDrag, DiffPane } from "./DiffPane.tsx";
 import { FilePane } from "./FilePane.tsx";
 import { Toolbar } from "./Toolbar.tsx";
@@ -151,6 +157,28 @@ const codeTitle = (key: string): string | null =>
 const withSharedClient = ({ children }: { children: ReactNode }): ReactElement => (
   <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
 );
+
+/** One diff of src/widget.ts as it is with whitespace hidden, and shown. */
+const whitespaceDiffs = (): { hidden: DiffResponse; shown: DiffResponse } => {
+  // Line 3 differs in indentation alone, so only the diff that shows whitespace has it changed.
+  const diffWith = (third: DiffLine[]): DiffResponse => {
+    const [file] = SAMPLE_DIFF.files;
+    const [hunk] = file!.hunks;
+    const lines: DiffLine[] = [
+      { type: "context", oldNumber: 1, newNumber: 1, text: "one" },
+      { type: "add", oldNumber: null, newNumber: 2, text: "two" },
+      ...third,
+      { type: "add", oldNumber: null, newNumber: 4, text: "four" },
+    ];
+    return { ...SAMPLE_DIFF, files: [{ ...file!, hunks: [{ ...hunk!, lines }] }] };
+  };
+  const hidden = diffWith([{ type: "context", oldNumber: 2, newNumber: 3, text: " three" }]);
+  const shown = diffWith([
+    { type: "del", oldNumber: 2, newNumber: null, text: "three" },
+    { type: "add", oldNumber: null, newNumber: 3, text: " three" },
+  ]);
+  return { hidden, shown };
+};
 
 describe("DiffPane marks shading & interactions", () => {
   beforeEach(() => {
@@ -913,6 +941,138 @@ describe("DiffPane marks shading & interactions", () => {
     expect(requests).toHaveLength(2);
     expect(requests[1]?.changes).toEqual([
       { path: "src/widget.ts", side: "RIGHT", start: 11, end: 11, on: true },
+    ]);
+  });
+
+  it.each<
+    [string, { atWrite: WhitespaceMode; after: WhitespaceMode; isRead: boolean; isLate?: boolean }]
+  >([
+    ["with everything read", { atWrite: "hidden", after: "shown", isRead: true }],
+    [
+      "the session not read since it was hidden",
+      { atWrite: "shown", after: "shown", isRead: true },
+    ],
+    [
+      "the session not read since it was shown",
+      { atWrite: "hidden", after: "hidden", isRead: true },
+    ],
+    ["the marks not read since it was shown", { atWrite: "hidden", after: "shown", isRead: false }],
+    [
+      "marks answered just before each switch",
+      { atWrite: "hidden", after: "shown", isRead: true, isLate: true },
+    ],
+  ])("a hunk marked with whitespace hidden leaves what it did not show, %s", async (_, given) => {
+    const { hidden, shown } = whitespaceDiffs();
+    const sessionIn = (mode: WhitespaceMode): SessionPayload => ({ ...makeSession(), mode });
+    const seed = queryClient.setQueryData.bind(queryClient);
+    seed(sessionKey(fixtureRef), sessionIn(given.atWrite));
+    seed(reviewKey(fixtureRef), emptyReview);
+    seed(notesKey(fixtureRef, "unbound"), emptyNotes);
+    const [ofHidden, ofShown] = given.isLate ? ["shown", "hidden"] : ["hidden", "shown"];
+    seed(testMarksKey("head", "hidden"), { ...emptyMarks, mode: ofHidden });
+    if (given.isRead) seed(testMarksKey("head", "shown"), { ...emptyMarks, mode: ofShown });
+    const diffAt = (ws: boolean) => diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, ws);
+    seed(diffAt(true), hidden);
+    seed(diffAt(false), shown);
+    let answer!: (response: unknown) => void;
+    const sent: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (!url.includes("/marks/batch")) return new Promise(() => {});
+        sent.push(JSON.parse(typeof init?.body === "string" ? init.body : ""));
+        return new Promise((resolve) => {
+          answer = resolve;
+        });
+      }),
+    );
+    render(<DiffPane />, { wrapper: withSharedClient });
+    fireEvent.click(document.querySelector("input.hunk-check")!);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent).toMatchObject([{ mode: "hidden", changes: [{ start: 2, end: 4, on: true }] }]);
+    act(() => {
+      useUi.setState({ hideWhitespace: false });
+      seed(sessionKey(fixtureRef), sessionIn(given.after));
+    });
+    const reviewed = (): (string | undefined)[] =>
+      [2, 3, 4].map((n) =>
+        rowBy(`data-right-key="RIGHT:${n}"`)?.hasAttribute("data-reviewed") ? "reviewed" : "open",
+      );
+    await waitFor(() => expect(rowBy('data-left-key="LEFT:2"')).not.toBeNull());
+    expect(reviewed()).toEqual(["open", "open", "open"]);
+    await act(async () => {
+      answer({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            base: "base-sha",
+            head: "head-sha",
+            coverage: { "src/widget.ts": { newLines: [2, 4], oldLines: [] } },
+            files: [],
+            summary: makeSession().summary,
+            views: [],
+            transactionId: "tx",
+            blocked: [],
+            removedLines: 0,
+            restoredLines: 0,
+            at: 2,
+            epoch: 1,
+            identities: {},
+            mode: "hidden",
+          }),
+      });
+      await frame();
+    });
+    await waitFor(() => expect(busy(fixtureRef)).toBe(false));
+    expect(reviewed()).toEqual(
+      given.isRead ? ["reviewed", "open", "reviewed"] : ["open", "open", "open"],
+    );
+  });
+
+  it.each<[string, { ofHidden: WhitespaceMode; ofShown: WhitespaceMode }]>([
+    ["with the marks of each setting", { ofHidden: "hidden", ofShown: "shown" }],
+    ["with marks answered just before the switch", { ofHidden: "hidden", ofShown: "hidden" }],
+  ])("a file checked with whitespace hidden leaves what it did not show, %s", async (_, given) => {
+    const { hidden, shown } = whitespaceDiffs();
+    const seed = queryClient.setQueryData.bind(queryClient);
+    // Read with whitespace hidden, and not again since it is shown.
+    seed(sessionKey(fixtureRef), {
+      ...makeSession({ headFiles: [makeFile("src/widget.ts", { reviewed: true })] }),
+      mode: "hidden",
+    });
+    seed(reviewKey(fixtureRef), emptyReview);
+    seed(notesKey(fixtureRef, "unbound"), emptyNotes);
+    seed(testMarksKey("head", "hidden"), { ...emptyMarks, mode: given.ofHidden });
+    seed(testMarksKey("head", "shown"), { ...emptyMarks, mode: given.ofShown });
+    const diffAt = (ws: boolean) => diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, ws);
+    seed(diffAt(true), hidden);
+    seed(diffAt(false), shown);
+    const sent: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch"))
+          sent.push(JSON.parse(typeof init?.body === "string" ? init.body : ""));
+        return new Promise(() => {});
+      }),
+    );
+    render(<DiffPane />, { wrapper: withSharedClient });
+    const hunkCheck = () => document.querySelector<HTMLInputElement>("input.hunk-check")!;
+    expect(hunkCheck().checked).toBe(true);
+    act(() => useUi.setState({ hideWhitespace: false }));
+    await waitFor(() => expect(rowBy('data-left-key="LEFT:2"')).not.toBeNull());
+    expect(rowBy('data-right-key="RIGHT:3"')!.hasAttribute("data-reviewed")).toBe(false);
+    expect(hunkCheck().checked).toBe(false);
+    fireEvent.click(hunkCheck());
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent).toMatchObject([
+      {
+        mode: "shown",
+        changes: [
+          { side: "RIGHT", start: 2, end: 4, on: true },
+          { side: "LEFT", on: true },
+        ],
+      },
     ]);
   });
 

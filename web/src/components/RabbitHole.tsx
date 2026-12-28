@@ -87,7 +87,12 @@ import { commentKey, isInflight, useInflight } from "../lib/inflight.ts";
 import type { Segment } from "../lib/intraline.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
 import { markRanges } from "../lib/markRanges.ts";
-import { effectiveCoverage, fileCoverage, toggleOn } from "../lib/reviewProgress.ts";
+import {
+  effectiveCoverage,
+  fileCoverage,
+  isWhollyReviewed,
+  toggleOn,
+} from "../lib/reviewProgress.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
 import { leftCommitOf, scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
 import { isIdentifierTerm, occurrenceSlotKey } from "../lib/selectionOccurrences.ts";
@@ -1297,7 +1302,7 @@ const computeFootprintReview = (
   }
 
   const fileEntry = session ? fileInScope(session, scopeName, scopePath) : null;
-  const fileReviewed = fileEntry?.reviewed ?? false;
+  const fileReviewed = isWhollyReviewed(fileEntry, session, marksPayload);
   const sRevs = session ? scopeRevs(session, scopeName) : null;
   const revs =
     diffRevs ??
