@@ -7,8 +7,10 @@ import {
   addEntry,
   loadOutbox,
   computeHeldOutbox,
+  outboxCount,
   replayOutbox,
   resetReplayForTests,
+  saveOutbox,
 } from "../src/outbox.ts";
 import { onlySignedIn } from "./helpers/accountFakes.ts";
 import { stateDir } from "../src/hostStorage.ts";
@@ -104,6 +106,37 @@ void test("new entries record owner incl. login", async (t) => {
   assert.ok(disk);
   assert.equal(disk.entries.length, 1);
   assert.deepEqual(disk.entries[0]?.owner, owner);
+});
+
+void test("a queued comment an older purr copied to another server is not counted or sent here", async (t) => {
+  const store = useTempStateDir(t);
+  const owner = { host: "github.com", userId: "U_user1", login: "user1" };
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "copied" }, owner, store);
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "only here" }, owner, store);
+  const queued = loadOutbox(REPO, PR, store)!;
+  const entries = queued.entries.map((entry, i) =>
+    i === 0 ? { ...entry, importedTo: "ghes.example.com" } : entry,
+  );
+  saveOutbox({ ...queued, entries }, store);
+  assert.equal(outboxCount(store, onlySignedIn(owner)), 1);
+
+  const sent: string[] = [];
+  const deps = {
+    addReviewComment: async () => {},
+    addSingleComment: async () => {},
+    replyToThread: async () => {},
+    addConversationComment: async (_target: unknown, body: string) => {
+      sent.push(body);
+    },
+  };
+  const outcome = await replayOutbox(loadOutbox(REPO, PR, store)!, deps, owner, store);
+
+  assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: false });
+  assert.deepEqual(sent, ["only here"]);
+  assert.deepEqual(
+    loadOutbox(REPO, PR, store)?.entries.map((entry) => entry.importedTo),
+    ["ghes.example.com"],
+  );
 });
 
 void test("a mixed outbox (own, foreign user 2, foreign user 3, legacy) replays only own and reports three held groups", async (t) => {

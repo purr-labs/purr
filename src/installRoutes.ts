@@ -382,9 +382,7 @@ export interface InstallDeps {
   readonly localChanges: Pick<LocalChanges, "describe" | "activity" | "identity">;
   readonly owners: Pick<PrOwners, "connect" | "lease">;
   readonly events: Pick<EventBroker, "isClosed" | "handleConnection">;
-  readonly storage:
-    | Pick<StorageJanitor, "payload" | "setPolicy" | "gc" | "invalidatePayload">
-    | undefined;
+  readonly storage: Pick<StorageJanitor, "payload" | "setPolicy" | "gc"> | undefined;
   readonly mermaidFrame: ReturnType<typeof createMermaidFrameDocument>;
   readonly shell: "desktop" | undefined;
   readonly onThemeChange: ((theme: ThemePref) => void) | undefined;
