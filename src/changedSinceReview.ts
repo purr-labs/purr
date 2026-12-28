@@ -518,7 +518,8 @@ export const changedSinceReview = async (session: Session): Promise<ChangedSince
     renamed: renamedSet,
   };
 
-  const complete = computed !== null && computed.complete && seenItemsComplete;
+  const complete =
+    computed !== null && computed.complete && computed.allMapped && seenItemsComplete;
   if (!complete) recordReadIncomplete();
   // Kept only for the inputs it was computed from: the arrays read at the
   // start (a write replaces them) and an unmoved history generation.

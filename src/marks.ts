@@ -460,7 +460,8 @@ export const getBlobLineMap = async (
     const forcedText = path ? await checkAttrForcesText(session, path) : false;
     const result = await git.lineMapBlobs(fromBlob, toBlob, session.dir, forcedText);
     const currentGen = historyGeneration(session);
-    if (currentGen === gen || result.status !== "absent") {
+    // What git gave no answer for is asked again.
+    if (!result.unread && (currentGen === gen || result.status !== "absent")) {
       cache.put(session, key, {
         kind: "ok",
         value: { result, historyGeneration: currentGen, generation: currentGen },

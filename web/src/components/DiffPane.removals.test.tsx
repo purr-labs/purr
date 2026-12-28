@@ -1562,14 +1562,24 @@ describe("ticking", () => {
     });
 
     it("a tick the server refuses as stale leaves the reader on nothing, unless they went on", async () => {
-      for (const wentOn of [false, true]) {
+      const select = (): void => {
+        beginLineSelection(PATH, "RIGHT", 15, false);
+        beginLineSelection(PATH, "RIGHT", 17, true);
+        useUi.setState({ focusLine: "RIGHT:15" });
+      };
+      for (const [goOn, focus] of [
+        [() => {}, null],
+        [() => focusOn("RIGHT", 16, PATH), "RIGHT:16"],
+        [select, "RIGHT:15"],
+      ] as const) {
         act(() => focusOn("RIGHT", 15, PATH));
         await pressAndRelease(await tickOf(4), 4);
         const write = writes.at(-1)!;
-        if (wentOn) act(() => focusOn("RIGHT", 16, PATH));
+        act(goOn);
         await act(async () => write.refuse("stale_revisions"));
         await frames(4);
-        expect(useUi.getState().focusLine).toBe(wentOn ? "RIGHT:16" : null);
+        expect(useUi.getState().focusLine).toBe(focus);
+        expect(useUi.getState().lineSelection !== null).toBe(goOn === select);
       }
     });
 

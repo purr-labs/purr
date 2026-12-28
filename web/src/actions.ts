@@ -4998,9 +4998,14 @@ export const batchSetMarks = async (
               markFailed(refusal);
               return;
             }
-            const { path, focusLine } = useUi.getState();
+            const { path, focusLine, lineSelection } = useUi.getState();
             // Where they went since is theirs still.
-            if (path !== null && path === from.path && focusLine === from.focusLine) {
+            if (
+              path !== null &&
+              path === from.path &&
+              focusLine === from.focusLine &&
+              lineSelection === from.lineSelection
+            ) {
               loseFocusIn(path);
             }
             toast(ITEMS_CHANGED_TEXT);

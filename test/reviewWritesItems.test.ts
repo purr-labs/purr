@@ -233,12 +233,27 @@ void test("unmarking a hunk writes nothing while git cannot read what was remove
     const again = (): Session => pr.at([s.base, ...s.pr.commits.map(({ oid }) => oid)]);
     const gits = fail(t);
     gits.fail();
-    await assert.rejects(untick(again(), [{ side: "RIGHT", start: 2, end: 2 }]), name);
+    const restarted = again();
+    await assert.rejects(untick(restarted, [{ side: "RIGHT", start: 2, end: 2 }]), name);
     assert.deepEqual(pr.state.marks, marks);
     gits.heal();
-    await untick(again(), [{ side: "RIGHT", start: 2, end: 2 }]);
-    assert.deepEqual((await shownOf(again())).items, shown.items);
+    // The next try asks git again.
+    await untick(restarted, [{ side: "RIGHT", start: 2, end: 2 }]);
+    assert.deepEqual((await shownOf(restarted)).items, shown.items);
   }
+});
+
+void test("a signal read while git could not compare two versions is read again", async (t) => {
+  const { s } = await pushed(t, "unread-map", {
+    base: text("1", "2"),
+    reviewed: text("1", "gone", "2"),
+    head: text("1", "new", "2"),
+  });
+  const gits = flakyLineMap(t);
+  gits.fail();
+  assert.deepEqual((await shownOf(s)).items, []);
+  gits.heal();
+  assert.equal((await shownOf(s)).items.length, 1);
 });
 
 void test("a removal reviewed in two versions comes back from both", async (t) => {
