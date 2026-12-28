@@ -1,9 +1,17 @@
 import { createHash } from "node:crypto";
-import type { Mark, MovedSinceReview, MovedSinceReviewPayload } from "@purr/api-types";
+import type { Mark, MovedItem, MovedSinceReview, MovedSinceReviewPayload } from "@purr/api-types";
+import { allRemovalsOf } from "./changedSinceReview.ts";
 import * as git from "./git.ts";
 import { historyGeneration } from "./historyGeneration.ts";
-import { fileIncarnation, recordIdentity, sessionIncarnations } from "./incarnations.ts";
 import {
+  fileIncarnation,
+  identityAtHead,
+  recordIdentity,
+  sessionIncarnations,
+  type Incarnations,
+} from "./incarnations.ts";
+import {
+  changedLinesOf,
   lineMapReader,
   mergeIntervals,
   scopeDiffLoad,
@@ -88,6 +96,76 @@ const blobsFor = async (
   );
 };
 
+/** The lines of `ranges` that are in `among`, as intervals. */
+const linesAmong = (
+  ranges: readonly [number, number][],
+  among: ReadonlySet<number>,
+): [number, number][] => {
+  const lines: [number, number][] = [];
+  for (const [start, end] of ranges) {
+    for (let n = start; n <= end; n++) if (among.has(n)) lines.push([n, n]);
+  }
+  return mergeIntervals(lines);
+};
+
+/**
+ * What a push removed that is one of `moves` at its old place, by the move's id: the items all of
+ * whose lines left to review were reviewed inside the moved code, at the revision it is compared
+ * from. A move leaves out the blank lines at its edges, so those may lie outside; anything else
+ * that does was not moved, and the item stays a removal. Null when git could not say what was
+ * removed. `moves` are in order of claim: the first one an item fits has it.
+ */
+const itemsMovedBy = async (
+  session: Session,
+  marks: readonly Mark[],
+  inc: Incarnations,
+  moves: readonly MovedSinceReview[],
+): Promise<ReadonlyMap<string, MovedItem[]> | null> => {
+  const isOf = (mark: Mark, { reviewedAt, source }: MovedSinceReview): boolean =>
+    mark.markedAt === reviewedAt && mark.path === source.path;
+  const files = new Set<string>();
+  for (const mark of marks) {
+    if (!moves.some((move) => isOf(mark, move))) continue;
+    const id = recordIdentity(inc, mark);
+    if (id !== null) files.add(identityAtHead(inc, session.head, id));
+  }
+  const removals = await allRemovalsOf(session, marks, files);
+  if (!removals) return null;
+  const named = new Map<string, MovedItem[]>();
+  const linesOf = new Map<string, readonly string[]>();
+  for (const [fileId, { runs }] of removals) {
+    for (const { item, evidence } of runs) {
+      if (item.kind !== "removed" || item.left === 0) continue;
+      const left = evidence.filter(({ standing }) => standing);
+      for (const move of moves) {
+        const { startLine, endLine } = move.source;
+        const at = left.map(({ reviews }) => reviews.find(({ mark }) => isOf(mark, move)));
+        const blob = at.find((it) => it)?.mark.newBlob;
+        if (blob === undefined) continue;
+        let lines = linesOf.get(blob);
+        if (!lines) {
+          const content = await git.blobContentOrNull(blob, session.dir);
+          if (content === null) return null;
+          linesOf.set(blob, (lines = git.blobLineArray(content)));
+        }
+        const isBlank = (n: number): boolean => lines[n - 1]?.trim() === "";
+        let first = startLine;
+        while (isBlank(first - 1)) first--;
+        let last = endLine;
+        while (isBlank(last + 1)) last++;
+        const isInside = (from: number, to: number) => (it: (typeof at)[number]) =>
+          it !== undefined && it.mark.newBlob === blob && it.line >= from && it.line <= to;
+        if (!at.every(isInside(first, last)) || !at.some(isInside(startLine, endLine))) continue;
+        const items = named.get(move.id) ?? [];
+        items.push({ fileId, id: item.id, version: item.version, done: item.done });
+        named.set(move.id, items);
+        break;
+      }
+    }
+  }
+  return named;
+};
+
 /**
  * Finds code previously reviewed at earlier PR revisions that has since moved.
  *
@@ -98,6 +176,7 @@ const blobsFor = async (
  * - Non-blocking: peeks cached raw R..head pairs; missing pairs are enqueued historically.
  * - Filters for exact, ungrouped, whole-line moves intersecting reviewed lines.
  * - Deduplicates by target occurrence: newest R wins, then larger reviewed mask.
+ * - Names the removals each move explains (`itemsMovedBy`).
  * - Memoizes derived payload per session by marks, head, generation, and anchor identities.
  */
 export const movedSinceReview = async (
@@ -251,6 +330,11 @@ export const movedSinceReview = async (
     "shown",
   );
   if (!headDiffRead) incomplete = true;
+  const { files: hiddenDiffFiles, cached: hiddenDiffRead } = await scopeDiffLoad(
+    session,
+    headRevs,
+    "hidden",
+  );
 
   for (const R of selectedAnchors) {
     const pair = { repoDir: session.dir, baseRev: R, headRev: session.head, prRef };
@@ -317,25 +401,11 @@ export const movedSinceReview = async (
         (f) => f.path === move.target.path || f.oldPath === move.target.path,
       );
 
-      const addLines = new Set<number>();
-      if (targetDiffFile) {
-        for (const hunk of targetDiffFile.hunks) {
-          for (const line of hunk.lines) {
-            if (line.type === "add" && line.newNumber !== null) {
-              addLines.add(line.newNumber);
-            }
-          }
-        }
-      }
-
-      const changedLines: number[] = [];
-      for (let line = move.target.startLine; line <= move.target.endLine; line++) {
-        if (addLines.has(line)) {
-          changedLines.push(line);
-        }
-      }
-
-      const changed = mergeIntervals(changedLines.map((n): [number, number] => [n, n]));
+      const targetRange: [number, number][] = [[move.target.startLine, move.target.endLine]];
+      const changed = targetDiffFile
+        ? linesAmong(targetRange, changedLinesOf(targetDiffFile).add)
+        : [];
+      const hiddenFile = hiddenDiffFiles.find((f) => f.path === move.target.path);
       const anchorLine = changed.length > 0 ? changed[0]![0] : null;
 
       const id = createHash("sha256").update(`${R}\0${session.head}\0${move.id}`).digest("hex");
@@ -356,8 +426,10 @@ export const movedSinceReview = async (
           endLine: move.target.endLine,
         },
         changed,
+        changedHidden: hiddenFile ? linesAmong(changed, changedLinesOf(hiddenFile).add) : [],
         allChanges: { base: headRevs.base, head: headRevs.head },
         anchorLine,
+        items: [],
       });
     }
   }
@@ -387,8 +459,19 @@ export const movedSinceReview = async (
     dedupedMoves.push(group[0]!);
   }
 
+  const claimOrder = dedupedMoves.toSorted(
+    (a, b) => (rankOf.get(b.reviewedAt) ?? 0) - (rankOf.get(a.reviewedAt) ?? 0),
+  );
+  // One not compared may be the one that explains an item, or explain it with another.
+  const isWhole = !pending && !incomplete;
+  const items = isWhole
+    ? await itemsMovedBy(session, marks, inc, claimOrder)
+    : new Map<string, MovedItem[]>();
+  if (!items) incomplete = true;
+  const named = dedupedMoves.map((move) => ({ ...move, items: items?.get(move.id) ?? [] }));
+
   // Sort moves deterministically by target path then startLine
-  const sortedMoves = dedupedMoves.toSorted(
+  const sortedMoves = named.toSorted(
     (a, b) => a.target.path.localeCompare(b.target.path) || a.target.startLine - b.target.startLine,
   );
 
@@ -400,7 +483,7 @@ export const movedSinceReview = async (
 
   // Without the All changes diff the moves lack their changed lines, and without all versions
   // compared, some may be missing: the next read tries again.
-  if (!headDiffRead || !allCompared) return payload;
+  if (!headDiffRead || !hiddenDiffRead || !allCompared || !items) return payload;
   caches.payloadCache.put(session, {
     kind: "ok",
     value: {

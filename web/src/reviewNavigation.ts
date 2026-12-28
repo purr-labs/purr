@@ -4,13 +4,20 @@ import { queryClient } from "./queryClient.ts";
 // (navTransaction.ts) over ready data (navReady.ts) and the pure walk
 // (lib/reviewNav.ts). Landing goes through the existing jump plumbing.
 
-import type { ChangedSinceReviewEntry, DiffHunk, FileView, Side } from "@purr/api-types";
+import type {
+  ChangedSinceReviewEntry,
+  DiffHunk,
+  FileView,
+  MovedSinceReview,
+  Side,
+} from "@purr/api-types";
 
 import {
   expandAncestors,
   focusCommitFileLine,
   getSessionNow,
   navOrderFiles,
+  openNewPlace,
   openTakenLines,
   returnToPrReview,
   selectCommitFile,
@@ -21,6 +28,7 @@ import { visibleFiles } from "./lib/files.ts";
 import { listedPath } from "./lib/goneFiles.ts";
 import { isGoneKey } from "./lib/gonePath.ts";
 import { filesListed } from "./lib/listedFiles.ts";
+import { shownEntriesNow, shownMovesNow } from "./queries/shownMoves.ts";
 import { isFetchedScope, parseScope, sessionHasCommit } from "./lib/scope.ts";
 import {
   commitStep,
@@ -32,6 +40,7 @@ import {
 } from "./lib/visitList.ts";
 import { FULL_CONTEXT, whitespaceMarks } from "./lib/diff.ts";
 import { isGated } from "./lib/largeDiff.ts";
+import { moveOfLeft } from "./lib/movedReview.ts";
 import { isInflight, refreshKey } from "./lib/inflight.ts";
 import { effectiveCoverage, hunkTargets, isWhollyReviewed } from "./lib/reviewProgress.ts";
 import { placeRows } from "./lib/panels.ts";
@@ -136,16 +145,26 @@ const inputs = (): NavInputs | null => {
   };
 };
 
-/** What a later push took from each file since its review, where the view's rows have a place for it. */
-const removalEntries = (scope: string): ReadonlyMap<string, ChangedSinceReviewEntry> => {
-  const entries = scope === "head" ? getSessionNow()?.summary.changedSinceReview : undefined;
+interface Removals {
+  /** What a later push took from each file since its review, where the view's rows have a place for it. */
+  entries: ReadonlyMap<string, ChangedSinceReviewEntry>;
+  /** By file, how many of the lines it took are asked for where they moved to (`shownEntriesNow`). */
+  moved: ReadonlyMap<string, number>;
+}
+
+const removalsOf = (scope: string): Removals => {
+  const session = scope === "head" ? getSessionNow() : undefined;
   const state = useUi.getState();
-  return new Map(
-    entries?.flatMap((entry) => {
-      const path = listedPath(entry);
-      return linesInDiff(entry) > 0 && showsSource(state, path) ? [[path, entry] as const] : [];
-    }),
-  );
+  const all = session?.summary.changedSinceReview ?? [];
+  const entries = new Map<string, ChangedSinceReviewEntry>();
+  const moved = new Map<string, number>();
+  shownEntriesNow(session).forEach((entry, i) => {
+    const path = listedPath(entry);
+    const lines = linesInDiff(entry);
+    if (lines > 0 && showsSource(state, path)) entries.set(path, entry);
+    moved.set(path, linesInDiff(all[i]!) - lines);
+  });
+  return { entries, moved };
 };
 
 /** The lines of `entry` that have a row in the diff, or a changed line there: all but its new name or mode. */
@@ -157,16 +176,19 @@ const toNavFile = (
   queued: ReadonlySet<string>,
   loaded: ReadonlySet<string>,
   removed: ChangedSinceReviewEntry | undefined,
+  moved: number,
   isCounted: boolean,
 ): NavFile => {
   const { covered = 0, total = 0, outstanding = 0 } = file.coverage ?? {};
   const isLineless = file.lineless === true;
-  const isElsewhere = outstanding > (removed ? linesInDiff(removed) : 0);
+  const isElsewhere = outstanding > moved + (removed ? linesInDiff(removed) : 0);
   const hasRemovals = removed !== undefined && showsRemovals(useUi.getState(), file.path);
   // A lineless file is itself something to review.
   const isRemovedOnly =
     removed !== undefined && !hasRemovals && !isElsewhere && !isLineless && covered === total;
-  const nothingToReview = file.nothingToReview === true;
+  // All it has left is asked for in another place.
+  const isMovedOnly = moved > 0 && !removed && !isElsewhere && !isLineless && covered === total;
+  const nothingToReview = file.nothingToReview === true || isMovedOnly;
   const gated = isGated(file, loaded);
   const facts = {
     path: file.path,
@@ -202,10 +224,10 @@ const navFiles = (
     ),
   );
   const loaded = useUi.getState().loadedLargeDiffs;
-  const removals = removalEntries(i.scope);
+  const { entries: removals, moved } = removalsOf(i.scope);
   const isCounted = i.hideWhitespace || getSessionNow()?.mode !== "hidden";
   const nav = files.map((file) =>
-    toNavFile(file, queued, loaded, removals.get(file.path), isCounted),
+    toNavFile(file, queued, loaded, removals.get(file.path), moved.get(file.path) ?? 0, isCounted),
   );
   return {
     files,
@@ -657,8 +679,44 @@ const toastRemovedOnly = ({ files, path }: Extract<NavResult, { reason: "removed
         const { pr } = useUi.getState();
         if (!pr) return;
         useUi.setState({ removalsRevealedFor: { prTab: pr.locator, path: null } });
-        const entry = removalEntries("head").get(path);
+        const entry = removalsOf("head").entries.get(path);
         if (entry) openTakenLines(entry);
+      },
+    },
+  );
+
+/**
+ * What the view's files are left with that a push moved to a file the view does not list, as with a
+ * filter or in a folder: none of its files asks for it.
+ */
+const movedOut = (scope: string): { files: number; first: MovedSinceReview } | null => {
+  const session = scope === "head" ? getSessionNow() : undefined;
+  const { moved } = removalsOf(scope);
+  const entries = session?.summary.changedSinceReview ?? [];
+  // With the gone files that are not listed because all of theirs moved.
+  const inView = new Set(navOrderFiles(entries).map(({ path }) => path));
+  const left = entries.filter((entry) => {
+    const path = listedPath(entry);
+    return inView.has(path) && (moved.get(path) ?? 0) > 0;
+  });
+  const out = shownMovesNow(session).filter(({ target }) => !inView.has(target.path));
+  const places = left.flatMap((entry) => moveOfLeft(entry, out) ?? []);
+  return places[0] ? { files: places.length, first: places[0] } : null;
+};
+
+const toastMovedOut = ({ files, first }: NonNullable<ReturnType<typeof movedOut>>): void =>
+  toast(
+    files === 1
+      ? "1 file left has only lines that moved out of this view"
+      : `${files} files left have only lines that moved out of this view`,
+    {
+      label: "Show new place",
+      run: () => {
+        // A push since can have put it elsewhere, or taken it away.
+        const now = shownMovesNow(getSessionNow()).find(({ id }) => id === first.id);
+        const move = now ?? movedOut("head")?.first;
+        if (move) openNewPlace(move);
+        else void navigateUnreviewed(1);
       },
     },
   );
@@ -733,7 +791,9 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
     }
     if (!result) return "failed";
     if (result.kind === "none") {
+      const out = result.reason === "reviewed" ? movedOut(i.scope) : null;
       if (result.reason === "removed-only") toastRemovedOnly(result);
+      else if (out) toastMovedOut(out);
       else toast(NONE_TOASTS[result.reason]);
       return "failed";
     }

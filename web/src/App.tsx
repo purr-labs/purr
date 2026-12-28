@@ -49,6 +49,7 @@ import {
   SNAPSHOT_CHANGED_NOTICE,
   SnapshotRefreshButton,
 } from "./components/SnapshotChangedNotice.tsx";
+import { DisplayedReview } from "./components/DisplayedReview.tsx";
 import { JumpBar } from "./components/JumpBar.tsx";
 import { KrakenLoadingLine, KrakenSplash } from "./components/KrakenLoader.tsx";
 import { OpenTabRevisionsProvider, PrRevisionProvider } from "./components/PrRevisionProvider.tsx";
@@ -105,7 +106,6 @@ import { flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesListed } from "./lib/listedFiles.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
-import { useDisplayedSession } from "./lib/displayedSession.ts";
 import { markPrefetchedRangeScope } from "./lib/reviewDemand.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isTypingTarget } from "./lib/keyTarget.ts";
@@ -1533,7 +1533,6 @@ const AppView = (): ReactNode => {
   useEffect(() => {
     if (sessionRef) adoptPrDetails(sessionRef);
   }, [sessionRef]);
-  useDisplayedSession(pr, session.data);
   const authQuery = useAuth();
   // The default account's sign-out replaces the view only when no other identity serves it.
   const signInScreen = useSignInScreen(authQuery.data, session.error);
@@ -1734,6 +1733,7 @@ const AppView = (): ReactNode => {
           />
         </>
       )}
+      <DisplayedReview />
       <section data-content="" className={contentClass}>
         <JumpBar />
         {/* Keyed per PR: each tab gets its own Dockview instance, restored

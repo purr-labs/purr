@@ -60,6 +60,7 @@ import {
   batchOfMark,
   DescriptionConflictError,
   eventBlockedReason,
+  movedOf,
   normalizeLineEndings,
   postSingleComment,
   prefetchedReviewWrite,
@@ -265,8 +266,14 @@ export const createLocalChanges = ({
   /** The server's clock, which a tab identity is dated by. */
   now: () => number;
 }): LocalChanges => {
-  const { answerArtifactFrame, frameTokens, repoRead, searchHeldArtifacts, serveRepoRead } =
-    services;
+  const {
+    answerArtifactFrame,
+    frameTokens,
+    movedNow,
+    repoRead,
+    searchHeldArtifacts,
+    serveRepoRead,
+  } = services;
   /** Local changes' sessions, beside GitHub's session manager and never in it. */
   const localSessions = createLocalSessions({
     dispatch: changeDispatch,
@@ -753,7 +760,7 @@ export const createLocalChanges = ({
     "POST reviewed": {
       serve: {
         write: async (session, body) => {
-          const { path, commit, reviewed, expectedHead, mode } = asReviewedBody(body);
+          const { path, commit, reviewed, moved, expectedHead, mode } = asReviewedBody(body);
           const { response, committed } = await prefetchedReviewWrite(
             session,
             {
@@ -761,6 +768,7 @@ export const createLocalChanges = ({
               expectedHead,
               changes: [],
               files: [{ path, reviewed }],
+              ...movedOf(moved, movedNow),
               mode,
             },
             () => localSessions.fresh(session.change),
@@ -773,7 +781,8 @@ export const createLocalChanges = ({
     "POST reviewed/bulk": {
       serve: {
         write: async (session, body) => {
-          const { paths, items, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
+          const { paths, items, moved, commit, reviewed, expectedHead, mode } =
+            asReviewedBulkBody(body);
           const { response, committed } = await prefetchedReviewWrite(
             session,
             {
@@ -781,6 +790,7 @@ export const createLocalChanges = ({
               expectedHead,
               changes: [],
               files: paths.map((path) => ({ path, reviewed })),
+              ...movedOf(moved, movedNow),
               ...(items ? { items } : {}),
               mode,
             },
@@ -1110,8 +1120,10 @@ export const createLocalChanges = ({
       serve: {
         write: async (session, body) =>
           markWritten(
-            await prefetchedReviewWrite(session, reviewWriteOfBatch(asMarkBatchBody(body)), () =>
-              localSessions.fresh(session.change),
+            await prefetchedReviewWrite(
+              session,
+              reviewWriteOfBatch(asMarkBatchBody(body), movedNow),
+              () => localSessions.fresh(session.change),
             ),
           ),
       },
@@ -1123,7 +1135,7 @@ export const createLocalChanges = ({
           markWritten(
             await prefetchedReviewWrite(
               session,
-              reviewWriteOfBatch(batchOfMark(asMarkBody(body))),
+              reviewWriteOfBatch(batchOfMark(asMarkBody(body)), movedNow),
               () => localSessions.fresh(session.change),
             ),
           ),

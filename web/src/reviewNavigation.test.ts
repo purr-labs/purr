@@ -4,6 +4,7 @@ import type {
   DiffResponse,
   FileView,
   MarksPayload,
+  MovedSinceReview,
   PrRefPayload,
   RemovalItem,
   SessionPayload,
@@ -15,6 +16,7 @@ import { addPending, resetPendingReview } from "./lib/pendingReview.ts";
 import { removedLineKey, spotKey } from "./lib/removals.ts";
 import { ackRequest, currentNav, resetNav } from "./navTransaction.ts";
 import { diffQueryOptions, marksQueryOptions, reviewKey, sessionKey } from "./queries.ts";
+import { movedSinceReviewKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { goBack, goForward, jump, navigateUnreviewed } from "./reviewNavigation.ts";
 import {
@@ -38,7 +40,7 @@ import {
 } from "./actions.ts";
 import { activePanelId, paneKey, pinCurrentPlace, registerPane } from "./navRegistry.ts";
 import type { Place } from "./lib/visitList.ts";
-import { adoptPrDetails, closePanelById, useUi } from "./store.ts";
+import { adoptPrDetails, closePanelById, useUi, type UiState } from "./store.ts";
 import {
   makeFile,
   makeRangeView,
@@ -347,6 +349,153 @@ describe("n / p and lines a push removed", () => {
     ]);
   });
 
+  /** What was removed as `id` from `from` moved to `line` of `to`, not reviewed there. */
+  const moveTo = (to: string, id = "x", from = "a.ts", line = 5): MovedSinceReview => ({
+    id: `${id} to ${to}`,
+    reviewedAt: "r",
+    comparison: { base: "r", head: "H" },
+    source: { path: from, startLine: 2, endLine: 2 },
+    reviewed: [[2, 2]],
+    target: { path: to, startLine: line, endLine: line },
+    changed: [[line, line]],
+    changedHidden: [[line, line]],
+    allChanges: { base: "B", head: "H" },
+    anchorLine: line,
+    items: [{ fileId: `base:${from}`, id, version: "v", done: [] }],
+  });
+  const answerMoves = (...moves: MovedSinceReview[]): void => {
+    queryClient.setQueryData(movedSinceReviewKey(pr, "unbound"), {
+      moves,
+      pending: false,
+      incomplete: false,
+    });
+  };
+  const movedTo = (...move: Parameters<typeof moveTo>): void => answerMoves(moveTo(...move));
+
+  it.each<[string, Partial<UiState>]>([
+    ["filter", { filter: fileFilter("src/a") }],
+    ["folder", { dir: "src/a" }],
+    ["filter in an open folder", { dir: "src", filter: fileFilter("src/a") }],
+  ])("says when what is left moved out of the %s, and goes there", async (_, over) => {
+    const items = [gone("x", 2)];
+    const [from, to] = ["src/a/one.ts", "src/b/two.ts"];
+    seedRemoved([changed(from, items), fileView(to, 1)], { [from]: items });
+    setMarks({ [from]: [5] });
+    movedTo(to, "x", from);
+    useUi.setState(over);
+    await navigateUnreviewed(1);
+    expect(toastText()).toBe("1 file left has only lines that moved out of this view");
+    useUi.getState().toast!.action!.run();
+    await vi.waitFor(() => expect(useUi.getState().path).toBe(to));
+    // The folder's document has no section for it.
+    expect(useUi.getState()).toMatchObject({ focusLine: "RIGHT:5", dir: null });
+  });
+
+  describe("what moved out of the view, by the time it is asked for", () => {
+    const items = [gone("x", 2)];
+    beforeEach(async () => {
+      const files = ["b.ts", "c.ts", "d.ts"].map((path) => fileView(path, 1));
+      seedRemoved([changed("a.ts", items), ...files], { "a.ts": items });
+      setMarks({ "a.ts": [5] });
+      movedTo("c.ts");
+      useUi.setState({ filter: fileFilter("a.ts") });
+      await navigateUnreviewed(1);
+      expect(toastText()).toBe("1 file left has only lines that moved out of this view");
+    });
+
+    it("is where a push has put it since", async () => {
+      movedTo("c.ts", "x", "a.ts", 8);
+      useUi.getState().toast!.action!.run();
+      await vi.waitFor(() => expect(useUi.getState().path).toBe("c.ts"));
+      expect(useUi.getState().focusLine).toBe("RIGHT:8");
+    });
+
+    it("is where the code is by then, when a push moved it again", async () => {
+      movedTo("d.ts");
+      useUi.getState().toast!.action!.run();
+      await vi.waitFor(() => expect(useUi.getState().path).toBe("d.ts"));
+    });
+
+    it("is gone to when the filter no longer leaves it out", async () => {
+      useUi.setState({ filter: fileFilter("") });
+      useUi.getState().toast!.action!.run();
+      await vi.waitFor(() => expect(useUi.getState().path).toBe("c.ts"));
+      expect(useUi.getState().focusLine).toBe("RIGHT:5");
+    });
+
+    it("is asked for at its old place when a push undid the move", async () => {
+      answerMoves();
+      useUi.getState().toast!.action!.run();
+      await vi.waitFor(() => expect(useUi.getState().focusLine).toBe(spotAt("a.ts", 2)));
+      expect(useUi.getState().path).toBe("a.ts");
+    });
+  });
+
+  it("goes to where what is still to review moved, not to where the rest did", async () => {
+    const items = [{ ...gone("x", 2), left: 0 }, gone("y", 9)];
+    seedRemoved([changed("a.ts", items, {}, 1), fileView("b.ts", 1), fileView("c.ts", 1)], {
+      "a.ts": items,
+    });
+    setMarks({ "a.ts": [5] });
+    answerMoves(moveTo("b.ts", "x"), moveTo("c.ts", "y"));
+    openTakenLines(entryOf("a.ts", items));
+    await vi.waitFor(() => expect(useUi.getState().path).toBe("c.ts"));
+    useUi.setState({ path: "a.ts", focusLine: null, filter: fileFilter("a.ts") });
+    await navigateUnreviewed(1);
+    expect(toastText()).toBe("1 file left has only lines that moved out of this view");
+    useUi.getState().toast!.action!.run();
+    await vi.waitFor(() => expect(useUi.getState().path).toBe("c.ts"));
+  });
+
+  it.each<[string, Partial<UiState>, string | null]>([
+    ["stays in the open folder", { dir: "src" }, "src"],
+    [
+      "leaves the open folder when its filter leaves the file out",
+      { dir: "src", filter: fileFilter("one") },
+      null,
+    ],
+  ])("%s to show what was removed", async (_, over, dir) => {
+    const items = [gone("x", 2)];
+    seedRemoved([fileView("src/one.ts", 1), changed("src/two.ts", items)], { "src/two.ts": items });
+    useUi.setState(over);
+    openTakenLines(entryOf("src/two.ts", items));
+    await vi.waitFor(() => expect(useUi.getState().path).toBe("src/two.ts"));
+    expect(useUi.getState().dir).toBe(dir);
+  });
+
+  it("goes from a removal that moved to its new place, and to one that did not first", async () => {
+    const items = [gone("x", 2), gone("y", 9)];
+    seedRemoved([changed("a.ts", items), fileView("b.ts", 1)], { "a.ts": items });
+    setMarks({ "a.ts": [5] });
+    movedTo("b.ts");
+    openTakenLines(entryOf("a.ts", items));
+    await vi.waitFor(() =>
+      expect(useUi.getState().focusLine).toBe(removedLineKey("y", "RIGHT:9", 1)),
+    );
+    seedRemoved([changed("a.ts", [items[0]!]), fileView("b.ts", 1)], { "a.ts": [items[0]!] });
+    setMarks({ "a.ts": [5] });
+    movedTo("b.ts");
+    openTakenLines(entryOf("a.ts", [items[0]!]));
+    await vi.waitFor(() => expect(useUi.getState().path).toBe("b.ts"));
+    expect(useUi.getState()).toMatchObject({ focusLine: "RIGHT:5", removalsRevealedFor: null });
+  });
+
+  it("asks for moved code at its new place alone, until that is reviewed", async () => {
+    const items = [gone("x", 2)];
+    const to = fileView("b.ts", 1);
+    seedRemoved([changed("a.ts", items), to], { "a.ts": items });
+    movedTo("b.ts");
+    setMarks({ "a.ts": [5] });
+    expect(await steps(2)).toEqual(["RIGHT:5", "RIGHT:5"]);
+    expect(useUi.getState().path).toBe("b.ts");
+    setMarks({ "a.ts": [5], "b.ts": [5] });
+    queryClient.setQueryData<SessionPayload>(sessionKey(pr), (session) => ({
+      ...session!,
+      headFiles: [session!.headFiles[0]!, { ...to, reviewed: true }],
+    }));
+    expect(await steps(1)).toEqual([spotAt("a.ts", 2)]);
+  });
+
   describe("a file All changes has no more", () => {
     const legacy = { ...entryOf("b.ts", [gone("x", 1), gone("y", 4)]), headPath: null };
     const key = goneKey(legacy);
@@ -386,6 +535,21 @@ describe("n / p and lines a push removed", () => {
         },
       }));
       expect(await steps(1)).toEqual([spots[0]]);
+    });
+
+    it("is still said to be left when the filter leaves out where all of it moved to", async () => {
+      seedGone();
+      const only = { ...legacy, items: [legacy.items[0]!] };
+      queryClient.setQueryData<SessionPayload>(sessionKey(pr), (session) => ({
+        ...session!,
+        headFiles: [fileView("c.ts", 1)],
+        summary: { ...session!.summary, changedSinceReview: [only] },
+      }));
+      setMarks({});
+      movedTo("c.ts", "x", "b.ts");
+      useUi.setState({ filter: fileFilter("b.ts") });
+      await navigateUnreviewed(1);
+      expect(toastText()).toBe("1 file left has only lines that moved out of this view");
     });
 
     it("is counted while removed lines are hidden, and shown on request", async () => {
@@ -1062,6 +1226,8 @@ describe("Back / Forward", () => {
       reviewed: [[1, 1]],
       target: { path: "b.ts", startLine: 1, endLine: 1 },
       changed: [[1, 1]],
+      changedHidden: [[1, 1]],
+      items: [],
       allChanges: { base: "B", head: "H" },
       anchorLine: 1,
     });

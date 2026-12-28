@@ -4009,7 +4009,11 @@ export const toggleShowRemoved = (): void => setShowRemoved(!useUi.getState().sh
 
 /** Whether a text diff of `path` shows its lines, not a rendering of them, which has no place for removed ones. */
 export const showsSource = (
-  { markdownDiffMode, svgDiffMode, mermaidDiffMode }: UiState,
+  {
+    markdownDiffMode,
+    svgDiffMode,
+    mermaidDiffMode,
+  }: Pick<UiState, "markdownDiffMode" | "svgDiffMode" | "mermaidDiffMode">,
   path: string,
 ): boolean =>
   !(

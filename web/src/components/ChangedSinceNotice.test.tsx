@@ -783,6 +783,8 @@ describe("ChangedSinceNotice", () => {
       reviewed: [[10, 20]],
       target: { path: "src/config/dest-parse.ts", startLine: 50, endLine: 60 },
       changed: [[50, 60]],
+      changedHidden: [[50, 60]],
+      items: [],
       allChanges: { base: "aaaa11", head: "head-sha" },
       anchorLine: 50,
     };
@@ -849,6 +851,8 @@ describe("ChangedSinceNotice", () => {
       reviewed: [[4, 9]],
       target: { path: "src/config/parse.ts", startLine: 35, endLine: 40 },
       changed: [[35, 40]],
+      changedHidden: [[35, 40]],
+      items: [],
       allChanges: { base: "aaaa11", head: "head-sha" },
       anchorLine: 35,
     };

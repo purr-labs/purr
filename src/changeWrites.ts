@@ -9,6 +9,7 @@ import {
   type MarkBatchRequest,
   type MarkBatchResponse,
   type MarkSingleRequest,
+  type MovedWrite,
   type ReviewedBulkResult,
   type ReviewedResult,
   type ReviewPayload,
@@ -17,6 +18,7 @@ import {
 } from "@purr/api-types";
 import { HEAD_SCOPE, prCommitOf } from "@purr/scope";
 import { commentModeOf } from "./changeRoutes.ts";
+import type { ChangeServices } from "./changeServices.ts";
 import * as marks from "./marks.ts";
 import type * as outbox from "./outbox.ts";
 import {
@@ -42,6 +44,7 @@ const markWriteFields = (response: MarkBatchResponse) => ({
   blocked: response.blocked,
   removedLines: response.removedLines,
   restoredLines: response.restoredLines,
+  movedLines: response.movedLines,
   committed: response.committed,
   at: response.at,
   epoch: response.epoch,
@@ -267,8 +270,25 @@ export const prefetchedReviewWrite = async (
   return applyReviewWrite(session, write, first);
 };
 
+/** The moves a request names, as its review write reads them. */
+export const movedOf = (
+  writes: MovedWrite[] | undefined,
+  movedNow: ChangeServices["movedNow"],
+): Pick<ReviewWrite, "moved"> =>
+  writes
+    ? {
+        moved: {
+          writes,
+          now: async (session) => (await movedNow(session)).moves,
+        },
+      }
+    : {};
+
 /** A mark-batch request as the review write it asks for. */
-export const reviewWriteOfBatch = (batch: MarkBatchRequest): ReviewWrite => ({
+export const reviewWriteOfBatch = (
+  batch: MarkBatchRequest,
+  movedNow: ChangeServices["movedNow"],
+): ReviewWrite => ({
   scope: batch.scope ?? HEAD_SCOPE,
   expectedBase: batch.expectedBase,
   expectedHead: batch.expectedHead,
@@ -276,6 +296,7 @@ export const reviewWriteOfBatch = (batch: MarkBatchRequest): ReviewWrite => ({
   ...(batch.files ? { files: batch.files } : {}),
   ...(batch.names ? { names: batch.names } : {}),
   ...(batch.items ? { items: batch.items } : {}),
+  ...movedOf(batch.moved, movedNow),
   ...(batch.withRemovals ? { withRemovals: true } : {}),
   mode: batch.mode,
 });

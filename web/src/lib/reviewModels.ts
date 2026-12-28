@@ -4,7 +4,14 @@
 // drag). Published, not recomputed: the table stays the only owner of what
 // its rows are and what counts as covered (lib/reviewProgress.ts).
 
-import type { DiffFile, DiffHunk, DiffLine, DiffResponse, Side } from "@purr/api-types";
+import type {
+  DiffFile,
+  DiffHunk,
+  DiffLine,
+  DiffResponse,
+  MovedSinceReview,
+  Side,
+} from "@purr/api-types";
 
 import type { DraftPlacements } from "./drafts.ts";
 import type { FileRemovals } from "./removals.ts";
@@ -46,6 +53,8 @@ export interface ReviewModel {
   hunks: readonly DiffHunk[];
   /** The removals among `hunks`' rows, when the table shows them. */
   removals?: FileRemovals;
+  /** The moves whose marker the table shows: a write can finish the new place of these only. */
+  moves?: readonly MovedSinceReview[];
   /** The rows' coverage, or `mismatch` while the marks are for other revisions. */
   coverage: ReturnType<typeof effectiveCoverage>;
   /** Each covered new-side line's provenance hover. */
