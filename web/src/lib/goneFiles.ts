@@ -2,6 +2,7 @@ import type { ChangedSinceReviewEntry, FileView } from "@purr/api-types";
 
 import { filesInScope } from "./files.ts";
 import { goneFileId, goneKey, shownPath } from "./gonePath.ts";
+import { changedLines } from "./removals.ts";
 import type { SessionWithRanges } from "./scope.ts";
 
 type Entries = readonly ChangedSinceReviewEntry[];
@@ -35,7 +36,7 @@ const goneFile = (entry: ChangedSinceReviewEntry): FileView => {
     blob: "",
     reviewed: false,
     additions: 0,
-    deletions: left,
+    deletions: changedLines(entry),
     generated: false,
     coverage: { covered: 0, total: 0, outstanding: left },
   };

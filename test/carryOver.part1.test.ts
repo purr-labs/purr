@@ -1090,6 +1090,14 @@ void test("carryOver: a persisted fetch failure (legacy entry, no new fields) is
     },
   ];
 
+  // Of before heads were noted: the PR was not opened at that one since `c1`, for all it says.
+  assert.deepEqual(state.heads, [c1]);
+  assert.deepEqual(
+    await needsCarryOver(session, { online: true, shallow: false, retryFetch: false }),
+    [c1],
+  );
+  state.heads = [c1, c1b];
+
   // 1. Without retryFetch: settled, does not retry
   assert.equal(
     await needsCarryOver(session, { online: true, shallow: false, retryFetch: false }),

@@ -304,6 +304,8 @@ import {
   parseRemovalKey,
   partWrites,
   removedLineKey,
+  changedLines,
+  hasUnread,
   takenLinesText,
   type TakenLines,
   spotOfKey,
@@ -2491,7 +2493,10 @@ const standingDetail = (summary: ReviewSummary, path: string): string => {
   const entry = summary.changedSinceReview.find((e) => e.headPath === path);
   const isRename = Boolean(entry?.renamedFrom);
   const isMode = !isRename && Boolean(entry?.modeFrom);
-  const lines = entry?.lines ?? 0;
+  const lines = entry ? changedLines(entry) : 0;
+  if (lines === 0 && entry && hasUnread(entry.items)) {
+    return "some lines you reviewed could not be compared";
+  }
   if (lines > 0 && isRename) {
     return `${plural(lines, "line", "lines")} and a rename changed since your review`;
   }
@@ -5248,9 +5253,10 @@ const writeOn = async (
     ...(model.moves ? { moves: model.moves } : {}),
     saved: (res) => {
       if (!pr || (items.length === 0 && res.movedLines === 0)) return;
+      const taken = takenLinesText(takenBy(res));
       const text =
-        changes.length === 0
-          ? `Marked ${takenLinesText(takenBy(res))} reviewed`
+        changes.length === 0 && taken !== ""
+          ? `Marked ${taken} reviewed`
           : withTakenLines("Marked reviewed", res);
       offerUndo(pr, text, res.transactionId);
     },

@@ -18,6 +18,7 @@ import { changedRowsOf, type ChangedRows } from "./changedRows.ts";
 import { recordReadIncomplete } from "./readCollector.ts";
 import { ALL_CONTEXT, parseContext } from "@purr/scope";
 import * as git from "./git.ts";
+import { mapBounded } from "./mapBounded.ts";
 import { historyGeneration } from "./historyGeneration.ts";
 import {
   basePathOf,
@@ -25,11 +26,15 @@ import {
   fileIncarnation,
   identityAtHead,
   indexRecords,
+  isLost,
+  lostIdentity,
+  namesakesOf,
   recordIdentity,
   recordRelates,
   recordRelatesAtHead,
   relationTarget,
   sessionIncarnations,
+  type Incarnations,
   type RelatableRecord,
   type RelationTarget,
 } from "./incarnations.ts";
@@ -44,6 +49,7 @@ import {
   scopeDiffFailed,
   scopeDiffLoad,
   scopeRevs,
+  subtractIntervals,
   unmappedIntervals,
   walkRange,
   type DiffFileInput,
@@ -53,9 +59,17 @@ import * as review from "./review.ts";
 import { createScopeDeps, ensureScope, type ScopeDeps } from "./scopeResolver.ts";
 import type { Session } from "./review.ts";
 import { ancestryBy, parentMapOf } from "./parentMap.ts";
-import { blobOf, isAllIn, newLinesIn, removalRunsOf, type RemovalRun } from "./removalItems.ts";
+import {
+  blobOf,
+  isAllIn,
+  newLinesIn,
+  removalRunsOf,
+  unreadRun,
+  type RemovalRun,
+} from "./removalItems.ts";
 import { droppedLines, isStructural } from "./replacedLines.ts";
-import { ABSENT_BLOB } from "./state.ts";
+import { blobsOfSaved, marksOf, replayed, restoreVersions } from "./savedReviews.ts";
+import { ABSENT_BLOB, carryOversNow, type ReturnedFile, type SavedReview } from "./state.ts";
 import {
   createPartitionedCache,
   createWeakCache,
@@ -76,6 +90,13 @@ export interface ChangedSinceReview {
 
 const NONE: ChangedSinceReview = { entries: [], outstanding: new Map(), renamed: new Set() };
 
+/** A line with nothing left to ask, by the id of its record (`Mark`, `SavedReview`). */
+interface SettledLine {
+  id: string;
+  kind: keyof SettledLines;
+  line: number;
+}
+
 /** What `compute` worked out, and whether every step answered: a partial answer shows, but is not kept. */
 interface Computed {
   signal: ChangedSinceReview;
@@ -84,6 +105,8 @@ interface Computed {
   allMapped: boolean;
   /** Per incarnation asked for (`only`), its items, the reviewed ones included, and its blob at head. */
   runs: Map<string, FileRuns>;
+  /** The lines with nothing left to ask: what took one away, or brought it back, was reviewed. */
+  settled: readonly SettledLine[];
 }
 
 const NOTHING_FOUND: Computed = {
@@ -91,6 +114,7 @@ const NOTHING_FOUND: Computed = {
   complete: true,
   allMapped: true,
   runs: new Map(),
+  settled: [],
 };
 
 /** One file's items at head, those that were reviewed since included. */
@@ -129,6 +153,10 @@ interface Rewrite {
   /** The merge base of the review revision and the PR's base, or null. */
   reviewedBase: string | null;
   reviewedPath: string | null;
+  /** The file in that base, when the review itself says (`SavedReview.base`). */
+  reviewedBlob?: string;
+  /** Nothing says what that base was: `reviewedBlob` is only what the review was compared with. */
+  isBaseUnknown?: boolean;
 }
 
 export interface ChangedSinceReviewResultEntry {
@@ -136,6 +164,7 @@ export interface ChangedSinceReviewResultEntry {
   marks: readonly Mark[];
   acks: readonly FileAck[];
   names: readonly NameObservation[];
+  saved: readonly SavedReview[];
   base: string;
   head: string;
   generation: number;
@@ -146,7 +175,10 @@ interface ChangedSinceReviewCaches {
   resultCache: Cache<Session, ChangedSinceReviewResultEntry>;
   mergeBaseCache: PartitionedCache<Session, string, string>;
   blobCache: PartitionedCache<Session, string, string>;
+  copiesCache: PartitionedCache<Session, string, readonly string[]>;
   blobLinesCache: PartitionedCache<Session, string, string[]>;
+  /** The trees that saved reviews are compared from (`savedTree`). */
+  savedTreeCache: PartitionedCache<Session, string, string>;
 }
 
 const changedSinceReviewCachesOf = createWeakOwnerMemo<DisposerScope, ChangedSinceReviewCaches>(
@@ -201,6 +233,34 @@ const changedSinceReviewCachesOf = createWeakOwnerMemo<DisposerScope, ChangedSin
         okTtlMs: Infinity,
         failureTtlMs: 0,
         maxEntries: 1000,
+      },
+      { scope },
+      (k) => k,
+    ),
+    copiesCache: createPartitionedCache<Session, string, readonly string[]>(
+      {
+        name: "changed-since-review-copies",
+        invalidation: {
+          on: "never",
+          why: "keyed by two commits and a blob, all immutable; one the clone lacks is asked for with the next head",
+        },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+        maxEntries: 1000,
+      },
+      { scope },
+      (k) => k,
+    ),
+    savedTreeCache: createPartitionedCache<Session, string, string>(
+      {
+        name: "changed-since-review-saved-trees",
+        invalidation: {
+          on: "never",
+          why: "a merge of immutable blobs into an immutable tree",
+        },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+        maxEntries: 200,
       },
       { scope },
       (k) => k,
@@ -272,18 +332,77 @@ const blobsFor = async (
 ): Promise<ReadonlyMap<string, string> | null> => {
   const scope = review.sessionScopeOf(session);
   const cache = changedSinceReviewCachesOf(scope).blobCache;
-  const wanted = [...new Set(paths)];
-  const unread = wanted.filter((path) => cache.peek(session, `${rev}\0${path}`) === undefined);
+  // Answered from here, as the cache may drop what it has.
+  const blobs = new Map<string, string>();
+  const unread: string[] = [];
+  for (const path of new Set(paths)) {
+    const known = cache.peek(session, `${rev}\0${path}`)?.value;
+    if (known === undefined) unread.push(path);
+    else blobs.set(path, known);
+  }
   if (unread.length > 0) {
     const read = await git.blobsAtChecked(rev, unread, session.dir);
     if (!read) return null;
     for (const path of unread) {
-      cache.put(session, `${rev}\0${path}`, { kind: "ok", value: read[path] ?? ABSENT_BLOB });
+      const value = read[path] ?? ABSENT_BLOB;
+      cache.put(session, `${rev}\0${path}`, { kind: "ok", value });
+      blobs.set(path, value);
     }
   }
-  return new Map(
-    wanted.map((path) => [path, cache.peek(session, `${rev}\0${path}`)?.value ?? ABSENT_BLOB]),
-  );
+  return blobs;
+};
+
+/** Commits compared with head at a time, each by one git call. */
+const REVIEWED_COMMITS_AT_ONCE = 4;
+
+/**
+ * For each of `saved` with reviewed deletions, where head has the version they were reviewed against, or
+ * the one in the base then, and the reviewed commit did not. Whatever the file was called in between, it
+ * is back there. Null for one that git cannot say it of.
+ */
+const copiesOf = async (
+  session: Session,
+  saved: readonly SavedReview[],
+): Promise<(each: SavedReview) => readonly string[] | null> => {
+  const cache = changedSinceReviewCachesOf(review.sessionScopeOf(session)).copiesCache;
+  // A commit the clone lacks can be fetched later.
+  const gen = historyGeneration(session);
+  const keyOf = (rev: string, blob: string): string => `${rev}\0${session.head}\0${blob}\0${gen}`;
+  // Read from here, as the cache may drop what it has.
+  const found = new Map<string, readonly string[]>();
+  const blobsAt = new Map<string, Set<string>>();
+  for (const { reviewedAt, before, base } of saved) {
+    if (before.lines.length === 0) continue;
+    const blobs = blobsAt.get(reviewedAt) ?? new Set();
+    blobsAt.set(reviewedAt, blobs.add(before.blob));
+    if (base !== null) blobs.add(base);
+  }
+  await mapBounded([...blobsAt], REVIEWED_COMMITS_AT_ONCE, async ([rev, blobs]) => {
+    const unread = [...blobs].filter((blob) => {
+      const known = cache.peek(session, keyOf(rev, blob))?.value;
+      if (known) found.set(keyOf(rev, blob), known);
+      return !known;
+    });
+    if (unread.length === 0) return;
+    const since = await git.blobsSince(rev, session.head, session.dir);
+    if (!since) return;
+    for (const blob of unread) {
+      const value = [...since].flatMap(([path, at]) => (at === blob ? [path] : []));
+      cache.put(session, keyOf(rev, blob), { kind: "ok", value });
+      found.set(keyOf(rev, blob), value);
+    }
+  });
+  return ({ reviewedAt, before, base }) => {
+    if (before.lines.length === 0) return [];
+    const paths = new Set<string>();
+    for (const blob of [before.blob, base]) {
+      if (blob === null) continue;
+      const at = found.get(keyOf(reviewedAt, blob));
+      if (!at) return null;
+      for (const path of at) paths.add(path);
+    }
+    return [...paths];
+  };
 };
 
 const pathOf = (file: { path?: string | null; oldPath?: string | null }): string =>
@@ -411,6 +530,7 @@ export const ensureSignalScopes = async (session: Session, deps?: ScopeDeps): Pr
 };
 
 const NO_NAMES: readonly NameObservation[] = [];
+const NO_SAVED: readonly SavedReview[] = [];
 
 /**
  * The signal for the session as it is now, memoized on the marks, acks and
@@ -420,6 +540,9 @@ export const changedSinceReview = async (session: Session): Promise<ChangedSince
   const revision = session.ledger.revision;
   const { marks, acks } = session.state;
   const names = session.state.names ?? NO_NAMES;
+  const saved = session.state.saved ?? NO_SAVED;
+  // First: it can change what git answers.
+  if (session.dir) await restoreVersions(session, saved);
   const gen = historyGeneration(session);
   const scope = review.sessionScopeOf(session);
   const caches = changedSinceReviewCachesOf(scope);
@@ -430,6 +553,7 @@ export const changedSinceReview = async (session: Session): Promise<ChangedSince
     hit.marks === marks &&
     hit.acks === acks &&
     hit.names === names &&
+    hit.saved === saved &&
     hit.base === session.base &&
     hit.head === session.head &&
     hit.generation === gen
@@ -437,7 +561,7 @@ export const changedSinceReview = async (session: Session): Promise<ChangedSince
     return hit.result;
   }
 
-  if (marks.length === 0 && acks.length === 0) {
+  if (marks.length === 0 && acks.length === 0 && saved.length === 0) {
     caches.resultCache.put(session, {
       kind: "ok",
       value: {
@@ -445,6 +569,7 @@ export const changedSinceReview = async (session: Session): Promise<ChangedSince
         marks,
         acks,
         names,
+        saved,
         base: session.base,
         head: session.head,
         generation: gen,
@@ -532,6 +657,7 @@ export const changedSinceReview = async (session: Session): Promise<ChangedSince
         marks,
         acks,
         names,
+        saved,
         base: session.base,
         head: session.head,
         generation: gen,
@@ -541,6 +667,192 @@ export const changedSinceReview = async (session: Session): Promise<ChangedSince
   }
   return signal;
 };
+
+/** Before every commit of the PR. */
+const SAVED_RANK = -1;
+
+/** The name of the lost file `related` are about; null when it is not one (`isLost`). */
+const lostPath = (related: readonly Mark[]): string | null => related.find(isLost)?.path ?? null;
+
+/** The session's saved reviews: those of which git has, or now gets, every version, and the others. */
+const savedIn = async (
+  session: Session,
+): Promise<Record<"readable" | "unreadable", readonly SavedReview[]>> => {
+  const saved = session.state.saved ?? NO_SAVED;
+  const missing = await restoreVersions(session, saved);
+  if (missing.size === 0) return { readable: saved, unreadable: NO_SAVED };
+  const lacks = (each: SavedReview): boolean =>
+    blobsOfSaved([each]).some((blob) => missing.has(blob));
+  return { readable: saved.filter((each) => !lacks(each)), unreadable: saved.filter(lacks) };
+};
+
+/** A file that may be a lost one, by its identity in the session, with its version at the head. */
+export type Namesake = ReturnedFile & { id: string; blob: string };
+
+/** Where the file of a record is at the head of `session`; null when it is not there. */
+export const pathAtHead = (
+  inc: Incarnations,
+  head: string,
+  record: RelatableRecord,
+): string | null => {
+  const own = recordIdentity(inc, record);
+  return own === null ? null : inc.pathAt(head, identityAtHead(inc, head, own));
+};
+
+/**
+ * For one of `saved` with reviewed deletions, the other files that may be the one that was reviewed:
+ * those noted at an earlier rewrite, and those of `session` that had a name of its, or have its contents
+ * (`copiesOf`). That is for each one, lost or not (`isLost`): a rewrite can have had another file at its
+ * path. Which of them it is, nothing says for sure, so what is deleted is looked for in each.
+ * `isWhole` is false for one whose contents git could not look for: only names led to its files. Null
+ * when git could not say of any.
+ */
+export const namesakesFor = async (
+  session: Session,
+  inc: Incarnations,
+  saved: readonly SavedReview[],
+): Promise<{
+  filesOf: (each: SavedReview) => Namesake[];
+  isWhole: (each: SavedReview) => boolean;
+} | null> => {
+  const { base, head } = session;
+  const copies = await copiesOf(session, saved);
+  const namesOf = (each: SavedReview): string[] => {
+    if (each.before.lines.length === 0) return [];
+    const lost = (each.returned ?? []).filter(isLost).map(({ path }) => path);
+    return [...new Set([each.reviewedPath, each.path, ...lost, ...(copies(each) ?? [])])];
+  };
+  const inBase = await blobsFor(session, base, saved.flatMap(namesOf));
+  if (!inBase) return null;
+  type Found = Omit<Namesake, "blob">;
+  const findFor = (each: SavedReview): Found[] => {
+    if (each.before.lines.length === 0) return [];
+    const itself = recordIdentity(inc, each);
+    const own = itself === null ? null : identityAtHead(inc, head, itself);
+    const found = new Map<string, Found>();
+    for (const file of each.returned ?? []) {
+      const noted = isLost(file) ? null : recordIdentity(inc, file);
+      const id = noted === null ? null : identityAtHead(inc, head, noted);
+      if (id !== null && id !== own && !found.has(id)) found.set(id, { ...file, id });
+    }
+    for (const path of namesOf(each)) {
+      const isInBase = inBase.get(path) !== ABSENT_BLOB;
+      for (const { id, identityAt } of namesakesOf(inc, session, path, isInBase)) {
+        if (id === own || found.has(id)) continue;
+        const settled = { blob: ABSENT_BLOB, lines: [] };
+        found.set(id, { id, path, identityAt, markedAt: each.markedAt, settled });
+      }
+    }
+    return [...found.values()];
+  };
+  const files = new Map(saved.map((each) => [each.id, findFor(each)]));
+  const paths = [...files.values()].flat().flatMap(({ id }) => inc.pathAt(head, id) ?? []);
+  const atHead = await blobsFor(session, head, paths);
+  if (!atHead) return null;
+  return {
+    filesOf: (each) =>
+      files.get(each.id)!.map((file) => ({
+        ...file,
+        blob: atHead.get(inc.pathAt(head, file.id) ?? "") ?? ABSENT_BLOB,
+      })),
+    isWhole: (each) => copies(each) !== null,
+  };
+};
+
+/**
+ * `saved`, each with the names its contents are under at the head (`copiesOf`) kept among those it is
+ * looked for by, since once such a file is edited its contents say nothing. One with none to add is
+ * the same object. `isComplete` says whether git could look for them all.
+ */
+export const withCopiesNamed = async (
+  session: Session,
+  saved: readonly SavedReview[],
+): Promise<{ named: SavedReview[]; isComplete: boolean }> => {
+  const copies = await copiesOf(session, saved);
+  const { head } = session;
+  const named = saved.map((each): SavedReview => {
+    const returned = each.returned ?? [];
+    const lost = returned.filter(isLost).map(({ path }) => path);
+    const known = new Set([each.reviewedPath, each.path, ...lost]);
+    const names = (copies(each) ?? []).filter((path) => !known.has(path));
+    if (names.length === 0) return each;
+    const added = names.map((path) => ({
+      path,
+      identityAt: lostIdentity(`${head}:${path}`),
+      markedAt: head,
+      settled: { blob: ABSENT_BLOB, lines: [] },
+    }));
+    return { ...each, returned: [...returned, ...added] };
+  });
+  return { named, isComplete: saved.every((each) => copies(each) !== null) };
+};
+
+/** Those of `lines` that `settled` does not answer for while the file is `blob`. */
+const linesLeft = (
+  lines: SavedReview["before"]["lines"],
+  settled: SavedReview["settled"],
+  blob: string,
+): [number, number][] =>
+  settled?.blob === blob ? subtractIntervals(lines, settled.lines) : [...lines];
+
+/** What `saved` has deleted as a review of `file`, which may be its own; null when all is settled. */
+export const partOf = (saved: SavedReview, file: Namesake): SavedReview | null => {
+  const { id, path, identityAt, markedAt, settled, blob } = file;
+  const lines = linesLeft(saved.before.lines, settled, blob);
+  return lines.length === 0
+    ? null
+    : {
+        ...saved,
+        id: `${saved.id}@${id}`,
+        path,
+        identityAt,
+        markedAt,
+        after: { ...saved.after, lines: [] },
+        before: { ...saved.before, lines },
+      };
+};
+
+/**
+ * Each of `saved` by the files its lines are of now. That is one, but for a lost file that may be
+ * back (`namesakesFor`): what was reviewed as deleted in it is looked for in every file that may be
+ * it, while what was reviewed as added stays with the one that went, so that no line of another
+ * counts as reviewed. Also those that git could not look for everywhere (`unplaced`): there can be more
+ * to say of them. Null when it could say of none.
+ */
+const savedByFile = async (
+  session: Session,
+  inc: Incarnations,
+  saved: readonly SavedReview[],
+): Promise<{ byFile: SavedReview[]; unplaced: SavedReview[] } | null> => {
+  const { head } = session;
+  const namesakes = await namesakesFor(session, inc, saved);
+  const paths = saved.flatMap((each) => (each.settled && pathAtHead(inc, head, each)) ?? []);
+  const atHead = await blobsFor(session, head, paths);
+  if (!namesakes || !atHead) return null;
+  const own = saved.map((each): SavedReview => {
+    if (!each.settled) return each;
+    const blob = atHead.get(pathAtHead(inc, head, each) ?? "") ?? ABSENT_BLOB;
+    const lines = linesLeft(each.before.lines, each.settled, blob);
+    return { ...each, before: { ...each.before, lines } };
+  });
+  const parts = saved.flatMap((each) =>
+    namesakes.filesOf(each).flatMap((file) => partOf(each, file) ?? []),
+  );
+  const unplaced = saved.filter((each) => !namesakes.isWhole(each));
+  // Last: a file is compared from its own review, not from one that may be of it (`savedTree`).
+  return { byFile: [...own, ...parts], unplaced };
+};
+
+/**
+ * Those of `marks` a rewrite left behind that a carry-over to the head of now could not compare. Not
+ * the removal of a line that had been added (`Mark.exact`): All changes shows the line if it is back.
+ */
+const uncarried = (tried: ReadonlySet<string>, marks: readonly Mark[]): Mark[] =>
+  tried.size === 0 ? [] : marks.filter((m) => m.path && !m.exact && tried.has(m.markedAt));
+
+/** The commits before a rewrite whose reviews a carry-over to the head of now has gone through. */
+const triedAt = ({ state, head }: Session): ReadonlySet<string> =>
+  new Set(carryOversNow(state, head).flatMap(({ revisions }) => revisions));
 
 /** A gone line has no place at head: one list for them all. */
 const NOWHERE: number[] = [];
@@ -593,21 +905,49 @@ const compute = async (
   const { dir, base, head } = session;
   if (!dir) return NOTHING_FOUND;
   const rankOf = new Map((session.pr.commits ?? []).map((c, i) => [c.oid, i] as const));
-  const isCandidate = (m: Mark): boolean => m.markedAt !== head && rankOf.has(m.markedAt);
+  // A saved review is a record older than every commit whose lines may stand, and nothing more: it
+  // reviews no removal and covers no line.
+  const versions = await savedIn(session);
+  // One git could not place stays at a commit the PR no longer has.
+  const tried = triedAt(session);
+  const isLeft = ({ markedAt }: SavedReview): boolean =>
+    tried.has(markedAt) && !rankOf.has(markedAt);
+  const readable = versions.readable.filter((each) => !isLeft(each));
+  const unreadable = [...versions.unreadable, ...versions.readable.filter(isLeft)];
+  // One mark stands for the whole of a saved review.
+  const wholeOf = (saved: SavedReview): Mark[] =>
+    marksOf(saved)
+      .slice(0, 1)
+      .map((m): Mark => {
+        const { id, uncomparedSeen } = saved;
+        return { ...m, id, ...(uncomparedSeen ? { uncomparedSeen } : {}) };
+      });
+  const uncompared = [...uncarried(tried, marks), ...unreadable.flatMap(wholeOf)];
+  const isFromBefore = (m: Mark): boolean => m.markedAt !== head && rankOf.has(m.markedAt);
   /** The commit the view `m` was made in starts from; null for the base. */
   const startOf = (m: Mark): string | null => {
     const view = parseContext(m.context ?? ALL_CONTEXT);
     return view?.kind === "since" ? view.oid : view?.kind === "pair" ? view.before : null;
   };
   // Only a review from an earlier push of this PR can have lost lines to a later one.
-  if (!marks.some(isCandidate)) return NOTHING_FOUND;
+  if (readable.length + uncompared.length === 0 && !marks.some(isFromBefore)) return NOTHING_FOUND;
   const inc = await sessionIncarnations(session);
-  let complete = true;
+  const placed = await savedByFile(session, inc, readable);
+  if (!placed) return null;
+  const { byFile, unplaced } = placed;
+  uncompared.push(...unplaced.flatMap(wholeOf));
+  const savedMarks = byFile.flatMap((part) => marksOf(part).map((m) => [m, part] as const));
+  const savedOf = new Map<RelatableRecord, SavedReview>(savedMarks);
+  const rankIn = (m: Mark): number | undefined =>
+    savedOf.has(m) ? SAVED_RANK : rankOf.get(m.markedAt);
+  const isCandidate = (m: Mark): boolean => savedOf.has(m) || isFromBefore(m);
+  // One that git could not look for is tried again.
+  let complete = unplaced.length === 0;
 
   // Every record of each file incarnation. A record from a revision a
   // force-push dropped resolves none and takes no part (§5.1).
   const byId = new Map<string, Mark[]>();
-  for (const m of marks) {
+  for (const m of [...marks, ...savedMarks.map(([mark]) => mark)]) {
     const own = recordIdentity(inc, m);
     if (own === null) continue;
     const id = identityAtHead(inc, head, own);
@@ -615,8 +955,22 @@ const compute = async (
     if (list) list.push(m);
     else byId.set(id, [m]);
   }
+  /** By file, the reviews that could not be compared with head. */
+  const uncomparedOf = new Map<string, Mark[]>();
+  for (const m of uncompared) {
+    // Of commits no one can read: all that is known of its file is the name.
+    const own = recordIdentity(inc, m) ?? inc.at(head, m.path!) ?? lostIdentity(m.path!);
+    const id = identityAtHead(inc, head, own);
+    const list = uncomparedOf.get(id);
+    if (list) list.push(m);
+    else uncomparedOf.set(id, [m]);
+    if (!byId.has(id)) byId.set(id, []);
+  }
   const ids = [...byId]
-    .filter(([id, list]) => list.some(isCandidate) && (only === undefined || only.has(id)))
+    .filter(
+      ([id, list]) =>
+        (list.some(isCandidate) || uncomparedOf.has(id)) && (only === undefined || only.has(id)),
+    )
     .map(([id]) => id);
   if (ids.length === 0) return NOTHING_FOUND;
   const commitParents = await parentMapOf(session);
@@ -635,22 +989,29 @@ const compute = async (
     failed: boolean;
   }
   const sinceInfoCache = new Map<string, SinceInfo | null>();
-  const getSinceInfo = async (rev: string): Promise<SinceInfo | null> => {
-    let info = sinceInfoCache.get(rev);
+  /** The view of what changed since `m` was made. */
+  const getSinceInfo = async (m: RelatableRecord): Promise<SinceInfo | null> => {
+    const saved = savedOf.get(m);
+    const rev = saved?.reviewedAt ?? m.markedAt;
+    // The commit can be in the PR again, with reviews of now.
+    const key = saved ? `saved:${rev}` : rev;
+    let info = sinceInfoCache.get(key);
     if (info !== undefined) return info;
     try {
-      const revs = await scopeRevs(session, `since:${rev}`);
+      const revs = saved
+        ? { base: await savedTree(rev), head }
+        : await scopeRevs(session, `since:${rev}`);
       const load = await scopeDiffLoad(session, revs, "shown");
       const { files } = load;
       if (!load.cached) complete = false;
       const claimed = claimedPaths(files);
       const targets = files.map((f) => relationTarget(inc, f, revs, claimed));
       info = { revs, files, claimed, targets, failed: scopeDiffFailed(load) };
-      sinceInfoCache.set(rev, info);
+      sinceInfoCache.set(key, info);
       return info;
     } catch {
       complete = false;
-      sinceInfoCache.set(rev, null);
+      sinceInfoCache.set(key, null);
       return null;
     }
   };
@@ -672,7 +1033,7 @@ const compute = async (
     let pending = relatingSinceFilesCache.get(record);
     if (pending) return pending;
     pending = (async () => {
-      const info = await getSinceInfo(record.markedAt);
+      const info = await getSinceInfo(record);
       const relating = (info?.targets ?? []).flatMap((target, i) =>
         recordRelatesAtHead(inc, head, record, target) ? [{ file: info!.files[i]!, target }] : [],
       );
@@ -706,13 +1067,69 @@ const compute = async (
     const path = nowPath.get(id);
     if (path != null && !headBlob.has(id)) unread.push(path);
   }
-  const readAtHead = await blobsFor(session, head, unread);
+  // What has a lost file's name now is another file, whose lines All changes shows.
+  const namesakes = ids.flatMap((id) => {
+    const path = lostPath(byId.get(id)!);
+    return path === null ? [] : [path];
+  });
+  const readAtHead = await blobsFor(session, head, [...unread, ...namesakes]);
   if (!readAtHead) return null;
   const blobAtHead = (id: string): string => {
     const listed = headBlob.get(id);
     if (listed !== undefined) return listed;
     const path = nowPath.get(id);
     return path == null ? ABSENT_BLOB : (readAtHead.get(path) ?? ABSENT_BLOB);
+  };
+  /** The file in the PR's base that an incarnation is, or that it has the place of. */
+  const inBase = (id: string): string | null =>
+    basePathOf(id) ??
+    byId
+      .get(id)!
+      .map((m) => basePathOf(recordIdentity(inc, m)!))
+      .find((path) => path !== null && path === nowPath.get(id)) ??
+    null;
+  const savedIds = ids.filter((id) => byId.get(id)!.some((m) => savedOf.has(m)));
+  const savedPaths = savedIds.flatMap((id) => inBase(id) ?? []);
+  const nowInBase = await blobsFor(session, base, savedPaths);
+  if (!nowInBase) return null;
+  /** The file of a saved review in the PR's base of now. */
+  const inBaseOf = new Map(
+    savedIds.flatMap((id) => {
+      const blob = nowInBase.get(inBase(id) ?? "") ?? ABSENT_BLOB;
+      return byId.get(id)!.flatMap((m) => {
+        const saved = savedOf.get(m);
+        return saved ? [[saved, blob] as const] : [];
+      });
+    }),
+  );
+  /**
+   * The tree that the reviews saved of `reviewedAt` are compared from: head's, with their files as a
+   * since view has them on its left, which is the reviewed version with the base's later changes.
+   */
+  const savedTree = async (reviewedAt: string): Promise<string> => {
+    const files = new Map<string, SavedReview>();
+    for (const [m, saved] of savedOf) {
+      const own = saved.reviewedAt === reviewedAt ? recordIdentity(inc, m) : null;
+      const path = own === null ? null : nowPath.get(identityAtHead(inc, head, own));
+      if (path == null) continue;
+      // Of two files that are one by now the other is not on the left, which its lines are read by.
+      if (!files.has(path)) files.set(path, saved);
+    }
+    const cache = changedSinceReviewCachesOf(review.sessionScopeOf(session)).savedTreeCache;
+    const key = [base, head, ...[...files].flatMap(([at, s]) => [at, s.after.blob, s.base])].join(
+      "\0",
+    );
+    const known = cache.peek(session, key)?.value;
+    if (known !== undefined) return known;
+    const blobs = new Map<string, string | null>();
+    for (const [at, saved] of files) {
+      const blob = await replayed(saved, inBaseOf.get(saved) ?? ABSENT_BLOB, dir);
+      blobs.set(at, blob === ABSENT_BLOB ? null : blob);
+    }
+    const tree = await git.treeWithBlobs(head, blobs, dir);
+    if (tree === null) throw new Error("cannot compare the saved reviews");
+    cache.put(session, key, { kind: "ok", value: tree });
+    return tree;
   };
   /** The name a file has at head, or had in the last commit that has it. */
   const lastPathOf = (id: string): string | null =>
@@ -968,15 +1385,25 @@ const compute = async (
     const items: Item[] = [];
     const rewrites: Rewrite[] = [];
     for (const m of related) {
-      const rank = rankOf.get(m.markedAt);
-      if (rank === undefined || m.markedAt === head) continue;
+      const rank = rankIn(m);
+      if (rank === undefined || !isCandidate(m)) continue;
       // Gone: a reviewed added or changed line head no longer has.
       if (m.newRange && m.newBlob !== ABSENT_BLOB && m.newBlob !== H) {
         let lost: [number, number][] = [];
-        if (H === ABSENT_BLOB) lost = [[m.newRange[0], m.newRange[1]]];
+        const at = H === ABSENT_BLOB && isLost(m) ? (readAtHead.get(m.path!) ?? H) : H;
+        if (at === ABSENT_BLOB) lost = [[m.newRange[0], m.newRange[1]]];
         else {
-          const map = maps.now(m.newBlob, H) ?? (await maps.get(m.newBlob, H));
+          const map = maps.now(m.newBlob, at) ?? (await maps.get(m.newBlob, at));
           if (map.status === "mapped") lost = unmappedIntervals(map.hunks, m.newRange);
+        }
+        // All changes shows the deletion of what the base has by now.
+        const nowBase = inBaseOf.get(savedOf.get(m)!) ?? ABSENT_BLOB;
+        if (lost.length > 0 && nowBase !== ABSENT_BLOB) {
+          const map = maps.now(m.newBlob, nowBase) ?? (await maps.get(m.newBlob, nowBase));
+          if (map.status === "same") lost = [];
+          else if (map.status === "mapped") {
+            lost = lost.flatMap((range) => unmappedIntervals(map.hunks, range));
+          }
         }
         for (const [start, end] of lost) {
           for (let line = start; line <= end; line++) {
@@ -1010,7 +1437,7 @@ const compute = async (
             lost = unmappedIntervals(map.hunks, m.oldRange);
           }
         }
-        if (lost.length > 0 && H !== ABSENT_BLOB && basePathOf(id) !== null) {
+        if (lost.length > 0 && H !== ABSENT_BLOB && inBase(id) !== null) {
           rewrites.push({ mark: m, rank, lines: lost, reviewedBase: null, reviewedPath: null });
         }
       }
@@ -1028,9 +1455,16 @@ const compute = async (
   };
   const mergeBases = memoAsync((rev: string) => mergeBaseFor(session, rev));
   for (const f of found) {
-    const basePath = basePathOf(f.id);
+    const basePath = inBase(f.id);
     if (basePath === null) continue;
     for (const w of f.rewrites) {
+      const saved = savedOf.get(w.mark);
+      if (saved) {
+        w.reviewedBlob = saved.base ?? saved.before.blob;
+        w.isBaseUnknown = saved.base === null;
+        want(base, basePath);
+        continue;
+      }
       const rev = w.mark.markedAt;
       const b = mergeBases.now(rev) ?? (await mergeBases.get(rev));
       if (b === null) {
@@ -1055,7 +1489,7 @@ const compute = async (
 
   /** The file's blob in the PR's base; null when the base has none, or git did not say. */
   const blobInBase = async (id: string): Promise<string | null> => {
-    const path = basePathOf(id);
+    const path = inBase(id);
     if (path === null) return null;
     const read =
       blobsAtRev.get(base)?.get(path) ?? (await blobsFor(session, base, [path]))?.get(path);
@@ -1066,17 +1500,25 @@ const compute = async (
   const entries: ChangedSinceReviewEntry[] = [];
   const outstanding = new Map<string, number>();
   const runsById = new Map<string, FileRuns>();
-  for (const { id, related, H, maps, items, rewrites } of found) {
+  const settled: SettledLine[] = [];
+  const settle = ({ kind, mark, line }: Item): void => {
+    settled.push({ id: savedOf.get(mark)?.id ?? mark.id, kind, line });
+  };
+  for (const { id, related: records, H, maps, items, rewrites } of found) {
+    const related = records.filter((m) => !savedOf.has(m));
     const mapVia = async (from: string, to: string, line: number): Promise<number | null> =>
       lineIn(maps.now(from, to) ?? (await maps.get(from, to)), line);
 
     // A reviewed deletion head lacks is still undone when the base rewrote
     // the deleted line and head carries the base's version whole: the merge
     // or rebase that took the base brought the code back under a new text.
-    const basePath = basePathOf(id);
+    const basePath = inBase(id);
     for (const w of rewrites) {
-      if (basePath === null || w.reviewedBase === null) continue;
-      const ob = blobsAtRev.get(w.reviewedBase)?.get(w.reviewedPath ?? basePath) ?? ABSENT_BLOB;
+      if (basePath === null) continue;
+      const ob =
+        w.reviewedBlob ??
+        blobsAtRev.get(w.reviewedBase ?? "")?.get(w.reviewedPath ?? basePath) ??
+        ABSENT_BLOB;
       const bp = blobsAtRev.get(base)?.get(basePath) ?? ABSENT_BLOB;
       if (ob === ABSENT_BLOB || bp === ABSENT_BLOB || ob === bp) continue;
       const toOb = await maps.get(w.mark.oldBlob, ob);
@@ -1093,8 +1535,24 @@ const compute = async (
         if (whole.length !== h.toCount) return [];
         return [...new Set((await cameBack(maps, w.mark, H, whole)).flatMap(({ now }) => now))];
       });
+      // What the first commits did is unknown then too, and may be what the base did since: all that
+      // head has of the base and the reviewed version had not is asked for. All changes hides it.
+      const brought = memoAsync(async (blob: string): Promise<number[]> => {
+        const has = mapRange(toHead.hunks, [1, (await linesOf(blob))?.length ?? 0]);
+        // Many lines can share a list: each list once.
+        const lists = new Set((await cameBack(maps, w.mark, H, has)).map(({ now }) => now));
+        return [...new Set([...lists].flat())];
+      });
       for (const lost of w.lines) {
         for (const gone of unmappedIntervals(toBp.hunks, lost)) {
+          if (w.isBaseUnknown) {
+            const now = await brought.get(bp);
+            if (now.length === 0) continue;
+            for (const line of rangeOf(gone[0], gone[1] - gone[0] + 1)) {
+              items.push({ kind: "undone", mark: w.mark, rank: w.rank, line, now, sure: false });
+            }
+            continue;
+          }
           const rewritten: [number, LineMapHunk][] = [];
           walkRange(toOb.hunks, gone, (line, atReviewedBase) => {
             const h = rewrite.hunks.find(
@@ -1145,9 +1603,14 @@ const compute = async (
      * which of two branches a commit is on.
      */
     const canTell = (r: Mark, blob: string, commits: ReadonlySet<string>): boolean => {
+      // Reviewed on none of now, it is a saved line: older than every commit. What a review on those
+      // that are gone says of it was settled when they went.
+      const isSaved = commits.size === 0;
+      if (isSaved && !rankOf.has(r.markedAt)) return false;
       if (r.oldBlob === blob) return true;
       const start = startOf(r);
       if (start === null) return false;
+      if (isSaved) return rankOf.has(start);
       for (const commit of commits) if (isAncestor(commit, start)) return true;
       return false;
     };
@@ -1465,10 +1928,14 @@ const compute = async (
     const copies = new Map<Item, Item[]>();
     for (const it of cleared) {
       if (!alone.has(it)) note(clearedLines[it.kind], it);
+      settle(it);
     }
     for (const it of standing.toSorted((x, y) => y.rank - x.rank)) {
       const blob = blobOf(it);
-      if (await copyIn(clearedLines[it.kind], blob, it.line)) continue;
+      if (await copyIn(clearedLines[it.kind], blob, it.line)) {
+        settle(it);
+        continue;
+      }
       const copied = await copyIn(keptLines[it.kind], blob, it.line);
       if (copied) {
         const others = copies.get(copied);
@@ -1479,7 +1946,9 @@ const compute = async (
       kept.push(it);
       note(keptLines[it.kind], it);
     }
-    if (only === undefined && kept.length === 0) continue;
+    const notCompared = uncomparedOf.get(id);
+    const unreadItem = notCompared && unreadRun(id, notCompared);
+    if (only === undefined && kept.length === 0 && !unreadItem?.item.left) continue;
     const baseBlob = await blobInBase(id);
     const runs = await removalRunsOf({
       H,
@@ -1495,6 +1964,7 @@ const compute = async (
       isDropped: droppedIn,
       isCovered: covered,
     });
+    if (unreadItem) runs.unshift(unreadItem);
     if (only !== undefined) {
       if (runs.length > 0) {
         const lineCount = H === ABSENT_BLOB ? 0 : ((await linesOf(H))?.length ?? 0);
@@ -1506,6 +1976,8 @@ const compute = async (
     const headPath = headPathOf.get(id) ?? null;
     const byRev = new Map<string, Item[]>();
     for (const it of kept) {
+      // No since view opens on one: its commit is not in the PR.
+      if (savedOf.has(it.mark)) continue;
       const list = byRev.get(it.mark.markedAt);
       if (list) list.push(it);
       else byRev.set(it.mark.markedAt, [it]);
@@ -1571,15 +2043,24 @@ const compute = async (
       }
     }
     const pathNow = nowPath.get(id);
+    const reviewedAs =
+      groups[0]?.path ??
+      (kept[0] && savedOf.get(kept[0].mark)?.reviewedPath) ??
+      notCompared?.[0]?.path ??
+      id;
+    const unreadLeft = unreadItem?.item.left ?? 0;
+    const left = kept.length + unreadLeft;
+    const savedLeft = kept.filter((it) => savedOf.has(it.mark)).length + unreadLeft;
     entries.push({
       // One All changes does not list goes by one name, whichever of its reviews still stands.
-      path: headPath === null ? (lastPathOf(id) ?? groups[0]!.path) : groups[0]!.path,
+      path: headPath === null ? (lastPathOf(id) ?? reviewedAs) : reviewedAs,
       headPath,
       ...(headPath === null && pathNow != null && H !== ABSENT_BLOB
         ? { atHead: { path: pathNow, blob: H } }
         : {}),
       status: H === ABSENT_BLOB ? "removed" : "changed",
-      lines: kept.length,
+      lines: left,
+      ...(savedLeft > 0 ? { linesBeforeForcePush: savedLeft } : {}),
       groups,
       renamedFrom: null,
       modeFrom: null,
@@ -1587,8 +2068,7 @@ const compute = async (
       fileId: id,
       items: runs.flatMap(({ item }) => (item.left > 0 ? [item] : [])),
     });
-    if (headPath !== null)
-      outstanding.set(headPath, (outstanding.get(headPath) ?? 0) + kept.length);
+    if (headPath !== null) outstanding.set(headPath, (outstanding.get(headPath) ?? 0) + left);
   }
   return {
     signal: {
@@ -1601,7 +2081,60 @@ const compute = async (
     complete,
     allMapped,
     runs: runsById,
+    settled,
   };
+};
+
+/** The commits a PR had before they were rewritten, oldest first. */
+export interface OldChain {
+  base: string;
+  commits: readonly { oid: string }[];
+}
+
+/** `session` as if the PR still had the commits of `chain`, with the records of now. */
+export const sessionOn = (session: Session, { base, commits }: OldChain): Session => ({
+  ...session,
+  base,
+  head: commits.at(-1)?.oid ?? base,
+  pr: { ...session.pr, commits: [...commits] },
+});
+
+/** Reviewed lines there is nothing to ask of any more: by the number each has in its own version. */
+export interface SettledLines {
+  /** Those that went, and that was reviewed. */
+  gone: ReadonlySet<number>;
+  /**
+   * Reviewed deletions that were undone, or may have been, and what is there was reviewed. It is
+   * settled for that version of the file only: in another it can be the line itself that is back, and
+   * the path alone says that a file is the same after a rewrite.
+   */
+  undone: ReadonlySet<number>;
+}
+
+/**
+ * By the id of a record, saved ones included, its lines that were settled by the end of
+ * `old` (`sessionOn`), by the rules the signal has for the commits of now. Null when git could not say.
+ */
+export const settledOn = async (
+  old: Session,
+): Promise<ReadonlyMap<string, SettledLines> | null> => {
+  await ensureSignalScopes(old);
+  let computed: Computed | null;
+  try {
+    computed = await compute(old, old.state.marks);
+  } catch {
+    computed = null;
+  }
+  if (!computed?.complete) return null;
+  const lines = new Map<string, Record<keyof SettledLines, Set<number>>>();
+  for (const { id, kind, line } of computed.settled) {
+    let known = lines.get(id);
+    if (!known) {
+      lines.set(id, (known = { gone: new Set(), undone: new Set() }));
+    }
+    known[kind].add(line);
+  }
+  return lines;
 };
 
 /** The signal's entries for a view that hides whitespace or not: whether each place is on changes there. */
@@ -1688,7 +2221,7 @@ export const removedTextSource = async (
   if (fileId === undefined) return null;
   const file = (await removalsOf(session, session.state.marks, new Set([fileId])))?.get(fileId);
   const run = file?.runs.find(({ item }) => item.id === id && item.version === version);
-  if (!run || run.item.kind === "back" || run.item.kind === "check") return null;
+  if (!run || (run.item.kind !== "removed" && run.item.kind !== "rewritten")) return null;
   const { blob, start } = run.source;
   // The blob is one some review of the file read, not always the review of the item's own lines.
   const commits = new Set(session.pr.commits.map((c) => c.oid));

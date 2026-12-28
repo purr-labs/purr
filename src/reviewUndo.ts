@@ -8,12 +8,18 @@
 import { randomUUID } from "node:crypto";
 import type { FileAck, Mark, NameObservation, UndoLocation } from "@purr/api-types";
 import type { ChangeKey } from "./providers/dispatch.ts";
+import type { SavedReview, SavedVersion } from "./state.ts";
 
-export interface RecordSet {
+/** Every record a write can add or remove, by kind. */
+interface Records {
   marks: Mark[];
   acks: FileAck[];
-  names?: NameObservation[];
+  names: NameObservation[];
+  saved: SavedReview[];
+  versions: SavedVersion[];
 }
+
+export type RecordSet = Pick<Records, "marks" | "acks"> & Partial<Records>;
 
 /** What the reviewer is told, and taken to, when a transaction is undone. */
 export interface TransactionMeta {
@@ -25,8 +31,8 @@ export interface TransactionMeta {
 
 interface Entry extends TransactionMeta {
   id: string;
-  removed: { marks: Mark[]; acks: FileAck[]; names: NameObservation[] };
-  added: { marks: Set<string>; acks: Set<string>; names: Set<string> };
+  removed: Records;
+  added: Record<keyof Records, Set<string>>;
 }
 
 /** The deepest a PR's stack grows; the oldest entry falls off past it. */
@@ -60,24 +66,30 @@ export const prepareTransaction = (
   after: RecordSet,
   meta: TransactionMeta,
 ): PreparedTransaction | null => {
-  const m = diff(before.marks, after.marks);
-  const a = diff(before.acks, after.acks);
-  const n = diff(before.names ?? [], after.names ?? []);
-  if (
-    m.removed.length +
-      m.added.size +
-      a.removed.length +
-      a.added.size +
-      n.removed.length +
-      n.added.size ===
-    0
-  )
-    return null;
+  const marks = diff(before.marks, after.marks);
+  const acks = diff(before.acks, after.acks);
+  const names = diff(before.names ?? [], after.names ?? []);
+  const saved = diff(before.saved ?? [], after.saved ?? []);
+  const versions = diff(before.versions ?? [], after.versions ?? []);
+  const all = [marks, acks, names, saved, versions];
+  if (all.every(({ removed, added }) => removed.length + added.size === 0)) return null;
   return {
     ...meta,
     id: randomUUID(),
-    removed: { marks: m.removed, acks: a.removed, names: n.removed },
-    added: { marks: m.added, acks: a.added, names: n.added },
+    removed: {
+      marks: marks.removed,
+      acks: acks.removed,
+      names: names.removed,
+      saved: saved.removed,
+      versions: versions.removed,
+    },
+    added: {
+      marks: marks.added,
+      acks: acks.added,
+      names: names.added,
+      saved: saved.added,
+      versions: versions.added,
+    },
   };
 };
 
@@ -105,6 +117,20 @@ export const pushTransaction = (
   if (!entry) return "";
   push(key, entry);
   return entry.id;
+};
+
+/** The saved reviews that undoing the PR's transactions would bring back. */
+export const undoableSaved = (prKey: ChangeKey): SavedReview[] =>
+  (stacks.get(prKey) ?? []).flatMap(({ removed }) => removed.saved);
+
+/** Has undoing the PR's transactions bring back those of `byId` in place of the ones of their ids. */
+export const replaceUndoableSaved = (
+  prKey: ChangeKey,
+  byId: ReadonlyMap<string, SavedReview>,
+): void => {
+  for (const { removed } of stacks.get(prKey) ?? []) {
+    removed.saved = removed.saved.map((each) => byId.get(each.id) ?? each);
+  }
 };
 
 /** A change to a PR's Undo stack, applied inside a ledger publish (review-revision spec §2.1). */
@@ -137,7 +163,7 @@ export type PreparedUndo =
   | { kind: "empty" }
   | { kind: "notTop" }
   | { kind: "unsafe" }
-  | { kind: "ok"; id: string; restored: RecordSet; meta: TransactionMeta };
+  | { kind: "ok"; id: string; restored: Records; meta: TransactionMeta };
 
 /**
  * What reverting the newest transaction would leave in `state`. `id`, when
@@ -156,28 +182,29 @@ export const prepareUndo = (
   const top = stacks.get(key)?.at(-1);
   if (!top) return { kind: "empty" };
   if (id !== undefined && id !== top.id) return { kind: "notTop" };
-  const present = new Set([
-    ...state.marks.map((r) => r.id),
-    ...state.acks.map((r) => r.id),
-    ...(state.names ?? []).map((r) => r.id),
-  ]);
-  for (const added of [...top.added.marks, ...top.added.acks, ...top.added.names]) {
-    if (!present.has(added)) return { kind: "unsafe" };
-  }
-  for (const removed of [...top.removed.marks, ...top.removed.acks, ...top.removed.names]) {
-    if (present.has(removed.id)) return { kind: "unsafe" };
-  }
+  const { removed, added } = top;
+  /** The records of one kind as they were; null when one is not as this write left it. */
+  const back = <T extends { id: string }>(
+    now: readonly T[],
+    taken: readonly T[],
+    given: ReadonlySet<string>,
+  ): T[] | null => {
+    const present = new Set(now.map((r) => r.id));
+    if ([...given].some((each) => !present.has(each)) || taken.some((r) => present.has(r.id))) {
+      return null;
+    }
+    return [...now.filter((r) => !given.has(r.id)), ...taken];
+  };
+  const marks = back(state.marks, removed.marks, added.marks);
+  const acks = back(state.acks, removed.acks, added.acks);
+  const names = back(state.names ?? [], removed.names, added.names);
+  const saved = back(state.saved ?? [], removed.saved, added.saved);
+  const versions = back(state.versions ?? [], removed.versions, added.versions);
+  if (!marks || !acks || !names || !saved || !versions) return { kind: "unsafe" };
   return {
     kind: "ok",
     id: top.id,
-    restored: {
-      marks: [...state.marks.filter((r) => !top.added.marks.has(r.id)), ...top.removed.marks],
-      acks: [...state.acks.filter((r) => !top.added.acks.has(r.id)), ...top.removed.acks],
-      names: [
-        ...(state.names ?? []).filter((r) => !top.added.names.has(r.id)),
-        ...top.removed.names,
-      ],
-    },
+    restored: { marks, acks, names, saved, versions },
     meta: {
       label: top.label,
       location: top.location,

@@ -321,7 +321,7 @@ describe("the session query", () => {
       await queryClient.fetchQuery({ ...sessionQueryOptions(prA), staleTime: 0 });
       expect(sessionReads).toBe(2);
       expect(useUi.getState().toast?.message).toBe(
-        "Carried your review across the rewrite: 4 lines kept, 1 changed",
+        "Carried your review across the rewrite: 4 lines kept, 1 changed or removed",
       );
 
       // 3. And no second session read follows from raising needs!

@@ -15,7 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { readFile, utimes } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -51,6 +51,7 @@ import { createCache, createDisposerScope, type Cache, type DisposerScope } from
 import { cacheDir } from "./hostStorage.ts";
 import { defaultSshHostOf, isGitUrl, parseRepoUrl } from "./repoResolve.ts";
 import { canonicalPath } from "./canonicalPath.ts";
+import { privateObjectsEnv, usePrivateObjects } from "./privateObjects.ts";
 import { isInsideLocalNamespace } from "./providers/local/namespace.ts";
 
 const execFileAsync = promisify(execFile);
@@ -90,6 +91,8 @@ export interface GitLaunchOptions {
    * carries them.
    */
   localExtraEnv?: Readonly<Record<string, string>>;
+  /** What it writes is no part of the clone's history: it goes to its private objects, if it has any. */
+  writesPrivate?: boolean;
 }
 
 /**
@@ -189,8 +192,8 @@ const pointsIntoNamespace = (dir: string, value: string): boolean =>
  */
 export const gitLaunch = <O extends SpawnOptions>(
   args: string[],
-  { localExtraEnv, ...options }: O & GitLaunchOptions,
-): { args: string[]; options: Omit<O, "localExtraEnv"> } => {
+  { localExtraEnv, writesPrivate = false, ...options }: O & GitLaunchOptions,
+): { args: string[]; options: Omit<O, keyof GitLaunchOptions> } => {
   const dir = effectiveGitDir(args, options.cwd);
   const local = isInsideLocalNamespace(dir);
   const env = options.env ?? process.env;
@@ -202,7 +205,14 @@ export const gitLaunch = <O extends SpawnOptions>(
       );
     }
   }
-  if (!local) return { args, options };
+  const objects = privateObjectsEnv(dir, args, writesPrivate, local ? {} : env);
+  if (!local) {
+    if (Object.keys(objects).length === 0) return { args, options };
+    return {
+      args,
+      options: { ...options, env: { ...(options.env ?? gitEnv()), ...objects } },
+    };
+  }
   for (const name of TOKEN_VARIABLES) {
     if (env[name] !== undefined) {
       throw new GitLaunchRefusedError(
@@ -212,7 +222,7 @@ export const gitLaunch = <O extends SpawnOptions>(
   }
   return {
     args: [...LOCAL_PROTOCOL_ARGS, ...args],
-    options: { ...options, env: { ...localGitEnv(), ...localExtraEnv } },
+    options: { ...options, env: { ...localGitEnv(), ...localExtraEnv, ...objects } },
   };
 };
 
@@ -421,6 +431,7 @@ export const gitRaw = (
     input = "",
     env = gitEnv(),
     localExtraEnv,
+    writesPrivate,
     signal,
     cwd,
   }: {
@@ -440,6 +451,7 @@ export const gitRaw = (
       env,
       stdio: "pipe",
       ...(localExtraEnv ? { localExtraEnv } : {}),
+      ...(writesPrivate ? { writesPrivate } : {}),
       ...(cwd === undefined ? {} : { cwd }),
     });
     const { stdout, stderr } = child;
@@ -813,18 +825,6 @@ export const treeWithEntriesOf = async (
   paths: readonly string[],
   dir?: string,
 ): Promise<string | null> => {
-  const run = async (args: string[], input?: string): Promise<string | null> => {
-    const result = await runGit(inDir(dir, args), input);
-    return result.status === 0 ? result.stdout : null;
-  };
-  const entriesOf = (listing: string): TreeLevel => {
-    const level: TreeLevel = new Map();
-    for (const field of nulFields(listing)) {
-      const tab = field.indexOf("\t");
-      level.set(field.slice(tab + 1), field.slice(0, tab));
-    }
-    return level;
-  };
   const listed = new Set(paths);
   const outermost = [...listed].filter((path) => {
     for (let at = path.indexOf("/"); at !== -1; at = path.indexOf("/", at + 1)) {
@@ -834,27 +834,80 @@ export const treeWithEntriesOf = async (
   });
   // Source's entry at each path, as one non-recursive listing (it lists only
   // the paths asked for, since none lies under another).
-  const sourced =
-    outermost.length > 0
-      ? await run(
-          gitArgv({
-            options: ["ls-tree", "-z", "--full-tree"],
-            revs: [source],
-            paths: outermost,
-          }),
-        )
-      : "";
-  if (sourced === null) return null;
-  const wanted = entriesOf(sourced);
+  const wanted = await entriesAt(source, outermost, dir);
+  if (wanted === null) return null;
+  return treeWith(tree, new Map(outermost.map((path) => [path, wanted.get(path) ?? null])), dir);
+};
+
+/**
+ * `tree` with the file at each path of `blobs` holding that blob, or gone for null; its mode is what
+ * `tree` has there, else an ordinary file's. Null when git refuses any step.
+ */
+export const treeWithBlobs = async (
+  tree: string,
+  blobs: ReadonlyMap<string, string | null>,
+  dir?: string,
+): Promise<string | null> => {
+  const now = await entriesAt(tree, [...blobs.keys()], dir);
+  if (now === null) return null;
+  const modeAt = (path: string): string => {
+    const [mode, type] = (now.get(path) ?? "").split(" ");
+    return type === "blob" && mode ? mode : "100644";
+  };
+  return treeWith(
+    tree,
+    new Map([...blobs].map(([path, oid]) => [path, oid && `${modeAt(path)} blob ${oid}`])),
+    dir,
+    { writesPrivate: true },
+  );
+};
+
+/** What `ls-tree -z` prints, by name. */
+const entriesOf = (listing: string): TreeLevel => {
+  const level: TreeLevel = new Map();
+  for (const field of nulFields(listing)) {
+    const tab = field.indexOf("\t");
+    level.set(field.slice(tab + 1), field.slice(0, tab));
+  }
+  return level;
+};
+
+/** The entries `rev` has at `paths`, by path; null when git cannot say. */
+const entriesAt = async (
+  rev: string,
+  paths: readonly string[],
+  dir?: string,
+): Promise<TreeLevel | null> => {
+  if (paths.length === 0) return new Map();
+  const { status, stdout } = await runGit(
+    inDir(
+      dir,
+      gitArgv({ options: ["ls-tree", "-z", "--full-tree"], revs: [rev], paths: [...paths] }),
+    ),
+  );
+  return status === 0 ? entriesOf(stdout) : null;
+};
+
+/** `tree` with each of `changes` in place (null: gone). No path of them lies under another. */
+const treeWith = async (
+  tree: string,
+  changes: ReadonlyMap<string, string | null>,
+  dir: string | undefined,
+  { writesPrivate = false }: GitLaunchOptions = {},
+): Promise<string | null> => {
+  const run = async (args: string[], input?: string): Promise<string | null> => {
+    const result = await runGit(inDir(dir, args), input);
+    return result.status === 0 ? result.stdout : null;
+  };
   const root: TreeChange = { children: new Map() };
-  for (const path of outermost) {
+  for (const [path, entry] of changes) {
     let node = root;
     for (const part of path.split("/")) {
       const next = node.children.get(part) ?? { children: new Map() };
       node.children.set(part, next);
       node = next;
     }
-    node.set = wanted.get(path) ?? null;
+    node.set = entry;
   }
   // Applies `node`'s changes to the tree `oid` (null: none there yet).
   // Answers the new tree, or "" when it ends up empty (and goes).
@@ -902,6 +955,7 @@ export const treeWithEntriesOf = async (
     if (kept.length === 0 && added === "") return "";
     const made = await gitRaw(inDir(dir, ["mktree", "-z"]), {
       input: Buffer.concat([kept, Buffer.from(added)]),
+      writesPrivate,
     });
     const madeTree = made.status === 0 ? made.stdout.toString("utf8").trim() : "";
     return /^[0-9a-f]{40}$/.test(madeTree) ? madeTree : null;
@@ -2455,6 +2509,72 @@ export const blobContent = (oid: string, dir?: string): Promise<string> =>
 export const blobContentOrNull = (oid: string, dir?: string): Promise<string | null> =>
   gitOrNull(...inDir(dir, ["cat-file", "blob", oid]));
 
+/** Until `scope` ends, what `writeBlob` and `treeWithBlobs` add goes to a store beside the clone's. */
+export const givePrivateObjects = (dir: string, scope: DisposerScope): Promise<void> =>
+  usePrivateObjects(effectiveGitDir(["-C", dir], undefined), scope, async () =>
+    resolve(dir, (await gitText(inDir(dir, ["rev-parse", "--git-path", "objects"]))).trim()),
+  );
+
+/** A blob's bytes, by oid, or null when git cannot read it. */
+export const blobBytesOrNull = async (oid: string, dir?: string): Promise<Buffer | null> => {
+  try {
+    const { status, stdout } = await gitRaw(inDir(dir, ["cat-file", "blob", oid]));
+    return status === 0 ? stdout : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Writes `bytes` as a blob, as they are: no filter of the clone's applies. Into its private objects,
+ * if it has any (`givePrivateObjects`). Its oid, or null.
+ */
+export const writeBlob = async (bytes: Uint8Array, dir?: string): Promise<string | null> => {
+  try {
+    const { status, stdout } = await gitRaw(inDir(dir, ["hash-object", "-w", "--stdin"]), {
+      input: bytes,
+      writesPrivate: true,
+    });
+    return status === 0 ? stdout.toString("utf8").trim() : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The blob `ours` with what `theirs` changed since `base`, as git merges a file; where both changed
+ * the same lines it has those of `ours`. Null when git cannot, as for a binary file.
+ */
+export const mergeBlobs = async (
+  { ours, base, theirs }: Record<"ours" | "base" | "theirs", string | null>,
+  dir?: string,
+): Promise<string | null> => {
+  const read = await Promise.all(
+    [ours, base, theirs].map(async (oid) =>
+      oid === null ? Buffer.alloc(0) : blobBytesOrNull(oid, dir),
+    ),
+  );
+  const at = await mkdtemp(join(tmpdir(), "purr-merge-"));
+  try {
+    const files = await Promise.all(
+      read.map(async (bytes, i) => {
+        const file = join(at, String(i));
+        if (bytes !== null) await writeFile(file, bytes, { mode: 0o600 });
+        return bytes && file;
+      }),
+    );
+    if (files.includes(null)) return null;
+    const { status, stdout } = await gitRaw(
+      inDir(dir, ["merge-file", "-p", "--quiet", "--ours", ...files.filter((f) => f !== null)]),
+    );
+    return status === 0 ? await writeBlob(stdout, dir) : null;
+  } catch {
+    return null;
+  } finally {
+    await rm(at, { recursive: true, force: true });
+  }
+};
+
 // Fields are joined with \x00 rather than newlines, since the body (%b) can
 // itself span multiple lines. Body (%b) is kept last.
 const COMMIT_META_FORMAT = "%H%x00%h%x00%an%x00%aI%x00%P%x00%s%x00%b";
@@ -2662,6 +2782,28 @@ export const nameStatus = async (
   } catch {
     return null;
   }
+};
+
+/**
+ * The files of `b` that `a` does not have with those contents, by path, each with its blob: none when
+ * the clone lacks a commit. Null when git fails.
+ */
+export const blobsSince = async (
+  a: string,
+  b: string,
+  dir?: string,
+): Promise<Map<string, string> | null> => {
+  const options = ["diff-tree", "-r", "-z", "--no-renames", "--diff-filter=AMT"];
+  const out = await gitOrNull(...inDir(dir, gitArgv({ options, revs: [a, b] })));
+  if (out === null) return (await areAnyGone([a, b], dir)) ? new Map() : null;
+  // `:<mode> <mode> <blob> <blob> <status>`, then the path.
+  const fields = out.split("\0");
+  const blobs = new Map<string, string>();
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [, , before, blob] = fields[i]!.split(" ");
+    if (blob !== undefined && blob !== before) blobs.set(fields[i + 1]!, blob);
+  }
+  return blobs;
 };
 
 /** One file's line-level churn, from `git diff --numstat`. */

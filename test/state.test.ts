@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import * as store from "../src/state.ts";
@@ -28,6 +28,18 @@ void test("save replaces the state file whole, through a temp file", (t) => {
   );
   assert.deepEqual(readdirSync(dir), ["octo__smoke__1.json"]);
   assert.equal(store.load("octo/smoke", 1, "github.com").epoch, 3);
+});
+
+void test("a review file is its owner's alone to read, one that was not included", (t) => {
+  const file = join(inStateDir(t), "octo__smoke__1.json");
+  const modeOf = (): number => statSync(file).mode & 0o777;
+  const umask = process.umask(0o022);
+  t.after(() => process.umask(umask));
+  store.save("octo/smoke", 1, store.load("octo/smoke", 1, "github.com"), "github.com");
+  assert.equal(modeOf(), 0o600);
+  chmodSync(file, 0o644);
+  store.save("octo/smoke", 1, store.load("octo/smoke", 1, "github.com"), "github.com");
+  assert.equal(modeOf(), 0o600);
 });
 
 void test("a save that fails leaves the previous state file intact", (t) => {

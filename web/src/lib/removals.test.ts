@@ -9,8 +9,10 @@ import {
   displayRows,
   isRemovalRow,
   itemsText,
+  itemWrites,
   gapRows,
   linesAround,
+  linesLeft,
   markedLines,
   NO_REMOVALS,
   ownedSpots,
@@ -265,6 +267,36 @@ describe("placeRemovals", () => {
         of("rewritten", 4),
       ]),
     ).toBe("2 lines removed, 4 rewritten, 3 restored");
+  });
+
+  it("says that some could not be compared, without a number", () => {
+    const of = (kind: RemovalItem["kind"], left: number): RemovalItem =>
+      item(kind, place(R(1), null), { kind, left });
+    expect(itemsText([of("unread", 1)])).toBe("some lines could not be compared");
+    expect(itemsText([of("unread", 1), of("removed", 2)])).toBe(
+      "2 lines removed, some could not be compared",
+    );
+  });
+
+  it("has a line of its own for reviews that could not be compared, apart from what is removed there", () => {
+    const here = placeRemovals(HUNKS, FILE, [
+      item("u", place(R(1), null), { kind: "unread" }),
+      item("x", place(R(1), null)),
+    ]);
+    const [unread, removed] = allSpots(here);
+    expect([unread!.form, removed!.form]).toEqual(["unread", "removed"]);
+    // There is nothing to open or look around.
+    expect(linesAround(here, new Set([unread!.key]))).toEqual([]);
+    expect(linesLeft([unread!])).toBe(1);
+    expect(parseRemovalKey(unread!.key)).toEqual({ kind: "spot", fileId: FILE, at: "RIGHT:1" });
+    const write = { fileId: FILE, id: "u", version: "v1", done: [] };
+    expect(spotWrites([unread!])).toEqual([write]);
+    expect(
+      itemWrites(
+        FILE,
+        unread!.removals.map((each) => each.item),
+      ),
+    ).toEqual([write]);
   });
 
   it("counts a file's spots without its hunks", () => {

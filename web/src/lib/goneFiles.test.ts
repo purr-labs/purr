@@ -168,6 +168,13 @@ describe("the lists drawn from it", () => {
     ]);
   });
 
+  it("has the lines known to be gone as deletions, and more to review when some could not be compared", () => {
+    const unread = { ...item("u", 1), kind: "unread" as const };
+    const gone = entry("src/b.ts", { lines: 4, items: [unread, ...entry("src/b.ts").items] });
+    const [file] = listedFiles(sessionWith([], [gone]), "head", [gone], () => true);
+    expect([file!.deletions, file!.coverage!.outstanding]).toEqual([3, 4]);
+  });
+
   it("is one more file of its folder to review, and none of its lines are the folder's changes", () => {
     const { fileCount, touchedCount, churn } = summarizeFiles(filesUnderDir(files, "src"));
     const without = summarizeFiles(session.headFiles.slice(0, 1));

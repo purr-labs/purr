@@ -37,6 +37,7 @@ void test("load keeps well-formed carry-over entries and drops malformed ones", 
   });
   const good = entry();
   const content = entry({ mode: "content", reason: "offline" });
+  const past = entry({ incomplete: true, past: true });
   writeStateFile(dir, "octo/smoke", 1, {
     marks: [],
     acks: [],
@@ -45,6 +46,8 @@ void test("load keeps well-formed carry-over entries and drops malformed ones", 
     carryOvers: [
       good,
       content,
+      past,
+      { ...good, past: false },
       { ...good, mode: "sideways" },
       { ...good, reason: "because" },
       { ...good, keptLines: "5" },
@@ -54,7 +57,7 @@ void test("load keeps well-formed carry-over entries and drops malformed ones", 
       null,
     ],
   });
-  assert.deepEqual(store.load("octo/smoke", 1, "github.com").carryOvers, [good, content]);
+  assert.deepEqual(store.load("octo/smoke", 1, "github.com").carryOvers, [good, content, past]);
 
   writeStateFile(dir, "octo/smoke", 1, {
     marks: [],

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import {
   buildIncarnations,
   recordIdentity,
+  lostIdentity,
   recordRelates,
   sessionIncarnations,
   type RelationTarget,
@@ -57,6 +58,16 @@ void test("a record from a dropped commit relates only by its own blobs", () => 
   };
   // Rejected blob fallback (spec §3: path-less records never relate).
   assert.equal(recordRelates(inc, dropped, target), false);
+});
+
+void test("a record of a file no commit has relates by no name, even to a file of unknown identity", () => {
+  const inc = buildIncarnations(BASE, [{ oid: C1, files: [{ path: "a.ts", status: "added" }] }]);
+  const blobs = { path: "a.ts", markedAt: C1, oldBlob: "v1", newBlob: "absent" };
+  const unknown = { incarnation: null, path: "a.ts", oldPath: null, claimed: new Set(["a.ts"]) };
+  assert.equal(recordRelates(inc, { ...blobs, identityAt: C3 }, unknown), true);
+  const lost = { ...blobs, identityAt: lostIdentity(`${C3}:a.ts`) };
+  assert.equal(recordRelates(inc, lost, unknown), false);
+  assert.equal(recordIdentity(inc, lost), `lost:${C3}:a.ts`);
 });
 
 void test("a record made in a dropped commit on a surviving file does not relate by incarnation", () => {

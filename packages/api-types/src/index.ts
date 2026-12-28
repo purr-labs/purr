@@ -264,6 +264,8 @@ export interface ChangedSinceReviewEntry {
   status: "changed" | "removed";
   /** Items still standing out, after de-duplication. */
   lines: number;
+  /** How many of `lines` were reviewed before a force-push, in no commit the PR has: no group lists them. */
+  linesBeforeForcePush?: number;
   /**
    * One group per review revision, newest first. `path` is the file's path
    * at that revision, else at head — where the `since` diff lists it. LEFT
@@ -292,9 +294,10 @@ export interface ChangedSinceReviewEntry {
 /**
  * What a standing item is. "removed": reviewed lines head no longer has. "rewritten": the same,
  * with new lines in their place. "back": a reviewed deletion head has again. "check": such a
- * deletion that may be back, with nothing to say where.
+ * deletion that may be back, with nothing to say where. "unread": reviewed lines from before the
+ * PR's commits were rewritten that could not be compared with head; one thing, however many lines.
  */
-export type RemovalKind = "removed" | "rewritten" | "back" | "check";
+export type RemovalKind = "removed" | "rewritten" | "back" | "check" | "unread";
 
 /** One place an item shows in All changes. */
 export interface RemovalPlacement {
@@ -5439,6 +5442,9 @@ export interface Mark {
   // stands for no other line. An ordinary removal is followed through line maps, and can also
   // stand for an equal line beside it, since a diff may pick any of them.
   exact?: true;
+  // From before the PR's commits were rewritten, and it could not be compared with head: that was
+  // said (`RemovalKind` "unread") and reviewed. What is found when it can be is asked for all the same.
+  uncomparedSeen?: true;
 }
 
 /**

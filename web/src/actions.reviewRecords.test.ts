@@ -30,7 +30,7 @@ const CARRIED: CarryOverEntry = {
   lostLines: 1,
   at: "2026-09-28T10:00:00.000Z",
 };
-const CARRIED_LINE = "Carried your review across the rewrite: 12 lines kept, 1 changed";
+const CARRIED_LINE = "Carried your review across the rewrite: 12 lines kept, 1 changed or removed";
 
 const withCarryOver = (entry: CarryOverEntry | null): SessionPayload => {
   const base = makeSession();
@@ -167,7 +167,7 @@ describe("the server rewrote the review records (review-records-updated)", () =>
     await reviewRecordsUpdated(fixtureRef);
     await vi.advanceTimersByTimeAsync(1100);
     expect(useUi.getState().toast?.message).toBe(
-      "Carried your review across the rewrite: 4 lines kept, 3 changed",
+      "Carried your review across the rewrite: 4 lines kept, 3 changed or removed",
     );
   });
 

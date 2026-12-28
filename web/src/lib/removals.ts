@@ -3,6 +3,7 @@
 // finds that place in the hunks on screen.
 
 import type {
+  ChangedSinceReviewEntry,
   DiffHunk,
   DiffLine,
   ItemWrite,
@@ -21,14 +22,14 @@ type RowRef = { side: Side; line: number };
 
 /**
  * How a spot shows. A folded line of its own: code that was removed, or that came back (`check`:
- * that may have). Or a mark at the end of a changed line, which is read and ticked as that line:
+ * that may have), or lines that could not be compared (`unread`). Or a mark at the end of a changed line, which is read and ticked as that line:
  * what it `was` before, or that it is what came back.
  */
-export type SpotForm = "removed" | "back" | "check" | "was" | "back-mark" | "check-mark";
+export type SpotForm = "removed" | "back" | "check" | "unread" | "was" | "back-mark" | "check-mark";
 
 /** How an item of `kind` shows: `isOnLines` when with the changed lines it is about. */
 const formOf = (kind: RemovalItem["kind"], isOnLines: boolean): SpotForm => {
-  if (kind === "removed") return kind;
+  if (kind === "removed" || kind === "unread") return kind;
   if (kind === "rewritten") return isOnLines ? "was" : "removed";
   return isOnLines ? `${kind}-mark` : kind;
 };
@@ -36,8 +37,11 @@ const formOf = (kind: RemovalItem["kind"], isOnLines: boolean): SpotForm => {
 /** Whether `form` is a mark at the end of a changed line, with no row of its own. */
 export const isMark = (form: SpotForm): boolean => form === "was" || form.endsWith("-mark");
 
-/** Whether `form` opens to lines that are gone, which have to be read; the others are at head. */
+/** Whether `form` opens to lines that are gone, which have to be read. */
 export const hasOldText = (form: SpotForm): boolean => form === "removed" || form === "was";
+
+/** Whether `form` is of lines at head, to look at there. */
+export const isAtHead = (form: SpotForm): boolean => form !== "unread" && !hasOldText(form);
 
 /** `at` is the place's key; spots of one place differ by the changed line they belong to, and their form. */
 export const spotKey = (
@@ -185,7 +189,7 @@ export const placeRemovals = (
       key,
       fileId,
       form,
-      isCut: row === null || isCut,
+      isCut: form !== "unread" && (row === null || isCut),
       owned: row !== null && row.hunk === ownerHunk,
       removals: [removal],
     };
@@ -272,7 +276,7 @@ export const linesLeft = (spots: readonly ShownSpot[]): number => {
   const atHead = new Set<number>();
   for (const { form, removals } of spots) {
     for (const { place } of removals) {
-      if (hasOldText(form)) {
+      if (!isAtHead(form)) {
         gone += place.left;
         continue;
       }
@@ -309,34 +313,48 @@ export const takenLinesText = ({ removed, restored, moved = 0 }: TakenLines): st
 export const itemsText = (items: readonly RemovalItem[]): string => {
   const left = { removed: 0, rewritten: 0, restored: 0 };
   for (const { kind, left: lines } of items) {
+    if (kind === "unread") continue;
     left[kind === "removed" || kind === "rewritten" ? kind : "restored"] += lines;
   }
-  return Object.entries(left)
+  const parts = Object.entries(left)
     .filter(([, lines]) => lines > 0)
     .map(([kind, lines], i) =>
       i > 0 ? `${lines} ${kind}` : `${lines} ${lines === 1 ? "line" : "lines"} ${kind}`,
-    )
-    .join(", ");
+    );
+  if (hasUnread(items)) {
+    parts.push(
+      parts.length > 0 ? "some could not be compared" : "some lines could not be compared",
+    );
+  }
+  return parts.join(", ");
 };
+
+/** Whether there are reviewed lines among `items` that could not be compared: how many is not said. */
+export const hasUnread = (items: readonly RemovalItem[]): boolean =>
+  items.some(({ kind }) => kind === "unread");
+
+/** How many reviewed lines of `entry` are known to have changed. */
+export const changedLines = ({ lines, items }: Pick<ChangedSinceReviewEntry, "lines" | "items">) =>
+  Math.max(0, lines - items.filter(({ kind }) => kind === "unread").length);
 
 /** The write that reviews all that is left at `spots`, as they are shown: code that came back by its place. */
 export const spotWrites = (spots: readonly ShownSpot[]): ItemWrite[] =>
   spots.flatMap(({ fileId, form, removals }) =>
     removals.map(({ item: { id, version, done }, place }) =>
-      hasOldText(form)
-        ? { fileId, id, version, done }
-        : { fileId, id, version, done: place.done, at: place.key },
+      isAtHead(form)
+        ? { fileId, id, version, done: place.done, at: place.key }
+        : { fileId, id, version, done },
     ),
   );
 
 /** The writes that review all that is left of `items`, of a file with no rows to show them by. */
 export const itemWrites = (fileId: string, items: readonly RemovalItem[]): ItemWrite[] =>
   items.flatMap(({ id, version, kind, done, placements }) =>
-    kind === "removed" || kind === "rewritten"
-      ? [{ fileId, id, version, done }]
-      : placements.flatMap((place) =>
+    kind === "back" || kind === "check"
+      ? placements.flatMap((place) =>
           place.left > 0 ? [{ fileId, id, version, done: place.done, at: place.key }] : [],
-        ),
+        )
+      : [{ fileId, id, version, done }],
   );
 
 /**

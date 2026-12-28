@@ -246,11 +246,16 @@ export const buildIncarnations = (
 
 /**
  * The incarnation `id` is at `head`: itself while it lives there, else what a
- * merge continued it as. Coverage stays on `id`; the changed-since signal,
+ * merge continued it as, or, for a file of the base that the PR deleted, the
+ * one that has its path again. Coverage stays on `id`; the changed-since signal,
  * and whatever a write decides about that signal, read this.
  */
-export const identityAtHead = (inc: Incarnations, head: string, id: string): string =>
-  inc.pathAt(head, id) === null ? inc.continuedAs(id) : id;
+export const identityAtHead = (inc: Incarnations, head: string, id: string): string => {
+  if (inc.pathAt(head, id) !== null) return id;
+  const now = inc.continuedAs(id);
+  const path = now === id ? basePathOf(id) : null;
+  return (path === null ? null : inc.at(head, path)) ?? now;
+};
 
 /** `recordRelates`, with both identities taken at `head` (`identityAtHead`). */
 export const recordRelatesAtHead = (
@@ -515,13 +520,52 @@ export interface RelatableRecord {
   identityAt?: string;
 }
 
+const LOST_PREFIX = "lost:";
+
+/**
+ * The `identityAt` of a review of `file`, its identity in commits the PR no longer has, when neither
+ * the PR nor its base has it now: a file of its own, whatever is under its name later.
+ */
+export const lostIdentity = (file: string): string =>
+  file.startsWith(LOST_PREFIX) ? file : `${LOST_PREFIX}${file}`;
+
+/** The name that the file of the identity `id` was first known by, which each identity ends with. */
+export const firstNameOf = (id: string): string =>
+  id.replace(/^(?:lost:)?(?:base:|(?:ext:)?[0-9a-f]{40,64}:)/, "");
+
+/** Whether `record` is about a file no commit of the PR has (`lostIdentity`). */
+export const isLost = ({ identityAt }: Pick<RelatableRecord, "identityAt">): boolean =>
+  identityAt?.startsWith(LOST_PREFIX) === true;
+
+/**
+ * The files of `session` that had the name `path` of a lost one, in its base or a commit, whatever
+ * they are called by now: each by its identity, with where that is read. `isInBase` says whether the
+ * base has the name, as a path no commit touched is taken for the base's.
+ */
+export const namesakesOf = (
+  inc: Incarnations,
+  { base, head, pr }: Pick<Session, "base" | "head" | "pr">,
+  path: string,
+  isInBase: boolean,
+): { id: string; identityAt: string }[] => {
+  const found = new Map<string, string>();
+  for (const rev of [base, ...pr.commits.map(({ oid }) => oid)]) {
+    const own = inc.at(rev, path);
+    if (own === null || (own === `${BASE_PREFIX}${path}` && !isInBase)) continue;
+    const id = identityAtHead(inc, head, own);
+    if (!found.has(id)) found.set(id, rev);
+  }
+  return [...found].map(([id, identityAt]) => ({ id, identityAt }));
+};
+
 /**
  * The identity a record is identified by, or null when it is in path mode
  * (spec §3): its review revision must survive and its identity revision
- * must resolve a snapshot holding its path.
+ * must resolve a snapshot holding its path. That of a lost file is its own.
  */
 export const recordIdentity = (inc: Incarnations, record: RelatableRecord): string | null => {
   if (!record.path || record.identityAt === undefined) return null;
+  if (isLost(record)) return record.identityAt;
   if (!inc.hasRev(record.markedAt) || !inc.hasRev(record.identityAt)) return null;
   return inc.at(record.identityAt, record.path);
 };
@@ -540,7 +584,8 @@ export const recordRelates = (
   if (!record.path) return false;
   const id = recordIdentity(inc, record);
   if (id !== null && target.incarnation !== null) return id === target.incarnation;
-  return samePath(record.path, target);
+  // No name leads to a lost file: what has its name now is another.
+  return !isLost(record) && samePath(record.path, target);
 };
 
 /** `file` as a relation target in a view whose files are `files`, at `revs`. */

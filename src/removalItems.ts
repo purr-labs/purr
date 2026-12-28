@@ -38,6 +38,8 @@ export interface RemovalRun {
   source: RemovalSource;
   /** One per line of the item, in order. */
   evidence: Evidence[];
+  /** Of an "unread" one, the ids of the records that could not be compared, less those already reviewed as such. */
+  records?: string[];
 }
 
 /** One file's lines, and what is asked about it. */
@@ -75,6 +77,40 @@ const hashOf = (parts: Iterable<string>): string => {
   const hash = createHash("sha256");
   for (const part of parts) hash.update(part).update("\x1f");
   return hash.digest("hex").slice(0, 20);
+};
+
+/** What says that the `records` of a file could not be compared; it goes above the file's first line. */
+export const unreadRun = (fileId: string, records: readonly Mark[]): RemovalRun => {
+  const standing = records.filter((m) => !m.uncomparedSeen);
+  const mark = standing[0] ?? records[0]!;
+  const left = standing.length > 0 ? 1 : 0;
+  const line: Item = { kind: "gone", mark, rank: -1, line: 1, now: [], sure: false };
+  return {
+    item: {
+      id: hashOf(["unread", fileId]),
+      version: hashOf(standing.map(({ id }) => id).toSorted()),
+      kind: "unread",
+      count: 1,
+      left,
+      done: left > 0 ? [] : [[1, 1]],
+      firstLine: "",
+      placements: [
+        {
+          key: "RIGHT:1",
+          above: { side: "RIGHT", line: 1 },
+          headLine: 1,
+          owner: null,
+          look: [],
+          onChanged: false,
+          done: [],
+          left,
+        },
+      ],
+    },
+    source: { kind: "blob", blob: mark.newBlob, start: 1 },
+    evidence: [{ line, reviews: [line], standing: left > 0 }],
+    records: standing.map(({ id }) => id),
+  };
 };
 
 export const blobOf = (it: Item): string =>
