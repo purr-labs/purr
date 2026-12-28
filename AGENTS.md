@@ -17,7 +17,7 @@ Purr is a lightning-fast GitHub pull request review tool designed for **commit-b
   - **Frontend:** React 19 + Vite (`web/src/`), styled with zero-runtime Panda CSS 2.5 (`panda.config.ts`, `@pandacss/vite`) and sealed `@/ui` primitives (`web/src/ui/index.ts`). Fast, standalone Single Page Application served by the local backend.
   - **State & Queries:** Zustand (`web/src/store.ts`) for UI state, TanStack React Query (`web/src/queries.ts`) for server queries.
   - **Desktop:** Tauri v2 shell (`desktop/`, Rust) running the server as a Bun sidecar (`src/desktopMain.ts`), bundled by `scripts/build-desktop-sidecar.ts`.
-  - **Git Cache:** Local bare clones cached in `$XDG_CACHE_HOME/purr/repos/` (`~/.cache/purr/repos/`).
+  - **Git Cache:** Local bare clones cached in `$XDG_CACHE_HOME/purr/repos/` (`~/.cache/purr/repos/`), or in `_clones/` beside it where one clone could end up inside another (`src/cloneLayout.ts`).
 
 ---
 

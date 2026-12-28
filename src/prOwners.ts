@@ -416,7 +416,7 @@ export const createPrOwners = ({
           .toSorted(([, a], [, b]) => a.lastUsed - b.lastUsed)[0];
         if (!victim) {
           throw new OwnerBudgetError(
-            `purr has ${budget} PRs open across your purr windows; close a tab and try again`,
+            `purr has ${budget} PRs open across your purr windows; close a tab and try again. If that doesn't help, restart purr`,
           );
         }
         const [key, { change }] = victim;
