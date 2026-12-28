@@ -173,6 +173,18 @@ void test("a bare repository inside the reader's clone is none of purr's", (t) =
   assert.deepEqual(inReaders("repos/octo", "repos/octo/smoke"), [true, true]);
 });
 
+void test("the .git of a repository the reader made in the cache is not purr's, nor replaced", async (t) => {
+  const cache = useCache(t);
+  for (const reader of ["repos/octo", "_clones/github.com/octo"]) {
+    const dir = makeBareSlot(join(cache, reader, ".git"));
+    writeFileSync(join(dir, "mine"), "");
+    assert.equal(cloneIdAt(dir), null, reader);
+    assert.equal(isManagedCloneDir(dir), false, reader);
+    await openClone(github("octo", ".git"), { [dir]: "me/mine" }).catch(() => {});
+    assert.ok(existsSync(join(dir, "mine")), reader);
+  }
+});
+
 void test("corp/tools on github.com and tools/cli on corp never nest, in either order", async (t) => {
   for (const order of [
     [OUTER, INNER],

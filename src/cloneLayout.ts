@@ -68,6 +68,9 @@ export const cloneIdAt = (dir: string): CloneId | null => {
       : (names ?? namesBelow(roots.separate, dir) ?? []);
   if (!host || !owner || !repo || deeper.length > 0) return null;
   if (!isValidHost(host) || !isValidRepoSegment(owner) || !isValidRepoSegment(repo)) return null;
+  // The reader may have made a repository of their own right where an owner's clones go: its
+  // `.git` is at a clone's place, and has the shape of one.
+  if (repo.toLowerCase() === ".git") return null;
   const id = { host, owner, repo };
   // A spelling `clonePlaces` never gives (`repos/github.com/o/r`, an uppercase host) is no place.
   const { usual, separate } = clonePlaces(id);

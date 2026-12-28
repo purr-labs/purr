@@ -1675,6 +1675,28 @@ void test("a clone with the reader's working clone right inside it is never evic
   assert.ok(dirs.every((dir) => existsSync(join(dir, "work", ".git"))));
 });
 
+void test("the .git of a repository the reader made in the cache is nobody's clone", async (t) => {
+  const { cache } = useTempDirs(t);
+  // At an owner's directory `.git` is where a repository would be: it has a bare clone's shape.
+  const readers = [
+    join(cache, "repos", "octo"),
+    join(cache, "repos", "corp.example", "tools"),
+    join(cache, "_clones", "github.com", "octo"),
+    join(cache, "_clones", "corp", "tools"),
+  ].map((dir) => makeIdleAt(join(dir, ".git")));
+  const idle = makeIdleAt(clonePlaces({ host: "github.com", owner: "acme", repo: "smoke" }).usual);
+  assert.deepEqual(
+    scanCache().repos.map(({ dir }) => dir),
+    [idle],
+  );
+  for (const dir of readers) {
+    assert.throws(() => assertEvictable(dir, new Set()), /not a repository's slot/);
+  }
+  const { evicted, failed } = await createStorageJanitorScoped().gc({ all: true });
+  assert.deepEqual([reposOf(evicted), failed], [["acme/smoke"], []]);
+  for (const dir of readers) assert.ok(existsSync(join(dir, "HEAD")), dir);
+});
+
 void test("with the cache inside the state dir, only clones under either root can be evicted", (t) => {
   const state = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: state, PURR_CACHE_DIR: join(state, "cache") });
