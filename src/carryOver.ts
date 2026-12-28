@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import type { FileAck, Mark } from "@purr/api-types";
 import { ALL_CONTEXT, formatContext, parseContext, type ViewContext } from "@purr/scope";
 import * as git from "./git.ts";
+import { ancestryBy } from "./parentMap.ts";
 import {
   claimedPaths,
   identityRevOf,
@@ -50,6 +51,8 @@ export interface CarryPiece {
   /** New-side lines of `newBlob`, each one of the target view's added lines. */
   right: number[];
   nameId?: string;
+  /** The record was exact (`Mark.exact`), and so is what replaces it. */
+  exact?: true;
 }
 
 export interface CarryNamePlan {
@@ -378,30 +381,9 @@ export const planCarryOver = async (
   const mapRev = (rev: string): string | null =>
     revMap.get(rev) ?? (prSet.has(rev) || rev === base ? rev : null);
 
-  /** `reaches` answers, per `a\x1fb`: each pair is walked once per plan. */
-  const reached = new Map<string, boolean>();
+  const isAncestor = ancestryBy((oid) => newParents.get(oid));
   /** Whether `a` is `b` or an ancestor of it on the new chain (the base always is). */
-  const reaches = (a: string, b: string): boolean => {
-    if (a === base) return true;
-    const key = `${a}\x1f${b}`;
-    const known = reached.get(key);
-    if (known !== undefined) return known;
-    let found = false;
-    const seen = new Set<string>();
-    const stack = [b];
-    while (stack.length > 0) {
-      const oid = stack.pop()!;
-      if (oid === a) {
-        found = true;
-        break;
-      }
-      if (seen.has(oid)) continue;
-      seen.add(oid);
-      for (const p of newParents.get(oid) ?? []) stack.push(p);
-    }
-    reached.set(key, found);
-    return found;
-  };
+  const reaches = (a: string, b: string): boolean => a === base || isAncestor(a, b);
 
   /**
    * The view a record made at `markedAt` in `context` belongs to on the new
@@ -608,13 +590,14 @@ export const planCarryOver = async (
       pathOf(file),
       realLines.add,
     );
+    const oldBlob = file.oldBlob ?? ABSENT_BLOB;
     const left = await side(
       "L",
       record.oldBlob,
       record.oldRange,
-      file.oldBlob ?? ABSENT_BLOB,
+      oldBlob,
       file.oldPath ?? pathOf(file),
-      realLines.del,
+      marks.reachesOld(record, oldBlob) ? realLines.del : new Set<number>(),
     );
     return { left, right, counted, kept };
   };
@@ -654,6 +637,7 @@ export const planCarryOver = async (
         left,
         right,
         ...(m.nameId ? { nameId: m.nameId } : {}),
+        ...(m.exact ? { exact: m.exact } : {}),
       };
       const pieces = left.length + right.length > 0 ? [piece] : [];
       return { kind: "mark", id: m.id, pieces, acks: [], counted, kept };

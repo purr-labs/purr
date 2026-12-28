@@ -1281,6 +1281,8 @@ const routedFetch = (
 const okJson = (body: unknown) => Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
 /** A changed-since-review entry for `path` at head, as a review write's summary lists it. */
 const sinceEntry = (path: string) => ({
+  fileId: `base:${path}`,
+  items: [],
   path,
   headPath: path,
   status: "changed" as const,
@@ -10444,6 +10446,8 @@ describe("marks actions", () => {
       ],
     };
     const entry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/widget.ts",
       headPath: "src/widget.ts",
       status: "changed",
@@ -10839,6 +10843,8 @@ describe("checking a file changed since review (spec §3.3)", () => {
   it("post-check toast says 'renamed since your review' for a rename-only file", async () => {
     seedSession(queryClient, fixtureRef, sinceSession(1, 1));
     const entry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/widget.ts",
       headPath: "src/widget.ts",
       status: "changed",
@@ -10855,6 +10861,8 @@ describe("checking a file changed since review (spec §3.3)", () => {
   it("post-check toast says '2 lines and a rename changed since your review' for mixed items", async () => {
     seedSession(queryClient, fixtureRef, sinceSession(1, 3));
     const entry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/widget.ts",
       headPath: "src/widget.ts",
       status: "changed",
@@ -10871,6 +10879,8 @@ describe("checking a file changed since review (spec §3.3)", () => {
   it("post-check toast says 'mode changed since your review' for mode-only items", async () => {
     seedSession(queryClient, fixtureRef, sinceSession(1, 1));
     const entry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/widget.ts",
       headPath: "src/widget.ts",
       status: "changed",
@@ -10889,6 +10899,8 @@ describe("checking a file changed since review (spec §3.3)", () => {
   it("post-check toast says '2 lines and a mode change changed since your review' for mixed items", async () => {
     seedSession(queryClient, fixtureRef, sinceSession(1, 3));
     const entry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/widget.ts",
       headPath: "src/widget.ts",
       status: "changed",

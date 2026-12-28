@@ -5,84 +5,17 @@
 // force-push stranded.
 
 import { test } from "node:test";
-import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import type { Commit } from "./helpers/reviewScenario.ts";
 import type { Mark } from "@purr/api-types";
-import { commitTree, type Commit } from "./helpers/reviewScenario.ts";
 import { flakyCatFile } from "./helpers/flakyGit.ts";
-import { blobAt, initRepo, sessionFor } from "./helpers/prServer.ts";
-import { tmpDir } from "./helpers/tmp.ts";
-import { changedSinceReview, ensureSignalScopes } from "../src/changedSinceReview.ts";
+import { blobAt } from "./helpers/prServer.ts";
+import type { Session } from "../src/review.ts";
+import { git, resolve, setup, signalOf, withoutItems, type Pr } from "./helpers/sinceReview.ts";
+import { changedSinceReview } from "../src/changedSinceReview.ts";
 
-import { warmMergeCommits, type Session } from "../src/review.ts";
-import { ensureScope } from "../src/scopeResolver.ts";
-import { parseScope } from "@purr/scope";
 import { applyReviewWrite } from "../src/reviewWrites.ts";
-import { resetForTests as resetUndo } from "../src/reviewUndo.ts";
-import type { ReviewState } from "../src/state.ts";
-
-const git = (root: string, ...args: string[]): string =>
-  execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
-
-interface Pr {
-  root: string;
-  state: ReviewState;
-  /** Commits `files` on the checked-out branch (or detached HEAD); returns the oid. */
-  commit: (files: Commit, message?: string) => string;
-  /** The PR from `oids[0]` (its base) to the last oid, over the shared review state. */
-  at: (oids: string[]) => Session;
-  /** `at`, with every merge commit's scope resolved, as a session build does. */
-  atResolved: (oids: string[]) => Promise<Session>;
-  /** A file check in `scope` ("head", a commit oid, or `since:<oid>`). */
-  check: (s: Session, path: string, scope?: string) => Promise<void>;
-}
-
-/** A PR repo whose review state saves under a throwaway directory. */
-const setup = (t: TestContext, prefix: string): Pr => {
-  resetUndo();
-  const root = initRepo(t, prefix);
-  const prev = process.env.PURR_STATE_DIR;
-  process.env.PURR_STATE_DIR = tmpDir(t, `${prefix}state-`);
-  t.after(() => {
-    if (prev === undefined) delete process.env.PURR_STATE_DIR;
-    else process.env.PURR_STATE_DIR = prev;
-  });
-  const state: ReviewState = { collapsed: [], notes: [], marks: [], acks: [] };
-  return {
-    root,
-    state,
-    commit: (files, message = "c") => commitTree(root, files, message),
-    at: (oids) => sessionFor(root, oids, state),
-    atResolved: async (oids) => {
-      const s = sessionFor(root, oids, state);
-      await warmMergeCommits(s);
-      return s;
-    },
-    check: async (s, path, scope = "head") => {
-      await applyReviewWrite(s, {
-        scope,
-        expectedHead: scope === "head" || scope.startsWith("since:") ? s.head : scope,
-        changes: [],
-        files: [{ path, reviewed: true }],
-        mode: "shown",
-      });
-    },
-  };
-};
-
-/** Resolves `scope` as the write route does before its handler runs. */
-const resolve = async (s: Session, scope: string): Promise<void> => {
-  const parsed = parseScope(scope);
-  if (parsed && parsed.kind !== "head") await ensureScope(s, parsed);
-};
-
-/** The signal as a request reads it: its since scopes resolved first (`ensureSignalScopes`). */
-const signalOf = async (s: Session): Promise<ReturnType<typeof changedSinceReview>> => {
-  await ensureSignalScopes(s);
-  return changedSinceReview(s);
-};
 
 const left = (start: number, end = start) => ({ side: "LEFT" as const, start, end });
 const right = (start: number, end = start) => ({ side: "RIGHT" as const, start, end });
@@ -95,7 +28,7 @@ void test("a reviewed line a later push took away stands out under its review's 
   const b = pr.commit({ f: "1\n2\nY\n" });
   const s = pr.at([base, a, b]);
   const result = await signalOf(s);
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "f",
       headPath: "f",
@@ -154,6 +87,155 @@ void test("commit-view reviews clear the item whichever commit is reviewed first
   }
 });
 
+/** A commit of the checked-out branch's files as `files`, with these parents. */
+const mergeOf = (pr: Pr, files: Commit, parents: readonly string[]): string => {
+  const tree = git(pr.root, "rev-parse", `${pr.commit(files)}^{tree}`);
+  const merge = git(
+    pr.root,
+    "commit-tree",
+    tree,
+    ...parents.flatMap((parent) => ["-p", parent]),
+    "-m",
+    "merge",
+  );
+  git(pr.root, "checkout", "-q", "--detach", merge);
+  return merge;
+};
+
+/** What stands out, by path: a file back at its base too, which `outstanding` leaves out. */
+const standingIn = async (s: Session): Promise<[string, number][]> =>
+  (await signalOf(s)).entries.map((e) => [e.headPath ?? e.path, e.lines]);
+
+void test("a removal reviewed on a parallel branch does not clear an equal line's, in whatever order the commits are listed", async (t) => {
+  const publish = "function publish() {\n  write();\n}\n";
+  const published = "function publish() {\n  authorize();\n  write();\n}\n";
+  for (const order of ["a first", "b first"] as const) {
+    const pr = setup(t, "purr-csr-parallel-");
+    const base = pr.commit({ f: publish }, "base");
+    const a = pr.commit({ f: published });
+    await pr.check(pr.at([base, a]), "f");
+    git(pr.root, "checkout", "-q", "--detach", base);
+    const b1 = pr.commit({ f: "function preview() {\n  authorize();\n  render();\n}\n" });
+    const b2 = pr.commit({ f: "function preview() {\n  render();\n}\n" });
+    const merge = mergeOf(pr, { f: publish }, [a, b2]);
+    const s = await pr.atResolved([base, ...(order === "a first" ? [a, b1] : [b1, a]), b2, merge]);
+    assert.deepEqual(await standingIn(s), [["f", 1]], order);
+    await resolve(s, b2);
+    await pr.check(s, "f", b2);
+    assert.deepEqual(await standingIn(s), [["f", 1]], order);
+  }
+});
+
+void test("reviewing another line of the same version on a parallel branch does not make its removals count", async (t) => {
+  const publish = "function publish() {\n  write();\n}\n";
+  const published = "function publish() {\n  authorize();\n  write();\n}\nconst tag = 1;\n";
+  const preview = (body: string): string => `function preview() {\n${body}  render();\n}\n`;
+  const pr = setup(t, "purr-csr-other-line-");
+  const base = pr.commit({ f: publish }, "base");
+  const mark = (s: Session, scope: string, line: number): Promise<unknown> =>
+    applyReviewWrite(s, {
+      scope,
+      expectedHead: scope,
+      changes: [{ path: "f", side: "RIGHT", start: line, end: line, on: true }],
+      mode: "shown",
+    });
+  const a = pr.commit({ f: published, a: "x\n" });
+  await mark(pr.at([base, a]), a, 2);
+  git(pr.root, "checkout", "-q", "--detach", base);
+  const b1 = pr.commit({ f: published, b: "x\n" });
+  const b2 = pr.commit({ f: preview("  authorize();\n"), b: "x\n" });
+  const b3 = pr.commit({ f: preview(""), b: "x\n" });
+  const merge = mergeOf(pr, { f: `${publish}const tag = 1;\n`, a: "x\n", b: "x\n" }, [a, b3]);
+  const s = await pr.atResolved([base, a, b1, b2, b3, merge]);
+  await resolve(s, b3);
+  await pr.check(s, "f", b3);
+  assert.deepEqual(await standingIn(s), [["f", 1]]);
+  await resolve(s, b1);
+  await mark(s, b1, 5);
+  assert.deepEqual(await standingIn(s), [["f", 1]]);
+  // The line itself, seen on that branch too: now the removals built on it say what became of it.
+  await mark(s, b1, 2);
+  assert.deepEqual(await standingIn(s), []);
+});
+
+void test("a removal reviewed after a merge clears a line reviewed on either branch it joined", async (t) => {
+  for (const reviewed of ["first", "second"] as const) {
+    const pr = setup(t, "purr-csr-joined-");
+    const base = pr.commit({ f: "1\n2\n" }, "base");
+    const a = pr.commit({ f: "1\nX\n2\n" });
+    await pr.check(pr.at([base, a]), "f");
+    git(pr.root, "checkout", "-q", "--detach", base);
+    const b = pr.commit({ f: "1\n2\n", g: "g\n" });
+    // The merge's own version of f differs, so only the line map can reach what was reviewed.
+    const files = { f: "0\n1\nX\n2\n", g: "g\n" };
+    const merge = mergeOf(pr, files, reviewed === "first" ? [a, b] : [b, a]);
+    const gone = pr.commit({ f: "0\n1\n2\n", g: "g\n" });
+    const s = await pr.atResolved([base, a, b, merge, gone]);
+    assert.deepEqual(await standingIn(s), [["f", 1]], reviewed);
+    await resolve(s, gone);
+    await pr.check(s, "f", gone);
+    assert.deepEqual(await standingIn(s), [], reviewed);
+  }
+});
+
+void test("a removal reviewed in a commit a force-push replaced counts only if it was built on the reviewed one", async (t) => {
+  const plain = "1\n2\n3\n";
+  const reviewed = "1\nX\n2\n3\n";
+  for (const [where, expected] of [
+    ["on top", []],
+    ["beside", [["f", 1]]],
+  ] as const) {
+    const pr = setup(t, "purr-csr-replaced-");
+    const base = pr.commit({ f: plain }, "base");
+    const a = pr.commit({ f: reviewed, a: "x\n" });
+    await pr.check(pr.at([base, a]), "f");
+    if (where === "beside") git(pr.root, "checkout", "-q", "--detach", base);
+    // Another version than the reviewed one, so only the line map can reach it.
+    const start = pr.commit({ f: `0\n${reviewed}` });
+    const gone = pr.commit({ f: `0\n${plain}` });
+    /** The PR's commits up to `tip`, with `a`'s branch merged in when it is another one. */
+    const upTo = (tip: string): string[] => [
+      base,
+      a,
+      start,
+      tip,
+      ...(where === "beside" ? [mergeOf(pr, { a: "x\n" }, [a, tip])] : []),
+    ];
+    const s = await pr.atResolved(upTo(gone));
+    await resolve(s, gone);
+    await pr.check(s, "f", gone);
+    git(pr.root, "checkout", "-q", "--detach", start);
+    const again = pr.commit({ f: `0\n${plain}`, g: "g\n" });
+    const pushed = await pr.atResolved(upTo(again));
+    assert.deepEqual(await standingIn(pushed), expected, where);
+  }
+});
+
+void test("a version reviewed on two branches is cleared by a removal reviewed on either", async (t) => {
+  for (const branch of ["first", "second"] as const) {
+    const pr = setup(t, "purr-csr-both-");
+    const base = pr.commit({ f: "1\n2\n" }, "base");
+    const reviewed = "1\nX\n2\n";
+    const line = async (name: string): Promise<string[]> => {
+      git(pr.root, "checkout", "-q", "--detach", base);
+      const same = pr.commit({ f: reviewed, [name]: "x\n" });
+      const s = pr.at([base, same]);
+      await pr.check(s, "f", same);
+      const edited = pr.commit({ f: `0\n${reviewed}`, [name]: "x\n" });
+      return [same, edited, pr.commit({ f: "0\n1\n2\n", [name]: "x\n" })];
+    };
+    const a = await line("a");
+    const b = await line("b");
+    const merge = mergeOf(pr, { f: "0\n1\n2\n", a: "x\n", b: "x\n" }, [a[2]!, b[2]!]);
+    const s = await pr.atResolved([base, ...a, ...b, merge]);
+    assert.deepEqual(await standingIn(s), [["f", 1]], branch);
+    const gone = (branch === "first" ? a : b)[2]!;
+    await resolve(s, gone);
+    await pr.check(s, "f", gone);
+    assert.deepEqual(await standingIn(s), [], branch);
+  }
+});
+
 void test("a reviewed line a push rewrote stands out until the rewrite is reviewed", async (t) => {
   const pr = setup(t, "purr-csr-rewrite-");
   const base = pr.commit({ f: "1\n2\n" }, "base");
@@ -177,7 +259,7 @@ void test("a push that reverts the file to the base leaves its reviewed lines st
   await pr.check(pr.at([base, a]), "f");
   const b = pr.commit({ f: "1\n2\n" });
   const result = await signalOf(pr.at([base, a, b]));
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "f",
       headPath: null,
@@ -206,7 +288,7 @@ void test("a reviewed file a later push removed stands out as removed", async (t
   const a = added.commit({ "new.ts": "a\nb\n" });
   await added.check(added.at([base, a]), "new.ts");
   const b = added.commit({ "new.ts": null });
-  assert.deepEqual((await signalOf(added.at([base, a, b]))).entries, [
+  assert.deepEqual(withoutItems((await signalOf(added.at([base, a, b]))).entries), [
     {
       path: "new.ts",
       headPath: null,
@@ -233,7 +315,7 @@ void test("a reviewed file a later push removed stands out as removed", async (t
   await modified.check(modified.at([base2, a2]), "f");
   const b2 = modified.commit({ f: null });
   const result = await signalOf(modified.at([base2, a2, b2]));
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "f",
       headPath: "f",
@@ -263,7 +345,7 @@ void test("a reviewed deletion a push restored stands out until the restore is r
   await pr.check(pr.at([base, a]), "f");
   const b = pr.commit({ f: "1\nL\n3\n" });
   const s = pr.at([base, a, b]);
-  assert.deepEqual((await signalOf(s)).entries, [
+  assert.deepEqual(withoutItems((await signalOf(s)).entries), [
     {
       path: "f",
       headPath: null,
@@ -298,7 +380,7 @@ void test("a deletion the base rewrote, which head took back whole, stands out u
   // The merge took the base's side of the conflict: head's f is the base's.
   const m = git(pr.root, "commit-tree", `${newBase}^{tree}`, "-p", a, "-p", newBase, "-m", "merge");
   const s = await pr.atResolved([newBase, a, m]);
-  assert.deepEqual((await signalOf(s)).entries, [
+  assert.deepEqual(withoutItems((await signalOf(s)).entries), [
     {
       path: "f",
       headPath: null,
@@ -333,7 +415,7 @@ void test("a deletion the base rewrote after a rename, which head took back whol
   // The merge took the base's side of the conflict: head's g is the base's.
   const m = git(pr.root, "commit-tree", `${newBase}^{tree}`, "-p", a, "-p", newBase, "-m", "merge");
   const s = await pr.atResolved([newBase, a, m]);
-  assert.deepEqual((await signalOf(s)).entries, [
+  assert.deepEqual(withoutItems((await signalOf(s)).entries), [
     {
       path: "f",
       headPath: null,
@@ -511,32 +593,38 @@ void test("a restored line reviewed as its identical neighbour clears", async (t
   assert.deepEqual((await changedSinceReview(pr.at([base, a, b]))).entries, []);
 });
 
-void test("a gone line whose identical neighbour's removal was reviewed clears", async (t) => {
-  const pr = setup(t, "purr-csr-gone-run-");
-  const base = pr.commit({ f: "a\nb\n" }, "base");
-  const a = pr.commit({ f: "a\n}\n}\nb\n" });
-  await pr.check(pr.at([base, a]), "f");
-  const b = pr.commit({ f: "a\n}\nb\n" });
-  const rows = (await changedSinceReview(pr.at([base, a, b]))).entries[0]?.groups[0]?.rows;
-  assert.equal(rows?.length, 1);
-  const line = rows[0]!.start;
-  assert.equal(rows[0]!.side, "LEFT");
-  assert.ok(line === 2 || line === 3);
-  const removalReviewed = (at: number): Mark => ({
-    id: `hand-${at}`,
-    oldBlob: blobAt(pr.root, a, "f"),
-    newBlob: blobAt(pr.root, b, "f"),
-    oldRange: [at, at],
-    newRange: null,
-    markedAt: b,
-    path: "f",
-    identityAt: b,
-  });
-  const reviewed = pr.state.marks;
-  pr.state.marks = [...reviewed, removalReviewed(1)];
-  assert.equal((await changedSinceReview(pr.at([base, a, b]))).entries.length, 1);
-  pr.state.marks = [...reviewed, removalReviewed(5 - line)];
-  assert.deepEqual((await changedSinceReview(pr.at([base, a, b]))).entries, []);
+void test("a gone line whose identical neighbour's removal was reviewed clears, if it still stood then", async (t) => {
+  // The first push takes the line above with the first of the equal lines, reviewed as such; the
+  // second puts it back, and its diff takes the last ones instead.
+  for (const [equal, afterFirst, afterSecond, standing] of [
+    [2, 1, 1, 0],
+    // Both were gone at the first push, and one was reviewed.
+    [2, 0, 1, 1],
+    // The other went at the second.
+    [2, 1, 0, 1],
+    // One reviewed line answers for one.
+    [3, 2, 1, 1],
+  ] as const) {
+    const pr = setup(t, "purr-csr-gone-run-");
+    const ticks = (n: number): string => "tick();\n".repeat(n);
+    const base = pr.commit({ f: "a\nb\n" }, "base");
+    const a = pr.commit({ f: `a\n${ticks(equal)}b\n` });
+    await pr.check(pr.at([base, a]), "f");
+    const b = pr.commit({ f: `${ticks(afterFirst)}b\n` });
+    const at = pr.at([base, a, b]);
+    const scope = `since:${a}`;
+    await resolve(at, scope);
+    const changes = [{ path: "f", ...left(1, 2), on: true }];
+    await applyReviewWrite(at, { scope, expectedHead: b, changes, mode: "shown" });
+    const c = pr.commit({ f: `a\n${ticks(afterSecond)}b\n` });
+    const { entries } = await signalOf(pr.at([base, a, b, c]));
+    const removed = entries.flatMap(({ items }) => items.filter((i) => i.kind === "removed"));
+    assert.equal(
+      removed.reduce((sum, item) => sum + item.left, 0),
+      standing,
+      `${String(equal)}, ${String(afterFirst)}, ${String(afterSecond)}`,
+    );
+  }
 });
 
 void test("head unchanged since the review keeps every reviewed deletion standing", async (t) => {
@@ -576,7 +664,7 @@ void test("a line two reviews covered stands out once, under the newer review", 
     ),
   );
   const b = pr.commit({ f: "1\n2\nY\n" });
-  assert.deepEqual((await signalOf(pr.at([base, a1, a2, b]))).entries, [
+  assert.deepEqual(withoutItems((await signalOf(pr.at([base, a1, a2, b]))).entries), [
     {
       path: "f",
       headPath: "f",
@@ -608,7 +696,7 @@ void test("items group by the review revision, newest first, and files sort by p
   await pr.check(pr.at([base, a1, a2]), "a.ts", a2);
   const b = pr.commit({ "a.ts": "1\n2\n3\n", "b.ts": "1\n2\n3\nZ\n" });
   const result = await signalOf(pr.at([base, a1, a2, b]));
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "a.ts",
       headPath: null,
@@ -664,7 +752,7 @@ void test("a reviewed file renamed by a later push and then edited stands out un
   await pr.check(pr.at([base, a]), "f.ts");
   const b = pr.commit({ "f.ts": null, "g.ts": `${body}Z\n` });
   const result = await signalOf(pr.at([base, a, b]));
-  assert.deepEqual(result.entries, [
+  assert.deepEqual(withoutItems(result.entries), [
     {
       path: "f.ts",
       headPath: "g.ts",

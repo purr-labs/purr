@@ -278,6 +278,53 @@ export interface ChangedSinceReviewEntry {
   modeFrom?: string | null;
   /** The file's mode at head, for the label. */
   headMode?: string | null;
+  /** The file it is, which its path does not say: a new file under an old name is another one. */
+  fileId: string;
+  /** What still has to be reviewed, in file order. */
+  items: RemovalItem[];
+}
+
+/**
+ * What a standing item is. "removed": reviewed lines head no longer has. "rewritten": the same,
+ * with new lines in their place. "back": a reviewed deletion head has again. "check": such a
+ * deletion that may be back, with nothing to say where.
+ */
+export type RemovalKind = "removed" | "rewritten" | "back" | "check";
+
+/** One place an item shows in All changes. */
+export interface RemovalPlacement {
+  /** `${above.side}:${above.line}`, or `unknown`: names this place in a write and in its row's key. */
+  key: string;
+  /** The All changes row it goes above; RIGHT may be one past the last line. Null: place unknown. */
+  above: { side: Side; line: number } | null;
+  /** The head line it goes above, for a view that does not show `above`. */
+  headLine: number;
+  /** The changed line it belongs to; null when none is within three unchanged lines. */
+  owner: { side: Side; line: number } | null;
+  /** The head lines to look at here. Empty for removed lines. */
+  look: [number, number][];
+  /** The ones of `look` that have been reviewed. */
+  done: [number, number][];
+  /** What is left here: lines of `look`, or for removed lines the item's `left`. */
+  left: number;
+}
+
+/** Reviewed lines a later push changed, that stood together: what is reviewed as one thing. */
+export interface RemovalItem {
+  /** Follows the item from one answer to the next. Gives no permission to clear anything. */
+  id: string;
+  /** Changes whenever the item's evidence does: lines joined it, or ask for other head lines. */
+  version: string;
+  kind: RemovalKind;
+  /** How many reviewed lines it holds, reviewed again or not. */
+  count: number;
+  /** How many still have to be reviewed. */
+  left: number;
+  /** The ones that have been, as 1-based places in the item. */
+  done: [number, number][];
+  /** The first line that is more than brackets, cut to 200 characters. */
+  firstLine: string;
+  placements: RemovalPlacement[];
 }
 
 /** One line of a parsed diff hunk. */
@@ -5345,6 +5392,10 @@ export interface Mark {
   // change. Hidden-only marks are retired: a record carrying it is dropped
   // where records are loaded (src/state.ts `load`), and none is written.
   hiddenOnly?: true;
+  // The removal of exactly these lines of `oldBlob`, as a reviewer ticked them (`ItemWrite`). It
+  // stands for no other line. An ordinary removal is followed through line maps, and can also
+  // stand for an equal line beside it, since a diff may pick any of them.
+  exact?: true;
 }
 
 /**
@@ -5396,6 +5447,33 @@ export interface MarkChange {
   on: boolean;
 }
 
+/** The GET removed-text response: what a removed item said (`RemovalItem`). */
+export interface RemovedTextPayload {
+  id: string;
+  /** The item's `count` lines. */
+  lines: string[];
+  /** The same lines highlighted, as `HighlightPayload.lines`; null when the file has none. */
+  html: string[] | null;
+}
+
+/** One item of the changed-since signal a write reviews, as it was shown. */
+export interface ItemWrite {
+  /** The `fileId` of the item's entry. */
+  fileId: string;
+  id: string;
+  /** The item's `version` as it was shown. */
+  version: string;
+  /**
+   * The `done` that was shown: the item's, or with `at` the place's. The write leaves these alone,
+   * as an Undo made since can have given them back.
+   */
+  done: [number, number][];
+  /** For code that came back, and only that: the `key` of the place reviewed. */
+  at?: string;
+  /** 1-based places in a `removed` item, for a part of it. */
+  lines?: [number, number][];
+}
+
 /** The POST .../marks/batch request body. */
 export interface MarkBatchRequest {
   scope?: string;
@@ -5404,6 +5482,8 @@ export interface MarkBatchRequest {
   changes: MarkChange[];
   files?: { path: string; reviewed: boolean }[];
   names?: { path: string }[];
+  /** All changes only. One that is not as it was shown rejects the batch (`stale_revisions`). */
+  items?: ItemWrite[];
   mode: WhitespaceMode;
 }
 
@@ -5680,6 +5760,7 @@ export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
   "GET lines",
   "GET history",
   "GET blob",
+  "GET removed-text",
   "GET highlight",
   "POST highlight/bulk",
   "GET symbols",

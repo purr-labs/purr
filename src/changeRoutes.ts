@@ -493,6 +493,7 @@ export const CHANGE_ROUTES = {
   "GET rabbit-hole": {},
   "GET history": {},
   "GET blob": {},
+  "GET removed-text": {},
   "GET commit": {},
   "GET commit/next": {},
   "GET commit/diff": {},

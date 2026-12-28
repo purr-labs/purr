@@ -150,3 +150,23 @@ export const parentMapIsCurrent = (session: ParentMapSession): boolean =>
 /** The entry for `oid` if the map already holds it, without reading git. */
 export const knownParentEntry = (session: ParentMapSession, oid: string): ParentEntry | undefined =>
   currentMap(session)?.get(oid);
+
+/**
+ * Whether `a` is `b` or an ancestor of it, as far as `parentsOf` lists parents: a commit it does
+ * not know ends the walk, so missing history answers no. Each `b` is walked once.
+ */
+export const ancestryBy = (
+  parentsOf: (oid: string) => readonly string[] | undefined,
+): ((a: string, b: string) => boolean) => {
+  const reachedFrom = new Map<string, ReadonlySet<string>>();
+  return (a, b) => {
+    let reached = reachedFrom.get(b);
+    if (!reached) {
+      const seen = new Set([b]);
+      // A set's iteration takes in what is added during it.
+      for (const oid of seen) for (const parent of parentsOf(oid) ?? []) seen.add(parent);
+      reachedFrom.set(b, (reached = seen));
+    }
+    return reached.has(a);
+  };
+};

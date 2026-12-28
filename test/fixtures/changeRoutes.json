@@ -258,6 +258,12 @@
     "local": true
   },
   {
+    "key": "GET removed-text",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
     "key": "GET commit",
     "needs": [],
     "github": true,

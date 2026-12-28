@@ -24,6 +24,8 @@ describe("SinceMarker", () => {
         ...base.summary,
         changedSinceReview: [
           {
+            fileId: "base:f",
+            items: [],
             path: "src/b.ts",
             headPath: "src/b.ts",
             status: "changed",
@@ -45,6 +47,8 @@ describe("SinceMarker", () => {
         ...base.summary,
         changedSinceReview: [
           {
+            fileId: "base:f",
+            items: [],
             path: "run.sh",
             headPath: "run.sh",
             status: "changed",
@@ -68,6 +72,8 @@ describe("SinceMarker", () => {
         ...base.summary,
         changedSinceReview: [
           {
+            fileId: "base:f",
+            items: [],
             path: "src/b.ts",
             headPath: "src/b.ts",
             status: "changed",
@@ -91,6 +97,8 @@ describe("SinceMarker", () => {
         ...base.summary,
         changedSinceReview: [
           {
+            fileId: "base:f",
+            items: [],
             path: "run.sh",
             headPath: "run.sh",
             status: "changed",

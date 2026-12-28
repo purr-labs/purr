@@ -75,6 +75,7 @@ import {
 } from "./moves.ts";
 import { notesQuery } from "./notes.ts";
 import { patchQuery } from "./patch.ts";
+import { removedTextQuery } from "./removedText.ts";
 import { repoSymbolsQuery, symbolsQuery } from "./symbols.ts";
 import { prSearchQuery } from "./prSearch.ts";
 import { marksQuery } from "./marks.ts";
@@ -146,6 +147,11 @@ const entries: PolicyEntry[] = [
     name: "excerptQuery",
     route: "GET diff",
     def: excerptQuery(fixtureRef, "snap-1", "src/file.ts"),
+  },
+  {
+    name: "removedTextQuery",
+    route: "GET removed-text",
+    def: removedTextQuery(fixtureRef, "snap-1", { id: "i", version: "v" }),
   },
   {
     name: "patchQuery",

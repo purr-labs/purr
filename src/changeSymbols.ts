@@ -17,11 +17,13 @@ import {
   type RabbitHoleDirection,
   type RabbitHolePayload,
   type RabbitHoleReturnContext,
+  type RemovedTextPayload,
   type SearchResponse,
   type WhitespaceMode,
 } from "@purr/api-types";
 import { isPrRev } from "@purr/scope";
 import type { DisposerScope } from "./cache.ts";
+import { removedTextSource } from "./changedSinceReview.ts";
 import type { NeutralHandlers, RequestScopes, RouteChange } from "./changeRoutes.ts";
 import {
   findDefinitions,
@@ -893,6 +895,31 @@ export const createChangeSymbols = ({
     // unsupported and oversized files answer `lines: null`.
     "GET highlight": (entry, url): Promise<HighlightPayload> =>
       highlightOneSide(entry.session.dir, url, entry),
+
+    // A request names an item as it was shown, looked up in the signal: no other blob is read.
+    "GET removed-text": async (entry, url): Promise<RemovedTextPayload> => {
+      const id = requireString(url.searchParams.get("item"), "item");
+      const version = requireString(url.searchParams.get("version"), "version");
+      if (!id || !version) throw new BadRequest("item and version must not be empty");
+      const { session } = entry;
+      const source = await removedTextSource(session, id, version);
+      if (!source) throw new NotFound("no such removal");
+      const { blob, start, count, at } = source;
+      const [content, highlighted] = await Promise.all([
+        git.blobContent(blob, session.dir),
+        at === null
+          ? null
+          : highlightSides
+              .highlight(session.dir, [at], "foreground", knownHighlightRevs(entry))
+              .then(([side]) => side ?? null),
+      ]);
+      const linesOf = (all: readonly string[]): string[] => all.slice(start - 1, start - 1 + count);
+      return {
+        id,
+        lines: linesOf(git.blobLineArray(content)),
+        html: highlighted?.blob === blob && highlighted.lines ? linesOf(highlighted.lines) : null,
+      };
+    },
 
     // Many sides in one request (the idle prefetch's batch), validated as the
     // GET validates one.

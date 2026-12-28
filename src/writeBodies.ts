@@ -4,6 +4,7 @@
 import type {
   CommentMode,
   DescriptionPatchBody,
+  ItemWrite,
   MarkBatchRequest,
   MarkChange,
   MarkSingleRequest,
@@ -333,6 +334,8 @@ export const asSubmitBody = (body: unknown): SubmitBody => {
 };
 
 const MAX_MARK_CHANGES = 1000;
+/** A limit of its own: one hunk shown in full can own more removals than a batch has changes. */
+const MAX_ITEM_WRITES = 20_000;
 
 export const asMarkChange = (item: unknown, index?: number): MarkChange => {
   const prefix = index !== undefined ? `changes[${index}].` : "";
@@ -351,6 +354,44 @@ export const asMarkChange = (item: unknown, index?: number): MarkChange => {
   return { path, side, start, end, on };
 };
 
+const asItemWrite = (item: unknown, index: number): ItemWrite => {
+  const prefix = `items[${String(index)}]`;
+  if (!isRecord(item)) throw new BadRequest(`${prefix} must be an object`);
+  const nameOf = (field: "fileId" | "id" | "version" | "at"): string => {
+    const value = requireString(item[field], `${prefix}.${field}`);
+    if (!value) throw new BadRequest(`${prefix}.${field} must not be empty`);
+    return value;
+  };
+  const rangesOf = (field: "done" | "lines"): [number, number][] => {
+    const value = item[field];
+    if (!Array.isArray(value)) throw new BadRequest(`${prefix}.${field} must be an array`);
+    return value.map((range: unknown): [number, number] => {
+      if (!Array.isArray(range) || range.length !== 2) {
+        throw new BadRequest(`${prefix}.${field} must hold [start, end] pairs`);
+      }
+      const start = requirePositiveInteger(range[0], `${prefix}.${field} start`);
+      const end = requirePositiveInteger(range[1], `${prefix}.${field} end`);
+      if (start > end) throw new BadRequest(`${prefix}.${field} start must be <= end`);
+      return [start, end];
+    });
+  };
+  const shown = {
+    fileId: nameOf("fileId"),
+    id: nameOf("id"),
+    version: nameOf("version"),
+    done: rangesOf("done"),
+  };
+  if (item.at !== undefined) {
+    if (item.lines !== undefined)
+      throw new BadRequest(`${prefix} names a place or lines, not both`);
+    return { ...shown, at: nameOf("at") };
+  }
+  if (item.lines === undefined) return shown;
+  const lines = rangesOf("lines");
+  if (lines.length === 0) throw new BadRequest(`${prefix}.lines must not be empty`);
+  return { ...shown, lines };
+};
+
 export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   const expectedBase = requireString(body.expectedBase, "expectedBase");
@@ -364,9 +405,10 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
   const hasChanges = "changes" in body;
   const hasFiles = "files" in body;
   const hasNames = "names" in body;
+  const hasItems = "items" in body;
 
-  if (!hasChanges && !hasFiles && !hasNames) {
-    throw new BadRequest("batch must name at least one of changes, files, names");
+  if (!hasChanges && !hasFiles && !hasNames && !hasItems) {
+    throw new BadRequest("batch must name at least one of changes, files, names, items");
   }
 
   let changes: MarkChange[] | undefined;
@@ -374,7 +416,7 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     if (!Array.isArray(body.changes)) {
       throw new BadRequest("changes must be an array");
     }
-    if (!hasFiles && !hasNames && body.changes.length === 0) {
+    if (!hasFiles && !hasNames && !hasItems && body.changes.length === 0) {
       throw new BadRequest("changes must not be empty");
     }
     if (body.changes.length > MAX_MARK_CHANGES) {
@@ -432,6 +474,15 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     }
   }
 
+  let items: ItemWrite[] | undefined;
+  if (hasItems) {
+    if (!Array.isArray(body.items)) throw new BadRequest("items must be an array");
+    if (body.items.length > MAX_ITEM_WRITES) {
+      throw new BadRequest(`items must not exceed ${String(MAX_ITEM_WRITES)} entries`);
+    }
+    items = body.items.map(asItemWrite);
+  }
+
   return {
     expectedBase,
     expectedHead,
@@ -439,6 +490,7 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     changes: changes ?? [],
     ...(files ? { files } : {}),
     ...(names ? { names } : {}),
+    ...(items ? { items } : {}),
     mode,
   };
 };

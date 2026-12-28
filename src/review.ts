@@ -3602,7 +3602,7 @@ const viewedToImport = async (
  * Imports GitHub's native Viewed checkboxes into purr's reviewed state: a
  * file VIEWED there and not reviewed in All changes becomes a check in All
  * changes (spec §3.4), written as a background write — no Undo transaction,
- * no interaction stamp. Non-blocking and failure-tolerant: runs on session
+ * no interaction stamp — that leaves what a push removed since its review standing. Non-blocking and failure-tolerant: runs on session
  * open/refresh, and an offline/failed lookup never fails the open. A file whose
  * records change while the lookup is in flight is left as the reviewer made it.
  *
@@ -3660,6 +3660,7 @@ export const importViewedStates = async (
         expectedHead: session.head,
         changes: [],
         files: files.map((file) => ({ path: file.path, reviewed: true })),
+        keepsRemovals: true,
         undoable: false,
         mode,
         stillCurrent: () =>

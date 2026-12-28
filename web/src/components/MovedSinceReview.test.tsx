@@ -769,6 +769,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       const entry: ChangedSinceReviewEntry = {
+        fileId: "base:f",
+        items: [],
         path: "src/old.ts",
         headPath: null,
         status: "removed",
@@ -827,6 +829,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       const entry: ChangedSinceReviewEntry = {
+        fileId: "base:f",
+        items: [],
         path: "src/old.ts",
         headPath: null,
         status: "removed",
@@ -1049,6 +1053,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       const entry: ChangedSinceReviewEntry = {
+        fileId: "base:f",
+        items: [],
         path: "src/widget.ts",
         headPath: null,
         status: "removed",
@@ -1098,6 +1104,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       const entry: ChangedSinceReviewEntry = {
+        fileId: "base:f",
+        items: [],
         path: "src/widget.ts",
         headPath: null,
         status: "removed",
@@ -1132,6 +1140,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       const entry: ChangedSinceReviewEntry = {
+        fileId: "base:f",
+        items: [],
         path: "src/widget.ts",
         headPath: null,
         status: "removed",

@@ -74,6 +74,8 @@ const withCarryOver = (
 });
 
 const entryFor = (path: string, headPath: string | null = path): ChangedSinceReviewEntry => ({
+  fileId: `base:${path}`,
+  items: [],
   path,
   headPath,
   status: "changed",
@@ -444,6 +446,8 @@ describe("ChangedSinceNotice", () => {
     const markSpy = vi.spyOn(actions, "markRenameReviewed").mockResolvedValue(undefined);
     const openSpy = vi.spyOn(actions, "openChangedSinceHead").mockImplementation(() => {});
     const entry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/new.ts",
       headPath: "src/new.ts",
       status: "changed",
@@ -468,6 +472,8 @@ describe("ChangedSinceNotice", () => {
     const markSpy = vi.spyOn(actions, "markRenameReviewed").mockResolvedValue(undefined);
     const openSpy = vi.spyOn(actions, "openChangedSinceHead").mockImplementation(() => {});
     const entry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "run.sh",
       headPath: "run.sh",
       status: "changed",
@@ -492,6 +498,8 @@ describe("ChangedSinceNotice", () => {
 
   it("renders a both-parts row with Mark reviewed and Open when both renamedFrom and modeFrom are set", async () => {
     const entry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "b.sh",
       headPath: "b.sh",
       status: "changed",
@@ -519,6 +527,8 @@ describe("ChangedSinceNotice", () => {
 
     // rename-only
     const renameEntry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/b.ts",
       headPath: "src/b.ts",
       status: "changed",
@@ -535,6 +545,8 @@ describe("ChangedSinceNotice", () => {
 
     // mode-only
     const modeEntry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/run.sh",
       headPath: "src/run.sh",
       status: "changed",
@@ -553,6 +565,8 @@ describe("ChangedSinceNotice", () => {
 
     // mixed with rename
     const mixedEntry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/b.ts",
       headPath: "src/b.ts",
       status: "changed",
@@ -577,6 +591,8 @@ describe("ChangedSinceNotice", () => {
 
     // mixed with mode change
     const mixedModeEntry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/run.sh",
       headPath: "src/run.sh",
       status: "changed",
@@ -615,6 +631,8 @@ describe("ChangedSinceNotice", () => {
       lines: [{ type: "del", oldNumber: 110, newNumber: null, text: "atReplayedView();" }],
     };
     const entry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/widget.ts",
       headPath: "src/widget.ts",
       status: "changed",
@@ -639,6 +657,8 @@ describe("ChangedSinceNotice", () => {
 
   it("P2: when viewPath is null it shows 'Open shows this change' with Open only (no Mark reviewed)", async () => {
     const entry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/deleted.ts",
       headPath: null,
       status: "removed",
@@ -668,6 +688,8 @@ describe("ChangedSinceNotice", () => {
   it("renders full repo paths for nested files in entry header, rename row, and moved-to row with same Compare button style", async () => {
     const client = testClient();
     const entry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/config/old-parse.ts",
       headPath: "src/config/parse.ts",
       renamedFrom: "src/config/old-parse.ts",
@@ -732,6 +754,8 @@ describe("ChangedSinceNotice", () => {
   it("renders 'Moved to lines 35–40' without path for a same-file move", async () => {
     const client = testClient();
     const entry: ChangedSinceReviewEntry = {
+      fileId: "base:f",
+      items: [],
       path: "src/config/parse.ts",
       headPath: "src/config/parse.ts",
       renamedFrom: null,
