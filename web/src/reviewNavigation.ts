@@ -74,7 +74,6 @@ import {
   useUi,
   type NavCursor,
   type RevealRequest,
-  setShowRemoved,
 } from "./store.ts";
 
 const FAILED_TOAST = "Couldn't load the next change — try again";
@@ -615,8 +614,8 @@ const NONE_TOASTS = {
 } as const;
 
 /**
- * Nothing is left but lines the setting hides: showing them goes to the first. The setting itself
- * is turned on, not one file's lines shown, or the next step would find nothing again.
+ * Nothing is left but lines the setting hides: showing them goes to the first. They show in the
+ * whole pull request, or the next step would find nothing again; the setting stays as it is.
  */
 const toastRemovedOnly = ({ files, path }: Extract<NavResult, { reason: "removed-only" }>): void =>
   toast(
@@ -626,7 +625,9 @@ const toastRemovedOnly = ({ files, path }: Extract<NavResult, { reason: "removed
     {
       label: "Show removed lines",
       run: () => {
-        setShowRemoved(true);
+        const { pr } = useUi.getState();
+        if (!pr) return;
+        useUi.setState({ removalsRevealedFor: { prTab: pr.locator, path: null } });
         const entry = removalEntries("head").get(path);
         if (entry) openRemovedLines(entry);
       },

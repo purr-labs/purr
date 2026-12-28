@@ -273,7 +273,12 @@ import {
   rememberSubmitted,
   settleMergeOperation,
 } from "./lib/mergeOperations.ts";
-import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
+import {
+  inSelection,
+  isSameRemoval,
+  selectionBounds,
+  type RemovalRef,
+} from "./lib/lineSelection.ts";
 import {
   allSpots,
   codeKeyOf,
@@ -5188,32 +5193,50 @@ export const setRemovedLinesReviewed = async (
 };
 
 /**
- * Selects the lines from `line` to `head` of the removal `id`, for the keyboard to mark. `pinned`
- * as in `setRangeReviewed`: rows a push replaced are not the ones dragged over.
+ * Selects the lines from `line` to `head` of `removal`, shown at `place`, for the keyboard to
+ * mark. `pinned` as in `setRangeReviewed`; nothing either when the removal has other lines by now.
  */
 export const selectRemovedRange = (
   path: string,
-  { id, place }: { id: string; place: string },
+  { removal, place }: { removal: RemovalRef; place: string },
   { line, head }: { line: number; head: number },
   panelId?: string,
   pinned?: { left: string; right: string },
 ): void => {
   const model = displayedModel(panelId, path);
   if (!model || !isPinnedTo(model, pinned)) return;
-  selectRemovedLine(path, { key: removedLineKey(id, place, head), id, line: head }, line, panelId);
+  const key = removedLineKey(removal.id, place, head);
+  const spot = spotOfKey(model.removals ?? NO_REMOVALS, key);
+  if (!spot?.removals.some(({ item }) => isSameRemoval(item, removal))) return;
+  selectRemovedLine(path, { key, removal, line: head }, line, panelId);
 };
 
-/** The line shown nearest to the removal whose row is `key`: what a comment about it can go on. */
-export const shownLineBeside = (path: string, key: string): { side: Side; line: number } | null => {
+/** What the reader was on is not there to act on any more. */
+export const toastLostPlace = (): void => toast("What you were on has changed. Click a line first");
+
+/**
+ * The line shown nearest to the removal whose row is `key`: what a comment about it can go on.
+ * `isShown` tells later whether it is that line still.
+ */
+export const shownLineBeside = (
+  path: string,
+  key: string,
+): { side: Side; line: number; isShown: () => boolean } | null => {
   const model = displayedModel(undefined, path);
   const spot = spotOfKey(model?.removals ?? NO_REMOVALS, key);
   if (!model || !spot) return null;
   const { above, owner, headLine } = spot.removals[0]!.place;
-  return (
-    [above, owner, { side: "RIGHT" as const, line: headLine - 1 }].find(
-      (at) => at !== null && rowsIn(model, at.side, { start: at.line, end: at.line }).length > 0,
-    ) ?? null
+  const beside = [above, owner, { side: "RIGHT" as const, line: headLine - 1 }].find(
+    (at) => at !== null && rowsIn(model, at.side, { start: at.line, end: at.line }).length > 0,
   );
+  if (!beside) return null;
+  return {
+    ...beside,
+    isShown: () => {
+      const now = displayedModel(undefined, path);
+      return now !== undefined && isPinnedTo(now, model.revs);
+    },
+  };
 };
 
 /**
@@ -5278,7 +5301,7 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
   if (!pr || !path) return;
   // Not the first hunk instead, as when no line was chosen.
   if (lostFocusIn === path) {
-    toast("What you were on has changed. Click a line first");
+    toastLostPlace();
     return;
   }
 
@@ -5287,9 +5310,10 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
     const { start, end } = selectionBounds(lineSelection);
     clearLineSelection();
     for (const { fileId, removals: shown } of allSpots(removals)) {
-      const found = shown.find(({ item }) => item.id === lineSelection.removal);
+      const found = shown.find(({ item }) => isSameRemoval(lineSelection.removal, item));
       if (found) return setRemovedLinesReviewed(path, { fileId, item: found.item }, { start, end });
     }
+    toastLostPlace();
     return;
   }
   // One that is gone was reviewed: that is no reason to mark some hunk instead.
@@ -5398,8 +5422,9 @@ export const openRemovedLines = ({
       path,
       target: { kind: "removal", key: spotKey(fileId, place.key, place.owner) },
       afterSelect: () => {
-        const { pr, showRemoved } = useUi.getState();
-        if (pr && !showRemoved) {
+        const ui = useUi.getState();
+        const { pr } = ui;
+        if (pr && !showsRemovals(ui, path)) {
           useUi.setState({ removalsRevealedFor: { prTab: pr.locator, path } });
         }
       },

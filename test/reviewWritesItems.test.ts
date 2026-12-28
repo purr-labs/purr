@@ -190,6 +190,48 @@ void test("a removal comes back whole however it was reviewed: in parts, or with
   }
 });
 
+void test("a removal comes back when an equal line beside it was reviewed as removed instead", async (t) => {
+  const pr = setup(t, "purr-write-items-untick-twin-");
+  const b = pr.commit({ f: text("a", "b") }, "base");
+  const r = pr.commit({ f: text("a", "tick()", "tick()", "b") });
+  await pr.check(pr.at([b, r]), "f");
+  const m = pr.commit({ f: text("tick()", "b") });
+  const h = pr.commit({ f: text("a", "tick()", "b") });
+  const s = pr.at([b, r, m, h]);
+  const shown = await shownOf(s);
+  assert.equal(shown.items.length, 1);
+  // Of the two equal lines, that view shows the first as removed; head's diff picks the other.
+  await markLines(s, m, "LEFT", 2);
+  await write(s, [named(await shownOf(s), 0, { at: "RIGHT:1" })], {
+    changes: [{ path: "f", side: "RIGHT", start: 2, end: 2, on: true }],
+  });
+  assert.deepEqual((await shownOf(s)).items, []);
+  await untick(s, [{ side: "RIGHT", start: 2, end: 2 }]);
+  assert.deepEqual((await shownOf(s)).items, shown.items);
+});
+
+void test("a removal reviewed in two versions comes back from both", async (t) => {
+  const pr = setup(t, "purr-write-items-untick-copies-");
+  const b = pr.commit({ f: text("a", "b") }, "base");
+  const r = pr.commit({ f: text("a", "tick()", "b") });
+  await pr.check(pr.at([b, r]), "f");
+  const again = pr.commit({ f: text("a", "tick()", "b", "c") });
+  await pr.check(pr.at([b, r, again]), "f");
+  const h = pr.commit({ f: text("a", "new", "b", "c") });
+  const s = pr.at([b, r, again, h]);
+  const shown = await shownOf(s);
+  assert.equal(shown.items.length, 1);
+  const line: MarkChange = { path: "f", side: "RIGHT", start: 2, end: 2, on: true };
+  await write(s, [named(shown)], { changes: [line] });
+  assert.deepEqual((await shownOf(s)).items, []);
+  await untick(s, [{ side: "RIGHT", start: 2, end: 2 }]);
+  assert.deepEqual((await shownOf(s)).items, shown.items);
+  assert.equal(
+    pr.state.marks.some((m) => m.exact),
+    false,
+  );
+});
+
 void test("unmarking a hunk brings back none that still belongs to a change left reviewed", async (t) => {
   const keep = ten((n) => `k${String(n)}`);
   const { s } = await pushed(t, "untick-two", {

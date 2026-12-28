@@ -92,6 +92,8 @@ export interface FileRuns {
   runs: RemovalRun[];
   /** Per standing line, the other reviews of it, which the signal does not list again. */
   copies: ReadonlyMap<Item, readonly Item[]>;
+  /** Per gone line reviewed as a removal, a record that says so. */
+  clearedBy: ReadonlyMap<Item, Removal>;
 }
 
 /** One reviewed line a later push took away. */
@@ -552,11 +554,15 @@ const countBelow = (xs: readonly number[], x: number): number => {
 };
 
 /**
- * How a removed line was reviewed. An ordinary removal also stands in for the identical lines
- * beside it, since a diff may pick any of them. An exact one (`Mark.exact`) is that line's alone,
- * read from its own blob: a line map from another may name an identical line elsewhere.
+ * The record that reviews a removed line, and the line of `mark.oldBlob` it does it by. An ordinary
+ * removal also stands in for the identical lines beside it, since a diff may pick any of them. An
+ * exact one (`Mark.exact`) is that line's alone, read from its own blob: a line map from another
+ * may name an identical line elsewhere.
  */
-type Removal = "ordinary" | "exact" | null;
+export interface Removal {
+  mark: Mark;
+  line: number;
+}
 
 /** Ordinary marks first: they answer for more, and the search stops at the first hit. */
 const ordinaryFirst = (x: Mark, y: Mark): number =>
@@ -1133,8 +1139,8 @@ const compute = async (
           r.oldRange !== null && r.oldBlob !== ABSENT_BLOB,
       )
       .toSorted(ordinaryFirst);
-    const removalReviewedCache = new Map<string, Map<number, Removal>>();
-    const removalReviewed = async (blob: string, x: number): Promise<Removal> => {
+    const removalReviewedCache = new Map<string, Map<number, Removal | null>>();
+    const removalReviewed = async (blob: string, x: number): Promise<Removal | null> => {
       let byBlob = removalReviewedCache.get(blob);
       if (!byBlob) {
         byBlob = new Map();
@@ -1144,18 +1150,19 @@ const compute = async (
       if (known !== undefined) return known;
       // Line maps are read record by record and the search stops at the first
       // hit: a file with many reviews of one line needs only the first map.
-      let hit: Removal = null;
+      let hit: Removal | null = null;
       const commits = reviewedAt(blob, x);
       for (const r of relatedOld) {
         if (!canTell(r, blob, commits)) continue;
         if (r.exact) {
           if (r.oldBlob !== blob || !within(r.oldRange, x)) continue;
-          hit = "exact";
+          hit = { mark: r, line: x };
           break;
         }
         const map = maps.now(blob, r.oldBlob) ?? (await maps.get(blob, r.oldBlob));
-        if (within(r.oldRange, lineIn(map, x))) {
-          hit = "ordinary";
+        const line = lineIn(map, x);
+        if (line !== null && within(r.oldRange, line)) {
+          hit = { mark: r, line };
           break;
         }
       }
@@ -1181,8 +1188,8 @@ const compute = async (
       },
     );
 
-    const pathRemovalReviewedCache = new Map<Mark, Map<number, Removal>>();
-    const pathRemovalReviewed = async (it: Item, x: number): Promise<Removal> => {
+    const pathRemovalReviewedCache = new Map<Mark, Map<number, Removal | null>>();
+    const pathRemovalReviewed = async (it: Item, x: number): Promise<Removal | null> => {
       let byMark = pathRemovalReviewedCache.get(it.mark);
       if (!byMark) {
         byMark = new Map();
@@ -1192,35 +1199,35 @@ const compute = async (
       if (known !== undefined) return known;
 
       const removals = pathRemovals.now(it.mark) ?? (await pathRemovals.get(it.mark));
-      let hit: Removal = null;
+      let hit: Removal | null = null;
       const blob = it.mark.newBlob;
       const commits = reviewedAt(blob, x);
       for (const m of removals) {
         if (!canTell(m, blob, commits)) continue;
         if (m.exact) {
           if (m.oldBlob !== blob || !within(m.oldRange, x)) continue;
-          hit = "exact";
+          hit = { mark: m, line: x };
           break;
         }
         const toOld = maps.now(blob, m.oldBlob) ?? (await maps.get(blob, m.oldBlob));
         const lineInOld = lineIn(toOld, x);
         if (lineInOld !== null && within(m.oldRange, lineInOld)) {
-          hit = "ordinary";
+          hit = { mark: m, line: lineInOld };
           break;
         }
         const revMap = maps.now(m.oldBlob, blob) ?? (await maps.get(m.oldBlob, blob));
         if (revMap.status === "same") {
           if (within(m.oldRange, x)) {
-            hit = "ordinary";
+            hit = { mark: m, line: x };
             break;
           }
         } else if (revMap.status === "mapped") {
-          let covers = false;
-          walkRange(revMap.hunks, m.oldRange, (_oldLine, mappedToBlob) => {
-            if (mappedToBlob === x) covers = true;
+          let covering: number | null = null;
+          walkRange(revMap.hunks, m.oldRange, (oldLine, mappedToBlob) => {
+            if (mappedToBlob === x) covering = oldLine;
           });
-          if (covers) {
-            hit = "ordinary";
+          if (covering !== null) {
+            hit = { mark: m, line: covering };
             break;
           }
         }
@@ -1230,10 +1237,10 @@ const compute = async (
     };
 
     // Each memo's answer is read before its function is awaited (`memoAsync`).
-    const goneReviewed = async (it: Item, line: number): Promise<Removal> => {
+    const goneReviewed = async (it: Item, line: number): Promise<Removal | null> => {
       const known = removalReviewedCache.get(it.mark.newBlob)?.get(line);
       const own = known !== undefined ? known : await removalReviewed(it.mark.newBlob, line);
-      if (own === "ordinary") return own;
+      if (own && !own.mark.exact) return own;
       const held = pathRemovalReviewedCache.get(it.mark)?.get(line);
       return (held !== undefined ? held : await pathRemovalReviewed(it, line)) ?? own;
     };
@@ -1333,11 +1340,11 @@ const compute = async (
      * ones. It does when it was reviewed as removed in a view that still showed `it` and head has
      * it, or so git's line map says; and for one line only.
      */
-    const twinReviewed = async (it: Item, twins: readonly number[]): Promise<boolean> => {
+    const twinReviewed = async (it: Item, twins: readonly number[]): Promise<Removal | null> => {
       const blob = it.mark.newBlob;
-      if (H === ABSENT_BLOB || twins.length === 0) return false;
+      if (H === ABSENT_BLOB || twins.length === 0) return null;
       const own = related.filter((r) => r.oldBlob === blob && r.oldRange && !r.exact);
-      if (own.length === 0) return false;
+      if (own.length === 0) return null;
       let taken = standIns.get(blob);
       if (!taken) standIns.set(blob, (taken = new Map()));
       for (const x of twins) {
@@ -1345,10 +1352,10 @@ const compute = async (
         for (const r of own) {
           if (!within(r.oldRange, x) || (await mapVia(blob, r.newBlob, it.line)) === null) continue;
           taken.set(x, it.line);
-          return true;
+          return { mark: r, line: x };
         }
       }
-      return false;
+      return null;
     };
 
     // An item whose blob git cannot read raises nothing (§5.1). Items that
@@ -1358,6 +1365,7 @@ const compute = async (
     const cleared: Item[] = [];
     // Cleared by an exact mark, which names every copy of its line: no line map may carry it on.
     const alone = new Set<Item>();
+    const clearedBy = new Map<Item, Removal>();
     // Two diffs of one removed block can disagree on which blank line or
     // bracket at its edge went with it, so a structural gone line follows its
     // hunk: it clears once every other line there has.
@@ -1381,9 +1389,12 @@ const compute = async (
         hunk !== null &&
         (await replacementCovered(hunk)) &&
         !(await droppedIn(it.mark.newBlob, it.line, hunk));
-      let reviewed: Removal = replaced ? "ordinary" : await goneReviewed(it, it.line);
-      if (!reviewed && (await twinReviewed(it, twins))) reviewed = "ordinary";
-      if (reviewed === "exact") alone.add(it);
+      const removal = replaced
+        ? null
+        : ((await goneReviewed(it, it.line)) ?? (await twinReviewed(it, twins)));
+      if (removal) clearedBy.set(it, removal);
+      if (removal?.mark.exact) alone.add(it);
+      const reviewed = replaced || removal !== null;
       if (hunk && (await isStructuralItem(it))) {
         if (reviewed) cleared.push(it);
         else loose.push({ it, hunk });
@@ -1457,7 +1468,7 @@ const compute = async (
     if (only !== undefined) {
       if (runs.length > 0) {
         const lineCount = H === ABSENT_BLOB ? 0 : ((await linesOf(H))?.length ?? 0);
-        runsById.set(id, { H, lineCount, runs, copies });
+        runsById.set(id, { H, lineCount, runs, copies, clearedBy });
       }
       continue;
     }

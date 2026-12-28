@@ -7,6 +7,7 @@ import {
   refresh,
   sessionOffers,
   shownLineBeside,
+  toastLostPlace,
   toggleCurrentHunkReviewed,
   toggleFocusedHunkSymbol,
   toggleFolderView,
@@ -315,7 +316,8 @@ export const runLineComment = (): void => {
       beside
         ? {
             label: `Comment on ${beside.side === "LEFT" ? "old " : ""}line ${beside.line}`,
-            run: () => openComposer(beside.side, beside.line, path),
+            run: () =>
+              beside.isShown() ? openComposer(beside.side, beside.line, path) : toastLostPlace(),
           }
         : { label: "Comment on the file", run: () => openFileComposer(path) },
     );

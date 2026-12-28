@@ -341,8 +341,13 @@ describe("n / p and lines a push removed", () => {
     action!.run();
     await vi.waitFor(() => expect(useUi.getState().focusLine).toBe(spotAt("a.ts", 2)));
     // All of them, so that the next step finds the ones after it.
-    expect(useUi.getState()).toMatchObject({ showRemoved: true, path: "a.ts" });
+    expect(useUi.getState()).toMatchObject({ showRemoved: false, path: "a.ts" });
     expect(await steps(2)).toEqual([spotAt("a.ts", 2), spotAt("b.ts", 2)]);
+    expect(useUi.getState().showRemoved).toBe(false);
+    // For this pull request only: another one has the setting as it was.
+    useUi.setState({ pr: { ...pr, locator: "elsewhere" } });
+    expect(useUi.getState().removalsRevealedFor).toBeNull();
+    useUi.setState({ pr });
 
     seedRemoved([files[0]!], { "a.ts": items });
     useUi.setState({ showRemoved: false });

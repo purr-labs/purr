@@ -349,7 +349,7 @@ const RemovedLineRow = ({
   const text = textOf(item);
   const key = removedLineKey(item.id, removal.place.key, line);
   const focus = useRowFocus(key);
-  const isSelected = useUi(({ lineSelection }) => inRemovedSelection(lineSelection, item.id, line));
+  const isSelected = useUi(({ lineSelection }) => inRemovedSelection(lineSelection, item, line));
   const split = columns.rest.length > 0;
   const side = split ? "LEFT" : undefined;
   const reviewed = item.done.some(([start, end]) => start <= line && line <= end)
@@ -395,7 +395,7 @@ const RemovedLineRow = ({
                   onCommit: (from, head) =>
                     selectRemovedRange(
                       path,
-                      { id: item.id, place: removal.place.key },
+                      { removal: item, place: removal.place.key },
                       { line: from, head },
                       panelId,
                       pinned,
@@ -409,7 +409,7 @@ const RemovedLineRow = ({
                 if (consumeGutterClickSuppression()) return;
                 selectRemovedLine(
                   path,
-                  { key, id: item.id, line },
+                  { key, removal: item, line },
                   event.shiftKey ? "extend" : null,
                   panelId,
                 );
@@ -479,11 +479,12 @@ export const RemovedLineActions = ({
 }): ReactNode => {
   const parsed = parseRemovalKey(rowKey);
   const line = parsed?.kind === "line" ? parsed : null;
-  const isSelected = useUi(
-    ({ lineSelection }) => line !== null && inRemovedSelection(lineSelection, line.id, line.line),
-  );
   const spot = line && spotOfKey(placed, rowKey);
   const item = spot?.removals.find((removal) => removal.item.id === line?.id)?.item;
+  const isSelected = useUi(
+    ({ lineSelection }) =>
+      line !== null && item !== undefined && inRemovedSelection(lineSelection, item, line.line),
+  );
   if (!line || !spot || !item) return null;
   if (item.done.some(([start, end]) => start <= line.line && line.line <= end)) return null;
   const mark = (from: number, to: number): void => {
@@ -529,7 +530,7 @@ export const RemovedLineActions = ({
                 : extendRemovedSelection(
                     event.shiftKey ? lineSelection : null,
                     path,
-                    item.id,
+                    item,
                     line.line,
                   );
             mark(marked.anchor, marked.head);

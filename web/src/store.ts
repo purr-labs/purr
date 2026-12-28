@@ -112,6 +112,7 @@ import {
   extendRemovedSelection,
   extendSelection,
   followSelection,
+  type RemovalRef,
   startSelection,
   type LineSelection,
 } from "./lib/lineSelection.ts";
@@ -874,8 +875,11 @@ export interface UiState extends PrSnapshot {
   showDependencyInsights: boolean;
   /** Whether All changes shows lines a later push removed after they were reviewed; persisted, default true. */
   showRemoved: boolean;
-  /** The file that shows them all the same, asked for by a link to them, while a panel is on it. */
-  removalsRevealedFor: { prTab: string; path: string } | null;
+  /**
+   * What shows them all the same, asked for by a link to them: one file while a panel is on it, or
+   * the whole pull request (`path` null) while it is the one open.
+   */
+  removalsRevealedFor: { prTab: string; path: string | null } | null;
   /** Rendered vs raw diff mode for Markdown files; persisted, applies globally. */
   markdownDiffMode: RenderedDiffViewMode;
   /** Rendered vs raw diff mode for SVG files; persisted, applies globally. */
@@ -3264,12 +3268,12 @@ export const focusOnRow = (key: string, path?: string, panelId?: string): void =
   useUi.setState((state) => focusedOn(state, key, path, panelId));
 
 /**
- * Selects `line` of the removal `id`, whose row is `key`: with the lines from `anchor`, or as the
+ * Selects `line` of `removal`, whose row is `key`: with the lines from `anchor`, or as the
  * end of the selection there (`"extend"`), or alone.
  */
 export const selectRemovedLine = (
   path: string,
-  { key, id, line }: { key: RemovalKey; id: string; line: number },
+  { key, removal, line }: { key: RemovalKey; removal: RemovalRef; line: number },
   anchor: number | "extend" | null,
   panelId?: string,
 ): void =>
@@ -3279,10 +3283,10 @@ export const selectRemovedLine = (
         ? state.lineSelection
         : anchor === null
           ? null
-          : extendRemovedSelection(null, path, id, anchor);
+          : extendRemovedSelection(null, path, removal, anchor);
     return {
       ...focusedOn(state, key, path, panelId),
-      lineSelection: extendRemovedSelection(from, path, id, line),
+      lineSelection: extendRemovedSelection(from, path, removal, line),
     };
   });
 
@@ -4004,7 +4008,7 @@ export const showsRemovals = (
 ): boolean =>
   showRemoved ||
   (removalsRevealedFor !== null &&
-    removalsRevealedFor.path === path &&
+    (removalsRevealedFor.path === null || removalsRevealedFor.path === path) &&
     removalsRevealedFor.prTab === pr?.locator);
 
 export const setWrap = (wrap: boolean): void => {
@@ -4807,14 +4811,15 @@ const tabActingForTabs = (state: UiState): Readonly<Record<string, string>> => {
   return out;
 };
 
-// A file whose removed lines were asked for shows them until no panel is on it.
+// What was asked for its removed lines shows them until it is left.
 useUi.subscribe(({ removalsRevealedFor: revealed, pr, panels }) => {
   if (revealed === null) return;
   const isOnScreen =
     revealed.prTab === pr?.locator &&
-    panels.panels.some(({ path, dir }) =>
-      dir === null ? path === revealed.path : underDir(revealed.path, dir),
-    );
+    (revealed.path === null ||
+      panels.panels.some(({ path, dir }) =>
+        dir === null ? path === revealed.path : underDir(revealed.path!, dir),
+      ));
   if (!isOnScreen) useUi.setState({ removalsRevealedFor: null });
 });
 
@@ -4832,7 +4837,7 @@ useUi.subscribe((state) => {
   const focused = focusLine === null ? null : parseRemovalKey(focusLine);
   const isLive =
     focused?.kind === "line" &&
-    focused.id === selection.removal &&
+    focused.id === selection.removal.id &&
     showsRemovals(state, selection.path);
   if (!isLive) useUi.setState({ lineSelection: null });
 });

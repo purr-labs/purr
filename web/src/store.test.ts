@@ -1194,6 +1194,9 @@ describe("lines removed since a review", () => {
     });
     expect(showsRemovals(ui({}), "src/a.ts")).toBe(true);
     expect(showsRemovals(ui({}), "src/b.ts")).toBe(false);
+    expect(
+      showsRemovals(ui({ removalsRevealedFor: { ...revealed, path: null } }), "src/b.ts"),
+    ).toBe(true);
     expect(showsRemovals(ui({ removalsRevealedFor: null }), "src/a.ts")).toBe(false);
     expect(showsRemovals(ui({ removalsRevealedFor: null, showRemoved: true }), "src/b.ts")).toBe(
       true,

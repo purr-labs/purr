@@ -526,6 +526,17 @@ const cutOld = (m: Mark, pieces: readonly LineInterval[]): Mark[] =>
     ? [m]
     : pieces.map((r) => ({ ...m, id: randomUUID(), oldRange: [r[0], r[1]] }));
 
+/** `marks` without `cuts`: per record, old-side lines it is to say nothing of any more. */
+export const withoutOldLines = (
+  marks: readonly Mark[],
+  cuts: ReadonlyMap<Mark, Iterable<number>>,
+): Mark[] =>
+  marks.flatMap((m) => {
+    const lines = cuts.get(m);
+    if (!lines || m.oldRange === null) return [m];
+    return cutOld(m, setToIntervals(lines).reduce(subtractInterval, [m.oldRange]));
+  });
+
 const updateMarksSync = (
   state: ReviewState,
   {

@@ -305,18 +305,19 @@ const removedLineUnder = (target: Element | null, { id, count }: RemovalDrag): n
   return isBelow ? count : 1;
 };
 
+const captureGutterPointer = (): void => {
+  if (gutterHasCaptured || !gutterCaptureElement || gutterPointerId === null) return;
+  try {
+    gutterCaptureElement.setPointerCapture(gutterPointerId);
+    gutterHasCaptured = true;
+  } catch {
+    // Safe fallback
+  }
+};
+
 export const onWindowPointerMove = (event: PointerEvent): void => {
   if (!isGutterDraggingState) return;
   if (gutterPointerId !== null && event.pointerId !== gutterPointerId) return;
-
-  if (!gutterHasCaptured && gutterCaptureElement && gutterPointerId !== null) {
-    try {
-      gutterCaptureElement.setPointerCapture(gutterPointerId);
-      gutterHasCaptured = true;
-    } catch {
-      // Safe fallback
-    }
-  }
 
   if (removalDrag) {
     const { line } = removalDrag;
@@ -326,12 +327,15 @@ export const onWindowPointerMove = (event: PointerEvent): void => {
     );
     // A press that never leaves its line is a click.
     if (head === null || head === (gutterDragHead ?? line)) return;
+    // Not before: the click of a press that only slipped is the pressed button's.
+    captureGutterPointer();
     markGutterDragMoved();
     gutterDragHead = head;
     paintRemovalDrag(removalDrag, { from: Math.min(head, line), to: Math.max(head, line) });
     return;
   }
 
+  captureGutterPointer();
   markGutterDragMoved();
 
   if (typeof document !== "undefined" && typeof document.elementFromPoint === "function") {

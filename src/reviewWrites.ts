@@ -757,16 +757,20 @@ const clearingMarks = (
   return { marks: added, removedLines: gone.length + picked.length, lookedAt: undone.size };
 };
 
+const unreadRemovals = (): Error =>
+  new Error("could not read the lines removed since the review; nothing written");
+
+const lineKey = (it: Item): string => `${it.mark.newBlob}\x1f${String(it.line)}`;
+
 /**
- * The reviewed lines of the removals that belong to one of `lines`, the changed lines a write
- * unmarks, by the blob they were read in.
+ * The reviewed lines (`lineKey`) of the removals that belong to one of `lines`, the changed lines
+ * a write unmarks: in each version they were reviewed in.
  */
 const reviewedBeside = (
   removals: readonly RemovalRun[],
   lines: readonly marks.SideChange[],
-): Map<string, number[]> => {
-  const byBlob = new Map<string, number[]>();
-  for (const { item, evidence } of removals) {
+): string[] =>
+  removals.flatMap(({ item, evidence }) => {
     const belongs =
       item.kind === "removed" &&
       item.placements.some(({ owner }) =>
@@ -775,15 +779,36 @@ const reviewedBeside = (
             owner?.side === ch.side && !ch.on && owner.line >= ch.start && owner.line <= ch.end,
         ),
       );
-    if (!belongs) continue;
-    for (const { line: it, standing } of evidence) {
-      if (standing) continue;
-      const at = byBlob.get(it.mark.newBlob);
-      if (at) at.push(it.line);
-      else byBlob.set(it.mark.newBlob, [it.line]);
+    if (!belongs) return [];
+    return evidence.flatMap(({ reviews, standing }) => (standing ? [] : reviews.map(lineKey)));
+  });
+
+/**
+ * `records` without what they say of the removed `lines` (`lineKey`), by file. A line's review is
+ * whichever record the signal reads it from: a line map, an equal line beside it or another version
+ * can stand between the two. So the signal is asked, until it names no more.
+ */
+const withoutRemovalsOf = async (
+  session: Session,
+  records: Mark[],
+  lines: ReadonlyMap<string, ReadonlySet<string>>,
+): Promise<Mark[]> => {
+  let kept = records;
+  for (;;) {
+    const found = await removalsOf(session, kept, new Set(lines.keys()));
+    if (!found) throw unreadRemovals();
+    const cuts = new Map<Mark, number[]>();
+    for (const [id, { clearedBy }] of found) {
+      for (const [it, { mark, line }] of clearedBy) {
+        if (!lines.get(id)?.has(lineKey(it))) continue;
+        const cut = cuts.get(mark);
+        if (cut) cut.push(line);
+        else cuts.set(mark, [line]);
+      }
     }
+    if (cuts.size === 0) return kept;
+    kept = marks.withoutOldLines(kept, cuts);
   }
-  return byBlob;
 };
 
 /** A write drafted against one revision of the records, not yet published. */
@@ -1176,6 +1201,9 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       ),
     );
     const unmarkedRuns = await removalsOf(session, state.marks, unmarkedIn);
+    if (!unmarkedRuns) throw unreadRemovals();
+    /** The removed lines to bring back, by file. */
+    const broughtBack = new Map<string, Set<string>>();
 
     // The records are rewritten on a draft, and replace the state's in one
     // synchronous step once every git read is done: a read that runs while
@@ -1201,25 +1229,15 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         },
         session,
       );
-      // A reviewed removal is a deletion reviewed between two versions of the file: unmarked as
-      // one, whichever view or gesture reviewed it.
-      const found = unmarkedRuns?.get(ep.target.incarnation ?? "");
-      for (const [blob, lines] of reviewedBeside(found?.runs ?? [], ep.sideChanges)) {
-        await marks.updateMarksForBlobPair(
-          draft,
-          {
-            oldBlob: blob,
-            newBlob: ep.newBlob,
-            changes: runs(lines).map(([start, end]) => ({ side: "LEFT", start, end, on: false })),
-            markedAt: revs.head,
-            path: ep.path,
-            context,
-            target: ep.target,
-            identityAt: ep.identityAt,
-          },
-          session,
-        );
-      }
+      const { incarnation } = ep.target;
+      const found = incarnation === null ? undefined : unmarkedRuns.get(incarnation);
+      if (incarnation === null || !found) continue;
+      const lines = broughtBack.get(incarnation) ?? new Set();
+      broughtBack.set(incarnation, lines);
+      for (const line of reviewedBeside(found.runs, ep.sideChanges)) lines.add(line);
+    }
+    if (broughtBack.size > 0) {
+      draft.marks = await withoutRemovalsOf(session, draft.marks, broughtBack);
     }
     if (forgotten.length > 0) {
       const relatesToForgotten = (record: {

@@ -1365,13 +1365,33 @@ describe("ticking", () => {
     const ten = removal("ten", 10, above(11), { left: 8, done: [[1, 2]] });
     const gutter = (line: number): HTMLElement =>
       removedGutter(pane.querySelectorAll<HTMLTableRowElement>("tr[data-removed-line]")[line - 1]!);
-    const drag = async (from: number, to: number): Promise<void> => {
-      fireEvent.pointerDown(gutter(from), { button: 0, pointerId: 1 });
-      document.elementFromPoint = () => gutter(to);
+    /** Presses `element`, moves over line `to` and releases there, and clicks as a browser does. */
+    const pressAndRelease = async (element: HTMLElement, to: number): Promise<void> => {
+      const capture = vi.fn();
+      // jsdom has none.
+      HTMLElement.prototype.setPointerCapture = capture;
+      fireEvent.pointerDown(element, { button: 0, pointerId: 1 });
+      const over = gutter(to).contains(element) ? element : gutter(to);
+      document.elementFromPoint = () => over;
       fireEvent.pointerMove(window, { pointerId: 1 });
       fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
-      // The browser's click goes to the cell the drag started on.
-      await click(gutter(from));
+      // A click goes to what captured the pointer; else to what holds both ends of the press.
+      const [captured] = capture.mock.contexts;
+      const target = captured instanceof HTMLElement ? captured : over === element ? element : null;
+      Reflect.deleteProperty(HTMLElement.prototype, "setPointerCapture");
+      if (target) await click(target);
+      else await frames(6);
+    };
+    const drag = (from: number, to: number): Promise<void> => pressAndRelease(gutter(from), to);
+    /** The signal read again under the same revisions, with other lines in the removal. */
+    const regroup = async (): Promise<void> => {
+      act(() => {
+        queryClient.setQueryData(
+          sessionKey(fixtureRef),
+          sessionWith([{ ...ten, version: "regrouped" }]),
+        );
+      });
+      await frames(4);
     };
     const selected = (): number[] =>
       [...pane.querySelectorAll("tr[data-removed-line]")].flatMap((row, index) =>
@@ -1422,13 +1442,7 @@ describe("ticking", () => {
         return within(gutter(line)).getByRole("button");
       };
       const press = async (line: number, to = line): Promise<void> => {
-        const button = await check(line);
-        fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
-        document.elementFromPoint = () => gutter(to);
-        fireEvent.pointerMove(window, { pointerId: 1 });
-        fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
-        // A drag's click goes to the cell that captured the pointer.
-        await click(to === line ? button : gutter(line));
+        await pressAndRelease(await check(line), to);
       };
 
       it("reviews that line, which a one-line removal has too", async () => {
@@ -1514,6 +1528,48 @@ describe("ticking", () => {
       await frames(2);
       expect(selected()).toEqual([]);
       expect(writes).toEqual([]);
+    });
+
+    it("nor does one that ends on the same removal with other lines", async () => {
+      fireEvent.pointerDown(gutter(4), { button: 0, pointerId: 1 });
+      document.elementFromPoint = () => gutter(6);
+      fireEvent.pointerMove(window, { pointerId: 1 });
+      await regroup();
+      fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
+      await frames(2);
+      expect(selected()).toEqual([]);
+      expect(useUi.getState().lineSelection).toBeNull();
+    });
+
+    it("lines selected before it got others are not marked: they may be different ones", async () => {
+      await drag(4, 6);
+      await regroup();
+      expect(selected()).toEqual([]);
+      await shortcut();
+      expect(writes).toEqual([]);
+      expect(useUi.getState().toast?.message).toBe(LOST);
+    });
+
+    it("offers no comment on a line that a push replaced since", async () => {
+      await click(gutter(4));
+      act(() => runLineComment());
+      const { action } = useUi.getState().toast!;
+      act(() => {
+        for (const hidden of [true, false]) {
+          queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", PATH, 3, hidden), {
+            ...DIFF,
+            revs: { ...DIFF.revs, right: "pushed-sha" },
+          });
+        }
+        queryClient.setQueryData(sessionKey(fixtureRef), {
+          ...sessionWith([ten]),
+          head: "pushed-sha",
+        });
+      });
+      await frames(4);
+      act(() => action!.run());
+      expect(useUi.getState().composer).toBeNull();
+      expect(useUi.getState().toast?.message).toBe(LOST);
     });
 
     it("takes no note, and a comment only on the line beside it", async () => {

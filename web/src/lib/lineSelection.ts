@@ -16,11 +16,21 @@ export interface LineSelection {
   /** Where it currently ends (drag position / shift-click). */
   head: number;
   /**
-   * The id of a removal (`lib/removals.ts`): `anchor` and `head` are then lines of it, and
-   * `side` says nothing. Such a selection is only ever marked reviewed.
+   * A removal (`lib/removals.ts`): `anchor` and `head` are then lines of it, and `side` says
+   * nothing. Such a selection is only ever marked reviewed.
    */
-  removal?: string;
+  removal?: RemovalRef;
 }
+
+/** A removal as its rows showed it: under another `version` its lines may be others. */
+export interface RemovalRef {
+  id: string;
+  version: string;
+}
+
+/** Whether `x` is the removal `y`, with the same lines. */
+export const isSameRemoval = (x: RemovalRef | undefined, y: RemovalRef): boolean =>
+  x?.id === y.id && x.version === y.version;
 
 /** `selection` if it is of the diff's own lines, which can take a comment. */
 export const codeSelection = (selection: LineSelection | null): LineSelection | null =>
@@ -52,12 +62,12 @@ export const extendSelection = (
 export const extendRemovedSelection = (
   selection: LineSelection | null,
   path: string,
-  removal: string,
+  { id, version }: RemovalRef,
   line: number,
 ): LineSelection =>
-  selection?.removal === removal
+  selection && isSameRemoval(selection.removal, { id, version })
     ? { ...selection, head: line }
-    : { path, side: "RIGHT", anchor: line, head: line, removal };
+    : { path, side: "RIGHT", anchor: line, head: line, removal: { id, version } };
 
 /**
  * `selection` of code lines, by the keys (`SIDE:n`) they go by now: null when one is gone, or
@@ -104,10 +114,10 @@ export const inSelection = (
 /** Whether `line` of a removal falls inside the selection. */
 export const inRemovedSelection = (
   selection: LineSelection | null,
-  removal: string,
+  removal: RemovalRef,
   line: number,
 ): boolean => {
-  if (selection?.removal !== removal) return false;
+  if (!selection || !isSameRemoval(selection.removal, removal)) return false;
   const { start, end } = selectionBounds(selection);
   return line >= start && line <= end;
 };
