@@ -552,7 +552,7 @@ export const planCarryOver = async (
    * the blob line map onto one of the file's changed lines, plus the keys of
    * every line the mark covered and of every line kept. The changed lines
    * are the real set: the hidden set lies inside it (design 2026-12-09 §7).
-   * "stranded" when git could not compare the versions.
+   * "stranded" when git could not compare the versions, or the clone lacks one.
    */
   const project = async (
     record: Mark,
@@ -581,7 +581,7 @@ export const planCarryOver = async (
         kept.push(`${tag}:${from}:${line}`);
       };
       const lineMap = await lineMaps.of(from, to, path);
-      if (lineMap.unread) isRead = false;
+      if (lineMap.unread || lineMap.missing) isRead = false;
       if (lineMap.status === "same") {
         for (let line = range[0]; line <= range[1]; line++) keep(line, line);
       } else if (lineMap.status === "mapped") {

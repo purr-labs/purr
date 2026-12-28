@@ -5,7 +5,14 @@ import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { coverageCounts, readCoverage, scopeCoverage, type FileCoverage } from "../src/coverage.ts";
-import { mapLine, mapRange, projectMarks, scopeDiffFiles, scopeKeyOf } from "../src/marks.ts";
+import {
+  lineMapReader,
+  mapLine,
+  mapRange,
+  projectMarks,
+  scopeDiffFiles,
+  scopeKeyOf,
+} from "../src/marks.ts";
 import { blobAt, commitFile, initRepo, sessionFor } from "./helpers/prServer.ts";
 import { flakyCatFile, flakyLineMap } from "./helpers/flakyGit.ts";
 import { load, type ReviewState } from "../src/state.ts";
@@ -77,6 +84,21 @@ void test("coverage read while git could not compare two versions is read again"
   gits.heal();
   assert.deepEqual(await covered(), [2, 3, 4, 5]);
   assert.equal((await scopeCoverage(session, "head", "shown")).get("a.ts")?.covered, 4);
+});
+
+void test("one read answers alike for a pair, though another read has compared it since", async (t) => {
+  const root = initRepo(t, "purr-cov-reader-");
+  const a = commitFile(root, "a.ts", "a\n", "base");
+  const b = commitFile(root, "a.ts", "a\nb\n", "c1");
+  const session = sessionFor(root, [a.oid, b.oid], empty());
+  const gits = flakyLineMap(t);
+  gits.fail();
+  const early = lineMapReader(session);
+  assert.equal((await early.of(a.blob, b.blob, "a.ts")).unread, true);
+  gits.heal();
+  assert.equal((await lineMapReader(session).of(a.blob, b.blob, "a.ts")).status, "mapped");
+  assert.equal((await early.of(a.blob, b.blob, "a.ts")).unread, true);
+  assert.equal(early.isComplete(), false);
 });
 
 void test("a reviewed version that is not in the clone any more is not asked for again", async (t) => {

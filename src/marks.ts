@@ -797,13 +797,14 @@ export const lineMapReader = (
   const unread = new Map<string, git.BlobLineMap>();
   return {
     of: (from, to, path) => {
-      const held = peekBlobLineMap(session, from, to, path);
-      if (held) return held;
-      const key = `${from}\x1f${to}\x1f${path ?? ""}`;
+      const key = (): string => `${from}\x1f${to}\x1f${path ?? ""}`;
+      // Before the session's: another read may have compared the pair since.
+      const failed = unread.size > 0 ? unread.get(key()) : undefined;
       return (
-        unread.get(key) ??
+        failed ??
+        peekBlobLineMap(session, from, to, path) ??
         getBlobLineMap(session, from, to, path).then((map) => {
-          if (map.unread) unread.set(key, map);
+          if (map.unread) unread.set(key(), map);
           return map;
         })
       );

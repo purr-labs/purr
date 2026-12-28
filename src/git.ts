@@ -2941,12 +2941,12 @@ const lineMapFromBlobDiff = (text: string, forcedText: boolean): LineMapPayload 
  * closed on any remaining "no hunks" output rather than mapping every line to
  * itself.
  */
-/**
- * A line map of two blobs, which says when it is `absent` because git gave no answer (a version
- * missing from the clone is one).
- */
+/** A line map of two blobs, which says why it is `absent` when it is not the blobs' own doing. */
 export interface BlobLineMap extends LineMapPayload {
+  /** git gave no answer: asked again, it may. */
   unread?: true;
+  /** The clone does not have both blobs: asking again changes nothing until it is fetched into. */
+  missing?: true;
 }
 
 /** Whether git says that the clone lacks one of `oids`; false when it cannot say. */
@@ -2976,9 +2976,9 @@ export const lineMapBlobs = async (
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
   const text = await gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)));
   if (text === null) {
-    // A version the clone does not have is an answer: asking again gives no other.
-    const isGone = await areAnyGone([fromBlob, toBlob], dir);
-    return { status: "absent", hunks: [], ...(isGone ? {} : { unread: true as const }) };
+    return (await areAnyGone([fromBlob, toBlob], dir))
+      ? { status: "absent", hunks: [], missing: true }
+      : { status: "absent", hunks: [], unread: true };
   }
   return lineMapFromBlobDiff(text, forcedText);
 };

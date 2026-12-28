@@ -7,6 +7,8 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { renameSync } from "node:fs";
+import { join } from "node:path";
 import type { Mark } from "@purr/api-types";
 import {
   matchByIdentity,
@@ -17,6 +19,7 @@ import {
   type CarryOverEnv,
 } from "../src/carryOver.ts";
 import * as git from "../src/git.ts";
+import { advanceHistoryGeneration } from "../src/historyGeneration.ts";
 import * as marks from "../src/marks.ts";
 
 import { commitShapes, summary, type Session } from "../src/review.ts";
@@ -715,6 +718,24 @@ void test("reviewed lines whose versions git could not compare stay stranded, an
   assert.equal(plan.incomplete, true);
   assert.deepEqual(markOn(next, "a.ts"), stranded, "left stranded");
   gits.heal();
+  await carry(next);
+  assert.deepEqual(await covered(next, "head", "a.ts"), [7, 8]);
+});
+
+void test("reviewed lines whose version the clone lacks stay stranded, and are carried once it is back", async (t) => {
+  const { next } = await rebasedOntoChange(t, "purr-carry-gone-blob-");
+  const stranded = markOn(next, "a.ts");
+  const blob = join(
+    next.dir,
+    ".git/objects",
+    stranded.newBlob.slice(0, 2),
+    stranded.newBlob.slice(2),
+  );
+  renameSync(blob, `${blob}.gone`);
+  await carry(next);
+  assert.deepEqual(markOn(next, "a.ts"), stranded, "left stranded");
+  renameSync(`${blob}.gone`, blob);
+  advanceHistoryGeneration(next);
   await carry(next);
   assert.deepEqual(await covered(next, "head", "a.ts"), [7, 8]);
 });
