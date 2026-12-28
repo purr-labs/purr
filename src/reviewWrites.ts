@@ -51,7 +51,13 @@ import {
   type RelatableRecord,
   type RelationTarget,
 } from "./incarnations.ts";
-import { ensureSignalScopes, removalsOf, type FileRuns, type Item } from "./changedSinceReview.ts";
+import {
+  allRemovalsOf,
+  ensureSignalScopes,
+  removalsOf,
+  type FileRuns,
+  type Item,
+} from "./changedSinceReview.ts";
 import type { RemovalRun } from "./removalItems.ts";
 import * as marks from "./marks.ts";
 import type { DiffFileInput, ScopeArg, SideChange } from "./marks.ts";
@@ -795,7 +801,7 @@ const withoutRemovalsOf = async (
 ): Promise<Mark[]> => {
   let kept = records;
   for (;;) {
-    const found = await removalsOf(session, kept, new Set(lines.keys()));
+    const found = await allRemovalsOf(session, kept, new Set(lines.keys()));
     if (!found) throw unreadRemovals();
     const cuts = new Map<Mark, number[]>();
     for (const [id, { clearedBy }] of found) {
@@ -1200,7 +1206,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         write.withRemovals && incarnation !== null ? [incarnation] : [],
       ),
     );
-    const unmarkedRuns = await removalsOf(session, state.marks, unmarkedIn);
+    const unmarkedRuns = await allRemovalsOf(session, state.marks, unmarkedIn);
     if (!unmarkedRuns) throw unreadRemovals();
     /** The removed lines to bring back, by file. */
     const broughtBack = new Map<string, Set<string>>();

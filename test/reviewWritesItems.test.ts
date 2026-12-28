@@ -13,6 +13,7 @@ import { stackDepth, undoTop } from "../src/reviewUndo.ts";
 import { reviewKey, type ReviewWrite, type ReviewWriteResult } from "../src/reviewWrites.ts";
 import { BadRequest } from "../src/scope.ts";
 import { asMarkBatchBody } from "../src/writeBodies.ts";
+import { flakyBlobRead, flakyLineMap } from "./helpers/flakyGit.ts";
 import { git, resolve, setup, signalOf } from "./helpers/sinceReview.ts";
 
 interface Shown {
@@ -208,6 +209,33 @@ void test("a removal comes back when an equal line beside it was reviewed as rem
   assert.deepEqual((await shownOf(s)).items, []);
   await untick(s, [{ side: "RIGHT", start: 2, end: 2 }]);
   assert.deepEqual((await shownOf(s)).items, shown.items);
+});
+
+void test("unmarking a hunk writes nothing while git cannot read what was removed", async (t) => {
+  for (const [fail, name] of [
+    [flakyBlobRead, "a version"],
+    [flakyLineMap, "how two versions differ"],
+  ] as const) {
+    const { pr, s } = await pushed(t, `untick-${String(name.length)}`, {
+      base: text("1", "2"),
+      reviewed: text("1", "gone", "2"),
+      head: text("1", "new", "2"),
+    });
+    const shown = await shownOf(s);
+    await write(s, [named(shown)], {
+      changes: [{ path: "f", side: "RIGHT", start: 2, end: 2, on: true }],
+    });
+    const { marks } = pr.state;
+    // As after a restart: nothing git said is held.
+    const again = (): Session => pr.at([s.base, ...s.pr.commits.map(({ oid }) => oid)]);
+    const gits = fail(t);
+    gits.fail();
+    await assert.rejects(untick(again(), [{ side: "RIGHT", start: 2, end: 2 }]), name);
+    assert.deepEqual(pr.state.marks, marks);
+    gits.heal();
+    await untick(again(), [{ side: "RIGHT", start: 2, end: 2 }]);
+    assert.deepEqual((await shownOf(again())).items, shown.items);
+  }
 });
 
 void test("a removal reviewed in two versions comes back from both", async (t) => {

@@ -3263,6 +3263,12 @@ export const followReader = (
     };
   });
 
+/** Leaves the reader on no line of `path`: what they acted on there is not as they saw it. */
+export const loseFocusIn = (path: string): void =>
+  useUi.setState((state) =>
+    state.path === path ? { focusLine: null, lineSelection: null, lostFocusIn: path } : state,
+  );
+
 /** `focusOn` by a row's key, which may be a removal's (`lib/removals.ts`). */
 export const focusOnRow = (key: string, path?: string, panelId?: string): void =>
   useUi.setState((state) => focusedOn(state, key, path, panelId));

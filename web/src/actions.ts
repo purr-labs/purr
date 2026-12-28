@@ -380,6 +380,7 @@ import {
   setInboxReplyOpen,
   openArtifact,
   openReviewDrawer,
+  loseFocusIn,
   selectRemovedLine,
   setInspectorTab,
   showsRemovals,
@@ -5174,6 +5175,15 @@ export const setSpotReviewed = async (
   if (model) await writeOn(model, [], spotWrites([spot]));
 };
 
+/** What the reader was on is not there to act on any more. */
+export const toastLostPlace = (): void => toast("What you were on has changed. Click a line first");
+
+/** Refuses a gesture over lines of `path` that are others by now: nor is the reader on any line there. */
+const refuseLostPlace = (path: string): void => {
+  loseFocusIn(path);
+  toastLostPlace();
+};
+
 /**
  * Reviews lines `from` to `to` of a removal in `path`'s displayed table. `item` is the removal as
  * its rows showed it: the server refuses the write if its lines are others by now. `pinned` as in
@@ -5188,7 +5198,8 @@ export const setRemovedLinesReviewed = async (
 ): Promise<void> => {
   flushActiveDrafts();
   const model = displayedModel(panelId, path);
-  if (!model || !isPinnedTo(model, pinned)) return;
+  if (!model) return;
+  if (!isPinnedTo(model, pinned)) return refuseLostPlace(path);
   await writeOn(model, [], partWrites(fileId, item, start, end));
 };
 
@@ -5204,15 +5215,18 @@ export const selectRemovedRange = (
   pinned?: { left: string; right: string },
 ): void => {
   const model = displayedModel(panelId, path);
-  if (!model || !isPinnedTo(model, pinned)) return;
   const key = removedLineKey(removal.id, place, head);
-  const spot = spotOfKey(model.removals ?? NO_REMOVALS, key);
-  if (!spot?.removals.some(({ item }) => isSameRemoval(item, removal))) return;
+  const spot = model && spotOfKey(model.removals ?? NO_REMOVALS, key);
+  if (
+    !model ||
+    !isPinnedTo(model, pinned) ||
+    !spot?.removals.some(({ item }) => isSameRemoval(item, removal))
+  ) {
+    refuseLostPlace(path);
+    return;
+  }
   selectRemovedLine(path, { key, removal, line: head }, line, panelId);
 };
-
-/** What the reader was on is not there to act on any more. */
-export const toastLostPlace = (): void => toast("What you were on has changed. Click a line first");
 
 /**
  * The line shown nearest to the removal whose row is `key`: what a comment about it can go on.

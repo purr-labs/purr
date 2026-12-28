@@ -1527,7 +1527,10 @@ describe("ticking", () => {
       fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
       await frames(2);
       expect(selected()).toEqual([]);
+      // Nor is what was in focus before it what the reader now means.
+      await shortcut();
       expect(writes).toEqual([]);
+      expect(useUi.getState().toast?.message).toBe(LOST);
     });
 
     it("nor does one that ends on the same removal with other lines", async () => {
@@ -1538,7 +1541,9 @@ describe("ticking", () => {
       fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
       await frames(2);
       expect(selected()).toEqual([]);
-      expect(useUi.getState().lineSelection).toBeNull();
+      await shortcut();
+      expect(writes).toEqual([]);
+      expect(useUi.getState().toast?.message).toBe(LOST);
     });
 
     it("lines selected before it got others are not marked: they may be different ones", async () => {

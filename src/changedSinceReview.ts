@@ -79,9 +79,18 @@ const NONE: ChangedSinceReview = { entries: [], outstanding: new Map(), renamed:
 interface Computed {
   signal: ChangedSinceReview;
   complete: boolean;
+  /** Pairs of versions git gave no line map for: it could not, or one of them is not text. */
+  unmapped: readonly [from: string, to: string][];
   /** Per incarnation asked for (`only`), its items, the reviewed ones included, and its blob at head. */
   runs: Map<string, FileRuns>;
 }
+
+const NOTHING_FOUND: Computed = {
+  signal: NONE,
+  complete: true,
+  unmapped: [],
+  runs: new Map(),
+};
 
 /** One file's items at head, those that were reviewed since included. */
 export interface FileRuns {
@@ -580,7 +589,7 @@ const compute = async (
   only?: ReadonlySet<string>,
 ): Promise<Computed | null> => {
   const { dir, base, head } = session;
-  if (!dir) return { signal: NONE, complete: true, runs: new Map() };
+  if (!dir) return NOTHING_FOUND;
   const rankOf = new Map((session.pr.commits ?? []).map((c, i) => [c.oid, i] as const));
   const isCandidate = (m: Mark): boolean => m.markedAt !== head && rankOf.has(m.markedAt);
   /** The commit the view `m` was made in starts from; null for the base. */
@@ -589,7 +598,7 @@ const compute = async (
     return view?.kind === "since" ? view.oid : view?.kind === "pair" ? view.before : null;
   };
   // Only a review from an earlier push of this PR can have lost lines to a later one.
-  if (!marks.some(isCandidate)) return { signal: NONE, complete: true, runs: new Map() };
+  if (!marks.some(isCandidate)) return NOTHING_FOUND;
   const inc = await sessionIncarnations(session);
   let complete = true;
 
@@ -607,7 +616,7 @@ const compute = async (
   const ids = [...byId]
     .filter(([id, list]) => list.some(isCandidate) && (only === undefined || only.has(id)))
     .map(([id]) => id);
-  if (ids.length === 0) return { signal: NONE, complete: true, runs: new Map() };
+  if (ids.length === 0) return NOTHING_FOUND;
   const commitParents = await parentMapOf(session);
   const isAncestor = ancestryBy((oid) => commitParents.get(oid)?.parents);
 
@@ -731,6 +740,9 @@ const compute = async (
         cache.set(from, byFrom);
       }
       byFrom.set(to, map);
+      if (map.status === "absent" && from !== ABSENT_BLOB && to !== ABSENT_BLOB) {
+        unmapped.push([from, to]);
+      }
       return map;
     };
     const now = (from: string, to: string): LineMapPayload | undefined => {
@@ -744,6 +756,7 @@ const compute = async (
     return { now, get };
   };
 
+  const unmapped: [string, string][] = [];
   const lineCache = changedSinceReviewCachesOf(review.sessionScopeOf(session)).blobLinesCache;
   const failed = new Set<string>();
   /** A blob's lines, or null when git cannot read it. */
@@ -968,12 +981,12 @@ const compute = async (
       }
       // Undone: a reviewed deletion head brings back.
       if (m.oldRange && m.oldBlob !== ABSENT_BLOB) {
-        let unmapped: [number, number][] = [];
+        let lost: [number, number][] = [];
         if (H === m.newBlob) {
           // Head is the reviewed post-image, so every reviewed deletion
           // stands; a line map from the old side might realign a run of
           // identical lines and read one of them back.
-          unmapped = [[m.oldRange[0], m.oldRange[1]]];
+          lost = [[m.oldRange[0], m.oldRange[1]]];
         } else {
           const map = maps.now(m.oldBlob, H) ?? (await maps.get(m.oldBlob, H));
           if (map.status !== "absent") {
@@ -989,11 +1002,11 @@ const compute = async (
               const { now, sure } = asked[i]!;
               if (now.length > 0) items.push({ kind: "undone", mark: m, rank, line, now, sure });
             }
-            unmapped = unmappedIntervals(map.hunks, m.oldRange);
+            lost = unmappedIntervals(map.hunks, m.oldRange);
           }
         }
-        if (unmapped.length > 0 && H !== ABSENT_BLOB && basePathOf(id) !== null) {
-          rewrites.push({ mark: m, rank, lines: unmapped, reviewedBase: null, reviewedPath: null });
+        if (lost.length > 0 && H !== ABSENT_BLOB && basePathOf(id) !== null) {
+          rewrites.push({ mark: m, rank, lines: lost, reviewedBase: null, reviewedPath: null });
         }
       }
     }
@@ -1577,6 +1590,7 @@ const compute = async (
       renamed: new Set(),
     },
     complete,
+    unmapped,
     runs: runsById,
   };
 };
@@ -1595,6 +1609,26 @@ export const removalsOf = async (
   if (ids.size === 0) return new Map();
   const computed = await compute(session, marks, ids);
   return computed?.runs ?? null;
+};
+
+/**
+ * `removalsOf`, or null too when git could not read something it asks about: an item that is not
+ * there, or not reviewed, is then really so.
+ */
+export const allRemovalsOf = async (
+  session: Session,
+  marks: readonly Mark[],
+  ids: ReadonlySet<string>,
+): Promise<Map<string, FileRuns> | null> => {
+  if (ids.size === 0) return new Map();
+  const computed = await compute(session, marks, ids);
+  if (!computed?.complete) return null;
+  const isText = async (blob: string): Promise<boolean> =>
+    !(await git.blobContentOrNull(blob, session.dir))?.includes("\0");
+  for (const [from, to] of computed.unmapped) {
+    if ((await isText(from)) && (await isText(to))) return null;
+  }
+  return computed.runs;
 };
 
 /** Where a removed item's lines are read: a run of a blob, and a commit and path that hold it. */
