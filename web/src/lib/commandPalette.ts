@@ -18,6 +18,7 @@ import {
   undoLastReview,
 } from "../actions.ts";
 import { toggleChangedSymbolsMenu } from "../components/ChangedSymbolsMenu.tsx";
+import { isGoneKey } from "./gonePath.ts";
 import { openComposer } from "../components/DiffPane.tsx";
 import { actingChoicesOf, hasPendingWrites } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
@@ -310,7 +311,9 @@ export const runLineComment = (): void => {
   }
   if (parseRemovalKey(focusLine)) {
     if (path === null) return;
-    const beside = shownLineBeside(path, focusLine);
+    // Of a file All changes no longer has, no line can.
+    const isGone = isGoneKey(path);
+    const beside = isGone ? null : shownLineBeside(path, focusLine);
     toast(
       "Removed lines can't have comments",
       beside
@@ -319,7 +322,9 @@ export const runLineComment = (): void => {
             run: () =>
               beside.isShown() ? openComposer(beside.side, beside.line, path) : toastLostPlace(),
           }
-        : { label: "Comment on the file", run: () => openFileComposer(path) },
+        : isGone
+          ? undefined
+          : { label: "Comment on the file", run: () => openFileComposer(path) },
     );
     return;
   }

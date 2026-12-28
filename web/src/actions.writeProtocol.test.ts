@@ -9,6 +9,8 @@ import {
   addComment,
   addConversationComment,
   addFileComment,
+  batchSetMarks,
+  bulkSetReviewed,
   deleteComment,
   discardOutbox,
   discardReview,
@@ -54,11 +56,11 @@ const failed = (status: number, body: Record<string, unknown>): Answer => ({
 
 /** A fetch answered by the first route that answers, `emptyReview` otherwise; it records every call. */
 const stubFetch = (...routes: Route[]) => {
-  const calls: { url: string; method: string }[] = [];
+  const calls: { url: string; method: string; body?: BodyInit | null }[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string, init?: RequestInit) => {
-      calls.push({ url, method: init?.method ?? "GET" });
+      calls.push({ url, method: init?.method ?? "GET", body: init?.body });
       for (const route of routes) {
         const answer = route(url, init);
         if (answer) return Promise.resolve(answer);
@@ -69,7 +71,7 @@ const stubFetch = (...routes: Route[]) => {
   return calls;
 };
 
-const writesTo = (calls: { url: string; method: string }[], tail: string) =>
+const writesTo = <C extends { url: string; method: string }>(calls: C[], tail: string): C[] =>
   calls.filter(({ url, method }) => method !== "GET" && url.split("?")[0]!.endsWith(tail));
 
 const composerOnLine3 = { path: "src/widget.ts", side: "RIGHT" as const, line: 3 };
@@ -802,6 +804,39 @@ describe("review writes carry operation ids", () => {
     toast?.action?.run();
     await vi.waitFor(() => expect(writesTo(calls, "/reviewed")).toHaveLength(2));
   });
+
+  it.each<[string, string, () => Promise<unknown>]>([
+    ["file's", "/reviewed", () => setReviewed("src/widget.ts", true)],
+    ["folder's", "/reviewed/bulk", () => bulkSetReviewed(["src/widget.ts"], true)],
+    [
+      "line's",
+      "/marks/batch",
+      () => batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: true }]),
+    ],
+  ])(
+    "a %s check sent again is of what was on screen, whatever a push or the whitespace toggle changed",
+    async (_, tail, check) => {
+      const headFiles = [makeFile("src/widget.ts", { reviewed: false })];
+      const session = makeSession({ stamp: { epoch: 3, revision: 1 }, headFiles });
+      seedSession(queryClient, fixtureRef, session);
+      const calls = stubFetch((url, init) =>
+        init?.method === "POST" && url.includes(tail)
+          ? failed(409, { error: "moved", code: "owner_changed" })
+          : undefined,
+      );
+      await check();
+      const toast = useUi.getState().toast;
+      expect(toast?.action?.label).toBe("Send again");
+
+      seedSession(queryClient, fixtureRef, { ...session, base: "new-base", head: "pushed-sha" });
+      useUi.setState({ hideWhitespace: !useUi.getState().hideWhitespace });
+      toast?.action?.run();
+      await vi.waitFor(() => expect(writesTo(calls, tail)).toHaveLength(2));
+      const [first, again] = writesTo(calls, tail);
+      expect(first?.body).toContain("head-sha");
+      expect(again?.body).toBe(first?.body);
+    },
+  );
 });
 
 describe("a write to a PR with no epoch yet", () => {

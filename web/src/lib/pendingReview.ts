@@ -35,6 +35,8 @@ export type PendingChange =
   | {
       kind: "check";
       verdicts: ReadonlyMap<string, boolean>;
+      /** What is left of the files checked with them that All changes no longer lists. */
+      items?: readonly ItemWrite[];
       /** The whitespace setting it was made under: hidden, it is of the lines that showed then. */
       mode?: WhitespaceMode;
     }
@@ -451,6 +453,7 @@ const withItemsReviewed = (
 ): SessionWithRanges => {
   /** By path at head: the lines reviewed, and whether something else about the file stands. */
   const reviewed = new Map<string, { lines: number; stands: boolean }>();
+  let isChanged = false;
   const changedSinceReview = session.summary.changedSinceReview.flatMap((entry) => {
     const own = writes.filter(({ fileId }) => fileId === entry.fileId);
     const looked = linesLookedAt(entry.items, own);
@@ -464,13 +467,14 @@ const withItemsReviewed = (
     if (items.length === entry.items.length && items.every((item, i) => item === entry.items[i])) {
       return [entry];
     }
+    isChanged = true;
     const lines = leftIn(entry.items) - leftIn(items);
     const next = { ...entry, items, lines: Math.max(0, entry.lines - lines) };
     const stands = next.lines > 0 || Boolean(entry.renamedFrom) || Boolean(entry.modeFrom);
     if (entry.headPath !== null) reviewed.set(entry.headPath, { lines, stands });
     return stands ? [next] : [];
   });
-  if (reviewed.size === 0) return session;
+  if (!isChanged) return session;
   const out = withScopeFiles(session, "head", (file) => {
     const of = reviewed.get(file.path);
     if (!of || !file.coverage) return null;
@@ -506,7 +510,10 @@ const withEntriesReviewed = (
   { change, scope }: PendingReview,
 ): SessionWithRanges => {
   if (change.kind === "lines" && change.items) return withItemsReviewed(session, change.items);
-  if (change.kind === "check" && scope === "head") return withoutChecked(session, change.verdicts);
+  if (change.kind === "check" && scope === "head") {
+    const left = withoutChecked(session, change.verdicts);
+    return change.items ? withItemsReviewed(left, change.items) : left;
+  }
   return session;
 };
 

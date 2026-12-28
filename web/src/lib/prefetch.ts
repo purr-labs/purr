@@ -9,6 +9,7 @@
 // spec's §4.
 import type { FileView } from "@purr/api-types";
 
+import { isGoneKey } from "./gonePath.ts";
 import { isGated } from "./largeDiff.ts";
 
 export interface PrefetchItem {
@@ -26,7 +27,8 @@ export const prefetchable = (
   file: Pick<FileView, "path" | "generated" | "additions" | "deletions">,
   loaded: ReadonlySet<string>,
 ): boolean => {
-  if (file.generated) return false;
+  // A gone file has nothing to fetch.
+  if (file.generated || isGoneKey(file.path)) return false;
   return !isGated(file, loaded);
 };
 

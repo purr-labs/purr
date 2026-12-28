@@ -1,4 +1,5 @@
 import type { DiffFile, DiffHunk, DiffLine, Side } from "@purr/api-types";
+import { isGoneKey } from "./gonePath.ts";
 
 import { diffBlock, type Segment, type WhitespaceMarks } from "./blockDiff.ts";
 
@@ -133,7 +134,7 @@ const IMAGE_EXTENSIONS = new Set([
  * Returns true if the file path has a supported image extension.
  */
 export const isImageFilename = (path: string | null | undefined): boolean => {
-  if (!path) return false;
+  if (!path || isGoneKey(path)) return false;
   const clean = path.split("?")[0]?.split("#")[0] ?? "";
   const dot = clean.lastIndexOf(".");
   if (dot === -1) return false;
@@ -144,7 +145,7 @@ export const isImageFilename = (path: string | null | undefined): boolean => {
  * Returns true if the file path has an SVG extension.
  */
 export const isSvgFilename = (path: string | null | undefined): boolean => {
-  if (!path) return false;
+  if (!path || isGoneKey(path)) return false;
   const clean = path.split("?")[0]?.split("#")[0] ?? "";
   const dot = clean.lastIndexOf(".");
   if (dot === -1) return false;
@@ -155,7 +156,7 @@ export const isSvgFilename = (path: string | null | undefined): boolean => {
  * Returns true if the file path has a Markdown extension (.md or .markdown, case-insensitive).
  */
 export const isMarkdownFilename = (path: string | null | undefined): boolean => {
-  if (!path) return false;
+  if (!path || isGoneKey(path)) return false;
   const clean = path.split("?")[0]?.split("#")[0] ?? "";
   const dot = clean.lastIndexOf(".");
   if (dot === -1) return false;
@@ -167,7 +168,7 @@ export const isMarkdownFilename = (path: string | null | undefined): boolean => 
  * Returns true if the file path has a standalone Mermaid extension (.mmd or .mermaid, case-insensitive).
  */
 export const isMermaidFilename = (path: string | null | undefined): boolean => {
-  if (!path) return false;
+  if (!path || isGoneKey(path)) return false;
   const clean = path.split("?")[0]?.split("#")[0] ?? "";
   const dot = clean.lastIndexOf(".");
   if (dot === -1) return false;

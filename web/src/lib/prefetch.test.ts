@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { goneKey } from "./gonePath.ts";
 import { createPrefetchQueue, prefetchable } from "./prefetch.ts";
 
 const setup = (batchSize = 2) => {
@@ -147,5 +148,12 @@ describe("prefetchable", () => {
     expect(
       prefetchable({ path: "big.ts", generated: false, additions: 6000, deletions: 0 }, loaded),
     ).toBe(true);
+  });
+
+  it("never a file All changes no longer has: the server does not know it", () => {
+    const path = goneKey({ fileId: "base:a.ts", path: "a.ts" });
+    expect(prefetchable({ path, generated: false, additions: 0, deletions: 2 }, new Set())).toBe(
+      false,
+    );
   });
 });

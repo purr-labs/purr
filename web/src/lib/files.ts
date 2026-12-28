@@ -9,6 +9,7 @@ import {
 } from "@purr/search-query";
 
 import { isSubsequence } from "./fuzzy.ts";
+import { shownPath } from "./gonePath.ts";
 import { isFetchedScope, rangeFilesOf, type SessionWithRanges } from "./scope.ts";
 
 export type { MatchSpan };
@@ -432,15 +433,16 @@ export const visibleFiles = (
   return sortFiles(
     files.filter((file) => {
       if (hideReviewed && file.reviewed && !pinnedPaths?.has(file.path)) return false;
-      return compiled.test(file.path);
+      return compiled.test(shownPath(file.path));
     }),
     sortMode,
     direction,
   );
 };
 
+/** The folder of a file, as the reader knows it (`shownPath`). */
 export const directoryOf = (path: string): string => {
-  const parts = path.split("/");
+  const parts = shownPath(path).split("/");
   return parts.length > 1 ? parts.slice(0, -1).join("/") : "";
 };
 

@@ -6,10 +6,12 @@ import {
   prApiPath,
   type AuthPayload,
   type BootPayload,
+  type ChangedSinceReviewEntry,
   type NotesPayload,
   type MergeBoxPayload,
   type PrRefPayload,
   type ReviewPayload,
+  type SessionPayload,
 } from "@purr/api-types";
 
 import { openInSplit, openPr } from "./actions.ts";
@@ -29,6 +31,8 @@ import {
   unchangedStatus,
 } from "./test/fixtures.tsx";
 import { resetDismissStackForTests } from "./lib/dismissStack.ts";
+import { displayedSession } from "./lib/displayedSession.ts";
+import { goneKey } from "./lib/gonePath.ts";
 import { parseHash } from "./lib/hash.ts";
 import { resolvePrKey } from "./queries/keys.ts";
 import { hashPrText } from "./queries/resolve.ts";
@@ -92,7 +96,8 @@ const renderApp = (
   mergeBox?: MergeBoxPayload,
   /** A cached auth answer (its web origin decides which pasted URLs are PRs here). */
   auth?: AuthPayload,
-): void => {
+  session: SessionPayload = makeSession(),
+): QueryClient => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
@@ -105,12 +110,12 @@ const renderApp = (
     ...boot,
   } satisfies BootPayload);
   client.setQueryData(recentPrsKey(), { prs: [] });
-  client.setQueryData(sessionKey(fixtureRef), makeSession());
+  client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
   if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(mergeBox));
   // The actions read the app-wide client; components render from the provider's.
   queryClient.setQueryData(reviewKey(fixtureRef), review);
-  queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  queryClient.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(sessionKey(otherRef), makeSession({ repo: "octo/widgets" }));
   client.setQueryData(reviewKey(otherRef), emptyReview);
   render(
@@ -118,6 +123,7 @@ const renderApp = (
       <App />
     </QueryClientProvider>,
   );
+  return client;
 };
 
 /**
@@ -901,6 +907,70 @@ describe("hash navigation", () => {
     changeHash("#pr=L1&file=nope.ts");
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(useUi.getState().path).toBe("src/widget.ts");
+  });
+
+  it("opens the link to a file All changes no longer has, at boot and after", async () => {
+    localStorage.clear();
+    const base = makeSession();
+    const gone: ChangedSinceReviewEntry = {
+      fileId: "base:docs/old.md",
+      path: "docs/old.md",
+      headPath: null,
+      status: "removed",
+      lines: 1,
+      groups: [],
+      items: [
+        {
+          id: "old",
+          version: "1",
+          kind: "removed",
+          count: 1,
+          left: 1,
+          done: [],
+          firstLine: "old",
+          placements: [
+            {
+              key: "RIGHT:1",
+              above: null,
+              headLine: 1,
+              owner: null,
+              look: [],
+              onChanged: false,
+              done: [],
+              left: 1,
+            },
+          ],
+        },
+      ],
+    };
+    const session = {
+      ...base,
+      summary: { ...base.summary, changedSinceReview: [gone] },
+    };
+    const key = goneKey(gone);
+    const link = `#pr=L1&file=${encodeURIComponent(key)}`;
+    history.replaceState(null, "", link);
+    resetUi({ pr: fixtureRef, booted: false });
+    renderApp({ initialPr: null }, undefined, undefined, undefined, session);
+    await waitFor(() => expect(useUi.getState().booted).toBe(true));
+    expect(useUi.getState().path).toBe(key);
+
+    changeHash("#pr=L1&file=README.md");
+    await waitFor(() => expect(useUi.getState().path).toBe("README.md"));
+    changeHash(link);
+    await waitFor(() => expect(useUi.getState().path).toBe(key));
+  });
+
+  it("says which session is drawn, which a push is ahead of until it is drawn too", async () => {
+    const client = renderApp({ initialPr: fixtureRef });
+    const headDrawn = () => displayedSession(fixtureRef)?.head;
+    const was = client.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+    await waitFor(() => expect(headDrawn()).toBe(was.head));
+    client.setQueryData(sessionKey(fixtureRef), { ...was, head: "pushed-sha" });
+    expect(headDrawn()).toBe(was.head);
+    await waitFor(() => expect(headDrawn()).toBe("pushed-sha"));
+    act(() => openPr(otherRef));
+    await waitFor(() => expect(headDrawn()).toBeUndefined());
   });
 
   it("follows a hash change to another file of a loaded range", async () => {

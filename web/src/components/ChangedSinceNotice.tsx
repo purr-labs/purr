@@ -20,6 +20,7 @@ import {
 import { css, sva } from "styled-system/css";
 import { carryOverLine } from "../lib/carryOver.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
+import { listedPath } from "../lib/goneFiles.ts";
 import { itemsText } from "../lib/removals.ts";
 import { parseScope, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { SNIPPET_CONTEXT, useMovedSinceReview, useScopeDiff, useSession } from "../queries.ts";
@@ -253,9 +254,7 @@ export const ChangedSinceNotice = (): ReactNode => {
   const open = visible && pr !== null && notice?.prKey === pr.locator;
   const only = notice?.only ?? null;
   const matching =
-    only === null
-      ? entries
-      : entries.filter((entry) => entry.headPath !== null && only.includes(entry.headPath));
+    only === null ? entries : entries.filter((entry) => only.includes(listedPath(entry)));
   // A filter none of whose files has an entry any more shows everything,
   // for the rest of this open (spec §3.1).
   const filtered = only !== null && matching.length > 0;
@@ -347,7 +346,7 @@ export const ChangedSinceNotice = (): ReactNode => {
                 <div role="list" className={classes.list}>
                   {shown.map((entry) => (
                     <SinceEntry
-                      key={entry.headPath ?? entry.path}
+                      key={entry.fileId}
                       entry={entry}
                       commits={session.commits}
                       witnesses={witnesses}
@@ -441,8 +440,8 @@ const SinceEntry = ({
         : plural(entry.lines, "line no longer stands", "lines no longer stand");
   const headPath = entry.headPath ?? entry.path;
   // The file's own diff shows all of it where it happened, so the panel only leads there.
-  const isSource = useUi((state) => showsSource(state, headPath));
-  const isShownInline = entry.items.length > 0 && entry.headPath !== null && isSource;
+  const isSource = useUi((state) => showsSource(state, listedPath(entry)));
+  const isShownInline = entry.items.length > 0 && isSource;
   const classes = sinceRecipe();
 
   return (

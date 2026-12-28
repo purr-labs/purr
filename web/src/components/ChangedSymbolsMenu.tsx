@@ -30,6 +30,7 @@ import { Popover } from "@/ui";
 
 import { jumpToSymbolLine } from "../actions.ts";
 import { isSplitClick } from "../lib/clicks.ts";
+import { isGoneKey } from "../lib/gonePath.ts";
 import { isMarkdownFilename, isMermaidFilename, isSvgFilename } from "../lib/diff.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { isSubsequence } from "../lib/fuzzy.ts";
@@ -547,6 +548,7 @@ export const ChangedSymbolsMenu = ({
 }: ChangedSymbolsMenuProps): ReactNode => {
   if (
     path === "" ||
+    isGoneKey(path) ||
     Boolean(file?.generated) ||
     isMarkdownFilename(path) ||
     isSvgFilename(path) ||

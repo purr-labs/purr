@@ -3,6 +3,7 @@ import { literalPathPattern, MAX_PATH_FILTER_LENGTH } from "@purr/search-query";
 
 import type { UiState } from "../store.ts";
 import { getFindSurface } from "./findSurfaces.ts";
+import { isGoneKey } from "./gonePath.ts";
 import { COMMIT_MAIN_PANEL_ID } from "./reviewModels.ts";
 import { viewSearchPath } from "./searchSheet.ts";
 import type { PanelMode, SearchToggles } from "./uiState.ts";
@@ -37,10 +38,11 @@ export type SearchTabs = Readonly<Record<string, SearchTab>>;
 
 /**
  * The Include that means the file or folder (`src/`) at `path` and nothing else; "" for none,
- * and for one whose pattern is too long, since a cut one would name another file.
+ * for one whose pattern is too long, since a cut one would name another file, and for one All
+ * changes no longer has: no file is there to search.
  */
 export const includeOf = (path: string | null): string => {
-  const pattern = path === null ? "" : literalPathPattern(path);
+  const pattern = path === null || isGoneKey(path) ? "" : literalPathPattern(path);
   return pattern.length > MAX_PATH_FILTER_LENGTH ? "" : pattern;
 };
 

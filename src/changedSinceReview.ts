@@ -714,6 +714,11 @@ const compute = async (
     const path = nowPath.get(id);
     return path == null ? ABSENT_BLOB : (readAtHead.get(path) ?? ABSENT_BLOB);
   };
+  /** The name a file has at head, or had in the last commit that has it. */
+  const lastPathOf = (id: string): string | null =>
+    [head, ...(session.pr.commits ?? []).map(({ oid }) => oid).toReversed()]
+      .map((rev) => inc.pathAt(rev, id))
+      .find((path) => path !== null) ?? null;
   /** The path a line map reads git attributes by: at head, else where it was reviewed. */
   const attrPath = (id: string): string | undefined =>
     nowPath.get(id) ?? byId.get(id)?.find((m) => m.path)?.path;
@@ -1565,9 +1570,14 @@ const compute = async (
         }
       }
     }
+    const pathNow = nowPath.get(id);
     entries.push({
-      path: groups[0]!.path,
+      // One All changes does not list goes by one name, whichever of its reviews still stands.
+      path: headPath === null ? (lastPathOf(id) ?? groups[0]!.path) : groups[0]!.path,
       headPath,
+      ...(headPath === null && pathNow != null && H !== ABSENT_BLOB
+        ? { atHead: { path: pathNow, blob: H } }
+        : {}),
       status: H === ABSENT_BLOB ? "removed" : "changed",
       lines: kept.length,
       groups,

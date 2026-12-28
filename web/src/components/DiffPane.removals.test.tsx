@@ -7,6 +7,7 @@ import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
+  ChangedSinceReviewEntry,
   DiffLine,
   DiffResponse,
   ItemWrite,
@@ -36,6 +37,7 @@ import {
   beginLineSelection,
   focusOn,
   focusOnRow,
+  openFileComposer,
   setActivePanelPath,
   toggleRemoval,
   toggleShowRemoved,
@@ -54,6 +56,7 @@ import {
 } from "../test/fixtures.tsx";
 import { openTakenLines, toggleCurrentHunkReviewed } from "../actions.ts";
 import { runLineComment, runLineNote } from "../lib/commandPalette.ts";
+import { goneKey, isGoneKey } from "../lib/gonePath.ts";
 import { resetPendingReview } from "../lib/pendingReview.ts";
 import { queryClient } from "../queryClient.ts";
 import { DiffPane } from "./DiffPane.tsx";
@@ -348,12 +351,14 @@ const open = async (
     diff = DIFF,
     panelId,
     path = PATH,
+    session = sessionWith(shown, path),
   }: {
     marks?: MarksPayload;
     on?: QueryClient;
     diff?: DiffResponse;
     panelId?: string;
     path?: string;
+    session?: SessionPayload;
   } = {},
 ): Promise<void> => {
   items = shown;
@@ -362,7 +367,6 @@ const open = async (
     new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-  const session = sessionWith(shown, path);
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
   client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
@@ -377,7 +381,7 @@ const open = async (
   client.setQueryData(marksKey(fixtureRef, "unbound", scope, "shown"), marks);
   client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, marks);
   client.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
-  for (const hidden of [true, false]) {
+  for (const hidden of isGoneKey(path) ? [] : [true, false]) {
     client.setQueryData(diffKey(fixtureRef, "unbound", scope, path, 3, hidden), diff);
   }
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
@@ -2003,3 +2007,132 @@ describe("ticking", () => {
     });
   });
 });
+
+describe.each(["unified", "split"] as const)(
+  "a file All changes has no more, in %s view",
+  (view) => {
+    const OLD = "docs/legacy.md";
+    const goneSession = (
+      left: RemovalItem[],
+      atHead?: ChangedSinceReviewEntry["atHead"],
+    ): SessionPayload => {
+      const base = sessionWith(left);
+      const [entry] = base.summary.changedSinceReview;
+      return {
+        ...base,
+        summary: {
+          ...base.summary,
+          changedSinceReview: entry
+            ? [
+                {
+                  ...entry,
+                  path: OLD,
+                  headPath: null,
+                  status: "removed",
+                  fileId: `base:${OLD}`,
+                  ...(atHead ? { atHead } : {}),
+                },
+              ]
+            : [],
+        },
+      };
+    };
+    const key = goneKey({ path: OLD, fileId: `base:${OLD}` });
+    const openGone = async (
+      left: RemovalItem[],
+      atHead?: ChangedSinceReviewEntry["atHead"],
+      on?: QueryClient,
+    ): Promise<void> => {
+      act(() => useUi.setState({ view, path: key }));
+      await open(left, "head", { path: key, session: goneSession(left, atHead), on });
+    };
+    /** Its key is the client's own: no server knows it. */
+    afterEach(() => {
+      const textOf = (part: unknown): string => (typeof part === "string" ? part : "");
+      const sent = vi
+        .mocked(fetch)
+        .mock.calls.map(
+          ([url, init]) => `${decodeURIComponent(textOf(url))} ${textOf(init?.body)}`,
+        );
+      expect(sent.filter((request) => request.includes("//gone/"))).toEqual([]);
+    });
+    const two = [removal("a", 2, above(1)), removal("b", 1, above(1, null, "LEFT"))];
+
+    it("shows what was in it, folded, and why it is not listed otherwise", async () => {
+      await openGone(two);
+      expect(
+        screen.getByText("This file was deleted, so All changes no longer has it."),
+      ).toBeTruthy();
+      expect(heads()).toHaveLength(2);
+      await click(headWith("a says"));
+      expect(removedLines()).toEqual(["a says 1", "a says 2"]);
+      expect(requests).toHaveLength(1);
+    });
+
+    it("says so when it is back to what the base has, with the lines around", async () => {
+      await openGone([removal("a", 2, above(12))], { path: OLD, blob: "b10b" });
+      expect(
+        screen.getByText(
+          "This file is back to what the base has, so All changes no longer has it.",
+        ),
+      ).toBeTruthy();
+      await click(heads()[0]!);
+      expect(removedLines()).toEqual(["a says 1", "a says 2"]);
+      expect(pane.textContent).toContain("L12");
+    });
+
+    it("is read as source, whatever its name", async () => {
+      act(() => useUi.setState({ markdownDiffMode: "rendered" }));
+      await openGone(two);
+      expect(heads()).toHaveLength(2);
+      expect(screen.queryByLabelText("Markdown diff view")).toBeNull();
+    });
+
+    it("says that nothing is left once its last lines are reviewed", async () => {
+      await openGone(two);
+      act(() => void client.setQueryData(sessionKey(fixtureRef), goneSession([])));
+      await frames(3);
+      expect(heads()).toHaveLength(0);
+      expect(screen.getByText("Nothing is left to review in this file.")).toBeTruthy();
+    });
+
+    it("says only that when it opens with nothing left", async () => {
+      await openGone([]);
+      expect(screen.getByText("Nothing is left to review in this file.")).toBeTruthy();
+      expect(screen.queryByText("No textual diff for this file")).toBeNull();
+    });
+
+    it("shows what Undo brings back to one opened with nothing left", async () => {
+      await openGone([]);
+      const back = [removal("a", 2, above(12))];
+      items = back;
+      const session = goneSession(back, { path: OLD, blob: "b10b" });
+      act(() => void client.setQueryData(sessionKey(fixtureRef), session));
+      await frames(3);
+      expect(screen.queryByText("Nothing is left to review in this file.")).toBeNull();
+      await click(heads()[0]!);
+      expect(removedLines()).toEqual(["a says 1", "a says 2"]);
+      expect(pane.textContent).toContain("L12");
+    });
+
+    it("takes no comment: there is no line of it to be on", async () => {
+      await openGone([removal("a", 2, above(12))], { path: OLD, blob: "b10b" }, queryClient);
+      const [spot] = heads();
+      // Nor is the line beside it, which other files offer instead.
+      await click(spot!);
+      expect(pane.textContent).toContain("L12");
+      act(() =>
+        useUi.setState({ focusLine: spot!.closest("tr")!.getAttribute("data-removal-key") }),
+      );
+      act(() => runLineComment());
+      expect(useUi.getState().toast).toMatchObject({
+        message: "Removed lines can't have comments",
+      });
+      expect(useUi.getState().toast?.action).toBeUndefined();
+      act(() => openFileComposer(key));
+      await frames(2);
+      expect(useUi.getState()).toMatchObject({ composer: null });
+      expect(screen.queryByRole("textbox")).toBeNull();
+    });
+  },
+);

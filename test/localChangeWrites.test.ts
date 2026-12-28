@@ -1531,6 +1531,16 @@ void test("local changes serve POST reviewed, reviewed/bulk, and review/undo wit
   assert.deepEqual(bulk.syncPaths, []);
   assert.equal(bulk.summary?.reviewed, 1);
   assert.ok((bulk.transactionId ?? "").length > 0);
+
+  // Items of the changed-since signal go with it: one nobody was shown refuses the write.
+  const unknown = await send(base, `${PATH}/reviewed/bulk?op=op-bulk-2&epoch=${epoch}`, "POST", {
+    paths: [],
+    items: [{ fileId: "f", id: "i", version: "v", done: [] }],
+    reviewed: true,
+    expectedHead: initial.head,
+    mode: "shown",
+  });
+  assert.equal(unknown.status, 400);
 });
 
 void test("after an unresolved reset, POST review/undo is refused with change_needs_recovery", async (t) => {

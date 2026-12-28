@@ -17,7 +17,10 @@ import {
   selectFile,
   switchScope,
 } from "./actions.ts";
-import { filesInScope, visibleFiles } from "./lib/files.ts";
+import { visibleFiles } from "./lib/files.ts";
+import { listedPath } from "./lib/goneFiles.ts";
+import { isGoneKey } from "./lib/gonePath.ts";
+import { filesListed } from "./lib/listedFiles.ts";
 import { isFetchedScope, parseScope, sessionHasCommit } from "./lib/scope.ts";
 import {
   commitStep,
@@ -138,11 +141,10 @@ const removalEntries = (scope: string): ReadonlyMap<string, ChangedSinceReviewEn
   const entries = scope === "head" ? getSessionNow()?.summary.changedSinceReview : undefined;
   const state = useUi.getState();
   return new Map(
-    entries?.flatMap((entry) =>
-      entry.headPath !== null && linesInDiff(entry) > 0 && showsSource(state, entry.headPath)
-        ? [[entry.headPath, entry] as const]
-        : [],
-    ),
+    entries?.flatMap((entry) => {
+      const path = listedPath(entry);
+      return linesInDiff(entry) > 0 && showsSource(state, path) ? [[path, entry] as const] : [];
+    }),
   );
 };
 
@@ -172,6 +174,7 @@ const toNavFile = (
     gated,
     outstanding: isElsewhere,
     hasRemovals,
+    isGone: isGoneKey(file.path),
     queued: queued.has(file.path),
   };
   // What was counted as done, but not of all the lines that show now.
@@ -836,7 +839,11 @@ const placeValid = async (place: Place): Promise<Validity> => {
   }
   const composed = getSessionNow();
   if (!composed) return "failed";
-  const files = visibleFiles(filesInScope(composed, place.scope), useUi.getState().filter, false);
+  const files = visibleFiles(
+    filesListed(useUi.getState(), composed, place.scope),
+    useUi.getState().filter,
+    false,
+  );
   return files.some((file) => file.path === place.path) ? "ok" : "gone-file";
 };
 
@@ -884,7 +891,7 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     view: now.view,
     markdownDiffMode: now.markdownDiffMode,
   };
-  const file = filesInScope(getSessionNow()!, place.scope).find((f) => f.path === place.path);
+  const file = filesListed(now, getSessionNow(), place.scope).find((f) => f.path === place.path);
   if (!file || (await readyFile(i, file)) === "failed") {
     return isCurrent(tx) ? "failed" : "cancelled";
   }

@@ -11,6 +11,7 @@
 
 import type { DiffFile, DiffHunk, FileView } from "@purr/api-types";
 import { fileInScope } from "./files.ts";
+import { isGoneKey } from "./gonePath.ts";
 import type { SessionWithRanges } from "./scope.ts";
 
 /**
@@ -37,12 +38,13 @@ export const collapseReason = (file: {
 /**
  * Whether `file`'s diff is behind its "Load diff" gate right now: it collapses
  * by default and has not been loaded this session. The one predicate the
- * single-file gate, the folder sections and find all use.
+ * single-file gate, the folder sections and find all use. Of a file All
+ * changes no longer has nothing is to load, however much was removed from it.
  */
 export const isGated = (
   file: { path: string; additions: number; deletions: number; generated: boolean },
   loaded: ReadonlySet<string>,
-): boolean => collapseReason(file) !== null && !loaded.has(file.path);
+): boolean => collapseReason(file) !== null && !loaded.has(file.path) && !isGoneKey(file.path);
 
 /**
  * `path`'s "Load diff" gate: its collapse reason, and whether it is collapsed now. The file is

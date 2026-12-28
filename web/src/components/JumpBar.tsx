@@ -15,8 +15,10 @@ import {
   toggleWrap,
   openFolderView,
 } from "../actions.ts";
-import { filesInScope } from "../lib/files.ts";
+import { directoryOf } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
+import { isGoneKey, shownPath } from "../lib/gonePath.ts";
+import { useListedFiles } from "../lib/listedFiles.ts";
 import { countsForReview } from "../lib/reviewProgress.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { cachedSession, fetchBulkDiff, prefetchFullDiff, useSession } from "../queries.ts";
@@ -435,6 +437,8 @@ export const JumpBar = (): ReactNode => {
 
   const [folderRef, folderTruncated] = useIsTruncated();
 
+  const files = useListedFiles(session, scope);
+
   if ((dir === null && !path) || !session) {
     return (
       <>
@@ -444,37 +448,34 @@ export const JumpBar = (): ReactNode => {
     );
   }
 
-  const files = filesInScope(session, scope);
   const file = files.find((entry) => entry.path === path) ?? null;
+
+  const name = path && shownPath(path);
+  // Listed only while it has lines to review and they show: its path is no file of the PR.
+  const isGone = path !== null && isGoneKey(path);
+  const hasReview = path !== null && dir === null && (file !== null || !isGone);
 
   // Folder label & sibling folders
   const currentFolder =
     dir !== null
       ? folderViewLabel(dir)
-      : path
-        ? path.includes("/")
-          ? path.slice(0, path.lastIndexOf("/"))
+      : name
+        ? name.includes("/")
+          ? name.slice(0, name.lastIndexOf("/"))
           : "/"
         : "/";
 
   const allFolders = Array.from(
-    new Set(
-      files
-        .map((f) => {
-          const slash = f.path.lastIndexOf("/");
-          return slash !== -1 ? f.path.slice(0, slash) : "";
-        })
-        .filter((d) => d !== ""),
-    ),
+    new Set(files.map((f) => directoryOf(f.path)).filter((d) => d !== "")),
   ).toSorted();
 
   const fileLabel =
     dir !== null
-      ? path
-        ? (path.split("/").pop() ?? path)
+      ? name
+        ? (name.split("/").pop() ?? name)
         : "All files"
-      : path
-        ? (path.split("/").pop() ?? path)
+      : name
+        ? (name.split("/").pop() ?? name)
         : "Select a file";
 
   const folderLabelText = currentFolder;
@@ -565,7 +566,7 @@ export const JumpBar = (): ReactNode => {
                 Boolean(file.oldPath) &&
                 file.oldPath !== file.path
                   ? `Renamed from ${file.oldPath} to ${file.path}`
-                  : (path ?? fileLabel)
+                  : (name ?? fileLabel)
               }
             >
               <FileIcon />
@@ -607,10 +608,10 @@ export const JumpBar = (): ReactNode => {
                         <span className={jbMenuCheckClass}>
                           {entry.path === path ? CHECK_MARK : null}
                         </span>
-                        <span>{entry.path.split("/").pop()}</span>
+                        <span>{shownPath(entry.path).split("/").pop()}</span>
                         <Spacer />
                         <Text size="small" tone="muted" mono>
-                          {entry.path}
+                          {shownPath(entry.path)}
                         </Text>
                       </Menu.Item>
                     ))}
@@ -634,6 +635,7 @@ export const JumpBar = (): ReactNode => {
 
         <div className={jbActionsClass}>
           {(() => {
+            if (isGone) return null;
             const historyOpen =
               blamePanelOpen && blameTarget?.line === null && blameTarget?.path === path;
             return (
@@ -739,7 +741,7 @@ export const JumpBar = (): ReactNode => {
               </button>
             </Tooltip>
           )}
-          {path && dir === null && (
+          {path && dir === null && !isGone && (
             <Tooltip content="Add a comment on the whole file">
               <button
                 type="button"
@@ -850,7 +852,7 @@ export const JumpBar = (): ReactNode => {
                 </button>
               </span>
             </Tooltip>
-            {path && dir === null && (
+            {hasReview && (
               <>
                 <SinceMarker path={path} outstanding={file?.coverage?.outstanding ?? 0} />
                 {file && !countsForReview(file) ? (
@@ -934,7 +936,7 @@ export const JumpBar = (): ReactNode => {
                         ))}
                       </Menu.RadioGroup>
                     </Menu.Group>
-                    {path && dir === null && (!file || countsForReview(file)) && (
+                    {hasReview && (!file || countsForReview(file)) && (
                       <>
                         <Menu.Separator />
                         <Menu.CheckboxItem

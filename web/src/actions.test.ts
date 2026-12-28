@@ -1,3 +1,4 @@
+import { displaySession } from "./lib/displayedSession.ts";
 import { fileFilter } from "./lib/files.ts";
 import { projectReview } from "./queries/reviewMutations.ts";
 import { projectChecks } from "./queries/checksMutations.ts";
@@ -22,6 +23,8 @@ import type {
   DiffLine,
   MarkBatchResponse,
   MarksPayload,
+  RemovalItem,
+  RemovalPlacement,
   SearchResult,
   UndoResult,
 } from "@purr/api-types";
@@ -41,6 +44,7 @@ import {
   cycleContext,
   bulkSetReviewed,
   batchSetMarks,
+  getSessionNow,
   markChangedSinceReviewed,
   markRenameReviewed,
   bumpReviewWriteGenForTests,
@@ -97,6 +101,8 @@ import {
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
 import { filesInScope } from "./lib/files.ts";
+import { goneKey } from "./lib/gonePath.ts";
+import { itemWrites } from "./lib/removals.ts";
 import { publishReviewModel } from "./lib/reviewModels.ts";
 import { effectiveCoverage, reviewWrite } from "./lib/reviewProgress.ts";
 import { seeEpoch } from "./lib/reviewOwners.ts";
@@ -3259,6 +3265,299 @@ describe("file checks apply the server's per-view updates", () => {
       seedSession(queryClient, fixtureRef, {
         ...sessionWithViews(),
         headFiles: [widget(), makeFile("src/other.ts", { additions: 2, deletions: 2 })],
+      });
+    });
+
+    describe("a file All changes has no more", () => {
+      const place = (line: number, left = 1): RemovalPlacement => ({
+        key: `RIGHT:${line}`,
+        above: null,
+        headLine: line,
+        owner: null,
+        look: [[line, line]],
+        onChanged: false,
+        done: [],
+        left,
+      });
+      const item = (id: string, over: Partial<RemovalItem>): RemovalItem => ({
+        id,
+        version: `${id}-v`,
+        kind: "removed",
+        count: 3,
+        left: 3,
+        done: [],
+        firstLine: id,
+        placements: [place(1, 3)],
+        ...over,
+      });
+      const legacy: ChangedSinceReviewEntry = {
+        fileId: "base:src/legacy.ts",
+        path: "src/legacy.ts",
+        headPath: null,
+        status: "removed",
+        lines: 3,
+        groups: [],
+        items: [
+          item("cut", { left: 2, done: [[1, 1]] }),
+          item("back", { kind: "back", count: 1, left: 1, placements: [place(4), place(9, 0)] }),
+        ],
+      };
+      const key = goneKey(legacy);
+      const items = [
+        { fileId: legacy.fileId, id: "cut", version: "cut-v", done: [[1, 1]] },
+        { fileId: legacy.fileId, id: "back", version: "back-v", done: [], at: "RIGHT:4" },
+      ];
+      const {
+        path: _path,
+        reviewed: _reviewed,
+        headChanged: _headChanged,
+        ...answer
+      } = checkResult("", true, "t1");
+      const gone = () => cachedSession()?.summary.changedSinceReview.map(({ path }) => path);
+      const bodies = (spy: ReturnType<typeof routedFetch>) =>
+        spy.mock.calls
+          .filter(([url]) => url.includes("/reviewed"))
+          .map(([url, init]) => [url.includes("/bulk") ? "bulk" : "one", jsonRecord(init)]);
+      let undisplay = (): void => {};
+      afterEach(() => undisplay());
+      let check: ReturnType<typeof held>;
+      let spy: ReturnType<typeof routedFetch>;
+      beforeEach(() => {
+        const base = sessionWithViews();
+        seedSession(queryClient, fixtureRef, {
+          ...base,
+          summary: { ...base.summary, changedSinceReview: [legacy] },
+          headFiles: [makeFile("src/a.ts"), makeFile("src/z.ts")],
+        });
+        check = held();
+        spy = routedFetch([
+          ["/reviewed", () => check.promise],
+          ["/session", () => failed("offline")],
+        ]);
+        vi.stubGlobal("fetch", spy);
+        resetUi({ scope: "head", path: key });
+      });
+
+      it("is reviewed by what is left of it, and the reader goes on to the next file", async () => {
+        toggleReviewed();
+        expect(gone()).toEqual([]);
+        expect(useUi.getState().path).toBe("src/z.ts");
+        await waitForReview(() => expect(bodies(spy)).toHaveLength(1));
+        const common = { commit: "head", expectedHead: "head-sha", mode: "shown" };
+        expect(bodies(spy)).toEqual([["bulk", { ...common, paths: [], items, reviewed: true }]]);
+        check.release({ ...answer, syncPaths: [], views: [], removedLines: 2, restoredLines: 1 });
+        await waitForReview(() =>
+          expect(useUi.getState().toast?.message).toBe(
+            "Marked reviewed, including 2 removed lines and 1 restored line",
+          ),
+        );
+        expect(useUi.getState().toast?.action?.label).toBe("Undo");
+      });
+
+      it("goes with its folder's check, in one write", async () => {
+        const checking = bulkSetReviewed(["src/a.ts", key], true);
+        expect(gone()).toEqual([]);
+        expect(headEntry("src/a.ts")?.reviewed).toBe(true);
+        check.release({ ...answer, syncPaths: [], views: [headView("src/a.ts", true, 4)] });
+        await checking;
+        expect(bodies(spy).map(([kind, body]) => [kind, body])).toMatchObject([
+          ["bulk", { paths: ["src/a.ts"], items, reviewed: true }],
+        ]);
+        expect(useUi.getState().toast?.message).toBe("Marked 2 files reviewed");
+      });
+
+      it("comes back when its check is refused", async () => {
+        const checking = setReviewed(key, true);
+        expect(gone()).toEqual([]);
+        check.release({ error: "changed", code: "stale_revisions" }, false);
+        await expect(checking).rejects.toThrow();
+        expect(gone()).toEqual(["src/legacy.ts"]);
+      });
+
+      it("is reviewed as the screen has it, not as a push has just made it", async () => {
+        const shown = getSessionNow()!;
+        undisplay = displaySession(fixtureRef, shown);
+        const more = item("more", {});
+        seedSession(queryClient, fixtureRef, {
+          ...shown,
+          head: "pushed-sha",
+          summary: {
+            ...shown.summary,
+            changedSinceReview: [{ ...legacy, items: [...legacy.items, more] }],
+          },
+        });
+        const checking = [setReviewed(key, true), bulkSetReviewed([key], true)];
+        for (const each of checking) each.catch(() => undefined);
+        await waitForReview(() => expect(bodies(spy)).toHaveLength(1));
+        check.release({ ...answer, syncPaths: [], views: [] });
+        await waitForReview(() => expect(bodies(spy)).toHaveLength(2));
+        for (const [, body] of bodies(spy)) {
+          expect(body).toMatchObject({ items, expectedHead: "head-sha" });
+        }
+        await Promise.allSettled(checking);
+      });
+
+      describe("a tick of its lines sent again after a push elsewhere", () => {
+        let again: ReturnType<typeof held>;
+        /** Reads `src/a.ts` by then; the first try found the change taken over by another owner. */
+        const sendAgain = async (): Promise<void> => {
+          const batch = held();
+          again = held();
+          vi.stubGlobal(
+            "fetch",
+            routedFetch([
+              ["/marks/batch", (n) => (n === 1 ? batch.promise : again.promise)],
+              ["/session", () => failed("offline")],
+            ]),
+          );
+          const ticking = batchSetMarks([], {
+            items: itemWrites(legacy.fileId, [legacy.items[0]!]),
+          });
+          batch.release({ error: "moved", code: "owner_changed" }, false);
+          await ticking;
+          const offered = useUi.getState().toast!;
+          expect(offered.action?.label).toBe("Send again");
+          const was = cachedSession()!;
+          seedSession(queryClient, fixtureRef, { ...was, head: "pushed-sha" });
+          useUi.setState({ path: "src/a.ts", focusLine: "RIGHT:2" });
+          offered.action!.run();
+        };
+
+        it("hides nothing meanwhile: it is of what was there then", async () => {
+          await sendAgain();
+          const left = getSessionNow()!.summary.changedSinceReview[0]!.items.map(({ id }) => id);
+          expect(left).toEqual(["cut", "back"]);
+        });
+
+        it("leaves the reader where they are by then when it is refused", async () => {
+          await sendAgain();
+          again.release({ error: "changed", code: "stale_revisions" }, false);
+          await waitForReview(() => expect(useUi.getState().toast?.message).toMatch(/changed/i));
+          expect(useUi.getState()).toMatchObject({ focusLine: "RIGHT:2", lostFocusIn: null });
+        });
+      });
+
+      describe("ticked after a push the screen does not show yet", () => {
+        const marked = () =>
+          spy.mock.calls
+            .filter(([url]) => url.includes("/marks/batch"))
+            .map(([, init]) => jsonRecord(init));
+        beforeEach(() => {
+          const shown = getSessionNow()!;
+          undisplay = displaySession(fixtureRef, shown);
+          seedSession(queryClient, fixtureRef, { ...shown, head: "pushed-sha" });
+          spy = routedFetch([
+            ["/marks/batch", () => check.promise],
+            ["/session", () => failed("offline")],
+          ]);
+          vi.stubGlobal("fetch", spy);
+        });
+        const refuse = () => check.release({ error: "changed", code: "stale_revisions" }, false);
+
+        it("its lines are those of the screen, and none is hidden meanwhile", async () => {
+          const ticking = batchSetMarks([], {
+            items: itemWrites(legacy.fileId, [legacy.items[0]!]),
+          });
+          const left = getSessionNow()!.summary.changedSinceReview[0]!.items.map(({ id }) => id);
+          expect(left).toEqual(["cut", "back"]);
+          await waitForReview(() => expect(marked()).toHaveLength(1));
+          expect(marked()[0]).toMatchObject({ expectedHead: "head-sha" });
+          refuse();
+          await ticking.catch(() => undefined);
+        });
+
+        it("a new name is the one on the screen", async () => {
+          const ticking = markRenameReviewed("src/a.ts");
+          await waitForReview(() => expect(marked()).toHaveLength(1));
+          expect(marked()[0]).toMatchObject({ expectedHead: "head-sha" });
+          refuse();
+          await ticking;
+        });
+      });
+
+      it("the shortcut does what the box on the screen would", async () => {
+        const shown = getSessionNow()!;
+        undisplay = displaySession(fixtureRef, shown);
+        const headFiles = [makeFile("src/a.ts", { reviewed: true }), makeFile("src/z.ts")];
+        seedSession(queryClient, fixtureRef, { ...shown, headFiles });
+        useUi.setState({ path: "src/a.ts" });
+        toggleReviewed();
+        await waitForReview(() => expect(bodies(spy)).toHaveLength(1));
+        expect(bodies(spy)[0]![1]).toMatchObject({ path: "src/a.ts", reviewed: true });
+      });
+
+      it("is not reviewed while its lines are hidden", async () => {
+        useUi.setState({ showRemoved: false });
+        toggleReviewed();
+        await setReviewed(key, true);
+        await bulkSetReviewed([key], true);
+        expect(bodies(spy)).toEqual([]);
+        const checking = bulkSetReviewed(["src/a.ts", key], true);
+        const still = { ...summary, changedSinceReview: [legacy] };
+        const views = [headView("src/a.ts", true, 4)];
+        check.release({ ...answer, summary: still, syncPaths: [], views });
+        await checking;
+        expect(bodies(spy)).toHaveLength(1);
+        expect(bodies(spy)[0]![1]).not.toHaveProperty("items");
+        expect(gone()).toEqual(["src/legacy.ts"]);
+        expect(useUi.getState().toast?.message).toBe("Marked 1 file reviewed");
+      });
+
+      it("has no line that can be marked", async () => {
+        await batchSetMarks([{ path: key, side: "RIGHT", start: 3, end: 3, on: true }]);
+        expect(spy.mock.calls.filter(([url]) => url.includes("/marks"))).toEqual([]);
+      });
+
+      describe("Undo", () => {
+        const undoTo = async (entries: ChangedSinceReviewEntry[]): Promise<void> => {
+          const was = getSessionNow()!;
+          const after = { ...was.summary, changedSinceReview: entries };
+          vi.stubGlobal(
+            "fetch",
+            routedFetch([
+              [
+                "/review/undo",
+                () =>
+                  okJson({
+                    undone: true,
+                    summary: after,
+                    label: "Marked reviewed",
+                    location: { scope: "head", path: "src/legacy.ts", fileId: legacy.fileId },
+                    remaining: 0,
+                  }),
+              ],
+              ["/session", () => okJson({ ...was, summary: after })],
+            ]),
+          );
+          resetUi({ scope: "head", path: "src/a.ts" });
+          await undoLastReview();
+        };
+
+        it("goes back to it, not to the file that has its path now", async () => {
+          await undoTo([{ ...legacy, fileId: "added:src/legacy.ts@c9" }, legacy]);
+          await waitForReview(() => expect(useUi.getState().path).toBe(key));
+        });
+
+        it("stays where the reader is when it no longer stands", async () => {
+          await undoTo([]);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(useUi.getState().path).toBe("src/a.ts");
+        });
+      });
+
+      it("has no review to take back", async () => {
+        await setReviewed(key, false);
+        await bulkSetReviewed([key], false);
+        expect(bodies(spy)).toEqual([]);
+        const unchecking = bulkSetReviewed(["src/a.ts", key], false);
+        const still = { ...summary, changedSinceReview: [legacy] };
+        check.release({ ...answer, summary: still, syncPaths: [] });
+        await unchecking;
+        expect(useUi.getState().toast?.message).toBe("Marked 1 file unreviewed");
+        const [[, body] = []] = bodies(spy);
+        expect(body).toMatchObject({ paths: ["src/a.ts"], reviewed: false });
+        expect(body).not.toHaveProperty("items");
+        expect(gone()).toEqual(["src/legacy.ts"]);
       });
     });
 

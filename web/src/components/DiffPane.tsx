@@ -1068,6 +1068,8 @@ import {
 } from "../lib/threadPlacement.ts";
 import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
 import type { LaneRow } from "../lib/moveLanes.ts";
+import { goneEntry } from "../lib/goneFiles.ts";
+import { isGoneKey, shownPath } from "../lib/gonePath.ts";
 import {
   flashCommitFocus,
   navigateHunk,
@@ -1196,6 +1198,7 @@ import {
   composerDraftKey,
   loadLargeDiff,
   openFileComposer,
+  refusesComments,
   openLineComposer,
   openNoteForm,
   pruneThreadCollapse,
@@ -4621,6 +4624,7 @@ export const openComposer = (
   targetPath?: string,
   panelId?: string,
 ): void => {
+  if (refusesComments(targetPath ?? useUi.getState().path)) return;
   useUi.setState((state) => {
     const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
 
@@ -4861,7 +4865,7 @@ const BlameButton = ({
   side: Side;
   line: number;
 }): ReactNode => {
-  const targetPath = side === "LEFT" ? oldPath : path;
+  const targetPath = shownPath(side === "LEFT" ? oldPath : path);
   const blamePanelOpen = useUi((state) => state.blamePanelOpen);
   const blameTarget = useUi((state) => state.blameTarget);
   const inActivePane = useContext(StripInActivePaneContext);
@@ -5270,7 +5274,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
       ...(sliceScope !== undefined ? { scope: sliceScope } : {}),
       onSaved: () => {
         const dropped = dropSent();
-        const { noteForm: open, path: shownPath, pr: shownPr } = useUi.getState();
+        const { noteForm: open, path: openPath, pr: shownPr } = useUi.getState();
         // Only this form, and only without anything typed since: another may be open by now.
         if (
           dropped &&
@@ -5278,7 +5282,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
           open?.side === side &&
           open.line === line &&
           open.content === content &&
-          (open.path ?? shownPath) === targetPath
+          (open.path ?? openPath) === targetPath
         ) {
           closeNoteForm();
         }
@@ -9101,7 +9105,10 @@ const DiffFileContent = ({
     setCombinedWrapRef,
   } = geometry;
 
-  const filePath = activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath;
+  // A gone file has no rendering: what was removed from it is lines of its source.
+  const filePath = isGoneKey(path)
+    ? path
+    : (activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath);
   const isSvg = isSvgFilename(filePath);
   const isMarkdown = isMarkdownFilename(filePath) && !activeFile.binary;
   const isMermaid = isMermaidFilename(filePath) && !activeFile.binary;
@@ -9744,6 +9751,28 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
   );
 });
 
+/** Why All changes lists a gone file for its removed lines only. */
+const GoneFileNote = ({
+  path,
+  session,
+}: {
+  path: string;
+  session: SessionWithRanges;
+}): ReactNode => {
+  const entry = goneEntry(session, path);
+  return (
+    <FileNote
+      text={
+        entry === null
+          ? "Nothing is left to review in this file."
+          : entry.atHead
+            ? "This file is back to what the base has, so All changes no longer has it."
+            : "This file was deleted, so All changes no longer has it."
+      }
+    />
+  );
+};
+
 /** The file that hiding whitespace leaves no row of, and so no entry in its diff. */
 const fileWithoutRows = (
   session: SessionWithRanges | undefined,
@@ -9821,9 +9850,18 @@ export const FileDiffBody = memo(function FileDiffBody({
   // While a new file's diff loads, `diff.data` is the previous file's
   // (keepPreviousData). Rendering that under the new file's header would show
   // the wrong hunks, so mismatched placeholder data never falls back to [0].
-  const listedFile =
+  const readFile =
     diff.data?.files?.find((entry) => entry.displayPath === path) ??
     (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
+  // Head can have the file though All changes does not: then there are lines around what went.
+  const atHead = session && isGoneKey(path) ? goneEntry(session, path)?.atHead : undefined;
+  const listedFile = useMemo(
+    (): DiffFile | null =>
+      readFile && atHead
+        ? { ...readFile, path: atHead.path, newBlob: atHead.blob, status: "modified" }
+        : readFile,
+    [readFile, atHead],
+  );
   const scope = useUi((state) => state.scope);
   // Code a later push took away shows even where the diff has no other row to draw.
   const showsRemovedLines = useShowsRemovedLines(path);
@@ -9870,7 +9908,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   // knows, and blame still starts beside the diff.
   const blamedStatus =
     file?.status ?? (session ? fileInScope(session, scope, path)?.status : undefined);
-  const blamesRight = blamedStatus !== "removed";
+  const blamesRight = blamedStatus !== "removed" && !isGoneKey(path);
   const fileBlame = useFileBlame(path, blameRev, blameGutterOpen && blamesRight);
   const blameMap = useBlameMap(fileBlame.data);
   // The LEFT side is blamed at the commit the server says holds its blob
@@ -10210,6 +10248,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       <PlaceBlock>
         <RevertedFileBanner path={path} session={session ?? undefined} />
       </PlaceBlock>
+      {session && isGoneKey(path) && <GoneFileNote path={path} session={session} />}
       {replayConflict && (
         <PlaceBlock>
           <ReplayConflictNote session={session ?? undefined} />

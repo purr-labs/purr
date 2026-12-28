@@ -37,6 +37,8 @@ import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { pinnedDraftPathsInScope } from "../lib/drafts.ts";
 import { statusLetter } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
+import { isGoneKey, shownPath } from "../lib/gonePath.ts";
+import { useListedFiles } from "../lib/listedFiles.ts";
 import { sectionOrder } from "../lib/sectionOrder.ts";
 import { isGated } from "../lib/largeDiff.ts";
 import { countsForReview } from "../lib/reviewProgress.ts";
@@ -91,10 +93,16 @@ import { useSpotCounts } from "./RemovalRows.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
 import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
+const NO_CHURN = { additions: 0, deletions: 0 };
+
+/** The changed lines a section can have rows for: a file All changes no longer has folds all of its. */
+const churnOf = (file: FileView): { additions: number; deletions: number } =>
+  isGoneKey(file.path) ? NO_CHURN : file;
+
 /** Which sections to mount before any IntersectionObserver has fired: the
  * estimated first viewport-plus-overscan of the document. */
 const seedNear = (files: FileView[], loaded: ReadonlySet<string>): ReadonlySet<string> => {
-  const heights = files.map((file) => sectionHeightEstimate(file, isGated(file, loaded)));
+  const heights = files.map((file) => sectionHeightEstimate(churnOf(file), isGated(file, loaded)));
   const viewport = typeof window === "undefined" ? 800 : window.innerHeight;
   const indices = nearIndices(heights, 0, viewport, OVERSCAN_PX);
   return new Set(
@@ -173,13 +181,14 @@ const SectionHeader = memo(function SectionHeader({
   onToggle: (path: string) => void;
   panelId?: string;
 }): ReactNode {
+  const name = shownPath(file.path);
   return (
     <header className="file-section-head" {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}>
       <button
         type="button"
         className="file-section-chevron"
         aria-expanded={!collapsed}
-        aria-label={`${collapsed ? "Expand" : "Collapse"} ${file.path}`}
+        aria-label={`${collapsed ? "Expand" : "Collapse"} ${name}`}
         onClick={() => onToggle(file.path)}
       >
         {collapsed ? EXPAND_ICON : COLLAPSE_ICON}
@@ -190,10 +199,10 @@ const SectionHeader = memo(function SectionHeader({
       <Tooltip
         content={
           file.survivesToHead === false
-            ? `${file.path} — Reverted or deleted in a later commit and will not be in the final PR`
+            ? `${name} — Reverted or deleted in a later commit and will not be in the final PR`
             : file.status === "renamed" && Boolean(file.oldPath) && file.oldPath !== file.path
-              ? `${file.oldPath} → ${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`
-              : `${file.path} (ctrl/⌘-click or middle-click to open as its own split panel)`
+              ? `${file.oldPath} → ${name} (ctrl/⌘-click or middle-click to open as its own split panel)`
+              : `${name} (ctrl/⌘-click or middle-click to open as its own split panel)`
         }
       >
         <span
@@ -217,10 +226,10 @@ const SectionHeader = memo(function SectionHeader({
                 {" "}
                 {RENAME_ARROW}{" "}
               </span>
-              <span className="file-section-new-path">{file.path}</span>
+              <span className="file-section-new-path">{name}</span>
             </span>
           ) : (
-            file.path
+            name
           )}
           {file.survivesToHead === false && (
             <span
@@ -237,18 +246,20 @@ const SectionHeader = memo(function SectionHeader({
         deletions={file.deletions}
         generated={file.generated}
       />
-      <Tooltip content="Add a comment on the whole file">
-        {/* Opens the composer — no request of its own, so nothing to guard here;
+      {!isGoneKey(file.path) && (
+        <Tooltip content="Add a comment on the whole file">
+          {/* Opens the composer — no request of its own, so nothing to guard here;
             the composer's own submit carries the file comment's pending state. */}
-        <IconButton
-          variant="ghost"
-          size="xs"
-          icon={FILE_COMMENT_ICON}
-          aria-label={`Add a comment on ${file.path}`}
-          data-file-comment-button=""
-          onClick={() => openFileComposer(file.path, panelId)}
-        />
-      </Tooltip>
+          <IconButton
+            variant="ghost"
+            size="xs"
+            icon={FILE_COMMENT_ICON}
+            aria-label={`Add a comment on ${name}`}
+            data-file-comment-button=""
+            onClick={() => openFileComposer(file.path, panelId)}
+          />
+        </Tooltip>
+      )}
       <CopyFileMenu file={file} path={file.path} variant="section" />
       <SinceMarker path={file.path} outstanding={file.coverage?.outstanding ?? 0} />
       {!countsForReview(file) ? (
@@ -368,23 +379,20 @@ const FolderDiffInner = ({
   );
 
   // Section order is owned by `sectionOrder` (lib/sectionOrder.ts) so folder view and find agree.
+  const listed = useListedFiles(session, scope);
   const files = useMemo(
     () =>
-      session
-        ? sectionOrder(session, {
-            scope,
-            filter,
-            hideReviewed,
-            fileSort,
-            fileSortDirection,
-            groupByDirectory,
-            dir,
-            pinnedPaths: pinnedDraftPaths,
-          })
-        : [],
+      sectionOrder(listed, {
+        filter,
+        hideReviewed,
+        fileSort,
+        fileSortDirection,
+        groupByDirectory,
+        dir,
+        pinnedPaths: pinnedDraftPaths,
+      }),
     [
-      session,
-      scope,
+      listed,
       filter,
       hideReviewed,
       fileSort,
@@ -563,7 +571,7 @@ const FolderDiffInner = ({
         );
         continue;
       }
-      map.set(file.path, sectionHeightEstimate(file, false) + foldedRows);
+      map.set(file.path, sectionHeightEstimate(churnOf(file), false) + foldedRows);
     }
     const prev = prevEstimatesRef.current;
     if (map.size === prev.size) {

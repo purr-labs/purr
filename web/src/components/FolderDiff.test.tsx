@@ -15,6 +15,7 @@ import { moveFile, pickFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, SECTION_HEAD_ATTRIBUTE, type PanelLayout } from "../lib/panels.ts";
 import { beginNav, openRequest, resetNav } from "../navTransaction.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
+import { goneKey } from "../lib/gonePath.ts";
 import { diffBodyHeight } from "../lib/sectionEstimate.ts";
 import { runLineComment, runLineNote } from "../lib/commandPalette.ts";
 import { MIN_SECTION_HEIGHT, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
@@ -588,6 +589,19 @@ describe("FolderDiff", () => {
       expect(heightOf("src/tail.ts")).toBe(before);
     },
   );
+
+  it("sizes a file All changes has no more by its folded lines, not by all they fold", async () => {
+    renderFolder();
+    const session = sessionWithRemovals({ "src/zz.ts": [removalAt("much", 8, 6000)] });
+    const [entry] = session.summary.changedSinceReview;
+    const gone = { ...entry!, headPath: null };
+    const summary = { ...session.summary, changedSinceReview: [gone] };
+    act(() => seedSession(queryClient, fixtureRef, { ...session, summary }));
+    const section = await waitFor(() => sectionFor(goneKey(gone)));
+    expect(section.textContent).not.toContain("Load diff");
+    const placeholder = section.querySelector<HTMLElement>("[data-place-placeholder]")!;
+    expect(Number.parseInt(placeholder.style.height, 10)).toBeLessThan(20 * ROW_HEIGHT);
+  });
 
   // A section's placeholder stands in for its BODY, measured as the body
   // itself by the pane's place keeper (lib/placeKeeper.ts): never the header,

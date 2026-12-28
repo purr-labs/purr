@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { RotateCcw } from "lucide-react";
 import { css } from "styled-system/css";
 
+import { listedPath } from "../lib/goneFiles.ts";
 import { useSession } from "../queries.ts";
 import { openSinceNotice } from "../store.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -49,9 +50,9 @@ export const SinceMarker = ({
 }): ReactNode => {
   if (outstanding <= 0) return null;
   const session = useSession().data;
-  const entry = session?.summary.changedSinceReview.find(
-    (e) => e.headPath === path || e.path === path,
-  );
+  const entries = session?.summary.changedSinceReview;
+  const entry =
+    entries?.find((e) => listedPath(e) === path) ?? entries?.find((e) => e.path === path);
   const isRename = Boolean(entry?.renamedFrom);
   const isMode = !isRename && Boolean(entry?.modeFrom);
   const seenCount = isRename || isMode ? 1 : 0;
