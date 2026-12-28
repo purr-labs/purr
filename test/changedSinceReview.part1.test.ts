@@ -67,6 +67,41 @@ void test("reviewing the push that took the line away clears it, in its commit v
   }
 });
 
+void test("reviewing lines on either side of a removed line leaves that one standing", async (t) => {
+  const pr = setup(t, "purr-csr-around-");
+  const base = pr.commit({ f: "1\n2\n" }, "base");
+  const a = pr.commit({ f: "1\nopen()\nguard()\nclose()\n2\n" });
+  await pr.check(pr.at([base, a]), "f");
+  const b = pr.commit({ f: "1\n2\n" });
+  const s = pr.at([base, a, b]);
+  await resolve(s, b);
+  const mark = (...lines: number[]): Promise<unknown> =>
+    applyReviewWrite(s, {
+      scope: b,
+      expectedHead: b,
+      changes: lines.map((line) => ({ path: "f", ...left(line), on: true })),
+      mode: "shown",
+    });
+  await mark(2, 4);
+  const [entry] = (await changedSinceReview(s)).entries;
+  assert.equal(entry?.lines, 1);
+  assert.deepEqual(
+    entry.items.map((item) => [item.count, item.left, item.done]),
+    [
+      [
+        3,
+        1,
+        [
+          [1, 1],
+          [3, 3],
+        ],
+      ],
+    ],
+  );
+  await mark(3);
+  assert.deepEqual((await changedSinceReview(s)).entries, []);
+});
+
 void test("commit-view reviews clear the item whichever commit is reviewed first", async (t) => {
   for (const first of ["a", "b"] as const) {
     const pr = setup(t, `purr-csr-order-${first}-`);
@@ -244,7 +279,7 @@ void test("a reviewed line a push rewrote stands out until the rewrite is review
   const b = pr.commit({ f: "1\nZ\n2\nY\n" });
   const s = pr.at([base, a, b]);
   assert.deepEqual(
-    (await signalOf(s)).entries.map((e) => e.groups),
+    withoutItems((await signalOf(s)).entries).map((e) => e.groups),
     [[{ since: `since:${a}`, path: "f", viewPath: "f", rows: [left(2)], viewRows: [left(2)] }]],
   );
   await resolve(s, `since:${a}`);
@@ -783,7 +818,7 @@ void test("a whitespace-only push over a reviewed line stands out", async (t) =>
   await pr.check(pr.at([base, a]), "f");
   const b = pr.commit({ f: "a\nx\n" });
   assert.deepEqual(
-    (await signalOf(pr.at([base, a, b]))).entries.map((e) => e.groups),
+    withoutItems((await signalOf(pr.at([base, a, b]))).entries).map((e) => e.groups),
     [[{ since: `since:${a}`, path: "f", viewPath: "f", rows: [left(2)], viewRows: [left(2)] }]],
   );
 });

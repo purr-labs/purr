@@ -482,6 +482,8 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     }
     items = body.items.map(asItemWrite);
   }
+  const withRemovals =
+    body.withRemovals !== undefined && requireBoolean(body.withRemovals, "withRemovals");
 
   return {
     expectedBase,
@@ -491,6 +493,7 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     ...(files ? { files } : {}),
     ...(names ? { names } : {}),
     ...(items ? { items } : {}),
+    ...(withRemovals ? { withRemovals } : {}),
     mode,
   };
 };

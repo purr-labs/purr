@@ -997,7 +997,7 @@ const hunkLengths = (hunk: DiffHunk): { old: number; new: number } => {
  * deletion, or the mirror insertion) has git's start pointing at the line
  * BEFORE the hunk, so that side ends at `start` and resumes at `start + 1`.
  */
-const hunkSpan = (
+export const hunkSpan = (
   hunk: DiffHunk,
 ): { endOld: number; endNew: number; nextOld: number; nextNew: number } => {
   const len = hunkLengths(hunk);
@@ -1014,7 +1014,7 @@ const hunkSpan = (
  * `nextNew` of whatever precedes it. Using this for both the sort and the
  * merge test keeps a zero-length side from ordering or joining wrongly.
  */
-const hunkStart = (hunk: DiffHunk): { startOld: number; startNew: number } => {
+export const hunkStart = (hunk: DiffHunk): { startOld: number; startNew: number } => {
   const len = hunkLengths(hunk);
   return {
     startOld: len.old === 0 ? hunk.oldStart + 1 : hunk.oldStart,
@@ -1094,6 +1094,8 @@ export const contextRegions = (
 export interface FilledRegion {
   from: number;
   lines: readonly string[];
+  /** The code around removed lines, not around a comment: its hunk is `headless`. */
+  removal?: boolean;
 }
 
 /**
@@ -1106,7 +1108,8 @@ export interface FilledRegion {
  * appended/prepended), so the table never shows a line twice and hunk heads
  * stay where the diff has them. Hunks made only of spliced rows carry
  * `synthetic: true`; any hunk that gained spliced rows carries
- * `expanded: true`, so its head can say so. Returns `file` itself when
+ * `expanded: true`, so its head can say so. A region around removed lines
+ * gives `headless: true` instead. Returns `file` itself when
  * nothing needed splicing.
  */
 export const spliceContext = <
@@ -1157,7 +1160,7 @@ export const spliceContext = <
           newStart: n,
           lines: [row],
           synthetic: true,
-          expanded: true,
+          ...(region.removal ? { headless: true } : { expanded: true }),
         };
         synthetic.push(current);
       }
@@ -1192,6 +1195,7 @@ export const spliceContext = <
           last.header = hunk.header;
           delete last.synthetic;
         }
+        if (!hunk.headless) delete last.headless;
         // Either side of a merge may be the spliced one; the head says
         // "context expanded" for both.
         if (hunk.expanded) last.expanded = true;

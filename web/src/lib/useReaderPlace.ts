@@ -13,17 +13,16 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 
-import type { DiffHunk } from "@purr/api-types";
-
 import { registerPane } from "../navRegistry.ts";
 import { ackRequest, cancelNav } from "../navTransaction.ts";
-import { useUi, type RestoreIntent } from "../store.ts";
+import { followReader, useUi, type RestoreIntent } from "../store.ts";
 import type { RestoreAnchor } from "./visitList.ts";
 import { cssEscape } from "./cssEscape.ts";
-import { nearestLeft } from "./nearestPlace.ts";
+import { followRows, nearestLeft, sameRow, type DrawnRows, type RowsNow } from "./nearestPlace.ts";
 import {
   captureContextAnchors,
   panelAnchors,
+  placeRowIn,
   queryLineElement,
   scrollMemory,
   STICKY_TOLERANCE_PX,
@@ -175,10 +174,12 @@ export interface ReaderPlace {
    */
   rowsChanged: () => void;
   /**
-   * `path` now draws `hunks`: where that leaves none of the rows that were on screen, the nearest
-   * one is held for them (`nearestLeft`). Its key, to be mounted, else null.
+   * `path` now draws `drawn`, in place of rows the reader saw if there is `rowNow`: where they are
+   * goes by the names a push gave its rows (`followReader`, `followRows`), and where none on
+   * screen are left, the nearest one is held for them (`nearestLeft`). The key to be mounted, for
+   * a row held under a new name, else null.
    */
-  holdNearest: (path: string, hunks: readonly DiffHunk[]) => string | null;
+  holdNearest: (path: string, drawn: DrawnRows, rowNow?: RowsNow) => string | null;
   /** Rows took a placeholder's place: a place read before they were there may name none of them. */
   rowsMounted: () => void;
   /** The last intent re-fetches data; align when it lands, even after the window. */
@@ -557,6 +558,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     // still aligned when it resizes the document.
     if (quietFramesRef.current >= RECONCILE_QUIET_FRAMES) {
       stopLoop();
+      dispatchRef.current({ kind: "converged" });
       return;
     }
     if (typeof requestAnimationFrame !== "undefined") {
@@ -634,7 +636,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       const node = container.current;
       const top = stateRef.current.heldTop;
       if (!node || top === null) return;
-      // The loop is for content still settling, which restarts it.
+      // The loop is for content still settling, which restarts it (as changed rows do).
       stopLoop();
       if (node.scrollTop !== top) node.scrollTop = top;
       // Content that changed too may have clamped the pane: that is not the dock's shift.
@@ -674,12 +676,14 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         // An intent always runs the convergence loop. A resize inside a
         // session is aligned right here, in the observer callback (after
         // layout, so its reads are free), and restarts the loop only if
-        // that pass actually had to move.
-        if (event.kind !== "content-resized" || moved >= 1) {
+        // that pass actually had to move, or changed rows may still be mounting.
+        if (event.kind !== "content-resized" || moved >= 1 || state.session?.withRows) {
           runLoop();
         }
       } else if (command === "hold-position") {
         holdPosition(event.kind === "viewport-resized" && event.withContent);
+      } else if (command === "align-next-frame") {
+        runLoop();
       } else if (command === "centre-focus") {
         centreFocus();
       }
@@ -756,9 +760,12 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     [memoryKey, capture, restore],
   );
 
-  // Focus: the reader clicked a line.
+  // Focus: the reader clicked a line. One that a push only named anew, or took, is no such thing.
+  const followedFocusRef = useRef<{ line: string | null } | null>(null);
   useEffect(() => {
-    if (!hasContent) return;
+    const isFollowed = followedFocusRef.current?.line === focusLine;
+    followedFocusRef.current = null;
+    if (!hasContent || isFollowed) return;
     dispatchRef.current({ kind: "focus" });
   }, [focusLine, focusSectionPath, hasContent]);
 
@@ -799,10 +806,13 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       const nextViewport = node.clientHeight;
       const viewport = viewportRef.current;
       viewportRef.current = nextViewport;
+      const isResized = viewport !== null && nextViewport !== viewport;
+      const withRows = isResized && inSession() && stateRef.current.session?.withRows === true;
       // Before the content, which is then aligned on what this height shows.
-      if (viewport !== null && nextViewport !== viewport) {
+      if (isResized) {
         // Content shorter than the pane reads as the pane's own height.
         const withContent =
+          withRows ||
           nextWidth !== widthRef.current ||
           Math.max(heightRef.current ?? 0, nextViewport) !== Math.max(nextHeight, viewport);
         dispatchRef.current({ kind: "viewport-resized", withContent });
@@ -820,7 +830,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         return;
       }
       const height = heightRef.current;
-      if (height === nextHeight) return;
+      if (height === nextHeight && !withRows) return;
       heightRef.current = nextHeight;
       // The first measurement is the pane learning its own size.
       if (height !== null) dispatchRef.current({ kind: "content-resized" });
@@ -828,7 +838,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     observer.observe(node);
     for (const child of node.children) observer.observe(child);
     return () => observer.disconnect();
-  }, [container, options.documentKey]);
+  }, [container, options.documentKey, inSession]);
 
   // Scroll keys are gestures. The pane is not focusable, so after a click on
   // its text a key press goes to the document body, not to the pane: listen
@@ -880,23 +890,39 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     [],
   );
   const holdNearest = useCallback(
-    (path: string, hunks: readonly DiffHunk[]): string | null => {
+    (path: string, drawn: DrawnRows, rowNow?: RowsNow): string | null => {
+      if (rowNow && active) {
+        const focus = useUi.getState().focusLine;
+        followReader(path, (focusSectionPath ?? path) === path, (key) => sameRow(rowNow, key));
+        const line = useUi.getState().focusLine;
+        if (line !== focus) followedFocusRef.current = { line };
+      }
       const place = restoreRef.current ? null : placeHere();
-      const nearest = place && nearestLeft(place, path, hunks);
-      if (!place || !nearest) return null;
-      // Last: a row spliced in around a thread is in no diff's rows, and may still be drawn.
-      placeRef.current = { ...place, anchors: [...place.anchors, nearest] };
+      if (!place) return null;
+      const follow = (held: HeldPlace): HeldPlace =>
+        rowNow ? followRows(held, path, rowNow) : held;
+      const followed = follow(place);
+      const isHeld = followed.anchors !== place.anchors;
+      const nearest = isHeld ? null : nearestLeft(followed, path, drawn.hunks);
       // Also when the dock changes the pane's height before the rows are laid out.
       const uncut = uncutRef.current;
       if (uncut) {
-        const anchor = { ...nearest, offsetTop: nearest.offsetTop - uncut.shift };
-        const anchors = [...uncut.place.anchors, anchor];
-        uncutRef.current = { ...uncut, place: { ...uncut.place, anchors } };
+        let held = follow(uncut.place);
+        if (nearest) {
+          const anchor = { ...nearest, offsetTop: nearest.offsetTop - uncut.shift };
+          held = { ...held, anchors: [...held.anchors, anchor] };
+        }
+        uncutRef.current = { ...uncut, place: held };
       }
+      if (followed === place && !nearest) return null;
+      // Last: a row spliced in around a thread is in no diff's rows, and may still be drawn.
+      placeRef.current = nearest
+        ? { ...followed, anchors: [...followed.anchors, nearest] }
+        : followed;
       panelAnchors.set(memoryKey, placeRef.current);
-      return nearest.key;
+      return nearest?.key ?? (isHeld ? placeRowIn(followed, path, path) : null);
     },
-    [memoryKey, placeHere],
+    [memoryKey, placeHere, active, focusSectionPath],
   );
   // A jump (End, a scrollbar drag) is captured over placeholders, and rows of exactly their height
   // resize nothing. A pane with no place yet has its own ways to its first.
@@ -933,8 +959,9 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         const scrollTop = stateRef.current.heldTop ?? container.current?.scrollTop ?? 0;
         dispatchRef.current({ kind: "hold", windowMs, scrollTop });
       };
-      // The loop would align again before the observer sees the new height. A restore needs it.
-      if (restoreRef.current === null) stopLoop();
+      // The loop would align again before the observer sees the new height. A restore needs it, and
+      // so do changed rows: the dock may be pressed and never move.
+      if (restoreRef.current === null && !stateRef.current.session?.withRows) stopLoop();
       // A scroll whose event is still to come is from before this change.
       const top = container.current?.scrollTop ?? null;
       if (top !== null && lastTopRef.current !== null && top !== lastTopRef.current) {

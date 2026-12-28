@@ -228,6 +228,13 @@ table.diff-table td {
   cursor: pointer;
 }
 
+/* The removals a hunk's tick covers with its lines. */
+.hunk-removed {
+  color: var(--yellow);
+  font: var(--fs-small) / 18px var(--font);
+  white-space: nowrap;
+}
+
 .hunk-progress:hover {
   color: var(--text);
   border-color: var(--text-muted);
@@ -235,6 +242,11 @@ table.diff-table td {
 
 .hunk-progress.hidden-slot {
   visibility: hidden;
+}
+
+/* The count of removals takes the slot's place: nothing is left to hold still. */
+.hunk-progress.hidden-slot:has(+ .hunk-removed) {
+  display: none;
 }
 
 /* Nowrap unified scrolls the table sideways while the hunk row only sticks
@@ -1357,6 +1369,114 @@ td.code.symbol-fold-cell .code-body {
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+}
+
+/* ---------- Code a later push took away ---------- */
+
+/* One line for each place in the diff where reviewed lines went. */
+tr.removal-spot td {
+  height: 20px;
+  padding: 0;
+  background: color-mix(in srgb, var(--yellow) 9%, var(--bg));
+  user-select: none;
+}
+
+tr.removal-spot.focus td:last-child {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+tr.removal-spot:hover td {
+  background: color-mix(in srgb, var(--yellow) 16%, var(--bg));
+}
+
+.removal-spot input.hunk-check {
+  display: block;
+  margin: 0 0 0 10px;
+  cursor: pointer;
+}
+
+.removal-spot-line {
+  display: flex;
+  align-items: center;
+  height: 20px;
+  min-width: 0;
+}
+
+/* Nowrap unified scrolls the table sideways: keep the line in view. */
+table.diff-table.nowrap:not(.split) .removal-spot-line {
+  position: sticky;
+  left: 0;
+  width: fit-content;
+  max-width: calc(var(--diff-pane-width, 100vw) - 131px);
+}
+
+.removal-toggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-3);
+  height: 20px;
+  min-width: 0;
+  padding: 0 var(--space-3);
+  border: none;
+  background: transparent;
+  color: var(--yellow);
+  font: var(--fs-small) / 20px var(--font);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.removal-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.removal-count {
+  flex: none;
+}
+
+.removal-first-line {
+  min-width: 0;
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border);
+  line-height: 14px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  text-overflow: ellipsis;
+}
+
+.removal-failed {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding-right: var(--space-3);
+  color: var(--text-muted);
+  font: var(--fs-small) / 18px var(--font);
+  white-space: nowrap;
+}
+
+/* Selected, or under a drag. Split view's other side stays empty. */
+tr[data-removed-line]:is([data-selected], [data-dragged]) td.num.del {
+  background: color-mix(in srgb, var(--line-selection) 55%, var(--bg));
+}
+
+table.diff-table
+  tr[data-removed-line]:is([data-selected], [data-dragged])
+  td:is(.code:not(.empty), [data-move-lane]) {
+  background: color-mix(in srgb, var(--line-selection) 28%, var(--bg));
+}
+
+/* Where one removal ends and the next, taken from the same place, starts; and where lines are
+   skipped with no hunk header to say so. */
+tr[data-removal-start] td,
+tbody[data-starts-gap] > tr:first-child td {
+  background-image: linear-gradient(var(--border), var(--border));
+  background-repeat: no-repeat;
+  background-size: 100% 1px;
 }
 
 /* ---------- Unsent draft range highlight ---------- */

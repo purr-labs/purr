@@ -51,7 +51,13 @@ import {
   type RelatableRecord,
   type RelationTarget,
 } from "./incarnations.ts";
-import { ensureSignalScopes, removalsOf, type FileRuns, type Item } from "./changedSinceReview.ts";
+import {
+  allRemovalsOf,
+  ensureSignalScopes,
+  removalsOf,
+  type FileRuns,
+  type Item,
+} from "./changedSinceReview.ts";
 import type { RemovalRun } from "./removalItems.ts";
 import * as marks from "./marks.ts";
 import type { DiffFileInput, ScopeArg, SideChange } from "./marks.ts";
@@ -111,6 +117,8 @@ export interface ReviewWrite {
   names?: { path: string }[];
   /** Items of the changed-since signal to review (head scope only), as they were shown. */
   items?: ItemWrite[];
+  /** `MarkBatchRequest.withRemovals` (head scope, and only with lines unmarked). */
+  withRemovals?: true;
   /**
    * File checks cover the files' lines and leave their changed-since items standing. The Viewed
    * import sets it: GitHub never showed the reviewer what a push removed.
@@ -755,6 +763,60 @@ const clearingMarks = (
   return { marks: added, removedLines: gone.length + picked.length, lookedAt: undone.size };
 };
 
+const unreadRemovals = (): Error =>
+  new Error("could not read the lines removed since the review; nothing written");
+
+const lineKey = (it: Item): string => `${it.mark.newBlob}\x1f${String(it.line)}`;
+
+/**
+ * The reviewed lines (`lineKey`) of the removals that belong to one of `lines`, the changed lines
+ * a write unmarks: in each version they were reviewed in.
+ */
+const reviewedBeside = (
+  removals: readonly RemovalRun[],
+  lines: readonly marks.SideChange[],
+): string[] =>
+  removals.flatMap(({ item, evidence }) => {
+    const belongs =
+      item.kind === "removed" &&
+      item.placements.some(({ owner }) =>
+        lines.some(
+          (ch) =>
+            owner?.side === ch.side && !ch.on && owner.line >= ch.start && owner.line <= ch.end,
+        ),
+      );
+    if (!belongs) return [];
+    return evidence.flatMap(({ reviews, standing }) => (standing ? [] : reviews.map(lineKey)));
+  });
+
+/**
+ * `records` without what they say of the removed `lines` (`lineKey`), by file. A line's review is
+ * whichever record the signal reads it from: a line map, an equal line beside it or another version
+ * can stand between the two. So the signal is asked, until it names no more.
+ */
+const withoutRemovalsOf = async (
+  session: Session,
+  records: Mark[],
+  lines: ReadonlyMap<string, ReadonlySet<string>>,
+): Promise<Mark[]> => {
+  let kept = records;
+  for (;;) {
+    const found = await allRemovalsOf(session, kept, new Set(lines.keys()));
+    if (!found) throw unreadRemovals();
+    const cuts = new Map<Mark, number[]>();
+    for (const [id, { clearedBy }] of found) {
+      for (const [it, { mark, line }] of clearedBy) {
+        if (!lines.get(id)?.has(lineKey(it))) continue;
+        const cut = cuts.get(mark);
+        if (cut) cut.push(line);
+        else cuts.set(mark, [line]);
+      }
+    }
+    if (cuts.size === 0) return kept;
+    kept = marks.withoutOldLines(kept, cuts);
+  }
+};
+
 /** A write drafted against one revision of the records, not yet published. */
 interface PreparedWrite {
   /** The revision the draft read: the publish installs it only there. */
@@ -1069,6 +1131,9 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     if (wantedItems.length > 0 && scope.kind !== "head") {
       throw new BadRequest("items only accepted in head scope");
     }
+    if (write.withRemovals && (scope.kind !== "head" || write.changes.some(({ on }) => on))) {
+      throw new BadRequest("removals only come back with lines unmarked in head scope");
+    }
     const itemFiles = new Set(wantedItems.map((w) => w.fileId));
     if (
       new Set(wantedItems.map((w) => [w.fileId, w.id, w.at ?? ""].join("\x1f"))).size <
@@ -1136,6 +1201,16 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       ep.sideChanges.push(...marks.clipToChangedLines(ch, ep.lines.add, ep.lines.del));
     }
 
+    const unmarkedIn = new Set(
+      [...endpoints.values()].flatMap(({ target: { incarnation } }) =>
+        write.withRemovals && incarnation !== null ? [incarnation] : [],
+      ),
+    );
+    const unmarkedRuns = await allRemovalsOf(session, state.marks, unmarkedIn);
+    if (!unmarkedRuns) throw unreadRemovals();
+    /** The removed lines to bring back, by file. */
+    const broughtBack = new Map<string, Set<string>>();
+
     // The records are rewritten on a draft, and replace the state's in one
     // synchronous step once every git read is done: a read that runs while
     // this write awaits never sees it half applied.
@@ -1160,6 +1235,15 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         },
         session,
       );
+      const { incarnation } = ep.target;
+      const found = incarnation === null ? undefined : unmarkedRuns.get(incarnation);
+      if (incarnation === null || !found) continue;
+      const lines = broughtBack.get(incarnation) ?? new Set();
+      broughtBack.set(incarnation, lines);
+      for (const line of reviewedBeside(found.runs, ep.sideChanges)) lines.add(line);
+    }
+    if (broughtBack.size > 0) {
+      draft.marks = await withoutRemovalsOf(session, draft.marks, broughtBack);
     }
     if (forgotten.length > 0) {
       const relatesToForgotten = (record: {

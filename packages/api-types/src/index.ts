@@ -271,6 +271,8 @@ export interface ChangedSinceReviewEntry {
     viewPath: string | null;
     rows: { side: Side; start: number; end: number }[];
     viewRows: { side: Side; start: number; end: number }[];
+    /** The lines of `viewRows` that All changes shows among the file's own, as `removed` items. */
+    removedRows: { side: Side; start: number; end: number }[];
   }[];
   /** The path the file was seen under when reviewed, or null when not renamed since review. */
   renamedFrom?: string | null;
@@ -364,6 +366,12 @@ export interface DiffHunk {
    * rows are the diff's). The hunk head says "context expanded around a comment" for both.
    */
   expanded?: boolean;
+  /**
+   * Client-side only: this synthetic hunk is the code around lines a later
+   * push took away, opened between two hunks. It has no `@@` head row: the
+   * removal's own row is what it stands under.
+   */
+  headless?: boolean;
 }
 
 /** One file's worth of parsed diff, with resolved line numbers. */
@@ -5484,6 +5492,11 @@ export interface MarkBatchRequest {
   names?: { path: string }[];
   /** All changes only. One that is not as it was shown rejects the batch (`stale_revisions`). */
   items?: ItemWrite[];
+  /**
+   * All changes only. The lines the write unmarks take with them the removals that belong to them
+   * (`RemovalPlacement.owner`): those reviewed since have to be reviewed again.
+   */
+  withRemovals?: true;
   mode: WhitespaceMode;
 }
 

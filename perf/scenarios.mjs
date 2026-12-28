@@ -8,12 +8,17 @@ import path from "node:path";
 
 import { getFreePort } from "../.smoke/cdp.mjs";
 import {
+  AFTER_REMOVALS_FILE,
   APP_DIR,
   ARTIFACT_LOG,
   ARTIFACT_PR,
   BIG_FILE,
   BIG_MD,
   LOCKFILE,
+  REMOVALS_DIR,
+  REMOVALS_FILE,
+  REMOVALS_PR,
+  REMOVED_BLOCK_LINES,
   bootFixture,
 } from "./fixture.mjs";
 import { fullPrefetchMatchesObservedView } from "./prefetchAuthority.mjs";
@@ -89,8 +94,8 @@ const unmeasuredScrollProbe = async (sc) => {
   stop();
   return { maxScrollJumpPx, scrollFrames: frames };
 };
-const scrollProbe = async (pxPerFrame, maxFrames) => {
-  const sc = pane(); sc.scrollTop = 0; await wait(800);
+const scrollProbe = async (pxPerFrame, maxFrames, from = 0) => {
+  const sc = pane(); sc.scrollTop = from; await wait(800);
   const loaf = []; const po = new PerformanceObserver((l) => loaf.push(...l.getEntries())); po.observe({ type: "long-animation-frame" });
   const intervals = []; let maxRows = rows(); let prev = await frame(); const startTop = sc.scrollTop;
   for (let i = 0; i < maxFrames && sc.scrollTop + sc.clientHeight < sc.scrollHeight - 2; i++) {
@@ -487,6 +492,239 @@ const artifactsCommitStepping = async ({ send, evaluate, url }) => {
     warmListReadyMs: list.warmListReadyMs,
     readerReadyMs: withReader.readerReadyMs,
   };
+};
+
+/** The removals PR (#44) on its large file, or on that file's folder. */
+const removalsHash = ({ view, dir }) =>
+  `#pr=${encodeURIComponent(locatorOf(REMOVALS_PR))}&file=${encodeURIComponent(REMOVALS_FILE)}&view=${view}${dir === undefined ? "" : `&dir=${encodeURIComponent(dir)}`}`;
+
+/** In-page, after HELPERS: the folded lines for code a push removed. */
+const REMOVALS_HELPERS = String.raw`
+/** Undefined in a checkout from before removed lines showed. */
+const removedToggle = () => button("Removed");
+const spots = () => [...pane().querySelectorAll("tr[data-removal-key]:not([data-removed-line])")];
+const spotOf = (text) => spots().find((tr) => tr.textContent.includes(text));
+const toggleOf = (spot) => spot.querySelector("button[aria-expanded]");
+const removalsReady = async (context) => {
+  await until(() => pane());
+  if (!removedToggle()) return false;
+  if (removedToggle().getAttribute("aria-pressed") !== "true") removedToggle().click();
+  await until(() => rows() > 0 || button("Load diff"));
+  await loadAllInView();
+  await setContext(context);
+  await until(() => rows() > 0 && spots().length > 0);
+  await heightSettled(pane(), 1000);
+  return true;
+};
+/** Scrolls from part of the way down until the folded line that holds text is mounted. */
+const scrollToSpot = async (text, part = 0.85) => {
+  const sc = pane();
+  for (sc.scrollTop = sc.scrollHeight * part; !spotOf(text); sc.scrollTop += 600) {
+    if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) throw new Error("no folded line with " + text);
+    await painted();
+  }
+  return spotOf(text);
+};
+`;
+
+/** The first line of the 3,000-line block: what its folded line shows. */
+const BLOCK_TEXT = "const block1 ";
+
+/**
+ * In-page: how far the line being read moves while something changes above it. Every painted frame
+ * is read, not only the last, and the line must stay in the document.
+ */
+const REMOVALS_DRIFT = String.raw`
+const drift = (window.__drift ??= { max: 0, steps: [] });
+const sc = pane();
+const { framePainted, settledRead } = paintedReads(sc);
+/** Where the reading starts: below the pane's top, or the header that sticks to it. */
+const readingTop = () => {
+  const top = sc.getBoundingClientRect().top;
+  const heads = [...sc.querySelectorAll("[data-section-head]")].map((head) => head.getBoundingClientRect());
+  return Math.max(top, ...heads.filter((box) => box.top <= top + 1 && box.bottom > top).map((box) => box.bottom));
+};
+/** Rows of the file's own code, by their text: a push renumbers them. */
+const NAME = /const ((?:rule|scope)\d+) /;
+const codeRows = () => [...sc.querySelectorAll("tr[data-right-key]:not([data-removal-key])")].filter((tr) => NAME.test(tr.textContent));
+const nameOf = (tr) => NAME.exec(tr.textContent)[1];
+const rowNamed = (name) => codeRows().find((tr) => nameOf(tr) === name);
+const firstRead = () => codeRows().find((tr) => tr.getBoundingClientRect().top >= readingTop() - 0.5);
+/** Puts the code row of that name, which is mounted, at the top of what is read. */
+const readFrom = async (name) => {
+  for (let i = 0; i < 3; i++) {
+    sc.scrollTop += rowNamed(name).getBoundingClientRect().top - readingTop() - 1;
+    await quiet(sc, 300);
+  }
+  await wait(700); // past any hold
+  if (nameOf(firstRead()) !== name) throw new Error("not reading " + name + " but " + nameOf(firstRead()));
+};
+/** Reads from the first code row below the element; answers its name. */
+const readBelow = async (element) => {
+  const name = nameOf(codeRows().find((tr) => element.compareDocumentPosition(tr) & Node.DOCUMENT_POSITION_FOLLOWING));
+  await readFrom(name);
+  return name;
+};
+const click = (cell) => { for (const type of ["mousedown", "mouseup"]) cell.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0 })); cell.click(); };
+const focusLine = async (name) => { click([...rowNamed(name).querySelectorAll("td.num")].at(-1)); await quiet(sc, 300); };
+const change = async (label, name, act, isDone) => {
+  await framePainted(); await settledRead();
+  const before = rowNamed(name).getBoundingClientRect().top;
+  let moved = 0;
+  const read = async () => {
+    await framePainted(); await settledRead();
+    const row = rowNamed(name);
+    if (!row) throw new Error(label + ": the line being read left the document");
+    moved = Math.max(moved, Math.abs(row.getBoundingClientRect().top - before));
+  };
+  await act();
+  const start = performance.now();
+  while (!isDone()) {
+    if (performance.now() - start > 20000) throw new Error(label + ": never happened");
+    await read();
+  }
+  for (const until = performance.now() + 700; performance.now() < until; ) await read();
+  drift.max = Math.max(drift.max, moved);
+  drift.steps.push(label + ":" + moved.toFixed(2));
+  return moved;
+};
+/** The block's own row: folded it shows the block's first line, and it is the only one opened. */
+const blockSpot = () => spotOf(${JSON.stringify(BLOCK_TEXT)}) ?? spots().find((tr) => toggleOf(tr)?.getAttribute("aria-expanded") === "true");
+/** The block's rows are part of the pane's height. */
+const isTall = (height) => sc.scrollHeight >= height + ${REMOVED_BLOCK_LINES} * 20 - 100;
+`;
+
+/** In-page: everything but the push, in one view; leaves the reader below the block. */
+const removalsDriftSteps = (view) => String.raw`
+if (!(await removalsReady(${JSON.stringify(view.context)}))) return false;
+${REMOVALS_DRIFT}
+const label = (step) => ${JSON.stringify(view.name)} + "-" + step;
+const toggleAround = async (step, name) => {
+  await focusLine(name);
+  await change(label(step + "-off"), name, () => removedToggle().click(), () => spots().length === 0);
+  await change(label(step + "-on"), name, () => removedToggle().click(), () => spots().length > 0);
+};
+if (${view.dir !== undefined}) {
+  // The next file's lines, below everything the toggle takes from this one.
+  const next = () => sc.querySelector('[data-section-path="${AFTER_REMOVALS_FILE}"]');
+  await until(() => next());
+  sc.scrollTop += next().getBoundingClientRect().top - sc.getBoundingClientRect().top;
+  await until(() => next().querySelector("tr[data-right-key]"));
+  await toggleAround("toggle-next-file", await readBelow(next()));
+}
+await scrollToSpot(${JSON.stringify(BLOCK_TEXT)});
+const name = await readBelow(blockSpot());
+await toggleAround("toggle", name);
+
+const height = sc.scrollHeight;
+await readBelow(blockSpot());
+await change(label("open"), name, () => toggleOf(blockSpot()).click(), () => isTall(height));
+await change(label("close"), name, () => toggleOf(blockSpot()).click(), () => !isTall(height));
+await change(label("open-again"), name, () => toggleOf(blockSpot()).click(), () => isTall(height));
+
+// The end of the removal comes into view, and Shift+R reviews the two lines a drag selected.
+const removedRows = () => [...sc.querySelectorAll("tr[data-removed-line]")];
+const back = readingTop() - removedRows().at(-5).getBoundingClientRect().top;
+sc.scrollTop -= back;
+await quiet(sc, 300);
+await wait(700);
+const cellAt = (fromEnd) => removedRows().at(-fromEnd).querySelector("td.num");
+/** Whether the third line from the end has been reviewed. */
+const isPartDone = () => cellAt(3).closest("tr").matches('[data-reviewed="true"], :has([data-reviewed="true"])');
+const pointer = (type, target, box) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons: 1, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }));
+await change(label("review-part"), name, () => {
+  const from = cellAt(4);
+  const to = cellAt(3);
+  pointer("pointerdown", from, from.getBoundingClientRect());
+  pointer("pointermove", window, to.getBoundingClientRect());
+  pointer("pointerup", window, to.getBoundingClientRect());
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "R", shiftKey: true, bubbles: true }));
+}, isPartDone);
+
+// Then all of it, by its own box, with the removal wholly above. Its row stays mounted while it has
+// the focus, which the drag took: it is pressed again first.
+const readAt = sc.scrollTop + back;
+sc.scrollTop -= ${REMOVED_BLOCK_LINES} * 20;
+await until(() => blockSpot());
+blockSpot().click();
+await quiet(sc, 300);
+// Rows drawn on the way can be taller than they were taken for, so the line is not quite there.
+for (sc.scrollTop = readAt; !rowNamed(name); sc.scrollTop += 300) {
+  if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) throw new Error("no line " + name);
+  await painted();
+}
+await readFrom(name);
+await change(label("review-all"), name, () => {
+  const box = blockSpot()?.querySelector('input[type="checkbox"]');
+  if (!box) throw new Error("the open removal's own row is not mounted");
+  box.click();
+}, () => !blockSpot() && !isTall(height));
+
+// Undone, so the next view starts as this one did. Undo goes to what it brought back, on purpose,
+// so it is not measured.
+const undo = async (isDone) => {
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "u", bubbles: true }));
+  await until(isDone);
+  await quiet(sc, 1000);
+};
+await undo(() => isTall(height));
+await undo(() => !isPartDone());
+// The push comes with the removal open. With less than the whole file shown, the few lines around it
+// are read again at the new head, and gone until then: the reader is on the next hunk.
+const lastRemoved = removedRows().at(-1);
+const nextHunk = [...sc.querySelectorAll("tr[data-hunk-head]")].find((head) => lastRemoved.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING);
+await readBelow(nextHunk ?? lastRemoved);
+return true;
+`;
+
+/** In-page: the reader refreshes after a push that took one more line from above. */
+const removalsPushStep = (view, { head, text }) => String.raw`
+${REMOVALS_DRIFT}
+const name = nameOf(firstRead());
+const isAtHead = () => sc.querySelector('table[data-path="${REMOVALS_FILE}"]')?.dataset.revRight === "${head}";
+await change(${JSON.stringify(`${view.name}-push`)}, name, () => document.querySelector('button[aria-label="Refresh"]').click(), isAtHead);
+if (!sc.querySelector("tr[data-removed-line]")) throw new Error("the push folded the open removal");
+await scrollToSpot(${JSON.stringify(text)}, 0.5);
+return drift;
+`;
+
+/**
+ * Nothing a removal does moves the line being read: 300 single lines and one block of 3,000 that a
+ * push took after the review, toggled, opened, closed, reviewed in part and in full, and added to
+ * by another push. Its fixture is its own, so every run starts from the same reviews and the same head.
+ */
+const removalsDrift = async ({ send, evaluate, root }) => {
+  const views = [
+    { name: "unified", view: "unified", context: "Full" },
+    { name: "split", view: "split", context: "3 lines" },
+    { name: "folder", view: "split", context: "Full", dir: REMOVALS_DIR },
+  ];
+  const inPage = (body) =>
+    evaluate(`(async () => { ${HELPERS}\n${REMOVALS_HELPERS}\n${body}\n})()`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-removals-"));
+  const server = await bootFixture({
+    root,
+    port: await getFreePort(),
+    dir: path.join(dir, "fixture"),
+  });
+  try {
+    let maxDriftPx = 0;
+    for (const view of views) {
+      await send("Page.navigate", { url: "about:blank" });
+      await send("Page.navigate", { url: `${server.url}${removalsHash(view)}` });
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      if (!(await inPage(removalsDriftSteps(view)))) return {};
+      const result = await inPage(removalsPushStep(view, server.pushRemoval()));
+      const moved = result.steps.filter((step) => !step.endsWith(":0.00"));
+      if (moved.length > 0) throw new Error(`the line being read moved: ${moved.join(", ")}`);
+      maxDriftPx = Math.max(maxDriftPx, result.max);
+    }
+    return { maxDriftPx };
+  } finally {
+    await send("Page.navigate", { url: "about:blank" });
+    await server.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 };
 
 export const SCENARIOS = [
@@ -2026,5 +2264,32 @@ export const SCENARIOS = [
       );
       return { maxDriftPx: result.max };
     },
+  },
+  // It throws on any movement at all, so once is enough.
+  { name: "removals-drift", maxRuns: 1, run: removalsDrift },
+  {
+    // A large file that a push took 300 single lines and one block of 3,000 from, after its review:
+    // scrolled with every removal folded, then with the block open.
+    name: "removals-scroll",
+    hash: removalsHash({ view: "split" }),
+    heap: true,
+    body: String.raw`
+      ${REMOVALS_HELPERS}
+      if (!(await removalsReady("Full"))) return {};
+      const sc = pane();
+      const folded = await scrollProbe(100, 600);
+      const height = sc.scrollHeight;
+      toggleOf(await scrollToSpot(${JSON.stringify(BLOCK_TEXT)})).click();
+      await until(() => sc.scrollHeight > height + ${REMOVED_BLOCK_LINES} * 20 - 100);
+      await heightSettled(sc, 1000);
+      const open = await scrollProbe(100, 600, sc.scrollTop);
+      const worse = (metric) => Math.max(folded[metric], open[metric]);
+      return {
+        scrolledPx: folded.scrolledPx + open.scrolledPx,
+        maxFrameMs: worse("maxFrameMs"),
+        p95FrameMs: worse("p95FrameMs"),
+        longFrames: worse("longFrames"),
+        maxMountedRows: worse("maxMountedRows"),
+      };`,
   },
 ];

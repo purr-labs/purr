@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { initRepo, blobAt, sessionFor, startPrServer } from "./helpers/prServer.ts";
-import { flakyGit } from "./helpers/flakyGit.ts";
+import { flakyGit, flakyLineMap } from "./helpers/flakyGit.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { MoveService as BaseMoveService, type MoveServiceOptions } from "../src/moveService.ts";
 
@@ -200,6 +200,39 @@ void test("1a. An All changes diff git failed to give is read again, not kept", 
   const read = await movedSinceReview(session, moveService);
   assert.equal(read.incomplete, false);
   assert.deepEqual(read.moves[0]?.changed, [[27, 31]]);
+});
+
+void test("1b. Versions git could not compare are asked for once a read, and again at the next", async (t) => {
+  isolateMoveCache(t);
+  const repo = initRepo(t, "repo-1b-");
+  const moveService = new MoveService();
+  t.after(() => moveService.terminate());
+  const filler = Array.from({ length: 25 }, (_, i) => `const filler${i} = ${i};\n`).join("");
+  const func =
+    "export function total(): number {\n  const x = 10;\n  const y = 20;\n  return x + y;\n}\n";
+  const { oid: baseOid } = commitFiles(repo, { "a.ts": filler }, "base");
+  const { oid: c1Oid } = commitFiles(repo, { "a.ts": `${func}\n${filler}` }, "c1");
+  const { oid: c2Oid } = commitFiles(repo, { "a.ts": `${filler}\n${func}` }, "c2");
+  const c1Blob = blobAt(repo, c1Oid, "a.ts");
+  const session = sessionFor(
+    repo,
+    [baseOid, c1Oid, c2Oid],
+    makeState([1, 2, 3, 4, 5].map((n) => makeMark("a.ts", c1Oid, "absent", c1Blob, [n, n]))),
+  );
+  const gits = flakyLineMap(t);
+  gits.fail();
+  assert.deepEqual(await movedSinceReview(session, moveService), {
+    moves: [],
+    pending: false,
+    incomplete: true,
+  });
+  assert.equal(gits.failures(), 1);
+  gits.heal();
+  await movedSinceReview(session, moveService);
+  await moveService.historicalIdle();
+  const read = await movedSinceReview(session, moveService);
+  assert.equal(read.incomplete, false);
+  assert.equal(read.moves.length, 1);
 });
 
 void test("2. Exact cross-file move", async (t) => {

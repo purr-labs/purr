@@ -108,7 +108,17 @@ import {
   type TourProgress,
   type TourStepId,
 } from "./lib/demoTour.ts";
-import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
+import {
+  extendRemovedSelection,
+  extendSelection,
+  followSelection,
+  type RemovalRef,
+  startSelection,
+  type LineSelection,
+} from "./lib/lineSelection.ts";
+import { parseRemovalKey, type RemovalKey } from "./lib/removals.ts";
+import { isMarkdownFilename, isMermaidFilename, isSvgFilename } from "./lib/diff.ts";
+import { underDir } from "./lib/folderView.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
 import { applyBranchRules, makeContiguous } from "./lib/branchGroups.ts";
 import { applyTitleRules } from "./lib/titleGroups.ts";
@@ -272,6 +282,11 @@ export interface PrSnapshot {
   filter: FileFilter;
   hideReviewed: boolean;
   focusLine: string | null; // "SIDE:number"
+  /**
+   * The file a push took the line in focus from, until the reader is somewhere else: with no line
+   * in focus the keyboard starts from the top of the file, which is not where they were.
+   */
+  lostFocusIn: string | null;
   context: number;
   /**
    * A TRANSIENT widening of `context`, or null. A jump (inbox, search) needs the
@@ -371,6 +386,11 @@ export interface PrSnapshot {
    * a reopened tab starts collapsed again (see `lib/largeDiff.ts`).
    */
   loadedLargeDiffs: ReadonlySet<string>;
+  /**
+   * The removals whose lines are shown, by item id: where they stand, and so their rows' keys,
+   * changes with a push (`lib/removals.ts`). Session UI state per tab: they start folded.
+   */
+  openRemovals: ReadonlySet<string>;
   /**
    * Per-file symbol expansion and fold state (§3). Session UI state per tab.
    */
@@ -477,6 +497,7 @@ export const freshSnapshot = (): PrSnapshot => {
     filter: EMPTY_FILE_FILTER,
     hideReviewed: false,
     focusLine: null,
+    lostFocusIn: null,
     context: 3,
     contextOverride: null,
     composer: null,
@@ -504,6 +525,7 @@ export const freshSnapshot = (): PrSnapshot => {
     booted: false,
     collapsedDirs: new Set(),
     loadedLargeDiffs: new Set(),
+    openRemovals: new Set(),
     symbolView: {},
     visits: EMPTY_VISITS,
     navCursor: null,
@@ -519,6 +541,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   filter: state.filter,
   hideReviewed: state.hideReviewed,
   focusLine: state.focusLine,
+  lostFocusIn: state.lostFocusIn,
   context: state.context,
   contextOverride: state.contextOverride,
   composer: state.composer,
@@ -550,6 +573,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   booted: state.booted,
   collapsedDirs: state.collapsedDirs,
   loadedLargeDiffs: state.loadedLargeDiffs,
+  openRemovals: state.openRemovals,
   symbolView: state.symbolView,
   visits: state.visits,
   // Not the live cursor: it names a place in this tab's panes as they stood,
@@ -849,6 +873,13 @@ export interface UiState extends PrSnapshot {
   artifactPreviewByDefault: boolean;
   /** Whether to show dependency insights in the diff; persisted, default true. */
   showDependencyInsights: boolean;
+  /** Whether All changes shows lines a later push removed after they were reviewed; persisted, default true. */
+  showRemoved: boolean;
+  /**
+   * What shows them all the same, asked for by a link to them: one file while a panel is on it, or
+   * the whole pull request (`path` null) while it is the one open.
+   */
+  removalsRevealedFor: { prTab: string; path: string | null } | null;
   /** Rendered vs raw diff mode for Markdown files; persisted, applies globally. */
   markdownDiffMode: RenderedDiffViewMode;
   /** Rendered vs raw diff mode for SVG files; persisted, applies globally. */
@@ -1309,6 +1340,8 @@ export const useUi = create<UiState>(() => ({
   showCiAnnotations: readGlobal().showCiAnnotations ?? true,
   artifactPreviewByDefault: saved.artifactPreviewByDefault ?? false,
   showDependencyInsights: readGlobal().showDependencyInsights ?? true,
+  showRemoved: saved.showRemoved ?? true,
+  removalsRevealedFor: null,
   markdownDiffMode: initialMarkdownDiffMode(),
   svgDiffMode: initialSvgDiffMode(),
   mermaidDiffMode: initialMermaidDiffMode(),
@@ -3152,40 +3185,114 @@ export const clearLineSelection = (): void => {
   useUi.setState((state) => (state.lineSelection ? { lineSelection: null } : state));
 };
 
+/** What puts the reader on the row `key`, a line's or a removal's, of `targetPath` in `panelId`. */
+const focusedOn = (
+  state: UiState,
+  key: string,
+  targetPath?: string,
+  panelId?: string,
+): Partial<UiState> => {
+  if (state.activeCommit !== null) {
+    return { commitActiveSurface: "diff", focusLine: key };
+  }
+
+  const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
+  if (!isDockPanel) return state;
+
+  let panels = state.panels;
+  let path = targetPath ?? state.path;
+  let dir = state.dir;
+
+  if (panelId && state.panels.active !== panelId) {
+    panels = activatePanel(panels, panelId);
+    const panel = panels.panels.find((p) => p.id === panelId);
+    if (panel) {
+      if (targetPath && panel.dir !== null && panel.path !== targetPath) {
+        panels = setLocation(panels, panelId, targetPath, panel.dir);
+      }
+      path = targetPath ?? panel.path;
+      dir = panel.dir;
+    }
+  }
+
+  return { panels, path, dir, focusLine: key };
+};
+
 /** Sets the focused gutter line, shared by click-to-focus and Notes-panel jumps. */
 export const focusOn = (side: Side, line: number, targetPath?: string, panelId?: string): void =>
+  useUi.setState((state) => focusedOn(state, `${side}:${line}`, targetPath, panelId));
+
+/**
+ * `path`'s rows are others now (a push): what says where the reader is among them in the active
+ * panel follows its line (`keyNow`), and lets go of one that is gone. `isFocused`: the line in focus
+ * is one of `path`'s.
+ */
+export const followReader = (
+  path: string,
+  isFocused: boolean,
+  keyNow: (key: string) => string | null,
+): void =>
   useUi.setState((state) => {
-    if (state.activeCommit !== null) {
-      return {
-        commitActiveSurface: "diff" as const,
-        focusLine: `${side}:${line}`,
-      };
-    }
-
-    const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
-    if (!isDockPanel) return state;
-
-    let panels = state.panels;
-    let path = targetPath ?? state.path;
-    let dir = state.dir;
-
-    if (panelId && state.panels.active !== panelId) {
-      panels = activatePanel(panels, panelId);
-      const panel = panels.panels.find((p) => p.id === panelId);
-      if (panel) {
-        if (targetPath && panel.dir !== null && panel.path !== targetPath) {
-          panels = setLocation(panels, panelId, targetPath, panel.dir);
-        }
-        path = targetPath ?? panel.path;
-        dir = panel.dir;
+    // A commit's own view has the focus, and no push changes it.
+    if (state.activeCommit !== null) return state;
+    const { focusLine, lineSelection, navCursor } = state;
+    const selectionNow =
+      lineSelection?.path === path && lineSelection.removal === undefined
+        ? followSelection(lineSelection, keyNow)
+        : lineSelection;
+    const isSelectionLost = lineSelection !== null && selectionNow === null;
+    let focusNow = focusLine;
+    // The line a lost selection started from is not what they chose.
+    if (isFocused && focusLine !== null) focusNow = isSelectionLost ? null : keyNow(focusLine);
+    let cursorNow = navCursor;
+    if (navCursor?.path === path && navCursor.target.kind === "line") {
+      const key = keyNow(navCursor.target.key);
+      if (key === null) cursorNow = null;
+      else if (key !== navCursor.target.key) {
+        cursorNow = { ...navCursor, target: { kind: "line", key } };
       }
     }
-
+    if (focusNow === focusLine && selectionNow === lineSelection && cursorNow === navCursor) {
+      return state;
+    }
     return {
-      panels,
-      path,
-      dir,
-      focusLine: `${side}:${line}`,
+      focusLine: focusNow,
+      lineSelection: selectionNow,
+      navCursor: cursorNow,
+      ...(focusLine !== null && focusNow === null ? { lostFocusIn: path } : {}),
+    };
+  });
+
+/** Leaves the reader on no line of `path`: what they acted on there is not as they saw it. */
+export const loseFocusIn = (path: string): void =>
+  useUi.setState((state) =>
+    state.path === path ? { focusLine: null, lineSelection: null, lostFocusIn: path } : state,
+  );
+
+/** `focusOn` by a row's key, which may be a removal's (`lib/removals.ts`). */
+export const focusOnRow = (key: string, path?: string, panelId?: string): void =>
+  useUi.setState((state) => focusedOn(state, key, path, panelId));
+
+/**
+ * Selects `line` of `removal`, whose row is `key`: with the lines from `anchor`, or as the
+ * end of the selection there (`"extend"`), or alone.
+ */
+export const selectRemovedLine = (
+  path: string,
+  { key, removal, line }: { key: RemovalKey; removal: RemovalRef; line: number },
+  anchor: number | "extend" | null,
+  panelId?: string,
+): void =>
+  useUi.setState((state) => {
+    const from =
+      anchor === "extend"
+        ? state.lineSelection
+        : anchor === null
+          ? null
+          : extendRemovedSelection(null, path, removal, anchor);
+    return {
+      ...focusedOn(state, key, path, panelId),
+      lineSelection: extendRemovedSelection(from, path, removal, line),
     };
   });
 
@@ -3222,6 +3329,19 @@ export const loadLargeDiff = (path: string): void => {
     const next = new Set(state.loadedLargeDiffs);
     next.add(path);
     return { loadedLargeDiffs: next };
+  });
+};
+
+/** Opens or folds the removals `ids` of one spot, which share a folded line (`isSpotOpen`). */
+export const toggleRemoval = (ids: readonly string[]): void => {
+  useUi.setState(({ openRemovals }) => {
+    const next = new Set(openRemovals);
+    const isOpen = ids.some((id) => next.has(id));
+    for (const id of ids) {
+      if (isOpen) next.delete(id);
+      else next.add(id);
+    }
+    return { openRemovals: next };
   });
 };
 
@@ -3868,6 +3988,34 @@ export const setShowDependencyInsights = (showDependencyInsights: boolean): void
   useUi.setState({ showDependencyInsights });
   persistGlobal({ showDependencyInsights });
 };
+
+export const setShowRemoved = (showRemoved: boolean): void => {
+  useUi.setState({ showRemoved, removalsRevealedFor: null });
+  persistGlobal({ showRemoved });
+};
+
+export const toggleShowRemoved = (): void => setShowRemoved(!useUi.getState().showRemoved);
+
+/** Whether a text diff of `path` shows its lines, not a rendering of them, which has no place for removed ones. */
+export const showsSource = (
+  { markdownDiffMode, svgDiffMode, mermaidDiffMode }: UiState,
+  path: string,
+): boolean =>
+  !(
+    (isMarkdownFilename(path) && markdownDiffMode === "rendered") ||
+    (isSvgFilename(path) && svgDiffMode === "rendered") ||
+    (isMermaidFilename(path) && mermaidDiffMode === "rendered")
+  );
+
+/** Whether the view of `path` in All changes has the lines a later push removed (`lib/removals.ts`). */
+export const showsRemovals = (
+  { showRemoved, removalsRevealedFor, pr }: UiState,
+  path: string,
+): boolean =>
+  showRemoved ||
+  (removalsRevealedFor !== null &&
+    (removalsRevealedFor.path === null || removalsRevealedFor.path === path) &&
+    removalsRevealedFor.prTab === pr?.locator);
 
 export const setWrap = (wrap: boolean): void => {
   useUi.setState({ wrap });
@@ -4668,6 +4816,37 @@ const tabActingForTabs = (state: UiState): Readonly<Record<string, string>> => {
   }
   return out;
 };
+
+// What was asked for its removed lines shows them until it is left.
+useUi.subscribe(({ removalsRevealedFor: revealed, pr, panels }) => {
+  if (revealed === null) return;
+  const isOnScreen =
+    revealed.prTab === pr?.locator &&
+    (revealed.path === null ||
+      panels.panels.some(({ path, dir }) =>
+        dir === null ? path === revealed.path : underDir(revealed.path!, dir),
+      ));
+  if (!isOnScreen) useUi.setState({ removalsRevealedFor: null });
+});
+
+useUi.subscribe(({ lostFocusIn, focusLine, path }) => {
+  if (lostFocusIn !== null && (focusLine !== null || path !== lostFocusIn)) {
+    useUi.setState({ lostFocusIn: null });
+  }
+});
+
+// Lines selected in a removal are what the keyboard marks: only while the reader is on one of
+// that removal's lines, and they show.
+useUi.subscribe((state) => {
+  const { lineSelection: selection, focusLine } = state;
+  if (selection?.removal === undefined) return;
+  const focused = focusLine === null ? null : parseRemovalKey(focusLine);
+  const isLive =
+    focused?.kind === "line" &&
+    focused.id === selection.removal.id &&
+    showsRemovals(state, selection.path);
+  if (!isLive) useUi.setState({ lineSelection: null });
+});
 
 useUi.subscribe((state, previous) => {
   if (state.sidebarOpen !== previous.sidebarOpen) {

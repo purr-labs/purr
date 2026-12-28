@@ -14,6 +14,7 @@ import type {
 } from "@purr/api-types";
 
 import type { WhitespaceMarks } from "./blockDiff.ts";
+import { linesLeft, placedInPairs, type FileRemovals, type ShownSpot } from "./removals.ts";
 import { effectiveView, splitPairs, whitespaceMarks } from "./diff.ts";
 
 /** A file's covered line numbers: new-side numbers of additions, old-side of deletions. */
@@ -139,11 +140,15 @@ export const isLineCovered = (line: DiffLine, coverage: Coverage): boolean =>
     ? coverage.coveredNew.has(line.newNumber!)
     : coverage.coveredOld.has(line.oldNumber!));
 
-/** How many of a hunk's lines to review there are, and how many are still unreviewed. */
+/**
+ * How many of a hunk's lines to review there are, how many are still unreviewed, and how many
+ * `removed` lines are left to review in the removals that belong to it (`owned`).
+ */
 export const hunkProgress = (
   hunk: DiffHunk,
   coverage: Coverage,
-): { changed: number; left: number } => {
+  owned: readonly ShownSpot[] = [],
+): { changed: number; left: number; removed: number } => {
   let changed = 0;
   let left = 0;
   for (const l of hunk.lines) {
@@ -151,7 +156,7 @@ export const hunkProgress = (
     changed++;
     if (!isLineCovered(l, coverage)) left++;
   }
-  return { changed, left };
+  return { changed, left, removed: owned.reduce((sum, spot) => sum + linesLeft(spot), 0) };
 };
 
 /**
@@ -215,11 +220,31 @@ export interface WriteBounds {
   end: number;
 }
 
+/** From the first to the last of `own` in each unbroken run of the ascending `numbers`. */
+const spansOver = (
+  numbers: readonly (number | null)[],
+  own: ReadonlySet<number>,
+): WriteBounds[] => {
+  const spans: WriteBounds[] = [];
+  let last: number | null = null;
+  let span: WriteBounds | null = null;
+  for (const n of numbers) {
+    if (n === null) continue;
+    if (last !== null && n > last + 1) span = null;
+    last = n;
+    if (!own.has(n)) continue;
+    if (span) span.end = n;
+    else spans.push((span = { start: n, end: n }));
+  }
+  return spans;
+};
+
 /**
  * The review write a gesture makes. It spans the gesture's bounds per side,
  * as marks always have (the server clips a span to the lines it changed,
  * whitespace-only changes the view hides included): `bounds` for a
- * selection, else the first to last line to review in `rows` (a hunk). Marked
+ * selection, else the first to last line to review in `rows` (a hunk), in
+ * parts where `rows` leave out a line between them. Marked
  * or unmarked by an explicit `intent`, or by the toggle rule (`toggleOn`) over
  * `rows`' lines to review under a known `coverage`. A side with nothing to
  * span writes nothing.
@@ -239,12 +264,9 @@ export const reviewWrite = (
   for (const side of ["RIGHT", "LEFT"] as const) {
     const type = side === "RIGHT" ? "add" : "del";
     const numberOf = (l: DiffLine) => (side === "RIGHT" ? l.newNumber : l.oldNumber);
-    const own = lines.filter((l) => l.type === type).map((l) => numberOf(l)!);
-    const span =
-      bounds[side] ??
-      (own.length > 0 ? { start: Math.min(...own), end: Math.max(...own) } : undefined);
-    if (!span) continue;
-    changes.push({ path, side, start: span.start, end: span.end, on });
+    const own = new Set(lines.filter((l) => l.type === type).map((l) => numberOf(l)!));
+    const spans = bounds[side] ? [bounds[side]] : spansOver(rows.map(numberOf), own);
+    for (const { start, end } of spans) changes.push({ path, side, start, end, on });
   }
   return { on, changes };
 };
@@ -306,37 +328,93 @@ const rowKey = (l: DiffLine): string | null => {
   return null;
 };
 
+type RowsFile = Pick<DiffFile, "hunks"> & Partial<Pick<DiffFile, "whitespace">>;
+
+type RowKeys = [first: string | null, second: string | null];
+
+/** Visits a hunk's rows as the view shows them, by their lines' keys. Split: a pair's LEFT, then its RIGHT. */
+const forEachRow = (
+  { lines }: DiffHunk,
+  view: "unified" | "split",
+  whitespace: WhitespaceMarks,
+  visit: (...keys: RowKeys) => void,
+): void => {
+  if (view === "unified") {
+    for (const line of lines) visit(rowKey(line), null);
+    return;
+  }
+  for (const { left, right } of splitPairs(lines, whitespace)) {
+    visit(
+      left && left.oldNumber !== null ? `LEFT:${String(left.oldNumber)}` : null,
+      right && right.newNumber !== null ? `RIGHT:${String(right.newNumber)}` : null,
+    );
+  }
+};
+
 /**
  * Every displayed row a reader's place can sit on, in display order: context
  * rows included, so a start on any row (a context line, a covered line) has a
  * position among the targets. Unified: one key per line. Split: each pair's
  * LEFT row, then its RIGHT row.
  */
-export const rowOrder = (
-  file: Pick<DiffFile, "hunks"> & Partial<Pick<DiffFile, "whitespace">>,
-  view: "unified" | "split",
-): string[] => {
+export const rowOrder = (file: RowsFile, view: "unified" | "split"): string[] => {
   const effective = effectiveView(view, file);
-  const out: string[] = [];
-  if (effective === "unified") {
-    for (const h of file.hunks) {
-      for (const l of h.lines) {
-        const key = rowKey(l);
-        if (key !== null) out.push(key);
-      }
-    }
-    return out;
-  }
   const whitespace = whitespaceMarks({ whitespace: file.whitespace });
-  for (const h of file.hunks) {
-    for (const pair of splitPairs(h.lines, whitespace)) {
-      if (pair.left && pair.left.oldNumber !== null)
-        out.push(`LEFT:${String(pair.left.oldNumber)}`);
-      if (pair.right && pair.right.newNumber !== null)
-        out.push(`RIGHT:${String(pair.right.newNumber)}`);
-    }
+  const out: string[] = [];
+  for (const hunk of file.hunks) {
+    forEachRow(hunk, effective, whitespace, (first, second) => {
+      if (first !== null) out.push(first);
+      if (second !== null) out.push(second);
+    });
   }
   return out;
+};
+
+/**
+ * `rowOrder` and `targetKeys` with the spots a later push took code from among them, each a stop
+ * while it has lines left. One right beside a line still to review, in a hunk whose tick covers
+ * both, is reached with that line.
+ */
+export const removalRows = (
+  file: RowsFile,
+  view: "unified" | "split",
+  { inHunk, inGap }: FileRemovals,
+  coverage: Coverage,
+): { rows: string[]; targets: string[] } => {
+  const effective = effectiveView(view, file);
+  const whitespace = whitespaceMarks({ whitespace: file.whitespace });
+  const isTarget = new Set(targetKeys(file, coverage, view));
+  const rows: string[] = [];
+  const addSpots = (
+    spots: readonly ShownSpot[] | undefined,
+    beside: readonly (string | null)[] = [],
+  ): void => {
+    if (!spots) return;
+    const isReachedBeside = beside.some((key) => key !== null && isTarget.has(key));
+    for (const spot of spots) {
+      rows.push(spot.key);
+      if (linesLeft(spot) > 0 && !(spot.owned && isReachedBeside)) isTarget.add(spot.key);
+    }
+  };
+  file.hunks.forEach((hunk, index) => {
+    addSpots(inGap.get(index));
+    const placed = inHunk.get(index);
+    const spots =
+      placed && effective === "split"
+        ? placedInPairs(hunk.lines, splitPairs(hunk.lines, whitespace), placed)
+        : placed;
+    let row = 0;
+    let before: RowKeys = [null, null];
+    forEachRow(hunk, effective, whitespace, (...keys) => {
+      addSpots(spots?.get(row), [...before, ...keys]);
+      for (const key of keys) if (key !== null) rows.push(key);
+      before = keys;
+      row += 1;
+    });
+    addSpots(spots?.get(row), before);
+  });
+  addSpots(inGap.get(file.hunks.length));
+  return { rows, targets: rows.filter((key) => isTarget.has(key)) };
 };
 
 /** A file's unreviewed changed lines as `SIDE:number` keys, in displayed order. */

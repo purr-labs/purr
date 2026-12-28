@@ -7,6 +7,8 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { renameSync } from "node:fs";
+import { join } from "node:path";
 import type { Mark } from "@purr/api-types";
 import {
   matchByIdentity,
@@ -17,6 +19,7 @@ import {
   type CarryOverEnv,
 } from "../src/carryOver.ts";
 import * as git from "../src/git.ts";
+import { advanceHistoryGeneration } from "../src/historyGeneration.ts";
 import * as marks from "../src/marks.ts";
 
 import { commitShapes, summary, type Session } from "../src/review.ts";
@@ -26,7 +29,7 @@ import { applyCarryOver, applyReviewWrite, undoReviewWrite } from "../src/review
 import { resetForTests as resetUndo } from "../src/reviewUndo.ts";
 import { ABSENT_BLOB, type CarryOverLogEntry, type ReviewState } from "../src/state.ts";
 
-import { flakyGit } from "./helpers/flakyGit.ts";
+import { flakyGit, flakyLineMap } from "./helpers/flakyGit.ts";
 import { blobAt, initRepo, sessionFor } from "./helpers/prServer.ts";
 import { commitTree, type Commit } from "./helpers/reviewScenario.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -705,6 +708,37 @@ const rebasedOntoChange = async (
   );
   return { next: sessionFor(root, [base2, c1b], state), c1b };
 };
+
+void test("reviewed lines whose versions git could not compare stay stranded, and are carried later", async (t) => {
+  const { next } = await rebasedOntoChange(t, "purr-carry-unread-map-");
+  const stranded = markOn(next, "a.ts");
+  const gits = flakyLineMap(t);
+  gits.fail();
+  const { plan } = await carry(next);
+  assert.equal(plan.incomplete, true);
+  assert.deepEqual(markOn(next, "a.ts"), stranded, "left stranded");
+  gits.heal();
+  await carry(next);
+  assert.deepEqual(await covered(next, "head", "a.ts"), [7, 8]);
+});
+
+void test("reviewed lines whose version the clone lacks stay stranded, and are carried once it is back", async (t) => {
+  const { next } = await rebasedOntoChange(t, "purr-carry-gone-blob-");
+  const stranded = markOn(next, "a.ts");
+  const blob = join(
+    next.dir,
+    ".git/objects",
+    stranded.newBlob.slice(0, 2),
+    stranded.newBlob.slice(2),
+  );
+  renameSync(blob, `${blob}.gone`);
+  await carry(next);
+  assert.deepEqual(markOn(next, "a.ts"), stranded, "left stranded");
+  renameSync(`${blob}.gone`, blob);
+  advanceHistoryGeneration(next);
+  await carry(next);
+  assert.deepEqual(await covered(next, "head", "a.ts"), [7, 8]);
+});
 
 void test("a carry-over reports each file whose All-changes verdict flipped", async (t) => {
   const root = setup(t, "purr-carry-viewed-");

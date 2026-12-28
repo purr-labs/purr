@@ -1329,20 +1329,15 @@ export const patchKey = (
   path: string,
 ) => ["pr", typeof ref === "string" ? ref : prKey(ref), "patch", snapshotId, scope, path] as const;
 
+export const removedTextPrefix = (ref: PrLocated | string) =>
+  ["pr", typeof ref === "string" ? ref : prKey(ref), "removed-text"] as const;
+
 export const removedTextKey = (
   ref: PrLocated | string,
   snapshotId: string,
   id: string,
   version: string,
-) =>
-  [
-    "pr",
-    typeof ref === "string" ? ref : prKey(ref),
-    "removed-text",
-    snapshotId,
-    id,
-    version,
-  ] as const;
+) => [...removedTextPrefix(ref), snapshotId, id, version] as const;
 
 export const symbolsKey = (
   ref: PrLocated | string,

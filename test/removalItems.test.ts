@@ -79,6 +79,24 @@ void test("a deletion git joined with an edit is an item of its own beside the r
   );
 });
 
+void test("a group says which of its lines All changes shows as removed", async (t) => {
+  const pr = setup(t, "purr-items-rows-");
+  const base = pr.commit({ f: "1\n2\n" }, "base");
+  const a = pr.commit({ f: "1\nconst limit = 10;\naudit(user);\n2\n" });
+  await pr.check(pr.at([base, a]), "f");
+  const b = pr.commit({ f: "1\nconst limit = 20;\n2\n" });
+  const c = pr.commit({ f: "1\n2\n" });
+  const groupsAt = async (commits: string[]): Promise<unknown> =>
+    (await signalOf(pr.at(commits))).entries.map(({ headPath, groups }) => [
+      headPath,
+      groups.map(({ viewRows, removedRows }) => [viewRows, removedRows]),
+    ]);
+  const rows = (start: number, end: number): object[] => [{ side: "LEFT", start, end }];
+  assert.deepEqual(await groupsAt([base, a, b]), [["f", [[rows(2, 3), rows(3, 3)]]]]);
+  // At c the file is as in the base: All changes does not list it, so it shows nothing there.
+  assert.deepEqual(await groupsAt([base, a, b, c]), [[null, [[rows(2, 3), []]]]]);
+});
+
 void test("the same text removed from two places is two items, and clearing one leaves the other", async (t) => {
   const pr = setup(t, "purr-items-twice-");
   const base = pr.commit({ f: "1\n2\n3\n4\n" }, "base");

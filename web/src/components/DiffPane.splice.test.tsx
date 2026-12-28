@@ -35,6 +35,7 @@ import {
   makeThread,
   resetUi,
 } from "../test/fixtures.tsx";
+import type { DrawnRows, RowNow, RowsNow } from "../lib/nearestPlace.ts";
 import { DiffPane, ReaderPlaceContext, RowModelHold } from "./DiffPane.tsx";
 
 const PATH = "src/widget.ts";
@@ -323,23 +324,34 @@ describe("RowModelHold: a session only when the code-row model changes", () => {
   it("opens no session on the first rows, on a re-render, or on an equal model; one on a change", () => {
     let sessions = 0;
     const lookedAt: number[] = [];
+    const seen: (RowNow | null | undefined)[] = [];
     const reader = {
       hold: () => {},
       extend: () => {},
       rowsChanged: () => {
         sessions += 1;
       },
-      holdNearest: (_path: string, model: readonly DiffHunk[]) => {
+      holdNearest: (_path: string, { hunks: model }: DrawnRows, rowNow?: RowsNow) => {
         lookedAt.push(model[0]!.lines.length);
+        seen.push(rowNow && rowNow("RIGHT:30"));
         return null;
       },
     };
     const holding = (
       model: ReturnType<typeof hunks>,
       document = "head src/widget.ts",
+      base = "base-blob",
+      head = "head-blob",
     ): ReactElement => (
       <ReaderPlaceContext.Provider value={reader}>
-        <RowModelHold document={document} path="src/widget.ts" hunks={model} onHeld={() => {}} />
+        <RowModelHold
+          document={document}
+          path="src/widget.ts"
+          base={base}
+          head={head}
+          hunks={model}
+          onHeld={() => {}}
+        />
       </ReaderPlaceContext.Provider>
     );
     const view = render(holding(hunks(129)));
@@ -356,5 +368,15 @@ describe("RowModelHold: a session only when the code-row model changes", () => {
     expect(sessions).toBe(1);
     // Rows that are new to the reader, however they came, may lack those they were on.
     expect(lookedAt).toEqual([100, 106, 111]);
+    // What they were on is known by the base's lines, so only against the same base.
+    view.rerender(holding(hunks(141), "head src/other.ts"));
+    view.rerender(holding(hunks(142), "head src/other.ts", "another-base"));
+    const same = { key: "RIGHT:30", isSame: true };
+    expect(seen).toEqual([undefined, same, undefined, same, null]);
+    // A push whose rows measure the same: a line came in above and one as long went below.
+    sessions = 0;
+    view.rerender(holding(hunks(142), "head src/other.ts", "another-base", "pushed"));
+    expect(sessions).toBe(1);
+    expect(seen.at(-1)).toEqual(same);
   });
 });

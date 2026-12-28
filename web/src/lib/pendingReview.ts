@@ -8,9 +8,11 @@ import type {
   FileCoveragePayload,
   FileView,
   FileViewUpdate,
+  ItemWrite,
   MarkChange,
   MarksPayload,
   PrLocated,
+  RemovalItem,
   WhitespaceMode,
   ReviewSummary,
   UndoTop,
@@ -38,6 +40,8 @@ export type PendingChange =
   | {
       kind: "lines";
       changes: readonly MarkChange[];
+      /** Changed-since items it reviews, as they were shown. */
+      items?: readonly ItemWrite[];
       marks: { base: string; head: string; mode: WhitespaceMode };
     }
   /** An undo intent (revision 12), composing to nothing. */
@@ -345,6 +349,112 @@ const withScopeFiles = (
   return { ...session, ranges: { ...session.ranges, [scope]: { ...view, files: after } } };
 };
 
+const placesIn = (ranges: readonly [number, number][]): Set<number> => {
+  const places = new Set<number>();
+  for (const [start, end] of ranges) for (let n = start; n <= end; n++) places.add(n);
+  return places;
+};
+
+const rangesOf = (places: ReadonlySet<number>): [number, number][] => {
+  const ranges: [number, number][] = [];
+  for (const n of [...places].toSorted((a, b) => a - b)) {
+    const last = ranges.at(-1);
+    if (last && last[1] === n - 1) last[1] = n;
+    else ranges.push([n, n]);
+  }
+  return ranges;
+};
+
+/**
+ * `item` once `write` has reviewed it, or a part of it; null when nothing of it is left. As on the
+ * server, a line reviewed when the write was made (`write.done`) is not reviewed again by it.
+ */
+const itemAfter = (item: RemovalItem, write: ItemWrite): RemovalItem | null => {
+  if (item.kind !== "removed" || item.id !== write.id || item.version !== write.version) {
+    return item;
+  }
+  const done = placesIn(item.done);
+  const before = done.size;
+  const known = placesIn(write.done);
+  for (const n of placesIn(write.lines ?? [[1, item.count]])) if (!known.has(n)) done.add(n);
+  const left = item.left - (done.size - before);
+  if (left === item.left) return item;
+  if (left <= 0) return null;
+  return {
+    ...item,
+    left,
+    done: rangesOf(done),
+    placements: item.placements.map((place) => ({ ...place, left })),
+  };
+};
+
+/**
+ * The session with `writes` made: each item, the entry that lists it, and its file at head
+ * change together. An item is found by its id and version, so one that is not as it was shown
+ * stays (its write will be refused), and a read that already holds the write changes nothing.
+ */
+const withItemsReviewed = (
+  session: SessionWithRanges,
+  writes: readonly ItemWrite[],
+): SessionWithRanges => {
+  /** By path at head: the lines reviewed, and whether something else about the file stands. */
+  const reviewed = new Map<string, { lines: number; stands: boolean }>();
+  const changedSinceReview = session.summary.changedSinceReview.flatMap((entry) => {
+    const own = writes.filter(({ fileId }) => fileId === entry.fileId);
+    const items = entry.items.flatMap((item) => {
+      let after: RemovalItem | null = item;
+      for (const write of own) after = after && itemAfter(after, write);
+      return after ? [after] : [];
+    });
+    const leftIn = (of: readonly RemovalItem[]): number =>
+      of.reduce((sum, { left }) => sum + left, 0);
+    const lines = leftIn(entry.items) - leftIn(items);
+    if (lines === 0) return [entry];
+    const next = { ...entry, items, lines: Math.max(0, entry.lines - lines) };
+    const stands = next.lines > 0 || Boolean(entry.renamedFrom) || Boolean(entry.modeFrom);
+    if (entry.headPath !== null) reviewed.set(entry.headPath, { lines, stands });
+    return stands ? [next] : [];
+  });
+  if (reviewed.size === 0) return session;
+  const out = withScopeFiles(session, "head", (file) => {
+    const of = reviewed.get(file.path);
+    if (!of || !file.coverage) return null;
+    const { outstanding = 0, ...counts } = file.coverage;
+    const left = Math.max(0, outstanding - of.lines);
+    return {
+      ...file,
+      // Whether the write's own lines are the file's last is the server's to say.
+      reviewed: !of.stands && left === 0 && counts.covered === counts.total,
+      coverage: left > 0 ? { ...counts, outstanding: left } : counts,
+    };
+  });
+  return { ...out, summary: { ...out.summary, changedSinceReview } };
+};
+
+/** The session without the entries of the files a check in All changes reviews. */
+const withoutChecked = (
+  session: SessionWithRanges,
+  verdicts: ReadonlyMap<string, boolean>,
+): SessionWithRanges => {
+  const { changedSinceReview } = session.summary;
+  const left = changedSinceReview.filter(
+    ({ headPath }) => headPath === null || verdicts.get(headPath) !== true,
+  );
+  return left.length === changedSinceReview.length
+    ? session
+    : { ...session, summary: { ...session.summary, changedSinceReview: left } };
+};
+
+/** What a write not answered in full does to the changed-since entries. */
+const withEntriesReviewed = (
+  session: SessionWithRanges,
+  { change, scope }: PendingReview,
+): SessionWithRanges => {
+  if (change.kind === "lines" && change.items) return withItemsReviewed(session, change.items);
+  if (change.kind === "check" && scope === "head") return withoutChecked(session, change.verdicts);
+  return session;
+};
+
 const sessionMemo = new WeakMap<
   SessionWithRanges,
   WeakMap<readonly PendingReview[], SessionWithRanges>
@@ -493,9 +603,7 @@ export const applyPendingReview = (
           : sameRevs(scopeRevs(out, "head"), layer.headRevs);
       if (headMatches) {
         out = withScopeFiles(out, "head", layerFileEdit("head", layer, rowsMap?.get("head")));
-        if (ack.summary) {
-          out = { ...out, summary: ack.summary };
-        }
+        out = ack.summary ? { ...out, summary: ack.summary } : withEntriesReviewed(out, layer);
         if (ack.undoTop !== undefined) {
           out = { ...out, undoTop: ack.undoTop };
         }
@@ -591,10 +699,12 @@ export const applyPendingReview = (
     if (change.kind === "check") {
       if (scopeHolds) {
         out = withScopeFiles(out, scope, checkEdit(change.verdicts, scope === "head"));
+        out = withEntriesReviewed(out, intent);
       }
       continue;
     }
     if (change.kind === "lines") {
+      if (scopeHolds) out = withEntriesReviewed(out, intent);
       if (!change.changes.some((c) => !c.on)) continue;
       const edit = linesEdit(change.changes);
       if (sameRevs(scopeRevs(out, "head"), intent.headRevs)) {

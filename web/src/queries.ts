@@ -111,7 +111,7 @@ import {
 import { blobQuery, prBlobQuery, repoBlobQuery, useBlob } from "./queries/blob.ts";
 import { rawQuery, rawUrl } from "./queries/raw.ts";
 import { patchQuery, patchUrl } from "./queries/patch.ts";
-import { removedTextQuery } from "./queries/removedText.ts";
+import { removedTextQuery, useRemovedTexts } from "./queries/removedText.ts";
 import {
   blobLinesQuery,
   useBlobLines,
@@ -240,6 +240,7 @@ export {
   rawQuery,
   rawUrl,
   removedTextQuery,
+  useRemovedTexts,
   patchQuery,
   patchUrl,
   blobLinesQuery,

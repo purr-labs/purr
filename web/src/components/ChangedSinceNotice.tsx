@@ -14,14 +14,23 @@ import {
   markRenameReviewed,
   openChangedSince,
   openChangedSinceHead,
+  openRemovedLines,
   switchScope,
 } from "../actions.ts";
 import { css, sva } from "styled-system/css";
 import { carryOverLine } from "../lib/carryOver.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
+import { removedLinesText } from "../lib/removals.ts";
 import { parseScope, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { SNIPPET_CONTEXT, useMovedSinceReview, useScopeDiff, useSession } from "../queries.ts";
-import { closeSinceNotice, openHelpTab, openSinceNotice, showAllSince, useUi } from "../store.ts";
+import {
+  closeSinceNotice,
+  openHelpTab,
+  openSinceNotice,
+  showAllSince,
+  showsSource,
+  useUi,
+} from "../store.ts";
 import { HStack } from "@/ui";
 import { Button } from "../ui/Button/Button.tsx";
 import { Popover } from "../ui/Popover/Popover.tsx";
@@ -211,6 +220,11 @@ const unplacedSentence = (n: number): string =>
   n === 1
     ? "1 earlier review made before a force-push no longer matches any file in this PR"
     : `${n} earlier reviews made before a force-push no longer match any file in this PR`;
+
+const NO_ROWS: SinceRows = [];
+
+const linesIn = (rows: SinceRows): number =>
+  rows.reduce((sum, { start, end }) => sum + end - start + 1, 0);
 
 const inRows = (rows: SinceRows, side: "LEFT" | "RIGHT", line: number): boolean =>
   rows.some((row) => row.side === side && row.start <= line && line <= row.end);
@@ -431,6 +445,13 @@ const SinceEntry = ({
           : "mode changed since your review"
         : plural(entry.lines, "line no longer stands", "lines no longer stand");
   const headPath = entry.headPath ?? entry.path;
+  // The file's own diff shows these where they were, so the panel only leads there.
+  const removed = entry.items.reduce(
+    (sum, { kind, left }) => sum + (kind === "removed" ? left : 0),
+    0,
+  );
+  const isSource = useUi((state) => showsSource(state, headPath));
+  const isShownInline = removed > 0 && entry.headPath !== null && isSource;
   const classes = sinceRecipe();
 
   return (
@@ -469,10 +490,19 @@ const SinceEntry = ({
           </div>
         </div>
       )}
+      {isShownInline && (
+        <div className={classes.movedRow}>
+          <span>{removedLinesText(removed)}</span>
+          <Button variant="ghost" onClick={() => openRemovedLines(entry)}>
+            Show in diff
+          </Button>
+        </div>
+      )}
       {entry.groups.map((group) => (
         <SinceGroup
           key={`${group.since}:${group.viewPath ?? ""}`}
           group={group}
+          shownInline={isShownInline ? group.removedRows : NO_ROWS}
           commits={commits}
           witnesses={witnesses}
           onCompareWitness={onCompareWitness}
@@ -484,11 +514,14 @@ const SinceEntry = ({
 
 const SinceGroup = ({
   group,
+  shownInline,
   commits,
   witnesses,
   onCompareWitness,
 }: {
   group: SinceGroupPayload;
+  /** The group's lines that the file's own diff shows: no snippet, and no mark from here. */
+  shownInline: SinceRows;
   commits: Commits;
   witnesses: readonly MovedSinceReview[];
   onCompareWitness: (witness: MovedSinceReview) => void;
@@ -496,7 +529,8 @@ const SinceGroup = ({
   const classes = sinceRecipe();
   const session = useSession().data;
   const viewPath = group.viewPath;
-  const diff = useScopeDiff(group.since, viewPath ?? group.path);
+  const isAllInline = viewPath !== null && linesIn(shownInline) === linesIn(group.viewRows);
+  const diff = useScopeDiff(group.since, viewPath ?? group.path, !isAllInline);
   const parsed = parseScope(group.since);
   const oid = parsed?.kind === "since" ? parsed.oid : "";
   const short = commits.find((commit) => commit.oid === oid)?.short ?? oid.slice(0, 7);
@@ -542,13 +576,22 @@ const SinceGroup = ({
     );
   }
 
+  if (isAllInline) {
+    return movedRow === null ? null : (
+      <section className={classes.group} aria-label={`Reviewed at ${short}`}>
+        {movedRow}
+      </section>
+    );
+  }
+
+  const isListed = (line: DiffLine): boolean =>
+    lineInRows(line, group.viewRows) && !lineInRows(line, shownInline);
   const file = diff.data?.files.find(
     (candidate) => candidate.path === viewPath || candidate.oldPath === viewPath,
   );
   // The since view lists a renamed file under its new path: Mark reviewed and Open use that.
   const fileKey = file ? (file.path ?? file.oldPath ?? viewPath) : viewPath;
-  const hunks =
-    file?.hunks.filter((hunk) => hunk.lines.some((line) => lineInRows(line, group.viewRows))) ?? [];
+  const hunks = file?.hunks.filter((hunk) => hunk.lines.some(isListed)) ?? [];
 
   let body: ReactNode;
   if (diff.isPending) body = <LoadingLine text="Loading…" size="sm" className={classes.note} />;
@@ -564,7 +607,12 @@ const SinceGroup = ({
         revs={diff.data?.revs ?? null}
         session={session}
         hunk={hunk}
-        rows={group.viewRows}
+        isListed={isListed}
+        toMark={
+          hunk.lines.some((line) => lineInRows(line, shownInline))
+            ? { ...hunk, lines: hunk.lines.filter(isListed) }
+            : hunk
+        }
       />
     ));
   }
@@ -592,7 +640,8 @@ const SinceSnippet = ({
   revs,
   session,
   hunk,
-  rows,
+  isListed,
+  toMark,
 }: {
   since: string;
   path: string;
@@ -600,10 +649,12 @@ const SinceSnippet = ({
   revs: DiffResponse["revs"] | null;
   session: SessionWithRanges | undefined;
   hunk: DiffHunk;
-  rows: SinceRows;
+  isListed: (line: DiffLine) => boolean;
+  /** What Mark reviewed covers: the hunk, less what the file's own diff shows. */
+  toMark: DiffHunk;
 }): ReactNode => {
   const classes = sinceRecipe();
-  const first = hunk.lines.findIndex((line) => lineInRows(line, rows));
+  const first = hunk.lines.findIndex(isListed);
   const start = Math.max(0, first - SNIPPET_CONTEXT);
   const lines = hunk.lines.slice(start, start + SNIPPET_MAX_LINES);
   const hidden = hunk.lines.length - lines.length;
@@ -624,7 +675,7 @@ const SinceSnippet = ({
             {`${plural(hidden, "more line", "more lines")} in this change; Open shows ${hidden === 1 ? "it" : "them"}`}
           </div>
         )}
-        <Button variant="ghost" onClick={() => void markChangedSinceReviewed(since, path, hunk)}>
+        <Button variant="ghost" onClick={() => void markChangedSinceReviewed(since, path, toMark)}>
           Mark reviewed
         </Button>
       </div>

@@ -146,6 +146,18 @@ describe("command palette registry", () => {
     expect(useUi.getState().sidebarOpen).toBe(!sidebarBefore);
   });
 
+  it("hides and shows the lines a push removed", async () => {
+    const [removed] = filterPaletteCommands("removed", diffGate);
+    expect(removed).toMatchObject({ id: "pr.toggleRemoved", title: "Toggle removed lines" });
+    expect(removed!.available(diffGate)).toBe(true);
+    expect(removed!.available(browseGate)).toBe(false);
+    const before = useUi.getState().showRemoved;
+    await removed!.run();
+    expect(useUi.getState().showRemoved).toBe(!before);
+    await removed!.run();
+    expect(useUi.getState().showRemoved).toBe(before);
+  });
+
   it("includes standalone non-shortcut commands with empty chordsText, proper gating, and clean execution", async () => {
     expect(STANDALONE_COMMANDS.length).toBeGreaterThanOrEqual(7);
 

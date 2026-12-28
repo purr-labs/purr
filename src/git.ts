@@ -2941,6 +2941,27 @@ const lineMapFromBlobDiff = (text: string, forcedText: boolean): LineMapPayload 
  * closed on any remaining "no hunks" output rather than mapping every line to
  * itself.
  */
+/** A line map of two blobs, which says why it is `absent` when it is not the blobs' own doing. */
+export interface BlobLineMap extends LineMapPayload {
+  /** git gave no answer: asked again, it may. */
+  unread?: true;
+  /** The clone does not have both blobs: asking again changes nothing until it is fetched into. */
+  missing?: true;
+}
+
+/** Whether git says that the clone lacks one of `oids`; false when it cannot say. */
+const areAnyGone = async (oids: readonly string[], dir?: string): Promise<boolean> => {
+  try {
+    const { status, stdout } = await runGit(
+      inDir(dir, ["cat-file", "--batch-check=%(objectname)"]),
+      `${oids.join("\n")}\n`,
+    );
+    return status === 0 && / missing$/m.test(stdout);
+  } catch {
+    return false;
+  }
+};
+
 /**
  * How lines between two blobs correspond to each other: identical blobs
  * (`same`), a side with no such file (`absent`), or `-U0` changed regions (`mapped`).
@@ -2950,11 +2971,15 @@ export const lineMapBlobs = async (
   toBlob: string,
   dir?: string,
   forcedText = false,
-): Promise<LineMapPayload> => {
+): Promise<BlobLineMap> => {
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
-  const text =
-    (await gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)))) ?? "";
+  const text = await gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)));
+  if (text === null) {
+    return (await areAnyGone([fromBlob, toBlob], dir))
+      ? { status: "absent", hunks: [], missing: true }
+      : { status: "absent", hunks: [], unread: true };
+  }
   return lineMapFromBlobDiff(text, forcedText);
 };
 

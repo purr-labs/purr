@@ -230,6 +230,43 @@ describe("JumpBar wrap toggle", () => {
   });
 });
 
+describe("JumpBar removed-lines toggle", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetUi({ scope: "head", path: "src/widget.ts" });
+  });
+
+  it("is on by default and flips off on click, persisting the choice", () => {
+    renderWithData(<JumpBar />);
+    const button = screen.getByRole("button", { name: "Removed" });
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(tooltipTextOf(button)).toBe("Show lines you reviewed that were removed later");
+
+    fireEvent.click(button);
+    expect(useUi.getState().showRemoved).toBe(false);
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(readGlobal().showRemoved).toBe(false);
+
+    fireEvent.click(button);
+    expect(readGlobal().showRemoved).toBe(true);
+  });
+
+  it("is in the ⋯ menu too", async () => {
+    renderWithData(<JumpBar />);
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const entry = await screen.findByRole("menuitemcheckbox", { name: "Show removed lines" });
+    expect(entry.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(entry);
+    expect(useUi.getState().showRemoved).toBe(false);
+  });
+
+  it("is offered in All changes only, where the lines show", () => {
+    resetUi({ scope: "c1oid", path: "src/widget.ts" });
+    renderWithData(<JumpBar />, { session: makeSession({ commits: [rangeCommit("c1oid")] }) });
+    expect(screen.queryByRole("button", { name: "Removed" })).toBeNull();
+  });
+});
+
 describe("JumpBar folder-view toggle", () => {
   beforeEach(() => {
     resetUi({ scope: "head", path: "src/widget.ts" });

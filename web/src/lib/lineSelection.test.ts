@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  codeSelection,
+  extendRemovedSelection,
   extendSelection,
+  inRemovedSelection,
   inSelection,
   selectionAnchor,
   selectionBounds,
@@ -70,5 +73,42 @@ describe("line selection state machine", () => {
 
   it("a collapsed selection anchors as a plain single-line comment", () => {
     expect(selectionAnchor(startSelection("a.ts", "LEFT", 7))).toEqual({ side: "LEFT", line: 7 });
+  });
+});
+
+describe("a selection of lines a later push removed", () => {
+  const removal = { id: "9f3", version: "1" };
+  const removed = extendRemovedSelection(null, "a.ts", removal, 3);
+
+  it("selects no line of the diff, and a line of the diff none of it", () => {
+    for (const side of ["LEFT", "RIGHT"] as const) {
+      expect(inSelection(removed, "a.ts", side, 3)).toBe(false);
+      expect(inRemovedSelection(startSelection("a.ts", side, 3), removal, 3)).toBe(false);
+    }
+    expect(inRemovedSelection(removed, removal, 3)).toBe(true);
+    expect(inRemovedSelection(removed, { ...removal, id: "9f4" }, 3)).toBe(false);
+    expect(inRemovedSelection(removed, { ...removal, version: "2" }, 3)).toBe(false);
+    expect(codeSelection(removed)).toBeNull();
+    expect(codeSelection(startSelection("a.ts", "LEFT", 3))).not.toBeNull();
+  });
+
+  it("extends within its removal, and starts again in another one or in the diff", () => {
+    const range = extendRemovedSelection(removed, "a.ts", removal, 1);
+    expect(selectionBounds(range)).toMatchObject({ start: 1, end: 3 });
+    for (const other of [
+      { ...removal, id: "other" },
+      { ...removal, version: "2" },
+    ]) {
+      expect(selectionBounds(extendRemovedSelection(range, "a.ts", other, 7))).toMatchObject({
+        start: 7,
+        end: 7,
+      });
+    }
+    expect(extendSelection(range, "a.ts", range.side, 8)).toEqual(
+      startSelection("a.ts", range.side, 8),
+    );
+    expect(
+      extendRemovedSelection(startSelection("a.ts", range.side, 2), "a.ts", removal, 5),
+    ).toMatchObject({ anchor: 5, head: 5 });
   });
 });

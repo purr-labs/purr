@@ -27,6 +27,8 @@ export interface RemovalSource {
 /** One line of an item: what raised it, and whether it still has to be reviewed. */
 export interface Evidence {
   line: Item;
+  /** Every review of it, `line` among them. */
+  reviews: readonly Item[];
   standing: boolean;
 }
 
@@ -278,6 +280,7 @@ export const removalRunsOf = async (input: RunsInput): Promise<RemovalRun[]> => 
         source: { kind: "blob", blob: first.blob, start: first.line },
         evidence: positions.map((p) => ({
           line: p.standing ?? p.items[0]!,
+          reviews: p.items,
           standing: p.standing !== null,
         })),
       });

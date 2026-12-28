@@ -478,6 +478,8 @@ export const planCarryOver = async (
   contentBlobs.delete(ABSENT_BLOB);
   const blobsMissing = await git.missingObjects([...contentBlobs], dir);
 
+  const lineMaps = marks.lineMapReader(session);
+
   /** Whether git failed placing a record; see `CarryOverPlan.incomplete`. */
   let incomplete = false;
   const gitFailed = (): "stranded" => {
@@ -550,11 +552,15 @@ export const planCarryOver = async (
    * the blob line map onto one of the file's changed lines, plus the keys of
    * every line the mark covered and of every line kept. The changed lines
    * are the real set: the hidden set lies inside it (design 2026-12-09 §7).
+   * "stranded" when git could not compare the versions, or the clone lacks one.
    */
   const project = async (
     record: Mark,
     file: DiffFileInput,
-  ): Promise<{ left: number[]; right: number[]; counted: string[]; kept: string[] }> => {
+  ): Promise<
+    { left: number[]; right: number[]; counted: string[]; kept: string[] } | "stranded"
+  > => {
+    let isRead = true;
     const realLines = marks.changedLinesOf(file);
     const counted: string[] = [];
     const kept: string[] = [];
@@ -574,7 +580,8 @@ export const planCarryOver = async (
         carried.push(mapped);
         kept.push(`${tag}:${from}:${line}`);
       };
-      const lineMap = await marks.getBlobLineMap(session, from, to, path);
+      const lineMap = await lineMaps.of(from, to, path);
+      if (lineMap.unread || lineMap.missing) isRead = false;
       if (lineMap.status === "same") {
         for (let line = range[0]; line <= range[1]; line++) keep(line, line);
       } else if (lineMap.status === "mapped") {
@@ -599,7 +606,7 @@ export const planCarryOver = async (
       file.oldPath ?? pathOf(file),
       marks.reachesOld(record, oldBlob) ? realLines.del : new Set<number>(),
     );
-    return { left, right, counted, kept };
+    return isRead ? { left, right, counted, kept } : gitFailed();
   };
 
   const markSources = await mapBounded(
@@ -625,7 +632,9 @@ export const planCarryOver = async (
         return { kind: "mark", id: m.id, pieces: [], acks: [], counted, kept: [] };
       }
       const { file, files } = place;
-      const { left, right, counted, kept } = await project(m, file);
+      const projected = await project(m, file);
+      if (projected === "stranded") return null;
+      const { left, right, counted, kept } = projected;
       const piece: CarryPiece = {
         oldBlob: file.oldBlob ?? ABSENT_BLOB,
         newBlob: file.blob ?? ABSENT_BLOB,

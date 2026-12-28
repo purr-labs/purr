@@ -1,8 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DiffResponse, FileView, MarksPayload, PrRefPayload } from "@purr/api-types";
+import type {
+  ChangedSinceReviewEntry,
+  DiffResponse,
+  FileView,
+  MarksPayload,
+  PrRefPayload,
+  RemovalItem,
+  SessionPayload,
+} from "@purr/api-types";
 
 import { fileFilter } from "./lib/files.ts";
 import { addPending, resetPendingReview } from "./lib/pendingReview.ts";
+import { spotKey } from "./lib/removals.ts";
 import { ackRequest, currentNav, resetNav } from "./navTransaction.ts";
 import { diffQueryOptions, marksQueryOptions, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
@@ -19,6 +28,7 @@ import {
   openChangedSinceHead,
   openCommitSession,
   openFolderView,
+  openRemovedLines,
   openSinceSource,
   resetActionLatches,
   selectFile,
@@ -59,7 +69,7 @@ const diffOf = (path: string, adds: number[]): DiffResponse => ({
         {
           header: "",
           oldStart: 1,
-          newStart: 1,
+          newStart: adds[0] ?? 1,
           lines: adds.map((n) => ({
             type: "add" as const,
             oldNumber: null,
@@ -154,6 +164,227 @@ afterEach(() => {
 });
 
 const toastText = (): string | null => useUi.getState().toast?.message ?? null;
+
+/** One line taken away since its review, from above head line `line`. */
+const gone = (id: string, line: number): RemovalItem => ({
+  id,
+  version: "v",
+  kind: "removed",
+  count: 1,
+  left: 1,
+  done: [],
+  firstLine: id,
+  placements: [
+    { key: `RIGHT:${line}`, above: null, headLine: line, owner: null, look: [], done: [], left: 1 },
+  ],
+});
+const entryOf = (
+  path: string,
+  items: RemovalItem[],
+  lines = items.length,
+): ChangedSinceReviewEntry => ({
+  path,
+  headPath: path,
+  status: "changed",
+  lines,
+  groups: [],
+  fileId: `base:${path}`,
+  items,
+});
+const spotAt = (path: string, line: number): string =>
+  spotKey(`base:${path}`, `RIGHT:${line}`, null);
+
+describe("n / p and lines a push removed", () => {
+  /** A file of `adds` reviewed lines, and what a push took from it since; `outstanding` in all. */
+  const changed = (
+    path: string,
+    items: RemovalItem[],
+    over: Partial<FileView> = {},
+    outstanding = items.length,
+  ): FileView =>
+    fileView(path, 1, {
+      coverage: { covered: 1, total: 1, outstanding },
+      reviewed: false,
+      ...over,
+    });
+  const seedRemoved = (files: FileView[], removed: Record<string, RemovalItem[]>): void => {
+    seed(files, files[0]!.path);
+    const session = makeSession({ headFiles: files });
+    queryClient.setQueryData(sessionKey(pr), {
+      ...session,
+      summary: {
+        ...session.summary,
+        changedSinceReview: Object.entries(removed).map(([path, items]) => entryOf(path, items)),
+      },
+    });
+    for (const { path } of files) cacheDiff(path, [5]);
+    setMarks(Object.fromEntries(files.map(({ path }) => [path, [5]])));
+  };
+  const steps = async (count: number, by: 1 | -1 = 1): Promise<(string | null)[]> => {
+    const seen: (string | null)[] = [];
+    for (let step = 0; step < count; step++) {
+      await navigateUnreviewed(by);
+      const { focusLine, navCursor } = useUi.getState();
+      seen.push(navCursor?.target.kind === "file" ? `${navCursor.path} itself` : focusLine);
+    }
+    return seen;
+  };
+
+  it("stops at each spot, both ways, and at no file whose rows show all that is left", async () => {
+    const a = [gone("x", 2), gone("y", 5), gone("z", 9)];
+    const b = [gone("w", 7)];
+    seedRemoved([changed("a.ts", a), changed("b.ts", b)], { "a.ts": a, "b.ts": b });
+    const order = [spotAt("a.ts", 2), spotAt("a.ts", 5), spotAt("a.ts", 9), spotAt("b.ts", 7)];
+    expect(await steps(5)).toEqual([...order, order[0]]);
+    expect(await steps(4, -1)).toEqual(order.toReversed());
+    expect(useUi.getState()).toMatchObject({ path: "a.ts", flashLine: order[0] });
+  });
+
+  it("ends at the file for what no row shows, as a rename since the review", async () => {
+    const items = [gone("x", 2)];
+    seedRemoved([changed("a.ts", items, {}, 2)], { "a.ts": items });
+    expect(await steps(2)).toEqual([spotAt("a.ts", 2), "a.ts itself"]);
+  });
+
+  it("stops in a file with no rows of its own", async () => {
+    const items = [gone("x", 2)];
+    seedRemoved(
+      [
+        changed("hidden.ts", items, { coverage: { covered: 0, total: 0, outstanding: 1 } }),
+        changed("moved.ts", items, { lineless: true }),
+      ],
+      { "hidden.ts": items, "moved.ts": items },
+    );
+    queryClient.setQueryData(
+      diffQueryOptions(pr, "unbound", "head", "hidden.ts", 3, false).queryKey,
+      { revs: { left: "B", right: "H" }, whitespaceOnly: true, files: [] },
+    );
+    cacheDiff("moved.ts", []);
+    expect(await steps(3)).toEqual([
+      spotAt("hidden.ts", 2),
+      spotAt("moved.ts", 2),
+      "moved.ts itself",
+    ]);
+  });
+
+  it("follows a push and a tick: what a file had is not what it has", async () => {
+    const items = [gone("x", 2), gone("y", 9)];
+    const file = changed("a.ts", items);
+    seedRemoved([file], { "a.ts": items });
+    expect(await steps(1)).toEqual([spotAt("a.ts", 2)]);
+    const revs = { base: "base-sha", head: "head-sha" };
+    addPending(pr, {
+      scope: "head",
+      revs,
+      headRevs: revs,
+      change: {
+        kind: "lines",
+        changes: [],
+        marks: { ...revs, mode: "shown" },
+        items: [{ fileId: "base:a.ts", id: "x", version: "v", done: [] }],
+      },
+    });
+    expect(await steps(2)).toEqual([spotAt("a.ts", 9), spotAt("a.ts", 9)]);
+    expect(toastText()).toBe("This is the only unreviewed change");
+  });
+
+  it("goes on from a removal ticked where the reader stands, not from the top of the pane", async () => {
+    const left = [gone("y", 2), gone("z", 9)];
+    seedRemoved([changed("a.ts", left)], { "a.ts": left });
+    let onScreen = [spotAt("a.ts", 2), "RIGHT:5"];
+    const unregister = registerPane(paneKey(activePanelId())!, {
+      capture: () => ({
+        focusLine: null,
+        focusedOffsetTop: null,
+        focusedSectionPath: null,
+        focusedInView: false,
+        anchors: onScreen.map((key) => ({
+          key,
+          sectionPath: "a.ts",
+          offsetTop: 0,
+        })),
+      }),
+    });
+    try {
+      useUi.setState({ focusLine: spotAt("a.ts", 5) });
+      expect(await steps(1)).toEqual([spotAt("a.ts", 9)]);
+      // Scrolled away from it since: from what is on screen.
+      onScreen = [spotAt("a.ts", 2)];
+      useUi.setState({ focusLine: spotAt("a.ts", 5), navCursor: null });
+      expect(await steps(1)).toEqual([spotAt("a.ts", 2)]);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("says which files have only hidden ones left, and showing them goes to the first", async () => {
+    const items = [gone("x", 2)];
+    const files = [changed("a.ts", items), changed("b.ts", items)];
+    seedRemoved([...files, fileView("c.ts", 1)], { "a.ts": items, "b.ts": items });
+    setMarks({ "a.ts": [5], "b.ts": [5] });
+    useUi.setState({ showRemoved: false });
+    expect(await steps(1)).toEqual(["RIGHT:5"]);
+    expect(useUi.getState().path).toBe("c.ts");
+
+    const half = changed("a.ts", items, { coverage: { covered: 0, total: 1, outstanding: 1 } });
+    seedRemoved([half], { "a.ts": items });
+    setMarks({});
+    useUi.setState({ showRemoved: false });
+    expect(await steps(1)).toEqual(["RIGHT:5"]);
+
+    seedRemoved(files, { "a.ts": items, "b.ts": items });
+    useUi.setState({ showRemoved: false });
+    await navigateUnreviewed(1);
+    expect(toastText()).toBe("2 files left have removed lines only");
+    const { action } = useUi.getState().toast!;
+    expect(action?.label).toBe("Show removed lines");
+    action!.run();
+    await vi.waitFor(() => expect(useUi.getState().focusLine).toBe(spotAt("a.ts", 2)));
+    // All of them, so that the next step finds the ones after it.
+    expect(useUi.getState()).toMatchObject({ showRemoved: false, path: "a.ts" });
+    expect(await steps(2)).toEqual([spotAt("a.ts", 2), spotAt("b.ts", 2)]);
+    expect(useUi.getState().showRemoved).toBe(false);
+    // For this pull request only: another one has the setting as it was.
+    useUi.setState({ pr: { ...pr, locator: "elsewhere" } });
+    expect(useUi.getState().removalsRevealedFor).toBeNull();
+    useUi.setState({ pr });
+
+    seedRemoved([files[0]!], { "a.ts": items });
+    useUi.setState({ showRemoved: false });
+    await navigateUnreviewed(1);
+    expect(toastText()).toBe("1 file left has removed lines only");
+  });
+
+  it("only All changes and a view of the source have them", async () => {
+    const items = [gone("x", 2)];
+    seedRemoved([changed("a.md", items)], { "a.md": items });
+    useUi.setState({ markdownDiffMode: "rendered" });
+    routes.set("/blob", () => Promise.resolve({ lines: ["l"], tooLarge: false }));
+    expect(await steps(1)).toEqual(["a.md itself"]);
+    useUi.setState({ markdownDiffMode: "raw", navCursor: null });
+    expect(await steps(1)).toEqual([spotAt("a.md", 2)]);
+
+    const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr))!;
+    const [commit] = session.commits;
+    queryClient.setQueryData(sessionKey(pr), {
+      ...session,
+      commits: [{ ...commit!, files: [fileView("a.md", 1)] }],
+    });
+    const scope = commit!.oid;
+    useUi.setState({ scope, navCursor: null, focusLine: null });
+    queryClient.setQueryData(
+      diffQueryOptions(pr, "unbound", scope, "a.md", 3, false).queryKey,
+      diffOf("a.md", [5]),
+    );
+    queryClient.setQueryData(marksQueryOptions(pr, "unbound", scope, "shown").queryKey, {
+      ...queryClient.getQueryData<MarksPayload>(
+        marksQueryOptions(pr, "unbound", "head", "shown").queryKey,
+      )!,
+      coverage: {},
+    });
+    expect(await steps(1)).toEqual(["RIGHT:5"]);
+  });
+});
 
 describe("n / p", () => {
   it("steps through a file's unreviewed lines, then into the next file's", async () => {
@@ -679,6 +910,7 @@ describe("Back / Forward", () => {
       viewPath: "a.ts",
       rows: [{ side: "LEFT", start: 1, end: 1 }],
       viewRows: [{ side: "LEFT", start: 1, end: 1 }],
+      removedRows: [],
     });
     await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(3));
     expect(useUi.getState().scope).toBe("since:cafe11");
@@ -700,6 +932,24 @@ describe("Back / Forward", () => {
     });
     await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(5));
     expect(useUi.getState()).toMatchObject({ scope: "since:cafe11", path: "a.ts" });
+  });
+
+  it("goes to the first removed line of a file from the popover, showing them there only", async () => {
+    seed([fileView("a.ts", 1), fileView("b.ts", 1)], "a.ts");
+    cacheDiff("a.ts", [1]);
+    cacheDiff("b.ts", [1, 20]);
+    setMarks({});
+    useUi.setState({ showRemoved: false });
+    openRemovedLines(entryOf("b.ts", [{ ...gone("w", 2), kind: "rewritten" }, gone("x", 8)]));
+    await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(2));
+    expect(useUi.getState()).toMatchObject({
+      scope: "head",
+      path: "b.ts",
+      focusLine: spotAt("b.ts", 8),
+      flashLine: spotAt("b.ts", 8),
+      showRemoved: false,
+      removalsRevealedFor: { prTab: pr.locator, path: "b.ts" },
+    });
   });
 
   it("captures the scrolled section in Folder View even when state.path still names the initial section", async () => {
@@ -805,6 +1055,7 @@ describe("Back / Forward", () => {
       viewPath: "src/sub/b.ts",
       rows: [{ side: "LEFT", start: 3, end: 3 }],
       viewRows: [{ side: "LEFT", start: 3, end: 3 }],
+      removedRows: [],
     });
     ensureRangeView(pr, "since:cafe11");
     expect(currentNav()).not.toBeNull();

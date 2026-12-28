@@ -191,7 +191,7 @@ function buildRawPr(
     isDraft: st.isDraft ?? false,
     assignees: { nodes: assignees, totalCount: assignees.length },
     reviewDecision: st.reviewDecision ?? "APPROVED",
-    baseRefName: "main",
+    baseRefName: prInfo?.baseRefName ?? "main",
     mergedAt: lifecycle.mergedAt,
     mergedBy: lifecycle.mergedBy,
     mergeCommit: lifecycle.mergeCommit,

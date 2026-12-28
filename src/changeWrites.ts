@@ -275,6 +275,7 @@ export const reviewWriteOfBatch = (batch: MarkBatchRequest): ReviewWrite => ({
   ...(batch.files ? { files: batch.files } : {}),
   ...(batch.names ? { names: batch.names } : {}),
   ...(batch.items ? { items: batch.items } : {}),
+  ...(batch.withRemovals ? { withRemovals: true } : {}),
   mode: batch.mode,
 });
 

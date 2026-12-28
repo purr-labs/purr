@@ -399,11 +399,15 @@ export const useDiffArrivals = (pr: PrLocated | null, snapshotId: string): numbe
   return arrivals;
 };
 
-export const useScopeDiff = (scope: string, path: string): UseQueryResult<DiffResponse> => {
+export const useScopeDiff = (
+  scope: string,
+  path: string,
+  isWanted = true,
+): UseQueryResult<DiffResponse> => {
   const pr = useUi((state) => state.pr);
   const snapshotId = useSnapshotId(pr);
 
-  const isEnabled = pr !== null && snapshotId !== undefined;
+  const isEnabled = isWanted && pr !== null && snapshotId !== undefined;
 
   const options = useMemo(
     () =>

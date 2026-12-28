@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AuthPayload } from "@purr/api-types";
 
 import { undoLastReview } from "../actions.ts";
+import { removedLineKey } from "../lib/removals.ts";
 import { keybarItems, shortcutText } from "../lib/shortcuts.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { resetUndoStack } from "../lib/undoStack.ts";
@@ -132,6 +133,49 @@ describe("Keybar", () => {
     for (const item of keybarItems("diffSelection")) {
       expect(within(bar).getByText(item.label)).toBeTruthy();
     }
+  });
+
+  it("says that the hunk key marks the removal the reader is on", () => {
+    resetUi({
+      pr: fixtureRef,
+      path: "src/widget.ts",
+      focusLine: removedLineKey("r1", "RIGHT:3", 1),
+      lineSelection: null,
+      inspector: { open: false, tab: "convo" },
+      showKeybar: true,
+    });
+    renderWithClient(<Keybar />);
+    const bar = getKeybar();
+    expect(bar.textContent).toContain("Mark file");
+    expect(bar.textContent).toContain("removal");
+    expect(bar.textContent).not.toContain("hunk");
+    act(() => useUi.setState({ focusLine: "RIGHT:3" }));
+    expect(bar.textContent).toContain("hunk");
+    expect(bar.textContent).not.toContain("removal");
+  });
+
+  it("offers no comment or note on a selection of removed lines", () => {
+    resetUi({
+      pr: fixtureRef,
+      activeCommit: null,
+      activeModal: null,
+      lineSelection: {
+        path: "src/widget.ts",
+        side: "RIGHT",
+        anchor: 3,
+        head: 6,
+        removal: { id: "r1", version: "1" },
+      },
+      focusLine: removedLineKey("r1", "RIGHT:3", 6),
+      inspector: { open: false, tab: "convo" },
+      showKeybar: true,
+    });
+    renderWithClient(<Keybar />);
+    const bar = getKeybar();
+    expect(bar.querySelector("[data-keybar-context]")?.textContent).toBe("Selection");
+    expect(within(bar).getByText("Mark range")).toBeTruthy();
+    expect(within(bar).queryByText("Comment")).toBeNull();
+    expect(within(bar).queryByText("Note")).toBeNull();
   });
 
   it("renders Inbox items when Inbox tab is active or [data-inbox-panel] has focus", () => {

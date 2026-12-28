@@ -2,11 +2,19 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import type { BlobLinesPayload, CodeMove } from "@purr/api-types";
+import type { BlobLinesPayload, CodeMove, RemovalItem } from "@purr/api-types";
 import * as actions from "../actions.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { queryClient } from "../queryClient.ts";
-import { makeFile, makeReview, makeSession, makeThread, resetUi } from "../test/fixtures.tsx";
+import { removedTextKey } from "../queries/keys.ts";
+import {
+  fixtureRef,
+  makeFile,
+  makeReview,
+  makeSession,
+  makeThread,
+  resetUi,
+} from "../test/fixtures.tsx";
 import {
   MOVE_FIXTURE_PATH,
   codeCellAt,
@@ -117,6 +125,65 @@ describe("DiffPane move arrows", () => {
     expect(drawn(laneIn(composerUnder("LEFT", 11)))).toEqual(["through@0"]);
     expect(drawn(composerUnder("RIGHT", 41))).toEqual([]);
   });
+
+  it.each(["split", "unified"] as const)(
+    "%s view: the opened lines of a removal between the ends carry the arrow across",
+    async (view) => {
+      const gone = (id: string, line: number): RemovalItem => ({
+        id,
+        version: "v1",
+        kind: "removed",
+        count: 2,
+        left: 2,
+        done: [],
+        firstLine: "one",
+        placements: [
+          {
+            key: `RIGHT:${line}`,
+            above: { side: "RIGHT", line },
+            headLine: line,
+            owner: null,
+            look: [],
+            done: [],
+            left: 2,
+          },
+        ],
+      });
+      const session = makeSession();
+      session.summary.changedSinceReview = [
+        {
+          path: MOVE_FIXTURE_PATH,
+          headPath: MOVE_FIXTURE_PATH,
+          fileId: MOVE_FIXTURE_PATH,
+          status: "changed",
+          lines: 4,
+          groups: [],
+          items: [gone("between", 39), gone("past", 42)],
+        },
+      ];
+      const { client } = renderDiffPaneWithMoves([sameFileMove], view, { session });
+      const spots = (): HTMLElement[] =>
+        screen.getAllByRole("button", { name: /2 lines you reviewed were removed here/ });
+      for (const [index, id] of ["between", "past"].entries()) {
+        client.setQueryData(removedTextKey(fixtureRef, "unbound", id, "v1"), {
+          id,
+          lines: ["one", "two"],
+          html: null,
+        });
+        await act(async () => fireEvent.click(spots()[index]!));
+      }
+      const lines = [...document.querySelectorAll("tr[data-removed-line]")];
+      // The second is below the row the arrow ends on.
+      expect(lines.map(drawn)).toEqual([["through@0"], ["through@0"], [], []]);
+      // The folded line spans the table, as a banner does.
+      expect(drawn(document.querySelector("tr[data-removal-key]"))).toEqual([]);
+      // Every row of the diff keeps the piece it had.
+      for (const [side, n] of between.filter(([of]) => view === "split" || of === "RIGHT")) {
+        expect(drawn(laneOf(side, n)), `${side}:${n}`).toEqual(["through-down@0"]);
+      }
+      expect(drawn(laneOf("RIGHT", 41))).toEqual(["in-down@0"]);
+    },
+  );
 
   it("unified view: the arrow passes under full-width banner, comment and thread rows between the ends, drawing nothing on them", () => {
     // A thread on new line 38 (k5): its row sits between the ends.

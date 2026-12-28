@@ -116,7 +116,8 @@ export const runScenario = async (chrome, url, scenario, { heap, root }) => {
   } else {
     metrics = { ...(await evaluate(`(async () => { ${HELPERS}\n${scenario.body}\n})()`)) };
   }
-  if (scenario.heap && heap) {
+  // A base from before what the scenario measures scrolls nothing.
+  if (scenario.heap && heap && metrics.scrolledPx !== undefined) {
     const { profile } = await send("HeapProfiler.stopSampling");
     const total = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
     metrics.allocMBPer1000px = total / 1e6 / Math.max(1, metrics.scrolledPx / 1000);
@@ -143,10 +144,10 @@ export const budgetDecided = (samples, budget, runs) => {
 };
 
 /**
- * Runs every scenario `runs` times against the purr at `root`; per-metric
- * samples. Given `budgets`, a scenario stops as soon as its budgets' outcome
- * (median against budget) is decided, so a check runs only as many times as
- * its verdict needs.
+ * Runs every scenario `runs` times (at most its `maxRuns`) against the purr at
+ * `root`; per-metric samples. Given `budgets`, a scenario stops as soon as its
+ * budgets' outcome (median against budget) is decided, so a check runs only as
+ * many times as its verdict needs.
  */
 export const measure = async ({ root, runs, only, budgets }) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-perf-"));
@@ -160,8 +161,9 @@ export const measure = async ({ root, runs, only, budgets }) => {
     for (const scenario of SCENARIOS.filter((s) => !only || s.name === only)) {
       samples[scenario.name] = {};
       const started = Date.now();
+      const times = Math.min(runs, scenario.maxRuns ?? runs);
       let run = 0;
-      while (run < runs) {
+      while (run < times) {
         const metrics = await runScenario(chrome, server.url, scenario, { heap: true, root });
         delete metrics.heapProfile;
         for (const [metric, value] of Object.entries(metrics)) {
@@ -172,13 +174,13 @@ export const measure = async ({ root, runs, only, budgets }) => {
         if (
           scenarioBudgets &&
           Object.entries(scenarioBudgets).every(([metric, budget]) =>
-            budgetDecided(samples[scenario.name][metric], budget, runs),
+            budgetDecided(samples[scenario.name][metric], budget, times),
           )
         )
           break;
       }
       console.error(
-        `perf: ${scenario.name} ${run}/${runs} runs, ${((Date.now() - started) / 1000).toFixed(1)}s`,
+        `perf: ${scenario.name} ${run}/${times} runs, ${((Date.now() - started) / 1000).toFixed(1)}s`,
       );
     }
   } finally {

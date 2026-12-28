@@ -4,13 +4,14 @@ import { queryClient } from "./queryClient.ts";
 // (navTransaction.ts) over ready data (navReady.ts) and the pure walk
 // (lib/reviewNav.ts). Landing goes through the existing jump plumbing.
 
-import type { DiffHunk, FileView, Side } from "@purr/api-types";
+import type { ChangedSinceReviewEntry, DiffHunk, FileView, Side } from "@purr/api-types";
 
 import {
   expandAncestors,
   focusCommitFileLine,
   getSessionNow,
   navOrderFiles,
+  openRemovedLines,
   returnToPrReview,
   selectCommitFile,
   selectFile,
@@ -31,6 +32,7 @@ import { isGated } from "./lib/largeDiff.ts";
 import { isInflight, refreshKey } from "./lib/inflight.ts";
 import { effectiveCoverage, hunkTargets } from "./lib/reviewProgress.ts";
 import { placeRows } from "./lib/panels.ts";
+import { codeKeyOf, isRemovalKey, type RemovalKey } from "./lib/removals.ts";
 import { nextTarget, type NavFile, type NavResult, type Position } from "./lib/reviewNav.ts";
 import { activePanelId, capturePlace, paneApi, paneKey, recordVisit } from "./navRegistry.ts";
 import {
@@ -59,13 +61,15 @@ import { sessionQuery } from "./queries/session.ts";
 import { lineWritesIn, pendingFor } from "./lib/pendingReview.ts";
 import {
   effectiveContext,
-  focusOn,
+  focusOnRow,
   loadLargeDiff,
   openBlobPanel,
   openSplitPanel,
   setActivePanel,
   setActivePanelLocation,
   setActivePanelPath,
+  showsRemovals,
+  showsSource,
   toast,
   useUi,
   type NavCursor,
@@ -86,10 +90,9 @@ export const clearFlashTimer = (): void => {
   }
 };
 
-/** Focuses a gutter line and flashes it; owned exclusively by navigation landings. */
-const flashLine = (side: Side, line: number): void => {
-  focusOn(side, line);
-  const key = `${side}:${line}`;
+/** Focuses the row `key` and flashes it; owned exclusively by navigation landings. */
+const flashRow = (key: string): void => {
+  focusOnRow(key);
   if (flashTimer !== null) clearTimeout(flashTimer);
   useUi.setState({ flashLine: key });
   flashTimer = setTimeout(() => {
@@ -130,22 +133,54 @@ const inputs = (): NavInputs | null => {
   };
 };
 
+/** What a later push took from each file since its review, where the view's rows have a place for it. */
+const removalEntries = (scope: string): ReadonlyMap<string, ChangedSinceReviewEntry> => {
+  const entries = scope === "head" ? getSessionNow()?.summary.changedSinceReview : undefined;
+  const state = useUi.getState();
+  return new Map(
+    entries?.flatMap((entry) =>
+      entry.headPath !== null && removedLeft(entry) > 0 && showsSource(state, entry.headPath)
+        ? [[entry.headPath, entry] as const]
+        : [],
+    ),
+  );
+};
+
+const removedLeft = ({ items }: ChangedSinceReviewEntry): number =>
+  items.reduce((sum, { kind, left }) => sum + (kind === "removed" ? left : 0), 0);
+
 const toNavFile = (
   file: FileView,
   queued: ReadonlySet<string>,
   loaded: ReadonlySet<string>,
-): NavFile => ({
-  path: file.path,
-  reviewed: file.reviewed,
-  lineless: file.lineless === true,
-  gated: isGated(file, loaded),
-  outstanding: (file.coverage?.outstanding ?? 0) > 0,
-  queued: queued.has(file.path),
-  nothingToReview: file.nothingToReview === true,
-});
+  removed: ChangedSinceReviewEntry | undefined,
+): NavFile => {
+  const { covered = 0, total = 0, outstanding = 0 } = file.coverage ?? {};
+  const isLineless = file.lineless === true;
+  const isElsewhere = outstanding > (removed ? removedLeft(removed) : 0);
+  const hasRemovals = removed !== undefined && showsRemovals(useUi.getState(), file.path);
+  return {
+    path: file.path,
+    reviewed: file.reviewed,
+    lineless: isLineless,
+    gated: isGated(file, loaded),
+    outstanding: isElsewhere,
+    hasRemovals,
+    // A lineless file is itself something to review.
+    removedOnly: removed && !hasRemovals && !isElsewhere && !isLineless && covered === total,
+    queued: queued.has(file.path),
+    nothingToReview: file.nothingToReview === true,
+  };
+};
 
-/** The view's files in navigation order, with each one's facts. */
-const navFiles = (i: NavInputs): { files: FileView[]; nav: NavFile[] } => {
+/** The view's files in navigation order, with each one's facts, and the removals their rows show. */
+const navFiles = (
+  i: NavInputs,
+): {
+  files: FileView[];
+  nav: NavFile[];
+  removals: ReadonlyMap<string, ChangedSinceReviewEntry>;
+} => {
   const files = navOrderFiles();
   // Files a pending line write in this view touches: their rows decide
   // (spec §2.2). A pending file check is already in `reviewed`, composed on
@@ -156,7 +191,13 @@ const navFiles = (i: NavInputs): { files: FileView[]; nav: NavFile[] } => {
     ),
   );
   const loaded = useUi.getState().loadedLargeDiffs;
-  return { files, nav: files.map((file) => toNavFile(file, queued, loaded)) };
+  const removals = removalEntries(i.scope);
+  const nav = files.map((file) => toNavFile(file, queued, loaded, removals.get(file.path)));
+  return {
+    files,
+    nav,
+    removals: new Map([...removals].filter(([path]) => showsRemovals(useUi.getState(), path))),
+  };
 };
 
 /**
@@ -197,6 +238,16 @@ const startPosition = (captured?: Place | null): Position => {
         inclusive: false,
       };
     }
+    // Reviewed since the reader went to it, a removal is gone with its row: from where it was,
+    // while that is on screen.
+    const focused = state.focusLine;
+    if (
+      focused !== null &&
+      isRemovalKey(focused) &&
+      placeRows(context).some(({ key: row }) => row === codeKeyOf(focused))
+    ) {
+      return { kind: "row", path: state.path, key: focused, inclusive: false };
+    }
     const first = placeRows(context)[0];
     if (first) {
       return {
@@ -210,14 +261,19 @@ const startPosition = (captured?: Place | null): Position => {
   return { kind: "none" };
 };
 
-/** A target to land on: a line, a review thread's row (wherever the pane places it), or a file's start. */
+/**
+ * A target to land on: a line, a removal's folded row, a review thread's row (wherever the pane
+ * places it), or a file's start.
+ */
 export type NavTarget =
   | { kind: "line"; path: string; side: Side; line: number }
+  | { kind: "removal"; path: string; key: RemovalKey }
   | { kind: "thread"; path: string; threadId: string }
   | { kind: "file"; path: string };
 
 const targetOf = (result: Extract<NavResult, { kind: "line" | "file" }>): NavTarget => {
   if (result.kind === "file") return { kind: "file", path: result.path };
+  if (isRemovalKey(result.key)) return { kind: "removal", path: result.path, key: result.key };
   const [side, line] = result.key.split(":");
   return {
     kind: "line",
@@ -249,7 +305,13 @@ export const landOn = (
   if (!isCurrent(tx)) return Promise.resolve("cancelled");
   const { folderMode = "keep", setCursor = true, loadGated = false, afterSelect } = options;
   const pr = useUi.getState().pr;
-  const opened = pr ? openRequest(tx, target.kind) : null;
+  const opened = pr ? openRequest(tx, target.kind === "removal" ? "line" : target.kind) : null;
+  const rowKey =
+    target.kind === "line"
+      ? `${target.side}:${String(target.line)}`
+      : target.kind === "removal"
+        ? target.key
+        : null;
   navMutate(() => {
     if (useUi.getState().panels.active !== panelId) setActivePanel(panelId);
     if (folderMode === "single-file") {
@@ -264,13 +326,10 @@ export const landOn = (
           scope: useUi.getState().scope,
           panelId,
           path: target.path,
-          target:
-            target.kind === "line"
-              ? { kind: "line", key: `${target.side}:${String(target.line)}` }
-              : { kind: "file" },
+          target: rowKey === null ? { kind: "file" } : { kind: "line", key: rowKey },
         }
       : null;
-    if (target.kind === "line") {
+    if (rowKey !== null) {
       useUi.setState({
         navCursor: cursor,
         ...(pr && opened
@@ -280,14 +339,14 @@ export const landOn = (
                 panelId,
                 path: target.path,
                 scroll: "line" as const,
-                target: `${target.side}:${String(target.line)}`,
+                target: rowKey,
                 token: tx.token,
                 id: opened.id,
               },
             }
           : {}),
       });
-      flashLine(target.side, target.line);
+      flashRow(rowKey);
     } else if (target.kind === "thread") {
       // The pane answers once it has placed the thread (`resolveThreadReveal`).
       useUi.setState({
@@ -353,7 +412,7 @@ export const resolveThreadReveal = (
           thread: undefined,
         },
       });
-      flashLine(row.side, row.line);
+      flashRow(`${row.side}:${String(row.line)}`);
     } else {
       useUi.setState({ revealRequest: { ...request, scroll: "file-start", thread: undefined } });
       toast("This thread's line isn't in this view — see the file's “not in this view” block");
@@ -368,11 +427,12 @@ export type JumpDestination =
       scope?: string;
       path: string;
       /**
-       * A line; a review thread, landed on the row the diff places its card on
+       * A line; a removal's folded row; a review thread, landed on the row the diff places its card on
        * (`resolveThreadReveal`); or the file's start.
        */
       target:
         | { kind: "line"; side: Side; line: number }
+        | { kind: "removal"; key: RemovalKey }
         | { kind: "thread"; id: string }
         | { kind: "file-start" };
       /**
@@ -506,9 +566,11 @@ export const jump = (
       const navTarget: NavTarget =
         dest.target.kind === "line"
           ? { kind: "line", path: dest.path, side: dest.target.side, line: dest.target.line }
-          : dest.target.kind === "thread"
-            ? { kind: "thread", path: dest.path, threadId: dest.target.id }
-            : { kind: "file", path: dest.path };
+          : dest.target.kind === "removal"
+            ? { kind: "removal", path: dest.path, key: dest.target.key }
+            : dest.target.kind === "thread"
+              ? { kind: "thread", path: dest.path, threadId: dest.target.id }
+              : { kind: "file", path: dest.path };
       landing = landOn(tx, navTarget, targetPanelId, {
         folderMode: dest.split ? "single-file" : (dest.folderMode ?? "keep"),
         setCursor: false,
@@ -551,6 +613,27 @@ const NONE_TOASTS = {
   only: "This is the only unreviewed change",
 } as const;
 
+/**
+ * Nothing is left but lines the setting hides: showing them goes to the first. They show in the
+ * whole pull request, or the next step would find nothing again; the setting stays as it is.
+ */
+const toastRemovedOnly = ({ files, path }: Extract<NavResult, { reason: "removed-only" }>): void =>
+  toast(
+    files === 1
+      ? "1 file left has removed lines only"
+      : `${files} files left have removed lines only`,
+    {
+      label: "Show removed lines",
+      run: () => {
+        const { pr } = useUi.getState();
+        if (!pr) return;
+        useUi.setState({ removalsRevealedFor: { prTab: pr.locator, path: null } });
+        const entry = removalEntries("head").get(path);
+        if (entry) openRemovedLines(entry);
+      },
+    },
+  );
+
 /** At most this many restarts when the data under a navigation changes (spec §3.3). */
 const MAX_RESTARTS = 2;
 
@@ -572,7 +655,7 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
     let result: NavResult | null = null;
     let restart = false;
     for (;;) {
-      const { files, nav } = navFiles(i);
+      const { files, nav, removals } = navFiles(i);
       const byPath = new Map(files.map((file) => [file.path, file]));
       // Where the walk starts is read once per pass: a capture measures the pane.
       const from = startPosition(tx.departure);
@@ -581,7 +664,7 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
           nav,
           (path) => {
             const file = byPath.get(path);
-            return file ? fileData(i, file) : { state: "unloaded" };
+            return file ? fileData(i, file, removals.get(path)) : { state: "unloaded" };
           },
           from,
           direction,
@@ -621,7 +704,8 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
     }
     if (!result) return "failed";
     if (result.kind === "none") {
-      toast(NONE_TOASTS[result.reason]);
+      if (result.reason === "removed-only") toastRemovedOnly(result);
+      else toast(NONE_TOASTS[result.reason]);
       return "failed";
     }
     if (result.wrapped) {

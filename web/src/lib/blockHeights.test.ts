@@ -19,6 +19,7 @@ const base: LayoutPrefs = {
   commentsMode: "open",
   showCiAnnotations: true,
   showDependencyInsights: true,
+  showRemoved: true,
   markdownDiffMode: "rendered",
   svgDiffMode: "rendered",
   mermaidDiffMode: "rendered",
@@ -59,6 +60,10 @@ describe("layoutKey", () => {
 
   it("invalidates when showDependencyInsights changes", () => {
     expect(layoutKey(base)).not.toBe(layoutKey({ ...base, showDependencyInsights: false }));
+  });
+
+  it("invalidates when showRemoved changes", () => {
+    expect(layoutKey(base)).not.toBe(layoutKey({ ...base, showRemoved: false }));
   });
 
   it("invalidates when markdownDiffMode, svgDiffMode, mermaidDiffMode, or imageZoom changes", () => {

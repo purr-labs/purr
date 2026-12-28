@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { DiffHunk, DiffLine, MarksPayload } from "@purr/api-types";
+import type { DiffHunk, DiffLine, MarksPayload, RemovalItem } from "@purr/api-types";
 import * as diff from "./diff.ts";
+import { placeRemovals, spotKey, type ShownSpot } from "./removals.ts";
 
 import {
   NO_COVERAGE,
@@ -12,6 +13,7 @@ import {
   isReviewLine,
   lineTargets,
   progressLabel,
+  removalRows,
   reviewWrite,
   rowOrder,
   symbolProgress,
@@ -135,7 +137,30 @@ describe("hunkProgress and isLineCovered", () => {
     expect(hunkProgress(hunk([del(1), add(1), add(2), ctx(2, 3)]), coverage)).toEqual({
       changed: 3,
       left: 1,
+      removed: 0,
     });
+  });
+
+  it("counts apart what is left of the removals that belong to the hunk", () => {
+    const place = { key: "RIGHT:1", above: null, headLine: 1, owner: null, look: [], done: [] };
+    const item = (id: string, left: number): RemovalItem => ({
+      id,
+      version: "v",
+      kind: "removed",
+      count: 9,
+      left,
+      done: [],
+      firstLine: id,
+      placements: [{ ...place, left }],
+    });
+    const spot: ShownSpot = {
+      key: spotKey("f", "RIGHT:1", null),
+      fileId: "f",
+      owned: true,
+      removals: [item("a", 3), item("b", 4)].map((of) => ({ item: of, place: of.placements[0]! })),
+    };
+    const all = { coveredNew: new Set([1]), coveredOld: new Set<number>() };
+    expect(hunkProgress(hunk([add(1)]), all, [spot])).toEqual({ changed: 1, left: 0, removed: 7 });
   });
 });
 
@@ -290,6 +315,104 @@ describe("rowOrder", () => {
     spy.mockRestore();
     const removed = { hunks: [hunk([del(1), del(2)])] };
     expect(rowOrder(removed, "split")).toEqual(["LEFT:1", "LEFT:2"]);
+  });
+});
+
+describe("removalRows", () => {
+  type Ref = { side: "LEFT" | "RIGHT"; line: number };
+  const gone = (id: string, line: number, owner: Ref | null = null, left = 1): RemovalItem => ({
+    id,
+    version: "v",
+    kind: "removed",
+    count: 1,
+    left,
+    done: [],
+    firstLine: id,
+    placements: [
+      {
+        key: `RIGHT:${line}`,
+        above: { side: "RIGHT", line },
+        headLine: line,
+        owner,
+        look: [],
+        done: [],
+        left,
+      },
+    ],
+  });
+  const at = (line: number, owner: Ref | null = null): string =>
+    spotKey("f", `RIGHT:${line}`, owner);
+  // Lines 1 to 8 with 3 changed; then 40 to 41 with 41 added.
+  const hunks: DiffHunk[] = [
+    hunk([ctx(1, 1), ctx(2, 2), del(3), add(3), ...[4, 5, 6, 7, 8].map((n) => ctx(n, n))]),
+    { header: "", oldStart: 40, newStart: 40, lines: [ctx(40, 40), add(41)] },
+  ];
+  const three: Ref = { side: "RIGHT", line: 3 };
+  const rowsWith = (
+    items: RemovalItem[],
+    {
+      view = "unified",
+      covered = NO_COVERAGE,
+      of = hunks,
+    }: {
+      view?: "unified" | "split";
+      covered?: typeof NO_COVERAGE;
+      of?: DiffHunk[];
+    } = {},
+  ): { rows: string[]; targets: string[] } =>
+    removalRows({ hunks: of }, view, placeRemovals(of, "f", items), covered);
+  const threeReviewed = { coveredNew: new Set([3]), coveredOld: new Set([3]) };
+
+  it("are where they show: in a hunk, in the gap between two, and after the last", () => {
+    const { rows, targets } = rowsWith([gone("in", 7), gone("gap", 20), gone("end", 90)]);
+    expect(rows).toEqual([
+      "RIGHT:1",
+      "RIGHT:2",
+      "LEFT:3",
+      "RIGHT:3",
+      "RIGHT:4",
+      "RIGHT:5",
+      "RIGHT:6",
+      at(7),
+      "RIGHT:7",
+      "RIGHT:8",
+      at(20),
+      "RIGHT:40",
+      "RIGHT:41",
+      at(90),
+    ]);
+    expect(targets).toEqual(["LEFT:3", "RIGHT:3", at(7), at(20), "RIGHT:41", at(90)]);
+  });
+
+  it.each(["unified", "split"] as const)(
+    "%s: one beside a line still to review is reached with it, until that line is reviewed",
+    (view) => {
+      for (const line of [3, 4]) {
+        const items = [gone("beside", line, three)];
+        const spot = at(line, three);
+        expect(rowsWith(items, { view }).targets).toEqual(["LEFT:3", "RIGHT:3", "RIGHT:41"]);
+        expect(rowsWith(items, { view, covered: threeReviewed }).targets).toEqual([
+          spot,
+          "RIGHT:41",
+        ]);
+      }
+    },
+  );
+
+  it("one further from it in the same hunk, or that no tick of the hunk covers, is its own stop", () => {
+    expect(rowsWith([gone("away", 6, three)]).targets).toContain(at(6, three));
+    expect(rowsWith([gone("unowned", 4)]).targets).toContain(at(4));
+  });
+
+  it("two at one spot are one stop, and one with nothing left is none", () => {
+    expect(rowsWith([gone("a", 7), gone("b", 7)]).targets.filter((key) => key === at(7))).toEqual([
+      at(7),
+    ]);
+    expect(rowsWith([gone("a", 7, null, 0)]).targets).not.toContain(at(7));
+  });
+
+  it("a file with no hunks still has them", () => {
+    expect(rowsWith([gone("a", 7)], { of: [] })).toEqual({ rows: [at(7)], targets: [at(7)] });
   });
 });
 

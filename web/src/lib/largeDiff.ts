@@ -99,6 +99,8 @@ export interface ChunkRanges {
   cumulativeLeftMax?: number;
   /** Highest RIGHT line covered by this chunk or any earlier chunk (carried forward when empty on RIGHT). */
   cumulativeRightMax?: number;
+  /** The keys of the rows that show code a later push took away (`lib/removals.ts`). */
+  removals?: ReadonlySet<string>;
 }
 
 export const chunkRanges = (anchors: readonly RowAnchors[]): ChunkRanges => {
@@ -129,9 +131,10 @@ export const anchorInRanges = (
     ? line >= ranges.leftMin && line <= ranges.leftMax
     : line >= ranges.rightMin && line <= ranges.rightMax;
 
-/** Whether a `"SIDE:line"` store key (focusLine/flashLine) falls inside `ranges`. */
+/** Whether a row's store key (focusLine/flashLine), `"SIDE:line"` or a removal's, falls inside `ranges`. */
 export const keyInRanges = (key: string | null, ranges: ChunkRanges): boolean => {
   if (!key) return false;
+  if (ranges.removals?.has(key)) return true;
   const colon = key.indexOf(":");
   const side = key.slice(0, colon);
   if (side !== "LEFT" && side !== "RIGHT") return false;
@@ -147,9 +150,12 @@ export const chunkList = <T>(items: readonly T[], size: number): T[][] => {
   return chunks;
 };
 
-/** One windowed chunk's slice of a hunk, with everything a chunk tbody needs. */
+/** One windowed chunk's slice of a hunk, or of the gap before one, with everything a chunk tbody needs. */
 export interface HunkChunk<Row> {
+  /** For a gap's chunk, the hunk it stands before (the number of hunks: after the last). */
   hunkIndex: number;
+  /** The gap this chunk is in, or null for a hunk's. */
+  gap: number | null;
   /** The hunk whose `@@` head row this chunk carries — patched in by the
    * caller onto each hunk's FIRST chunk (the caller owns the hunk objects). */
   head: DiffHunk | null;
@@ -157,8 +163,10 @@ export interface HunkChunk<Row> {
   /** Rows (incl. any head rows) laid out before this chunk, for seeding
    * which chunks start out mounted. */
   startRow: number;
-  /** Index of the chunk's first row within its hunk (the row before it is the hunk's row `hunkOffset - 1`). */
+  /** Index of the chunk's first row within its hunk or gap (the row before it is row `hunkOffset - 1`). */
   hunkOffset: number;
+  /** How many of the diff's rows its hunk has before this chunk: `hunkOffset` without removals'. */
+  codeOffset: number;
   ranges: ChunkRanges;
   /**
    * The chunk's React key: the lines it covers. A chunk carries state across
@@ -166,9 +174,18 @@ export interface HunkChunk<Row> {
    * so a key by position would hand that state to whichever chunk takes the
    * slot when the chunking changes (a context switch turns one chunk per small
    * hunk into `CHUNK_ROWS`-row slices of one long hunk), mounting rows nowhere
-   * near the viewport.
+   * near the viewport. A chunk with removals adds the first one's key: one
+   * that shows only removed lines covers no line of the diff.
    */
   key: string;
+}
+
+/** What a table that shows removals adds to its rows. */
+export interface ChunkRemovals<Row> {
+  /** The key of a removal's row; null for a row of the diff. */
+  keyOf: (row: Row) => string | null;
+  /** The rows between hunks, by the hunk they stand before (the number of hunks: after the last). */
+  gaps: ReadonlyMap<number, readonly Row[]>;
 }
 
 /**
@@ -176,28 +193,51 @@ export interface HunkChunk<Row> {
  * each chunk's anchor ranges (for force-mount checks) and its cumulative
  * start row (for the initial-mount seed). Chunks never span hunks — huge
  * diffs have few hunks, and keeping the `@@` head row inside its hunk's
- * first chunk stays simple.
+ * first chunk stays simple. The gaps between hunks that hold removals are
+ * sliced the same way, and have no head row.
  */
 export const buildChunks = <Row>(
-  rowsByHunk: readonly Row[][],
+  rowsByHunk: readonly (readonly Row[])[],
   anchorsOf: (row: Row) => RowAnchors,
+  removals?: ChunkRemovals<Row>,
 ): HunkChunk<Row>[] => {
   const chunks: HunkChunk<Row>[] = [];
   let startRow = 0;
-  rowsByHunk.forEach((hunkRows, hunkIndex) => {
-    chunkList(hunkRows, CHUNK_ROWS).forEach((rows, chunkIndex) => {
+  const slice = (allRows: readonly Row[], hunkIndex: number, gap: number | null): void => {
+    let codeOffset = 0;
+    chunkList(allRows, CHUNK_ROWS).forEach((rows, chunkIndex) => {
       const ranges = chunkRanges(rows.map(anchorsOf));
+      let key = `${ranges.leftMin}-${ranges.leftMax}:${ranges.rightMin}-${ranges.rightMax}`;
+      const removed = removals
+        ? rows.map(removals.keyOf).filter((removal) => removal !== null)
+        : [];
+      if (removed.length > 0) {
+        ranges.removals = new Set(removed);
+        key += `:${removed[0]!}`;
+      }
       chunks.push({
         hunkIndex,
+        gap,
         head: null,
         rows,
         startRow,
         hunkOffset: chunkIndex * CHUNK_ROWS,
+        codeOffset,
         ranges,
-        key: `${ranges.leftMin}-${ranges.leftMax}:${ranges.rightMin}-${ranges.rightMax}`,
+        key,
       });
-      startRow += rows.length + (chunkIndex === 0 ? 1 : 0);
+      startRow += rows.length + (gap === null && chunkIndex === 0 ? 1 : 0);
+      codeOffset += rows.length - removed.length;
     });
+  };
+  const sliceGap = (index: number): void => {
+    const rows = removals?.gaps.get(index);
+    if (rows) slice(rows, index, index);
+  };
+  rowsByHunk.forEach((rows, index) => {
+    sliceGap(index);
+    slice(rows, index, null);
   });
+  sliceGap(rowsByHunk.length);
   return chunks;
 };

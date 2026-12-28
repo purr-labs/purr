@@ -911,6 +911,7 @@ import {
   isMermaidFilename,
   isOneSided,
   isSvgFilename,
+  type LinePair,
   type OneSided,
 } from "../lib/diff.ts";
 import { fileInScope } from "../lib/files.ts";
@@ -941,7 +942,38 @@ import {
   largeDiffGate,
   type ChunkRanges,
   type CollapseReason,
+  type HunkChunk,
+  type RowAnchors,
 } from "../lib/largeDiff.ts";
+import {
+  displayAnchors,
+  displayRows,
+  isRemovalRow,
+  gapRows,
+  linesAround,
+  NO_REMOVALS,
+  ownedSpots,
+  placedInPairs,
+  placeRemovals,
+  removalKeyOf,
+  removedLinesText,
+  type DisplayRow,
+  type FileRemovals,
+  type PlacedSpots,
+  type RemovalRow,
+  type ShownSpot,
+} from "../lib/removals.ts";
+import { ACTION_SLOT_ELEMENT } from "./LineActionSlot.tsx";
+import {
+  RemovalsContext,
+  RemovalTableRow,
+  RemovedLineActions,
+  useFileRemovals,
+  useShowsRemovedLines,
+  useOpenRemovals,
+  useRemovalsView,
+  type RemovalColumns,
+} from "./RemovalRows.tsx";
 import { OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import {
   cachedMonoCharPx,
@@ -950,7 +982,9 @@ import {
   monoCharPx,
   indentColumns,
   splitRowLines,
+  TAB_SIZE,
   unifiedRowLines,
+  wrappedLines,
   type WrapChars,
 } from "../lib/wrapEstimate.ts";
 import { markedLineHtml } from "../lib/pairHighlight.ts";
@@ -977,7 +1011,7 @@ import {
   replyKey,
   useInflight,
 } from "../lib/inflight.ts";
-import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
+import { codeSelection, inSelection, selectionAnchor } from "../lib/lineSelection.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { displayPrefsChange, displayPrefsKey, useDisplayPrefs } from "../lib/displayPrefs.ts";
@@ -1025,6 +1059,7 @@ import {
   type Placement,
   type ThreadPlacements,
   type UnplacedReason,
+  type ContextRegion,
 } from "../lib/threadPlacement.ts";
 import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
 import type { LaneRow } from "../lib/moveLanes.ts";
@@ -1039,6 +1074,7 @@ import {
   withShortcut,
 } from "../lib/shortcuts.ts";
 import { useProgressiveMoves } from "../lib/moveContext.ts";
+import { noRowsNow, rowsNow, type DrawnRows } from "../lib/nearestPlace.ts";
 import { rowModelSignature } from "../lib/rowModel.ts";
 import { deriveMoveCoverage, type MoveCoverageInfo } from "../lib/moveReview.ts";
 import {
@@ -1167,6 +1203,7 @@ import {
   toast,
   unfinishedNoteKey,
   unregisterEditing,
+  showsRemovals,
   useUi,
   type ComposerTarget,
   type NoteFormTarget,
@@ -3393,10 +3430,35 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
 export type PlacementFile = Pick<DiffFile, "path" | "oldPath" | "displayPath"> &
   Partial<Pick<DiffFile, "hunks" | "binary">> & { present?: ReadonlySet<string> };
 
-const NO_REGIONS: BlobLinesRequest[] = [];
+const NO_REGIONS: RegionRequest[] = [];
+const NO_LINES_AROUND: readonly ContextRegion[] = [];
+
+/** One region of the scope's blob to show; `removal` for the code around removed lines. */
+type RegionRequest = BlobLinesRequest & { removal?: boolean };
+
+/**
+ * `value`, kept as it was while the reader scrolls or drags: rows it adds are a change to the
+ * file's code-row model, which the reader place holds (`RowModelHold`). Rows that land
+ * mid-gesture wait until it ends: nothing is committed under a moving reader, and the session that
+ * holds their place opens once the reader has stopped. A value from another `source` (a new scope)
+ * is not held back. `key` changes whenever `value` does.
+ */
+const useWhenStill = <T,>(value: T, key: string, source: string): T => {
+  const [settled, setSettled] = useState({ key, source, value });
+  useEffect(() => {
+    if (settled.key === key && settled.source === source) return undefined;
+    const adopt = (): void => setSettled({ key, source, value });
+    if (!isGestureActive()) {
+      adopt();
+      return undefined;
+    }
+    return onGestureIdle(adopt);
+  }, [settled.key, settled.source, key, source, value]);
+  return settled.source === source ? settled.value : value;
+};
 
 const useSettledBlobLines = (
-  lineRequests: readonly BlobLinesRequest[],
+  lineRequests: readonly RegionRequest[],
   rightBlob: { rev: string; path: string } | null,
 ): {
   linesFor: ReturnType<typeof useBlobLines>;
@@ -3408,29 +3470,14 @@ const useSettledBlobLines = (
       lineRequests.flatMap((request) => {
         const state = linesFor(request);
         return state.status === "loaded"
-          ? [{ from: state.payload.from, lines: state.payload.lines }]
+          ? [{ from: state.payload.from, lines: state.payload.lines, removal: request.removal }]
           : [];
       }),
     [lineRequests, linesFor],
   );
-  // Spliced rows are a change to the file's code-row model, which the reader
-  // place holds (`RowModelHold`). Rows that land mid-gesture (a scroll, a
-  // drag) wait until it ends: nothing is committed under a moving reader, and
-  // the session that holds their place opens once the reader has stopped. A
-  // splice from another blob (a new scope) is not held back.
   const source = rightBlob ? `${rightBlob.rev}:${rightBlob.path}` : "";
-  const loadedKey = `${source}|${loaded.map((region) => `${region.from}+${region.lines.length}`).join(",")}`;
-  const [settled, setSettled] = useState({ key: loadedKey, source, filled: loaded });
-  useEffect(() => {
-    if (settled.key === loadedKey) return undefined;
-    const adopt = (): void => setSettled({ key: loadedKey, source, filled: loaded });
-    if (!isGestureActive()) {
-      adopt();
-      return undefined;
-    }
-    return onGestureIdle(adopt);
-  }, [settled.key, loadedKey, source, loaded]);
-  const filled = settled.source === source ? settled.filled : loaded;
+  const loadedKey = loaded.map((region) => `${region.from}+${region.lines.length}`).join(",");
+  const filled = useWhenStill(loaded, loadedKey, source);
   return { linesFor, filled };
 };
 
@@ -3448,6 +3495,8 @@ export const useThreadPlacements = <F extends PlacementFile>(
   expand = true,
   sessionProp?: SessionPayload,
   lineDraftEntries: readonly LineDraftEntry[] = EMPTY_LINE_DRAFTS,
+  /** The head lines to show around opened removals (`linesAround`). */
+  aroundRemovals: readonly ContextRegion[] = NO_LINES_AROUND,
 ): {
   placements: ThreadPlacements;
   draftPlacements: DraftPlacements;
@@ -3512,15 +3561,27 @@ export const useThreadPlacements = <F extends PlacementFile>(
       firstDrafts.hidden.length === 0 ? first.hidden : [...first.hidden, ...firstDrafts.hidden],
     [first.hidden, firstDrafts.hidden],
   );
-  const lineRequests = useMemo((): BlobLinesRequest[] => {
-    if (!expandable || !hunks || !rightBlob || hiddenWithDrafts.length === 0) return NO_REGIONS;
-    return contextRegions(hunks, hiddenWithDrafts).map((region) => ({
-      rev: rightBlob.rev,
-      path: rightBlob.path,
-      from: region.from,
-      to: region.to,
-    }));
-  }, [expandable, hunks, rightBlob, hiddenWithDrafts]);
+  const lineRequests = useMemo((): RegionRequest[] => {
+    if (!expandable || !hunks || !rightBlob) return NO_REGIONS;
+    if (hiddenWithDrafts.length === 0 && aroundRemovals.length === 0) return NO_REGIONS;
+    const { rev, path: blobPath } = rightBlob;
+    const request = ({ from, to }: ContextRegion): RegionRequest => ({
+      rev,
+      path: blobPath,
+      from,
+      to,
+    });
+    // A comment's first: a line both want is the comment's, whose hunk says why it is there.
+    const comments = contextRegions(hunks, hiddenWithDrafts).map(request);
+    const isAsked = ({ from, to }: ContextRegion): boolean =>
+      comments.some((comment) => comment.from === from && comment.to === to);
+    return [
+      ...comments,
+      ...aroundRemovals
+        .filter((region) => !isAsked(region))
+        .map((region) => ({ ...request(region), removal: true })),
+    ];
+  }, [expandable, hunks, rightBlob, hiddenWithDrafts, aroundRemovals]);
   const { linesFor, filled } = useSettledBlobLines(lineRequests, rightBlob);
   const shown = useMemo((): F => {
     if (lineRequests.length === 0 || !hunks) return file;
@@ -3694,26 +3755,49 @@ const DocumentRoot = ({ children }: { children: ReactNode }): ReactNode => {
 export const RowModelHold = ({
   document,
   path,
+  base,
+  head,
   hunks,
   onHeld,
 }: {
   /** Which document the rows are of (scope and file): a new one starts afresh. */
   document: string;
   path: string;
+  /** The blob on the old side, whose lines say which row is which after a push. */
+  base: string | null;
+  /** The blob on the new side: a push may leave rows of the same shape under other numbers. */
+  head: string | null;
   hunks: readonly DiffHunk[];
-  /** The row to mount, held now that none of those on screen are left; null for none. */
+  /** The row to mount: held under another number, or now that none of those on screen are left. */
   onHeld: (key: string | null) => void;
 }): null => {
   const reader = useContext(ReaderPlaceContext);
-  const model = useMemo(() => rowModelSignature(hunks), [hunks]);
-  const shown = useRef<{ document: string; model: string } | null>(null);
+  const code = useMemo(() => rowModelSignature(hunks), [hunks]);
+  // The rows removals add among the code's change the model as its own do.
+  const { rows: removalRows, placed: removals } = useContext(RemovalsContext);
+  const model = removalRows === "" ? code : `${code}\n${removalRows}`;
+  const shown = useRef<{
+    document: string;
+    model: string;
+    base: string | null;
+    head: string | null;
+    drawn: DrawnRows;
+  } | null>(null);
   useLayoutEffect(() => {
     const before = shown.current;
-    shown.current = { document, model };
-    if (!reader || (before?.document === document && before.model === model)) return;
-    onHeld(reader.holdNearest(path, hunks));
-    if (before?.document === document) reader.rowsChanged();
-  }, [document, model, reader, path, hunks, onHeld]);
+    const drawn = { hunks, removals };
+    shown.current = { document, model, base, head, drawn };
+    if (!reader) return;
+    if (before?.document !== document) {
+      onHeld(reader.holdNearest(path, drawn));
+      return;
+    }
+    const isSameBase = before.base === base;
+    if (isSameBase && before.model === model && before.head === head) return;
+    const rowNow = isSameBase ? rowsNow(before.drawn, drawn, before.head !== head) : noRowsNow;
+    onHeld(reader.holdNearest(path, drawn, rowNow));
+    reader.rowsChanged();
+  }, [document, model, reader, path, base, head, hunks, removals, onHeld]);
   return null;
 };
 
@@ -3972,6 +4056,8 @@ const ThreadLanding = ({
   return null;
 };
 
+const NO_HUNKS: readonly DiffHunk[] = [];
+
 const PlacementsProvider = <F extends PlacementFile>({
   file,
   revs,
@@ -4005,6 +4091,36 @@ const PlacementsProvider = <F extends PlacementFile>({
         : lineDraftsForScopePath(drafts, draftMeta, session ?? undefined, activeScope, filePath),
     [isCommit, filePath, drafts, draftMeta, session, activeScope],
   );
+  // Code a later push took away shows among the rows of All changes' own diff only.
+  const showsRemoved = useUi((state) => showsRemovals(state, file.displayPath ?? ""));
+  const removed = useFileRemovals(
+    file.displayPath ?? "",
+    showsRemoved &&
+      !isCommit &&
+      typeof children === "function" &&
+      expandThreads &&
+      scopeOverride === undefined &&
+      activeScope === "head",
+  );
+  const removedAmong = useMemo(
+    () => placeRemovals(file.hunks ?? [], removed.fileId, removed.items),
+    [file.hunks, removed.fileId, removed.items],
+  );
+  const removals = useOpenRemovals(removedAmong);
+  const readyKeys = useMemo(() => [...removals.ready].toSorted().join("\0"), [removals.ready]);
+  const settledReady = useWhenStill(removals.ready, readyKeys, removed.fileId);
+  // Folding does not wait: only lines that are still wanted show.
+  const openRemovals = useMemo(
+    () =>
+      settledReady === removals.ready
+        ? settledReady
+        : new Set([...settledReady].filter((key) => removals.ready.has(key))),
+    [settledReady, removals.ready],
+  );
+  const aroundRemovals = useMemo(() => {
+    const around = linesAround(removedAmong, openRemovals);
+    return around.length === 0 ? NO_LINES_AROUND : around;
+  }, [removedAmong, openRemovals]);
   const {
     scope,
     placements,
@@ -4023,6 +4139,14 @@ const PlacementsProvider = <F extends PlacementFile>({
     lineDraftEntries,
     scopeOverride,
     expandThreads,
+    aroundRemovals,
+  );
+  const removalsView = useRemovalsView(
+    shown.hunks ?? NO_HUNKS,
+    removed,
+    openRemovals,
+    removals,
+    useContext(PanelIdContext),
   );
   // Only the diff's own placements land a jump: not a commit tab's, nor an
   // inbox excerpt's (no expansion), nor a pinned other scope's.
@@ -4075,7 +4199,9 @@ const PlacementsProvider = <F extends PlacementFile>({
                     </PlaceBlock>
                   </>
                 )}
-                {typeof children === "function" ? children(shown) : children}
+                <RemovalsContext.Provider value={removalsView}>
+                  {typeof children === "function" ? children(shown) : children}
+                </RemovalsContext.Provider>
               </SymbolMetaContext.Provider>
             </DependencyItemsContext.Provider>
           </AnnotationsContext.Provider>
@@ -5434,7 +5560,12 @@ const PaneLineActions = ({
     observer.observe(node, { childList: true, subtree: true });
     observer.observe(host, {
       attributes: true,
-      attributeFilter: ["data-action-side", "data-action-line", "data-action-changed"],
+      attributeFilter: [
+        "data-action-side",
+        "data-action-line",
+        "data-action-changed",
+        "data-action-removal",
+      ],
     });
     return () => observer.disconnect();
   }, [pane, host]);
@@ -5469,6 +5600,19 @@ const PaneLineActions = ({
     [model],
   );
   if (!host || !slot) return null;
+  const { actionRemoval } = host.dataset;
+  if (path && actionRemoval !== undefined) {
+    return createPortal(
+      <RemovedLineActions
+        path={path}
+        rowKey={actionRemoval}
+        placed={model?.removals ?? NO_REMOVALS}
+        panelId={panelId}
+        rowRevs={rowRevs}
+      />,
+      slot,
+    );
+  }
   const side = host.dataset.actionSide;
   const line = Number(host.dataset.actionLine);
   if (!path || (side !== "LEFT" && side !== "RIGHT") || !Number.isFinite(line)) return null;
@@ -5733,16 +5877,6 @@ const actionHostProps = (action: { side: Side; line: number; changed: boolean } 
       }
     : {};
 
-/**
- * The hover strip's mount point inside an action host (see `PaneLineActions`).
- * The strip portals into this empty element, never into the host cell: React
- * owns the cell's own children, and a cell whose only child is its number
- * writes it through `textContent`, which wipes anything else inside it. It
- * generates no box (`display: contents`), so it changes nothing about the
- * cell's layout.
- */
-const ACTION_SLOT_ELEMENT = <span className="line-actions-slot" data-action-slot="" />;
-
 const GutterCell = ({
   path,
   side,
@@ -5844,31 +5978,46 @@ const GutterCell = ({
   );
 };
 
+const NO_SPOTS: readonly ShownSpot[] = [];
+
 const HunkHead = ({
   hunk,
   columns,
   path,
   hideHeaderText,
   hunkId,
+  owned = NO_SPOTS,
 }: {
   hunk: DiffFile["hunks"][number];
   columns: number;
   path: string;
   hideHeaderText?: boolean;
   hunkId?: string;
+  /** The removals among its rows that its tick covers with them. */
+  owned?: readonly ShownSpot[];
 }): ReactNode => {
   const surface = useContext(DiffSurfaceContext);
   const isCommitSurface = surface.kind === "commit";
   const panelId = useContext(PanelIdContext);
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
 
-  const { changed: totalChanged, left } = isCommitSurface
-    ? { changed: 0, left: 0 }
-    : hunkProgress(hunk, { coveredNew, coveredOld });
+  const {
+    changed: totalChanged,
+    left,
+    removed,
+  } = isCommitSurface
+    ? { changed: 0, left: 0, removed: 0 }
+    : hunkProgress(hunk, { coveredNew, coveredOld }, owned);
   const totalCovered = totalChanged - left;
 
   const isAllCovered = totalChanged > 0 && totalCovered === totalChanged;
-  const isPartiallyCovered = totalCovered > 0 && totalCovered < totalChanged;
+  const isDone = isAllCovered && removed === 0;
+  const isPartiallyDone = totalCovered > 0 && !isDone;
+  const checkLabel = isDone
+    ? "Unmark hunk reviewed"
+    : removed > 0
+      ? `Mark hunk reviewed, including ${removedLinesText(removed)}`
+      : "Mark hunk reviewed";
 
   // The "N left" slot (spec 2026-10-05 §2.8): when the hunk turns done while the
   // slot's button has focus, focus moves to the checkbox before paint.
@@ -5896,12 +6045,12 @@ const HunkHead = ({
             <input
               type="checkbox"
               className="hunk-check"
-              aria-label={isAllCovered ? "Unmark hunk reviewed" : "Mark hunk reviewed"}
-              title={isAllCovered ? "Unmark hunk reviewed" : "Mark hunk reviewed"}
-              checked={isAllCovered}
+              aria-label={checkLabel}
+              title={checkLabel}
+              checked={isDone}
               ref={(el) => {
                 checkRef.current = el;
-                if (el) el.indeterminate = isPartiallyCovered;
+                if (el) el.indeterminate = isPartiallyDone;
               }}
               onClick={(event) => {
                 event.stopPropagation();
@@ -5909,7 +6058,8 @@ const HunkHead = ({
                   setActivePanel(panelId);
                 }
               }}
-              onChange={() => void toggleHunkMark(path, hunk, panelId)}
+              // A refusal has said why already (`batchSetMarks`).
+              onChange={() => void toggleHunkMark(path, hunk, panelId).catch(() => {})}
             />
             <button
               type="button"
@@ -5929,6 +6079,7 @@ const HunkHead = ({
             >
               {progressLabel(left)}
             </button>
+            {removed > 0 && <span className="hunk-removed">{`${String(removed)} removed`}</span>}
           </span>
         )}
         {/* Comment-expanded rows (lib/threadPlacement.ts `spliceContext`) are rendered by
@@ -6226,7 +6377,7 @@ const UnifiedRow = memo(function UnifiedRow({
         )
       : renderDiffCellHtml(baseHtml, line.text, marksKey);
   const rowSelected = useUi((state) => {
-    const sel = state.lineSelection;
+    const sel = codeSelection(state.lineSelection);
     if (!sel || sel.path !== path) return false;
     if (line.type === "del") {
       return line.oldNumber !== null && inSelection(sel, path, "LEFT", line.oldNumber);
@@ -6504,6 +6655,7 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
   const commentsMode = useUi((state) => state.commentsMode);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const showRemoved = useUi((state) => state.showRemoved);
   const markdownDiffMode = useUi((state) => state.markdownDiffMode);
   const svgDiffMode = useUi((state) => state.svgDiffMode);
   const mermaidDiffMode = useUi((state) => state.mermaidDiffMode);
@@ -6517,6 +6669,7 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
     commentsMode,
     showCiAnnotations,
     showDependencyInsights,
+    showRemoved,
     markdownDiffMode,
     svgDiffMode,
     mermaidDiffMode,
@@ -6550,6 +6703,7 @@ export const RowChunk = ({
   initiallyMounted,
   targetAnchor,
   head,
+  startsGap,
   render,
 }: {
   path: string;
@@ -6569,6 +6723,8 @@ export const RowChunk = ({
    * sticky header never vanishes when scrolling deep into an expanded hunk.
    */
   head?: ReactNode;
+  /** Its rows follow lines that are not shown, with no `<HunkHead>` to say so. */
+  startsGap?: boolean;
   /** The chunk's real rows — a callback so unmounted chunks never even build elements. */
   render: () => ReactNode;
 }): ReactNode => {
@@ -6736,6 +6892,7 @@ export const RowChunk = ({
     <tbody
       ref={ref}
       className={mounted || mustMount ? undefined : "row-chunk-placeholder"}
+      data-starts-gap={startsGap || undefined}
       data-left-range={
         Number.isFinite(ranges.leftMin) && ranges.leftMin <= ranges.leftMax
           ? `${ranges.leftMin}-${ranges.leftMax}`
@@ -6770,6 +6927,49 @@ export const RowChunk = ({
     </tbody>
   );
 };
+
+const unifiedAnchors = (line: DiffLine): RowAnchors => ({
+  left: line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null,
+  right: line.newNumber,
+});
+
+const splitAnchors = (pair: LinePair): RowAnchors => ({
+  left: pair.left?.oldNumber ?? null,
+  right: pair.right?.newNumber ?? null,
+});
+
+/** A file's rows with its removals among them, in chunks; each hunk's first carries its head. */
+const chunksWithRemovals = <Row extends object>(
+  hunks: readonly DiffHunk[],
+  rowsByHunk: readonly (readonly Row[])[],
+  anchorsOf: (row: Row) => RowAnchors,
+  placed: FileRemovals,
+  open: ReadonlySet<string>,
+  spotsOf: (hunk: number) => PlacedSpots | undefined,
+): HunkChunk<DisplayRow<Row>>[] => {
+  const chunks: HunkChunk<DisplayRow<Row>>[] =
+    placed === NO_REMOVALS
+      ? buildChunks(rowsByHunk, anchorsOf)
+      : buildChunks<DisplayRow<Row>>(
+          rowsByHunk.map((rows, hunk) => displayRows(rows, spotsOf(hunk), open)),
+          displayAnchors(anchorsOf),
+          {
+            keyOf: (row) => (isRemovalRow(row) ? removalKeyOf(row) : null),
+            gaps: gapRows(placed, open),
+          },
+        );
+  for (const chunk of chunks) {
+    const hunk = chunk.gap === null && chunk.hunkOffset === 0 ? hunks[chunk.hunkIndex] : undefined;
+    if (hunk && !hunk.headless) chunk.head = hunk;
+  }
+  return chunks;
+};
+
+/** The visual lines of a removal's row, given how many characters its column wraps at. */
+const removalRowLines = (row: RemovalRow, chars: number | undefined): number =>
+  row.kind === "spot" || chars === undefined
+    ? 1
+    : wrappedLines(row.line === 1 ? row.removal.item.firstLine : "", chars, TAB_SIZE);
 
 const UnifiedRows = memo(function UnifiedRows({
   file,
@@ -6825,20 +7025,23 @@ const UnifiedRows = memo(function UnifiedRows({
     [file],
   );
   const linesByHunk = useMemo(() => file.hunks.map((hunk) => hunk.lines), [file]);
-  const chunks = useMemo(() => {
-    const built = buildChunks(linesByHunk, (line) => ({
-      left: line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null,
-      right: line.newNumber,
-    }));
-    for (const chunk of built) {
-      if (chunk.rows[0] === file.hunks[chunk.hunkIndex]?.lines[0]) {
-        chunk.head = file.hunks[chunk.hunkIndex] ?? null;
-      }
-    }
-    return built;
-  }, [file, linesByHunk]);
+  const { placed, open: openRemovals } = useContext(RemovalsContext);
+  const chunks = useMemo(
+    () =>
+      chunksWithRemovals(file.hunks, linesByHunk, unifiedAnchors, placed, openRemovals, (hunk) =>
+        placed.inHunk.get(hunk),
+      ),
+    [file, linesByHunk, placed, openRemovals],
+  );
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = unifiedColumnLayout(blameGutterOpen, Boolean(oneSided), moveLane).length;
+  const removalColumns = useMemo(
+    (): RemovalColumns => ({
+      code: unifiedColumnLayout(blameGutterOpen, Boolean(oneSided), moveLane),
+      rest: [],
+    }),
+    [blameGutterOpen, oneSided, moveLane],
+  );
+  const totalCols = removalColumns.code.length;
   // Each hunk's first display row: its rows' place in the lane table (`MoveLanesProvider`, below).
   const firstRow = useFirstDisplayRows(linesByHunk);
   const hasFolds = foldsByRightLine.size > 0;
@@ -6899,26 +7102,52 @@ const UnifiedRows = memo(function UnifiedRows({
               key={chunk.key}
               path={path}
               columns={totalCols}
-              estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimateLineLines)}
+              estimate={chunkEstimate(chunk.rows, chunk.head !== null, (shown) =>
+                isRemovalRow(shown)
+                  ? removalRowLines(shown, wrapChars?.unified)
+                  : estimateLineLines(shown),
+              )}
               ranges={chunk.ranges}
               id={chunkId(heightScope, path, chunk.key)}
               layout={blockLayout}
               initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
               targetAnchor={targetAnchor}
+              startsGap={chunk.startRow > 0 && chunk.hunkOffset === 0 && chunk.head === null}
               head={
-                chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
+                chunk.head ? (
+                  <HunkHead
+                    hunk={chunk.head}
+                    columns={totalCols}
+                    path={path}
+                    owned={ownedSpots(placed, chunk.hunkIndex)}
+                  />
+                ) : null
               }
-              render={() =>
-                chunk.rows.map((line, lineIndex) =>
-                  row(
-                    line,
+              render={() => {
+                const first = firstRow[chunk.hunkIndex] ?? 0;
+                let next = chunk.codeOffset;
+                return chunk.rows.map((shown) => {
+                  if (isRemovalRow(shown)) {
+                    return (
+                      <RemovalTableRow
+                        key={removalKeyOf(shown)}
+                        row={shown}
+                        boundary={first + shown.index}
+                        path={path}
+                        columns={removalColumns}
+                      />
+                    );
+                  }
+                  const index = next++;
+                  return row(
+                    shown,
                     chunk.hunkIndex,
-                    lineIndex,
-                    (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + lineIndex,
-                    file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
-                  ),
-                )
-              }
+                    index,
+                    first + index,
+                    file.hunks[chunk.hunkIndex]?.lines[index - 1],
+                  );
+                });
+              }}
             />
           ))}
         </MoveLanesProvider>
@@ -7365,18 +7594,19 @@ const SplitRows = memo(function SplitRows({
     () => file.hunks.map((hunk) => hunkLayout(hunk.lines, whitespaceMarks(file)).marks),
     [file],
   );
-  const chunks = useMemo(() => {
-    const built = buildChunks(pairsByHunk, (pair) => ({
-      left: pair.left?.oldNumber ?? null,
-      right: pair.right?.newNumber ?? null,
-    }));
-    for (const chunk of built) {
-      if (chunk.rows[0] === pairsByHunk[chunk.hunkIndex]?.[0]) {
-        chunk.head = file.hunks[chunk.hunkIndex] ?? null;
-      }
-    }
-    return built;
-  }, [file, pairsByHunk]);
+  const { placed, open: openRemovals } = useContext(RemovalsContext);
+  const chunks = useMemo(
+    () =>
+      chunksWithRemovals(file.hunks, pairsByHunk, splitAnchors, placed, openRemovals, (hunk) => {
+        const spots = placed.inHunk.get(hunk);
+        return spots && placedInPairs(file.hunks[hunk]!.lines, pairsByHunk[hunk]!, spots);
+      }),
+    [file, pairsByHunk, placed, openRemovals],
+  );
+  const removalColumns = useMemo((): RemovalColumns => {
+    const { left, lane, right } = splitColumnLayout(blameGutterOpen, moveLane);
+    return { code: left, rest: lane ? ["lane", ...right] : right };
+  }, [blameGutterOpen, moveLane]);
   // Each hunk's first display row: its pairs' place in the lane table (`MoveLanesProvider`, below).
   const firstRow = useFirstDisplayRows(pairsByHunk);
   const hasFolds = foldsByRightLine.size > 0;
@@ -7439,26 +7669,52 @@ const SplitRows = memo(function SplitRows({
               key={chunk.key}
               path={path}
               columns={totalCols}
-              estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimatePairLines)}
+              estimate={chunkEstimate(chunk.rows, chunk.head !== null, (shown) =>
+                isRemovalRow(shown)
+                  ? removalRowLines(shown, wrapChars?.left)
+                  : estimatePairLines(shown),
+              )}
               ranges={chunk.ranges}
               id={chunkId(heightScope, path, chunk.key)}
               layout={blockLayout}
               initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
               targetAnchor={targetAnchor}
+              startsGap={chunk.startRow > 0 && chunk.hunkOffset === 0 && chunk.head === null}
               head={
-                chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
+                chunk.head ? (
+                  <HunkHead
+                    hunk={chunk.head}
+                    columns={totalCols}
+                    path={path}
+                    owned={ownedSpots(placed, chunk.hunkIndex)}
+                  />
+                ) : null
               }
-              render={() =>
-                chunk.rows.map((pair, pairIndex) =>
-                  row(
-                    pair,
+              render={() => {
+                const first = firstRow[chunk.hunkIndex] ?? 0;
+                let next = chunk.codeOffset;
+                return chunk.rows.map((shown) => {
+                  if (isRemovalRow(shown)) {
+                    return (
+                      <RemovalTableRow
+                        key={removalKeyOf(shown)}
+                        row={shown}
+                        boundary={first + shown.index}
+                        path={path}
+                        columns={removalColumns}
+                      />
+                    );
+                  }
+                  const index = next++;
+                  return row(
+                    shown,
                     chunk.hunkIndex,
-                    pairIndex,
-                    (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + pairIndex,
-                    pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1],
-                  ),
-                )
-              }
+                    index,
+                    first + index,
+                    pairsByHunk[chunk.hunkIndex]?.[index - 1],
+                  );
+                });
+              }}
             />
           ))}
         </MoveLanesProvider>
@@ -8315,6 +8571,17 @@ const IndentationKeptNote = (): ReactNode => (
   </div>
 );
 
+const RENAMED_ONLY_TEXT = "File renamed without changes";
+const WHITESPACE_ONLY_TEXT = "Only whitespace changes (hidden)";
+
+const FileNote = ({ text }: { text: string }): ReactNode => (
+  <PlaceBlock>
+    <div data-scope-context-banner="" className={scopeContextBannerRecipe()} role="note">
+      <span>{text}</span>
+    </div>
+  </PlaceBlock>
+);
+
 export const ModeChangedNote = ({
   oldMode,
   newMode,
@@ -8703,6 +8970,7 @@ const DiffFileContent = ({
   isPlaceholderData,
   targetAnchor,
   loading,
+  showsRemovedLines = false,
   session,
   noteGroups,
   marksPayload,
@@ -8734,6 +9002,8 @@ const DiffFileContent = ({
   isPlaceholderData: boolean;
   targetAnchor?: string | null;
   loading: ReactNode;
+  /** The rows have code a later push took away among them. */
+  showsRemovedLines?: boolean;
   session?: SessionWithRanges;
   noteGroups: Map<string, NotePayload[]>;
   marksPayload?: MarksPayload;
@@ -8785,7 +9055,17 @@ const DiffFileContent = ({
     </PlaceBlock>
   ) : null;
 
-  if (activeFile.status === "renamed" && !activeFile.binary && activeFile.hunks.length === 0) {
+  const isPureRename =
+    activeFile.status === "renamed" && !activeFile.binary && activeFile.hunks.length === 0;
+  // Said above the removals, where they are the only rows.
+  const noRowsNote =
+    !showsRemovedLines || activeFile.hunks.length > 0 ? null : isPureRename ? (
+      <FileNote text={RENAMED_ONLY_TEXT} />
+    ) : activeFile.whitespace === "hidden" ? (
+      <FileNote text={WHITESPACE_ONLY_TEXT} />
+    ) : null;
+
+  if (isPureRename && !showsRemovedLines) {
     if (isMarkdown && markdownMode === "rendered") {
       return (
         <BlameGutterContext.Provider value={blameGutter}>
@@ -8867,7 +9147,7 @@ const DiffFileContent = ({
         )}
         <EmptyState>
           <Text size="body" tone="muted">
-            File renamed without changes
+            {RENAMED_ONLY_TEXT}
           </Text>
         </EmptyState>
       </PlacementsProvider>
@@ -9102,6 +9382,8 @@ const DiffFileContent = ({
                   <RowModelHold
                     document={`${scope} ${path}`}
                     path={path}
+                    base={shown.oldBlob}
+                    head={shown.newBlob}
                     hunks={shown.hunks}
                     onHeld={setHeldRow}
                   />
@@ -9115,6 +9397,7 @@ const DiffFileContent = ({
                       </PlaceBlock>
                     )}
                     {modeChangedNote}
+                    {noRowsNote}
                     {moveStatusBanner}
                     {fileThreads}
                     {(isSvg || isMarkdown || (isMermaid && mermaidMode !== "rendered")) &&
@@ -9394,6 +9677,28 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
   );
 });
 
+/** The file that hiding whitespace leaves no row of, and so no entry in its diff. */
+const fileWithoutRows = (
+  session: SessionWithRanges | undefined,
+  scope: string,
+  path: string,
+): DiffFile => {
+  const listed = session ? fileInScope(session, scope, path) : null;
+  return {
+    oldPath: listed?.oldPath ?? path,
+    path: listed?.path ?? path,
+    oldBlob: null,
+    newBlob: listed?.blob ?? null,
+    status: listed?.status ?? "modified",
+    binary: false,
+    hunks: [],
+    displayPath: path,
+    additions: 0,
+    deletions: 0,
+    whitespace: "hidden",
+  };
+};
+
 /**
  * Whether a file with no entry in its diff is still drawn as rows: a Markdown file whose only
  * changes are hidden whitespace, which rendered view draws from its blobs.
@@ -9403,28 +9708,6 @@ const drawsHiddenMarkdown = (
   whitespaceOnly: boolean,
   mode: RenderedDiffViewMode,
 ): boolean => whitespaceOnly && mode === "rendered" && isMarkdownFilename(path);
-
-/** That file, from what the session knows of it: its diff has no entry to draw it from. */
-const hiddenMarkdownFile = (
-  session: SessionWithRanges | undefined,
-  scope: string,
-  path: string,
-): DiffFile => {
-  const sessionFile = session ? fileInScope(session, scope, path) : null;
-  return {
-    oldPath: sessionFile?.oldPath ?? path,
-    path: sessionFile?.path ?? path,
-    oldBlob: null,
-    newBlob: sessionFile?.blob ?? null,
-    status: sessionFile?.status ?? "modified",
-    binary: false,
-    hunks: [],
-    displayPath: path,
-    additions: 0,
-    deletions: 0,
-    whitespace: "hidden",
-  };
-};
 
 /**
  * One file's diff body: the empty/binary/whitespace states plus the actual
@@ -9471,9 +9754,19 @@ export const FileDiffBody = memo(function FileDiffBody({
   // While a new file's diff loads, `diff.data` is the previous file's
   // (keepPreviousData). Rendering that under the new file's header would show
   // the wrong hunks, so mismatched placeholder data never falls back to [0].
-  const file =
+  const listedFile =
     diff.data?.files?.find((entry) => entry.displayPath === path) ??
     (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
+  const scope = useUi((state) => state.scope);
+  // Code a later push took away shows even where the diff has no other row to draw.
+  const showsRemovedLines = useShowsRemovedLines(path);
+  const isWithoutRows =
+    showsRemovedLines && !diff.isPlaceholderData && (diff.data?.whitespaceOnly ?? false);
+  const bareWithRemovals = useMemo(
+    () => (isWithoutRows ? fileWithoutRows(session, scope, path) : null),
+    [isWithoutRows, session, scope, path],
+  );
+  const file = listedFile ?? bareWithRemovals;
   const oneSided = isOneSided(file);
   const effective = effectiveView(view, file);
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
@@ -9499,7 +9792,6 @@ export const FileDiffBody = memo(function FileDiffBody({
   useLayoutEffect(() => {
     if (diff.data !== undefined && !holdRows) shownRows.current = true;
   });
-  const scope = useUi((state) => state.scope);
   // The revs of the diff these rows come from: everything drawn on them (the
   // blame gutter, move markers, placements, highlighting) is read at these,
   // not at the scope's current revs, which a push moves before the diff
@@ -9913,17 +10205,16 @@ export const FileDiffBody = memo(function FileDiffBody({
       </PlacementsProvider>
     );
   }
-  // `file` is only ever from `diff.data`; the second test narrows it for `diffRevs`.
+  // `file` is only ever there with `diff.data`; the second test narrows it for `diffRevs`.
   if (!file || !diff.data) {
     if (diff.data && whitespaceOnly && isMarkdownFilename(path)) {
-      const syntheticMdFile = hiddenMarkdownFile(session, scope, path);
       if (drawsHiddenMarkdown(path, whitespaceOnly, markdownMode)) {
         return (
           <BlameGutterContext.Provider value={blameGutter}>
             <FilePathContext.Provider value={path}>
               <RowRevsContext.Provider value={rowIdentity}>
                 <MarkdownDiffView
-                  file={syntheticMdFile}
+                  file={fileWithoutRows(session, scope, path)}
                   revs={diff.data.revs}
                   source={null}
                   scope={scope}
@@ -9958,7 +10249,7 @@ export const FileDiffBody = memo(function FileDiffBody({
               aria-label="Markdown diff view"
             />
           </div>
-          <EmptyState>Only whitespace changes (hidden)</EmptyState>
+          <EmptyState>{WHITESPACE_ONLY_TEXT}</EmptyState>
         </PlacementsProvider>
       );
     }
@@ -9968,7 +10259,7 @@ export const FileDiffBody = memo(function FileDiffBody({
         {moveStatusBanner}
         {fileThreads}
         <EmptyState>
-          {whitespaceOnly ? "Only whitespace changes (hidden)" : "No textual diff for this file"}
+          {whitespaceOnly ? WHITESPACE_ONLY_TEXT : "No textual diff for this file"}
         </EmptyState>
       </PlacementsProvider>
     );
@@ -10021,6 +10312,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       isPlaceholderData={diff.isPlaceholderData}
       targetAnchor={targetAnchor}
       loading={loading}
+      showsRemovedLines={showsRemovedLines}
       session={session}
       noteGroups={noteGroups}
       marksPayload={marksPayload}
@@ -10297,6 +10589,7 @@ export const DiffTableWithMarks = ({
   // coverage from here (lib/reviewModels.ts), never from a cache or a copy.
   const panelId = useContext(PanelIdContext);
   const symbolMeta = useContext(SymbolMetaContext);
+  const { placed: removals } = useContext(RemovalsContext);
   const splicedSymbolIds = useMemo(
     () =>
       symbolMeta.splicedSymbols && symbolMeta.splicedSymbols.length > 0
@@ -10318,6 +10611,8 @@ export const DiffTableWithMarks = ({
         scope,
         revs: revs ?? undefined,
         hunks: shown.hunks,
+        // A rendered view shows no removal, so its ticks cover none.
+        ...(renderedModel || removals === NO_REMOVALS ? {} : { removals }),
         coverage: effective,
         titlesNew,
         titlesOld,
@@ -10335,6 +10630,7 @@ export const DiffTableWithMarks = ({
       scope,
       revs,
       shown.hunks,
+      removals,
       effective,
       titlesNew,
       titlesOld,
@@ -11093,6 +11389,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     [dir, path, queryClient, session.data?.snapshotId],
   );
 
+  const showsRemovedLines = useShowsRemovedLines(path);
   const handleActivate = useCallback(() => {
     if (panelId && useUi.getState().panels.active !== panelId && dir === null) {
       setActivePanel(panelId);
@@ -11114,7 +11411,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       dir={dir}
       hasContent={hasContent}
       isCollapsed={dir === null && gate.collapsed}
-      hasFileRows={file !== null || drawsHidden}
+      hasFileRows={
+        file !== null || drawsHidden || ((diff.data?.whitespaceOnly ?? false) && showsRemovedLines)
+      }
       isPlaceholderData={diff.isPlaceholderData}
       findDoc={findDoc}
       findReady={findReady}
@@ -11151,7 +11450,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
               <LostNoteForm
                 path={path}
                 fetched={!gate.collapsed}
-                file={file ?? (drawsHidden ? hiddenMarkdownFile(session.data, scope, path) : null)}
+                file={file ?? (drawsHidden ? fileWithoutRows(session.data, scope, path) : null)}
               />
             )}
             <FolderMovesContext.Provider value={movesContextValue}>
@@ -11692,6 +11991,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
   lineDraftEntries: readonly LineDraftEntry[] = EMPTY_LINE_DRAFTS,
   scopeOverride?: string,
   expandThreads = true,
+  aroundRemovals: readonly ContextRegion[] = NO_LINES_AROUND,
 ): {
   scope: string;
   placements: ThreadPlacements;
@@ -11745,7 +12045,15 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
     shownPresent,
     file: threadShown,
     deletedThreadId,
-  } = useThreadPlacements(file, scope, revs, expandThreads, undefined, lineDraftEntries);
+  } = useThreadPlacements(
+    file,
+    scope,
+    revs,
+    expandThreads,
+    undefined,
+    lineDraftEntries,
+    aroundRemovals,
+  );
   const annotationPlacements = useAnnotationPlacements(threadShown, scope, revs);
 
   const unexpandedSymbolMeta = useMemo((): SymbolMetaContextValue => {

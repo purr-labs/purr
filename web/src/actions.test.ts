@@ -19,6 +19,7 @@ import type {
   ReviewPayload,
   SessionPayload,
   DiffHunk,
+  DiffLine,
   MarkBatchResponse,
   MarksPayload,
   SearchResult,
@@ -1106,6 +1107,26 @@ describe("implicit viewed sync", () => {
       mode: "shown",
     });
     expect(useUi.getState().toast?.message).toBe("Marked 2 files reviewed");
+  });
+
+  it("bulkSetReviewed names the removed lines the check covered", async () => {
+    const summary = makeSession().summary;
+    stubFetch({
+      "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+      "/reviewed/bulk": {
+        summary,
+        syncPaths: [],
+        views: [],
+        transactionId: "t2",
+        blocked: [],
+        removedLines: 4,
+      },
+      "/session": makeSession(),
+    });
+    await bulkSetReviewed(["src/a.ts", "src/b.ts"], true);
+    expect(useUi.getState().toast?.message).toBe(
+      "Marked 2 files reviewed, including 4 removed lines",
+    );
   });
 
   it("a bulk check whose session re-read fails still offers its Undo", async () => {
@@ -10459,6 +10480,7 @@ describe("marks actions", () => {
           viewPath: "src/widget.ts",
           rows: [{ side: "LEFT", start: 1, end: 1 }],
           viewRows: [{ side: "LEFT", start: 1, end: 1 }],
+          removedRows: [],
         },
       ],
     };
@@ -10517,6 +10539,32 @@ describe("marks actions", () => {
       expect(useUi.getState().scope).toBe("head");
       // The write's summary is the truth: the entry it cleared is gone.
       expect(readSession(fixtureRef)?.summary.changedSinceReview).toEqual([]);
+    });
+
+    it("Mark reviewed on some of a hunk's lines leaves out the ones between them", async () => {
+      const spy = fakeFetchSpy({ "/marks/batch": {} });
+      vi.stubGlobal("fetch", spy);
+      const lines: DiffLine[] = [
+        { type: "del", oldNumber: 1, newNumber: null, text: "let a = 1;" },
+        { type: "del", oldNumber: 2, newNumber: null, text: "guard();" },
+        { type: "del", oldNumber: 3, newNumber: null, text: "let b = 2;" },
+        { type: "add", oldNumber: null, newNumber: 1, text: "let a = 3;" },
+        { type: "add", oldNumber: null, newNumber: 2, text: "let b = 4;" },
+      ];
+
+      await markChangedSinceReviewed(SINCE, "src/widget.ts", {
+        ...snippetHunk,
+        lines: lines.filter(({ oldNumber }) => oldNumber !== 2),
+      });
+
+      const body = spy.mock.calls.find(([url]) => url.includes("/marks/batch"))?.[1]?.body;
+      expect(JSON.parse(typeof body === "string" ? body : "{}")).toMatchObject({
+        changes: [
+          { side: "RIGHT", start: 1, end: 2, on: true },
+          { side: "LEFT", start: 1, end: 1, on: true },
+          { side: "LEFT", start: 3, end: 3, on: true },
+        ],
+      });
     });
 
     it("P2: Mark reviewed pins expectedBase and expectedHead from the rendered diff, not parsed.oid", async () => {

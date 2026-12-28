@@ -3,6 +3,7 @@ import type { Side } from "@purr/api-types";
 import { setRangeReviewed } from "../actions.ts";
 import { beginLineSelection, clearLineSelection, dragLineSelection, useUi } from "../store.ts";
 import { inSelection, selectionBounds } from "./lineSelection.ts";
+import { parseRemovalKey } from "./removals.ts";
 
 export type GutterDragSource = "comment" | "mark";
 
@@ -17,6 +18,21 @@ export type GutterDragCommitHandler = (result: {
 
 export type ComposerOpener = (side: Side, line: number, path?: string, panelId?: string) => void;
 
+/**
+ * A drag over the lines of one removal (`lib/removals.ts`). Its range is painted on the rows and
+ * reaches the store only through what `onCommit` does: a removal can have thousands of lines.
+ */
+export interface RemovalDrag {
+  /** The removal's id. */
+  id: string;
+  /** How many lines it has. */
+  count: number;
+  /** The line pressed, 1-based. */
+  line: number;
+  /** `head` is the line it ended on, which may be above the one pressed. */
+  onCommit: (line: number, head: number) => void;
+}
+
 let isGutterDraggingState = false;
 let gutterDragMovedState = false;
 let gutterDragSource: GutterDragSource = "comment";
@@ -30,6 +46,7 @@ let gutterDragSide: Side | null = null;
 let gutterDragPinned: { left: string; right: string } | undefined;
 let gutterDragPanelId: string | undefined = undefined;
 let gutterDragIsolateSide = false;
+let removalDrag: RemovalDrag | null = null;
 let customCommitHandler: GutterDragCommitHandler | null = null;
 let activeCanDragLine: ((line: number) => boolean) | null = null;
 let globalComposerOpener: ComposerOpener | null = null;
@@ -67,6 +84,8 @@ export const endGutterDrag = (): boolean => {
       // Safe fallback in test or constrained environments
     }
   }
+  if (removalDrag) paintRemovalDrag(removalDrag, null);
+  removalDrag = null;
   isGutterDraggingState = false;
   gutterDragMovedState = false;
   gutterDragSource = "comment";
@@ -100,7 +119,13 @@ export const handleGutterDragEnd = (): void => {
   const onCommit = customCommitHandler;
   const panelId = gutterDragPanelId;
   const pinned = gutterDragPinned;
+  const removal = removalDrag;
+  const head = gutterDragHead;
   const hadMoved = endGutterDrag();
+  if (removal) {
+    if (head !== null && head !== removal.line) removal.onCommit(removal.line, head);
+    return;
+  }
   if (hadMoved) {
     const { lineSelection } = useUi.getState();
     if (lineSelection) {
@@ -221,6 +246,7 @@ export function startGutterDrag(
   gutterDragPanelId = options?.panelId;
   gutterDragPinned = options?.pinned;
   gutterDragIsolateSide = options?.isolateSide ?? false;
+  removalDrag = null;
   customCommitHandler = options?.onCommit ?? null;
   activeCanDragLine = options?.canDragLine ?? null;
 
@@ -236,19 +262,80 @@ export function startGutterDrag(
   }
 }
 
+/** Starts a drag at a pressed cell of a removed line. */
+export const startRemovalDrag = (
+  pointerId: number,
+  cell: HTMLElement | null,
+  drag: RemovalDrag,
+): void => {
+  startGutterDrag("mark", true, pointerId, cell);
+  removalDrag = drag;
+};
+
+/** Marks the rows of lines `from` to `to`, and of no others. */
+const paintRemovalDrag = (
+  { id }: RemovalDrag,
+  range: { from: number; to: number } | null,
+): void => {
+  const rows = gutterCaptureElement
+    ?.closest("table")
+    ?.querySelectorAll<HTMLElement>("tr[data-removed-line]");
+  for (const row of rows ?? []) {
+    const key = parseRemovalKey(row.dataset.removalKey ?? "");
+    const isIn =
+      range !== null &&
+      key?.kind === "line" &&
+      key.id === id &&
+      key.line >= range.from &&
+      key.line <= range.to;
+    row.toggleAttribute("data-dragged", isIn);
+  }
+};
+
+/** The line of `drag`'s removal that `target` stands for: past either end, the one at that end. */
+const removedLineUnder = (target: Element | null, { id, count }: RemovalDrag): number | null => {
+  const row = target?.closest<HTMLElement>(
+    "tr[data-removal-key], tr[data-right-key], tr[data-left-key], tr[data-hunk-head]",
+  );
+  const pressed = gutterCaptureElement;
+  if (!row || !pressed?.closest("table")?.contains(row)) return null;
+  const key = parseRemovalKey(row.dataset.removalKey ?? "");
+  if (key?.kind === "line" && key.id === id) return key.line;
+  const isBelow = pressed.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING;
+  return isBelow ? count : 1;
+};
+
+const captureGutterPointer = (): void => {
+  if (gutterHasCaptured || !gutterCaptureElement || gutterPointerId === null) return;
+  try {
+    gutterCaptureElement.setPointerCapture(gutterPointerId);
+    gutterHasCaptured = true;
+  } catch {
+    // Safe fallback
+  }
+};
+
 export const onWindowPointerMove = (event: PointerEvent): void => {
   if (!isGutterDraggingState) return;
   if (gutterPointerId !== null && event.pointerId !== gutterPointerId) return;
 
-  if (!gutterHasCaptured && gutterCaptureElement && gutterPointerId !== null) {
-    try {
-      gutterCaptureElement.setPointerCapture(gutterPointerId);
-      gutterHasCaptured = true;
-    } catch {
-      // Safe fallback
-    }
+  if (removalDrag) {
+    const { line } = removalDrag;
+    const head = removedLineUnder(
+      document.elementFromPoint(event.clientX, event.clientY),
+      removalDrag,
+    );
+    // A press that never leaves its line is a click.
+    if (head === null || head === (gutterDragHead ?? line)) return;
+    // Not before: the click of a press that only slipped is the pressed button's.
+    captureGutterPointer();
+    markGutterDragMoved();
+    gutterDragHead = head;
+    paintRemovalDrag(removalDrag, { from: Math.min(head, line), to: Math.max(head, line) });
+    return;
   }
 
+  captureGutterPointer();
   markGutterDragMoved();
 
   if (typeof document !== "undefined" && typeof document.elementFromPoint === "function") {

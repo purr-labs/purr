@@ -10,6 +10,7 @@ import {
   type KeybarContext,
   type ShortcutId,
 } from "../lib/shortcuts.ts";
+import { isRemovalKey } from "../lib/removals.ts";
 import { offerClientUndoToast } from "../lib/undoStack.ts";
 import { bumpUndoIntentToken } from "../lib/undoToken.ts";
 import { useAuth } from "../queries.ts";
@@ -25,6 +26,8 @@ const CONTEXT_LABELS: Readonly<Record<KeybarContext, string>> = {
   browse: "Dashboard",
   diff: "Diff",
   diffSelection: "Selection",
+  removedSelection: "Selection",
+  removal: "Diff",
   commit: "Commit",
   inbox: "Inbox",
   rabbitHole: "Value Flow",
@@ -197,6 +200,7 @@ export const Keybar = (): ReactNode => {
   const pr = useUi((state) => state.pr);
   const inspector = useUi((state) => state.inspector);
   const lineSelection = useUi((state) => state.lineSelection);
+  const isOnRemoval = useUi(({ focusLine }) => focusLine !== null && isRemovalKey(focusLine));
   const hasRabbitHole = useUi((state) => state.rabbitHole !== null);
   const authQuery = useAuth();
   const signedOut = authQuery.data?.state === "signed-out";
@@ -249,9 +253,13 @@ export const Keybar = (): ReactNode => {
             ? "browse"
             : (inspector.open && inspector.tab === "inbox") || inboxFocused
               ? "inbox"
-              : lineSelection !== null
-                ? "diffSelection"
-                : "diff";
+              : lineSelection === null
+                ? isOnRemoval
+                  ? "removal"
+                  : "diff"
+                : lineSelection.removal === undefined
+                  ? "diffSelection"
+                  : "removedSelection";
 
   const items = keybarItems(context);
   const helpChord = shortcutText("global.help");

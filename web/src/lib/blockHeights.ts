@@ -24,6 +24,7 @@ export interface LayoutPrefs {
   commentsMode: CommentsMode;
   showCiAnnotations: boolean;
   showDependencyInsights: boolean;
+  showRemoved: boolean;
   markdownDiffMode: RenderedDiffViewMode;
   svgDiffMode: RenderedDiffViewMode;
   mermaidDiffMode: RenderedDiffViewMode;
@@ -48,6 +49,7 @@ export const prefsKey = (prefs: Omit<LayoutPrefs, "width">): string =>
     prefs.commentsMode,
     prefs.showCiAnnotations,
     prefs.showDependencyInsights,
+    prefs.showRemoved,
     prefs.markdownDiffMode,
     prefs.svgDiffMode,
     prefs.mermaidDiffMode,

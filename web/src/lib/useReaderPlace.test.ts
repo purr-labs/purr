@@ -11,7 +11,7 @@ vi.mock("../navTransaction.ts", async (importOriginal) => {
     },
   };
 });
-import type { DiffHunk } from "@purr/api-types";
+import type { DiffHunk, DiffLine } from "@purr/api-types";
 import { act, fireEvent, renderHook } from "@testing-library/react";
 
 import { paneApi } from "../navRegistry.ts";
@@ -19,6 +19,8 @@ import { useUi, type RestoreIntent } from "../store.ts";
 import { holdPanes, registerPaneHold } from "./paneHolds.ts";
 import { LAYOUT_CORRECTION_MS } from "./readerPlace.ts";
 import { useReaderPlace, type ReaderPlace, type ReaderPlaceOptions } from "./useReaderPlace.ts";
+import { rowsNow, type DrawnRows } from "./nearestPlace.ts";
+import { NO_REMOVALS } from "./removals.ts";
 
 const renderReaderPlace = (overrides: Partial<ReaderPlaceOptions> = {}) => {
   const container = { current: document.createElement("div") };
@@ -843,11 +845,159 @@ describe("useReaderPlace", () => {
       };
       const hunks: DiffHunk[] = [{ header: "", oldStart: 20, newStart: 20, lines: [line] }];
       act(() => result.current.hold(LAYOUT_CORRECTION_MS));
-      expect(result.current.holdNearest("src/a.ts", hunks)).toBe("RIGHT:20");
+      expect(result.current.holdNearest("src/a.ts", { hunks, removals: NO_REMOVALS })).toBe(
+        "RIGHT:20",
+      );
       dockTo(300);
       expect(result.current.placeRef.current?.anchors.at(-1)).toMatchObject({
         key: "RIGHT:20",
         offsetTop: 0,
+      });
+    });
+
+    it("keeps the lines by their new numbers when a push comes and the dock then opens", () => {
+      useUi.setState({ focusLine: "RIGHT:52", activeCommit: null });
+      const { result, dockTo } = layOut(1000);
+      const numbers = (): number[] =>
+        result.current.placeRef.current!.anchors.map(({ key }) => Number(key.split(":")[1]));
+      const shown = numbers();
+      act(() => {
+        result.current.hold(LAYOUT_CORRECTION_MS);
+        result.current.holdNearest("src/a.ts", { hunks: [], removals: NO_REMOVALS }, (key) => ({
+          key: `RIGHT:${Number(key.split(":")[1]) + 1}`,
+          isSame: true,
+        }));
+      });
+      dockTo(300);
+      expect(numbers()).toEqual(shown.slice(0, numbers().length).map((line) => line + 1));
+      expect(result.current.placeRef.current?.focusLine).toBe("RIGHT:53");
+    });
+
+    describe("a push that moves the lines down one, the document as tall as before", () => {
+      /** Every line has the next number. The rows are 20 px each, so nothing resizes. */
+      const pushOn = (result: ReturnType<typeof layOut>["result"]): void =>
+        act(() => {
+          result.current.holdNearest("src/a.ts", { hunks: [], removals: NO_REMOVALS }, (key) => ({
+            key: `RIGHT:${Number(key.split(":")[1]) + 1}`,
+            isSame: true,
+          }));
+          result.current.rowsChanged();
+        });
+
+      it.each([
+        ["shown", 52],
+        ["covered by the dock", 70],
+      ])("holds the lines when the dock opens before its frame, the focus %s", (_name, focus) => {
+        useUi.setState({ focusLine: `RIGHT:${focus}`, activeCommit: null });
+        const { result, view, topOf, dockTo } = layOut(1000);
+        act(() => result.current.hold(LAYOUT_CORRECTION_MS));
+        pushOn(result);
+        dockTo(300);
+        later();
+        expect(topOf(53)).toBe(40);
+        expect(useUi.getState().focusLine).toBe(`RIGHT:${focus + 1}`);
+        dockTo(500);
+        later();
+        expect(view.top).toBe(1020);
+      });
+
+      it.each([
+        ["shown", 52],
+        ["covered by the dock", 70],
+      ])("holds the lines when it comes as the dock opens, the focus %s", (_name, focus) => {
+        useUi.setState({ focusLine: `RIGHT:${focus}`, activeCommit: null });
+        const { result, view, topOf, resizeTo } = layOut(1000);
+        act(() => void result.current.begin(LAYOUT_CORRECTION_MS));
+        pushOn(result);
+        resizeTo(300);
+        later();
+        expect(topOf(53)).toBe(40);
+        expect(useUi.getState().focusLine).toBe(`RIGHT:${focus + 1}`);
+        resizeTo(500);
+        expect(view.top).toBe(1020);
+      });
+
+      it.each([
+        ["shown", 52],
+        ["covered by the dock", 70],
+      ])(
+        "holds the lines when its frame runs before the observer, the focus %s",
+        (_name, focus) => {
+          useUi.setState({ focusLine: `RIGHT:${focus}`, activeCommit: null });
+          const { result, view, topOf, resizeTo, dockTo } = layOut(1000);
+          act(() => void result.current.begin(LAYOUT_CORRECTION_MS));
+          pushOn(result);
+          view.height = 300;
+          frame();
+          resizeTo(300);
+          expect(topOf(53)).toBe(40);
+          later();
+          expect(topOf(53)).toBe(40);
+          dockTo(500);
+          later();
+          expect(view.top).toBe(1020);
+          expect(result.current.placeRef.current?.focusedOffsetTop).toBe((focus - 50) * 20);
+        },
+      );
+
+      it("holds the lines when the dock's divider is pressed and never moved", () => {
+        useUi.setState({ focusLine: "RIGHT:52", activeCommit: null });
+        const { result, view, topOf, dockTo } = layOut(1000);
+        act(() => result.current.hold(LAYOUT_CORRECTION_MS));
+        pushOn(result);
+        act(() => void result.current.begin(LAYOUT_CORRECTION_MS));
+        later();
+        expect(topOf(53)).toBe(40);
+        dockTo(300);
+        later();
+        expect(view.top).toBe(1020);
+      });
+
+      it("holds the lines through every move of a drag", () => {
+        const { result, view, topOf, resizeTo } = layOut(1000);
+        const drag = result.current.begin(LAYOUT_CORRECTION_MS);
+        pushOn(result);
+        for (const height of [450, 400, 350, 300]) {
+          drag.extend();
+          resizeTo(height);
+          expect(topOf(53)).toBe(40);
+        }
+        later();
+        expect(view.top).toBe(1020);
+      });
+
+      it("reads no line for a dock that moves on once the lines have settled", () => {
+        const { result, reads, resizeTo } = layOut(1000);
+        const drag = result.current.begin(LAYOUT_CORRECTION_MS);
+        pushOn(result);
+        resizeTo(400);
+        for (let i = 0; i < 3; i++) frame();
+        reads.lines = 0;
+        drag.extend();
+        resizeTo(350);
+        expect(reads.lines).toBe(0);
+      });
+
+      it("holds the lines that mount only after the dock opened", () => {
+        const { result, topOf, dockTo, unmountRows } = layOut(1000);
+        const { mount } = unmountRows(150);
+        pushOn(result);
+        dockTo(300);
+        mount();
+        later();
+        expect(topOf(53)).toBe(40);
+      });
+
+      it("leaves the pane where the reader scrolls before its frame", () => {
+        const { result, view, dockTo } = layOut(1000);
+        act(() => result.current.hold(LAYOUT_CORRECTION_MS));
+        pushOn(result);
+        act(() => result.current.gesture());
+        view.top = 1200;
+        act(() => result.current.onScroll(1200));
+        dockTo(300);
+        later();
+        expect(view.top).toBe(1200);
       });
     });
 
@@ -1237,6 +1387,40 @@ describe("useReaderPlace", () => {
     expect(result.current.placeRef.current).toBeNull();
   });
 
+  it("holds the line being read through two row changes in a row, the second of equal height", async () => {
+    const pane = document.createElement("div");
+    document.body.append(pane);
+    pane.innerHTML = `<table><tbody><tr data-right-key="RIGHT:7"><td>7</td></tr></tbody></table>`;
+    let above = 300;
+    let scrollTop = 200;
+    Object.defineProperty(pane, "scrollTop", {
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 500));
+    vi.spyOn(pane.querySelector("tr")!, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, above - scrollTop, 600, 20),
+    );
+    const frames = (count: number) =>
+      act(async () => {
+        for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
+      });
+    const { result } = renderReaderPlace({ container: { current: pane } });
+    act(() => result.current.onScroll(200));
+    above += 20;
+    act(() => result.current.rowsChanged());
+    expect(scrollTop).toBe(220);
+    await frames(8);
+    // Rows go from below the line to above it: the pane is as high as it was.
+    above += 40;
+    act(() => result.current.rowsChanged());
+    await frames(1);
+    expect(scrollTop).toBe(260);
+    pane.remove();
+  });
+
   it("release calls off a restore it ends, with its navigation (no gesture)", () => {
     const onGesture = vi.fn();
     const memoryKey = `mem-${Math.random()}`;
@@ -1401,5 +1585,89 @@ describe("useReaderPlace", () => {
     } finally {
       window.requestAnimationFrame = origRaf;
     }
+  });
+});
+
+describe("a push that renumbers a file's rows", () => {
+  const drawn = (...added: number[]): DrawnRows => ({
+    hunks: [
+      {
+        header: "",
+        oldStart: 1,
+        newStart: 1,
+        lines: [
+          ...added.map((n) => ({
+            type: "add" as const,
+            oldNumber: null,
+            newNumber: n,
+            text: "new",
+          })),
+          ...Array.from({ length: 20 }, (_, i) => ({
+            type: "context" as const,
+            oldNumber: i + 1,
+            newNumber: i + 1 + added.length,
+            text: `line ${i + 1}`,
+          })),
+        ],
+      },
+    ],
+    removals: NO_REMOVALS,
+  });
+  const focusAfterPushTo = (path: string, over: Partial<ReaderPlaceOptions>): string | null => {
+    useUi.setState({ focusLine: "RIGHT:10", activeCommit: null });
+    const { result } = renderReaderPlace({ focusLine: "RIGHT:10", ...over });
+    act(() => void result.current.holdNearest(path, drawn(1), rowsNow(drawn(), drawn(1), true)));
+    return useUi.getState().focusLine;
+  };
+
+  it("moves the focus with its line in the file it is in, and in no other", () => {
+    expect(focusAfterPushTo("a.ts", { focusSectionPath: "a.ts" })).toBe("RIGHT:11");
+    expect(focusAfterPushTo("b.ts", { focusSectionPath: "a.ts" })).toBe("RIGHT:10");
+    expect(focusAfterPushTo("a.ts", { focusSectionPath: null })).toBe("RIGHT:11");
+  });
+
+  it("lets go of a selection that new lines came into, and of the focus it started from", () => {
+    const {
+      hunks: [hunk],
+      removals,
+    } = drawn();
+    const inserted = {
+      hunks: [
+        {
+          ...hunk!,
+          lines: hunk!.lines.flatMap((line): DiffLine[] =>
+            line.oldNumber! < 11
+              ? [line]
+              : [
+                  ...(line.oldNumber === 11
+                    ? [{ type: "add" as const, oldNumber: null, newNumber: 11, text: "new" }]
+                    : []),
+                  { ...line, newNumber: line.newNumber! + 1 },
+                ],
+          ),
+        },
+      ],
+      removals,
+    };
+    const selectionAfter = (anchor: number, head: number) => {
+      const lineSelection = { path: "a.ts", side: "RIGHT" as const, anchor, head };
+      useUi.setState({ path: "a.ts", focusLine: `RIGHT:${anchor}`, lineSelection });
+      const { result } = renderReaderPlace({ focusLine: `RIGHT:${anchor}` });
+      act(
+        () => void result.current.holdNearest("a.ts", inserted, rowsNow(drawn(), inserted, true)),
+      );
+      const { focusLine, lineSelection: now, lostFocusIn } = useUi.getState();
+      return { focusLine, now, lostFocusIn };
+    };
+    expect(selectionAfter(9, 12)).toEqual({ focusLine: null, now: null, lostFocusIn: "a.ts" });
+    expect(selectionAfter(14, 11)).toEqual({
+      focusLine: "RIGHT:15",
+      now: { path: "a.ts", side: "RIGHT", anchor: 15, head: 12 },
+      lostFocusIn: null,
+    });
+  });
+
+  it("leaves it alone from a pane that does not have it", () => {
+    expect(focusAfterPushTo("a.ts", { active: false })).toBe("RIGHT:10");
   });
 });

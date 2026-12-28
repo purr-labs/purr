@@ -1073,6 +1073,8 @@ export type KeybarContext =
   | "browse"
   | "diff"
   | "diffSelection"
+  | "removedSelection"
+  | "removal"
   | "commit"
   | "inbox"
   | "rabbitHole"
@@ -1103,6 +1105,20 @@ export const KEYBAR_MAX_ITEMS = 6;
  * Canonical per-surface Keybar hints, derived 100% from `SHORTCUTS` so keycaps
  * stay accurate across macOS / Linux / Windows and never drift from handlers.
  */
+const diffKeybar = (hunkLabel: string): readonly KeybarItemSpec[] => [
+  { id: "pr.nextUnreviewed", pairId: "pr.prevUnreviewed", label: "Next unreviewed" },
+  {
+    id: "pr.toggleReviewed",
+    label: "Mark file",
+    subId: "pr.toggleHunkReviewed",
+    subLabel: hunkLabel,
+  },
+  { id: "pr.nextScope", pairId: "pr.prevScope", label: "Step commits" },
+  { id: "pr.definitionPeek", label: "Peek definition" },
+  { id: "pr.toggleInbox", label: "Inbox" },
+  { id: "global.commands", label: "Commands" },
+];
+
 export const KEYBAR_ENTRIES: Readonly<Record<KeybarContext, readonly KeybarItemSpec[]>> = {
   browse: [
     { id: "browse.nextRow", pairId: "browse.prevRow", label: "Move" },
@@ -1117,24 +1133,15 @@ export const KEYBAR_ENTRIES: Readonly<Record<KeybarContext, readonly KeybarItemS
     { id: "browse.focusFilter", label: "Filter" },
     { id: "browse.groupByRepo", label: "Group by repo" },
   ],
-  diff: [
-    { id: "pr.nextUnreviewed", pairId: "pr.prevUnreviewed", label: "Next unreviewed" },
-    {
-      id: "pr.toggleReviewed",
-      label: "Mark file",
-      subId: "pr.toggleHunkReviewed",
-      subLabel: "hunk",
-    },
-    { id: "pr.nextScope", pairId: "pr.prevScope", label: "Step commits" },
-    { id: "pr.definitionPeek", label: "Peek definition" },
-    { id: "pr.toggleInbox", label: "Inbox" },
-    { id: "global.commands", label: "Commands" },
-  ],
+  diff: diffKeybar("hunk"),
   diffSelection: [
     { id: "pr.toggleHunkReviewed", label: "Mark range" },
     { id: "pr.commentLine", label: "Comment" },
     { id: "pr.noteLine", label: "Note" },
   ],
+  removedSelection: [{ id: "pr.toggleHunkReviewed", label: "Mark range" }],
+  // On lines a push removed, the hunk's key marks those (`toggleCurrentHunkReviewed`).
+  removal: diffKeybar("removal"),
   commit: [
     { id: "pr.nextFile", pairId: "pr.prevFile", label: "Next file" },
     { id: "pr.toggleView", label: "Split / unified" },

@@ -58,6 +58,8 @@ import type {
   DiffLine,
   DiffResponse,
   MarkBatchResponse,
+  ItemWrite,
+  RemovalItem,
   MarkChange,
   MovedSinceReview,
   WhitespaceMode,
@@ -271,11 +273,31 @@ import {
   rememberSubmitted,
   settleMergeOperation,
 } from "./lib/mergeOperations.ts";
-import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
+import {
+  inSelection,
+  isSameRemoval,
+  selectionBounds,
+  type RemovalRef,
+} from "./lib/lineSelection.ts";
+import {
+  allSpots,
+  codeKeyOf,
+  NO_REMOVALS,
+  ownedSpots,
+  parseRemovalKey,
+  partWrites,
+  removedLineKey,
+  removedLinesText,
+  spotKey,
+  spotOfKey,
+  spotWrites,
+  type ShownSpot,
+} from "./lib/removals.ts";
 import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
 import {
   NO_COVERAGE,
   countsForReview,
+  hunkProgress,
   reviewWrite,
   type Coverage,
   type WriteBounds,
@@ -358,7 +380,11 @@ import {
   setInboxReplyOpen,
   openArtifact,
   openReviewDrawer,
+  loseFocusIn,
+  selectRemovedLine,
   setInspectorTab,
+  showsRemovals,
+  showsSource,
   setHideWhitespace,
   setView,
   setWrap,
@@ -2085,6 +2111,8 @@ const offeredAgain = (outcome: { kind: string; code?: string }): boolean =>
 
 type RefusedOutcome = Extract<LandedOutcome<unknown>, { kind: "refused" }>;
 
+const ITEMS_CHANGED_TEXT = "Not marked reviewed: these lines changed since they were shown";
+
 /** A queued mark or check refused: stale marks are read again, any other refusal is named. */
 const markFailed = ({ code, reason }: RefusedOutcome): void => {
   if (code !== "stale_mode" && code !== "stale_revisions") failureToast("Mark failed", reason);
@@ -2344,11 +2372,9 @@ const standingDetail = (summary: ReviewSummary, path: string): string => {
   return `${plural(lines, "line", "lines")} changed since your review`;
 };
 
-/** `marked`, naming the removed lines a check covered: All changes does not show them. */
+/** `marked`, naming the removed lines a check covered: they may be folded, or not shown. */
 const withRemovedLines = (marked: string, removedLines: number): string =>
-  removedLines > 0
-    ? `${marked}, including ${plural(removedLines, "removed line", "removed lines")}`
-    : marked;
+  removedLines > 0 ? `${marked}, including ${removedLinesText(removedLines)}` : marked;
 
 /**
  * What a check's answer tells the reviewer (pending-optimism spec §3.3).
@@ -4841,14 +4867,19 @@ export const batchSetMarks = async (
     expectedBase?: string;
     expectedHead?: string;
     names?: { path: string }[];
+    /** Changed-since items to review with the lines, as they are shown (All changes only). */
+    items?: readonly ItemWrite[];
+    /** `MarkBatchRequest.withRemovals`. */
+    withRemovals?: boolean;
   },
 ): Promise<MarkBatchResponse | undefined> => {
   const pr = writablePr(useUi.getState().pr);
-  if (!pr || (changes.length === 0 && (!options?.names || options.names.length === 0))) {
+  if (!pr || (changes.length === 0 && !options?.names?.length && !options?.items?.length)) {
     return undefined;
   }
   const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
   if (!session) return undefined;
+  const from = useUi.getState();
   // A write names its own scope when it is not the view's: a changed-since-review snippet writes in `since:<oid>` from All changes.
   const scope = options?.scope ?? useUi.getState().scope ?? "head";
 
@@ -4882,6 +4913,7 @@ export const batchSetMarks = async (
     change: {
       kind: "lines",
       changes: [...changes],
+      ...(options?.items ? { items: options.items } : {}),
       // The revisions the rows were drawn against: the stored payload's when there is one.
       marks: prevMarks
         ? { base: prevMarks.base, head: prevMarks.head, mode: prevMarks.mode }
@@ -4906,6 +4938,8 @@ export const batchSetMarks = async (
           changes,
           mode: modeOf(useUi.getState()),
           ...(options?.names ? { names: options.names } : {}),
+          ...(options?.items ? { items: options.items } : {}),
+          ...(options?.withRemovals ? { withRemovals: true } : {}),
         },
         operation.binding,
       ),
@@ -4958,7 +4992,24 @@ export const batchSetMarks = async (
         landQueuedReviewWrite(pr, entry, out, identities, {
           // Sent again only to the PR it was written to, while it is the one on screen.
           again: () => (isActive(pr) ? batchSetMarks(changes, options) : Promise.resolve()),
-          refused: markFailed,
+          // Lines are drawn again as they are now; an item that is back would look unticked by itself.
+          refused: (refusal) => {
+            if (!options?.items || refusal.code !== "stale_revisions") {
+              markFailed(refusal);
+              return;
+            }
+            const { path, focusLine, lineSelection } = useUi.getState();
+            // Where they went since is theirs still.
+            if (
+              path !== null &&
+              path === from.path &&
+              focusLine === from.focusLine &&
+              lineSelection === from.lineSelection
+            ) {
+              loseFocusIn(path);
+            }
+            toast(ITEMS_CHANGED_TEXT);
+          },
         });
       }
     },
@@ -4993,18 +5044,31 @@ const rowsIn = (model: ReviewModel, side: Side, bounds: WriteBounds): DiffLine[]
     }),
   );
 
-/** Sends `changes`, pinned to `model`'s revisions and scope. */
-const writeOn = async (model: ReviewModel, changes: MarkChange[]): Promise<void> => {
-  if (changes.length === 0) return;
-  await batchSetMarks(
-    changes,
-    model.revs || model.scope
-      ? {
-          ...(model.revs ? { expectedBase: model.revs.left, expectedHead: model.revs.right } : {}),
-          ...(model.scope ? { scope: model.scope } : {}),
-        }
-      : undefined,
-  );
+/**
+ * Sends `changes`, and the removals `items`, pinned to `model`'s revisions and scope. Removals
+ * leave the screen with their tick, so its message says how many lines went, and undoes it.
+ */
+const writeOn = async (
+  model: ReviewModel,
+  changes: MarkChange[],
+  items: readonly ItemWrite[] = [],
+  withRemovals = false,
+): Promise<void> => {
+  if (changes.length === 0 && items.length === 0) return;
+  const { pr } = useUi.getState();
+  const res = await batchSetMarks(changes, {
+    ...(model.revs ? { expectedBase: model.revs.left, expectedHead: model.revs.right } : {}),
+    ...(model.scope ? { scope: model.scope } : {}),
+    ...(items.length > 0 ? { items } : {}),
+    ...(withRemovals ? { withRemovals } : {}),
+  });
+  if (pr && res && items.length > 0) {
+    const text =
+      changes.length === 0
+        ? `Marked ${removedLinesText(res.removedLines)} reviewed`
+        : withRemovedLines("Marked reviewed", res.removedLines);
+    offerUndo(pr, text, res.transactionId);
+  }
 };
 
 /**
@@ -5059,6 +5123,10 @@ export const toggleLineMark = async (
   await writeOn(model, changes);
 };
 
+/** Whether `model`'s rows are still those of `pinned`, the revisions a drag started on. */
+const isPinnedTo = ({ revs }: ReviewModel, pinned?: { left: string; right: string }): boolean =>
+  !pinned || (revs?.left === pinned.left && revs?.right === pinned.right);
+
 /**
  * Marks or unmarks (`on`) a dragged range on one side of the displayed table:
  * the drag's intent, set where it started, over the range's lines to review.
@@ -5075,15 +5143,18 @@ export const setRangeReviewed = async (
   pinned?: { left: string; right: string },
 ): Promise<void> => {
   const model = displayedModel(panelId, path);
-  if (!model) return;
-  if (pinned && (model.revs?.left !== pinned.left || model.revs?.right !== pinned.right)) return;
+  if (!model || !isPinnedTo(model, pinned)) return;
   const span = model.lineSpan
     ? model.lineSpan(side, bounds)
     : { rows: rowsIn(model, side, bounds), bounds: { [side]: bounds } };
   await writeOn(model, reviewWrite(path, span.rows, { intent: on }, span.bounds).changes);
 };
 
-/** Toggles a displayed hunk reviewed: the toggle rule over its lines to review. */
+/**
+ * Toggles a displayed hunk reviewed: the toggle rule over its lines to review and the removals
+ * that belong to it. Unmarking it brings back the ones reviewed since, which only the server still
+ * knows, unless removals are hidden.
+ */
 export const toggleHunkMark = async (
   path: string,
   hunk: DiffHunk,
@@ -5093,7 +5164,113 @@ export const toggleHunkMark = async (
   if (!useUi.getState().pr) return;
   const model = displayedModel(panelId, path);
   if (!model) return;
-  await writeOn(model, reviewWrite(path, hunk.lines, { coverage: shownCoverage(model) }).changes);
+  const owned = model.removals ? ownedSpots(model.removals, model.hunks.indexOf(hunk)) : [];
+  const coverage = shownCoverage(model);
+  // With only removals left, the lines are all reviewed: they stay so.
+  const { changes } =
+    owned.length > 0 && hunkProgress(hunk, coverage).left === 0
+      ? { changes: [] }
+      : reviewWrite(path, hunk.lines, { coverage });
+  const isUnmark = changes.length > 0 && changes.every(({ on }) => !on);
+  const ui = useUi.getState();
+  const hasRemovals =
+    (model.scope ?? "head") === "head" && showsSource(ui, path) && showsRemovals(ui, path);
+  await writeOn(model, changes, spotWrites(owned), isUnmark && hasRemovals);
+};
+
+/** Reviews what is left of the removals at `spot`, a place in `path`'s displayed table. */
+export const setSpotReviewed = async (
+  path: string,
+  spot: ShownSpot,
+  panelId?: string,
+): Promise<void> => {
+  flushActiveDrafts();
+  const model = displayedModel(panelId, path);
+  if (model) await writeOn(model, [], spotWrites([spot]));
+};
+
+/** What the reader was on is not there to act on any more. */
+export const toastLostPlace = (): void => toast("What you were on has changed. Click a line first");
+
+/** Refuses a gesture over lines of `path` that are others by now: nor is the reader on any line there. */
+const refuseLostPlace = (path: string): void => {
+  loseFocusIn(path);
+  toastLostPlace();
+};
+
+/** Whether `model` shows `removal` at `place` still, with the same lines. */
+const showsRemoval = (
+  { removals }: ReviewModel,
+  { removal, place }: { removal: RemovalRef; place: string },
+): boolean =>
+  spotOfKey(removals ?? NO_REMOVALS, removedLineKey(removal.id, place, 1))?.removals.some(
+    ({ item }) => isSameRemoval(item, removal),
+  ) ?? false;
+
+/**
+ * Reviews lines `from` to `to` of a removal in `path`'s displayed table. `item` is the removal as
+ * its rows showed it at `place`: refused if it has other lines by now. `pinned` as in
+ * `setRangeReviewed`.
+ */
+export const setRemovedLinesReviewed = async (
+  path: string,
+  { fileId, item, place }: { fileId: string; item: RemovalItem; place: string },
+  { start, end }: WriteBounds,
+  panelId?: string,
+  pinned?: { left: string; right: string },
+): Promise<void> => {
+  flushActiveDrafts();
+  const model = displayedModel(panelId, path);
+  if (!model) return;
+  if (!isPinnedTo(model, pinned) || !showsRemoval(model, { removal: item, place })) {
+    return refuseLostPlace(path);
+  }
+  await writeOn(model, [], partWrites(fileId, item, start, end));
+};
+
+/**
+ * Selects the lines from `line` to `head` of `removal`, shown at `place`, for the keyboard to
+ * mark. `pinned` as in `setRangeReviewed`; nothing either when the removal has other lines by now.
+ */
+export const selectRemovedRange = (
+  path: string,
+  { removal, place }: { removal: RemovalRef; place: string },
+  { line, head }: { line: number; head: number },
+  panelId?: string,
+  pinned?: { left: string; right: string },
+): void => {
+  const model = displayedModel(panelId, path);
+  if (!model || !isPinnedTo(model, pinned) || !showsRemoval(model, { removal, place })) {
+    refuseLostPlace(path);
+    return;
+  }
+  const key = removedLineKey(removal.id, place, head);
+  selectRemovedLine(path, { key, removal, line: head }, line, panelId);
+};
+
+/**
+ * The line shown nearest to the removal whose row is `key`: what a comment about it can go on.
+ * `isShown` tells later whether it is that line still.
+ */
+export const shownLineBeside = (
+  path: string,
+  key: string,
+): { side: Side; line: number; isShown: () => boolean } | null => {
+  const model = displayedModel(undefined, path);
+  const spot = spotOfKey(model?.removals ?? NO_REMOVALS, key);
+  if (!model || !spot) return null;
+  const { above, owner, headLine } = spot.removals[0]!.place;
+  const beside = [above, owner, { side: "RIGHT" as const, line: headLine - 1 }].find(
+    (at) => at !== null && rowsIn(model, at.side, { start: at.line, end: at.line }).length > 0,
+  );
+  if (!beside) return null;
+  return {
+    ...beside,
+    isShown: () => {
+      const now = displayedModel(undefined, path);
+      return now !== undefined && isPinnedTo(now, model.revs);
+    },
+  };
 };
 
 /**
@@ -5154,8 +5331,34 @@ export const markRenameReviewed = async (headPath: string): Promise<void> => {
 };
 
 export const toggleCurrentHunkReviewed = async (): Promise<void> => {
-  const { pr, path, focusLine, lineSelection } = useUi.getState();
+  const { pr, path, focusLine, lineSelection, lostFocusIn } = useUi.getState();
   if (!pr || !path) return;
+  // Not the first hunk instead, as when no line was chosen.
+  if (lostFocusIn === path) {
+    toastLostPlace();
+    return;
+  }
+
+  const removals = displayedModel(undefined, path)?.removals ?? NO_REMOVALS;
+  if (lineSelection?.removal !== undefined && lineSelection.path === path) {
+    const { start, end } = selectionBounds(lineSelection);
+    clearLineSelection();
+    for (const { fileId, removals: shown } of allSpots(removals)) {
+      const found = shown.find(({ item }) => isSameRemoval(lineSelection.removal, item));
+      if (found) {
+        const { item, place } = found;
+        return setRemovedLinesReviewed(path, { fileId, item, place: place.key }, { start, end });
+      }
+    }
+    toastLostPlace();
+    return;
+  }
+  // One that is gone was reviewed: that is no reason to mark some hunk instead.
+  if (focusLine && parseRemovalKey(focusLine)) {
+    const spot = spotOfKey(removals, focusLine);
+    if (spot) await setSpotReviewed(path, spot);
+    return;
+  }
 
   if (lineSelection && lineSelection.path === path && lineSelection.anchor !== lineSelection.head) {
     await toggleLineMark(path, lineSelection.side, lineSelection.head, false);
@@ -5236,6 +5439,32 @@ export const openChangedSinceHead = (path: string): void => {
       scope: "head",
       path,
       target: { kind: "file-start" },
+    };
+  });
+};
+
+/** Goes to the first lines a later push removed from `entry`'s file, and shows them there if they are hidden. */
+export const openRemovedLines = ({
+  headPath: path,
+  fileId,
+  items,
+}: ChangedSinceReviewEntry): void => {
+  const place = items.find(({ kind }) => kind === "removed")?.placements[0];
+  if (path === null || !place) return;
+  void jump(() => {
+    closeSinceNotice();
+    return {
+      kind: "diff",
+      scope: "head",
+      path,
+      target: { kind: "removal", key: spotKey(fileId, place.key, place.owner) },
+      afterSelect: () => {
+        const ui = useUi.getState();
+        const { pr } = ui;
+        if (pr && !showsRemovals(ui, path)) {
+          useUi.setState({ removalsRevealedFor: { prTab: pr.locator, path } });
+        }
+      },
     };
   });
 };
@@ -7095,7 +7324,8 @@ export const toggleFocusedHunkSymbol = (): void => {
   if (toggleFocusedRowSymbolFold()) return;
   const state = useUi.getState();
   const { panelId, path } = activeDiffSurfaceTarget();
-  const { focusLine, symbolView } = state;
+  const { symbolView } = state;
+  const focusLine = state.focusLine && codeKeyOf(state.focusLine);
   if ((!state.pr && !state.activeCommit) || !path) return;
 
   const model = displayedModel(panelId, path);
