@@ -4148,7 +4148,7 @@ export const createEngine = async (
     if (pendingResolution !== null && pendingResolution.generation === curGen) {
       return pendingResolution.promise;
     }
-    if (pendingLaunchTarget === null || account.state().kind !== "signed-in") {
+    if (stopped || pendingLaunchTarget === null || account.state().kind !== "signed-in") {
       return null;
     }
     const targetToResolve = pendingLaunchTarget;
@@ -4159,7 +4159,7 @@ export const createEngine = async (
           origin: hostProfile.web,
           capabilities: hostCapabilities(),
         });
-        if (account.generation() !== curGen || account.state().kind !== "signed-in") {
+        if (stopped || account.generation() !== curGen || account.state().kind !== "signed-in") {
           return null;
         }
         if (resolved) {
@@ -4174,7 +4174,9 @@ export const createEngine = async (
                 undefined,
                 census().severalActing ? { route: {} } : undefined,
               );
+              if (stopped) return;
               const entry = await sessions.open(resolved, boundDepsOf(ctx));
+              if (stopped) return;
               seedFingerprints(resolved, entry.session);
               startCarryOver(resolved, entry.session);
             } finally {
@@ -6960,11 +6962,13 @@ export const createEngine = async (
     launchError = error;
     const session = initial ? await openInitialOnGitHub(initial) : null;
 
-    account.onChange(() => {
-      if (account.state().kind === "signed-in" && pendingLaunchTarget !== null) {
-        void startPendingResolution();
-      }
-    });
+    engineScope.add(
+      account.onChange(() => {
+        if (account.state().kind === "signed-in" && pendingLaunchTarget !== null) {
+          void startPendingResolution();
+        }
+      }),
+    );
 
     if (pendingLaunchTarget !== null) {
       void startPendingResolution();
@@ -7986,6 +7990,8 @@ export const createEngine = async (
     }
   };
   let unsubscribeReplay = (): void => {};
+  /** Set by `stop`, which `close` runs too: nothing new is opened, though requests may still end. */
+  let stopped = false;
   let closed = false;
 
   /** What runs only once the launch's PR has been opened: replay, then the reach refresh. */
@@ -8084,13 +8090,15 @@ export const createEngine = async (
     for (const error of others) console.error("purr: %s could not end all it holds", host, error);
     throw first;
   };
-  const stop = (): void =>
+  const stop = (): void => {
+    stopped = true;
     endAll([
       () => poller.stop(),
       () => reachController?.dispose(),
       () => deviceFlow.dispose(),
       () => inFlightReviewRefreshes.clear(),
     ]);
+  };
   // Never leak debounced viewed-sync timers or stale cache maps past the server
   // they were started for (tests close and discard many servers over a run).
   const close = (): void => {
