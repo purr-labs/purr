@@ -3953,10 +3953,6 @@ export interface StoragePayload {
   lastRun: StorageLastRun | null;
   /** ISO timestamp of the most recent completed (non-dry-run) sweep attempt, evicted or not — `null` before the first one. */
   lastSweepAt: string | null;
-  /** Whether the unqualified namespace has legacy review data to import. */
-  hasLegacyData?: boolean;
-  /** The current account's GitHub host. */
-  host?: string;
 }
 
 /** One evicted or kept clone in a `purr gc`/`POST /api/storage/gc` result. */

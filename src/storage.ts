@@ -50,7 +50,7 @@ import { RepoMissingError } from "./git.ts";
 import { cacheDir, isEmptyDir } from "./sessions.ts";
 import { stateDir, listAllSessions } from "./state.ts";
 import type { SessionSummary } from "./state.ts";
-import { hasLegacyData, isDefaultHost, isInsideCloneRoot, isPurrBareClone } from "./hostStorage.ts";
+import { isDefaultHost, isInsideCloneRoot, isPurrBareClone } from "./hostStorage.ts";
 import { createCache, type DisposerScope } from "./cache.ts";
 import { tryLock } from "./prLock.ts";
 import { isStateFileName, OUTBOX_SUFFIX, siblingsOfViewedFile } from "./prFiles.ts";
@@ -1166,7 +1166,6 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
         policy,
         lastRun: loadLastRun(),
         lastSweepAt: loadLastSweepAt(),
-        hasLegacyData: hasLegacyData(),
       },
       rows,
     };

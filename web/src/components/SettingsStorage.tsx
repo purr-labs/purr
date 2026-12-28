@@ -332,27 +332,10 @@ export const SettingsStorage = (): ReactNode => {
     client.invalidateQueries({ queryKey: storageQuery().queryKey, exact: true });
   const { data, isPending, isError } = useStorage();
   const [cleaning, setCleaning] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [importResult, setImportResult] = useState<{ copied: string[]; kept: string[] } | null>(
-    null,
-  );
 
   const setPolicy = async (policy: StoragePolicy): Promise<void> => {
     await send<StoragePolicy>("PUT", "/api/storage/policy", policy);
     await refetch();
-  };
-
-  const runImport = async (): Promise<void> => {
-    setImporting(true);
-    try {
-      const res = await post<{ copied: string[]; kept: string[] }>("/api/storage/import");
-      setImportResult(res);
-      await refetch();
-    } catch (error) {
-      failureToast("Import failed", error);
-    } finally {
-      setImporting(false);
-    }
   };
 
   const cleanUpNow = async (): Promise<void> => {
@@ -533,58 +516,6 @@ export const SettingsStorage = (): ReactNode => {
           </Text>
         </div>
       </Box>
-
-      {/* 6. Legacy review data import */}
-      {data.host && data.host !== "github.com" && data.hasLegacyData && (
-        <div className={storageBlockClass}>
-          <div role="heading" aria-level={4} className={blockHeadingClass}>
-            Pre-update review data
-          </div>
-          <Text as="div" size="caption" tone="muted">
-            Review data from before purr supported multiple GitHub hosts is saved in the default
-            namespace.
-          </Text>
-          <Flex css={{ paddingTop: "2" }}>
-            <Button disabled={importing} onClick={() => void runImport()}>
-              {importing
-                ? "Importing…"
-                : `Import review data from before the update into ${data.host}`}
-            </Button>
-          </Flex>
-          {importResult && (
-            <div className={storageBlockClass}>
-              {importResult.copied.length > 0 && (
-                <div className={storageBlockClass}>
-                  <Text as="div" size="caption" tone="muted">
-                    Copied ({importResult.copied.length})
-                  </Text>
-                  <div role="list" className={reposListClass}>
-                    {importResult.copied.map((item) => (
-                      <div role="listitem" key={item} className={storagePathClass}>
-                        {item}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {importResult.kept.length > 0 && (
-                <div className={storageBlockClass}>
-                  <Text as="div" size="caption" tone="muted">
-                    Kept ({importResult.kept.length})
-                  </Text>
-                  <div role="list" className={reposListClass}>
-                    {importResult.kept.map((item) => (
-                      <div role="listitem" key={item} className={storagePathClass}>
-                        {item}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
     </Stack>
   );
 };

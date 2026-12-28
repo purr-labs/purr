@@ -1,11 +1,11 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 
-import { storageRoot, stateDir, importLegacy, hasLegacyData } from "../src/hostStorage.ts";
+import { storageRoot, stateDir } from "../src/hostStorage.ts";
 import { save as saveState, load as loadState, lockFileFor, ownerFileFor } from "../src/state.ts";
 import { saveOutbox, loadOutbox, addEntry, computeHeldOutbox } from "../src/outbox.ts";
 import { onlySignedIn } from "./helpers/accountFakes.ts";
@@ -118,199 +118,35 @@ void test("opening the same o/r#1 on github.com and on a GHES host (fake account
   assert.equal(ghesSessionFile, join(cache, "ghes.internal", "sessions", "o__r__1.json"));
 });
 
-void test("import copies, keeps existing destination files and reports them", async (t) => {
-  const { state, cache } = useTempRoots(t);
-  const targetHost = "ghes.example.com";
-
-  // Create legacy data in unqualified namespace
-  saveState(
-    "owner/repo",
-    1,
-    {
-      collapsed: ["legacy"],
-      notes: [],
-      marks: [],
-      acks: [],
-    },
-    "github.com",
-  );
-
-  const legacyOutbox = {
-    repo: "owner/repo",
-    number: 1,
-    entries: [
-      {
-        id: "e1",
-        createdAt: new Date().toISOString(),
-        changeId: "pr1",
-        kind: "conversation" as const,
-        body: "queued note",
-      },
-      {
-        id: "e2",
-        createdAt: new Date().toISOString(),
-        changeId: "pr1",
-        owner: { host: "github.com", userId: "u1", login: "octo" },
-        kind: "conversation" as const,
-        body: "owned note",
-      },
-    ],
-  };
-  saveOutbox(legacyOutbox, stateDir());
-
-  // An outbox with NO qualifying entries (all already owned or imported)
-  const noQualifyOutbox = {
-    repo: "owner/repo",
-    number: 99,
-    entries: [
-      {
-        id: "e99",
-        createdAt: new Date().toISOString(),
-        changeId: "pr99",
-        owner: { host: "github.com", userId: "u1", login: "octo" },
-        kind: "conversation" as const,
-        body: "skip me",
-      },
-    ],
-  };
-  saveOutbox(noQualifyOutbox, stateDir());
-
-  mkdirSync(join(cache, "sessions"), { recursive: true });
-  writeFileSync(
-    join(cache, "sessions", "owner__repo__1.json"),
-    JSON.stringify({
-      version: 2,
-      cachedAt: new Date().toISOString(),
-      repo: "owner/repo",
-      pr: { number: 1, id: "pr1", title: "Test PR" },
-      head: "abc",
-      base: "def",
-      dir: "/foreign/or/null/dir",
-    }),
-  );
-
-  // Pre-create one destination file so it is kept
-  mkdirSync(join(state, targetHost), { recursive: true });
-  saveState(
-    "owner/repo",
-    1,
-    {
-      collapsed: ["destination-exists"],
-      notes: [],
-      marks: [],
-      acks: [],
-    },
-    targetHost,
-  );
-
-  assert.equal(hasLegacyData(), true);
-
-  const result = await importLegacy(targetHost);
-
-  // State was pre-existing: kept
-  assert.ok(result.kept.some((f) => f.includes("owner__repo__1.json")));
-  // Outbox was new: copied
-  assert.ok(result.copied.some((f) => f.includes("owner__repo__1.outbox.json")));
-  // Outbox 99 had no qualifying entries: skipped!
-  assert.ok(!result.copied.some((f) => f.includes("owner__repo__99.outbox.json")));
-  assert.ok(!existsSync(join(state, targetHost, "owner__repo__99.outbox.json")));
-
-  // Session was copied with foreign dir dropped and reported
-  assert.ok(result.copied.some((f) => f.includes("sessions") || f.includes("owner__repo__1.json")));
-  const destSessionRaw: unknown = JSON.parse(
-    readFileSync(join(cache, targetHost, "sessions", "owner__repo__1.json"), "utf8"),
-  );
-  assert.ok(typeof destSessionRaw === "object" && destSessionRaw !== null);
-  assert.equal(
-    "dir" in destSessionRaw ? destSessionRaw.dir : undefined,
-    undefined,
-    "foreign dir dropped on import",
-  );
-
-  // Destination review state kept pre-existing content
-  const destState = loadState("owner/repo", 1, targetHost);
-  assert.deepEqual(destState.collapsed, ["destination-exists"]);
-
-  // Destination outbox copied only qualifying entries
-  const destOutbox = loadOutbox("owner/repo", 1, storageRoot("state", targetHost));
-  assert.ok(destOutbox);
-  assert.equal(destOutbox.entries.length, 1);
-  assert.equal(
-    destOutbox.entries[0]?.kind === "conversation" ? destOutbox.entries[0].body : undefined,
-    "queued note",
-  );
-  assert.equal(destOutbox.entries[0]?.importedTo, undefined);
-  assert.equal(destOutbox.entries[0]?.owner, undefined);
-
-  // Source outbox had importedTo marked on EXACTLY the qualifying entry
-  const sourceOutbox = loadOutbox("owner/repo", 1, state);
-  assert.equal(sourceOutbox?.entries[0]?.importedTo, targetHost);
-  assert.equal(sourceOutbox?.entries[1]?.importedTo, undefined);
-});
-
-void test("rerun fills only gaps", async (t) => {
-  const { state: _state } = useTempRoots(t);
-  const targetHost = "ghes.example.com";
-
-  saveState("owner/repo", 1, { collapsed: [], notes: [], marks: [], acks: [] }, "github.com");
-
-  const first = await importLegacy(targetHost);
-  assert.ok(first.copied.some((f) => f.includes("owner__repo__1.json")));
-  assert.equal(first.kept.length, 0);
-
-  // Add a gap (second PR) in unqualified state
-  saveState("owner/repo", 2, { collapsed: [], notes: [], marks: [], acks: [] }, "github.com");
-
-  const rerun = await importLegacy(targetHost);
-  assert.ok(rerun.kept.some((f) => f.includes("owner__repo__1.json")));
-  assert.ok(rerun.copied.some((f) => f.includes("owner__repo__2.json")));
-});
-
-void test("imported legacy outbox entries get importedTo and github.com's heldOutbox ignores them", async (t) => {
-  const { state: _state } = useTempRoots(t);
-  const targetHost = "ghes.example.com";
-
-  const legacyEntryId = "entry-legacy-1";
-  const legacyOutbox = {
-    repo: "owner/repo",
-    number: 1,
-    entries: [
-      {
-        id: legacyEntryId,
-        createdAt: new Date().toISOString(),
-        changeId: "pr1",
-        kind: "conversation" as const,
-        body: "legacy entry",
-      },
-    ],
-  };
-  saveOutbox(legacyOutbox, stateDir());
-
-  // Before import: github.com heldOutbox sees it as ownership-unknown
-  const preImportOutbox = loadOutbox("owner/repo", 1, stateDir());
+void test("a queued comment an older purr handed to another server is not offered here", (t) => {
+  useTempRoots(t);
   const octo = { host: "github.com", userId: "u1", login: "octo" };
-  const preGroups = computeHeldOutbox(preImportOutbox, octo, onlySignedIn(octo));
-  assert.equal(preGroups.length, 1);
-  assert.equal(preGroups[0]?.owner, null);
-
-  await importLegacy(targetHost);
-
-  // After import: unqualified outbox entry marked importedTo
-  const postImportUnqualified = loadOutbox("owner/repo", 1, stateDir());
-  assert.equal(postImportUnqualified?.entries[0]?.importedTo, targetHost);
-
-  // github.com heldOutbox ignores entries with importedTo
-  const ghGroups = computeHeldOutbox(postImportUnqualified, octo, onlySignedIn(octo));
-  assert.equal(ghGroups.length, 0);
-
-  // But on the target host, it arrives without importedTo and ownership-unknown
-  const ghesOutbox = loadOutbox("owner/repo", 1, storageRoot("state", targetHost));
-  assert.ok(ghesOutbox);
-  assert.equal(ghesOutbox.entries[0]?.importedTo, undefined);
-  const corp = { host: targetHost, userId: "u2", login: "corp" };
-  const ghesGroups = computeHeldOutbox(ghesOutbox, corp, onlySignedIn(corp));
-  assert.equal(ghesGroups.length, 1);
-  assert.equal(ghesGroups[0]?.owner, null);
+  const entry = {
+    createdAt: new Date().toISOString(),
+    changeId: "pr1",
+    kind: "conversation" as const,
+    body: "queued",
+  };
+  saveOutbox(
+    {
+      repo: "owner/repo",
+      number: 1,
+      entries: [
+        { ...entry, id: "handed-over", importedTo: "ghes.example.com" },
+        { ...entry, id: "still-here" },
+      ],
+    },
+    stateDir(),
+  );
+  const groups = computeHeldOutbox(
+    loadOutbox("owner/repo", 1, stateDir()),
+    octo,
+    onlySignedIn(octo),
+  );
+  assert.deepEqual(
+    groups.flatMap((group) => group.entryIds),
+    ["still-here"],
+  );
 });
 
 void test("storage scanner lists and deletes qualified entries", async (t) => {
@@ -348,77 +184,6 @@ void test("storage scanner lists and deletes qualified entries", async (t) => {
   assert.equal(result.failed.length, 0);
   assert.equal(existsSync(ghesClone), false);
   assert.equal(existsSync(ghClone), true);
-});
-
-void test("POST /api/storage/import refuses github.com and imports on non-github.com host", async (t) => {
-  // Test 1: github.com refuses import
-  const ghCloneDir = initRepo(t, "purr-gh-import-");
-  const { oid: baseOid } = commitFile(ghCloneDir, "file.txt", "base\n", "base");
-  const { oid: headOid } = commitFile(ghCloneDir, "file.txt", "base\nhead\n", "head");
-
-  const ghAccount = fakeAccount({ host: "github.com" });
-  const ghServer = await startPrServer(t, {
-    repoDir: ghCloneDir,
-    baseOid,
-    headOid,
-    commits: [{ oid: headOid, headline: "head" }],
-    account: ghAccount,
-  });
-
-  const ghAddr = ghServer.server.address();
-  if (!ghAddr || typeof ghAddr === "string") throw new Error("no server address");
-  const ghPort = ghAddr.port;
-  const ghRes = await fetch(`http://127.0.0.1:${ghPort}/api/storage/import`, {
-    method: "POST",
-    headers: {
-      "X-Purr-Account": ghAccount.revision(),
-    },
-  });
-  assert.equal(ghRes.status, 400);
-  await ghServer.close();
-
-  // Test 2: GHES host performs import
-  const ghesCloneDir = initRepo(t, "purr-ghes-import-");
-  const { oid: ghesBaseOid } = commitFile(ghesCloneDir, "file.txt", "base\n", "base");
-  const { oid: ghesHeadOid } = commitFile(ghesCloneDir, "file.txt", "base\nhead\n", "head");
-
-  const ghesAccount = fakeAccount({ host: "ghes.internal" });
-  const ghesServer = await startPrServer(t, {
-    repoDir: ghesCloneDir,
-    baseOid: ghesBaseOid,
-    headOid: ghesHeadOid,
-    commits: [{ oid: ghesHeadOid, headline: "head" }],
-    account: ghesAccount,
-  });
-
-  // Create legacy unqualified state file
-  saveState(
-    "octo/smoke",
-    2,
-    { collapsed: ["legacy"], notes: [], marks: [], acks: [] },
-    "github.com",
-  );
-
-  const ghesAddr = ghesServer.server.address();
-  if (!ghesAddr || typeof ghesAddr === "string") throw new Error("no server address");
-  const ghesPort = ghesAddr.port;
-  const ghesRes = await fetch(`http://127.0.0.1:${ghesPort}/api/storage/import`, {
-    method: "POST",
-    headers: {
-      "X-Purr-Account": ghesAccount.revision(),
-    },
-  });
-  assert.equal(ghesRes.status, 200);
-  const rawData: unknown = await ghesRes.json();
-  assert.ok(
-    typeof rawData === "object" &&
-      rawData !== null &&
-      "copied" in rawData &&
-      Array.isArray(rawData.copied),
-  );
-  assert.ok(rawData.copied.some((f) => typeof f === "string" && f.includes("octo__smoke__2.json")));
-
-  await ghesServer.close();
 });
 
 void test("scanner and assertEvictable handle a half-initialised legacy repos/<o>/<r> and an empty repos/<host>/<owner>", (t) => {

@@ -103,7 +103,10 @@ interface OutboxEntryBase {
   syncError?: string;
   /** Owner principal at enqueue time; missing on legacy entries written before Task 26. */
   owner?: { host: string; userId: string; login: string };
-  /** Host this legacy entry was imported into from the unqualified namespace. */
+  /**
+   * The host an older purr copied this entry to, which posts it: never posted or shown from here.
+   * Nothing sets it any more, but a queue on disk can still hold one.
+   */
   importedTo?: string;
   /**
    * Replay dispatch state:

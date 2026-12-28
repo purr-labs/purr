@@ -213,13 +213,7 @@ export { asMergeBody, asEnableAutoMergeBody, MergeDisabledError, MergeRefused };
 
 import * as store from "./state.ts";
 import * as uiStateStore from "./uiState.ts";
-import {
-  storageRoot,
-  importLegacy,
-  isDefaultHost,
-  isManagedCloneDir,
-  repoGitDir,
-} from "./hostStorage.ts";
+import { storageRoot, isManagedCloneDir, repoGitDir } from "./hostStorage.ts";
 import { cloneDirFor } from "./cloneLayout.ts";
 import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
@@ -14835,11 +14829,7 @@ export const startServer = async ({
     /** Settings → Storage's data source (design §5), and `purr list`'s cache line. */
     "GET /api/storage": async (): Promise<StoragePayload> => {
       if (!storage) throw new StorageDisabledError();
-      const payload = await storage.payload();
-      return {
-        ...payload,
-        host: account.host().host,
-      };
+      return await storage.payload();
     },
 
     "PUT /api/storage/policy": async (_url, body): Promise<StoragePolicy> => {
@@ -14877,16 +14867,6 @@ export const startServer = async ({
       const ok = await recordDisclosure("gui", process.env, true, options);
       if (!ok) throw new Error("failed to record usage notice disclosure");
       return usagePayloadNow();
-    },
-
-    "POST /api/storage/import": async (): Promise<{ copied: string[]; kept: string[] }> => {
-      const host = account.host().host;
-      if (isDefaultHost(host)) {
-        throw new BadRequest("cannot import legacy data into github.com");
-      }
-      const result = await importLegacy(host);
-      storage?.invalidatePayload();
-      return result;
     },
   };
 

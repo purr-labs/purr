@@ -69,7 +69,6 @@ const NOT_PR_DERIVED: Record<string, string> = {
   "PUT /api/presence": "the windows' tabs",
   "GET /api/storage": "storage on disk",
   "POST /api/storage/gc": "storage on disk",
-  "POST /api/storage/import": "storage on disk",
   "PUT /api/storage/policy": "storage on disk",
   CLONE_PATH: "storage on disk: a repository's clone",
   "GET /api/ui-state": "app state",
