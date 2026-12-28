@@ -216,8 +216,8 @@ import {
   realDelay,
 } from "./mergeService.ts";
 import * as store from "./state.ts";
-import { storageRoot, isManagedCloneDir } from "./hostStorage.ts";
-import { cloneDirFor, clonePlaces } from "./cloneLayout.ts";
+import { storageRoot } from "./hostStorage.ts";
+import { cloneDirFor, clonePlaces, isManagedCloneDir } from "./cloneLayout.ts";
 import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";

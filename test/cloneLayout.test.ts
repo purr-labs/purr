@@ -21,11 +21,11 @@ import {
   clonePlaces,
   containsOtherClone,
   isCloneSlot,
+  isManagedCloneDir,
   isWhereItsPathSays,
   placesOnDisk,
   type CloneId,
 } from "../src/cloneLayout.ts";
-import { isManagedCloneDir } from "../src/hostStorage.ts";
 import {
   cacheCloneAt,
   resolveRepoDir,
@@ -149,6 +149,28 @@ void test("names that cannot overlap keep today's paths", async (t) => {
   assert.equal(cloneDirFor(smoke), slot, "the reader's clone in the slot");
   await assert.rejects(() => openClone(smoke), UnmanagedCloneError);
   assert.ok(existsSync(join(slot, "fixture", "HEAD")));
+});
+
+void test("a bare repository inside the reader's clone is none of purr's", (t) => {
+  const cache = useCache(t);
+  const alias = join(cache, "..", "alias");
+  symlinkSync(cache, alias);
+  const inReaders = (reader: string, bare: string): boolean[] => {
+    mkdirSync(join(cache, reader, ".git"), { recursive: true });
+    makeBareSlot(join(cache, bare));
+    return [cache, alias].map((root) => isManagedCloneDir(join(root, bare)));
+  };
+  for (const [reader, bare] of [
+    ["repos/ghe.example", "repos/ghe.example/octo/smoke"],
+    ["repos/ghe.example/octo", "repos/ghe.example/octo/tools"],
+    ["repos/octo/own", "repos/octo/own/fixture"],
+    ["repos/octo/own", "repos/octo/own/test/fixture"],
+    ["_clones/corp/octo/own", "_clones/corp/octo/own/fixture"],
+  ] as const) {
+    assert.deepEqual(inReaders(reader, bare), [false, false], bare);
+  }
+  // Only an owner's directory is above a clone of github.com.
+  assert.deepEqual(inReaders("repos/octo", "repos/octo/smoke"), [true, true]);
 });
 
 void test("corp/tools on github.com and tools/cli on corp never nest, in either order", async (t) => {

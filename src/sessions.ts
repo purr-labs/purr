@@ -129,9 +129,11 @@ import {
   clonePlaces,
   containsOtherClone,
   isInReadersClone,
+  isManagedCloneDir,
+  repoGitDir,
   type CloneId,
 } from "./cloneLayout.ts";
-import { isManagedCloneDir, isPurrBareClone, repoGitDir } from "./hostStorage.ts";
+import { isPurrBareClone } from "./hostStorage.ts";
 import { refuseDuringCooldown } from "./githubBudget.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
 import { githubRestoredChange } from "./providers/github/operations.ts";

@@ -18,7 +18,7 @@
 // an older purr's `repos/corp/tools/cli` takes up its usual one. Every other clone of github.com
 // keeps its usual place.
 
-import { lstatSync, readdirSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 
 import { isValidRepoSegment } from "@purr/github-refs";
@@ -144,20 +144,53 @@ const isReadersClone = (dir: string): boolean => {
 const isClone = (dir: string): boolean => isPurrBareClone(dir) || isReadersClone(dir);
 
 /**
- * Whether the place `dir` is among the files of a clone of the reader's that is under a clone
- * root. What is there is then the reader's, a bare repository included. Never so on github.com,
+ * Whether `dir` is among the files of a clone of the reader's that is under a clone root. What
+ * is there is then the reader's, a bare repository included. Never so at a github.com place,
  * where only an owner's directory is above, and purr's clones in it are purr's whatever else it
  * holds.
  */
 export const isInReadersClone = (dir: string): boolean => {
   const id = cloneIdAt(dir);
-  if (!id || isDefaultHost(id.host)) return false;
+  if (id && isDefaultHost(id.host)) return false;
   return Object.values(cloneRoots()).some((root) =>
     namesBelow(root, dir)?.some(
       (_, depth, names) => depth > 0 && isReadersClone(join(root, ...names.slice(0, depth))),
     ),
   );
 };
+
+/**
+ * Whether `dir` is a clone purr itself created: it really is under one of `cloneRoots()`, has
+ * purr's bare clone shape, and is not among the files of a clone of the reader's there. A cwd
+ * clone, a saved `repoPath`, and a cache slot the user symlinked to their own clone all answer
+ * false.
+ */
+export const isManagedCloneDir = (dir: string): boolean => {
+  try {
+    if (lstatSync(dir).isSymbolicLink()) return false;
+    const real = realpathSync(dir);
+    if (!isPurrBareClone(real)) return false;
+    // Its path as the roots are spelled, whichever path to it was given.
+    const places = Object.values(cloneRoots()).flatMap((root) => {
+      const names = namesBelow(canonicalPath(root), real) ?? [];
+      return names.length > 0 ? [join(root, ...names)] : [];
+    });
+    return places.length > 0 && !places.some(isInReadersClone);
+  } catch {
+    // Either doesn't exist yet — in which case nothing purr owns is there.
+    return false;
+  }
+};
+
+/**
+ * Where git runs for a repository directory purr selected. A clone purr created keeps the
+ * path its fetch and deepen lanes are keyed by; any other (the working directory, a saved
+ * path, a cache slot under a symlinked directory) is carried canonical, so the git launcher
+ * classifies it by where it really is, from its first probe on. Ownership and removal
+ * decisions keep the path as selected (`isManagedCloneDir`'s `lstat`).
+ */
+export const repoGitDir = (selected: string): string =>
+  isManagedCloneDir(selected) ? selected : canonicalPath(selected);
 
 /**
  * Whether removing `dir` would remove a clone kept inside it, purr's or the reader's. It guards

@@ -8,7 +8,7 @@ import { AccountChangedError, type Lease } from "../../account/account.ts";
 import { gitRaw, localGitEnv } from "../../git.ts";
 import { canonicalHttpsUrl, gitAuth, purrGitConfig, verifyUrlUnchanged } from "../../gitAuth.ts";
 import type { GitHub } from "../../github.ts";
-import { isManagedCloneDir } from "../../hostStorage.ts";
+import { isManagedCloneDir } from "../../cloneLayout.ts";
 import {
   MergeWriteRefusedError,
   type StackRebaseInput,

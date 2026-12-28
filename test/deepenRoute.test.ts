@@ -28,10 +28,9 @@ import { initShallowClone, makeScratchRemote } from "./helpers/scratchRemote.ts"
 import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import { cloneDirFor, clonePlaces } from "../src/cloneLayout.ts";
+import { cloneDirFor, clonePlaces, isManagedCloneDir } from "../src/cloneLayout.ts";
 import { makeBareSlot } from "./helpers/bareSlot.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
-import { isManagedCloneDir } from "../src/hostStorage.ts";
 import { protectedCacheDirs, type SessionManager } from "../src/sessions.ts";
 import { launchWeb } from "../src/launch.ts";
 import { createDeepener } from "../src/deepen.ts";
