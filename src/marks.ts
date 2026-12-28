@@ -853,6 +853,8 @@ export interface ProjectMarksOptions {
   diffFiles?: DiffFileInput[];
   /** Overrides the session's incarnations (pure tests without a clone). */
   incarnations?: Incarnations;
+  /** Projects these records instead of the session's own. */
+  marks?: readonly Mark[];
 }
 
 /** Every form of scope projection and coverage accept: a scope string, a parsed `Scope`, or a scope `resolvedScope` already resolved. */
@@ -1398,12 +1400,13 @@ export const readProjection = async (
   options?: ProjectMarksOptions,
 ): Promise<{ files: Map<string, ProjectedFile>; complete: boolean }> => {
   const marksRef = session.state.marks;
-  const marks = marksRef ?? [];
+  const marks = options?.marks ?? marksRef ?? [];
   if (marks.length === 0) {
     return { files: new Map(), complete: true };
   }
 
-  const cacheable = !options?.diffFiles && !options?.lineMapFn && !options?.incarnations;
+  const cacheable =
+    !options?.diffFiles && !options?.lineMapFn && !options?.incarnations && !options?.marks;
   const revs = await scopeRevs(session, commitOrRange);
   const scopeKey = `${revsKeyOf(commitOrRange, revs)}\x1f${mode}`;
   const gen = historyGeneration(session);
@@ -1422,10 +1425,14 @@ export const readProjection = async (
     }
   }
 
-  const load = options?.diffFiles
-    ? { files: (await withBlobs(session, revs, options.diffFiles)).files, cached: false }
-    : await scopeDiffLoad(session, revs, mode);
-  const diffFiles = load.files;
+  let diffFiles: DiffFileInput[];
+  /** Whether git gave the diff and its blobs in full. */
+  let diffRead: boolean;
+  if (options?.diffFiles) {
+    ({ files: diffFiles, complete: diffRead } = await withBlobs(session, revs, options.diffFiles));
+  } else {
+    ({ files: diffFiles, cached: diffRead } = await scopeDiffLoad(session, revs, mode));
+  }
 
   const inc = options?.incarnations ?? (await sessionIncarnations(session));
 
@@ -1506,7 +1513,7 @@ export const readProjection = async (
   // retries instead of keeping its gaps. It is keyed by the marks it read: a
   // write that landed while it ran makes the entry miss rather than serve a
   // stale projection as current.
-  const complete = load.cached && lineMaps.isComplete();
+  const complete = diffRead && lineMaps.isComplete();
   if (!complete) recordReadIncomplete();
   if (cacheable && complete && cache && historyGeneration(session) === gen) {
     cache.put(session, scopeKey, {

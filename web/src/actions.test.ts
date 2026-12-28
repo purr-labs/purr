@@ -1,4 +1,5 @@
-import { displaySession } from "./lib/displayedSession.ts";
+import { displayReview } from "./lib/displayedReview.ts";
+import { movedSinceReviewKey } from "./queries/keys.ts";
 import { fileFilter } from "./lib/files.ts";
 import { projectReview } from "./queries/reviewMutations.ts";
 import { projectChecks } from "./queries/checksMutations.ts";
@@ -23,6 +24,8 @@ import type {
   DiffLine,
   MarkBatchResponse,
   MarksPayload,
+  MarkChange,
+  MovedSinceReview,
   RemovalItem,
   RemovalPlacement,
   SearchResult,
@@ -47,6 +50,7 @@ import {
   getSessionNow,
   markChangedSinceReviewed,
   markRenameReviewed,
+  navOrderFiles,
   bumpReviewWriteGenForTests,
   openChangedSince,
   openChangedSinceHead,
@@ -3376,7 +3380,7 @@ describe("file checks apply the server's per-view updates", () => {
 
       it("is reviewed as the screen has it, not as a push has just made it", async () => {
         const shown = getSessionNow()!;
-        undisplay = displaySession(fixtureRef, shown);
+        undisplay = displayReview(fixtureRef, { session: shown, moves: [] });
         const more = item("more", {});
         seedSession(queryClient, fixtureRef, {
           ...shown,
@@ -3395,6 +3399,170 @@ describe("file checks apply the server's per-view updates", () => {
           expect(body).toMatchObject({ items, expectedHead: "head-sha" });
         }
         await Promise.allSettled(checking);
+      });
+
+      describe("whose code moved to another file", () => {
+        const Z = "src/z.ts";
+        const move = (id: string, over: Partial<MovedSinceReview> = {}): MovedSinceReview => ({
+          id,
+          reviewedAt: "r",
+          comparison: { base: "r", head: "head-sha" },
+          source: { path: legacy.path, startLine: 1, endLine: 3 },
+          reviewed: [[1, 3]],
+          target: { path: Z, startLine: 1, endLine: 2 },
+          changed: [[1, 2]],
+          changedHidden: [[1, 2]],
+          allChanges: { base: "base-sha", head: "head-sha" },
+          anchorLine: 1,
+          items: legacy.items.map((each) => ({
+            fileId: legacy.fileId,
+            id: each.id,
+            version: each.version,
+            done: each.done,
+          })),
+          ...over,
+        });
+        const answered = (moves: MovedSinceReview[]): void => {
+          queryClient.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
+            moves,
+            pending: false,
+            incomplete: false,
+          });
+        };
+        /** Those of `move`, as the write names them. */
+        const left = legacy.items.map(({ id, version, done }) => ({
+          fileId: legacy.fileId,
+          id,
+          version,
+          done,
+        }));
+        const listed = () => navOrderFiles().map(({ path }) => path);
+        const answerMoved = () =>
+          check.release({ ...answer, syncPaths: [], views: [headView(Z, true, 4)], movedLines: 4 });
+        beforeEach(() => {
+          seedMarks("head", []);
+          useUi.setState({ path: Z });
+        });
+
+        it("is listed once its new place is not where it is asked for", () => {
+          expect(listed()).toContain(key);
+          answered([move("m")]);
+          expect(listed()).toEqual(["src/a.ts", Z]);
+          answered([move("m", { items: move("m").items.slice(0, 1) })]);
+          expect(listed()).toContain(key);
+        });
+
+        it("goes with the check of the file it moved to", async () => {
+          answered([move("m")]);
+          toggleReviewed();
+          expect(gone()).toEqual([]);
+          await waitForReview(() => expect(bodies(spy)).toHaveLength(1));
+          expect(bodies(spy)[0]).toMatchObject([
+            "one",
+            { path: Z, reviewed: true, moved: [{ id: "m", items: left }] },
+          ]);
+          answerMoved();
+          await waitForReview(() =>
+            expect(useUi.getState().toast?.message).toBe(
+              "Marked reviewed, including 4 lines that moved here",
+            ),
+          );
+        });
+
+        it("goes with the check of the folder it moved to", async () => {
+          answered([move("m")]);
+          const checking = bulkSetReviewed(["src/a.ts", Z], true);
+          expect(gone()).toEqual([]);
+          answerMoved();
+          await checking;
+          expect(bodies(spy)[0]).toMatchObject([
+            "bulk",
+            { paths: ["src/a.ts", Z], moved: [{ id: "m", items: left }] },
+          ]);
+        });
+
+        it("goes by the markers on the screen, not by an answer it does not show yet", async () => {
+          undisplay = displayReview(fixtureRef, {
+            session: getSessionNow()!,
+            moves: [move("old")],
+          });
+          answered([move("new")]);
+          const checking = setReviewed(Z, true);
+          await waitForReview(() => expect(bodies(spy)).toHaveLength(1));
+          expect(bodies(spy)[0]![1]).toMatchObject({ moved: [{ id: "old" }] });
+          undisplay = displayReview(fixtureRef, { session: getSessionNow()!, moves: [] });
+          const unmarked = setReviewed(Z, true);
+          answerMoved();
+          await Promise.all([checking, unmarked]);
+          expect(bodies(spy)[1]![1]).not.toHaveProperty("moved");
+        });
+
+        const whole: MarkChange[] = [{ path: Z, side: "RIGHT", start: 1, end: 2, on: true }];
+        it.each<[string, MovedSinceReview[] | undefined, MovedSinceReview[]]>([
+          ["where no marker says they moved", undefined, [move("m")]],
+          ["while it is asked for at its old place", [move("m")], []],
+          [
+            "while that asks for all of it, whatever the marker says",
+            [move("m")],
+            [move("m", { items: [] })],
+          ],
+          [
+            "under a marker that was drawn for less of it",
+            [
+              move("m", {
+                items: move("m").items.map((each) => ({ ...each, version: `${each.version}-old` })),
+              }),
+            ],
+            [move("m")],
+          ],
+          [
+            "under a marker that was drawn when more of it was reviewed",
+            [move("m", { items: move("m").items.map((each) => ({ ...each, done: [[1, 2]] })) })],
+            [move("m")],
+          ],
+        ])("stays when its new lines are reviewed %s", async (_, moves, onScreen) => {
+          answered([move("m")]);
+          undisplay = displayReview(fixtureRef, { session: getSessionNow()!, moves: onScreen });
+          const batch = held();
+          const posts = routedFetch([
+            ["/marks/batch", () => batch.promise],
+            ["/session", () => failed("offline")],
+          ]);
+          vi.stubGlobal("fetch", posts);
+          const ticking = batchSetMarks(whole, moves ? { moves } : {});
+          expect(gone()).toEqual([legacy.path]);
+          await waitForReview(() => expect(posts).toHaveBeenCalled());
+          expect(jsonRecord(posts.mock.calls[0]![1])).not.toHaveProperty("moved");
+          batch.release({ error: "changed", code: "stale_revisions" }, false);
+          await ticking.catch(() => undefined);
+        });
+
+        it("goes with the lines sent again after another owner's write", async () => {
+          answered([move("m")]);
+          const batch = held();
+          const again = held();
+          const posts = routedFetch([
+            ["/marks/batch", (n) => (n === 1 ? batch.promise : again.promise)],
+            ["/session", () => failed("offline")],
+          ]);
+          vi.stubGlobal("fetch", posts);
+          const ticking = batchSetMarks(whole, { moves: [move("m")] });
+          expect(gone()).toEqual([]);
+          batch.release({ error: "moved", code: "owner_changed" }, false);
+          await ticking;
+          expect(gone()).toEqual([legacy.path]);
+          answered([]);
+          useUi.getState().toast!.action!.run();
+          expect(gone()).toEqual([]);
+          const sent = () =>
+            posts.mock.calls
+              .filter(([url]) => url.includes("/marks/batch"))
+              .map(([, init]) => jsonRecord(init).moved);
+          await waitForReview(() => expect(sent()).toHaveLength(2));
+          expect(sent()).toEqual([[{ id: "m", items: left }], [{ id: "m", items: left }]]);
+          again.release({ error: "changed", code: "stale_revisions" }, false);
+          await waitForReview(() => expect(gone()).toEqual([legacy.path]));
+        });
       });
 
       describe("a tick of its lines sent again after a push elsewhere", () => {
@@ -3444,7 +3612,7 @@ describe("file checks apply the server's per-view updates", () => {
             .map(([, init]) => jsonRecord(init));
         beforeEach(() => {
           const shown = getSessionNow()!;
-          undisplay = displaySession(fixtureRef, shown);
+          undisplay = displayReview(fixtureRef, { session: shown, moves: [] });
           seedSession(queryClient, fixtureRef, { ...shown, head: "pushed-sha" });
           spy = routedFetch([
             ["/marks/batch", () => check.promise],
@@ -3477,7 +3645,7 @@ describe("file checks apply the server's per-view updates", () => {
 
       it("the shortcut does what the box on the screen would", async () => {
         const shown = getSessionNow()!;
-        undisplay = displaySession(fixtureRef, shown);
+        undisplay = displayReview(fixtureRef, { session: shown, moves: [] });
         const headFiles = [makeFile("src/a.ts", { reviewed: true }), makeFile("src/z.ts")];
         seedSession(queryClient, fixtureRef, { ...shown, headFiles });
         useUi.setState({ path: "src/a.ts" });
@@ -9992,6 +10160,7 @@ describe("marks actions", () => {
       blocked: [],
       removedLines: 0,
       restoredLines: 0,
+      movedLines: 0,
       committed: 2,
       at: 2,
       epoch: 1,
@@ -10941,6 +11110,7 @@ describe("marks actions", () => {
         blocked: [],
         removedLines: 0,
         restoredLines: 0,
+        movedLines: 0,
         committed: 2,
         at: 2,
         epoch: 1,
@@ -11010,6 +11180,7 @@ describe("marks actions", () => {
         blocked: [],
         removedLines: 0,
         restoredLines: 0,
+        movedLines: 0,
         committed: 1,
         at: 1,
         epoch: 1,
@@ -11111,6 +11282,7 @@ describe("marks actions", () => {
         blocked: [],
         removedLines: 0,
         restoredLines: 0,
+        movedLines: 0,
         committed: 1,
         at: 1,
         epoch: 1,

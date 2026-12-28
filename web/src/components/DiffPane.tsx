@@ -767,7 +767,6 @@ import type {
   ScopeBaseline,
   ScopeBaselineReason,
   MovedSinceReview,
-  MovedSinceReviewPayload,
   MovesResponse,
   DependencyChangeItem,
   CloneHistoryScope,
@@ -955,6 +954,7 @@ import {
   landingOf,
   linesAround,
   NO_REMOVALS,
+  numbersIn,
   ownedSpots,
   placedInPairs,
   placeRemovals,
@@ -1132,7 +1132,6 @@ import {
   useLineMaps,
   useMarks,
   useMoves,
-  useMovedSinceReview,
   useNotes,
   useReview,
   useConsumerSession,
@@ -1146,6 +1145,7 @@ import {
 } from "../queries.ts";
 import { useCapability } from "../queries/session.ts";
 import { useReviewIncarnation } from "../queries/review.ts";
+import { useShownMoves } from "../queries/shownMoves.ts";
 import { paneApi } from "../navRegistry.ts";
 import { prefetchable } from "../lib/prefetch.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
@@ -1273,7 +1273,6 @@ export type MovesQueryProjection<TData, TError = DefaultError> = Readonly<{
 
 export interface FolderMovesContextValue {
   movesQuery: MovesQueryProjection<MovesResponse>;
-  movedSinceReviewQuery: MovesQueryProjection<MovedSinceReviewPayload>;
 }
 
 /* oxlint-disable typescript/no-unsafe-type-assertion */
@@ -1292,7 +1291,6 @@ const defaultEmptyQuery = {
 
 const defaultEmptyMoves: FolderMovesContextValue = {
   movesQuery: defaultEmptyQuery,
-  movedSinceReviewQuery: defaultEmptyQuery,
 };
 /* oxlint-enable typescript/no-unsafe-type-assertion */
 
@@ -9942,7 +9940,6 @@ export const FileDiffBody = memo(function FileDiffBody({
   const isHeadScope = !scope || scope === "head";
   const folderMoves = useContext(FolderMovesContext);
   const movesQuery = folderMoves.movesQuery;
-  const movedSinceReviewQuery = folderMoves.movedSinceReviewQuery;
   const [activeComparison, setActiveComparison] = useState<
     | {
         kind?: "move";
@@ -10076,88 +10073,28 @@ export const FileDiffBody = memo(function FileDiffBody({
     [coverageCache, session, marksPayload, scope, appliedMoves?.moves],
   );
 
+  const movesShown = useShownMoves(isHeadScope ? session : undefined);
   const sinceReviewMap = useMemo(() => {
-    if (!isHeadScope) return undefined;
-    const moves = movedSinceReviewQuery.data?.moves;
-    if (!moves || moves.length === 0) return undefined;
     const targetPath = file?.path ?? file?.oldPath ?? path;
-    if (!targetPath) return undefined;
-
-    const viewFile =
-      session &&
-      (fileInScope(session, scope ?? "head", targetPath) ??
-        (file?.oldPath ? fileInScope(session, scope ?? "head", file.oldPath) : null));
-    const isReviewed = isWhollyReviewed(viewFile, session, marksPayload);
-    // Without the file's rows, a reviewed file counts every line covered.
-    const own = file
-      ? effectiveCoverage({
-          revs: rowRevs ?? undefined,
-          marks: marksPayload,
-          fileReviewed: isReviewed,
-          path: targetPath,
-          hunks: file.hunks,
-        })
-      : null;
-    const coveredNewSet: ReadonlySet<number> | "all" = own
-      ? own.state === "ready"
-        ? own.coverage.coveredNew
-        : NO_LINES
-      : isReviewed
-        ? "all"
-        : NO_LINES;
-
+    const here = movesShown.filter(({ target }) => target.path === targetPath);
+    if (here.length === 0 || !file) return undefined;
+    const reviewLines = new Set(
+      file.hunks.flatMap(({ lines }) =>
+        lines.flatMap((line) =>
+          line.newNumber !== null && isReviewLine(line) ? [line.newNumber] : [],
+        ),
+      ),
+    );
     const map = new Map<number, MovedSinceReview[]>();
-    let reviewNewLines: Set<number> | null = null;
-    const getReviewNewLines = (): Set<number> => {
-      if (reviewNewLines !== null) return reviewNewLines;
-      reviewNewLines = new Set<number>();
-      if (file) {
-        for (const h of file.hunks) {
-          for (const l of h.lines) {
-            if (l.newNumber !== null && isReviewLine(l)) {
-              reviewNewLines.add(l.newNumber);
-            }
-          }
-        }
-      }
-      return reviewNewLines;
-    };
-
-    for (const witness of moves) {
-      if (witness.target.path !== targetPath || witness.anchorLine === null) {
-        continue;
-      }
-      const rnl = getReviewNewLines();
-      const targetReviewLines: number[] = [];
-      for (const [start, end] of witness.changed) {
-        for (let l = start; l <= end; l++) {
-          if (rnl.has(l)) targetReviewLines.push(l);
-        }
-      }
-      if (targetReviewLines.length === 0) {
-        continue;
-      }
-      const allCovered =
-        coveredNewSet === "all" || targetReviewLines.every((l) => coveredNewSet.has(l));
-
-      if (!allCovered) {
-        const anchor = targetReviewLines[0]!;
-        const list = map.get(anchor) ?? [];
-        list.push(witness);
-        map.set(anchor, list);
-      }
+    for (const witness of here) {
+      const anchor = [...numbersIn(witness.changed)].find((line) => reviewLines.has(line));
+      if (anchor === undefined) continue;
+      const list = map.get(anchor) ?? [];
+      list.push(witness);
+      map.set(anchor, list);
     }
     return map.size > 0 ? map : undefined;
-  }, [
-    isHeadScope,
-    movedSinceReviewQuery.data?.moves,
-    file,
-    path,
-    session,
-    scope,
-    marksPayload,
-    rowRevs,
-  ]);
+  }, [movesShown, file, path]);
 
   const moveContextValue: MoveUI.MoveContextValue = useMemo(
     () => ({
@@ -10701,6 +10638,11 @@ export const DiffTableWithMarks = ({
   const panelId = useContext(PanelIdContext);
   const symbolMeta = useContext(SymbolMetaContext);
   const { placed: removals } = useContext(RemovalsContext);
+  const sinceReview = MoveUI.useMoveContext()?.sinceReview;
+  const moves = useMemo(
+    () => (sinceReview ? [...sinceReview.values()].flat() : undefined),
+    [sinceReview],
+  );
   const splicedSymbolIds = useMemo(
     () =>
       symbolMeta.splicedSymbols && symbolMeta.splicedSymbols.length > 0
@@ -10724,6 +10666,7 @@ export const DiffTableWithMarks = ({
         hunks: shown.hunks,
         // A rendered view shows no removal, so its ticks cover none.
         ...(renderedModel || removals === NO_REMOVALS ? {} : { removals }),
+        ...(moves ? { moves } : {}),
         coverage: effective,
         titlesNew,
         titlesOld,
@@ -10742,6 +10685,7 @@ export const DiffTableWithMarks = ({
       revs,
       shown.hunks,
       removals,
+      moves,
       effective,
       titlesNew,
       titlesOld,
@@ -10767,19 +10711,11 @@ const NOOP_PREFETCH_FILES = (_files: readonly FileView[]): void => {};
 
 const useMovesContextProjection = (
   movesQuery: ReturnType<typeof useMoves>,
-  movedSinceReviewQuery: ReturnType<typeof useMovedSinceReview>,
 ): FolderMovesContextValue => {
   const movesRefetchRef = useRef(movesQuery.refetch);
   movesRefetchRef.current = movesQuery.refetch;
   const stableMovesRefetch = useCallback(
     (...args: Parameters<typeof movesQuery.refetch>) => movesRefetchRef.current(...args),
-    [],
-  );
-  const movedSinceReviewRefetchRef = useRef(movedSinceReviewQuery.refetch);
-  movedSinceReviewRefetchRef.current = movedSinceReviewQuery.refetch;
-  const stableMovedSinceReviewRefetch = useCallback(
-    (...args: Parameters<typeof movedSinceReviewQuery.refetch>) =>
-      movedSinceReviewRefetchRef.current(...args),
     [],
   );
   return useMemo(
@@ -10796,18 +10732,6 @@ const useMovesContextProjection = (
         fetchStatus: movesQuery.fetchStatus,
         refetch: stableMovesRefetch,
       },
-      // oxlint-disable-next-line purr/query-definitions -- query result projection for FolderMovesContext, not a query definition
-      movedSinceReviewQuery: {
-        data: movedSinceReviewQuery.data,
-        error: movedSinceReviewQuery.error,
-        isError: movedSinceReviewQuery.isError,
-        isPending: movedSinceReviewQuery.isPending,
-        isLoading: movedSinceReviewQuery.isLoading,
-        isSuccess: movedSinceReviewQuery.isSuccess,
-        status: movedSinceReviewQuery.status,
-        fetchStatus: movedSinceReviewQuery.fetchStatus,
-        refetch: stableMovedSinceReviewRefetch,
-      },
     }),
     [
       movesQuery.data,
@@ -10819,15 +10743,6 @@ const useMovesContextProjection = (
       movesQuery.status,
       movesQuery.fetchStatus,
       stableMovesRefetch,
-      movedSinceReviewQuery.data,
-      movedSinceReviewQuery.error,
-      movedSinceReviewQuery.isError,
-      movedSinceReviewQuery.isPending,
-      movedSinceReviewQuery.isLoading,
-      movedSinceReviewQuery.isSuccess,
-      movedSinceReviewQuery.status,
-      movedSinceReviewQuery.fetchStatus,
-      stableMovedSinceReviewRefetch,
     ],
   );
 };
@@ -11401,12 +11316,8 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // not fetched here either — FileDiffBody shows its "Load diff" bar instead.
   const gate = useLargeDiffGate(dir === null ? path : null, session.data);
   const diff = useDiff(paneDiffPath({ path, dir }, () => gate.collapsed));
-  const isHeadScope = !scope || scope === "head";
   const movesQuery = useMoves({ enabled: dir === null && !gate.collapsed });
-  const movedSinceReviewQuery = useMovedSinceReview(pr, {
-    enabled: dir === null && !gate.collapsed && isHeadScope,
-  });
-  const movesContextValue = useMovesContextProjection(movesQuery, movedSinceReviewQuery);
+  const movesContextValue = useMovesContextProjection(movesQuery);
   const sessionContextValue = useMemo(
     () => (session.data && pr ? { prKey: prKey(pr), session: session.data } : undefined),
     [session.data, pr?.locator],
@@ -11728,8 +11639,7 @@ export const CommitDiffPane = ({
   const hideWhitespace = useUi((state) => state.hideWhitespace);
 
   const movesQuery = useMoves({ enabled: Boolean(path && !gate.collapsed) });
-  const disabledSinceReview = useMovedSinceReview(null, { enabled: false });
-  const movesContextValue = useMovesContextProjection(movesQuery, disabledSinceReview);
+  const movesContextValue = useMovesContextProjection(movesQuery);
 
   const focus =
     commit.focus &&

@@ -10,6 +10,7 @@ import {
   type ReviewWriteAnswer,
   batchOfMark,
   eventBlockedReason,
+  movedOf,
   normalizeLineEndings,
   postSingleComment,
   prefetchedReviewWrite,
@@ -5054,7 +5055,8 @@ export const createEngine = async (
     entry: SessionEntry,
     ref: PrRef,
     batch: MarkBatchRequest,
-  ): Promise<MarkBatchResponse> => await runReviewWrite(entry, ref, reviewWriteOfBatch(batch));
+  ): Promise<MarkBatchResponse> =>
+    await runReviewWrite(entry, ref, reviewWriteOfBatch(batch, services.movedNow));
 
   /** Rebuilds `ref`'s session as `ctx`, the identity its request resolved. */
   const rebuildForRefresh = async (ref: PrRef, ctx: IdentityContext): Promise<SessionEntry> => {
@@ -5485,12 +5487,13 @@ export const createEngine = async (
     "POST reviewed": {
       session: async (entry, ref, url, body, scopes, op): Promise<ReviewedResult> => {
         return settleOperation(op, entry, ledgerReceipt, async () => {
-          const { path, commit, reviewed, expectedHead, mode } = asReviewedBody(body);
+          const { path, commit, reviewed, moved, expectedHead, mode } = asReviewedBody(body);
           const response = await runReviewWrite(entry, ref, {
             scope: commit ?? HEAD_SCOPE,
             expectedHead,
             changes: [],
             files: [{ path, reviewed }],
+            ...movedOf(moved, services.movedNow),
             mode,
           });
           return reviewedAnswer(response, path, hostCapabilities().reviewedFiles);
@@ -5501,12 +5504,14 @@ export const createEngine = async (
     "POST reviewed/bulk": {
       session: async (entry, ref, url, body, scopes, op): Promise<ReviewedBulkResult> => {
         return settleOperation(op, entry, ledgerReceipt, async () => {
-          const { paths, items, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
+          const { paths, items, moved, commit, reviewed, expectedHead, mode } =
+            asReviewedBulkBody(body);
           const response = await runReviewWrite(entry, ref, {
             scope: commit ?? HEAD_SCOPE,
             expectedHead,
             changes: [],
             files: paths.map((path) => ({ path, reviewed })),
+            ...movedOf(moved, services.movedNow),
             ...(items ? { items } : {}),
             mode,
           });

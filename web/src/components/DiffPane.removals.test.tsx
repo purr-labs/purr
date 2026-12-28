@@ -14,6 +14,7 @@ import type {
   MarkBatchRequest,
   MarkBatchResponse,
   MarksPayload,
+  MovedSinceReview,
   RemovalItem,
   RemovalPlacement,
   SessionPayload,
@@ -28,6 +29,7 @@ import {
   fileBlameKey,
   marksKey,
   marksPrefix,
+  movedSinceReviewKey,
   movesKey,
   notesKey,
   reviewKey,
@@ -187,7 +189,12 @@ const answer = (payload: unknown): Promise<unknown> => {
 /** The writes sent, each answered (with the items it left) or refused by the test. */
 const writes: {
   body: MarkBatchRequest;
-  answer: (left: RemovalItem[], removedLines: number, restoredLines?: number) => void;
+  answer: (
+    left: RemovalItem[],
+    removedLines: number,
+    restoredLines?: number,
+    movedLines?: number,
+  ) => void;
   refuse: (code: string) => void;
 }[] = [];
 
@@ -195,6 +202,7 @@ const batchAnswer = (
   left: RemovalItem[],
   removedLines: number,
   restoredLines = 0,
+  movedLines = 0,
 ): Partial<MarkBatchResponse> => {
   const session = sessionWith(left);
   return {
@@ -208,6 +216,7 @@ const batchAnswer = (
     blocked: [],
     removedLines,
     restoredLines,
+    movedLines,
     at: 2,
     committed: 2,
     epoch: 1,
@@ -1291,6 +1300,129 @@ describe("ticking", () => {
       }),
     );
     expect(heads()).toHaveLength(1);
+  });
+
+  describe("code a push moved to a place with a marker", () => {
+    const moved = removal("moved", 3, above(12));
+    const other = removal("other", 1, above(17));
+    const move = (over: Partial<MovedSinceReview> = {}): MovedSinceReview => ({
+      id: "m",
+      reviewedAt: "r",
+      comparison: { base: "r", head: "head-sha" },
+      source: { path: PATH, startLine: 12, endLine: 14 },
+      reviewed: [[12, 14]],
+      target: { path: PATH, startLine: 100, endLine: 100 },
+      changed: [[100, 100]],
+      changedHidden: [[100, 100]],
+      allChanges: { base: "base-sha", head: "head-sha" },
+      anchorLine: 100,
+      items: [{ fileId: "base:src/widget.ts", id: "moved", version: "moved-v1", done: [] }],
+      ...over,
+    });
+    const answered = (moves: MovedSinceReview[], isPending = false): void => {
+      const key = movedSinceReviewKey(fixtureRef, "unbound");
+      queryClient.setQueryData(key, { moves, pending: isPending, incomplete: false });
+    };
+    const marker = (): Element | null => pane.querySelector("[data-witness-id]");
+    const said = (): string[] => heads().map((head) => head.textContent.replace(/.*here/, ""));
+    const hunkBoxes = (): HTMLInputElement[] =>
+      screen.getAllByRole<HTMLInputElement>("checkbox", { name: /^Mark hunk reviewed/ });
+
+    it("is asked for there only, from when that is known", async () => {
+      answered([], true);
+      await openHere([moved, other]);
+      expect(said()).toEqual(["moved says 1", "other says 1"]);
+      expect(marker()).toBeNull();
+      const line = rowAt(70);
+      await readAt(line, 60);
+      act(() => answered([move()]));
+      await frames(6);
+      expect(said()).toEqual(["other says 1"]);
+      expect(marker()?.nextElementSibling?.getAttribute("data-right-key")).toBe("RIGHT:100");
+      expect(topOf(rowAt(70))).toBe(60);
+    });
+
+    it("is reviewed at both by reviewing the new place, in one write", async () => {
+      answered([move()]);
+      await openHere([moved, other]);
+      await click(hunkBoxes()[1]!);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]!.body.moved).toEqual([{ id: "m", items: [tick("moved")] }]);
+      expect(writes[0]!.body.items).toBeUndefined();
+      expect(marker()).toBeNull();
+      expect(said()).toEqual(["other says 1"]);
+      writes[0]!.answer([other], 0, 0, 3);
+      await waitFor(() =>
+        expect(useUi.getState().toast).toMatchObject({
+          message: "Marked reviewed, including 3 lines that moved here",
+          action: { label: "Undo" },
+        }),
+      );
+      expect(said()).toEqual(["other says 1"]);
+    });
+
+    it("is said to be reviewed, with an Undo, when the write is sent again", async () => {
+      answered([move()]);
+      await openHere([moved]);
+      await click(hunkBoxes()[1]!);
+      writes[0]!.refuse("owner_changed");
+      await waitFor(() =>
+        expect(useUi.getState().toast).toMatchObject({ action: { label: "Send again" } }),
+      );
+      act(() => useUi.getState().toast!.action!.run());
+      await waitFor(() => expect(writes).toHaveLength(2));
+      expect(writes[1]!.body.moved).toEqual([{ id: "m", items: [tick("moved")] }]);
+      writes[1]!.answer([], 0, 0, 3);
+      await waitFor(() =>
+        expect(useUi.getState().toast).toMatchObject({
+          message: "Marked reviewed, including 3 lines that moved here",
+          action: { label: "Undo" },
+        }),
+      );
+    });
+
+    describe("to a place with two changed lines", () => {
+      const both = move({
+        changed: [
+          [15, 15],
+          [100, 100],
+        ],
+      });
+
+      it("stays asked for there until the last of them is reviewed", async () => {
+        answered([both]);
+        await openHere([moved]);
+        await click(hunkBoxes()[0]!);
+        expect(writes[0]!.body).not.toHaveProperty("moved");
+        expect(marker()).not.toBeNull();
+        expect(heads()).toHaveLength(0);
+      });
+
+      it("is reviewed with the last of them", async () => {
+        answered([both]);
+        const first = { newLines: [15], newOwners: [[]], oldLines: [15], oldOwners: [[]] };
+        await openHere([moved], { ...noneMarked, coverage: { [PATH]: first } });
+        await click(hunkBoxes()[0]!);
+        expect(writes[0]!.body.moved).toEqual([{ id: "m", items: [tick("moved")] }]);
+      });
+    });
+
+    it("is asked for at its marker again when that write is refused", async () => {
+      answered([move()]);
+      await openHere([moved]);
+      await click(hunkBoxes()[1]!);
+      expect(marker()).toBeNull();
+      writes[0]!.refuse("bad-request");
+      await waitFor(() => expect(marker()).not.toBeNull());
+      expect(heads()).toHaveLength(0);
+    });
+
+    it("shows where it was once the new place is reviewed without it", async () => {
+      answered([move()]);
+      await openHere([moved], allMarked);
+      expect(marker()).toBeNull();
+      expect(said()).toEqual(["moved says 1"]);
+    });
   });
 
   it("code that came back is ticked by its place, alone or with the hunk it is beside", async () => {

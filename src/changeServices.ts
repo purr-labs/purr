@@ -103,6 +103,8 @@ export interface ChangeServices {
   readonly repoRead: RepoReadServices;
   /** Serves a read of a repository in one of its clones, for a change or for none. */
   readonly serveRepoRead: ServeRepoRead;
+  /** The reviewed code a push moved, as it is now: what is shown, and what a write settles. */
+  readonly movedNow: (session: Session) => Promise<MovedSinceReviewPayload>;
   /** Has the highlighter remember the files a session's own diffs already named. */
   readonly rememberSessionShapes: (session: Session) => void;
 }
@@ -112,6 +114,7 @@ export const createChangeServices = (deps: ChangeServicesDeps): ChangeServices =
   const { handlers: symbolHandlers, repoRead, rememberSessionShapes } = createChangeSymbols(deps);
   const { rememberDiffResponses, rememberSearchBlobs } = repoRead;
   const serveRepoRead = createRepoReads({ repoRead, moves: moveService, highlightSides });
+  const movedNow: ChangeServices["movedNow"] = (session) => movedSinceReview(session, moveService);
   const {
     handlers: artifactHandlers,
     frameTokens,
@@ -216,15 +219,14 @@ export const createChangeServices = (deps: ChangeServicesDeps): ChangeServices =
       });
     },
 
-    "GET moves/since-review": ({ session }): Promise<MovedSinceReviewPayload> =>
-      movedSinceReview(session, moveService),
+    "GET moves/since-review": ({ session }): Promise<MovedSinceReviewPayload> => movedNow(session),
 
     "GET moves/since-review/compare": async ({ session }, url): Promise<MoveComparisonResponse> => {
       const id = url.searchParams.get("id");
       if (!id) {
         throw new BadRequest("id query parameter is required");
       }
-      const payload = await movedSinceReview(session, moveService);
+      const payload = await movedNow(session);
       const witness = payload.moves.find((m) => m.id === id);
       if (!witness) {
         throw new NotFound(`witness not found: ${id}`);
@@ -478,6 +480,7 @@ export const createChangeServices = (deps: ChangeServicesDeps): ChangeServices =
     searchHeldArtifacts,
     repoRead,
     serveRepoRead,
+    movedNow,
     rememberSessionShapes,
   };
 };

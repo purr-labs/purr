@@ -6,6 +6,7 @@ import type {
   DiffResponse,
   MarksPayload,
   MoveComparisonResponse,
+  MarkBatchResponse,
   MovedSinceReview,
   MovedSinceReviewPayload,
   WhitespaceMode,
@@ -49,6 +50,8 @@ const makeWitness = (overrides: Partial<MovedSinceReview> = {}): MovedSinceRevie
   reviewed: [[10, 20]],
   target: { path: "src/new.ts", startLine: 50, endLine: 60 },
   changed: [[50, 60]],
+  changedHidden: overrides.changed ?? [[50, 60]],
+  items: [],
   allChanges: { base: "base-sha", head: "head-sha" },
   anchorLine: 50,
   ...overrides,
@@ -458,6 +461,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         id: "w-context-block",
         target: { path: "src/widget.ts", startLine: 2, endLine: 4 },
         changed: [[2, 4]],
+        changedHidden: [],
         anchorLine: 2,
       });
 
@@ -549,6 +553,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         id: "w-mixed",
         target: { path: "src/widget.ts", startLine: 2, endLine: 4 },
         changed: [[2, 4]],
+        changedHidden: [[4, 4]],
         anchorLine: 2,
       });
 
@@ -610,7 +615,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
 
       const uncoveredMarks: MarksPayload = makeMarks(
         { "src/widget.ts": { newLines: [], oldLines: [], newOwners: [], oldOwners: [] } },
-        { base: "base-sha", head: "head-sha" },
+        { base: "base-sha", head: "head-sha", mode: "hidden" },
       );
       client.setQueryData(testMarksKey("head"), uncoveredMarks);
       queryClient.setQueryData(testMarksKey("head"), uncoveredMarks);
@@ -633,7 +638,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       // Now cover line 4
       const coveredMarks: MarksPayload = makeMarks(
         { "src/widget.ts": { newLines: [4], oldLines: [], newOwners: [], oldOwners: [] } },
-        { base: "base-sha", head: "head-sha" },
+        { base: "base-sha", head: "head-sha", mode: "hidden" },
       );
       client.setQueryData(testMarksKey("head"), coveredMarks);
       queryClient.setQueryData(testMarksKey("head"), coveredMarks);
@@ -1050,7 +1055,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
       client.setQueryData(sessionKey(fixtureRef), session);
 
-      const batchSpy = vi.spyOn(actions, "batchSetMarks").mockResolvedValue({
+      const answer: MarkBatchResponse = {
         base: "all-changes-base",
         head: "all-changes-head",
         coverage: {},
@@ -1061,14 +1066,18 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         blocked: [],
         removedLines: 0,
         restoredLines: 0,
+        movedLines: 6,
         committed: 1,
         at: 1,
         epoch: 1,
         undoTop: null,
         identities: {},
         mode: "shown",
+      };
+      const batchSpy = vi.spyOn(actions, "batchSetMarks").mockImplementation(async (_, options) => {
+        options?.saved?.(answer);
+        return answer;
       });
-      const undoSpy = vi.spyOn(actions, "offerUndo").mockImplementation(() => {});
 
       render(
         <QueryClientProvider client={client}>
@@ -1088,10 +1097,16 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
             scope: "head",
             expectedBase: "all-changes-base",
             expectedHead: "all-changes-head",
+            // The dialog shows where the code was: its removal goes with it.
+            moves: [witness],
+            saved: expect.any(Function),
           },
         );
       });
-      expect(undoSpy).toHaveBeenCalledWith(fixtureRef, "Marked reviewed", "tx-123");
+      expect(useUi.getState().toast).toMatchObject({
+        message: "Marked reviewed, including 6 lines that moved here",
+        action: { label: "Undo" },
+      });
     });
   });
 

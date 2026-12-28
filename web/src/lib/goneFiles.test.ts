@@ -1,4 +1,9 @@
-import type { ChangedSinceReviewEntry, RemovalItem, SessionPayload } from "@purr/api-types";
+import type {
+  ChangedSinceReviewEntry,
+  FileView,
+  RemovalItem,
+  SessionPayload,
+} from "@purr/api-types";
 import { describe, expect, it } from "vitest";
 
 import { makeFile, makeSession } from "../test/fixtures.tsx";
@@ -48,6 +53,12 @@ const sessionWith = (
   return { ...base, summary: { ...base.summary, changedSinceReview } };
 };
 
+const listed = (
+  session: SessionPayload,
+  scope: string,
+  showsRemovals: (path: string) => boolean,
+): FileView[] => listedFiles(session, scope, session.summary.changedSinceReview, showsRemovals);
+
 const always = (): boolean => true;
 const never = (): boolean => false;
 const shown = (files: readonly { path: string }[]): string[] =>
@@ -79,7 +90,7 @@ describe("a gone file's key", () => {
 describe("listedFiles", () => {
   it("lists a file All changes no longer has at its place in path order", () => {
     const session = sessionWith(["src/a.ts", "src/z.ts"], [entry("src/legacy.ts")]);
-    const files = listedFiles(session, "head", always);
+    const files = listed(session, "head", always);
     expect(shown(files)).toEqual(["src/a.ts", "src/legacy.ts", "src/z.ts"]);
     expect(files[1]).toMatchObject({
       path: goneKey({ fileId: "id:src/legacy.ts", path: "src/legacy.ts" }),
@@ -96,27 +107,27 @@ describe("listedFiles", () => {
       ["src/a.ts"],
       [entry("src/legacy.ts"), entry("src/a.ts", { headPath: "src/a.ts" })],
     );
-    expect(listedFiles(session, "head", never)).toBe(session.headFiles);
-    expect(shown(listedFiles(session, "head", always))).toEqual(["src/a.ts", "src/legacy.ts"]);
-    expect(listedFiles(session, "abc", always)).toEqual([]);
+    expect(listed(session, "head", never)).toBe(session.headFiles);
+    expect(shown(listed(session, "head", always))).toEqual(["src/a.ts", "src/legacy.ts"]);
+    expect(listed(session, "abc", always)).toEqual([]);
   });
 
   it("asks for each file by its key", () => {
     const session = sessionWith(["m.ts"], [entry("a.ts"), entry("b.ts")]);
     const only = goneKey({ fileId: "id:b.ts", path: "b.ts" });
-    expect(shown(listedFiles(session, "head", (path) => path === only))).toEqual(["b.ts", "m.ts"]);
+    expect(shown(listed(session, "head", (path) => path === only))).toEqual(["b.ts", "m.ts"]);
   });
 
   it("answers the same list for the same session", () => {
     const session = sessionWith(["m.ts"], [entry("a.ts")]);
-    expect(listedFiles(session, "head", always)).toBe(listedFiles(session, "head", always));
+    expect(listed(session, "head", always)).toBe(listed(session, "head", always));
   });
 
   it("keeps two files of one name apart, after the one that has the name now", () => {
     const old = entry("src/a.ts", { fileId: "one" });
     const older = entry("src/a.ts", { fileId: "two", items: [item("x", 7)] });
     const session = sessionWith(["src/a.ts", "src/b.ts"], [old, older]);
-    const files = listedFiles(session, "head", always);
+    const files = listed(session, "head", always);
     expect(files.map(({ path }) => path)).toEqual([
       "src/a.ts",
       goneKey(old),
@@ -131,7 +142,7 @@ describe("listedFiles", () => {
 
 describe("the lists drawn from it", () => {
   const session = sessionWith(["src/a.ts", "web/b.ts"], [entry("src/legacy.ts")]);
-  const files = listedFiles(session, "head", always);
+  const files = listed(session, "head", always);
 
   it("filters by the path it had", () => {
     expect(shown(visibleFiles(files, fileFilter("legacy"), false))).toEqual(["src/legacy.ts"]);

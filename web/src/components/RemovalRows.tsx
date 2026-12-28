@@ -53,6 +53,7 @@ import { ACTION_SLOT_ELEMENT } from "./LineActionSlot.tsx";
 import { MoveLaneAcross } from "./MoveLaneCell.tsx";
 import { lineHtml } from "../lib/useBlobHighlight.ts";
 import { useRemovedTexts, useSession } from "../queries.ts";
+import { useShownEntries } from "../queries/shownMoves.ts";
 import { Button, Notice } from "@/ui";
 import {
   clearLineSelection,
@@ -73,8 +74,8 @@ export const useFileRemovals = (
   enabled: boolean,
 ): { fileId: string; items: readonly RemovalItem[]; head: string } => {
   const session = useSession().data;
-  const entries = session?.summary.changedSinceReview;
-  const entry = enabled ? entries?.find((each) => listedPath(each) === path) : undefined;
+  const entries = useShownEntries(enabled ? session : undefined);
+  const entry = entries.find((each) => listedPath(each) === path);
   return {
     fileId: entry?.fileId ?? "",
     items: entry?.items ?? NO_ITEMS,
@@ -97,10 +98,10 @@ export const useShowsRemovedLines = (path: string | null): boolean => {
 
 /** By file, how many folded lines its diff has for code taken away since its review, if any. */
 export const useSpotCounts = (): ReadonlyMap<string, number> => {
-  const entries = useSession().data?.summary.changedSinceReview;
+  const entries = useShownEntries(useSession().data);
   const counts = useMemo(() => {
     const byPath = new Map<string, number>();
-    for (const entry of entries ?? []) {
+    for (const entry of entries) {
       const spots = spotCount(entry.items);
       if (spots > 0) byPath.set(listedPath(entry), spots);
     }

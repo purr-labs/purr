@@ -8,6 +8,7 @@ import type {
   MarkBatchRequest,
   MarkChange,
   MarkSingleRequest,
+  MovedWrite,
   ReactionContent,
   Side,
   SubmitEvent,
@@ -40,6 +41,8 @@ export interface ReviewedBody {
   path: string;
   commit?: string;
   reviewed: boolean;
+  /** `MarkBatchRequest.moved`. */
+  moved?: MovedWrite[];
   /** The scope's resolved head the client saw; a mismatch is a 400 and writes nothing. */
   expectedHead: string;
   mode: WhitespaceMode;
@@ -64,6 +67,7 @@ export const asReviewedBody = (body: unknown): ReviewedBody => {
     path: requireRepoPath(body.path, "path"),
     commit: optionalString(body.commit, "commit"),
     reviewed: requireBoolean(body.reviewed, "reviewed"),
+    ...(body.moved === undefined ? {} : { moved: asMovedWrites(body.moved) }),
     expectedHead: requireExpectedHead(body.expectedHead),
     mode: requireMode(body.mode),
   };
@@ -73,6 +77,8 @@ interface ReviewedBulkBody {
   paths: string[];
   /** Of files checked with them that All changes no longer lists: what a push took from each. */
   items?: ItemWrite[];
+  /** `MarkBatchRequest.moved`. */
+  moved?: MovedWrite[];
   commit?: string;
   reviewed: boolean;
   /** As `ReviewedBody.expectedHead`. */
@@ -87,6 +93,7 @@ export const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
   return {
     paths: requireStringArray(body.paths, "paths").map((p) => requireRepoPath(p, "paths")),
     ...(body.items === undefined ? {} : { items: asItemWrites(body.items) }),
+    ...(body.moved === undefined ? {} : { moved: asMovedWrites(body.moved) }),
     commit: optionalString(body.commit, "commit"),
     reviewed,
     expectedHead: requireExpectedHead(body.expectedHead),
@@ -405,6 +412,29 @@ const asItemWrites = (value: unknown): ItemWrite[] => {
   return value.map(asItemWrite);
 };
 
+const asMovedWrites = (value: unknown): MovedWrite[] => {
+  if (!Array.isArray(value)) throw new BadRequest("moved must be an array");
+  let count = 0;
+  return value.map((item: unknown, i) => {
+    const prefix = `moved[${String(i)}]`;
+    if (!isRecord(item)) throw new BadRequest(`${prefix} must be an object`);
+    const id = requireString(item.id, `${prefix}.id`);
+    if (!id) throw new BadRequest(`${prefix}.id must not be empty`);
+    if (!Array.isArray(item.items) || item.items.length === 0) {
+      throw new BadRequest(`${prefix}.items must name at least one item`);
+    }
+    const items = item.items.map(asItemWrite);
+    if (items.some(({ at, lines }) => at !== undefined || lines !== undefined)) {
+      throw new BadRequest(`${prefix}.items are whole removed items`);
+    }
+    count += items.length;
+    if (count > MAX_ITEM_WRITES) {
+      throw new BadRequest(`moved must not name more than ${String(MAX_ITEM_WRITES)} items`);
+    }
+    return { id, items };
+  });
+};
+
 export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   const expectedBase = requireString(body.expectedBase, "expectedBase");
@@ -488,6 +518,7 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
   }
 
   const items = hasItems ? asItemWrites(body.items) : undefined;
+  const moved = body.moved === undefined ? undefined : asMovedWrites(body.moved);
   const withRemovals =
     body.withRemovals !== undefined && requireBoolean(body.withRemovals, "withRemovals");
 
@@ -499,6 +530,7 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     ...(files ? { files } : {}),
     ...(names ? { names } : {}),
     ...(items ? { items } : {}),
+    ...(moved ? { moved } : {}),
     ...(withRemovals ? { withRemovals } : {}),
     mode,
   };

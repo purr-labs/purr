@@ -251,6 +251,8 @@ describe("MoveMarkerRow", () => {
       reviewed: [[4, 9]],
       target: { path: "src/config/parse.ts", startLine: 35, endLine: 40 },
       changed: [[35, 40]],
+      changedHidden: [[35, 40]],
+      items: [],
       allChanges: { base: "base-sha", head: "head-sha" },
       anchorLine: 35,
     };

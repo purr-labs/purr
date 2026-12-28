@@ -2134,6 +2134,8 @@ export interface ReviewedResult extends FileReviewResult {
   removedLines: number;
   /** Lines at head this write reviewed as the place of a reviewed removal that a push undid. */
   restoredLines: number;
+  /** Lines at the old place of moved code (`MovedWrite`) that this write reviewed with the new one. */
+  movedLines: number;
   committed: number;
   at: number;
   epoch: number;
@@ -2161,6 +2163,8 @@ export interface ReviewedBulkResult {
   removedLines: number;
   /** Lines at head this write reviewed as the place of a reviewed removal that a push undid. */
   restoredLines: number;
+  /** Lines at the old place of moved code (`MovedWrite`) that this write reviewed with the new one. */
+  movedLines: number;
   committed: number;
   at: number;
   epoch: number;
@@ -5366,10 +5370,24 @@ export interface MovedSinceReview {
    * revisions they were read at. Empty when All changes shows none of them.
    */
   changed: [number, number][];
+  /** Those of `changed` that a view hiding whitespace shows as changed too. */
+  changedHidden: [number, number][];
   allChanges: { base: string; head: string };
   /** The first changed target line: where the inline marker sits. Null when `changed` is empty. */
   anchorLine: number | null;
+  /**
+   * The `removed` items of the changed-since signal that are this code at its old place: reviewing
+   * the new place reviews them (`MovedWrite`). An item is one move's at most. None while `pending`
+   * or `incomplete`: another comparison may explain it otherwise.
+   */
+  items: MovedItem[];
 }
+
+/**
+ * An item of the changed-since signal, as a move names it. Only what is left of it need have moved:
+ * the move explains it while all of `done` is reviewed.
+ */
+export type MovedItem = Pick<ItemWrite, "fileId" | "id" | "version" | "done">;
 
 export interface MovedSinceReviewPayload {
   moves: MovedSinceReview[];
@@ -5499,6 +5517,17 @@ export interface ItemWrite {
   lines?: [number, number][];
 }
 
+/**
+ * A move whose new place a write finishes reviewing, and the items of its old place that were left
+ * out for it. Unlike `items`, one that is not as it was shown is skipped, and the write goes on:
+ * the old place then has to be reviewed by itself.
+ */
+export interface MovedWrite {
+  /** `MovedSinceReview.id`. */
+  id: string;
+  items: ItemWrite[];
+}
+
 /** The POST .../marks/batch request body. */
 export interface MarkBatchRequest {
   scope?: string;
@@ -5509,6 +5538,8 @@ export interface MarkBatchRequest {
   names?: { path: string }[];
   /** All changes only. One that is not as it was shown rejects the batch (`stale_revisions`). */
   items?: ItemWrite[];
+  /** All changes only. */
+  moved?: MovedWrite[];
   /**
    * All changes only. The lines the write unmarks take with them the removals that belong to them
    * (`RemovalPlacement.owner`): those reviewed since have to be reviewed again.
@@ -5572,6 +5603,8 @@ export interface MarkBatchResponse {
   removedLines: number;
   /** Lines at head this write reviewed as the place of a reviewed removal that a push undid. */
   restoredLines: number;
+  /** Lines at the old place of moved code (`MovedWrite`) that this write reviewed with the new one. */
+  movedLines: number;
   committed: number;
   at: number;
   epoch: number;

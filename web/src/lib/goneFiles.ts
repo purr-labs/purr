@@ -1,10 +1,10 @@
-import type { ChangedSinceReviewEntry, FileView, SessionPayload } from "@purr/api-types";
+import type { ChangedSinceReviewEntry, FileView } from "@purr/api-types";
 
 import { filesInScope } from "./files.ts";
 import { goneFileId, goneKey, shownPath } from "./gonePath.ts";
 import type { SessionWithRanges } from "./scope.ts";
 
-type Entries = SessionPayload["summary"]["changedSinceReview"];
+type Entries = readonly ChangedSinceReviewEntry[];
 
 const isGone = ({ headPath, items }: ChangedSinceReviewEntry): boolean =>
   headPath === null && items.length > 0;
@@ -41,10 +41,9 @@ const goneFile = (entry: ChangedSinceReviewEntry): FileView => {
   };
 };
 
-const goneFiles = new WeakMap<NonNullable<Entries>, readonly FileView[]>();
+const goneFiles = new WeakMap<Entries, readonly FileView[]>();
 
 const goneFilesOf = (entries: Entries): readonly FileView[] => {
-  if (!entries) return [];
   const cached = goneFiles.get(entries);
   if (cached) return cached;
   const files = entries.filter(isGone).map(goneFile);
@@ -75,19 +74,18 @@ const withGone = (files: FileView[], gone: readonly FileView[]): FileView[] => {
 };
 
 /**
- * The files `scope` lists: `filesInScope`, and in All changes each gone file whose removed lines
- * `showsRemovals` shows, at its place by path. For lists and stepping through them; counts, moves,
+ * The files `scope` lists: `filesInScope`, and in All changes each gone file among `entries` whose
+ * removed lines `showsRemovals` shows, at its place by path. For lists and stepping through them; counts, moves,
  * drafts and coverage are of `filesInScope`.
  */
 export const listedFiles = (
   session: SessionWithRanges,
   scope: string,
+  entries: readonly ChangedSinceReviewEntry[],
   showsRemovals: (path: string) => boolean,
 ): FileView[] => {
   const files = filesInScope(session, scope);
   if (scope !== "head") return files;
-  const gone = goneFilesOf(session.summary.changedSinceReview).filter(({ path }) =>
-    showsRemovals(path),
-  );
+  const gone = goneFilesOf(entries).filter(({ path }) => showsRemovals(path));
   return gone.length === 0 ? files : withGone(files, gone);
 };

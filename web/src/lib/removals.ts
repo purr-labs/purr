@@ -290,13 +290,20 @@ export const removedLinesText = (lines: number): string =>
 export interface TakenLines {
   removed: number;
   restored: number;
+  /** At the old place of code that moved, reviewed with its new place. */
+  moved?: number;
 }
 
-export const takenLinesText = ({ removed, restored }: TakenLines): string =>
-  [
+const PARTS = new Intl.ListFormat("en-GB", { type: "conjunction" });
+
+export const takenLinesText = ({ removed, restored, moved = 0 }: TakenLines): string =>
+  PARTS.format([
     ...(removed > 0 ? [removedLinesText(removed)] : []),
     ...(restored > 0 ? [restored === 1 ? "1 restored line" : `${restored} restored lines`] : []),
-  ].join(" and ");
+    ...(moved > 0
+      ? [moved === 1 ? "1 line that moved here" : `${moved} lines that moved here`]
+      : []),
+  ]);
 
 /** What a push did to a file's reviewed lines, by kind: "2 lines removed, 1 rewritten". */
 export const itemsText = (items: readonly RemovalItem[]): string => {

@@ -37,6 +37,8 @@ export type PendingChange =
       verdicts: ReadonlyMap<string, boolean>;
       /** What is left of the files checked with them that All changes no longer lists. */
       items?: readonly ItemWrite[];
+      /** What it finishes the new place of: the items of the old one. */
+      moved?: readonly ItemWrite[];
       /** The whitespace setting it was made under: hidden, it is of the lines that showed then. */
       mode?: WhitespaceMode;
     }
@@ -50,6 +52,8 @@ export type PendingChange =
       changes: readonly MarkChange[];
       /** Changed-since items it reviews, as they were shown. */
       items?: readonly ItemWrite[];
+      /** What it finishes the new place of: the items of the old one. */
+      moved?: readonly ItemWrite[];
       marks: { base: string; head: string; mode: WhitespaceMode };
     }
   /** An undo intent (revision 12), composing to nothing. */
@@ -509,12 +513,10 @@ const withEntriesReviewed = (
   session: SessionWithRanges,
   { change, scope }: PendingReview,
 ): SessionWithRanges => {
-  if (change.kind === "lines" && change.items) return withItemsReviewed(session, change.items);
-  if (change.kind === "check" && scope === "head") {
-    const left = withoutChecked(session, change.verdicts);
-    return change.items ? withItemsReviewed(left, change.items) : left;
-  }
-  return session;
+  if (change.kind !== "lines" && (change.kind !== "check" || scope !== "head")) return session;
+  const left = change.kind === "check" ? withoutChecked(session, change.verdicts) : session;
+  const items = [...(change.items ?? []), ...(change.moved ?? [])];
+  return items.length > 0 ? withItemsReviewed(left, items) : left;
 };
 
 const sessionMemo = new WeakMap<

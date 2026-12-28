@@ -31,7 +31,7 @@ import {
   unchangedStatus,
 } from "./test/fixtures.tsx";
 import { resetDismissStackForTests } from "./lib/dismissStack.ts";
-import { displayedSession } from "./lib/displayedSession.ts";
+import { displayedReview } from "./lib/displayedReview.ts";
 import { goneKey } from "./lib/gonePath.ts";
 import { parseHash } from "./lib/hash.ts";
 import { resolvePrKey } from "./queries/keys.ts";
@@ -963,7 +963,7 @@ describe("hash navigation", () => {
 
   it("says which session is drawn, which a push is ahead of until it is drawn too", async () => {
     const client = renderApp({ initialPr: fixtureRef });
-    const headDrawn = () => displayedSession(fixtureRef)?.head;
+    const headDrawn = () => displayedReview(fixtureRef)?.session.head;
     const was = client.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
     await waitFor(() => expect(headDrawn()).toBe(was.head));
     client.setQueryData(sessionKey(fixtureRef), { ...was, head: "pushed-sha" });

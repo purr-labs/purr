@@ -64,7 +64,6 @@ import {
   useDiffArrivals,
   useDiffShapes,
   useMoves,
-  useMovedSinceReview,
   useReview,
   useConsumerSession,
   prKey,
@@ -318,9 +317,7 @@ const FolderDiffInner = ({
   );
   const replyTo = useUi((state) => (active ? state.replyTo : null));
   const review = useReview().data;
-  const isHeadScope = !scope || scope === "head";
   const movesQuery = useMoves();
-  const movedSinceReviewQuery = useMovedSinceReview(pr, { enabled: isHeadScope });
   const movesContextValue = useMemo(
     () => ({
       // oxlint-disable-next-line purr/query-definitions -- query result projection for FolderMovesContext, not a query definition
@@ -335,18 +332,6 @@ const FolderDiffInner = ({
         fetchStatus: movesQuery.fetchStatus,
         refetch: movesQuery.refetch,
       },
-      // oxlint-disable-next-line purr/query-definitions -- query result projection for FolderMovesContext, not a query definition
-      movedSinceReviewQuery: {
-        data: movedSinceReviewQuery.data,
-        error: movedSinceReviewQuery.error,
-        isError: movedSinceReviewQuery.isError,
-        isPending: movedSinceReviewQuery.isPending,
-        isLoading: movedSinceReviewQuery.isLoading,
-        isSuccess: movedSinceReviewQuery.isSuccess,
-        status: movedSinceReviewQuery.status,
-        fetchStatus: movedSinceReviewQuery.fetchStatus,
-        refetch: movedSinceReviewQuery.refetch,
-      },
     }),
     [
       movesQuery.data,
@@ -358,15 +343,6 @@ const FolderDiffInner = ({
       movesQuery.status,
       movesQuery.fetchStatus,
       movesQuery.refetch,
-      movedSinceReviewQuery.data,
-      movedSinceReviewQuery.error,
-      movedSinceReviewQuery.isError,
-      movedSinceReviewQuery.isPending,
-      movedSinceReviewQuery.isLoading,
-      movedSinceReviewQuery.isSuccess,
-      movedSinceReviewQuery.status,
-      movedSinceReviewQuery.fetchStatus,
-      movedSinceReviewQuery.refetch,
     ],
   );
 

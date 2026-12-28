@@ -1330,14 +1330,13 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
       on: true,
     }));
     try {
-      const res = await actions.batchSetMarks(changes, {
+      await actions.batchSetMarks(changes, {
         scope: "head",
         expectedBase: witnessData.allChanges.base,
         expectedHead: witnessData.allChanges.head,
+        moves: [witnessData],
+        saved: (res) => actions.offerMarkedUndo(pr, res),
       });
-      if (res?.transactionId) {
-        actions.offerUndo(pr, "Marked reviewed", res.transactionId);
-      }
     } catch (err) {
       setMutationError(err instanceof Error ? err.message : String(err));
     }

@@ -17,6 +17,8 @@ import type {
   Mark,
   MarkBatchResponse,
   MarkChange,
+  MovedSinceReview,
+  MovedWrite,
   ReviewSummary,
   Side,
   UndoLocation,
@@ -117,6 +119,8 @@ export interface ReviewWrite {
   names?: { path: string }[];
   /** Items of the changed-since signal to review (head scope only), as they were shown. */
   items?: ItemWrite[];
+  /** `MarkBatchRequest.moved` (head scope only), and the moves as they are when it is made. */
+  moved?: { writes: MovedWrite[]; now: (session: Session) => Promise<readonly MovedSinceReview[]> };
   /** `MarkBatchRequest.withRemovals` (head scope, and only with lines unmarked). */
   withRemovals?: true;
   /**
@@ -378,6 +382,8 @@ const rowsForPaths = async (
  */
 interface ClearedItems {
   removedLines: number;
+  /** Lines at the old place of moved code: not among `removedLines`. */
+  movedLines: number;
   /** Head lines reviewed because an item asked for them. */
   lookedAt: number;
   place: Pick<TransactionMeta, "location" | "lineBlob"> | null;
@@ -849,6 +855,8 @@ interface PreparedWrite {
   removedLines: number;
   /** Lines whose reviewed removal was undone, that this write reviews as such. */
   restoredLines: number;
+  /** Lines at the old place of code whose new place this write finishes. */
+  movedLines: number;
   preparedIdentities: Record<string, string>;
 }
 
@@ -1157,25 +1165,26 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         throw new BadRequest("a write cannot both uncheck a file and review its items");
       }
     }
-    /** Each named file's items by id, over `records`; an item missing there is not as it was shown. */
-    const itemsOver = async (records: readonly Mark[]) => {
-      const found = await removalsOf(session, records, itemFiles);
+    /** The items of the files `ids` by id, over `records`: null for one that is not as it was shown. */
+    const itemsOver = async (records: readonly Mark[], ids: ReadonlySet<string>) => {
+      const found = await removalsOf(session, records, ids);
       const byFile = new Map(
         [...(found ?? [])].map(([id, file]) => [
           id,
           { ...file, byId: new Map(file.runs.map((run) => [run.item.id, run] as const)) },
         ]),
       );
-      return (wanted: ItemWrite): { file: FileRuns; run: RemovalRun } => {
+      return (wanted: ItemWrite): { file: FileRuns; run: RemovalRun } | null => {
         const file = byFile.get(wanted.fileId);
         const run = file?.byId.get(wanted.id);
-        if (!file || run?.item.version !== wanted.version) throw staleItem(wanted);
-        return { file, run };
+        return file && run?.item.version === wanted.version ? { file, run } : null;
       };
     };
-    const shown = itemFiles.size > 0 ? await itemsOver(state.marks) : null;
+    const shown = itemFiles.size > 0 ? await itemsOver(state.marks, itemFiles) : null;
     for (const wanted of wantedItems) {
-      const { run } = shown!(wanted);
+      const found = shown!(wanted);
+      if (!found) throw staleItem(wanted);
+      const { run } = found;
       if ((wanted.at === undefined) !== (run.evidence[0]!.line.kind === "gone")) {
         throw new BadRequest("code that came back is reviewed by place, and only that");
       }
@@ -1184,6 +1193,63 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       }
       if (!isAsShown(run.item, wanted)) throw staleItem(wanted);
     }
+
+    const movedWrites = write.moved?.writes ?? [];
+    if (movedWrites.length > 0 && scope.kind !== "head") {
+      throw new BadRequest("moved only accepted in head scope");
+    }
+    /**
+     * What the write names of the old places of the moves whose new place `records`, its drafted
+     * lines, finish: some of its lines were unreviewed until then, and none is any more. Nothing
+     * of a move that is not as it was shown.
+     */
+    const finishedMoves = async (records: readonly Mark[]): Promise<ItemWrite[]> => {
+      if (!write.moved || movedWrites.length === 0 || records === state.marks) return [];
+      const moves = await write.moved.now(session);
+      const find = await itemsOver(
+        state.marks,
+        new Set(movedWrites.flatMap(({ items }) => items.map(({ fileId }) => fileId))),
+      );
+      const isShown = (wanted: ItemWrite, move: MovedSinceReview): boolean => {
+        const found = find(wanted);
+        return (
+          found !== null &&
+          isAsShown(found.run.item, wanted) &&
+          move.items.some(({ fileId, id }) => fileId === wanted.fileId && id === wanted.id)
+        );
+      };
+      const coveredIn = async (file: DiffFileInput, of: readonly Mark[]) => {
+        const { files, complete } = await marks.readProjection(session, undefined, mode, {
+          marks: of,
+          diffFiles: [file],
+          incarnations: inc,
+        });
+        return complete ? new Set(files.get(pathOf(file))?.newLines) : null;
+      };
+      // Several moves can have one new file.
+      const coverage = new Map<DiffFileInput, Promise<(ReadonlySet<number> | null)[]>>();
+      const coverageOf = (file: DiffFileInput) => {
+        let read = coverage.get(file);
+        if (!read) {
+          read = Promise.all([coveredIn(file, state.marks), coveredIn(file, records)]);
+          coverage.set(file, read);
+        }
+        return read;
+      };
+      const items: ItemWrite[] = [];
+      for (const named of movedWrites) {
+        const move = moves.find(({ id }) => id === named.id);
+        const file = headFiles.find((f) => f.path === move?.target.path && f.status !== "removed");
+        if (!move || !file || !named.items.every((wanted) => isShown(wanted, move))) continue;
+        const { add } = marks.changedLinesOf(file);
+        const target = numbersIn(move.changed).filter((n) => add.has(n));
+        const [before, after] = await coverageOf(file);
+        const isFinished = (covered: ReadonlySet<number> | null | undefined): boolean =>
+          covered != null && target.every((n) => covered.has(n));
+        if (before && !isFinished(before) && isFinished(after)) items.push(...named.items);
+      }
+      return items;
+    };
 
     const endpoints = new Map<string, Endpoint>();
     for (const ch of lineChanges) {
@@ -1296,7 +1362,12 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       acknowledging.flatMap((a) => (a.target.incarnation === null ? [] : [a.target.incarnation])),
     );
     const added: Mark[] = [];
-    const cleared: ClearedItems = { removedLines: 0, lookedAt: 0, place: null };
+    const cleared: ClearedItems = {
+      removedLines: 0,
+      movedLines: 0,
+      lookedAt: 0,
+      place: null,
+    };
     /** By file, the head lines looked at again: several items can ask for one. */
     const lookedAtIn = new Map<string, Set<number>>();
     /** Drafts what clears `chosen` of `file`; whether there was anything to clear. */
@@ -1341,34 +1412,49 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         checked.add(incarnation);
       }
     }
-    if (shown) {
-      // The same items once this write's lines are drafted: what those already cleared is done.
-      const find = lineDraft === state.marks ? shown : await itemsOver(lineDraft);
+    /** Where All changes has each of the files `ids`. */
+    const listedOf = (ids: ReadonlySet<string>): ReadonlyMap<string, DiffFileInput> => {
       const listed = new Map<string, DiffFileInput>();
       for (const { file, incarnation } of head.files) {
-        if (incarnation === null || !itemFiles.has(incarnation)) continue;
+        if (incarnation === null || !ids.has(incarnation)) continue;
         // Of a split removal-plus-addition, the row that holds the file as it is now.
         if (!listed.has(incarnation) || file.status !== "removed") listed.set(incarnation, file);
       }
+      return listed;
+    };
+    /** Drafts what clears `wanted`, of a file All changes has `at`; whether there was anything. */
+    const clearItem = async (
+      { file, run }: { file: FileRuns; run: RemovalRun },
+      wanted: ItemWrite,
+      at: DiffFileInput | undefined,
+    ): Promise<boolean> => {
+      // A file All changes does not list keeps the path and identity it was reviewed under.
+      const { path: reviewedPath, identityAt: reviewedAt } = run.evidence[0]!.line.mark;
+      const identityAt = at ? (await touch(at)).identityAt : reviewedAt;
+      const path = at ? pathOf(at) : reviewedPath;
+      return clear(wanted.fileId, file, chosenOf(run, wanted), {
+        markedAt: revs.head,
+        context,
+        ...(path === undefined ? {} : { path }),
+        // No name observation: an item says nothing of the file's name or mode.
+        ...(identityAt ? { identityAt } : {}),
+      });
+    };
+    if (shown) {
+      // The same items once this write's lines are drafted: what those already cleared is done.
+      const find = lineDraft === state.marks ? shown : await itemsOver(lineDraft, itemFiles);
+      const listed = listedOf(itemFiles);
       for (const wanted of wantedItems) {
         if (checked.has(wanted.fileId)) continue;
-        const { file, run } = find(wanted);
+        const found = find(wanted);
+        if (!found) throw staleItem(wanted);
         const at = listed.get(wanted.fileId);
-        // A file All changes does not list keeps the path and identity it was reviewed under.
-        const { path: reviewedPath, identityAt: reviewedAt } = run.evidence[0]!.line.mark;
-        const identityAt = at ? (await touch(at)).identityAt : reviewedAt;
-        const path = at ? pathOf(at) : reviewedPath;
-        const isCleared = clear(wanted.fileId, file, chosenOf(run, wanted), {
-          markedAt: revs.head,
-          context,
-          ...(path === undefined ? {} : { path }),
-          // No name observation: an item says nothing of the file's name or mode.
-          ...(identityAt ? { identityAt } : {}),
-        });
-        if (!isCleared || cleared.place) continue;
+        if (!(await clearItem(found, wanted, at)) || cleared.place) continue;
+        const { file, run } = found;
         const { placements } = run.item;
         const place = placements.find((p) => p.key === wanted.at) ?? placements[0];
         const row = at ? destinationOf(place?.above ?? null, file.lineCount) : null;
+        const path = at ? pathOf(at) : run.evidence[0]!.line.mark.path;
         cleared.place = {
           location: {
             scope: HEAD_SCOPE,
@@ -1379,6 +1465,28 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
             ? { lineBlob: row.side === "RIGHT" ? file.H : (at.oldBlob ?? store.ABSENT_BLOB) }
             : {}),
         };
+      }
+    }
+    // The old place of moved code goes with the write that finishes the new one, unless the write
+    // names it as a removal too.
+    const finished = await finishedMoves(lineDraft);
+    if (finished.length > 0) {
+      const ids = new Set(finished.map(({ fileId }) => fileId));
+      const find = await itemsOver(lineDraft, ids);
+      const listed = listedOf(ids);
+      for (const wanted of finished) {
+        if (wantedItems.some(({ fileId, id }) => fileId === wanted.fileId && id === wanted.id)) {
+          continue;
+        }
+        const found = find(wanted);
+        if (!found) continue;
+        const lines = chosenOf(found.run, wanted).picked.length;
+        if (!checked.has(wanted.fileId)) {
+          await clearItem(found, wanted, listed.get(wanted.fileId));
+        }
+        // Either way they were counted as removed, and are here only as moved.
+        cleared.removedLines -= lines;
+        cleared.movedLines += lines;
       }
     }
     if (added.length > 0) draft.marks = [...draft.marks, ...added];
@@ -1431,6 +1539,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       before,
       removedLines: cleared.removedLines,
       restoredLines: cleared.lookedAt,
+      movedLines: cleared.movedLines,
       preparedIdentities: await (async () => {
         const map: Record<string, string> = {};
         const writtenScopeKey = marks.scopeKeyOf(scope);
@@ -1664,6 +1773,7 @@ const answerReviewWrite = async (
           blocked: [...blocked],
           removedLines: prepared.removedLines,
           restoredLines: prepared.restoredLines,
+          movedLines: prepared.movedLines,
           identities,
           mode,
         },
