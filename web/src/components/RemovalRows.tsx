@@ -480,19 +480,20 @@ export const RemovedLineActions = ({
   const parsed = parseRemovalKey(rowKey);
   const line = parsed?.kind === "line" ? parsed : null;
   const spot = line && spotOfKey(placed, rowKey);
-  const item = spot?.removals.find((removal) => removal.item.id === line?.id)?.item;
+  const removal = spot?.removals.find(({ item: { id } }) => id === line?.id);
+  const item = removal?.item;
   const isSelected = useUi(
     ({ lineSelection }) =>
       line !== null && item !== undefined && inRemovedSelection(lineSelection, item, line.line),
   );
-  if (!line || !spot || !item) return null;
+  if (!line || !spot || !removal || !item) return null;
   if (item.done.some(([start, end]) => start <= line.line && line.line <= end)) return null;
   const mark = (from: number, to: number): void => {
     clearLineSelection();
     // A refusal has said why already (`batchSetMarks`).
     void setRemovedLinesReviewed(
       path,
-      { fileId: spot.fileId, item },
+      { fileId: spot.fileId, item, place: removal.place.key },
       { start: Math.min(from, to), end: Math.max(from, to) },
       panelId,
       rowRevs ?? undefined,

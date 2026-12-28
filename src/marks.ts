@@ -46,7 +46,7 @@ export interface MarksCaches {
   blobLineMapCache: PartitionedCache<
     Session,
     string,
-    { result: LineMapPayload; historyGeneration: number; generation?: number }
+    { result: git.BlobLineMap; historyGeneration: number; generation?: number }
   >;
   diffAttrForcesTextCache: PartitionedCache<Session, string, boolean>;
   scopeDiffCache: PartitionedCache<Session, string, DiffFileInput[]>;
@@ -68,7 +68,7 @@ const marksCachesOf = createWeakOwnerMemo<DisposerScope, MarksCaches>((scope) =>
   blobLineMapCache: createPartitionedCache<
     Session,
     string,
-    { result: LineMapPayload; historyGeneration: number; generation?: number }
+    { result: git.BlobLineMap; historyGeneration: number; generation?: number }
   >(
     {
       name: "marks-blob-line-map",
@@ -360,7 +360,7 @@ export const unmappedIntervals = (
 
 /** Line maps git is still computing, per key: concurrent readers share one call. */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: line map in-flight map
-const inFlightLineMaps = new WeakMap<Session, Map<string, Promise<LineMapPayload>>>();
+const inFlightLineMaps = new WeakMap<Session, Map<string, Promise<git.BlobLineMap>>>();
 /** `check-attr` lookups git is still answering, per path. */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: check-attr in-flight map
 const inFlightAttrs = new WeakMap<Session, Map<string, Promise<boolean>>>();
@@ -403,7 +403,7 @@ export const peekBlobLineMap = (
   fromBlob: string,
   toBlob: string,
   path?: string,
-): LineMapPayload | undefined => {
+): git.BlobLineMap | undefined => {
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
   const scope = session.owner.scope;
@@ -426,7 +426,7 @@ export const getBlobLineMap = async (
   toBlob: string,
   path?: string,
   customLineMap?: (from: string, to: string) => LineMapPayload,
-): Promise<LineMapPayload> => {
+): Promise<git.BlobLineMap> => {
   if (customLineMap) return customLineMap(fromBlob, toBlob);
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
@@ -448,14 +448,14 @@ export const getBlobLineMap = async (
 
   let inFlight = inFlightLineMaps.get(session);
   if (!inFlight) {
-    inFlight = new Map<string, Promise<LineMapPayload>>();
+    inFlight = new Map<string, Promise<git.BlobLineMap>>();
     inFlightLineMaps.set(session, inFlight);
   }
   const inFlightKey = `${gen}\x1f${fromBlob}\x1f${toBlob}\x1f${p}`;
   const pending = inFlight.get(inFlightKey);
   if (pending) return pending;
 
-  let promise: Promise<LineMapPayload>;
+  let promise: Promise<git.BlobLineMap>;
   promise = (async () => {
     const forcedText = path ? await checkAttrForcesText(session, path) : false;
     const result = await git.lineMapBlobs(fromBlob, toBlob, session.dir, forcedText);

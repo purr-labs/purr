@@ -4879,6 +4879,7 @@ export const batchSetMarks = async (
   }
   const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
   if (!session) return undefined;
+  const from = useUi.getState();
   // A write names its own scope when it is not the view's: a changed-since-review snippet writes in `since:<oid>` from All changes.
   const scope = options?.scope ?? useUi.getState().scope ?? "head";
 
@@ -4992,10 +4993,18 @@ export const batchSetMarks = async (
           // Sent again only to the PR it was written to, while it is the one on screen.
           again: () => (isActive(pr) ? batchSetMarks(changes, options) : Promise.resolve()),
           // Lines are drawn again as they are now; an item that is back would look unticked by itself.
-          refused: (refusal) =>
-            options?.items && refusal.code === "stale_revisions"
-              ? toast(ITEMS_CHANGED_TEXT)
-              : markFailed(refusal),
+          refused: (refusal) => {
+            if (!options?.items || refusal.code !== "stale_revisions") {
+              markFailed(refusal);
+              return;
+            }
+            const { path, focusLine } = useUi.getState();
+            // Where they went since is theirs still.
+            if (path !== null && path === from.path && focusLine === from.focusLine) {
+              loseFocusIn(path);
+            }
+            toast(ITEMS_CHANGED_TEXT);
+          },
         });
       }
     },
@@ -5184,14 +5193,23 @@ const refuseLostPlace = (path: string): void => {
   toastLostPlace();
 };
 
+/** Whether `model` shows `removal` at `place` still, with the same lines. */
+const showsRemoval = (
+  { removals }: ReviewModel,
+  { removal, place }: { removal: RemovalRef; place: string },
+): boolean =>
+  spotOfKey(removals ?? NO_REMOVALS, removedLineKey(removal.id, place, 1))?.removals.some(
+    ({ item }) => isSameRemoval(item, removal),
+  ) ?? false;
+
 /**
  * Reviews lines `from` to `to` of a removal in `path`'s displayed table. `item` is the removal as
- * its rows showed it: the server refuses the write if its lines are others by now. `pinned` as in
+ * its rows showed it at `place`: refused if it has other lines by now. `pinned` as in
  * `setRangeReviewed`.
  */
 export const setRemovedLinesReviewed = async (
   path: string,
-  { fileId, item }: { fileId: string; item: RemovalItem },
+  { fileId, item, place }: { fileId: string; item: RemovalItem; place: string },
   { start, end }: WriteBounds,
   panelId?: string,
   pinned?: { left: string; right: string },
@@ -5199,7 +5217,9 @@ export const setRemovedLinesReviewed = async (
   flushActiveDrafts();
   const model = displayedModel(panelId, path);
   if (!model) return;
-  if (!isPinnedTo(model, pinned)) return refuseLostPlace(path);
+  if (!isPinnedTo(model, pinned) || !showsRemoval(model, { removal: item, place })) {
+    return refuseLostPlace(path);
+  }
   await writeOn(model, [], partWrites(fileId, item, start, end));
 };
 
@@ -5215,16 +5235,11 @@ export const selectRemovedRange = (
   pinned?: { left: string; right: string },
 ): void => {
   const model = displayedModel(panelId, path);
-  const key = removedLineKey(removal.id, place, head);
-  const spot = model && spotOfKey(model.removals ?? NO_REMOVALS, key);
-  if (
-    !model ||
-    !isPinnedTo(model, pinned) ||
-    !spot?.removals.some(({ item }) => isSameRemoval(item, removal))
-  ) {
+  if (!model || !isPinnedTo(model, pinned) || !showsRemoval(model, { removal, place })) {
     refuseLostPlace(path);
     return;
   }
+  const key = removedLineKey(removal.id, place, head);
   selectRemovedLine(path, { key, removal, line: head }, line, panelId);
 };
 
@@ -5325,7 +5340,10 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
     clearLineSelection();
     for (const { fileId, removals: shown } of allSpots(removals)) {
       const found = shown.find(({ item }) => isSameRemoval(lineSelection.removal, item));
-      if (found) return setRemovedLinesReviewed(path, { fileId, item: found.item }, { start, end });
+      if (found) {
+        const { item, place } = found;
+        return setRemovedLinesReviewed(path, { fileId, item, place: place.key }, { start, end });
+      }
     }
     toastLostPlace();
     return;

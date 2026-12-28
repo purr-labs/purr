@@ -2941,6 +2941,11 @@ const lineMapFromBlobDiff = (text: string, forcedText: boolean): LineMapPayload 
  * closed on any remaining "no hunks" output rather than mapping every line to
  * itself.
  */
+/** A line map of two blobs, which says when it is `absent` because git gave no answer. */
+export interface BlobLineMap extends LineMapPayload {
+  unread?: true;
+}
+
 /**
  * How lines between two blobs correspond to each other: identical blobs
  * (`same`), a side with no such file (`absent`), or `-U0` changed regions (`mapped`).
@@ -2950,11 +2955,11 @@ export const lineMapBlobs = async (
   toBlob: string,
   dir?: string,
   forcedText = false,
-): Promise<LineMapPayload> => {
+): Promise<BlobLineMap> => {
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
-  const text =
-    (await gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)))) ?? "";
+  const text = await gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)));
+  if (text === null) return { status: "absent", hunks: [], unread: true };
   return lineMapFromBlobDiff(text, forcedText);
 };
 

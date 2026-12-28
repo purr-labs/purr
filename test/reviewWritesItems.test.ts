@@ -215,11 +215,14 @@ void test("unmarking a hunk writes nothing while git cannot read what was remove
   for (const [fail, name] of [
     [flakyBlobRead, "a version"],
     [flakyLineMap, "how two versions differ"],
+    // Git looks for a NUL in the first 8,000 bytes only: this is text to it.
+    [flakyLineMap, "how two versions differ far down"],
   ] as const) {
+    const far = name.endsWith("far down") ? [`${"x".repeat(9000)}\0`] : [];
     const { pr, s } = await pushed(t, `untick-${String(name.length)}`, {
-      base: text("1", "2"),
-      reviewed: text("1", "gone", "2"),
-      head: text("1", "new", "2"),
+      base: text("1", "2", ...far),
+      reviewed: text("1", "gone", "2", ...far),
+      head: text("1", "new", "2", ...far),
     });
     const shown = await shownOf(s);
     await write(s, [named(shown)], {

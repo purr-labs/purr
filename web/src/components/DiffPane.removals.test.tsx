@@ -1383,6 +1383,12 @@ describe("ticking", () => {
       else await frames(6);
     };
     const drag = (from: number, to: number): Promise<void> => pressAndRelease(gutter(from), to);
+    /** The ✓ of `line`, which a pointer over it shows. */
+    const tickOf = async (line: number): Promise<HTMLElement> => {
+      fireEvent.pointerOver(gutter(line));
+      await frames(2);
+      return within(gutter(line)).getByRole("button");
+    };
     /** The signal read again under the same revisions, with other lines in the removal. */
     const regroup = async (): Promise<void> => {
       act(() => {
@@ -1436,17 +1442,12 @@ describe("ticking", () => {
     });
 
     describe("the line's ✓", () => {
-      const check = async (line: number): Promise<HTMLElement> => {
-        fireEvent.pointerOver(gutter(line));
-        await frames(2);
-        return within(gutter(line)).getByRole("button");
-      };
       const press = async (line: number, to = line): Promise<void> => {
-        await pressAndRelease(await check(line), to);
+        await pressAndRelease(await tickOf(line), to);
       };
 
       it("reviews that line, which a one-line removal has too", async () => {
-        expect((await check(4)).getAttribute("aria-label")).toBe("Mark line reviewed");
+        expect((await tickOf(4)).getAttribute("aria-label")).toBe("Mark line reviewed");
         await press(4);
         expect(writes).toHaveLength(1);
         expect(writes[0]!.body.items).toEqual([tick("ten", { done: [[1, 2]], lines: [[4, 4]] })]);
@@ -1462,7 +1463,7 @@ describe("ticking", () => {
 
       it("reviews the lines selected around it", async () => {
         await drag(3, 5);
-        expect((await check(4)).getAttribute("aria-label")).toBe("Mark selected lines reviewed");
+        expect((await tickOf(4)).getAttribute("aria-label")).toBe("Mark selected lines reviewed");
         await press(4);
         expect(writes[0]!.body.items).toEqual([tick("ten", { done: [[1, 2]], lines: [[3, 5]] })]);
         expect(selected()).toEqual([]);
@@ -1544,6 +1545,32 @@ describe("ticking", () => {
       await shortcut();
       expect(writes).toEqual([]);
       expect(useUi.getState().toast?.message).toBe(LOST);
+    });
+
+    it("nor does a tick that ends so: nothing is sent, and nothing else is what the reader means", async () => {
+      act(() => focusOn("RIGHT", 15, PATH));
+      fireEvent.pointerDown(await tickOf(4), { button: 0, pointerId: 1 });
+      document.elementFromPoint = () => gutter(6);
+      fireEvent.pointerMove(window, { pointerId: 1 });
+      await regroup();
+      fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
+      await frames(2);
+      expect(writes).toEqual([]);
+      await shortcut();
+      expect(writes).toEqual([]);
+      expect(useUi.getState().toast?.message).toBe(LOST);
+    });
+
+    it("a tick the server refuses as stale leaves the reader on nothing, unless they went on", async () => {
+      for (const wentOn of [false, true]) {
+        act(() => focusOn("RIGHT", 15, PATH));
+        await pressAndRelease(await tickOf(4), 4);
+        const write = writes.at(-1)!;
+        if (wentOn) act(() => focusOn("RIGHT", 16, PATH));
+        await act(async () => write.refuse("stale_revisions"));
+        await frames(4);
+        expect(useUi.getState().focusLine).toBe(wentOn ? "RIGHT:16" : null);
+      }
     });
 
     it("lines selected before it got others are not marked: they may be different ones", async () => {

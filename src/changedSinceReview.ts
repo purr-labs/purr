@@ -79,8 +79,8 @@ const NONE: ChangedSinceReview = { entries: [], outstanding: new Map(), renamed:
 interface Computed {
   signal: ChangedSinceReview;
   complete: boolean;
-  /** Pairs of versions git gave no line map for: it could not, or one of them is not text. */
-  unmapped: readonly [from: string, to: string][];
+  /** Whether git gave every line map asked for. */
+  allMapped: boolean;
   /** Per incarnation asked for (`only`), its items, the reviewed ones included, and its blob at head. */
   runs: Map<string, FileRuns>;
 }
@@ -88,7 +88,7 @@ interface Computed {
 const NOTHING_FOUND: Computed = {
   signal: NONE,
   complete: true,
-  unmapped: [],
+  allMapped: true,
   runs: new Map(),
 };
 
@@ -716,10 +716,10 @@ const compute = async (
   const attrPath = (id: string): string | undefined =>
     nowPath.get(id) ?? byId.get(id)?.find((m) => m.path)?.path;
 
-  const lm = (from: string, to: string, path: string | undefined): Promise<LineMapPayload> =>
+  const lm = (from: string, to: string, path: string | undefined): Promise<git.BlobLineMap> =>
     getBlobLineMap(session, from, to, path);
   /** `lm` when the session already holds the map: the hot loops below read this first. */
-  const lmNow = (from: string, to: string, path: string | undefined): LineMapPayload | undefined =>
+  const lmNow = (from: string, to: string, path: string | undefined): git.BlobLineMap | undefined =>
     peekBlobLineMap(session, from, to, path);
 
   /**
@@ -729,34 +729,32 @@ const compute = async (
   const lineMaps = (
     path: string | undefined,
   ): {
-    now: (from: string, to: string) => LineMapPayload | undefined;
-    get: (from: string, to: string) => Promise<LineMapPayload>;
+    now: (from: string, to: string) => git.BlobLineMap | undefined;
+    get: (from: string, to: string) => Promise<git.BlobLineMap>;
   } => {
-    const cache = new Map<string, Map<string, LineMapPayload>>();
-    const insert = (from: string, to: string, map: LineMapPayload): LineMapPayload => {
+    const cache = new Map<string, Map<string, git.BlobLineMap>>();
+    const insert = (from: string, to: string, map: git.BlobLineMap): git.BlobLineMap => {
       let byFrom = cache.get(from);
       if (!byFrom) {
         byFrom = new Map();
         cache.set(from, byFrom);
       }
       byFrom.set(to, map);
-      if (map.status === "absent" && from !== ABSENT_BLOB && to !== ABSENT_BLOB) {
-        unmapped.push([from, to]);
-      }
+      if (map.unread) allMapped = false;
       return map;
     };
-    const now = (from: string, to: string): LineMapPayload | undefined => {
+    const now = (from: string, to: string): git.BlobLineMap | undefined => {
       const hit = cache.get(from)?.get(to);
       if (hit) return hit;
       const held = lmNow(from, to, path);
       return held ? insert(from, to, held) : undefined;
     };
-    const get = async (from: string, to: string): Promise<LineMapPayload> =>
+    const get = async (from: string, to: string): Promise<git.BlobLineMap> =>
       now(from, to) ?? insert(from, to, await lm(from, to, path));
     return { now, get };
   };
 
-  const unmapped: [string, string][] = [];
+  let allMapped = true;
   const lineCache = changedSinceReviewCachesOf(review.sessionScopeOf(session)).blobLinesCache;
   const failed = new Set<string>();
   /** A blob's lines, or null when git cannot read it. */
@@ -1590,7 +1588,7 @@ const compute = async (
       renamed: new Set(),
     },
     complete,
-    unmapped,
+    allMapped,
     runs: runsById,
   };
 };
@@ -1622,13 +1620,7 @@ export const allRemovalsOf = async (
 ): Promise<Map<string, FileRuns> | null> => {
   if (ids.size === 0) return new Map();
   const computed = await compute(session, marks, ids);
-  if (!computed?.complete) return null;
-  const isText = async (blob: string): Promise<boolean> =>
-    !(await git.blobContentOrNull(blob, session.dir))?.includes("\0");
-  for (const [from, to] of computed.unmapped) {
-    if ((await isText(from)) && (await isText(to))) return null;
-  }
-  return computed.runs;
+  return computed?.complete && computed.allMapped ? computed.runs : null;
 };
 
 /** Where a removed item's lines are read: a run of a blob, and a commit and path that hold it. */
