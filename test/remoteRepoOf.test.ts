@@ -64,6 +64,18 @@ const cases: [url: string, host: string, expected: string | null][] = [
   ["nas:/srv/git/github.com/octo/smoke.git", "github.com", null],
   ["evil.example:/github.com/octo/smoke", "github.com", null],
   ["ssh://git@evil.example/github.com/octo/smoke.git", "github.com", null],
+  // Every scheme git itself fetches with, and no other: what an unknown one reaches is not known.
+  ["http://github.com/octo/smoke.git", "github.com", "octo/smoke"],
+  ["git://github.com/octo/smoke.git", "github.com", "octo/smoke"],
+  ["ftp://ghe.example/octo/smoke.git", "ghe.example", "octo/smoke"],
+  ["ftps://ghe.example/octo/smoke.git", "ghe.example", "octo/smoke"],
+  ["git+ssh://git@github.com/octo/smoke.git", "github.com", "octo/smoke"],
+  ["ssh+git://git@github.com/octo/smoke.git", "github.com", "octo/smoke"],
+  ["evil://github.com/octo/smoke.git", "github.com", null],
+  ["git+https://github.com/octo/smoke.git", "github.com", null],
+  ["httpx://github.com/octo/smoke.git", "github.com", null],
+  ["ws://github.com/octo/smoke.git", "github.com", null],
+  ["codecommit::https://github.com/octo/smoke.git", "github.com", null],
   // A local mirror, laid out as host/owner/repo.
   ["/srv/github.com/octo/smoke.git", "github.com", "octo/smoke"],
   ["/srv/github.com/octo/smoke.git/", "github.com", "octo/smoke"],
@@ -100,6 +112,7 @@ const aliases: [url: string, resolved: string, asked: string[], expected: string
   ["git@work.github.com:octo/smoke.git", "work.github.com", ["work.github.com"], null],
   ["git@work.github.com:octo/smoke.git", "ghe.example", ["work.github.com"], null],
   ["git@github.com-work:octo/smoke.git", "github.com", [], null],
+  ["ssh+git://git@work.github.com/octo/smoke.git", "ghe.example", ["work.github.com"], null],
   // GitHub's ssh over the https port.
   [
     "ssh://git@ssh.github.com:443/octo/smoke.git",

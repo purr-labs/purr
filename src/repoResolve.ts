@@ -111,11 +111,32 @@ export const defaultSshHostOf = async (alias: string): Promise<string> => {
   }
 };
 
+/** The schemes git itself fetches with. What a remote helper makes of any other is not known. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: git's own URL schemes
+const GIT_SCHEMES: ReadonlySet<string> = new Set([
+  "https",
+  "http",
+  "ssh",
+  "git+ssh",
+  "ssh+git",
+  "git",
+  "ftp",
+  "ftps",
+  "file",
+]);
+
+/** Whether `url` is one git itself fetches: a path and ssh's short form have no scheme. */
+export const isGitUrl = (url: string): boolean => {
+  const scheme = /^([^:/]+):\/\//.exec(url)?.[1];
+  return scheme === undefined || GIT_SCHEMES.has(scheme.toLowerCase());
+};
+
 /**
  * Parses a remote URL or GH_REPO string into `{ host, owner, repo }`.
  * Reproduces git/url.go:27-56 and internal/ghrepo/repo.go:61-71.
  * Owner and repo preserve original case (find_refs_resolution.go:107),
- * while host is lowercased. Only ssh schemes translate via sshHostOf (cli/go-gh pkg/ssh/ssh.go:28).
+ * while host is lowercased. A URL of a scheme git does not fetch with (`isGitUrl`) names no
+ * repository, gh's own git+https aside. Only ssh schemes translate via sshHostOf (cli/go-gh pkg/ssh/ssh.go:28).
  */
 export const parseRepoUrl = async (
   rawUrl: string,
@@ -139,11 +160,12 @@ export const parseRepoUrl = async (
   } else if (urlStr.includes("://")) {
     // 2. Protocol URL: https://, ssh://, git://, git+ssh://, git+https://
     try {
-      if (urlStr.startsWith("git+ssh://")) {
+      if (/^(?:git\+ssh|ssh\+git):\/\//.test(urlStr)) {
         urlStr = "ssh://" + urlStr.slice("git+ssh://".length);
       } else if (urlStr.startsWith("git+https://")) {
         urlStr = "https://" + urlStr.slice("git+https://".length);
       }
+      if (!isGitUrl(urlStr)) return null;
       const parsed = new URL(urlStr);
       // Only ssh protocol goes through ssh alias translation (cli/go-gh pkg/ssh/ssh.go:28)
       isSsh = parsed.protocol === "ssh:";

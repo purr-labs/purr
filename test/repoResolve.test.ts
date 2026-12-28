@@ -984,6 +984,23 @@ void test("resolveBaseRepo: `:443` is no port, in GH_HOST, GH_REPO or a remote",
   );
 });
 
+void test("resolveBaseRepo: a remote of a scheme git does not fetch with names no repository", async (t) => {
+  const root = tmpDir(t, "purr-unknown-scheme-");
+  initGitRepo(root);
+  const add = (name: string, url: string) =>
+    execFileSync("git", ["-C", root, "remote", "add", name, url]);
+  const deps = {
+    git: defaultGitRunner,
+    env: {},
+    host: "github.com",
+    sshHostOf: async (alias: string) => alias,
+  };
+  add("upstream", "evil://github.com/acme/tool.git");
+  assert.equal(await resolveBaseRepo(deps, root), null);
+  add("origin", "https://github.com/acme/fork.git");
+  assert.deepEqual(await resolveBaseRepo(deps, root), { owner: "acme", repo: "fork" });
+});
+
 void test("repoResolve: a failed ssh -G is not remembered", async (t) => {
   const scope = createDisposerScope();
   t.after(() => scope.dispose());

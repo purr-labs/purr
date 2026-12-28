@@ -49,7 +49,7 @@ import {
 } from "./gitAuth.ts";
 import { createCache, createDisposerScope, type Cache, type DisposerScope } from "./cache.ts";
 import { cacheDir } from "./hostStorage.ts";
-import { defaultSshHostOf, parseRepoUrl } from "./repoResolve.ts";
+import { defaultSshHostOf, isGitUrl, parseRepoUrl } from "./repoResolve.ts";
 import { canonicalPath } from "./canonicalPath.ts";
 import { isInsideLocalNamespace } from "./providers/local/namespace.ts";
 
@@ -1004,6 +1004,7 @@ const repoOnHost = async (
       segment !== undefined && segment === segment.toLowerCase() && isSameServer(segment, wanted);
     return named && owner && repo ? `${owner}/${repo}` : null;
   }
+  if (!isGitUrl(url)) return null;
   let overSsh = false;
   const parsed = await parseRepoUrl(
     // ssh's `host:/owner/repo` is `host:owner/repo`, spelled from the root.
