@@ -10,7 +10,7 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -21,7 +21,9 @@ import { fetchPullRequest, isShallowRepository } from "../src/git.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { sizeOfDir } from "../src/storage.ts";
+import { withEnv } from "./helpers/env.ts";
 import {
+  initEmptyClone,
   initShallowClone,
   makeScratchRemote,
   scratchGit,
@@ -163,6 +165,7 @@ void test("a record whose first read failed is not kept: the next call reads aga
 for (const stop of ["cancel", "stopAll"] as const) {
   void test(`an ensure still reading when ${stop} runs never starts a job after it`, async (t) => {
     const dir = tmpDir(t, "purr-deepen-pending-");
+    initEmptyClone(dir, "o/r");
     const read: { entered: () => void; release: (n: number) => void } = {
       entered: () => {},
       release: () => {},
@@ -641,6 +644,7 @@ void test("a completed job reports `full` at once, even with a long read cache",
 
 void test("deepen runs while unconfirmed", async (t) => {
   const deepenDir = tmpDir(t, "purr-deepen-unconfirmed-");
+  initEmptyClone(deepenDir, "octo/smoke");
   // A gh install from before identities: signed in, its source not yet confirmed.
   const gh = fakeGitHub(t, { legacyAuto: true });
   await gh.account.ready;
@@ -669,4 +673,88 @@ void test("deepen runs while unconfirmed", async (t) => {
     await new Promise((r) => setTimeout(r, 10));
   }
   assert.ok(spawned > 0, "reading a clone deeper is a read: it does not wait for confirmation");
+});
+
+/** Runs a whole download of `dir`, the scratch repository answering for `github`; what it named. */
+const downloaded = async (
+  fixture: ScratchRemote,
+  dir: string,
+  repo: string,
+  github: string,
+): Promise<{ state: string; error: string | null; targets: string[] }> => {
+  const targets = new Set<string>();
+  const deepener = newDeepener({
+    commitsTotal: () => Promise.resolve(41),
+    spawn: (args, onStderr) => {
+      targets.add(args.at(-2) ?? "");
+      return realSpawn(
+        args.map((arg) => (arg === github ? fixture.originDir : arg)),
+        onStderr,
+      );
+    },
+  });
+  await deepener.ensure(dir, repo, { consented: true });
+  await until(() => deepener.activeDirs().size === 0, "the job ends");
+  const { state, error } = await deepener.state(dir, repo);
+  return { state, error, targets: [...targets] };
+};
+
+void test("a clone purr made of a github.com repository downloads its history, behind a mirror too", async (t) => {
+  for (const mirrored of [false, true]) {
+    const { fixture, dir, repo } = await shallowFixture(t, "deepen-origin");
+    const origin = `https://github.com/${repo}.git`;
+    scratchGit(dir, "config", "remote.origin.url", origin);
+    const config = join(fixture.originDir, "..", "gitconfig");
+    writeFileSync(
+      config,
+      mirrored ? '[url "https://git-cache.example/"]\n\tinsteadOf = https://github.com/\n' : "",
+    );
+    withEnv(t, { GIT_CONFIG_GLOBAL: config });
+    assert.deepEqual(await downloaded(fixture, dir, repo, origin), {
+      state: "full",
+      error: null,
+      targets: [origin],
+    });
+  }
+});
+
+void test("a clone made before its repository was renamed downloads from the name its origin has", async (t) => {
+  const { fixture, dir } = await shallowFixture(t, "deepen-renamed");
+  const origin = "https://github.com/octo/old-name.git";
+  scratchGit(dir, "config", "remote.origin.url", origin);
+  assert.deepEqual(await downloaded(fixture, dir, "octo/new-name", origin), {
+    state: "full",
+    error: null,
+    targets: [origin],
+  });
+});
+
+void test("a clone whose origin is a path downloads from it, whatever the path is", async (t) => {
+  const { fixture, dir, repo } = await shallowFixture(t, "deepen-path");
+  const elsewhere = join(fixture.originDir, "..", "elsewhere");
+  symlinkSync(fixture.originDir, elsewhere);
+  scratchGit(dir, "config", "remote.origin.url", elsewhere);
+  assert.deepEqual(await downloaded(fixture, dir, repo, ""), {
+    state: "full",
+    error: null,
+    targets: ["origin"],
+  });
+});
+
+void test("a clone whose origin is no repository of the host downloads nothing, and says so", async (t) => {
+  const { fixture, dir, repo } = await shallowFixture(t, "deepen-other-origin");
+  for (const origin of [`https://ghe.example/${repo}.git`, "https://github.com/", null]) {
+    if (origin === null) scratchGit(dir, "remote", "remove", "origin");
+    else scratchGit(dir, "config", "remote.origin.url", origin);
+    assert.deepEqual(
+      await downloaded(fixture, dir, repo, ""),
+      {
+        state: "failed",
+        error:
+          "Couldn't download the full history — the clone's origin is no repository of github.com. Retry.",
+        targets: [],
+      },
+      String(origin),
+    );
+  }
 });

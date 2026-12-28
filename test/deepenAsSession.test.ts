@@ -18,7 +18,7 @@ import { sessionIdentitiesOf, startServer } from "../src/server.ts";
 import { savePolicy } from "../src/storage.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { withEnv } from "./helpers/env.ts";
-import { addSecondPr, makeScratchRemote, prJson } from "./helpers/scratchRemote.ts";
+import { addSecondPr, initEmptyClone, makeScratchRemote, prJson } from "./helpers/scratchRemote.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
@@ -188,9 +188,9 @@ void test("a deepen job reads and fetches through the client its ensure named", 
   const gh = fakeGitHub(t, { others: [hubot] });
   const hubotCtx = gh.identities.contextFor(asHubot);
   await hubotCtx.account.ready;
-  // A bare clone with no origin: the step fetches from GitHub over https, with a token.
+  // The step fetches from GitHub over https, with a token.
   const dir = `${tmpDir(t, "purr-deepen-job-client-")}/clone.git`;
-  execFileSync("git", ["init", "-q", "--bare", dir]);
+  initEmptyClone(dir, "octo/smoke");
   const tokens: (string | undefined)[] = [];
   const deepener = createDeepener({
     github: gh.github,
@@ -263,7 +263,7 @@ void test("a removed identity's deepen job is released, and the next deepen recl
   assert.equal((await fetch(`${s.pr2}/session`)).status, 200);
   const dir = cloneDirFor({ host: "github.com", owner: "octo", repo: "smoke" });
   mkdirSync(dirname(dir), { recursive: true });
-  execFileSync("git", ["init", "-q", "--bare", dir]);
+  initEmptyClone(dir, "octo/smoke");
   const clonePath = `${new URL(s.pr2).origin}/api/storage/clone/octo/smoke`;
 
   // hubot's token is refused: the job started for its session waits for it to be writable.

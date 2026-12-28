@@ -777,7 +777,13 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
 
         if (!isLocalPathRemote) {
           const host = account.host().host;
-          const repo = (await git.remoteRepoOf(dir, host)) ?? job.repo;
+          // What the origin names, which for a renamed repository is its old name. Never the name
+          // asked for in its stead: a fetch rewrites the clone's branches.
+          const repo = await git.remoteRepoOf(dir, host);
+          if (!repo) {
+            const stderr = `the clone's origin is no repository of ${host}`;
+            return { status: 1, signal: null, stderr, after: null };
+          }
           const canonicalUrl = canonicalHttpsUrl(host, repo);
           const configPath = await purrGitConfig({
             git: git.defaultGitRunner,

@@ -14,6 +14,7 @@ import { addEntry, loadOutbox, resetReplayForTests } from "../src/outbox.ts";
 import { createConnectivity, resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { initEmptyClone } from "./helpers/scratchRemote.ts";
 import { viewedTarget } from "./helpers/viewedTarget.ts";
 
 const useTempStateDir = (t: TestContext): string => {
@@ -76,6 +77,7 @@ void test("signed-out → pollers issue no requests", async () => {
 
 void test("unverified → reads run, writes wait", async (t) => {
   const deepenDir = tmpDir(t, "purr-deepen-dir-");
+  initEmptyClone(deepenDir, "octo/smoke");
   let resolveViewer!: (v: { id: string; login: string }) => void;
   const viewerPromise = new Promise<{ id: string; login: string }>((r) => {
     resolveViewer = r;
@@ -323,6 +325,7 @@ void test("viewedSync.drive drops intent when switched to a different principal 
 
 void test("deepen waits while signed out (no anonymous fetch); resumes on sign-in", async (t) => {
   const deepenDir = tmpDir(t, "purr-deepen-signed-out-");
+  initEmptyClone(deepenDir, "octo/smoke");
   let activeToken: string | null = null;
   const activeViewer = { id: "U_signed_in", login: "signed_in_user" };
   let currentTime = 1_000_000;
