@@ -2274,6 +2274,12 @@ export const createEngine = async (
   if (explicitIdentities && explicitIdentities.default.account !== account) {
     throw new Error("identity contexts must be built over the server's account");
   }
+  // Else one host's PR would be read from the other's, under this one's name.
+  for (const client of [unadmittedRootGithub, explicitIdentities?.default.github]) {
+    if (client && client.account !== account) {
+      throw new Error(`the engine of ${host}: its client must read as its own account`);
+    }
+  }
   /** What lives as long as the engine: disposed by its `close`, never by the server's own scope. */
   const engineScope = createDisposerScope();
   if (unadmittedRootGithub.scope) {

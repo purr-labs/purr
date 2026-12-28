@@ -14,6 +14,7 @@ import {
 import { createDisposerScope } from "../src/cache.ts";
 import { createDeepener } from "../src/deepen.ts";
 import type { EngineOptions } from "../src/engine.ts";
+import { createIdentityContexts } from "../src/identityContexts.ts";
 import { GitHubApiError, GitHubNetworkError } from "../src/githubErrors.ts";
 import {
   identitiesOf,
@@ -363,6 +364,41 @@ void test("two engines with one downloader between them are refused at startup",
     (options) => ({ ...options, deepen }),
   );
   await assert.rejects(startServerWith({ port: 0, open: false, engines }), /downloads/);
+});
+
+void test("an engine is refused a client that reads as another account than its own", async (t) => {
+  ownDirectories(t);
+  const [one, other] = [engineOn(t, DOTCOM, []), engineOn(t, GHE, [])];
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
+  t.after(() => storage.dispose());
+  const addUser = t.mock.method(storage, "addUser").mock;
+  const { identities: _, ...plain } = one.options;
+  const crossed: [string, EngineOptions][] = [
+    ["its account", { ...plain, github: other.gh.github }],
+    [
+      "its default identity's",
+      {
+        ...one.options,
+        identities: createIdentityContexts({
+          default: {
+            account: one.gh.account,
+            github: other.gh.github,
+            scope: createDisposerScope(),
+          },
+        }),
+      },
+    ],
+  ];
+  for (const [what, options] of crossed) {
+    // oxlint-disable-next-line no-await-in-loop -- one server at a time
+    await assert.rejects(
+      startServerWith({ port: 0, open: false, storage, engines: [options] }),
+      /client must read as its own account/,
+      what,
+    );
+  }
+  assert.equal(addUser.callCount(), 0, "refused before it takes part in anything");
+  assert.deepEqual([...one.gh.requests(), ...other.gh.requests()], []);
 });
 
 void test("where one engine cannot be made, none is left running", async (t) => {
