@@ -5,7 +5,7 @@
 import type { PrActivityPayload, PrIdentitiesPayload, WhitespaceMode } from "@purr/api-types";
 import type { PrRef } from "@purr/github-refs";
 import type { UsageIdentity } from "@purr/usage-wire";
-import { normalizeHost } from "./account/hostProfile.ts";
+import { isSameServer, normalizeHost } from "./account/hostProfile.ts";
 import type { PrTextHost } from "./prResolve.ts";
 import type { ChangeDescription, ChangeId, GitHubChangeId } from "./providers/dispatch.ts";
 import type { LocalChanges } from "./localChanges.ts";
@@ -62,11 +62,17 @@ export interface HostRegistry<T extends HostAnswers = HostAnswers> {
   only(): T | undefined;
 }
 
-/** The names of the hosts one server serves, normalized. A host named twice is refused. */
+/**
+ * The names of the hosts one server serves, normalized. One named twice is refused, in two
+ * spellings too: a URL on it would be either's.
+ */
 export const servedHosts = (names: readonly string[]): ReadonlySet<string> => {
   const served = new Set<string>();
   for (const name of names.map(normalizeHost)) {
-    if (served.has(name)) throw new Error(`${name} is served twice`);
+    const same = [...served].find((other) => isSameServer(name, other));
+    if (same !== undefined) {
+      throw new Error(`${name} is served twice${same === name ? "" : `, once as ${same}`}`);
+    }
     served.add(name);
   }
   if (served.size === 0) throw new Error("no host is served");

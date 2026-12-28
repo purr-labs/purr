@@ -35,6 +35,18 @@ const cases: [url: string, host: string, expected: string | null][] = [
   ["https://ghe.example/octo/smoke.git", "github.com", null],
   ["https://ghe.example:8443/octo/smoke.git", "ghe.example:8443", "octo/smoke"],
   ["https://ghe.example:8443/octo/smoke.git", "ghe.example", null],
+  // `:443` is no port, on either side: one server, however the account or the remote spells it.
+  ["https://ghe.example/octo/smoke.git", "ghe.example:443", "octo/smoke"],
+  ["https://ghe.example:443/octo/smoke.git", "ghe.example", "octo/smoke"],
+  ["https://ghe.example:443/octo/smoke.git", "ghe.example:443", "octo/smoke"],
+  ["https://ghe.example/octo/smoke.git", "ghe.example:8443", null],
+  ["https://ghe.example:8443/octo/smoke.git", "ghe.example:443", null],
+  ["https://github.com:443/octo/smoke.git", "github.com", "octo/smoke"],
+  ["git@ghe.example:octo/smoke.git", "ghe.example:443", "octo/smoke"],
+  ["git@ghe.example:octo/smoke.git", "ghe.example:8443", null],
+  ["/srv/ghe.example/octo/smoke.git", "ghe.example:443", "octo/smoke"],
+  ["/srv/ghe.example:443/octo/smoke.git", "ghe.example", "octo/smoke"],
+  ["/srv/www.github.com/octo/smoke.git", "github.com", null],
   // The host as one of the path's segments is not the remote's host.
   ["https://ghe.example/github.com/octo/smoke.git", "github.com", null],
   ["git@notgithub.com:octo/smoke.git", "github.com", null],
@@ -106,9 +118,12 @@ for (const [url, resolved, asked, expected] of aliases) {
 }
 
 void test("the URL a cache clone is made with is its host's, and reads back as its repository", async (t) => {
-  const url = remoteUrlFor("octo/smoke", "ghe.example:8443");
-  assert.equal(url, "https://ghe.example:8443/octo/smoke.git");
-  assert.equal(await remoteRepoOf(cloneOf(t, url), "ghe.example:8443"), "octo/smoke");
+  for (const host of ["ghe.example:8443", "ghe.example:443", "ghe.example"]) {
+    const url = remoteUrlFor("octo/smoke", host);
+    assert.equal(url, `https://${host}/octo/smoke.git`);
+    // oxlint-disable-next-line no-await-in-loop -- one git at a time
+    assert.equal(await remoteRepoOf(cloneOf(t, url), host), "octo/smoke");
+  }
 });
 
 const rewrites: [what: string, origin: string, base: string, insteadOf: string][] = [

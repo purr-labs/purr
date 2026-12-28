@@ -955,6 +955,35 @@ void test("resolveBaseRepo: https origin with port matches GH_HOST with port", a
   assert.deepEqual(res, { owner: "origin-owner", repo: "origin-repo" });
 });
 
+void test("resolveBaseRepo: `:443` is no port, in GH_HOST, GH_REPO or a remote", async (t) => {
+  const root = tmpDir(t, "purr-default-port-");
+  initGitRepo(root);
+  const remote = (url: string) =>
+    execFileSync("git", ["-C", root, "config", "remote.origin.url", url]);
+  const resolve = (host: string, env: NodeJS.ProcessEnv = {}) =>
+    resolveBaseRepo({ git: defaultGitRunner, env, host, sshHostOf: async (alias) => alias }, root);
+  const found = { owner: "acme", repo: "tool" };
+
+  remote("https://ghe.example/acme/tool.git");
+  // Pushed elsewhere: the URL fetched from names it.
+  execFileSync("git", ["-C", root, "config", "remote.origin.pushurl", "https://push.example/a/b"]);
+  assert.deepEqual(await resolve("ghe.example:443"), found);
+  assert.equal(await resolve("ghe.example:8443"), null);
+  remote("https://ghe.example:443/acme/tool.git");
+  assert.deepEqual(await resolve("ghe.example"), found);
+  assert.deepEqual(await resolve("ghe.example:443"), found);
+
+  assert.deepEqual(
+    await resolve("ghe.example", { GH_REPO: "https://ghe.example:443/acme/tool" }),
+    found,
+  );
+  assert.deepEqual(await resolve("ghe.example:443", { GH_REPO: "ghe.example/acme/tool" }), found);
+  await assert.rejects(
+    resolve("ghe.example", { GH_REPO: "https://ghe.example:8443/acme/tool" }),
+    /GH_REPO/,
+  );
+});
+
 void test("repoResolve: a failed ssh -G is not remembered", async (t) => {
   const scope = createDisposerScope();
   t.after(() => scope.dispose());

@@ -552,25 +552,26 @@ void test("cacheCloneAt replaces real purr bare clone when remote is definitely 
 });
 
 void test("Enterprise round-trip: initCacheClone origin is recognized by remoteRepoOf and reused by cacheCloneAt", async (t) => {
-  const host = "ghe.example.com";
-  const cache = tmpDir(t, "purr-cache-ghe-");
-  const slotDir = join(cache, "repos", "myowner", "myrepo");
-  mkdirSync(join(cache, "repos", "myowner"), { recursive: true });
+  for (const host of ["ghe.example.com", "ghe.example.com:443", "ghe.example.com:8443"]) {
+    const cache = tmpDir(t, "purr-cache-ghe-");
+    const slotDir = join(cache, "repos", "myowner", "myrepo");
+    mkdirSync(join(cache, "repos", "myowner"), { recursive: true });
 
-  const { initCacheClone, remoteRepoOf, remoteUrlFor } = await import("../src/git.ts");
-  await initCacheClone("myowner/myrepo", slotDir, remoteUrlFor("myowner/myrepo", host));
+    const { initCacheClone, remoteRepoOf, remoteUrlFor } = await import("../src/git.ts");
+    await initCacheClone("myowner/myrepo", slotDir, remoteUrlFor("myowner/myrepo", host));
 
-  assert.equal(await remoteRepoOf(slotDir, host), "myowner/myrepo");
+    assert.equal(await remoteRepoOf(slotDir, host), "myowner/myrepo");
 
-  const deps = makeDeps({
-    exists: (dir) => existsSync(dir),
-    host,
-    remoteRepoOf,
-  });
+    const deps = makeDeps({
+      exists: (dir) => existsSync(dir),
+      host,
+      remoteRepoOf,
+    });
 
-  await cacheCloneAt(slotDir, { host, owner: "myowner", repo: "myrepo" }, deps);
-  assert.deepEqual(deps.removed, [], "slot must not be removed");
-  assert.deepEqual(deps.cloned, [], "slot must not be re-cloned");
+    await cacheCloneAt(slotDir, { host, owner: "myowner", repo: "myrepo" }, deps);
+    assert.deepEqual(deps.removed, [], "slot must not be removed");
+    assert.deepEqual(deps.cloned, [], "slot must not be re-cloned");
+  }
 });
 
 void test("a cache clone is reused when the reader's git config rewrites github.com to a caching mirror", async (t) => {

@@ -13,6 +13,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { urlHostOf } from "@purr/github-refs";
+import { isSameServer } from "./account/hostProfile.ts";
 import type { GitRunner } from "./git.ts";
 import { inDir } from "./git.ts";
 import type { GitHub } from "./github.ts";
@@ -266,7 +267,7 @@ export const resolveBaseRepo = async (
       throw new Error(`expected the "[HOST/]OWNER/REPO" format, got "${rawVal}"`);
     }
 
-    if (parsed.host.toLowerCase() !== deps.host.toLowerCase()) {
+    if (!isSameServer(parsed.host, deps.host)) {
       throw new Error(`GH_REPO host "${parsed.host}" does not match account host "${deps.host}"`);
     }
 
@@ -325,7 +326,7 @@ export const resolveBaseRepo = async (
     if (urls.fetchUrl) {
       const p = await parseRepoUrl(urls.fetchUrl, deps.sshHostOf, deps.host);
       if (p) {
-        if (p.host === deps.host.toLowerCase()) {
+        if (isSameServer(p.host, deps.host)) {
           parsed = p;
           usedUrl = urls.fetchUrl;
         } else {
@@ -337,7 +338,7 @@ export const resolveBaseRepo = async (
     if (!parsed && urls.pushUrl) {
       const p = await parseRepoUrl(urls.pushUrl, deps.sshHostOf, deps.host);
       if (p) {
-        if (p.host === deps.host.toLowerCase()) {
+        if (isSameServer(p.host, deps.host)) {
           parsed = p;
           usedUrl = urls.pushUrl;
         } else {

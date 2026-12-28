@@ -26,6 +26,7 @@ import {
   type PurrServer,
   type TopLayerOptions,
 } from "../src/server.ts";
+import { servedHosts } from "../src/hostAnswers.ts";
 import { createStorageJanitor } from "../src/storage.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import { fetchWithoutClient } from "./helpers/currentClient.ts";
@@ -332,6 +333,26 @@ void test("two engines on one host are refused at startup", async (t) => {
   // At once: no engine was made, or it would wait for its account.
   await assert.rejects(startServerWith({ port: 0, open: false, engines }), /github\.com.*twice/);
   await assert.rejects(startServerWith({ port: 0, open: false, engines: [] }), /no host/);
+});
+
+void test("two spellings of one server are refused at startup, in either order", async (t) => {
+  ownDirectories(t);
+  const start = (hosts: readonly string[]) =>
+    startServerWith({
+      port: 0,
+      open: false,
+      engines: hosts.map((host) => engineOn(t, host, [], { github: neverChecked }).options),
+    });
+  for (const names of [
+    [GHE, `${GHE}:443`],
+    [DOTCOM, `${DOTCOM}:443`],
+  ]) {
+    // oxlint-disable-next-line no-await-in-loop -- one server at a time
+    await assert.rejects(start(names), /twice/, names.join());
+    // oxlint-disable-next-line no-await-in-loop -- one server at a time
+    await assert.rejects(start(names.toReversed()), /twice/, names.toReversed().join());
+  }
+  assert.deepEqual([...servedHosts([GHE, `${GHE}:8443`])], [GHE, `${GHE}:8443`]);
 });
 
 void test("two engines with one downloader between them are refused at startup", async (t) => {
