@@ -196,13 +196,16 @@ export const repoGitDir = (selected: string): string =>
  * Whether removing `dir` would remove a clone kept inside it, purr's or the reader's. It guards
  * deletions, so any clone inside counts, one whose place `cloneIdAt` does not know included, and
  * the answer is true when `dir` cannot be read, is under no clone root, or has one inside it (a
- * root that is a link). A link in `dir` is not followed: removing it leaves what it leads to.
+ * root that is a link). No directory of git's own looks like a clone, so none is skipped. A link in `dir` is not followed: removing it leaves what it leads to.
  */
 export const containsOtherClone = (dir: string): boolean => {
   const depth = depthOf(dir);
   if (depth === null || holdsCloneRoot(dir)) return true;
   try {
-    return directoriesInside(dir, depth, subdirectories).some(isClone);
+    // A clone as deep as one can be still has its own directories looked at: the reader may have
+    // made a repository there.
+    const from = Math.min(depth, DEEPEST_CLONE - 1);
+    return directoriesInside(dir, from, subdirectories).some(isClone);
   } catch {
     return true;
   }

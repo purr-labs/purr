@@ -1577,6 +1577,22 @@ void test("a leftover that holds another clone is reported, not reaped", (t) => 
   assert.deepEqual([repos, totalBytes], [[], sizeOfDir(leftover)]);
 });
 
+void test("a clone with the reader's working clone right inside it is never evicted", async (t) => {
+  useTempDirs(t);
+  const enterprise: CloneId = { host: "ghe.example", owner: "octo", repo: "smoke" };
+  const dirs = [makeIdleAt(clonePlaces(enterprise).usual), makeIdleAt(clonePlaces(INNER).separate)];
+  for (const dir of dirs) {
+    mkdirSync(join(dir, "work", ".git"), { recursive: true });
+    assert.throws(() => assertEvictable(dir, new Set()), /may contain another clone/);
+  }
+  const { evicted, kept } = await createStorageJanitorScoped().gc({ all: true });
+  assert.deepEqual(
+    [evicted, kept.map(({ reason }) => reason)],
+    [[], ["holds-clone", "holds-clone"]],
+  );
+  assert.ok(dirs.every((dir) => existsSync(join(dir, "work", ".git"))));
+});
+
 void test("with the cache inside the state dir, only clones under either root can be evicted", (t) => {
   const state = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: state, PURR_CACHE_DIR: join(state, "cache") });

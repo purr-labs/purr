@@ -404,6 +404,39 @@ void test("every slot is found under both roots, and nothing inside a clone or b
   assert.equal(containsOtherClone(join(cache, "repos", "octo", "linked")), false);
 });
 
+void test("a clone with a repository right inside it is not replaced, wherever it is", async (t) => {
+  const smoke = github("octo", "smoke");
+  const enterprise: CloneId = { host: "ghe.example", owner: "octo", repo: "smoke" };
+  const intranet: CloneId = { host: "corp", owner: "octo", repo: "smoke" };
+  for (const [id, place] of [
+    [smoke, "usual"],
+    [smoke, "separate"],
+    [enterprise, "usual"],
+    [intranet, "separate"],
+  ] as const) {
+    for (const inside of ["work/.git", "fixture/objects", "hooks/.git"]) {
+      useCache(t);
+      const { [place]: dir, separate } = clonePlaces(id);
+      makeBareSlot(dir);
+      assert.equal(containsOtherClone(dir), false);
+      mkdirSync(join(dir, inside), { recursive: true });
+      if (inside === "fixture/objects") makeBareSlot(join(dir, "fixture"));
+      const label = `${dir} ${inside}`;
+      assert.equal(containsOtherClone(dir), true, label);
+      const opened = openClone(id, { [dir]: "octo/renamed" });
+      if (dir === separate) await assert.rejects(opened, UnmanagedCloneError, label);
+      else assert.deepEqual(await opened, { dir: separate, cloned: [separate], removed: [] });
+      assert.ok(existsSync(join(dir, inside)), label);
+      // Removing a link leaves what it leads to.
+      rmSync(join(dir, inside.split("/")[0]!), { recursive: true });
+      const own = join(dir, "..", "..", "own");
+      mkdirSync(join(own, ".git"), { recursive: true });
+      symlinkSync(own, join(dir, "work"));
+      assert.equal(containsOtherClone(dir), false, label);
+    }
+  }
+});
+
 void test("a clone root may itself be a link: its clones are found, and nested ones still seen", (t) => {
   const cache = useCache(t);
   for (const root of ["repos", "_clones"]) {
