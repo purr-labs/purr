@@ -21,8 +21,14 @@ import { testChangeId } from "./helpers/localProvider.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import * as store from "../src/state.ts";
 import { tryLock } from "../src/prLock.ts";
-import { createPrOwners, OwnedElsewhereError, OwnerBudgetError } from "../src/prOwners.ts";
+import {
+  createPrOwners,
+  OwnedElsewhereError,
+  OwnerBudgetError,
+  type PrOwnersOptions,
+} from "../src/prOwners.ts";
 import { NotOwnerError } from "../src/ledger.ts";
+import { githubChangeRef } from "../src/providers/dispatch.ts";
 import { githubKey } from "./helpers/changeKeys.ts";
 
 const withStateDir = (t: TestContext): string => {
@@ -240,6 +246,89 @@ void test("with the real lock, two registries in one process get exactly one own
     await createPrOwners({ tryLock }).forHost("github.com").acquire("o/r", 1),
     "closing released the lock",
   );
+});
+
+void test("what fails once a PR is held never leaves it with two owners", async (suite) => {
+  const failure = new Error("failed for the test");
+  const fail = (): never => {
+    throw failure;
+  };
+  const inPlaceOfOwnerFile = (): string => store.ownerFileFor("octo/smoke", 1, "github.com");
+  const cases: { what: string; options?: PrOwnersOptions; logged: RegExp; logs?: boolean }[] = [
+    { what: "what its owner file says", options: { info: fail }, logged: /failed for the test/ },
+    { what: "its owner file", logged: /EISDIR|directory/ },
+    { what: "the first listener", options: { onAcquire: fail }, logged: /failed for the test/ },
+    { what: "a later listener", logged: /failed for the test/ },
+    {
+      what: "a listener, and the log",
+      options: { onAcquire: fail },
+      logged: /failed/,
+      logs: false,
+    },
+  ];
+  for (const { what, options = {}, logged, logs = true } of cases) {
+    // oxlint-disable-next-line no-await-in-loop -- one at a time: the state directory is the environment's
+    await suite.test(what, async (t) => {
+      withStateDir(t);
+      const errors = t.mock.method(console, "error", () => {
+        if (!logs) throw new Error("no log either");
+      });
+      const told: string[] = [];
+      const a = createPrOwners(options);
+      const b = createPrOwners();
+      if (what === "its owner file") mkdirSync(inPlaceOfOwnerFile(), { recursive: true });
+      if (what === "a later listener") a.onAcquire(fail);
+      a.onAcquire((ledger) => told.push(ledger.name));
+
+      const ledger = await a.forHost("github.com").acquire("octo/smoke", 1);
+      assert.deepEqual(told, ["octo/smoke#1"], "the other listeners hear of it");
+      assert.equal(errors.mock.callCount(), 1);
+      assert.match(String(errors.mock.calls[0]?.arguments[0]), /octo\/smoke#1/);
+      assert.match(String(errors.mock.calls[0]?.arguments.at(-1)), logged);
+      await assert.rejects(b.forHost("github.com").acquire("octo/smoke", 1), OwnedElsewhereError);
+      assert.equal(await a.forHost("github.com").acquire("octo/smoke", 1), ledger);
+
+      if (what === "its owner file") rmSync(inPlaceOfOwnerFile(), { recursive: true });
+      await a.closeAll();
+      const next = await b.forHost("github.com").acquire("octo/smoke", 1);
+      assert.equal(next.epoch, ledger.epoch + 1);
+      assert.throws(() => ledger.persist(), NotOwnerError);
+      await b.closeAll();
+    });
+  }
+});
+
+void test("what fails before a PR is held leaves nothing held", async (t) => {
+  withStateDir(t);
+  const a = createPrOwners();
+  const b = createPrOwners();
+  const change = githubChangeRef("github.com", { owner: "octo", repo: "smoke", number: 1 });
+  const prepare = () => Promise.reject(new Error("not ready"));
+  await assert.rejects(a.acquireChange(change, { prepare }), /not ready/);
+  assert.deepEqual(a.held(), []);
+  assert.ok(await b.acquireChange(change), "its lock is free");
+  await b.closeAll();
+});
+
+void test("the port reaches every held PR's owner file, also after one that fails", async (t) => {
+  withStateDir(t);
+  const errors = t.mock.method(console, "error", () => {});
+  let failing = false;
+  const owners = createPrOwners({
+    info: () => {
+      if (!failing) return { port: null, cwd: "/w" };
+      failing = false;
+      throw new Error("failed for the test");
+    },
+  });
+  await owners.forHost("github.com").acquire("octo/smoke", 1);
+  await owners.forHost("github.com").acquire("octo/smoke", 2);
+  failing = true;
+  owners.setPort(4100);
+  assert.equal(errors.mock.callCount(), 1);
+  const second = readFileSync(store.ownerFileFor("octo/smoke", 2, "github.com"), "utf8");
+  assert.match(second, /"port":4100/);
+  await owners.closeAll();
 });
 
 void test("a PR with a request running is never released to make room; with no idle PR the open is refused", async (t) => {
