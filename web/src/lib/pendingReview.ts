@@ -20,6 +20,7 @@ import type {
 import { EMPTY_TREE_SHA } from "@purr/scope";
 
 import { filesInScope } from "./files.ts";
+import { numbersIn } from "./removals.ts";
 
 import { scopeRevs, sessionHasCommit, type SessionWithRanges } from "./scope.ts";
 
@@ -31,7 +32,12 @@ export interface ScopeRevs {
 
 export type PendingChange =
   /** A file or folder check: each path's new verdict, in the view it was made in. */
-  | { kind: "check"; verdicts: ReadonlyMap<string, boolean> }
+  | {
+      kind: "check";
+      verdicts: ReadonlyMap<string, boolean>;
+      /** The whitespace setting it was made under: hidden, it is of the lines that showed then. */
+      mode?: WhitespaceMode;
+    }
   /**
    * A line write: its marks and unmarks, composed over the stored marks
    * payload for `scope` while it is for `marks`' revisions; every file with
@@ -47,7 +53,7 @@ export type PendingChange =
   /** An undo intent (revision 12), composing to nothing. */
   | { kind: "undo" }
   /** An instant undo intent (revision 6), restoring previous rows. */
-  | { kind: "restore"; rows: readonly FileViewUpdate[] };
+  | { kind: "restore"; rows: readonly FileViewUpdate[]; mode?: WhitespaceMode };
 
 export interface PendingReviewAck {
   readonly at: number;
@@ -231,11 +237,25 @@ const editFiles = (files: FileView[], edit: (file: FileView) => FileView | null)
 };
 
 const checkEdit =
-  (verdicts: ReadonlyMap<string, boolean>, allChanges: boolean) =>
+  (
+    { verdicts, mode }: Extract<PendingChange, { kind: "check" }>,
+    allChanges: boolean,
+    now: WhitespaceMode | undefined,
+  ) =>
   (file: FileView): FileView | null => {
     const reviewed = verdicts.get(file.path);
     if (reviewed === undefined) return null;
     const total = file.coverage?.total ?? file.additions + file.deletions;
+    if (mode === "hidden" && now === "shown") {
+      // Lines that did not show then keep what they were: how many, only the server can tell.
+      const covered = file.coverage?.covered ?? 0;
+      const outstanding = reviewed && allChanges ? 0 : (file.coverage?.outstanding ?? 0);
+      return {
+        ...file,
+        reviewed: reviewed && covered === total && outstanding === 0,
+        coverage: { ...file.coverage, covered, total, outstanding },
+      };
+    }
     if (!reviewed) {
       // What an uncheck does to the entry is the server's to report.
       return { ...file, reviewed: false, coverage: { ...file.coverage, covered: 0, total } };
@@ -285,7 +305,12 @@ const linesEdit =
   };
 
 const layerFileEdit =
-  (scope: string, layer: PendingReview, rowsForScope?: ReadonlyMap<string, FileViewUpdate>) =>
+  (
+    scope: string,
+    layer: PendingReview,
+    now: WhitespaceMode | undefined,
+    rowsForScope?: ReadonlyMap<string, FileViewUpdate>,
+  ) =>
   (file: FileView): FileView | null => {
     const row = rowsForScope?.get(file.path);
     if (row) {
@@ -304,12 +329,12 @@ const layerFileEdit =
       };
     }
     if (layer.change.kind === "check" && layer.scope === scope) {
-      return checkEdit(layer.change.verdicts, scope === "head")(file);
+      return checkEdit(layer.change, scope === "head", now)(file);
     }
     if (layer.change.kind === "lines") {
       return linesEdit(layer.change.changes)(file);
     }
-    if (layer.change.kind === "restore") {
+    if (layer.change.kind === "restore" && isOfMode(layer.change, now)) {
       const rowsMap = normalizeRows(layer.change.rows);
       const restoredRow = rowsMap?.get(scope)?.get(file.path);
       if (restoredRow) {
@@ -349,12 +374,6 @@ const withScopeFiles = (
   return { ...session, ranges: { ...session.ranges, [scope]: { ...view, files: after } } };
 };
 
-const placesIn = (ranges: readonly [number, number][]): Set<number> => {
-  const places = new Set<number>();
-  for (const [start, end] of ranges) for (let n = start; n <= end; n++) places.add(n);
-  return places;
-};
-
 const rangesOf = (places: ReadonlySet<number>): [number, number][] => {
   const ranges: [number, number][] = [];
   for (const n of [...places].toSorted((a, b) => a - b)) {
@@ -365,18 +384,34 @@ const rangesOf = (places: ReadonlySet<number>): [number, number][] => {
   return ranges;
 };
 
+/** The head lines that `writes` look at again, by the places of `items` they name as those are. */
+const linesLookedAt = (
+  items: readonly RemovalItem[],
+  writes: readonly ItemWrite[],
+): ReadonlySet<number> => {
+  const looked = new Set<number>();
+  for (const { id, version, at, done } of writes) {
+    if (at === undefined) continue;
+    const item = items.find((each) => each.id === id && each.version === version);
+    const place = item?.placements.find(({ key }) => key === at);
+    const known = numbersIn(done);
+    for (const n of numbersIn(place?.look ?? [])) if (!known.has(n)) looked.add(n);
+  }
+  return looked;
+};
+
 /**
  * `item` once `write` has reviewed it, or a part of it; null when nothing of it is left. As on the
  * server, a line reviewed when the write was made (`write.done`) is not reviewed again by it.
  */
 const itemAfter = (item: RemovalItem, write: ItemWrite): RemovalItem | null => {
-  if (item.kind !== "removed" || item.id !== write.id || item.version !== write.version) {
-    return item;
-  }
-  const done = placesIn(item.done);
+  if (item.id !== write.id || item.version !== write.version) return item;
+  // By the head lines it names (`linesLookedAt`).
+  if (write.at !== undefined) return item;
+  const done = numbersIn(item.done);
   const before = done.size;
-  const known = placesIn(write.done);
-  for (const n of placesIn(write.lines ?? [[1, item.count]])) if (!known.has(n)) done.add(n);
+  const known = numbersIn(write.done);
+  for (const n of numbersIn(write.lines ?? [[1, item.count]])) if (!known.has(n)) done.add(n);
   const left = item.left - (done.size - before);
   if (left === item.left) return item;
   if (left <= 0) return null;
@@ -386,6 +421,23 @@ const itemAfter = (item: RemovalItem, write: ItemWrite): RemovalItem | null => {
     done: rangesOf(done),
     placements: item.placements.map((place) => ({ ...place, left })),
   };
+};
+
+/** `item` once the head lines `looked` were: other items of the file can ask for the same ones. */
+const itemWhereLooked = (item: RemovalItem, looked: ReadonlySet<number>): RemovalItem | null => {
+  if (item.kind !== "back" && item.kind !== "check") return item;
+  let isChanged = false;
+  const placements = item.placements.map((place) => {
+    const done = numbersIn(place.done);
+    const before = done.size;
+    const look = numbersIn(place.look);
+    for (const n of look) if (looked.has(n)) done.add(n);
+    if (done.size === before) return place;
+    isChanged = true;
+    return { ...place, done: rangesOf(done), left: look.size - done.size };
+  });
+  if (!isChanged) return item;
+  return placements.some(({ left }) => left > 0) ? { ...item, placements } : null;
 };
 
 /**
@@ -401,15 +453,18 @@ const withItemsReviewed = (
   const reviewed = new Map<string, { lines: number; stands: boolean }>();
   const changedSinceReview = session.summary.changedSinceReview.flatMap((entry) => {
     const own = writes.filter(({ fileId }) => fileId === entry.fileId);
+    const looked = linesLookedAt(entry.items, own);
     const items = entry.items.flatMap((item) => {
-      let after: RemovalItem | null = item;
+      let after = itemWhereLooked(item, looked);
       for (const write of own) after = after && itemAfter(after, write);
       return after ? [after] : [];
     });
     const leftIn = (of: readonly RemovalItem[]): number =>
       of.reduce((sum, { left }) => sum + left, 0);
+    if (items.length === entry.items.length && items.every((item, i) => item === entry.items[i])) {
+      return [entry];
+    }
     const lines = leftIn(entry.items) - leftIn(items);
-    if (lines === 0) return [entry];
     const next = { ...entry, items, lines: Math.max(0, entry.lines - lines) };
     const stands = next.lines > 0 || Boolean(entry.renamedFrom) || Boolean(entry.modeFrom);
     if (entry.headPath !== null) reviewed.set(entry.headPath, { lines, stands });
@@ -513,6 +568,15 @@ const setMarksMemo = (
   byPending.set(pending, result);
 };
 
+/** Whether an answer's counts are as those of a payload of `mode`: one that hides whitespace has fewer lines. */
+const isOfMode = (answer: { mode?: WhitespaceMode }, mode: WhitespaceMode | undefined): boolean =>
+  answer.mode === undefined || mode === undefined || answer.mode === mode;
+
+const rowsOfAck = ({
+  rows,
+}: PendingReviewAck): ReadonlyMap<string, ReadonlyMap<string, FileViewUpdate>> | undefined =>
+  rows instanceof Map ? rows : normalizeRows(rows);
+
 const hasAck = (
   item: PendingReview,
 ): item is PendingReview & { ack: NonNullable<PendingReview["ack"]> } => item.ack !== undefined;
@@ -591,7 +655,8 @@ export const applyPendingReview = (
   for (const layer of ackedLayers) {
     const ack = layer.ack;
     const identities = ack.identities ?? {};
-    const rowsMap = ack.rows instanceof Map ? ack.rows : normalizeRows(ack.rows);
+    const isReadable = isOfMode(ack, session.mode);
+    const rowsMap = isReadable ? rowsOfAck(ack) : undefined;
 
     // Head and Commits compare with the session's own snapshot (epoch, revision)
     if (ack.epoch === epoch && ack.at > revision) {
@@ -602,8 +667,15 @@ export const applyPendingReview = (
           ? identities["head"] === headIdentity
           : sameRevs(scopeRevs(out, "head"), layer.headRevs);
       if (headMatches) {
-        out = withScopeFiles(out, "head", layerFileEdit("head", layer, rowsMap?.get("head")));
-        out = ack.summary ? { ...out, summary: ack.summary } : withEntriesReviewed(out, layer);
+        out = withScopeFiles(
+          out,
+          "head",
+          layerFileEdit("head", layer, session.mode, rowsMap?.get("head")),
+        );
+        out =
+          ack.summary && isReadable
+            ? { ...out, summary: ack.summary }
+            : withEntriesReviewed(out, layer);
         if (ack.undoTop !== undefined) {
           out = { ...out, undoTop: ack.undoTop };
         }
@@ -621,7 +693,7 @@ export const applyPendingReview = (
           out = withScopeFiles(
             out,
             commit.oid,
-            layerFileEdit(commit.oid, layer, rowsMap?.get(commit.oid)),
+            layerFileEdit(commit.oid, layer, session.mode, rowsMap?.get(commit.oid)),
           );
         }
       }
@@ -640,7 +712,7 @@ export const applyPendingReview = (
         const ack = layer.ack;
         if (ack.epoch !== viewEpoch || ack.at <= viewRevision) continue;
         const identities = ack.identities ?? {};
-        const rowsMap = ack.rows instanceof Map ? ack.rows : normalizeRows(ack.rows);
+        const rowsMap = isOfMode(ack, session.mode) ? rowsOfAck(ack) : undefined;
 
         const rangeMatches =
           identities[scope] !== undefined
@@ -648,7 +720,11 @@ export const applyPendingReview = (
             : rowsMap?.has(scope) ||
               (layer.scope === scope && sameRevs(scopeRevs(out, scope), layer.revs));
         if (rangeMatches) {
-          out = withScopeFiles(out, scope, layerFileEdit(scope, layer, rowsMap?.get(scope)));
+          out = withScopeFiles(
+            out,
+            scope,
+            layerFileEdit(scope, layer, session.mode, rowsMap?.get(scope)),
+          );
         }
       }
     }
@@ -664,7 +740,7 @@ export const applyPendingReview = (
       const isRestoredOver = intents.slice(intentIndex + 1).some((i) => i.change.kind !== "undo");
       if (isRestoredOver) continue;
 
-      const rowsMap = normalizeRows(change.rows);
+      const rowsMap = isOfMode(change, session.mode) ? normalizeRows(change.rows) : undefined;
       if (!rowsMap) continue;
       const headRows = rowsMap.get("head");
       if (headRows && sameRevs(scopeRevs(out, "head"), intent.headRevs)) {
@@ -698,7 +774,7 @@ export const applyPendingReview = (
     const scopeHolds = sameRevs(scopeRevs(out, scope), intent.revs);
     if (change.kind === "check") {
       if (scopeHolds) {
-        out = withScopeFiles(out, scope, checkEdit(change.verdicts, scope === "head"));
+        out = withScopeFiles(out, scope, checkEdit(change, scope === "head", session.mode));
         out = withEntriesReviewed(out, intent);
       }
       continue;
@@ -805,17 +881,42 @@ const sameMarksRevs = (
     (pin.base === EMPTY_TREE_SHA && payload.base === `${payload.head}^`));
 
 /**
+ * What `entry`'s line write is known to do to marks counted under `mode`. A marked range spans the
+ * lines between those that showed when it was made. With whitespace hidden then and shown now, some
+ * of them show a change nobody saw: only the lines the answer names are marked, and none before it.
+ */
+const changesUnder = (
+  { change, ack }: PendingReview,
+  mode: WhitespaceMode | undefined,
+): readonly MarkChange[] => {
+  if (change.kind !== "lines") return [];
+  if (change.marks.mode !== "hidden" || mode !== "shown") return change.changes;
+  return change.changes.flatMap((c) => {
+    if (!c.on) return [c];
+    const marked = ack?.marks?.coverage[c.path];
+    const known = (c.side === "RIGHT" ? marked?.newLines : marked?.oldLines) ?? [];
+    return known
+      .filter((line) => c.start <= line && line <= c.end)
+      .map((line) => ({ ...c, start: line, end: line }));
+  });
+};
+
+/**
  * The marks of `scope` as the reviewer sees them: the stored payload (what
  * the server said) with layers and line writes still pending in that scope
- * applied. Memoized on (stored, scope, pending).
+ * applied, for rows that show whitespace as `mode` says, which the result carries: what was read
+ * or written under the other setting is of other lines (`changesUnder`). Memoized on (stored,
+ * scope, pending, mode).
  */
 export const composeMarks = (
   stored: MarksPayload | undefined,
   scope: string,
   pending: readonly PendingReview[],
+  mode: WhitespaceMode | undefined = stored?.mode,
 ): MarksPayload | undefined => {
   const normScope = marksScopeOf(scope);
-  const cached = getMarksMemo(stored, normScope, pending);
+  const memoKey = `${mode ?? ""}\0${normScope}`;
+  const cached = getMarksMemo(stored, memoKey, pending);
   if (cached !== undefined) return cached;
 
   let base = stored;
@@ -854,9 +955,12 @@ export const composeMarks = (
     return (a.seq ?? 0) - (b.seq ?? 0);
   });
 
-  // Apply latest layer's coverage
-  if (validLayers.length > 0) {
-    const latest = validLayers[validLayers.length - 1]!;
+  // Apply latest layer's coverage. That of the other whitespace setting is of other lines: of such
+  // an answer only what the write did holds, until a newer one that can be read says all.
+  const lastReadable = validLayers.findLastIndex(({ ack }) => isOfMode(ack!, mode));
+  const writesSince = validLayers.slice(lastReadable + 1);
+  if (lastReadable !== -1) {
+    const latest = validLayers[lastReadable]!;
     const ack = latest.ack!;
     base = base
       ? {
@@ -875,14 +979,16 @@ export const composeMarks = (
         };
   }
 
-  if (!base && lineIntents.length === 0) {
-    setMarksMemo(stored, normScope, pending, stored);
-    return stored;
-  }
+  // Line intents in click order, after what is answered
+  lineIntents.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  lineIntents.unshift(...writesSince);
 
-  if (!base && lineIntents.length > 0) {
-    const first = lineIntents[0]!.change;
-    if (first.kind === "lines") {
+  if (!base) {
+    // With nothing read, a write says what is marked only in the view it was made in.
+    const first = lineIntents.find(
+      ({ change }) => change.kind === "lines" && isOfMode(change.marks, mode),
+    )?.change;
+    if (first?.kind === "lines") {
       base = {
         base: first.marks.base,
         head: first.marks.head,
@@ -896,20 +1002,21 @@ export const composeMarks = (
   }
 
   if (!base) {
-    setMarksMemo(stored, normScope, pending, stored);
+    setMarksMemo(stored, memoKey, pending, stored);
     return stored;
   }
 
-  // Line intents in click order
-  lineIntents.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
   const changes = lineIntents.flatMap((entry) =>
     entry.change.kind === "lines" && sameMarksRevs(base, entry.change.marks)
-      ? entry.change.changes
+      ? changesUnder(entry, mode)
       : [],
   );
 
+  const ofRows = mode === undefined || base.mode === mode ? base : { ...base, mode };
   const result =
-    changes.length === 0 ? base : { ...base, coverage: withMarkChanges(base.coverage, changes) };
-  setMarksMemo(stored, normScope, pending, result);
+    changes.length === 0
+      ? ofRows
+      : { ...ofRows, coverage: withMarkChanges(base.coverage, changes) };
+  setMarksMemo(stored, memoKey, pending, result);
   return result;
 };

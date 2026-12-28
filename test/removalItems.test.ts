@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import type { RemovalItem } from "@purr/api-types";
 
 import { applyReviewWrite } from "../src/reviewWrites.ts";
-import type { Session } from "../src/review.ts";
+import { summary, type Session } from "../src/review.ts";
 import { git, resolve, setup, signalOf } from "./helpers/sinceReview.ts";
 
 const itemsOf = async (s: Session, path = "f"): Promise<RemovalItem[]> => {
@@ -79,22 +79,63 @@ void test("a deletion git joined with an edit is an item of its own beside the r
   );
 });
 
-void test("a group says which of its lines All changes shows as removed", async (t) => {
-  const pr = setup(t, "purr-items-rows-");
-  const base = pr.commit({ f: "1\n2\n" }, "base");
-  const a = pr.commit({ f: "1\nconst limit = 10;\naudit(user);\n2\n" });
+void test("a rewrite belongs to the first new line of the edit that took its place", async (t) => {
+  const pr = setup(t, "purr-items-rewrite-place-");
+  // `keep` is a line of the base that the edit brings back beside the new one.
+  const base = pr.commit({ f: "1\nkeep = true\n2\n" }, "base");
+  const a = pr.commit({ f: "1\nconst limit = 10;\n2\n" });
   await pr.check(pr.at([base, a]), "f");
-  const b = pr.commit({ f: "1\nconst limit = 20;\n2\n" });
-  const c = pr.commit({ f: "1\n2\n" });
-  const groupsAt = async (commits: string[]): Promise<unknown> =>
-    (await signalOf(pr.at(commits))).entries.map(({ headPath, groups }) => [
-      headPath,
-      groups.map(({ viewRows, removedRows }) => [viewRows, removedRows]),
-    ]);
-  const rows = (start: number, end: number): object[] => [{ side: "LEFT", start, end }];
-  assert.deepEqual(await groupsAt([base, a, b]), [["f", [[rows(2, 3), rows(3, 3)]]]]);
-  // At c the file is as in the base: All changes does not list it, so it shows nothing there.
-  assert.deepEqual(await groupsAt([base, a, b, c]), [[null, [[rows(2, 3), []]]]]);
+  const b = pr.commit({ f: "0\n1\nkeep = true\nconst limit = 20;\n2\n" });
+  const item = (await itemsOf(pr.at([base, a, b]))).find((i) => i.kind === "rewritten");
+  assert.deepEqual(
+    item?.placements.map((p) => [p.key, p.above, p.owner, p.headLine]),
+    [["RIGHT:4", { side: "RIGHT", line: 4 }, { side: "RIGHT", line: 4 }, 4]],
+  );
+});
+
+void test("a place says whether its lines are changes in the view, hiding whitespace or not", async (t) => {
+  const pr = setup(t, "purr-items-on-changed-");
+  const base = pr.commit({ f: "1\n  run(alpha, beta);\n2\nsaw(this);\n3\n" }, "base");
+  const a = pr.commit({ f: "1\nrun(alpha, gamma);\n2\n3\n" });
+  await pr.check(pr.at([base, a]), "f");
+  // One line now differs from the base in its indentation only; a deleted one is back.
+  const b = pr.commit({ f: "1\nrun(alpha, beta);\n2\nsaw(this);\n3\n" });
+  const s = pr.at([base, a, b]);
+  const seen = async (mode: "shown" | "hidden"): Promise<unknown> => {
+    const { changedSinceReview: entries, size } = await summary(s, mode);
+    return [
+      entries[0]!.lines,
+      size.total,
+      entries[0]!.items.map(({ kind, placements }) => [kind, placements.map((p) => p.onChanged)]),
+    ];
+  };
+  // Shown: a deleted and an added line, and the restored one. The rewritten line is read as the added.
+  assert.deepEqual(await seen("shown"), [
+    2,
+    3,
+    [
+      ["rewritten", [true]],
+      ["back", [false]],
+    ],
+  ]);
+  // Hidden: no change to read, so it is a line of its own.
+  assert.deepEqual(await seen("hidden"), [
+    2,
+    2,
+    [
+      ["rewritten", [false]],
+      ["back", [false]],
+    ],
+  ]);
+  // The one answer is not changed by the other.
+  assert.deepEqual(await seen("shown"), [
+    2,
+    3,
+    [
+      ["rewritten", [true]],
+      ["back", [false]],
+    ],
+  ]);
 });
 
 void test("the same text removed from two places is two items, and clearing one leaves the other", async (t) => {

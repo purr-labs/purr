@@ -228,6 +228,30 @@ describe("ChangedSymbolsMenu breadcrumb segment and menu (§2)", () => {
     expect(screen.queryByTestId("changed-symbols-trigger")).toBeNull();
   });
 
+  it.each<["shown" | "hidden", string | undefined]>([
+    ["shown", undefined],
+    ["hidden", "10 left"],
+  ])("a file checked with whitespace %s has %s with it shown", async (mode, left) => {
+    seedSessionAndSymbols(schedulerSymbolsPayload, { reviewed: true });
+    const session = { ...queryClient.getQueryData(sessionQuery(fixtureRef).queryKey)!, mode };
+    queryClient.setQueryData(sessionQuery(fixtureRef).queryKey, session);
+    queryClient.setQueryData(
+      marksKey(fixtureRef, session.snapshotId ?? "unbound", "head", "shown"),
+      makeMarks({}, { base: session.base, head: session.head }),
+    );
+    render(
+      <QueryClientProvider client={queryClient}>
+        <JumpBar />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByTestId("changed-symbols-trigger"));
+    await screen.findByTestId("changed-symbols-menu");
+    const pump = screen
+      .getAllByRole("option")
+      .find((el) => el.getAttribute("data-symbol-name") === "pump")!;
+    expect(pump.querySelector('[data-testid="symbol-left-count"]')?.textContent).toBe(left);
+  });
+
   it("renders '7 changed' breadcrumb segment and opens menu with nested indent, statuses, 'N left' from reviewProgress, churn, moved-away destination, and folded '5 unchanged'", async () => {
     seedSessionAndSymbols();
     const session = queryClient.getQueryData(sessionQuery(fixtureRef).queryKey)!;

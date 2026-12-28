@@ -9,7 +9,7 @@ import type {
 import * as actions from "../actions.ts";
 import { filesInScope } from "./files.ts";
 import { getMoveGroup } from "./movedCode.ts";
-import { fileCoverage, toggleOn } from "./reviewProgress.ts";
+import { fileCoverage, isWhollyReviewed, toggleOn } from "./reviewProgress.ts";
 import type { SessionWithRanges } from "./scope.ts";
 
 export interface SideCoverageInfo {
@@ -63,7 +63,7 @@ export const getSideCoverage = (
   const file = resolveCanonicalFile(session, scope, path);
   const canonicalPath = file?.path ?? path;
   const oldPath = file?.oldPath ?? null;
-  const isFileReviewed = file?.reviewed ?? false;
+  const isFileReviewed = isWhollyReviewed(file, session, marks);
 
   const effectiveStart = startLine + (startColumn !== undefined ? 1 : 0);
   const effectiveEnd = endLine - (endColumn !== undefined ? 1 : 0);

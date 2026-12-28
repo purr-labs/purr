@@ -3333,13 +3333,13 @@ export const loadLargeDiff = (path: string): void => {
 };
 
 /** Opens or folds the removals `ids` of one spot, which share a folded line (`isSpotOpen`). */
-export const toggleRemoval = (ids: readonly string[]): void => {
+export const toggleRemoval = (names: readonly string[]): void => {
   useUi.setState(({ openRemovals }) => {
     const next = new Set(openRemovals);
-    const isOpen = ids.some((id) => next.has(id));
-    for (const id of ids) {
-      if (isOpen) next.delete(id);
-      else next.add(id);
+    const isOpen = names.some((name) => next.has(name));
+    for (const name of names) {
+      if (isOpen) next.delete(name);
+      else next.add(name);
     }
     return { openRemovals: next };
   });
@@ -4362,6 +4362,13 @@ export const setMermaidMode = (mermaidDiffMode: RenderedDiffViewMode): void => {
   if (useUi.getState().mermaidDiffMode === mermaidDiffMode) return;
   useUi.setState({ mermaidDiffMode });
   persistGlobal({ mermaidDiffMode });
+};
+
+/** Shows the lines of `path`, and of the files of its kind, in place of a rendering of them. */
+export const showSource = (path: string): void => {
+  if (isMarkdownFilename(path)) setMarkdownMode("raw");
+  else if (isSvgFilename(path)) setSvgMode("raw");
+  else if (isMermaidFilename(path)) setMermaidMode("raw");
 };
 
 /** Toggles the global diff view mode between "rendered" and "raw" for standalone Mermaid files. */

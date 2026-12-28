@@ -8,7 +8,9 @@ import type { CapturedContext, VisibleAnchor } from "./panels.ts";
 import {
   allSpots,
   codeKeyOf,
+  isMark,
   isRemovalKey,
+  lineOfMark,
   parseRemovalKey,
   removedLineKey,
   spotOfKey,
@@ -175,18 +177,38 @@ const versionsOf = (spot: ShownSpot | undefined): ReadonlyMap<string, string> =>
  */
 export const rowsNow = (before: DrawnRows, after: DrawnRows, isPush: boolean): RowsNow => {
   const spots = allSpots(after.removals);
+  const lines: ReadonlyMap<number, number> = isPush
+    ? headLines(before.hunks, after.hunks)
+    : new Map();
   const removalNow = (key: string): RowNow | null => {
     const line = parseRemovalKey(key);
-    const known = versionsOf(spotOfKey(before.removals, key));
-    const isIt = ({ item: { id } }: ShownRemoval): boolean =>
-      line?.kind === "line" ? id === line.id : known.has(id);
+    const had = spotOfKey(before.removals, key);
+    const known = versionsOf(had);
+    /** An item with several places is a thing of its own at each: the others are not it. */
+    const isPlace = ({ item: { id, placements }, place }: ShownRemoval): boolean => {
+      const was = had?.removals.find(({ item }) => item.id === id);
+      if (placements.length === 1 && (was?.item.placements.length ?? 1) === 1) return true;
+      const at = was?.place.key ?? line?.at;
+      const [side, number] = (at ?? "").split(":");
+      const now = isPush && side === "RIGHT" ? `RIGHT:${lines.get(Number(number))}` : at;
+      return place.key === now;
+    };
+    const isIt = (removal: ShownRemoval): boolean =>
+      (line?.kind === "line" ? removal.item.id === line.id : known.has(removal.item.id)) &&
+      isPlace(removal);
     for (const spot of spots) {
       const found = spot.removals.find(isIt);
       if (!found) continue;
+      const onLine = line?.kind === "line" ? null : lineOfMark(spot);
+      // Reviewed with that line now, not by itself.
+      if (onLine !== null) return { key: onLine, isSame: false };
       return {
         key: line?.kind === "line" ? removedLineKey(line.id, found.place.key, line.line) : spot.key,
-        // The keyboard reviews all of a spot, from any row of it.
-        isSame: [...versionsOf(spot)].every(([id, version]) => known.get(id) === version),
+        // The keyboard reviews all of a spot, from any row of it, or a mark's changed line.
+        isSame:
+          had !== undefined &&
+          isMark(had.form) === isMark(spot.form) &&
+          [...versionsOf(spot)].every(([id, version]) => known.get(id) === version),
       };
     }
     // Reviewed or hidden it leaves its place empty; another's there is not it.
@@ -194,7 +216,6 @@ export const rowsNow = (before: DrawnRows, after: DrawnRows, isPush: boolean): R
   };
   if (!isPush) return (key) => (isRemovalKey(key) ? removalNow(key) : { key, isSame: true });
 
-  const lines = headLines(before.hunks, after.hunks);
   const baseRows = (hunks: readonly DiffHunk[]): ReadonlyMap<number, DiffLine["type"]> =>
     new Map(
       hunks.flatMap((hunk) =>

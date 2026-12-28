@@ -12,6 +12,7 @@ import type {
   Mark,
   NameObservation,
   Side,
+  WhitespaceMode,
 } from "@purr/api-types";
 import { changedRowsOf, type ChangedRows } from "./changedRows.ts";
 import { recordReadIncomplete } from "./readCollector.ts";
@@ -52,7 +53,7 @@ import * as review from "./review.ts";
 import { createScopeDeps, ensureScope, type ScopeDeps } from "./scopeResolver.ts";
 import type { Session } from "./review.ts";
 import { ancestryBy, parentMapOf } from "./parentMap.ts";
-import { blobOf, removalRunsOf, type RemovalRun } from "./removalItems.ts";
+import { blobOf, isAllIn, newLinesIn, removalRunsOf, type RemovalRun } from "./removalItems.ts";
 import { droppedLines, isStructural } from "./replacedLines.ts";
 import { ABSENT_BLOB } from "./state.ts";
 import {
@@ -1315,12 +1316,24 @@ const compute = async (
     };
     const isStructuralItem = async (it: Item): Promise<boolean> =>
       isStructural((await linesOf(it.mark.newBlob))?.[it.line - 1] ?? "");
+    const headFile = nowPath.get(id) ?? null;
+    const newLines = memoAsync(async (hunk: LineMapHunk): Promise<number[]> =>
+      headFile === null ? [] : newLinesIn(hunk, await changedInPr.get(headFile)),
+    );
+    /**
+     * The lines `hunk` put in place of what it took, as All changes has them to review. It shows
+     * none of them when head has the base's own lines there: then they are all of them.
+     */
+    const newLinesOf = memoAsync(async (hunk: LineMapHunk): Promise<number[]> => {
+      const lines = await newLines.get(hunk);
+      return lines.length > 0 ? lines : rangeOf(hunk.toStart, hunk.toCount);
+    });
     const coveredHunks = new Map<LineMapHunk, boolean>();
     /** Whether every line `hunk` put in place of what it took is reviewed. */
     const replacementCovered = async (hunk: LineMapHunk): Promise<boolean> => {
       let known = coveredHunks.get(hunk);
       if (known === undefined) {
-        known = hunk.toCount > 0 && (await everyCovered(rangeOf(hunk.toStart, hunk.toCount)));
+        known = hunk.toCount > 0 && (await everyCovered(await newLinesOf.get(hunk)));
         coveredHunks.set(hunk, known);
       }
       return known;
@@ -1335,7 +1348,7 @@ const compute = async (
         if (from === null || to === null) return true;
         dropped = droppedLines(
           from.slice(hunk.fromStart - 1, hunk.fromStart - 1 + hunk.fromCount),
-          to.slice(hunk.toStart - 1, hunk.toStart - 1 + hunk.toCount),
+          (await newLinesOf.get(hunk)).map((n) => to[n - 1] ?? ""),
         );
         droppedByHunk.set(hunk, dropped);
       }
@@ -1462,11 +1475,10 @@ const compute = async (
       note(keptLines[it.kind], it);
     }
     if (only === undefined && kept.length === 0) continue;
-    const headFile = nowPath.get(id);
     const baseBlob = await blobInBase(id);
     const runs = await removalRunsOf({
       H,
-      changed: headFile == null ? null : await changedInPr.get(headFile),
+      changed: headFile === null ? null : await changedInPr.get(headFile),
       inBase: async (blob, line) => (baseBlob === null ? null : mapVia(blob, baseBlob, line)),
       lines: [...standing, ...cleared],
       standing: new Set(kept),
@@ -1474,6 +1486,7 @@ const compute = async (
       textOf: linesOf,
       lineIn: mapVia,
       lostHunk,
+      newLines: newLines.get,
       isDropped: droppedIn,
       isCovered: covered,
     });
@@ -1486,13 +1499,6 @@ const compute = async (
     }
 
     const headPath = headPathOf.get(id) ?? null;
-    const shownInline = new Set(
-      headPath === null
-        ? []
-        : runs.flatMap(({ item, evidence }) =>
-            item.kind === "removed" ? evidence.map(({ line }) => line) : [],
-          ),
-    );
     const byRev = new Map<string, Item[]>();
     for (const it of kept) {
       const list = byRev.get(it.mark.markedAt);
@@ -1522,36 +1528,31 @@ const compute = async (
           [...new Set(undone.map((it) => it.now))].flat(),
         );
         const viewLeft: number[] = [];
-        const viewRemoved: number[] = [];
         if (left) {
           for (const it of gone) {
             const mapped = await mapVia(it.mark.newBlob, left.file.oldBlob!, it.line);
             if (mapped === null) continue;
             viewLeft.push(mapped);
-            if (shownInline.has(it)) viewRemoved.push(mapped);
           }
         }
         const goneView = rowsOf("LEFT", viewLeft);
-        const removedRows = rowsOf("LEFT", viewRemoved);
         const undoneView = right ? undoneRows : [];
         const groupOf = (
           file: DiffFileInput | undefined,
           rows: typeof goneRows,
           viewRows: typeof goneRows,
-          shown: typeof goneRows,
         ): (typeof groups)[number] => ({
           since,
           path: originalPath,
           viewPath: file && viewRows.length > 0 ? pathOf(file) : null,
           rows,
           viewRows,
-          removedRows: shown,
         });
         if (left && right && left.file !== right.file && gone.length > 0 && undone.length > 0) {
           // Removed lines are in one file of the view, restored ones in the other.
           groups.push(
-            groupOf(left.file, goneRows, goneView, removedRows),
-            groupOf(right.file, undoneRows, undoneView, []),
+            groupOf(left.file, goneRows, goneView),
+            groupOf(right.file, undoneRows, undoneView),
           );
         } else {
           groups.push(
@@ -1559,7 +1560,6 @@ const compute = async (
               (goneView.length > 0 ? left : right)?.file,
               [...goneRows, ...undoneRows],
               [...goneView, ...undoneView],
-              removedRows,
             ),
           );
         }
@@ -1593,6 +1593,41 @@ const compute = async (
     runs: runsById,
   };
 };
+
+/** The signal's entries for a view that hides whitespace or not: whether each place is on changes there. */
+export const entriesInMode = async (
+  session: Session,
+  mode: WhitespaceMode,
+): Promise<ChangedSinceReviewEntry[]> => {
+  const { entries } = await changedSinceReview(session);
+  const isOnChanges = ({ items }: ChangedSinceReviewEntry): boolean =>
+    items.some(({ placements }) => placements.some(({ onChanged }) => onChanged));
+  // A view that hides whitespace has the same changes or fewer.
+  if (mode === "shown" || !entries.some(isOnChanges)) return entries;
+  const { files } = await scopeDiffLoad(session, await scopeRevs(session, "head"), mode);
+  return entries.map((entry) => {
+    if (!isOnChanges(entry)) return entry;
+    const file = files.find((f) => f.path === entry.headPath && f.status !== "removed");
+    const added = file && changedLinesOf(file).add;
+    return {
+      ...entry,
+      items: entry.items.map((item) => ({
+        ...item,
+        placements: item.placements.map((place) =>
+          place.onChanged ? { ...place, onChanged: isAllIn(place.look, added) } : place,
+        ),
+      })),
+    };
+  });
+};
+
+/** How many of `entry`'s lines are read as part of a changed line, which the file counts already. */
+export const linesOnChanges = ({ items }: ChangedSinceReviewEntry): number =>
+  items.reduce(
+    (sum, { left, placements }) =>
+      sum + (placements.every(({ onChanged }) => onChanged) ? left : 0),
+    0,
+  );
 
 /**
  * The items of the incarnations `ids`, those that were reviewed since included, over `marks` — a

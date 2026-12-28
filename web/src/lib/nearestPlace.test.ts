@@ -286,6 +286,7 @@ describe("followRows", () => {
           headLine: line,
           owner: null,
           look: [],
+          onChanged: false,
           done: [],
           left: 9,
         },
@@ -317,6 +318,85 @@ describe("followRows", () => {
     ).toEqual([folded(13)]);
     const still = placeRemovals(before, "base:a", [item("x", 14), item("gone", 14)]);
     expect(followRows(seen, "a", before, before, still)).toBe(seen);
+  });
+
+  it("follows an item with several places by the place, never to another of them", () => {
+    const item = (...keys: [side: "LEFT" | "RIGHT", line: number][]): RemovalItem => ({
+      id: "x",
+      version: "v1",
+      kind: "back",
+      count: 2,
+      left: 2,
+      done: [],
+      firstLine: "",
+      placements: keys.map(([side, line]) => ({
+        key: `${side}:${line}`,
+        above: { side, line },
+        headLine: line,
+        owner: null,
+        look: [[line, line]],
+        onChanged: false,
+        done: [],
+        left: 1,
+      })),
+    });
+    const folded = (placeKey: string) => ({
+      key: spotKey("base:a", placeKey, null, "back"),
+      sectionPath: "a",
+      offsetTop: 1,
+    });
+    const two = placeRemovals(before, "base:a", [item(["LEFT", 10], ["RIGHT", 14])]);
+    const follows = (key: string, to: DiffHunk[], items: RemovalItem[]): string[] =>
+      keysOf(
+        followRows(
+          place({ anchors: [folded(key), at(10, 21)] }),
+          "a",
+          before,
+          to,
+          placeRemovals(to, "base:a", items),
+          two,
+        ),
+      ).filter((row) => row.startsWith("REMOVED:"));
+    const moved = [item(["LEFT", 10], ["RIGHT", 13])];
+    expect(follows("RIGHT:14", after, moved)).toEqual([folded("RIGHT:13").key]);
+    expect(follows("LEFT:10", after, moved)).toEqual([folded("LEFT:10").key]);
+    // The other one is reviewed: not a reason to take this one for it.
+    expect(follows("RIGHT:14", after, [item(["LEFT", 10])])).toEqual([]);
+    expect(follows("LEFT:10", after, [item(["RIGHT", 13])])).toEqual([]);
+    // With no push its row's place is held, empty.
+    expect(follows("LEFT:10", before, [item(["RIGHT", 14])])).toEqual([folded("LEFT:10").key]);
+  });
+
+  it("lets go of a line of a removal that is reviewed with a changed line now", () => {
+    const item = (kind: RemovalItem["kind"], onChanged: boolean): RemovalItem => ({
+      id: "x",
+      version: "v1",
+      kind,
+      count: 9,
+      left: 1,
+      done: [],
+      firstLine: "",
+      placements: [
+        {
+          key: "RIGHT:11",
+          above: { side: "RIGHT", line: 11 },
+          headLine: 11,
+          owner: null,
+          look: [[11, 11]],
+          onChanged,
+          done: [],
+          left: 1,
+        },
+      ],
+    });
+    const now = rowsNow(
+      { hunks: before, removals: placeRemovals(before, "base:a", [item("removed", false)]) },
+      { hunks: before, removals: placeRemovals(before, "base:a", [item("rewritten", true)]) },
+      false,
+    );
+    expect(now(spotKey("base:a", "RIGHT:11", null))).toEqual({ key: "RIGHT:11", isSame: false });
+    const line = removedLineKey("x", "RIGHT:11", 4);
+    expect(now(line)).toEqual({ key: line, isSame: false });
   });
 
   it("leaves other files' rows alone, and drops a folded removal's that is gone", () => {

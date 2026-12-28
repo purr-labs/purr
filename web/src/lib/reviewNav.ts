@@ -17,12 +17,14 @@ export interface NavFile {
   outstanding: boolean;
   /** Its rows have spots a later push took reviewed lines from, so it has rows even if `lineless`. */
   hasRemovals?: boolean;
-  /** All it has left are such spots, and the view hides them: never a stop. */
+  /** All it has left are such spots, and the view hides them: no stop but for `uncounted` rows. */
   removedOnly?: boolean;
   /** A marks write for this path is still queued: its rows decide. */
   queued: boolean;
   /** Every change in the file is whitespace: never a stop. */
   nothingToReview?: boolean;
+  /** Counted as done with whitespace hidden, and its rows show it: they decide. */
+  uncounted?: boolean;
 }
 
 /** A file's rows if its data is ready: every row key, the unreviewed ones among them. */
@@ -75,12 +77,14 @@ const fileStop = (rows: number): Stop => ({ key: FILE, at: rows });
 
 /** A file's stops in forward order, by the precedence of spec §2.2. */
 const stopsOf = (file: NavFile, getFile: (path: string) => FileData): Stops => {
-  if (file.nothingToReview || file.removedOnly) return { kind: "stops", stops: [], hidden: false };
-  if (file.queued) {
+  if (file.nothingToReview || (file.removedOnly && !file.uncounted)) {
+    return { kind: "stops", stops: [], hidden: false };
+  }
+  if (file.queued || file.uncounted) {
     const data = getFile(file.path);
     if (data.state !== "ready") return { kind: "need" };
     const stops = rowStops(data);
-    return { kind: "stops", stops, hidden: stops.length === 0 };
+    return { kind: "stops", stops, hidden: file.queued && stops.length === 0 };
   }
   if (file.reviewed) return { kind: "stops", stops: [], hidden: false };
   if (file.gated || (file.lineless && !file.hasRemovals)) {

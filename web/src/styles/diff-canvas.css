@@ -1428,6 +1428,11 @@ table.diff-table.nowrap:not(.split) .removal-spot-line {
   cursor: pointer;
 }
 
+/* Nothing to open. */
+span.removal-toggle {
+  cursor: default;
+}
+
 .removal-toggle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -1446,6 +1451,36 @@ table.diff-table.nowrap:not(.split) .removal-spot-line {
   color: var(--text-muted);
   font-family: var(--mono);
   text-overflow: ellipsis;
+}
+
+/* What a push did to the reviewed code of a changed line, after its text: no part of it to select,
+   and no higher than it. */
+.line-taken {
+  display: inline-block;
+  height: 16px;
+  margin-left: var(--space-4);
+  padding: 0 var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--yellow) 14%, transparent);
+  color: var(--yellow);
+  font: var(--fs-small) / 16px var(--font);
+  vertical-align: top;
+  white-space: nowrap;
+  user-select: none;
+}
+
+button.line-taken {
+  cursor: pointer;
+}
+
+button.line-taken:hover,
+button.line-taken[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--yellow) 26%, transparent);
+}
+
+button.line-taken:focus-visible {
+  outline: 2px solid var(--accent);
 }
 
 .removal-failed {

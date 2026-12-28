@@ -58,6 +58,8 @@ export interface RunsInput {
   lineIn: (from: string, to: string, line: number) => Promise<number | null>;
   /** The hunk of `blob` → head that lost `line`, or null. */
   lostHunk: (blob: string, line: number) => Promise<LineMapHunk | null>;
+  /** The lines `hunk` put in that All changes shows (`newLinesIn`), read once a hunk. */
+  newLines: (hunk: LineMapHunk) => Promise<readonly number[]>;
   /** Whether nothing took the place of `line`, which `hunk` lost. */
   isDropped: (blob: string, line: number, hunk: LineMapHunk) => Promise<boolean>;
   /** Whether this head line was reviewed. */
@@ -135,12 +137,14 @@ interface Run {
   positions: Position[];
 }
 
-/** Whether All changes shows a line `hunk` put in: without one there is no new line to read. */
-const isReplacedIn = (hunk: LineMapHunk, { changed }: RunsInput): boolean => {
+/** The lines `hunk` put in that All changes shows: without any there is no new line to read. */
+export const newLinesIn = (hunk: LineMapHunk, changed: ChangedRows | null): number[] => {
+  const lines: number[] = [];
+  if (!changed) return lines;
   for (let n = hunk.toStart; n < hunk.toStart + hunk.toCount; n++) {
-    if (changed?.added.has(n)) return true;
+    if (changed.added.has(n)) lines.push(n);
   }
-  return false;
+  return lines;
 };
 
 /** What a line is on its own; null for brackets and blanks, which go with the line beside them. */
@@ -149,7 +153,7 @@ const kindOf = async (p: Position, input: RunsInput): Promise<RemovalKind | null
   const text = await input.textOf(p.blob);
   if (isStructural(text?.[p.line - 1] ?? "")) return null;
   const hunk = await input.lostHunk(p.blob, p.line);
-  if (hunk === null || !isReplacedIn(hunk, input)) return "removed";
+  if (hunk === null || (await input.newLines(hunk)).length === 0) return "removed";
   return (await input.isDropped(p.blob, p.line, hunk)) ? "removed" : "rewritten";
 };
 
@@ -175,7 +179,8 @@ const runsOf = async (positions: readonly Position[], input: RunsInput): Promise
     runs.map(async ({ kind, positions: own }) => {
       if (kind !== null) return { kind, positions: own };
       const hunk = await input.lostHunk(own[0]!.blob, own[0]!.line);
-      return { kind: hunk && isReplacedIn(hunk, input) ? "rewritten" : "removed", positions: own };
+      const isReplaced = hunk !== null && (await input.newLines(hunk)).length > 0;
+      return { kind: isReplaced ? "rewritten" : "removed", positions: own };
     }),
   );
 };
@@ -198,6 +203,17 @@ const rowAbove = async (run: Run, input: RunsInput): Promise<RowRef> => {
   return { side: "RIGHT", line: hunk.toCount > 0 ? hunk.toStart : hunk.toStart + 1 };
 };
 
+/** Whether `ranges` holds lines, all of them in `lines`. */
+export const isAllIn = (
+  ranges: readonly [number, number][],
+  lines: ReadonlySet<number> | undefined,
+): boolean =>
+  ranges.length > 0 &&
+  ranges.every(([start, end]) => {
+    for (let n = start; n <= end; n++) if (!lines?.has(n)) return false;
+    return true;
+  });
+
 const placementsOf = async (
   run: Run,
   left: number,
@@ -211,18 +227,33 @@ const placementsOf = async (
       above.side === "RIGHT" ? above.line : (changed?.deletedBefore.get(above.line) ?? above.line),
     owner,
   });
-  if (run.kind === "removed" || run.kind === "rewritten") {
+  const coveredIn = async (ranges: readonly [number, number][]): Promise<[number, number][]> => {
+    const covered: [number, number][] = [];
+    for (const [start, end] of ranges) {
+      for (let n = start; n <= end; n++) if (await input.isCovered(n)) covered.push([n, n]);
+    }
+    return mergeIntervals(covered);
+  };
+  if (run.kind === "rewritten") {
+    // Read against the new lines, so it goes with the first of them.
+    const { blob, line } = run.positions[0]!;
+    const hunk = (await input.lostHunk(blob, line))!;
+    const lines = await input.newLines(hunk);
+    const row: RowRef = { side: "RIGHT", line: lines[0]! };
+    const look = mergeIntervals(lines.map((n): [number, number] => [n, n]));
+    return [{ ...placeAt(row, row), look, onChanged: true, done: await coveredIn(look), left }];
+  }
+  if (run.kind === "removed") {
     const above = await rowAbove(run, input);
     const owner = input.H === ABSENT_BLOB ? null : (changed?.nearest(above, OWNER_REACH) ?? null);
-    return [{ ...placeAt(above, owner), look: [], done: [], left }];
+    return [{ ...placeAt(above, owner), look: [], onChanged: false, done: [], left }];
   }
   // Lines of one block that moved share a list: each list once.
   const lists = new Set(run.positions.map((p) => (p.standing ?? p.items[0]!).now));
   const look = mergeIntervals([...lists].flat().map((n): [number, number] => [n, n]));
   return Promise.all(
     look.map(async ([start, end]) => {
-      const covered: [number, number][] = [];
-      for (let n = start; n <= end; n++) if (await input.isCovered(n)) covered.push([n, n]);
+      const done = await coveredIn([[start, end]]);
       const above: RowRef = { side: "RIGHT", line: start };
       const owner = changed?.added.has(start)
         ? above
@@ -230,8 +261,9 @@ const placementsOf = async (
       return {
         ...placeAt(above, owner),
         look: [[start, end]],
-        done: mergeIntervals(covered),
-        left: end - start + 1 - covered.length,
+        onChanged: isAllIn([[start, end]], changed?.added),
+        done,
+        left: end - start + 1 - done.reduce((sum, [from, to]) => sum + to - from + 1, 0),
       };
     }),
   );

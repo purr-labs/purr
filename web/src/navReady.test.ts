@@ -174,6 +174,16 @@ describe("fileData and readyFile", () => {
     });
   });
 
+  it("stops at lines a check with whitespace hidden did not show", () => {
+    queryClient.setQueryData(sessionKey(pr), { ...makeSession(), mode: "hidden" });
+    queryClient.setQueryData(diffKey, diff());
+    queryClient.setQueryData(marksKey, { ...marks(), coverage: {} });
+    const checked = { ...file, reviewed: true };
+    expect(fileData(head, checked)).toMatchObject({ targets: ["RIGHT:2"] });
+    queryClient.setQueryData(sessionKey(pr), { ...makeSession(), mode: "shown" });
+    expect(fileData(head, checked)).toMatchObject({ targets: [] });
+  });
+
   it("derives a file's rows once per diff and marks payload", () => {
     queryClient.setQueryData(diffKey, diff());
     queryClient.setQueryData(marksKey, marks());

@@ -19,20 +19,25 @@ import type { DiffHunk, RemovalItem, RemovedTextPayload } from "@purr/api-types"
 import { RowRevsContext } from "../lib/rowRevs.ts";
 import {
   allSpots,
+  hasOldText,
   isSpotOpen,
+  isMark,
   linesLeft,
+  markedLines,
+  openName,
   NO_REMOVALS,
   parseRemovalKey,
   placeRemovals,
   removalRowsSignature,
   removedLineKey,
-  removedLinesText,
   spotCount,
   spotOfKey,
+  takenLinesText,
   type FileRemovals,
   type RemovalKey,
   type RemovalRow,
   type ShownSpot,
+  type SpotForm,
 } from "../lib/removals.ts";
 import { selectRemovedRange, setRemovedLinesReviewed, setSpotReviewed } from "../actions.ts";
 import {
@@ -47,12 +52,14 @@ import { ACTION_SLOT_ELEMENT } from "./LineActionSlot.tsx";
 import { MoveLaneAcross } from "./MoveLaneCell.tsx";
 import { lineHtml } from "../lib/useBlobHighlight.ts";
 import { useRemovedTexts, useSession } from "../queries.ts";
+import { Button, Notice } from "@/ui";
 import {
   clearLineSelection,
   focusOnRow,
   selectRemovedLine,
   showsRemovals,
   showsSource,
+  showSource,
   toggleRemoval,
   useUi,
 } from "../store.ts";
@@ -63,13 +70,18 @@ const NO_ITEMS: readonly RemovalItem[] = [];
 export const useFileRemovals = (
   path: string,
   enabled: boolean,
-): { fileId: string; items: readonly RemovalItem[] } => {
-  const entries = useSession().data?.summary.changedSinceReview;
+): { fileId: string; items: readonly RemovalItem[]; head: string } => {
+  const session = useSession().data;
+  const entries = session?.summary.changedSinceReview;
   const entry = enabled ? entries?.find(({ headPath }) => headPath === path) : undefined;
-  return { fileId: entry?.fileId ?? "", items: entry?.items ?? NO_ITEMS };
+  return {
+    fileId: entry?.fileId ?? "",
+    items: entry?.items ?? NO_ITEMS,
+    head: session?.head ?? "",
+  };
 };
 
-/** Whether the diff of `path`, as the pane shows it, has rows for code taken away since its review. */
+/** Whether the diff of `path`, as the pane shows it, shows what a push did to reviewed code. */
 export const useShowsRemovedLines = (path: string | null): boolean => {
   const isShown = useUi(
     (state) =>
@@ -79,7 +91,7 @@ export const useShowsRemovedLines = (path: string | null): boolean => {
       showsRemovals(state, path),
   );
   const { items } = useFileRemovals(path ?? "", isShown);
-  return items.some(({ kind }) => kind === "removed");
+  return items.length > 0;
 };
 
 /** By file, how many folded lines its diff has for code taken away since its review, if any. */
@@ -108,11 +120,31 @@ export const useSpotCounts = (): ReadonlyMap<string, number> => {
   );
 };
 
+/** Over a rendering of `path`, which has no place for them: how many changes to reviewed code its source shows. */
+export const RemovalsNotRendered = ({ path }: { path: string }): ReactNode => {
+  const isRendered = useUi((state) => !showsSource(state, path) && showsRemovals(state, path));
+  const { items } = useFileRemovals(path, isRendered);
+  if (items.length === 0) return null;
+  return (
+    <Notice>
+      <span>
+        {items.length === 1
+          ? "1 change since your review isn't shown in the rendered view"
+          : `${items.length} changes since your review aren't shown in the rendered view`}
+      </span>{" "}
+      <Button variant="ghost" size="sm" onClick={() => showSource(path)}>
+        Show source
+      </Button>
+    </Notice>
+  );
+};
+
 const NO_KEYS: ReadonlySet<string> = new Set();
 
 /** The spots the reader opened, of the ones `placed` has, and what is known of their lines. */
 export const useOpenRemovals = (
   placed: FileRemovals,
+  head: string,
 ): {
   /** Opened, and every line is here to show. */
   ready: ReadonlySet<string>;
@@ -127,7 +159,7 @@ export const useOpenRemovals = (
     spots.length === 0 || state.openRemovals.size === 0
       ? ""
       : spots
-          .filter((spot) => isSpotOpen(spot, state.openRemovals))
+          .filter((spot) => isSpotOpen(spot, state.openRemovals, head))
           .map(({ key }) => key)
           .join("\0"),
   );
@@ -136,7 +168,10 @@ export const useOpenRemovals = (
     return spots.filter(({ key }) => keys.has(key));
   }, [spots, openKeys]);
   const items = useMemo(
-    () => opened.flatMap(({ removals }) => removals.map(({ item }) => item)),
+    () =>
+      opened.flatMap(({ form, removals }) =>
+        hasOldText(form) ? removals.map(({ item }) => item) : [],
+      ),
     [opened],
   );
   const { stateOf, retry } = useRemovedTexts(items);
@@ -146,11 +181,13 @@ export const useOpenRemovals = (
       return keys.length === 0 ? NO_KEYS : new Set(keys);
     };
     return {
-      ready: keysWhere(({ removals }) =>
-        removals.every(({ item }) => stateOf(item).status === "loaded"),
+      ready: keysWhere(
+        ({ form, removals }) =>
+          !hasOldText(form) || removals.every(({ item }) => stateOf(item).status === "loaded"),
       ),
-      failed: keysWhere(({ removals }) =>
-        removals.some(({ item }) => stateOf(item).status === "failed"),
+      failed: keysWhere(
+        ({ form, removals }) =>
+          hasOldText(form) && removals.some(({ item }) => stateOf(item).status === "failed"),
       ),
       textOf: (item) => {
         const state = stateOf(item);
@@ -165,9 +202,13 @@ export const useOpenRemovals = (
 
 export interface RemovalsView {
   placed: FileRemovals;
+  /** What is marked at the end of a changed line, by the line's key. */
+  marked: ReadonlyMap<string, readonly ShownSpot[]>;
   /** The spots whose lines show. */
   open: ReadonlySet<string>;
   failed: ReadonlySet<string>;
+  /** The head they are of (`openName`). */
+  head: string;
   /** Changes with the rows the removals add (`removalRowsSignature`). */
   rows: string;
   textOf: (item: RemovalItem) => RemovedTextPayload | null;
@@ -180,8 +221,10 @@ export interface RemovalsView {
 
 const NOTHING_REMOVED: RemovalsView = {
   placed: NO_REMOVALS,
+  marked: markedLines(NO_REMOVALS),
   open: NO_KEYS,
   failed: NO_KEYS,
+  head: "",
   rows: "",
   textOf: () => null,
   readAgain: () => {},
@@ -195,28 +238,31 @@ export const RemovalsContext = createContext<RemovalsView>(NOTHING_REMOVED);
 /** The view of a file's removals, placed among the rows it draws now (`hunks`). */
 export const useRemovalsView = (
   hunks: readonly DiffHunk[],
-  { fileId, items }: { fileId: string; items: readonly RemovalItem[] },
+  { fileId, items, head }: { fileId: string; items: readonly RemovalItem[]; head: string },
   open: ReadonlySet<string>,
   { failed, textOf, readAgain }: ReturnType<typeof useOpenRemovals>,
   panelId: string | undefined,
 ): RemovalsView => {
   const toggled = useRef<string | null>(null);
   const placed = useMemo(() => placeRemovals(hunks, fileId, items), [hunks, fileId, items]);
+  const marked = useMemo(() => markedLines(placed), [placed]);
   return useMemo(
     () =>
       placed === NO_REMOVALS
         ? NOTHING_REMOVED
         : {
             placed,
+            marked,
             open,
             failed,
+            head,
             rows: removalRowsSignature(placed, open),
             textOf,
             readAgain,
             panelId,
             toggled,
           },
-    [placed, open, failed, textOf, readAgain, panelId],
+    [placed, marked, open, failed, head, textOf, readAgain, panelId],
   );
 };
 
@@ -228,13 +274,69 @@ export interface RemovalColumns {
   rest: readonly ("blame" | "gutter" | "lane" | "code")[];
 }
 
-/** `lines` is every row the spot opens to, the ones reviewed since included. */
-const removedSentence = (lines: number, left: number): string =>
-  `${
-    lines === 1
+/** What a folded line says; `lines` is all it stands for, the ones reviewed since included. */
+const sentenceOf = (form: SpotForm, lines: number, left: number): string => {
+  const one = lines === 1;
+  let text = "Check this: a removal you reviewed may have come back";
+  if (form === "removed") {
+    text = one
       ? "1 line you reviewed was removed here"
-      : `${lines} lines you reviewed were removed here`
-  }${left < lines ? ` · ${left} left` : ""}`;
+      : `${lines} lines you reviewed were removed here`;
+  } else if (form === "back") {
+    text = one
+      ? "1 line is back that you saw removed"
+      : `${lines} lines are back that you saw removed`;
+  }
+  return left < lines ? `${text} · ${left} left` : text;
+};
+
+/** How many lines `spot` stands for, the ones reviewed since included. */
+const linesOf = ({ form, removals }: ShownSpot): number =>
+  removals.reduce(
+    (sum, { item, place }) =>
+      sum +
+      (hasOldText(form)
+        ? item.count
+        : place.look.reduce((lines, [start, end]) => lines + end - start + 1, 0)),
+    0,
+  );
+
+/** The button that opens and folds `spot`, and what state that is in. */
+const useSpotToggle = (
+  spot: ShownSpot,
+): {
+  isOpen: boolean;
+  isBusy: boolean;
+  hasFailed: boolean;
+  button: RefObject<HTMLButtonElement | null>;
+  toggle: () => void;
+  onBlur: () => void;
+} => {
+  const { open, failed, head, toggled } = useContext(RemovalsContext);
+  const wanted = useUi((state) => isSpotOpen(spot, state.openRemovals, head));
+  const isOpen = open.has(spot.key);
+  const hasFailed = failed.has(spot.key);
+  const button = useRef<HTMLButtonElement>(null);
+  // Opening cuts the rows into other chunks, so the row the reader pressed is drawn anew.
+  useLayoutEffect(() => {
+    if (toggled.current !== spot.key) return;
+    if (document.activeElement === document.body) button.current?.focus({ preventScroll: true });
+  }, [spot.key, toggled]);
+  return {
+    isOpen,
+    isBusy: wanted && !isOpen && !hasFailed,
+    hasFailed,
+    button,
+    toggle: () => {
+      // Not every browser focuses a button that is clicked.
+      if (document.activeElement === button.current) toggled.current = spot.key;
+      toggleRemoval(spot.removals.map((removal) => openName(removal, head)));
+    },
+    onBlur: () => {
+      toggled.current = null;
+    },
+  };
+};
 
 /** How the row `key` looks for where the reader is, in this pane: the row they are on, or were just taken to. */
 const useRowFocus = (key: RemovalKey): { className: string; pinned: true | undefined } => {
@@ -256,19 +358,19 @@ const SpotRow = ({
   path: string;
   columns: RemovalColumns;
 }): ReactNode => {
-  const { open, failed, readAgain, toggled, panelId } = useContext(RemovalsContext);
-  const wanted = useUi((state) => isSpotOpen(spot, state.openRemovals));
-  const isOpen = open.has(spot.key);
+  const { readAgain, panelId } = useContext(RemovalsContext);
+  const { isOpen, isBusy, hasFailed, button, toggle, onBlur } = useSpotToggle(spot);
   const focus = useRowFocus(spot.key);
-  const button = useRef<HTMLButtonElement>(null);
-  // Opening cuts the rows into other chunks, so the row the reader pressed is drawn anew.
-  useLayoutEffect(() => {
-    if (toggled.current !== spot.key) return;
-    if (document.activeElement === document.body) button.current?.focus({ preventScroll: true });
-  }, [spot.key, toggled]);
-  const left = linesLeft(spot);
-  const count = spot.removals.reduce((sum, { item }) => sum + item.count, 0);
-  const label = `Mark ${removedLinesText(left)} reviewed`;
+  const left = linesLeft([spot]);
+  const lines = linesOf(spot);
+  const isRemoved = hasOldText(spot.form);
+  const label = `Mark ${takenLinesText({
+    removed: isRemoved ? left : 0,
+    restored: isRemoved ? 0 : left,
+  })} reviewed`;
+  const sentence = <span className="removal-count">{sentenceOf(spot.form, lines, left)}</span>;
+  // Code that came back is right below its line, as far as it is on screen.
+  const canOpen = isRemoved || spot.isCut || isOpen;
   const Chevron = isOpen ? ChevronDown : ChevronRight;
   // It starts where the code does.
   const before = code.indexOf("code");
@@ -277,6 +379,7 @@ const SpotRow = ({
       className={`removal-spot${focus.className}`}
       data-removal-key={spot.key}
       data-pin={focus.pinned}
+      onClick={() => focusOnRow(spot.key, path, panelId)}
     >
       {before > 0 && (
         <td colSpan={before}>
@@ -287,8 +390,9 @@ const SpotRow = ({
             title={label}
             checked={false}
             ref={(el) => {
-              if (el) el.indeterminate = left < count;
+              if (el) el.indeterminate = left < lines;
             }}
+            onClick={(event) => event.stopPropagation()}
             // A refusal has said why already (`batchSetMarks`).
             onChange={() => void setSpotReviewed(path, spot, panelId).catch(() => {})}
           />
@@ -296,29 +400,28 @@ const SpotRow = ({
       )}
       <td colSpan={code.length - before + rest.length}>
         <div className="removal-spot-line">
-          <button
-            ref={button}
-            type="button"
-            className="removal-toggle"
-            aria-expanded={isOpen}
-            aria-busy={(wanted && !isOpen && !failed.has(spot.key)) || undefined}
-            onClick={() => {
-              // Not every browser focuses a button that is clicked.
-              if (document.activeElement === button.current) toggled.current = spot.key;
-              focusOnRow(spot.key, path, panelId);
-              toggleRemoval(spot.removals.map(({ item }) => item.id));
-            }}
-            onBlur={() => {
-              toggled.current = null;
-            }}
-          >
-            <Chevron size={12} aria-hidden="true" />
-            <span className="removal-count">{removedSentence(count, left)}</span>
-            {!isOpen && (
-              <code className="removal-first-line">{spot.removals[0]!.item.firstLine.trim()}</code>
-            )}
-          </button>
-          {failed.has(spot.key) && (
+          {canOpen ? (
+            <button
+              ref={button}
+              type="button"
+              className="removal-toggle"
+              aria-expanded={isOpen}
+              aria-busy={isBusy || undefined}
+              onClick={toggle}
+              onBlur={onBlur}
+            >
+              <Chevron size={12} aria-hidden="true" />
+              {sentence}
+              {!isOpen && (
+                <code className="removal-first-line">
+                  {spot.removals[0]!.item.firstLine.trim()}
+                </code>
+              )}
+            </button>
+          ) : (
+            <span className="removal-toggle">{sentence}</span>
+          )}
+          {hasFailed && (
             <span className="removal-failed">
               Couldn't read these lines
               <button type="button" className="hunk-retry-btn" onClick={() => readAgain(spot)}>
@@ -331,6 +434,60 @@ const SpotRow = ({
     </tr>
   );
 };
+
+/** What a changed line was before, opened above it. */
+const WasButton = ({ spot }: { spot: ShownSpot }): ReactNode => {
+  const { readAgain } = useContext(RemovalsContext);
+  const { isOpen, isBusy, hasFailed, button, toggle, onBlur } = useSpotToggle(spot);
+  // The press also takes the reader to its line, so lines selected before are not what they are on.
+  const pressed = (act: () => void) => () => {
+    clearLineSelection();
+    act();
+  };
+  return hasFailed ? (
+    <button type="button" className="line-taken" onClick={pressed(() => readAgain(spot))}>
+      couldn't read what this was, try again
+    </button>
+  ) : (
+    <Tooltip
+      content={isOpen ? "Hide what you reviewed" : "You reviewed this line as it was before"}
+    >
+      <button
+        ref={button}
+        type="button"
+        className="line-taken"
+        aria-label="Show what this line was"
+        aria-expanded={isOpen}
+        aria-busy={isBusy || undefined}
+        onClick={pressed(toggle)}
+        onBlur={onBlur}
+      >
+        was…
+      </button>
+    </Tooltip>
+  );
+};
+
+/** What a push did to reviewed code at a changed line, said at the line's end. */
+export const LineTaken = ({ spots }: { spots: readonly ShownSpot[] }): ReactNode =>
+  spots.map((spot) => {
+    if (spot.form === "was") return <WasButton key={spot.key} spot={spot} />;
+    const lines = linesOf(spot);
+    const isBack = spot.form === "back-mark";
+    const about = lines === 1 ? "" : `${lines} lines: `;
+    return (
+      <Tooltip
+        key={spot.key}
+        content={
+          isBack
+            ? "You reviewed removing this, and a later push put it back"
+            : "A removal you reviewed may have come back here"
+        }
+      >
+        <span className="line-taken">{`${about}${isBack ? "back again" : "check this"}`}</span>
+      </Tooltip>
+    );
+  });
 
 const RemovedLineRow = ({
   row: { spot, removal, line },
@@ -355,8 +512,10 @@ const RemovedLineRow = ({
   const reviewed = item.done.some(([start, end]) => start <= line && line <= end)
     ? "true"
     : undefined;
+  // What a changed line was is reviewed with that line: nothing here selects or ticks it.
+  const isReadOnly = isMark(spot.form);
   // The row's one ✓, and the button for it, sit in its first number cell.
-  const tickAt = columns.code.indexOf("gutter");
+  const tickAt = isReadOnly ? -1 : columns.code.indexOf("gutter");
   return (
     <tr
       className={`${split ? "" : "del"}${focus.className}`}
@@ -385,7 +544,7 @@ const RemovedLineRow = ({
               // As on a line of the code, a press selects the line and a drag the ones it covers;
               // only the ✓ writes.
               onPointerDown={(event) => {
-                if (event.button !== 0) return;
+                if (event.button !== 0 || isReadOnly) return;
                 const pinned = rowRevs ?? undefined;
                 clearGutterClickSuppression();
                 startRemovalDrag(event.pointerId, asHtmlElement(event.currentTarget), {
@@ -405,8 +564,11 @@ const RemovedLineRow = ({
               // No text is selected by it.
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
+                // The click a drag ends with chooses no row.
+                const isDragEnd = consumeGutterClickSuppression();
+                if (isReadOnly && !isDragEnd) return;
                 event.stopPropagation();
-                if (consumeGutterClickSuppression()) return;
+                if (isDragEnd) return;
                 selectRemovedLine(
                   path,
                   { key, removal: item, line },

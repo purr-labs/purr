@@ -18,12 +18,19 @@ import { buildMarkdownDiff, buildRenderedNavModel } from "./lib/markdownDiff.ts"
 import { composeMarks, pendingFor } from "./lib/pendingReview.ts";
 import { reviewModel } from "./lib/reviewModels.ts";
 import { placeRemovals, spotOfKey } from "./lib/removals.ts";
-import { effectiveCoverage, removalRows, rowOrder, targetKeys } from "./lib/reviewProgress.ts";
+import {
+  effectiveCoverage,
+  isWhollyReviewed,
+  removalRows,
+  rowOrder,
+  targetKeys,
+} from "./lib/reviewProgress.ts";
 import type { FileData } from "./lib/reviewNav.ts";
 import { fetchedScopeQuery, isFetchedScope } from "./lib/scope.ts";
 import { prBlobQuery } from "./queries/blob.ts";
 import { diffQuery, marksQuery, rangeViewQuery, sessionQuery } from "./queries.ts";
 import { useUi } from "./store.ts";
+import { modeOf } from "./lib/whitespaceMode.ts";
 
 import type { PrTab } from "./lib/prRef.ts";
 export interface NavInputs {
@@ -56,8 +63,7 @@ const rangeDefOf = (i: NavInputs) => {
 const marksDefOf = (i: NavInputs | { pr: PrTab; scope: string }) => {
   const session = queryClient.getQueryData(sessionQuery(i.pr).queryKey);
   const snapshotId = session?.snapshotId ?? "unbound";
-  const ws = session?.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
-  return marksQuery(i.pr, snapshotId, i.scope, ws);
+  return marksQuery(i.pr, snapshotId, i.scope, modeOf(useUi.getState()));
 };
 
 export const generations = (i: NavInputs): Generations => ({
@@ -169,7 +175,7 @@ export const fileData = (
   // The marks as the reviewer sees them: what the server said, with this
   // scope's pending line writes applied (lib/pendingReview.ts). With nothing
   // pending it is the stored payload itself, so the cache below still hits.
-  const marks = composeMarks(stored, i.scope, pendingFor(i.pr)) ?? stored;
+  const marks = composeMarks(stored, i.scope, pendingFor(i.pr), modeOf(i)) ?? stored;
   let byMarks = derived.get(diff);
   if (!byMarks) {
     byMarks = new WeakMap();
@@ -183,10 +189,12 @@ export const fileData = (
   const mdMode = isMarkdownFilename(file.path)
     ? (i.markdownDiffMode ?? useUi.getState().markdownDiffMode)
     : "raw";
-  const key = `${i.view}|${mdMode}|${file.path}|${String(file.reviewed)}`;
+  const session = queryClient.getQueryData(sessionQuery(i.pr).queryKey);
+  const isReviewed = isWhollyReviewed(file, session, marks);
+  const key = `${i.view}|${mdMode}|${file.path}|${String(isReviewed)}`;
   const hit = byKey.get(key);
   if (hit && hit.items === removed?.items) return hit.data;
-  const result = deriveFileData(i, file, diff, marks, removed);
+  const result = deriveFileData(i, file, isReviewed, diff, marks, removed);
   // Only a ready answer is worth keeping: an unready one is retried.
   if (result.state === "ready") byKey.set(key, { items: removed?.items, data: result });
   return result;
@@ -195,6 +203,7 @@ export const fileData = (
 const deriveFileData = (
   i: NavInputs,
   file: FileView,
+  isReviewed: boolean,
   diff: DiffResponse,
   marks: MarksPayload,
   removed?: Pick<ChangedSinceReviewEntry, "fileId" | "items">,
@@ -207,7 +216,7 @@ const deriveFileData = (
   const coverage = effectiveCoverage({
     revs: diff.revs,
     marks,
-    fileReviewed: file.reviewed,
+    fileReviewed: isReviewed,
     path: file.path,
     hunks: shown?.hunks ?? [],
   });

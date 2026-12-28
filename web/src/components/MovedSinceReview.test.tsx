@@ -327,6 +327,128 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
     });
 
+    it("a check with whitespace hidden leaves the marker on lines it did not show", async () => {
+      const client = testClient();
+      const session = makeSession({
+        headFiles: [makeFile("src/widget.ts")],
+        commits: [{ ...makeSession().commits[0]!, oid: R, short: SHORT_R }],
+      });
+      client.setQueryData(sessionKey(fixtureRef), session);
+      queryClient.setQueryData(sessionKey(fixtureRef), session);
+
+      const witness = makeWitness({
+        target: { path: "src/widget.ts", startLine: 2, endLine: 3 },
+        changed: [[2, 3]],
+        anchorLine: 2,
+      });
+
+      const payload: MovedSinceReviewPayload = {
+        moves: [witness],
+        pending: false,
+        incomplete: false,
+      };
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), payload);
+      queryClient.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), payload);
+
+      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
+        base: session.base,
+        head: session.head,
+        moves: [],
+      });
+      queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
+        base: session.base,
+        head: session.head,
+        moves: [],
+      });
+
+      const diff: DiffResponse = {
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+        files: [
+          {
+            path: "src/widget.ts",
+            displayPath: "src/widget.ts",
+            oldPath: null,
+            oldBlob: null,
+            newBlob: null,
+            binary: false,
+            additions: 4,
+            deletions: 0,
+            status: "added",
+            hunks: [
+              {
+                header: "@@ -0,0 +1,4 @@",
+                oldStart: 0,
+                newStart: 1,
+                lines: [
+                  { type: "add", oldNumber: null, newNumber: 1, text: "line 1" },
+                  { type: "add", oldNumber: null, newNumber: 2, text: "line 2" },
+                  { type: "add", oldNumber: null, newNumber: 3, text: "line 3" },
+                  { type: "add", oldNumber: null, newNumber: 4, text: "line 4" },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, false), diff);
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, false),
+        diff,
+      );
+
+      // Uncovered: marks has no coverage for src/widget.ts
+      const uncoveredMarks: MarksPayload = makeMarks(
+        {
+          "src/widget.ts": {
+            newLines: [],
+            oldLines: [],
+            newOwners: [],
+            oldOwners: [],
+          },
+        },
+        { base: "base-sha", head: "head-sha" },
+      );
+      client.setQueryData(testMarksKey("head"), uncoveredMarks);
+      queryClient.setQueryData(testMarksKey("head"), uncoveredMarks);
+
+      resetUi({ path: "src/widget.ts", scope: "head" });
+
+      const { rerender } = render(
+        <QueryClientProvider client={client}>
+          <DiffPane />
+        </QueryClientProvider>,
+      );
+
+      // Marker row is present when lines 2-3 are uncovered
+      await waitFor(() => {
+        expect(document.querySelector(`[data-witness-id="${witness.id}"]`)).toBeTruthy();
+      });
+
+      // The file checked: with whitespace hidden, which these rows may not be of, and with it shown.
+      const check = (mode: "shown" | "hidden"): void => {
+        const headFiles = [makeFile("src/widget.ts", { reviewed: true })];
+        const bare = makeMarks({}, { base: "base-sha", head: "head-sha" });
+        for (const each of [client, queryClient]) {
+          each.setQueryData(sessionKey(fixtureRef), { ...session, headFiles, mode });
+          each.setQueryData(testMarksKey("head"), bare);
+        }
+        rerender(
+          <QueryClientProvider client={client}>
+            <DiffPane />
+          </QueryClientProvider>,
+        );
+      };
+      act(() => check("hidden"));
+      expect(document.querySelector(`[data-witness-id="${witness.id}"]`)).toBeTruthy();
+
+      act(() => check("shown"));
+      // Marker row disappears once covered
+      await waitFor(() => {
+        expect(document.querySelector(`[data-witness-id="${witness.id}"]`)).toBeNull();
+      });
+    });
+
     it("with whitespace hidden and a moved, re-indented block that -w shows as context, no marker is placed", async () => {
       const client = testClient();
       const session = makeSession();
@@ -782,7 +904,6 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
             viewPath: "src/old.ts",
             rows: [{ side: "LEFT", start: 1, end: 10 }],
             viewRows: [{ side: "LEFT", start: 1, end: 10 }],
-            removedRows: [],
           },
         ],
       };
@@ -843,7 +964,6 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
             viewPath: null, // cannot map to since view
             rows: [{ side: "LEFT", start: 1, end: 10 }],
             viewRows: [],
-            removedRows: [],
           },
         ],
       };
@@ -940,6 +1060,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         transactionId: "tx-123",
         blocked: [],
         removedLines: 0,
+        restoredLines: 0,
         committed: 1,
         at: 1,
         epoch: 1,
@@ -1068,7 +1189,6 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
             viewPath: "src/widget.ts",
             rows: [{ side: "LEFT", start: 14, end: 16 }], // intersects 12..20
             viewRows: [{ side: "LEFT", start: 14, end: 16 }],
-            removedRows: [],
           },
         ],
       };
