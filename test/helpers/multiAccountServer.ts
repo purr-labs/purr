@@ -447,9 +447,13 @@ export const moveDefault = async (gh: FakeGitHub, login: string): Promise<void> 
   assert.ok(gh.account.generation() > before, "the default generation moved");
 };
 
-/** Waits until `check` holds, or fails after ~3 s. */
-export const eventually = async (check: () => boolean, what: string): Promise<void> => {
-  for (let i = 0; i < 150; i++) {
+/** Waits until `check` holds, or fails after `timeoutMs` (~3 s by default). */
+export const eventually = async (
+  check: () => boolean,
+  what: string,
+  timeoutMs = 3_000,
+): Promise<void> => {
+  for (let i = 0; i < timeoutMs / 20; i++) {
     if (check()) return;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }

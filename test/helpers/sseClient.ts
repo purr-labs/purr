@@ -2,16 +2,25 @@ import http from "node:http";
 
 export interface SseClient {
   events: { name: string; data: unknown }[];
+  /** Settles once the server ended the stream, with every event it sent in `events`. */
+  ended: Promise<void>;
   close: () => void;
 }
 
-export const openEvents = async (baseUrl: string): Promise<SseClient> => {
+/** `window`: the id the stream holds that window's leases under, as the web client names itself. */
+export const openEvents = async (
+  baseUrl: string,
+  { window }: { window?: string } = {},
+): Promise<SseClient> => {
   const events: { name: string; data: unknown }[] = [];
   let buffer = "";
   const { promise: connected, resolve: markConnected } = Promise.withResolvers<void>();
+  const { promise: ended, resolve: markEnded } = Promise.withResolvers<void>();
 
-  const req = http.get(`${baseUrl}/api/events`, (res) => {
+  const query = window === undefined ? "" : `?window=${encodeURIComponent(window)}`;
+  const req = http.get(`${baseUrl}/api/events${query}`, (res) => {
     res.setEncoding("utf8");
+    res.on("end", markEnded);
     res.on("data", (chunk: string) => {
       buffer += chunk;
       const blocks = buffer.split("\n\n");
@@ -44,6 +53,7 @@ export const openEvents = async (baseUrl: string): Promise<SseClient> => {
   await connected;
   return {
     events,
+    ended,
     close: () => req.destroy(),
   };
 };
