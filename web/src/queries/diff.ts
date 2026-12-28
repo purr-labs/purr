@@ -24,6 +24,7 @@ import { queryClient } from "../queryClient.ts";
 import { captureAccountFence } from "./clientEpoch.ts";
 import { effectiveContext, useUi } from "../store.ts";
 import { filesInScope } from "../lib/files.ts";
+import { isGoneKey, shownPath } from "../lib/gonePath.ts";
 import type { PanelKind } from "../lib/panels.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { defineQuery, isTerminalError, type BaseQueryDef, type QueryDef } from "./define.ts";
@@ -75,6 +76,31 @@ export const diffUrl = (
   return `${prApiPath(pr)}/diff?${params}`;
 };
 
+/**
+ * The diff of a gone file: no rows but the lines a push took. Those, and where head has the file
+ * if it does, are read from the session as it is when drawn (`DiffPane`), never kept here.
+ */
+const goneDiff = (session: SessionPayload, path: string): DiffResponse => {
+  return {
+    revs: { left: session.base, right: session.head },
+    whitespaceOnly: false,
+    files: [
+      {
+        displayPath: path,
+        oldPath: shownPath(path),
+        path: null,
+        oldBlob: null,
+        newBlob: null,
+        status: "removed",
+        binary: false,
+        hunks: [],
+        additions: 0,
+        deletions: 0,
+      },
+    ],
+  };
+};
+
 export const diffQuery = (
   pr: PrLocated,
   snapshotId: string,
@@ -92,6 +118,10 @@ export const diffQuery = (
     retry: diffRetry,
     terminal: (error: unknown) => !isOwnerChanged(error) && isTerminalError(error),
     queryFn: async ({ client, signal }): Promise<DiffResponse> => {
+      if (isGoneKey(path)) {
+        // The server has no such file: what there is to show, the session says.
+        return goneDiff(await client.ensureQueryData(sessionQuery(pr)), path);
+      }
       const key = diffKey(pr, snapshotId, scope, path, context, hideWhitespace);
       const bulk = client.getQueryCache().findAll({
         queryKey: diffBulkPrefix(pr, snapshotId),
@@ -293,7 +323,7 @@ export const prefetchDiffs = async (
     );
     return (state?.data === undefined || state.isInvalidated) && state?.fetchStatus !== "fetching";
   };
-  const missing = paths.filter(isMissing);
+  const missing = paths.filter((path) => !isGoneKey(path) && isMissing(path));
   for (let start = 0; start < missing.length; start += MAX_DIFF_BULK_PATHS) {
     const chunk = missing.slice(start, start + MAX_DIFF_BULK_PATHS).filter(isMissing);
     if (chunk.length === 0) continue;

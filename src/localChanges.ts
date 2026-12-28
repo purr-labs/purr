@@ -773,7 +773,7 @@ export const createLocalChanges = ({
     "POST reviewed/bulk": {
       serve: {
         write: async (session, body) => {
-          const { paths, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
+          const { paths, items, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
           const { response, committed } = await prefetchedReviewWrite(
             session,
             {
@@ -781,6 +781,7 @@ export const createLocalChanges = ({
               expectedHead,
               changes: [],
               files: paths.map((path) => ({ path, reviewed })),
+              ...(items ? { items } : {}),
               mode,
             },
             () => localSessions.fresh(session.change),

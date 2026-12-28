@@ -1155,3 +1155,17 @@ void test("one head line that two removals ask to look at again is one restored 
   );
   assert.equal(response.restoredLines, lines.size, JSON.stringify(back));
 });
+
+void test("Undo of what was reviewed of a gone file names that file, not the one with its path now", async (t) => {
+  const pr = setup(t, "purr-write-items-replaced-");
+  const b = pr.commit({ other: "o\n" }, "base");
+  const oids = [b, pr.commit({ f: text("A") })];
+  await pr.check(pr.at(oids), "f");
+  oids.push(pr.commit({ f: null }), pr.commit({ f: text("unrelated", "file") }));
+  const s = pr.at(oids);
+  const { entries } = await signalOf(s);
+  const gone = entries.find(({ headPath }) => headPath === null)!;
+  await write(s, [named(gone)]);
+  const { location } = await undoReviewWrite(s, undefined, "shown");
+  assert.deepEqual(location, { scope: "head", path: "f", fileId: gone.fileId });
+});

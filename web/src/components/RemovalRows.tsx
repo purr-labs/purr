@@ -39,6 +39,7 @@ import {
   type ShownSpot,
   type SpotForm,
 } from "../lib/removals.ts";
+import { listedPath } from "../lib/goneFiles.ts";
 import { selectRemovedRange, setRemovedLinesReviewed, setSpotReviewed } from "../actions.ts";
 import {
   asHtmlElement,
@@ -73,7 +74,7 @@ export const useFileRemovals = (
 ): { fileId: string; items: readonly RemovalItem[]; head: string } => {
   const session = useSession().data;
   const entries = session?.summary.changedSinceReview;
-  const entry = enabled ? entries?.find(({ headPath }) => headPath === path) : undefined;
+  const entry = enabled ? entries?.find((each) => listedPath(each) === path) : undefined;
   return {
     fileId: entry?.fileId ?? "",
     items: entry?.items ?? NO_ITEMS,
@@ -99,9 +100,9 @@ export const useSpotCounts = (): ReadonlyMap<string, number> => {
   const entries = useSession().data?.summary.changedSinceReview;
   const counts = useMemo(() => {
     const byPath = new Map<string, number>();
-    for (const { headPath, items } of entries ?? []) {
-      const spots = spotCount(items);
-      if (headPath !== null && spots > 0) byPath.set(headPath, spots);
+    for (const entry of entries ?? []) {
+      const spots = spotCount(entry.items);
+      if (spots > 0) byPath.set(listedPath(entry), spots);
     }
     return byPath;
   }, [entries]);

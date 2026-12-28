@@ -71,6 +71,8 @@ export const asReviewedBody = (body: unknown): ReviewedBody => {
 
 interface ReviewedBulkBody {
   paths: string[];
+  /** Of files checked with them that All changes no longer lists: what a push took from each. */
+  items?: ItemWrite[];
   commit?: string;
   reviewed: boolean;
   /** As `ReviewedBody.expectedHead`. */
@@ -80,10 +82,13 @@ interface ReviewedBulkBody {
 
 export const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
+  const reviewed = requireBoolean(body.reviewed, "reviewed");
+  if (body.items !== undefined && !reviewed) throw new BadRequest("an uncheck names no items");
   return {
     paths: requireStringArray(body.paths, "paths").map((p) => requireRepoPath(p, "paths")),
+    ...(body.items === undefined ? {} : { items: asItemWrites(body.items) }),
     commit: optionalString(body.commit, "commit"),
-    reviewed: requireBoolean(body.reviewed, "reviewed"),
+    reviewed,
     expectedHead: requireExpectedHead(body.expectedHead),
     mode: requireMode(body.mode),
   };
@@ -392,6 +397,14 @@ const asItemWrite = (item: unknown, index: number): ItemWrite => {
   return { ...shown, lines };
 };
 
+const asItemWrites = (value: unknown): ItemWrite[] => {
+  if (!Array.isArray(value)) throw new BadRequest("items must be an array");
+  if (value.length > MAX_ITEM_WRITES) {
+    throw new BadRequest(`items must not exceed ${String(MAX_ITEM_WRITES)} entries`);
+  }
+  return value.map(asItemWrite);
+};
+
 export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   const expectedBase = requireString(body.expectedBase, "expectedBase");
@@ -474,14 +487,7 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     }
   }
 
-  let items: ItemWrite[] | undefined;
-  if (hasItems) {
-    if (!Array.isArray(body.items)) throw new BadRequest("items must be an array");
-    if (body.items.length > MAX_ITEM_WRITES) {
-      throw new BadRequest(`items must not exceed ${String(MAX_ITEM_WRITES)} entries`);
-    }
-    items = body.items.map(asItemWrite);
-  }
+  const items = hasItems ? asItemWrites(body.items) : undefined;
   const withRemovals =
     body.withRemovals !== undefined && requireBoolean(body.withRemovals, "withRemovals");
 

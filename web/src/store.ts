@@ -51,6 +51,7 @@ import {
   type FileSortMode,
   type SortDirection,
 } from "./lib/files.ts";
+import { isGoneKey } from "./lib/gonePath.ts";
 import {
   conversationDraftKey,
   editDraftKey,
@@ -2610,7 +2611,7 @@ export const openSplitPanel = (path: string | null): string => {
   const sourcePanelId = currentPanels.active;
   const sourcePath = activePanelPath(currentPanels);
   // `focusLine` is a line of `path`, which a press in another file of a folder moves on its own.
-  const { focusLine: currentFocusLine, path: shownPath, pr } = useUi.getState();
+  const { focusLine: currentFocusLine, path: currentPath, pr } = useUi.getState();
   const panels = openSplit(currentPanels, path);
   const newPanelId = panels.active;
 
@@ -2620,7 +2621,7 @@ export const openSplitPanel = (path: string | null): string => {
   }
 
   const focusLine =
-    path !== null && path === shownPath && currentFocusLine !== null
+    path !== null && path === currentPath && currentFocusLine !== null
       ? currentFocusLine
       : inheritedFocus;
 
@@ -3056,7 +3057,15 @@ export const recordDraftOwner = (keys: readonly string[], owner: string): void =
   });
 };
 
+/** Whether `path` can have no comments or notes, which it then says: a gone file is in no view to show them. */
+export const refusesComments = (path: string | null): boolean => {
+  if (path === null || !isGoneKey(path)) return false;
+  toast("Comments and notes can't go here: All changes no longer has this file");
+  return true;
+};
+
 export const openFileComposer = (path: string, panelId?: string): void => {
+  if (refusesComments(path)) return;
   useUi.setState((state) => {
     let panels = state.panels;
     let currentPath = path;
@@ -3891,7 +3900,8 @@ export const openNoteForm = (
   line: number,
   targetPath?: string,
   panelId?: string,
-): void =>
+): void => {
+  if (refusesComments(targetPath ?? useUi.getState().path)) return;
   useUi.setState((state) => {
     const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
     if (!isDockPanel) {
@@ -3930,6 +3940,7 @@ export const openNoteForm = (
       composer: null,
     };
   });
+};
 
 /** The note form as the rows show it: none while it awaits its own. */
 export const selectNoteForm = ({ noteForm }: Pick<UiState, "noteForm">): NoteFormTarget | null =>

@@ -101,9 +101,11 @@ const LazyRabbitHolePeek = lazy(() =>
 import { DemoTour } from "./components/DemoTour.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, isLegacyPrParam, parseHash, type HashLocation } from "./lib/hash.ts";
-import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
+import { flatFileOrder, visibleFiles } from "./lib/files.ts";
+import { filesListed } from "./lib/listedFiles.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
+import { useDisplayedSession } from "./lib/displayedSession.ts";
 import { markPrefetchedRangeScope } from "./lib/reviewDemand.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isTypingTarget } from "./lib/keyTarget.ts";
@@ -618,7 +620,13 @@ const placesIn = (
   >,
 ) => {
   const files = flatFileOrder(
-    visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort, fileSortDirection),
+    visibleFiles(
+      filesListed(useUi.getState(), session, scope),
+      filter,
+      hideReviewed,
+      fileSort,
+      fileSortDirection,
+    ),
     groupByDirectory,
   );
   return {
@@ -1525,6 +1533,7 @@ const AppView = (): ReactNode => {
   useEffect(() => {
     if (sessionRef) adoptPrDetails(sessionRef);
   }, [sessionRef]);
+  useDisplayedSession(pr, session.data);
   const authQuery = useAuth();
   // The default account's sign-out replaces the view only when no other identity serves it.
   const signInScreen = useSignInScreen(authQuery.data, session.error);

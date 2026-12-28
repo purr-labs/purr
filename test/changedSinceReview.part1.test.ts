@@ -452,7 +452,8 @@ void test("a deletion the base rewrote after a rename, which head took back whol
   const s = await pr.atResolved([newBase, a, m]);
   assert.deepEqual(withoutItems((await signalOf(s)).entries), [
     {
-      path: "f",
+      // All changes has no row for it, so it goes by the name it has now.
+      path: "g",
       headPath: null,
       status: "changed",
       lines: 1,

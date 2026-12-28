@@ -251,10 +251,15 @@ export interface CarryOverEntry {
  * or changed line head no longer has, or a reviewed deletion head brings back.
  */
 export interface ChangedSinceReviewEntry {
-  /** The file's path where it was last reviewed: the newest group's path. */
+  /**
+   * The file's path where it was last reviewed: the newest group's path. One All changes does not
+   * list goes by the last name it had, whichever of its reviews still stands.
+   */
   path: string;
   /** Its path in All changes (the old path for a removal), or null when All changes does not list it. */
   headPath: string | null;
+  /** The file at head when All changes does not list it: back to what the base has. Absent once deleted. */
+  atHead?: { path: string; blob: string };
   /** "removed": the file is not at head. */
   status: "changed" | "removed";
   /** Items still standing out, after de-duplication. */
@@ -2179,6 +2184,11 @@ export interface UndoLocation {
   /** The action's first changed line, re-mapped; absent for a file check, or once that line is gone. */
   side?: Side;
   line?: number;
+  /**
+   * The action was on what a push took from a file All changes does not list: the `fileId` of its
+   * changed-since entry. `path` is the name it had, which can be another file's now.
+   */
+  fileId?: string;
 }
 
 /**

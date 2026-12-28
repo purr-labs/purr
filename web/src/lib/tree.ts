@@ -7,6 +7,7 @@
 import type { ChurnFileEntry, ChurnPayload, FileView } from "@purr/api-types";
 
 import { defaultSortDirection, type FileSortMode, type SortDirection } from "./files.ts";
+import { isGoneKey, shownPath } from "./gonePath.ts";
 import { countsForReview } from "./reviewProgress.ts";
 import { aggregateSuffixes } from "./suffix.ts";
 
@@ -49,7 +50,7 @@ const emptyRaw = (): RawDir => ({ dirs: new Map(), files: [] });
 const rawTree = (files: FileView[]): RawDir => {
   const root = emptyRaw();
   for (const file of files) {
-    const parts = file.path.split("/");
+    const parts = shownPath(file.path).split("/");
     let node = root;
     for (const part of parts.slice(0, -1)) {
       let next = node.dirs.get(part);
@@ -135,7 +136,9 @@ const collectFiles = (nodes: TreeNode[]): FileView[] =>
  * simpler and more accurate than merging each child's already-capped
  * suffix list (which would risk conflating distinct "other" rollups).
  */
-const aggregateChurn = (children: TreeNode[]): ChurnPayload => {
+const aggregateChurn = (nodes: TreeNode[]): ChurnPayload => {
+  // What a push took from a gone file is not a change of this diff.
+  const children = nodes.filter((node) => node.kind === "dir" || !isGoneKey(node.file.path));
   const churns = children.map((child) =>
     child.kind === "file" ? churnOfFile(child.file) : child.churn,
   );
@@ -160,8 +163,9 @@ const aggregateChurn = (children: TreeNode[]): ChurnPayload => {
       (a, b) =>
         b.additions + b.deletions - (a.additions + a.deletions) || a.path.localeCompare(b.path),
     );
+  const changed = collectFiles(children).filter(({ path }) => !isGoneKey(path));
   const suffixes = aggregateSuffixes(
-    collectFiles(children).map((file) => ({
+    changed.map((file) => ({
       path: file.path,
       additions: file.additions,
       deletions: file.deletions,

@@ -77,8 +77,8 @@ export const signalOf = async (s: Session): Promise<ReturnType<typeof changedSin
   return changedSinceReview(s);
 };
 
-/** Entries without their items, for tests of what stands out rather than how it is grouped. */
+/** Entries without their items and what is at head, for tests of what stands out rather than how it is grouped. */
 export const withoutItems = (
   entries: readonly ChangedSinceReviewEntry[],
-): Omit<ChangedSinceReviewEntry, "items" | "fileId">[] =>
-  entries.map(({ items: _items, fileId: _fileId, ...rest }) => rest);
+): Omit<ChangedSinceReviewEntry, "items" | "fileId" | "atHead">[] =>
+  entries.map(({ items: _items, fileId: _fileId, atHead: _atHead, ...rest }) => rest);

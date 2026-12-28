@@ -322,6 +322,16 @@ export const spotWrites = (spots: readonly ShownSpot[]): ItemWrite[] =>
     ),
   );
 
+/** The writes that review all that is left of `items`, of a file with no rows to show them by. */
+export const itemWrites = (fileId: string, items: readonly RemovalItem[]): ItemWrite[] =>
+  items.flatMap(({ id, version, kind, done, placements }) =>
+    kind === "removed" || kind === "rewritten"
+      ? [{ fileId, id, version, done }]
+      : placements.flatMap((place) =>
+          place.left > 0 ? [{ fileId, id, version, done: place.done, at: place.key }] : [],
+        ),
+  );
+
 /**
  * The write that reviews lines `from` to `to` of `item`, as it is shown: none if they are all
  * reviewed already.

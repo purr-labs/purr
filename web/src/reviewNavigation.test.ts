@@ -10,6 +10,7 @@ import type {
 } from "@purr/api-types";
 
 import { fileFilter } from "./lib/files.ts";
+import { goneKey } from "./lib/gonePath.ts";
 import { addPending, resetPendingReview } from "./lib/pendingReview.ts";
 import { removedLineKey, spotKey } from "./lib/removals.ts";
 import { ackRequest, currentNav, resetNav } from "./navTransaction.ts";
@@ -344,6 +345,60 @@ describe("n / p and lines a push removed", () => {
       spotAt("moved.ts", 2),
       "moved.ts itself",
     ]);
+  });
+
+  describe("a file All changes has no more", () => {
+    const legacy = { ...entryOf("b.ts", [gone("x", 1), gone("y", 4)]), headPath: null };
+    const key = goneKey(legacy);
+    const spots = [1, 4].map((line) => spotKey(legacy.fileId, `RIGHT:${line}`, null));
+    /** Between two files with nothing left; nothing answers for its diff. */
+    const seedGone = (): void => {
+      const reviewed = { coverage: { covered: 1, total: 1 }, reviewed: true };
+      seedRemoved([fileView("a.ts", 1, reviewed), fileView("c.ts", 1, reviewed)], {});
+      queryClient.setQueryData<SessionPayload>(sessionKey(pr), (session) => ({
+        ...session!,
+        // Those of the marks.
+        base: "B",
+        head: "H",
+        summary: { ...session!.summary, changedSinceReview: [legacy] },
+      }));
+    };
+
+    it("is one stop, at the first of its lines, and gone back to", async () => {
+      seedGone();
+      expect(await steps(2)).toEqual([spots[0], spots[0]]);
+      expect(useUi.getState()).toMatchObject({ path: key, scope: "head" });
+      jumpToPendingComment("c.ts", "RIGHT", 5);
+      await vi.waitFor(() => expect(useUi.getState().path).toBe("c.ts"));
+      await goBack();
+      expect(useUi.getState().path).toBe(key);
+      expect(fetched).toEqual([]);
+    });
+
+    it("is stopped in at its lines however many they are", async () => {
+      seedGone();
+      const [first] = legacy.items;
+      queryClient.setQueryData<SessionPayload>(sessionKey(pr), (session) => ({
+        ...session!,
+        summary: {
+          ...session!.summary,
+          changedSinceReview: [{ ...legacy, items: [{ ...first!, count: 6000, left: 6000 }] }],
+        },
+      }));
+      expect(await steps(1)).toEqual([spots[0]]);
+    });
+
+    it("is counted while removed lines are hidden, and shown on request", async () => {
+      seedGone();
+      useUi.setState({ showRemoved: false });
+      await navigateUnreviewed(1);
+      expect(toastText()).toBe("1 file left has only lines removed or restored since your review");
+      useUi.getState().toast!.action!.run();
+      await vi.waitFor(() =>
+        expect(useUi.getState().focusLine).toBe(removedLineKey("x", "RIGHT:1", 1)),
+      );
+      expect(useUi.getState()).toMatchObject({ path: key, showRemoved: false });
+    });
   });
 
   it("follows a push and a tick: what a file had is not what it has", async () => {

@@ -451,7 +451,8 @@ const transactionMeta = (
  * current blob, and left out once the line is gone.
  */
 const locationNow = async (session: Session, meta: TransactionMeta): Promise<UndoLocation> => {
-  const { scope, path, side, line } = meta.location;
+  const { scope, path, side, line, fileId } = meta.location;
+  if (fileId !== undefined) return { scope, path, fileId };
   const fileIn = async (where: string): Promise<DiffFileInput | undefined> => {
     try {
       const parsed = parseScope(where);
@@ -1369,7 +1370,11 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
         const place = placements.find((p) => p.key === wanted.at) ?? placements[0];
         const row = at ? destinationOf(place?.above ?? null, file.lineCount) : null;
         cleared.place = {
-          location: { scope: HEAD_SCOPE, path: path ?? "", ...row },
+          location: {
+            scope: HEAD_SCOPE,
+            path: path ?? "",
+            ...(at ? row : { fileId: wanted.fileId }),
+          },
           ...(at && row
             ? { lineBlob: row.side === "RIGHT" ? file.H : (at.oldBlob ?? store.ABSENT_BLOB) }
             : {}),

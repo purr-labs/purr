@@ -7,6 +7,7 @@ import { FindControls } from "./FindControls.tsx";
 import { queryProblem } from "@purr/search-query";
 import { FIND_CAP, indexOfCurrent } from "../lib/find.ts";
 import { queryProblemText } from "../lib/searchSheet.ts";
+import { isGoneKey, shownPath } from "../lib/gonePath.ts";
 import { findController } from "../lib/findController.ts";
 import { onSplitStrip } from "../lib/findGeometry.ts";
 import {
@@ -154,7 +155,7 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
     <div
       role="search"
       data-find-bar={panelId}
-      aria-label={path ? `Find in ${path}` : "Find in pane"}
+      aria-label={path ? `Find in ${shownPath(path)}` : "Find in pane"}
       className={findBarClass}
       ref={barRef}
       onKeyDown={(e) => {
@@ -183,7 +184,7 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
         onPrev={() => controller.prev()}
         onClose={() => controller.close()}
       />
-      {query && canSearchWholeFile ? (
+      {query && canSearchWholeFile && !(path !== null && isGoneKey(path)) ? (
         <Button variant="quiet" size="sm" onClick={() => controller.searchWholeFile()}>
           Search whole file…
         </Button>

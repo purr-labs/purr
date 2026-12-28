@@ -57,7 +57,9 @@ import type {
   DiffHunk,
   DiffLine,
   DiffResponse,
+  MarkBatchRequest,
   MarkBatchResponse,
+  MarksPayload,
   ItemWrite,
   RemovalItem,
   MarkChange,
@@ -279,6 +281,10 @@ import {
   selectionBounds,
   type RemovalRef,
 } from "./lib/lineSelection.ts";
+import { displayedSession } from "./lib/displayedSession.ts";
+import { goneEntry, listedFiles, listedPath } from "./lib/goneFiles.ts";
+import { isGoneKey } from "./lib/gonePath.ts";
+import { filesListed } from "./lib/listedFiles.ts";
 import {
   allSpots,
   codeKeyOf,
@@ -292,6 +298,7 @@ import {
   takenLinesText,
   spotOfKey,
   spotWrites,
+  itemWrites,
   type ShownSpot,
 } from "./lib/removals.ts";
 import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
@@ -662,6 +669,10 @@ export const updatePrDescription = async (
 const getSessionFor = (ref: PrLocated): SessionWithRanges | undefined =>
   cachedSession(queryClient, ref);
 
+/** The session a review write is made on: the one drawn, which a push can be ahead of. */
+const shownSessionFor = (ref: PrLocated): SessionWithRanges | undefined =>
+  displayedSession(ref) ?? getSessionFor(ref);
+
 const getSession = (): SessionWithRanges | undefined => {
   const pr = useUi.getState().pr;
   return pr ? getSessionFor(pr) : undefined;
@@ -885,10 +896,7 @@ export const leaveDroppedCommitScope = (session: SessionPayload): boolean => {
   return true;
 };
 
-const scopeFiles = (): FileView[] => {
-  const session = getSession();
-  return session ? filesInScope(session, useUi.getState().scope) : [];
-};
+const scopeFiles = (): FileView[] => filesListed(useUi.getState(), getSession());
 
 const currentPinnedDraftPaths = (): ReadonlySet<string> | undefined => {
   const state = useUi.getState();
@@ -940,7 +948,10 @@ export const navOrderFiles = (): FileView[] => {
   const state = useUi.getState();
   const { treeView, fileSort, fileSortDirection, groupByDirectory, dir } = state;
   const compiled = compilePathFilter(state.filter);
-  const files = visibleFiles(scopeFiles(), compiled, false, fileSort, fileSortDirection);
+  const session = getSession();
+  // Gone files too while their lines are hidden: what is left in them is said then.
+  const listed = session ? listedFiles(session, state.scope, () => true) : [];
+  const files = visibleFiles(listed, compiled, false, fileSort, fileSortDirection);
   const ordered = treeView
     ? visibleFilesInTree(buildTree(files, fileSort, fileSortDirection), new Set(), compiled.active)
     : flatFileOrder(files, groupByDirectory);
@@ -2182,6 +2193,57 @@ const landQueuedReviewWrite = (
   }
 };
 
+/** What a check says of the files it names. */
+interface FileChecks {
+  verdicts: ReadonlyMap<string, boolean>;
+  /** Of those All changes no longer lists, which no path names: all that is left of them. */
+  items?: ItemWrite[];
+  /** How many files that is. */
+  count: number;
+}
+
+/**
+ * The check of `paths` as `session` has them. A gone file (`gonePath.ts`) is only ever reviewed:
+ * it has no lines a later uncheck could name, and Undo is what brings it back. Nor is it while its
+ * removed lines are hidden: it is not listed then.
+ */
+const fileChecks = (
+  session: SessionWithRanges,
+  paths: readonly string[],
+  reviewed: boolean,
+): FileChecks => {
+  const ui = useUi.getState();
+  const gone = reviewed
+    ? paths.flatMap((path) => (showsRemovals(ui, path) ? (goneEntry(session, path) ?? []) : []))
+    : [];
+  const items = gone.flatMap((entry) => itemWrites(entry.fileId, entry.items));
+  const verdicts = new Map(
+    paths.flatMap((path) => (isGoneKey(path) ? [] : [[path, reviewed] as const])),
+  );
+  return {
+    verdicts,
+    ...(items.length > 0 ? { items } : {}),
+    count: verdicts.size + gone.length,
+  };
+};
+
+/** Sends `checks` of several files, or of one no path names, as one write. */
+const postBulkCheck =
+  (pr: PrLocated, scope: string, { verdicts, items }: FileChecks, reviewed: boolean) =>
+  (expectedHead: string, operation: Operation, mode: WhitespaceMode): Promise<ReviewedBulkResult> =>
+    post<ReviewedBulkResult>(
+      withOperation(prUrl(pr, "/reviewed/bulk"), operation),
+      {
+        paths: [...verdicts.keys()],
+        ...(items ? { items } : {}),
+        commit: scope,
+        reviewed,
+        expectedHead,
+        mode,
+      },
+      operation.binding,
+    );
+
 const queueCheck = <
   R extends {
     views: readonly FileViewUpdate[];
@@ -2198,17 +2260,17 @@ const queueCheck = <
   pr: PrLocated,
   cached: SessionWithRanges,
   scope: string,
-  verdicts: ReadonlyMap<string, boolean>,
+  checks: FileChecks,
   request: (expectedHead: string, operation: Operation, mode: WhitespaceMode) => Promise<R>,
   landed: (result: R, writeToken: number) => void,
+  mode: WhitespaceMode = modeOf(useUi.getState()),
 ): Promise<void> => {
   const identities = captureIdentities(cached, scope);
-  const mode = modeOf(useUi.getState());
   const entry: PendingReview = {
     scope,
     revs: scopeRevs(cached, scope),
     headRevs: scopeRevs(cached, "head"),
-    change: { kind: "check", verdicts, mode },
+    change: { kind: "check", verdicts: checks.verdicts, items: checks.items, mode },
     seq: nextPendingSeq(),
     requestedPin: getNormalizedPin(pr),
   };
@@ -2263,8 +2325,8 @@ const queueCheck = <
       } else {
         if (outcome.kind !== "committed") settleServerUndoWrite(stackEntry, null);
         landQueuedReviewWrite(pr, entry, outcome, identities, {
-          again: () =>
-            queueCheck(pr, getSessionFor(pr) ?? cached, scope, verdicts, request, landed),
+          // Of what was on screen at the press: a push since is refused, not reviewed unseen.
+          again: () => queueCheck(pr, cached, scope, checks, request, landed, mode),
           refused: markFailed,
         });
       }
@@ -2283,7 +2345,7 @@ const setReviewedFor = (
 ): Promise<void> => {
   const before = orderedVisible().map((file) => file.path);
   const syncStatusUrl = prUrl(pr, "/sync-status");
-  const cached = getSessionFor(pr);
+  const cached = shownSessionFor(pr);
   if (!cached) {
     toast(REVIEW_NOT_READY_TOAST);
     return Promise.resolve();
@@ -2292,41 +2354,48 @@ const setReviewedFor = (
   // Whether the answer, rather than the click, may advance (spec §3.4).
   let advanceOnAnswer = false;
 
+  const checks = fileChecks(cached, [path], reviewed);
+  if (checks.verdicts.size === 0 && !checks.items) return Promise.resolve();
+  const isReviewed = (): boolean =>
+    isGoneKey(path)
+      ? goneEntry(getSessionFor(pr) ?? cached, path) === null
+      : filesInScope(getSessionFor(pr) ?? cached, scope).find((entry) => entry.path === path)
+          ?.reviewed === true;
+  const landed = (result: ReviewedResult | ReviewedBulkResult, writeToken: number): void => {
+    landedReviewed(pr, path, reviewed, result, syncStatusUrl, writeToken);
+    // A check the optimism kept unchecked advances once its answer
+    // reviews the file with nothing left blocked (a rename or mode item it
+    // cleared), while the reviewer is still on it.
+    if (
+      advanceOnAnswer &&
+      result.blocked.length === 0 &&
+      isActive(pr) &&
+      useUi.getState().path === path &&
+      isReviewed()
+    ) {
+      advancePast(path, before);
+    }
+  };
+
   // Every check is sent: whether it has anything to write is the server's
   // to decide, and its answer names what a standing entry still blocks
   // (pending-optimism spec §3).
-  const written = queueCheck(
-    pr,
-    cached,
-    scope,
-    new Map([[path, reviewed]]),
-    (expectedHead, operation, mode) =>
-      post<ReviewedResult>(
-        withOperation(prUrl(pr, "/reviewed"), operation),
-        {
-          path,
-          commit: scope,
-          reviewed,
-          expectedHead,
-          mode,
-        },
-        operation.binding,
-      ),
-    (result, writeToken) => {
-      landedReviewed(pr, path, reviewed, result, syncStatusUrl, writeToken);
-      // A check the optimism kept unchecked advances once its answer
-      // reviews the file with nothing left blocked (a rename or mode item it
-      // cleared), while the reviewer is still on it.
-      if (
-        advanceOnAnswer &&
-        result.blocked.length === 0 &&
-        isActive(pr) &&
-        useUi.getState().path === path &&
-        fileEntry(path)?.reviewed === true
-      ) {
-        advancePast(path, before);
-      }
-    },
+  const written = (
+    isGoneKey(path)
+      ? queueCheck(pr, cached, scope, checks, postBulkCheck(pr, scope, checks, reviewed), landed)
+      : queueCheck(
+          pr,
+          cached,
+          scope,
+          checks,
+          (expectedHead, operation, mode) =>
+            post<ReviewedResult>(
+              withOperation(prUrl(pr, "/reviewed"), operation),
+              { path, commit: scope, reviewed, expectedHead, mode },
+              operation.binding,
+            ),
+          landed,
+        )
   ).catch((err: unknown) => {
     failureToast("Mark failed", err);
     throw err;
@@ -2337,9 +2406,7 @@ const setReviewedFor = (
   // the next section) — but only off a file the check reads reviewed: one a
   // standing entry keeps unchecked stays selected, and its answer opens the
   // panel on it (spec §3.4).
-  const nowReviewed =
-    filesInScope(getSessionFor(pr) ?? cached, scope).find((entry) => entry.path === path)
-      ?.reviewed === true;
+  const nowReviewed = isReviewed();
   if (advance && reviewed && nowReviewed && isActive(pr)) advancePast(path, before);
   advanceOnAnswer = advance && reviewed && !nowReviewed;
   return written;
@@ -2427,7 +2494,7 @@ const landedReviewed = (
   pr: PrLocated,
   path: string,
   reviewed: boolean,
-  result: ReviewedResult,
+  result: ReviewedResult | ReviewedBulkResult,
   syncStatusUrl: string,
   writeToken?: number,
 ): void => {
@@ -2453,7 +2520,7 @@ const landedReviewed = (
   } else {
     offerUndo(pr, "Marked unreviewed", result.transactionId, undoInfo);
   }
-  if (result.headChanged) checkSyncStatus(syncStatusUrl, [path]);
+  if ("headChanged" in result && result.headChanged) checkSyncStatus(syncStatusUrl, [path]);
 };
 
 export interface OfferedUndoInfo {
@@ -2882,9 +2949,11 @@ export const setReviewed = (
 export const resetFileReview = (path: string): Promise<void> => setReviewed(path, false);
 
 export const toggleReviewed = (): void => {
-  const { path } = useUi.getState();
-  if (!path) return;
-  const file = fileEntry(path);
+  const state = useUi.getState();
+  const { path, pr } = state;
+  if (!path || !pr) return;
+  // The file as its box shows it.
+  const file = filesListed(state, shownSessionFor(pr)).find((each) => each.path === path);
   if (!file || !countsForReview(file)) return;
   void setReviewed(path, !file.reviewed, { advance: true });
 };
@@ -2898,29 +2967,20 @@ export const toggleReviewed = (): void => {
  */
 const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): Promise<void> => {
   const syncStatusUrl = prUrl(pr, "/sync-status");
-  const cached = getSessionFor(pr);
+  const cached = shownSessionFor(pr);
   if (!cached) {
     toast(REVIEW_NOT_READY_TOAST);
     return Promise.resolve();
   }
   const scope = currentCommit();
+  const checks = fileChecks(cached, paths, reviewed);
+  if (checks.verdicts.size === 0 && !checks.items) return Promise.resolve();
   return queueCheck(
     pr,
     cached,
     scope,
-    new Map(paths.map((path) => [path, reviewed])),
-    (expectedHead, operation, mode) =>
-      post<ReviewedBulkResult>(
-        withOperation(prUrl(pr, "/reviewed/bulk"), operation),
-        {
-          paths,
-          commit: scope,
-          reviewed,
-          expectedHead,
-          mode,
-        },
-        operation.binding,
-      ),
+    checks,
+    postBulkCheck(pr, scope, checks, reviewed),
     (result, writeToken) => {
       const undoInfo: OfferedUndoInfo = {
         at: result.at,
@@ -2930,7 +2990,7 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
         mode: result.mode,
         token: writeToken,
       };
-      const files = `${paths.length} ${paths.length === 1 ? "file" : "files"}`;
+      const files = plural(checks.count, "file", "files");
       if (reviewed) {
         // A blocked file may still have had lines written, so the toast
         // counts every file it marked and says how many are still blocked.
@@ -4880,7 +4940,7 @@ export const deleteNote = (id: string): Promise<void> => {
 /* ---------------------------------------------------------------- marks */
 
 export const batchSetMarks = async (
-  changes: MarkChange[],
+  requested: MarkChange[],
   options?: {
     scope?: string;
     expectedBase?: string;
@@ -4893,10 +4953,12 @@ export const batchSetMarks = async (
   },
 ): Promise<MarkBatchResponse | undefined> => {
   const pr = writablePr(useUi.getState().pr);
+  // Lines around what went from a file All changes does not list: none of them is to review.
+  const changes = requested.filter(({ path }) => !isGoneKey(path));
   if (!pr || (changes.length === 0 && !options?.names?.length && !options?.items?.length)) {
     return undefined;
   }
-  const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+  const session = shownSessionFor(pr);
   if (!session) return undefined;
   const from = useUi.getState();
   // A write names its own scope when it is not the view's: a changed-since-review snippet writes in `since:<oid>` from All changes.
@@ -4920,24 +4982,52 @@ export const batchSetMarks = async (
     return undefined;
   }
 
+  return sendLineWrite({
+    pr,
+    body: {
+      scope,
+      expectedBase,
+      expectedHead,
+      changes,
+      mode,
+      ...(options?.names ? { names: options.names } : {}),
+      ...(options?.items ? { items: [...options.items] } : {}),
+      ...(options?.withRemovals ? { withRemovals: true } : {}),
+    },
+    session,
+    marks: prevMarks,
+    from,
+  });
+};
+
+/** A line write as its gesture made it: sent again, it is still of what was on screen then. */
+interface LineWrite {
+  pr: PrLocated;
+  body: MarkBatchRequest & { scope: string };
+  session: SessionWithRanges;
+  marks: MarksPayload | undefined;
+  /** Where the reader was. */
+  from: Pick<UiState, "path" | "focusLine" | "lineSelection">;
+}
+
+const sendLineWrite = async (write: LineWrite): Promise<MarkBatchResponse | undefined> => {
+  const { pr, body, session, marks, from } = write;
+  const { scope, mode, items } = body;
   // The write's optimism — its lines in the marks, the files it unmarks
   // lines of — is one pending entry, composed on read (pending-optimism
   // spec §2.7). Every line write adds one, a names-only write too: the
   // marks freshness guards count it as queued.
-  const composed = getSessionFor(pr) ?? session;
-  const identities = captureIdentities(composed, scope, prevMarks);
+  const identities = captureIdentities(session, scope, marks);
   const entry: PendingReview = {
     scope: marksScopeOf(scope),
-    revs: scopeRevs(composed, scope),
-    headRevs: scopeRevs(composed, "head"),
+    revs: scopeRevs(session, scope),
+    headRevs: scopeRevs(session, "head"),
     change: {
       kind: "lines",
-      changes: [...changes],
-      ...(options?.items ? { items: options.items } : {}),
-      // The revisions the rows were drawn against: the stored payload's when there is one.
-      marks: prevMarks
-        ? { base: prevMarks.base, head: prevMarks.head, mode }
-        : { base: expectedBase, head: expectedHead, mode },
+      changes: body.changes,
+      ...(items ? { items } : {}),
+      // The revisions the rows were drawn against.
+      marks: { base: body.expectedBase, head: body.expectedHead, mode },
     },
     seq: nextPendingSeq(),
     requestedPin: getNormalizedPin(pr),
@@ -4951,16 +5041,7 @@ export const batchSetMarks = async (
     send: (operation) =>
       post<MarkBatchResponse>(
         withOperation(prUrl(pr, "/marks/batch"), operation),
-        {
-          scope,
-          expectedBase,
-          expectedHead,
-          changes,
-          mode,
-          ...(options?.names ? { names: options.names } : {}),
-          ...(options?.items ? { items: options.items } : {}),
-          ...(options?.withRemovals ? { withRemovals: true } : {}),
-        },
+        body,
         operation.binding,
       ),
     landed: (out) => {
@@ -4972,11 +5053,8 @@ export const batchSetMarks = async (
           return;
         }
         settleServerUndoWrite(stackEntry, res.transactionId);
-        const currentRev = Math.max(
-          composed?.stamp?.revision ?? 0,
-          prevMarks?.stamp?.revision ?? 0,
-        );
-        const currentEpoch = composed?.stamp?.epoch ?? 1;
+        const currentRev = Math.max(session.stamp?.revision ?? 0, marks?.stamp?.revision ?? 0);
+        const currentEpoch = session.stamp?.epoch ?? 1;
         const at = typeof res.at === "number" ? res.at : currentRev + 1;
         const epoch = typeof res.epoch === "number" ? res.epoch : currentEpoch;
         acknowledge(pr, entry, {
@@ -5011,10 +5089,10 @@ export const batchSetMarks = async (
         if (out.kind !== "committed") settleServerUndoWrite(stackEntry, null);
         landQueuedReviewWrite(pr, entry, out, identities, {
           // Sent again only to the PR it was written to, while it is the one on screen.
-          again: () => (isActive(pr) ? batchSetMarks(changes, options) : Promise.resolve()),
+          again: () => (isActive(pr) ? sendLineWrite(write) : Promise.resolve()),
           // Lines are drawn again as they are now; an item that is back would look unticked by itself.
           refused: (refusal) => {
-            if (!options?.items || refusal.code !== "stale_revisions") {
+            if (!items || refusal.code !== "stale_revisions") {
               markFailed(refusal);
               return;
             }
@@ -5312,7 +5390,7 @@ export const markChangedSinceReviewed = async (
   if (!pr) return;
   const parsed = parseScope(since);
   if (parsed?.kind !== "since") return;
-  const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+  const session = shownSessionFor(pr);
   if (!session) return;
   const { changes } = reviewWrite(path, hunk.lines, { intent: true });
   if (changes.length === 0) return;
@@ -5339,7 +5417,7 @@ export const markChangedSinceReviewed = async (
 export const markRenameReviewed = async (headPath: string): Promise<void> => {
   const pr = useUi.getState().pr;
   if (!pr) return;
-  const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+  const session = shownSessionFor(pr);
   if (!session) return;
   try {
     const res = await batchSetMarks([], {
@@ -5426,9 +5504,18 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
  * The server already resolved the place as the PR stands now — All changes
  * once the action's own scope no longer holds the file, the line re-mapped
  * and left out once it is gone — so this only goes there, through `jump()`.
+ * A file All changes does not list is found by its id, and once it is not there
+ * either the reader stays put: its path may be another file's.
  */
 const jumpToUndoLocation = (pr: PrLocated, location: UndoLocation): void => {
   if (!isActive(pr)) return;
+  if (location.fileId !== undefined) {
+    const entry = getSessionFor(pr)?.summary.changedSinceReview?.find(
+      ({ fileId }) => fileId === location.fileId,
+    );
+    if (entry) openTakenLines(entry);
+    return;
+  }
   void jump(() => ({
     kind: "diff",
     scope: location.scope,
@@ -5479,11 +5566,12 @@ export const openChangedSinceHead = (path: string): void => {
 };
 
 /** Goes to the first of what a later push did to `entry`'s file, and shows it there if it is hidden. */
-export const openTakenLines = ({ headPath: path, items }: ChangedSinceReviewEntry): void => {
-  const [first] = items.flatMap(({ id, placements }) =>
+export const openTakenLines = (entry: ChangedSinceReviewEntry): void => {
+  const path = listedPath(entry);
+  const [first] = entry.items.flatMap(({ id, placements }) =>
     placements.flatMap((place) => (place.left > 0 ? [removedLineKey(id, place.key, 1)] : [])),
   );
-  if (path === null || !first) return;
+  if (!first) return;
   void jump(() => {
     closeSinceNotice();
     return {
@@ -5809,7 +5897,10 @@ export const openBlame = (path: string, side: Side, line: number): void => {
  * until a gutter line is clicked. */
 export const openFileHistory = (path: string): void => {
   closeOtherPanels();
-  useUi.setState({ blamePanelOpen: true, blameTarget: { path, side: null, line: null } });
+  useUi.setState({
+    blamePanelOpen: true,
+    blameTarget: { path, side: null, line: null },
+  });
 };
 
 let blameClosedAt = 0;

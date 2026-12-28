@@ -5,9 +5,13 @@
 
 import type { FileView } from "@purr/api-types";
 
-/** Whether `path` lives under `dir` ("" is the root: every path is under it). */
-export const underDir = (path: string, dir: string): boolean =>
-  dir === "" || path === dir || path.startsWith(`${dir}/`);
+import { shownPath } from "./gonePath.ts";
+
+/** Whether `path` lives under `dir` ("" is the root: every path is under it), as the reader knows it. */
+export const underDir = (path: string, dir: string): boolean => {
+  const shown = shownPath(path);
+  return dir === "" || shown === dir || shown.startsWith(`${dir}/`);
+};
 
 /** The files a folder view rooted at `dir` shows, in the given (list) order. */
 export const filesUnderDir = (files: FileView[], dir: string): FileView[] =>

@@ -12,6 +12,7 @@ import { collapsedSections } from "./collapsedSections.ts";
 import { pinnedDraftPathsInScope } from "./drafts.ts";
 import { cellText, findSegments, type FindFile } from "./find.ts";
 import { fileInScope } from "./files.ts";
+import { filesListed } from "./listedFiles.ts";
 import { isGated } from "./largeDiff.ts";
 import { COMMIT_MAIN_PANEL_ID, reviewModel, type RenderedFindModel } from "./reviewModels.ts";
 import {
@@ -101,8 +102,7 @@ export const readFindSources = (panelId: string): FindSources => {
   if (dir !== null) {
     if (session) {
       const review = queryClient.getQueryData<ReviewPayload>(reviewKey(pr));
-      shown = sectionOrder(session, {
-        scope: state.scope,
+      shown = sectionOrder(filesListed(state, session), {
         filter: state.filter,
         hideReviewed: state.hideReviewed,
         fileSort: state.fileSort,

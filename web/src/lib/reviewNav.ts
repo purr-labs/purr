@@ -23,6 +23,8 @@ export interface NavFile {
   queued: boolean;
   /** Every change in the file is whitespace: never a stop. */
   nothingToReview?: boolean;
+  /** All changes no longer has it (`lib/gonePath.ts`): the first of what was removed from it is its one stop. */
+  isGone?: boolean;
   /** Counted as done with whitespace hidden, and its rows show it: they decide. */
   uncounted?: boolean;
 }
@@ -92,7 +94,7 @@ const stopsOf = (file: NavFile, getFile: (path: string) => FileData): Stops => {
   }
   const data = getFile(file.path);
   if (data.state !== "ready") return { kind: "need" };
-  const stops = rowStops(data);
+  const stops = file.isGone ? rowStops(data).slice(0, 1) : rowStops(data);
   if (file.outstanding || file.lineless)
     return { kind: "stops", stops: [...stops, fileStop(data.rows.length)], hidden: false };
   if (stops.length > 0) return { kind: "stops", stops, hidden: false };

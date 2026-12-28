@@ -23,7 +23,6 @@ import { underDir } from "../lib/folderView.ts";
 import {
   compilePathFilter,
   EMPTY_MATCH_SPANS,
-  filesInScope,
   mergeMatchSpans,
   sliceMatchSpans,
   statusLetter,
@@ -33,6 +32,8 @@ import {
   type MatchSpan,
   type SortDirection,
 } from "../lib/files.ts";
+import { isGoneKey, shownPath } from "../lib/gonePath.ts";
+import { useListedFiles } from "../lib/listedFiles.ts";
 import { isFetchedScope, rangeViewOf, scopeChipLabel } from "../lib/scope.ts";
 import { countsForReview } from "../lib/reviewProgress.ts";
 import { commentCountFor } from "../lib/threads.ts";
@@ -632,17 +633,14 @@ const buildFileHighlights = (
   const rawByDir = new Map<string, MatchSpan[]>();
 
   for (const file of files) {
-    const spans = compiled.spans(file.path);
+    const path = shownPath(file.path);
+    const spans = compiled.spans(path);
     if (spans.length === 0) continue;
     spansByPath.set(file.path, spans);
     const firstStart = spans[0]!.start;
-    for (
-      let slash = file.path.indexOf("/");
-      slash !== -1;
-      slash = file.path.indexOf("/", slash + 1)
-    ) {
+    for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
       if (slash > 0 && firstStart < slash) {
-        const dirKey = file.path.slice(0, slash);
+        const dirKey = path.slice(0, slash);
         const bucket = rawByDir.get(dirKey);
         const sliced = sliceMatchSpans(spans, 0, slash);
         if (bucket) bucket.push(...sliced);
@@ -683,33 +681,33 @@ const renderMarkedSlice = (
 };
 
 const renderFileName = (
-  file: { readonly path: string; readonly oldPath: string },
+  { path, oldPath }: { readonly path: string; readonly oldPath: string },
   isRenamed: boolean,
   showFullPath: boolean,
   fileSpans: readonly MatchSpan[],
 ): ReactNode => {
-  const lastSlash = file.path.lastIndexOf("/");
+  const lastSlash = path.lastIndexOf("/");
   const nameStart = lastSlash + 1;
   if (isRenamed) {
     return showFullPath ? (
       <>
         <span data-file-old-path="" className={mutedPathClass}>
-          {file.oldPath}
+          {oldPath}
         </span>
         <span data-rename-arrow="" className={renameArrowClass}>
           {RENAME_ARROW}
         </span>
-        <span>{renderMarkedSlice(file.path, 0, file.path.length, fileSpans)}</span>
+        <span>{renderMarkedSlice(path, 0, path.length, fileSpans)}</span>
       </>
     ) : (
       <>
         <span data-file-old-path="" className={mutedPathClass}>
-          {file.oldPath.split("/").pop()}
+          {oldPath.split("/").pop()}
         </span>
         <span data-rename-arrow="" className={renameArrowClass}>
           {RENAME_ARROW}
         </span>
-        <span>{renderMarkedSlice(file.path, nameStart, file.path.length, fileSpans)}</span>
+        <span>{renderMarkedSlice(path, nameStart, path.length, fileSpans)}</span>
       </>
     );
   }
@@ -717,10 +715,10 @@ const renderFileName = (
     <>
       {showFullPath && lastSlash > 0 ? (
         <span data-file-dir-prefix="" className={mutedPathClass}>
-          {renderMarkedSlice(file.path, 0, nameStart, fileSpans)}
+          {renderMarkedSlice(path, 0, nameStart, fileSpans)}
         </span>
       ) : null}
-      {renderMarkedSlice(file.path, nameStart, file.path.length, fileSpans)}
+      {renderMarkedSlice(path, nameStart, path.length, fileSpans)}
     </>
   );
 };
@@ -757,14 +755,11 @@ export const FileList = (): ReactNode => {
     [draftsByPath],
   );
 
-  const allFilesInScope = useMemo(
-    () => (session ? filesInScope(session, scope) : []),
-    [session, scope],
-  );
+  const allFilesInScope = useListedFiles(session, scope);
   const matchingFiles = useMemo(
     () =>
       compiledFilter.active
-        ? allFilesInScope.filter((file) => compiledFilter.test(file.path))
+        ? allFilesInScope.filter((file) => compiledFilter.test(shownPath(file.path)))
         : allFilesInScope,
     [allFilesInScope, compiledFilter],
   );
@@ -818,11 +813,14 @@ export const FileList = (): ReactNode => {
     const isSelected = path === file.path;
     const isRenamed =
       file.status === "renamed" && Boolean(file.oldPath) && file.oldPath !== file.path;
-    const tooltipContent = isReverted
-      ? `${file.path} — Reverted or deleted in a later commit and will not be in the final PR`
-      : isRenamed
-        ? `${file.oldPath} → ${file.path}`
-        : file.path;
+    const name = shownPath(file.path);
+    const tooltipContent = isGoneKey(file.path)
+      ? `${name} — All changes no longer has this file; lines you reviewed in it are gone`
+      : isReverted
+        ? `${name} — Reverted or deleted in a later commit and will not be in the final PR`
+        : isRenamed
+          ? `${file.oldPath} → ${name}`
+          : name;
     return (
       <Tooltip key={file.path} content={tooltipContent}>
         <li
@@ -910,7 +908,7 @@ export const FileList = (): ReactNode => {
             </span>
             <span data-file-name="" className={fileNameClass}>
               {renderFileName(
-                file,
+                { path: name, oldPath: file.oldPath },
                 isRenamed,
                 !treeView && !groupByDirectory,
                 highlights.spansByPath.get(file.path) ?? EMPTY_MATCH_SPANS,
@@ -1050,8 +1048,9 @@ export const FileList = (): ReactNode => {
       const file = allFilesInScope.find((each) => each.path === rowMenu.path);
       return file
         ? {
-            label: file.path,
-            touched: isTouched(file),
+            label: shownPath(file.path),
+            // Of a gone file no review is here to reset.
+            touched: !isGoneKey(file.path) && isTouched(file),
             reset: () => void resetFileReview(file.path),
           }
         : undefined;
@@ -1060,7 +1059,10 @@ export const FileList = (): ReactNode => {
     // even while Hide reviewed leaves them out of the tree: they are what a
     // reset is for (changed-since-noise spec §5).
     const under = allFilesInScope.filter(
-      (file) => underDir(file.path, rowMenu.path) && compiledFilter.test(file.path),
+      (file) =>
+        !isGoneKey(file.path) &&
+        underDir(file.path, rowMenu.path) &&
+        compiledFilter.test(file.path),
     );
     return {
       label: rowMenu.path || "/",

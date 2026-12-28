@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import type { ReviewSummary } from "@purr/api-types";
 
 import { queryClient } from "../queryClient.ts";
+import { goneKey } from "../lib/gonePath.ts";
 import { useUi } from "../store.ts";
 import { fixtureRef, makeSession, resetUi, seedSession } from "../test/fixtures.tsx";
 import { useSpotCounts } from "./RemovalRows.tsx";
@@ -52,22 +53,29 @@ beforeEach(() => {
     ...session,
     summary: {
       ...session.summary,
-      changedSinceReview: [removedFrom("src/widget.ts"), removedFrom("README.md")],
+      changedSinceReview: [
+        removedFrom("src/widget.ts"),
+        removedFrom("README.md"),
+        { ...removedFrom("old.md"), headPath: null },
+      ],
     },
   });
 });
 
 afterEach(() => queryClient.clear());
 
+const GONE = goneKey({ fileId: "base:old.md", path: "old.md" });
+
 it("counts removals only in files whose diff shows them", () => {
   const { result } = renderHook(useSpotCounts, { wrapper });
   expect([...result.current]).toEqual([
     ["src/widget.ts", 1],
     ["README.md", 1],
+    [GONE, 1],
   ]);
   // A rendered document has no rows to put them among.
   act(() => useUi.setState({ markdownDiffMode: "rendered" }));
-  expect([...result.current.keys()]).toEqual(["src/widget.ts"]);
+  expect([...result.current.keys()]).toEqual(["src/widget.ts", GONE]);
   // A commit's own diff has none.
   act(() => useUi.setState({ scope: "commit-oid" }));
   expect(result.current.size).toBe(0);

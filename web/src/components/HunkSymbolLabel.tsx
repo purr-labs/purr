@@ -32,6 +32,7 @@ import {
 import { escapeHtml } from "@purr/highlight";
 
 import { retryThreadPlacement } from "../actions.ts";
+import { isGoneKey } from "../lib/gonePath.ts";
 import { isMarkdownFilename, isMermaidFilename, isSvgFilename } from "../lib/diff.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { fileInScope } from "../lib/files.ts";
@@ -350,7 +351,7 @@ export const useDiffFileSymbols = (
 
   const path = file?.displayPath ?? file?.path ?? file?.oldPath ?? "";
   const unsupportedFile =
-    path !== "" && (isMarkdownFilename(path) || isSvgFilename(path) || isMermaidFilename(path));
+    isGoneKey(path) || isMarkdownFilename(path) || isSvgFilename(path) || isMermaidFilename(path);
   const generated =
     surface.kind === "commit"
       ? Boolean(surface.generated)

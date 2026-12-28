@@ -5501,12 +5501,13 @@ export const createEngine = async (
     "POST reviewed/bulk": {
       session: async (entry, ref, url, body, scopes, op): Promise<ReviewedBulkResult> => {
         return settleOperation(op, entry, ledgerReceipt, async () => {
-          const { paths, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
+          const { paths, items, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
           const response = await runReviewWrite(entry, ref, {
             scope: commit ?? HEAD_SCOPE,
             expectedHead,
             changes: [],
             files: paths.map((path) => ({ path, reviewed })),
+            ...(items ? { items } : {}),
             mode,
           });
           return reviewedBulkAnswer(response, hostCapabilities().reviewedFiles);

@@ -4,6 +4,7 @@ import { Copy } from "lucide-react";
 import type { FileView } from "@purr/api-types";
 import { css, cva } from "styled-system/css";
 import { Menu } from "@/ui";
+import { isGoneKey, shownPath } from "../lib/gonePath.ts";
 import { CopyError, copyTextWhenReady, copyToClipboard } from "../lib/clipboard.ts";
 import { scopeRevs } from "../lib/scope.ts";
 import { cachedSession, patchQuery, rawQuery } from "../queries.ts";
@@ -77,9 +78,11 @@ export const CopyFileMenu = ({
   const [open, setOpen] = useState(false);
   const queryClient = useQueryClient();
 
-  const hasNew = file !== null && file.status !== "removed";
-  const hasOld = file !== null && file.status !== "added" && file.status !== "copied";
-  const hasPatch = file !== null;
+  // Of a gone file there is no version or patch in the view: only where it was.
+  const isGone = isGoneKey(path);
+  const hasNew = !isGone && file !== null && file.status !== "removed";
+  const hasOld = !isGone && file !== null && file.status !== "added" && file.status !== "copied";
+  const hasPatch = !isGone && file !== null;
 
   const newPath = file?.path ?? path;
   const oldPath = file
@@ -89,7 +92,7 @@ export const CopyFileMenu = ({
     : path;
 
   const copyPath = async (): Promise<void> => {
-    const copied = await copyToClipboard(path);
+    const copied = await copyToClipboard(shownPath(path));
     toast(copied ? "Path copied" : "Could not copy path");
   };
 

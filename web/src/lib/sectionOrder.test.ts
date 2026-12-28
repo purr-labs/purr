@@ -57,7 +57,6 @@ describe("sectionOrder", () => {
               for (const hideReviewed of hideReviewedFlags) {
                 for (const filter of filters) {
                   const opts = {
-                    scope,
                     filter,
                     hideReviewed,
                     fileSort,
@@ -80,7 +79,10 @@ describe("sectionOrder", () => {
                     dir,
                   );
 
-                  expect(sectionOrder(session, opts), JSON.stringify(opts)).toEqual(expected);
+                  expect(
+                    sectionOrder(filesInScope(session, scope), opts),
+                    JSON.stringify(opts),
+                  ).toEqual(expected);
                 }
               }
             }
@@ -91,8 +93,7 @@ describe("sectionOrder", () => {
   });
 
   it("groups by directory under size-sort so section order agrees with flat view and keyboard navigation", () => {
-    const grouped = sectionOrder(session, {
-      scope: "head",
+    const grouped = sectionOrder(filesInScope(session, "head"), {
       filter: EMPTY_FILE_FILTER,
       hideReviewed: false,
       fileSort: "size",
@@ -101,8 +102,7 @@ describe("sectionOrder", () => {
       dir: "",
     });
 
-    const ungrouped = sectionOrder(session, {
-      scope: "head",
+    const ungrouped = sectionOrder(filesInScope(session, "head"), {
       filter: EMPTY_FILE_FILTER,
       hideReviewed: false,
       fileSort: "size",
@@ -117,8 +117,7 @@ describe("sectionOrder", () => {
   });
 
   it("filters files under a specified subfolder", () => {
-    const srcFilesGrouped = sectionOrder(session, {
-      scope: "head",
+    const srcFilesGrouped = sectionOrder(filesInScope(session, "head"), {
       filter: EMPTY_FILE_FILTER,
       hideReviewed: false,
       fileSort: "path",
@@ -133,8 +132,7 @@ describe("sectionOrder", () => {
       "src/nested/beta.ts",
     ]);
 
-    const srcFilesUngrouped = sectionOrder(session, {
-      scope: "head",
+    const srcFilesUngrouped = sectionOrder(filesInScope(session, "head"), {
       filter: EMPTY_FILE_FILTER,
       hideReviewed: false,
       fileSort: "path",
