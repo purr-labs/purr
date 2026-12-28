@@ -37,6 +37,8 @@ const ON_DOTCOM = builtLocator(DOTCOM, SMOKE);
 const ON_GHE = builtLocator(GHE, SMOKE);
 const LOCAL = `${TEST_PROVIDER}:local:alone#1`;
 
+/** The routes' clock. */
+const NOW = Date.parse("2026-12-27T09:30:00.000Z");
 const AS_OF = "2026-12-27T09:00:00.000Z";
 const OK: RemoteSearchState = { status: "ok", remaining: 4000 };
 
@@ -172,6 +174,7 @@ const install = (t: TestContext, { hosts = { [DOTCOM]: {}, [GHE]: {} }, deps }: 
     mermaidFrame: async () => null,
     shell: undefined,
     onThemeChange: undefined,
+    now: () => NOW,
     ...deps,
   });
   const ask = async (
@@ -370,6 +373,8 @@ void test("identity: a host that fails is its own remote; the request fails only
   assert.deepEqual(answered.remote, { status: "error", remaining: null });
   assert.equal(logged.mock.callCount(), 1);
   assert.equal(logged.mock.calls[0]?.arguments[1], DOTCOM);
+  // The other host has nothing to try again for: the one that failed is asked soon all the same.
+  assert.equal(answered.nextAttemptAt, new Date(NOW + 30_000).toISOString());
 
   const both = install(t, { hosts: { [DOTCOM]: broken, [GHE]: broken } });
   await assert.rejects(both.ask("GET /api/prs/identity", { query }), /broken/);
@@ -529,6 +534,75 @@ void test("text without a host is read on the only one", async (t) => {
     builtLocator(GHE, { ...SMOKE, number: 9 }),
   );
 });
+
+/** A host whose `ask` throws. */
+const failingAt = (ask: keyof HostAnswers): Partial<HostAnswers> => ({
+  [ask]: () => {
+    throw new Error("broken");
+  },
+});
+
+const BOTH = `${ON_DOTCOM},${ON_GHE}`;
+/** What the routes ask of every host in turn: a request that does, and what a host that was notes. */
+const ASKED_OF_EVERY_HOST = [
+  { ask: "noteOpen", notes: "noteOpen", route: "GET /api/activity", query: { prs: BOTH } },
+  { ask: "activity", notes: "activity", route: "GET /api/activity", query: { prs: BOTH } },
+  {
+    ask: "presence",
+    notes: "presence",
+    route: "PUT /api/presence",
+    body: { window: "w1", seq: 1, prs: [] },
+  },
+  {
+    ask: "whitespaceModeChanged",
+    notes: "whitespace",
+    route: "PUT /api/whitespace-mode",
+    body: { mode: "hidden" },
+  },
+  { ask: "usageAccounts", notes: undefined, route: "GET /api/usage" },
+] as const;
+
+for (const { ask: asked, notes, route, ...given } of ASKED_OF_EVERY_HOST) {
+  void test(`${asked}: of several hosts one that fails is logged and left out, the only one fails the request`, async (t) => {
+    const logged = t.mock.method(console, "error", () => {});
+    t.after(() => loadWhitespaceMode());
+    for (const order of [
+      [DOTCOM, GHE],
+      [GHE, DOTCOM],
+    ]) {
+      logged.mock.resetCalls();
+      const { ask, told } = install(t, {
+        hosts: Object.fromEntries(
+          order.map((host) => [host, host === DOTCOM ? failingAt(asked) : {}]),
+        ),
+      });
+      loadWhitespaceMode();
+      const answered = JSON.stringify(await ask(route, given));
+      assert.deepEqual(
+        logged.mock.calls.map(({ arguments: [, host] }) => host),
+        [DOTCOM],
+      );
+      if (notes !== undefined) {
+        assert.ok(
+          told.some(([line]) => line === `${GHE} ${notes}`),
+          "the other is asked",
+        );
+      }
+      if (asked === "activity") {
+        assert.ok(answered.includes(`head on ${GHE}`) && !answered.includes(ON_DOTCOM), answered);
+      }
+      if (asked === "usageAccounts") {
+        assert.ok(answered.includes(`"${GHE}"`) && !answered.includes(`"${DOTCOM}"`), answered);
+      }
+    }
+
+    logged.mock.resetCalls();
+    const alone = install(t, { hosts: { [DOTCOM]: failingAt(asked) } });
+    loadWhitespaceMode();
+    await assert.rejects(alone.ask(route, given), /broken/);
+    assert.equal(logged.mock.callCount(), 0);
+  });
+}
 
 void test("a changed whitespace mode is told to every host, an unchanged one to none", async (t) => {
   const { ask, told } = install(t);

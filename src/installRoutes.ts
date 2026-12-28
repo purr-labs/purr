@@ -30,7 +30,7 @@ import { mermaidFrameHeaders } from "@purr/mermaid-frame";
 
 import { PERMISSIONS_POLICY } from "./artifacts/frame.ts";
 import type { EventBroker } from "./events.ts";
-import { describeChangeOn, type HostAnswers, type HostRegistry } from "./hostAnswers.ts";
+import { askEach, describeChangeOn, type HostAnswers, type HostRegistry } from "./hostAnswers.ts";
 import type { RouteHandler } from "./http.ts";
 import { NotOwnerError } from "./ledger.ts";
 import type { LocalChanges } from "./localChanges.ts";
@@ -365,6 +365,14 @@ const joinIdentities = (answers: readonly PrIdentitiesPayload[]): PrIdentitiesPa
 };
 
 /**
+ * How soon the tabs of a host that failed are asked for again. A client tries a failed request
+ * again by itself, and an answer only when the answer says: one with a failed part must. As long
+ * as a host waits after its own first failed read (`toTierAttemptRecord`), not a failed request's
+ * few seconds, which would go on for as long as the host fails.
+ */
+const FAILED_HOST_RETRY_MS = 30_000;
+
+/**
  * What the install's routes are made with: what every host shares, the hosts as the routes may
  * ask them, and what the server was started with.
  */
@@ -380,6 +388,7 @@ export interface InstallDeps {
   readonly mermaidFrame: ReturnType<typeof createMermaidFrameDocument>;
   readonly shell: "desktop" | undefined;
   readonly onThemeChange: ((theme: ThemePref) => void) | undefined;
+  readonly now: () => number;
 }
 
 export const createInstallRoutes = ({
@@ -392,6 +401,7 @@ export const createInstallRoutes = ({
   mermaidFrame,
   shell,
   onThemeChange,
+  now,
 }: InstallDeps): Readonly<Record<string, RouteHandler>> => {
   /** `id`'s ref as the server sends it, carrying how it is served (`describeChangeOn`). */
   const wire = (id: ChangeId): WireRef =>
@@ -474,7 +484,8 @@ export const createInstallRoutes = ({
     );
   /**
    * The tab identities of the PRs `asked` of each host. One host that fails is that host's own
-   * `remote`, and the others answer all the same; when every one fails, so does the request.
+   * `remote`, to be asked again soon, and the others answer all the same; when every one fails, so
+   * does the request.
    */
   const identitiesOnHosts = async (
     asked: ReadonlyMap<HostAnswers, readonly AskedPr[]>,
@@ -488,7 +499,11 @@ export const createInstallRoutes = ({
     const answers = parts.map((part, at): PrIdentitiesPayload => {
       if (part.status === "fulfilled") return part.value;
       console.error("purr: %s answered no tab identities", names[at], part.reason);
-      return { identities: {}, remote: { status: "error", remaining: null } };
+      return {
+        identities: {},
+        remote: { status: "error", remaining: null },
+        nextAttemptAt: new Date(now() + FAILED_HOST_RETRY_MS).toISOString(),
+      };
     });
     return joinIdentities(answers);
   };
@@ -505,7 +520,7 @@ export const createInstallRoutes = ({
   const usagePayload = (): UsagePayload =>
     getUsagePayload(
       process.env,
-      hosts.all().flatMap((host) => host.usageAccounts()),
+      askEach(hosts, "name its accounts", (host) => host.usageAccounts()).flat(),
     );
 
   return {
@@ -575,9 +590,9 @@ export const createInstallRoutes = ({
         accepted &&
         (actingKeys.length === 0 ||
           !actingKeys.every((key) => servedWithoutAccount(dispatch, key)));
-      for (const host of hosts.all()) {
-        host.presence(window, replaced ? (hints.get(host) ?? []) : null);
-      }
+      askEach(hosts, "follow what a window shows", (host) =>
+        host.presence(window, replaced ? (hints.get(host) ?? []) : null),
+      );
       return { ok: true };
     },
 
@@ -598,8 +613,11 @@ export const createInstallRoutes = ({
       const before = currentWhitespaceMode();
       await setWhitespaceMode(mode);
       const after = currentWhitespaceMode();
+      // Every host hears of it now: the mode is set, so a request sent again changes nothing.
       if (before !== after) {
-        for (const host of hosts.all()) host.whitespaceModeChanged(before, after);
+        askEach(hosts, "follow the whitespace mode", (host) =>
+          host.whitespaceModeChanged(before, after),
+        );
       }
       return { mode: after };
     },
@@ -657,7 +675,9 @@ export const createInstallRoutes = ({
       // a local change answers from its own session. Every host is told, also of none.
       const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
       const asked = askedByHost(prs);
-      for (const host of hosts.all()) host.noteOpen((asked.get(host) ?? []).map(({ ref }) => ref));
+      askEach(hosts, "note its open tabs", (host) =>
+        host.noteOpen((asked.get(host) ?? []).map(({ ref }) => ref)),
+      );
       const saysActive = url.searchParams.has("active");
       let activePr: GitHubChangeId | null = null;
       if (saysActive) {
@@ -672,12 +692,11 @@ export const createInstallRoutes = ({
         // A local change (or one not served here) is no PR a host's poller hurries.
         if (active && "id" in active && active.id.kind === "github") activePr = active.id;
       }
-      const observed: Record<string, PrActivityPayload> = {};
-      for (const host of hosts.all()) {
+      const parts = askEach(hosts, "say what happened on its tabs", (host) => {
         const onHost = activePr?.host === host.host ? activePr.ref : null;
-        const active = saysActive ? onHost : undefined;
-        Object.assign(observed, host.activity(asked.get(host) ?? [], active));
-      }
+        return host.activity(asked.get(host) ?? [], saysActive ? onHost : undefined);
+      });
+      const observed: Record<string, PrActivityPayload> = Object.assign({}, ...parts);
       const entries = await Promise.all(
         prs.map(async ({ key, id }) => {
           const activity: PrActivityPayload | undefined =

@@ -826,6 +826,7 @@ export const startServer = async ({
         mermaidFrame: createMermaidFrameDocument(mermaidFrameScript),
         shell,
         onThemeChange,
+        now,
       }),
     },
     engine.hostRoutes,

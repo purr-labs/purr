@@ -74,6 +74,28 @@ export const createHostRegistry = <T extends HostAnswers>(
 });
 
 /**
+ * What each host answers `ask`, in the hosts' order. One host's failure stays its own: with
+ * several, a host that throws is logged as one that could not `what`, its answer is left out, and
+ * every other host is asked all the same. The only host's failure is the caller's.
+ */
+export const askEach = <T extends HostAnswers, A>(
+  hosts: HostRegistry<T>,
+  what: string,
+  ask: (host: T) => A,
+): A[] => {
+  const only = hosts.only();
+  if (only !== undefined) return [ask(only)];
+  return hosts.all().flatMap((host) => {
+    try {
+      return [ask(host)];
+    } catch (error) {
+      console.error(`purr: %s could not ${what}`, host.host, error);
+      return [];
+    }
+  });
+};
+
+/**
  * How `id` is served: whether it needs an account, the capabilities it is served (the one
  * answer every ref, session payload, route gate and narrowing reads), and its provider's name.
  * A local change is described by its provider's column (`LocalChanges.describe`); a PR, by its
