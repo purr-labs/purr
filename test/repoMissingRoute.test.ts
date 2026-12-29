@@ -127,7 +127,6 @@ void test("a clone evicted out from under a live session never serves a silent 2
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

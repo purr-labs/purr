@@ -15,6 +15,8 @@ export const createHeadPrefetch = (deps: {
   /** The generation of the account `session` is fetched as: a change abandons its prefetch. */
   generation: (session: Session) => number;
   fetch: (session: Session, head: string, stillCurrent: () => boolean) => Promise<void>;
+  /** The PR as a log line names it (default: `legacyKey`). */
+  prName?: (ref: PrRef) => string;
 }) => {
   // startFlight is bound to a captured currency and cannot coalesce the latest head;
   // like fetchQueue, this controller owns that per-session scheduling decision.
@@ -32,7 +34,6 @@ export const createHeadPrefetch = (deps: {
     )
       return;
     const gen = deps.generation(session);
-    const key = legacyKey(ref);
     const previous = flights.get(session);
     if (previous && previous.session === session && previous.generation === gen) {
       if (previous.head === head) {
@@ -58,7 +59,7 @@ export const createHeadPrefetch = (deps: {
         .catch((error: unknown) => {
           if (stillCurrent())
             console.error(
-              `purr: prefetch failed for ${key}: ${error instanceof Error ? error.message : String(error)}`,
+              `purr: prefetch failed for ${(deps.prName ?? legacyKey)(ref)}: ${error instanceof Error ? error.message : String(error)}`,
             );
           // A failed fetch has not prefetched this head: the next poll that
           // sees it tries again (one poll interval is the backoff).

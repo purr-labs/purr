@@ -137,7 +137,6 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -236,7 +235,6 @@ void test("POST refresh failing on git fetch network error flips connectivity of
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -401,7 +399,6 @@ void test("offline review payload is unchanged by the split", async (t) => {
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

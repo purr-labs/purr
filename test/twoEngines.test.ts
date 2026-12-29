@@ -1017,7 +1017,7 @@ for (const host of HOSTS) {
       }
       assert.deepEqual(
         logged.mock.calls.map(({ arguments: [line] }): unknown => line),
-        Array.from({ length: 2 }, () => "purr: replaying octo/smoke#1's outbox failed"),
+        Array.from({ length: 2 }, () => `purr: replaying ${host}/octo/smoke#1's outbox failed`),
       );
       logged.mock.restore();
       await stillWorks(two, other);
@@ -1054,7 +1054,7 @@ for (const host of HOSTS) {
       assert.equal(loadOutbox("octo/smoke", 1, storageRoot("state", host)), null);
       assert.deepEqual(
         logged.mock.calls.map(({ arguments: [line] }): unknown => line),
-        ["purr: releasing octo/smoke#1 failed"],
+        [`purr: releasing ${host}/octo/smoke#1 failed`],
       );
       assert.deepEqual(unhandled, []);
     },

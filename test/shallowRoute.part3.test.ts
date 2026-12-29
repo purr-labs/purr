@@ -157,7 +157,6 @@ const harness = async (
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     storage,
     ...(deepen ? { deepen } : {}),
     cloneRemoteUrl: () => fixture.originDir,

@@ -201,7 +201,6 @@ void test("browse returns its rate-limited response shape for a 403 x-ratelimit-
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

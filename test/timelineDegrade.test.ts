@@ -193,7 +193,6 @@ void test("a failed timeline fetch degrades to [] and keeps the rest of /review"
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

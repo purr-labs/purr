@@ -44,7 +44,7 @@ export interface PrTextHost {
   /** As `HostProfile.host`. */
   readonly host: string;
   /** Read only for text naming a PR on the host. */
-  openTarget(): OpenTarget;
+  openTarget(): OpenTarget | Promise<OpenTarget>;
 }
 
 export interface PrResolveDeps {
@@ -166,7 +166,7 @@ export const resolvePrText = async (
     return refused("unresolved", "the location names no pull request");
   }
 
-  const target = on.openTarget();
+  const target = await on.openTarget();
   const read = await parsePrText(text, target);
   if (read !== undefined)
     return "ref" in read ? found(read.ref) : refused(read.refusal, read.reason);

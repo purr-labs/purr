@@ -268,7 +268,8 @@ export const githubAiHandlers = (
   host: ChangeHost,
   idOf: (request: GitHubRequest) => ChangeRef,
   ownerOf: (request: GitHubRequest) => ConversationOwner,
-): GitHubHandlers =>
+): Pick<GitHubHandlers, AiRouteKey> =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `handlers` has every key of them
   Object.fromEntries(
     Object.entries(handlers).map(([key, serve]) => [
       key,
@@ -288,7 +289,7 @@ export const githubAiHandlers = (
         },
       },
     ]),
-  );
+  ) as Pick<GitHubHandlers, AiRouteKey>;
 
 /** `handlers` as a local change's path serves them. */
 export const localAiHandlers = (

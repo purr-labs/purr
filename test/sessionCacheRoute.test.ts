@@ -196,7 +196,6 @@ const startTestServer = async (
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     sessionCache: true,
     github: optGithub ?? fakeGh.github,
     connectivity: optConn ?? fakeGh.connectivity,

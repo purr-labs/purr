@@ -1613,6 +1613,7 @@ const fetchPullRequestShallow = async (
   mergeBase: string | null,
   fetchTarget = "origin",
   onSkip?: () => Promise<void>,
+  prName = `#${number}`,
 ): Promise<PullRequestRange> => {
   if (!number) throw new Error("pull request summary missing number");
   const [firstCommit] = commits;
@@ -1708,7 +1709,7 @@ const fetchPullRequestShallow = async (
       const common = (await runner.tryRun(inDir(dir, ["merge-base", mergeBase, head])))?.trim();
       if (common !== undefined && common !== "" && common !== mergeBase) {
         console.error(
-          `purr: GitHub's merge base ${mergeBase.slice(0, 10)} is not an ancestor of ${head.slice(0, 10)} for #${number} (their common ancestor is ${common.slice(0, 10)}) — diffing from the first commit's parent instead`,
+          `purr: GitHub's merge base ${mergeBase.slice(0, 10)} is not an ancestor of ${head.slice(0, 10)} for ${prName} (their common ancestor is ${common.slice(0, 10)}) — diffing from the first commit's parent instead`,
         );
       } else {
         base = mergeBase;
@@ -1881,6 +1882,8 @@ export interface FetchPullRequestOptions {
    * locally. Only consulted on that path, and validated there before use.
    */
   mergeBase?: string | null;
+  /** The PR as a log line names it (default: `#` and its number). */
+  prName?: string;
   account: Account;
   lease?: Lease | null;
   effectiveUrl?: string;
@@ -1942,6 +1945,7 @@ export async function fetchPullRequest(
     lease,
     effectiveUrl,
     scope,
+    prName,
   }: FetchPullRequestOptions,
 ): Promise<PullRequestRange | undefined> {
   const result = queue.runExclusive(
@@ -2058,7 +2062,7 @@ export async function fetchPullRequest(
       }
       const onSkip = managed && dir ? () => touchFetchHead(dir) : undefined;
       return managed && (await depthLimited(dir))
-        ? fetchPullRequestShallow(pr, dir, effectiveRunner, mergeBase, fetchTarget, onSkip)
+        ? fetchPullRequestShallow(pr, dir, effectiveRunner, mergeBase, fetchTarget, onSkip, prName)
         : fetchPullRequestFull(pr, dir, effectiveRunner, fetchTarget, onSkip, forceFetch);
     },
   );

@@ -312,7 +312,6 @@ void test("GET diff?commit=<merge> returns 200 and zero files for clean merge", 
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -403,7 +402,6 @@ void test("GET diff?commit=<merge> returns conflict resolution files", async (t)
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

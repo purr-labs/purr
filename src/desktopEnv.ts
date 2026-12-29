@@ -26,6 +26,25 @@ export const desktopMessageLine = (message: DesktopMessage): string =>
   `${DESKTOP_MESSAGE_PREFIX}${JSON.stringify(message)}\n`;
 
 /**
+ * Tells the shell, once the launch's server can serve its window, the theme it was last given, if
+ * that is pinned, then where to load the window from, with the page's secret. Rejects as `opened`
+ * does, nothing said.
+ */
+export const announceReady = async (
+  { address, page, opened }: { address: string; page: string; opened: Promise<unknown> },
+  storedTheme: () => unknown,
+  send: (message: DesktopMessage) => Promise<void>,
+): Promise<void> => {
+  await opened;
+  const theme = storedTheme();
+  // Both are handed over at once: a shutdown can begin in any wait, and no `ready` may follow it.
+  await Promise.all([
+    theme === "light" || theme === "dark" ? send({ kind: "theme", theme }) : undefined,
+    send({ kind: "ready", port: Number(new URL(address).port), page }),
+  ]);
+};
+
+/**
  * `front` entries first, then whatever in `back` is not already present; empty
  * segments dropped; order otherwise preserved. Used to put the user's
  * login-shell PATH ahead of the bare PATH Finder launches apps with.

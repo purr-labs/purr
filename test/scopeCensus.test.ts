@@ -22,7 +22,7 @@ const declaredGlobalRoutes = (): string[] => {
   const keys = [...source.matchAll(/"((?:GET|POST|PUT|PATCH|DELETE) \/api\/[^"]*)"/g)].map(
     (match) => match[1] ?? "",
   );
-  const patterns = [...source.matchAll(/^const (\w+_PATH) = \/\^\\\/api\\\//gm)].map(
+  const patterns = [...source.matchAll(/^(?:export )?const (\w+_PATH) = \/\^\\\/api\\\//gm)].map(
     (match) => match[1] ?? "",
   );
   return [...new Set([...keys, ...patterns])].toSorted();

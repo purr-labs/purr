@@ -74,7 +74,6 @@ const world = async (
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     ...(deepen ? { deepen } : {}),
     cloneRemoteUrl: () => fixture.originDir,
     github: gh.github,

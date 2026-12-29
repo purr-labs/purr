@@ -11,6 +11,8 @@ export interface HookSchedulerDeps {
   onDiff?: (ref: PrRef, stillCurrent: () => boolean) => void | Promise<void>;
   onHotTick?: (ref: PrRef, stillCurrent: () => boolean) => void | Promise<void>;
   log: (message: string) => void;
+  /** The PR of `key` as a log line names it. */
+  prName: (key: string) => string;
 }
 
 export interface HookScheduler {
@@ -48,7 +50,7 @@ export const createHookScheduler = (deps: HookSchedulerDeps): HookScheduler => {
             break;
           }
           deps.log(
-            `purr: hook sequence failed for ${key}: ${error instanceof Error ? error.message : String(error)}`,
+            `purr: hook sequence failed for ${deps.prName(key)}: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
       }

@@ -61,7 +61,6 @@ const startTestServer = async (fake: FakeGitHub) => {
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: fake.github,
     connectivity: fake.connectivity,
   });

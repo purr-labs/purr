@@ -290,7 +290,6 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

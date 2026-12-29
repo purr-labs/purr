@@ -517,7 +517,6 @@ void test("reconnect replay: offline draft owned by A is held when reconnect dis
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

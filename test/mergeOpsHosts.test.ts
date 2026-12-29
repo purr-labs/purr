@@ -436,7 +436,6 @@ void test("offline and cold, it still shows and can be dismissed, with no reques
     const server = await startServer({
       initial: null,
       port: 0,
-      open: false,
       github: gh.github,
       connectivity: gh.connectivity,
       account: gh.account,

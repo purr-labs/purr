@@ -757,7 +757,6 @@ void test("a local change's conversation needs no account, and goes with its own
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,

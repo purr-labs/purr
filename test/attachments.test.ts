@@ -201,7 +201,6 @@ void test("an attachment goes to its PR's path; the global upload route is gone"
   withSavedSession(t);
   const server = await startServer({
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -315,7 +314,6 @@ void test("the attachments route refuses to upload while offline, before calling
 
   const server = await startServer({
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -532,7 +530,6 @@ void test("the attachments route 400s for a repo purr is not reviewing, before c
   withSavedSession(t);
   const server = await startServer({
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

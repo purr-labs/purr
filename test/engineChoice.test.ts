@@ -15,6 +15,7 @@ import {
 import { createDisposerScope } from "../src/cache.ts";
 import { createDeepener } from "../src/deepen.ts";
 import type { EngineOptions } from "../src/engine.ts";
+import { slotOf } from "../src/hostSource.ts";
 import { createIdentityContexts } from "../src/identityContexts.ts";
 import { GitHubApiError, GitHubNetworkError } from "../src/githubErrors.ts";
 import {
@@ -23,11 +24,13 @@ import {
   serverControllersOf,
   sessionIdentitiesOf,
   sessionsOf,
+  slotsOf,
   startServer,
   startServerWith,
   type PurrServer,
   type TopLayerOptions,
 } from "../src/server.ts";
+import { formatLaunchLine } from "../src/cliLines.ts";
 import { EventBroker, getActiveBrokers } from "../src/events.ts";
 import { servedHosts } from "../src/hostAnswers.ts";
 import { createStorageJanitor } from "../src/storage.ts";
@@ -37,6 +40,7 @@ import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./helpers/fakeGitHub.ts";
 import { eventually } from "./helpers/multiAccountServer.ts";
 import { LOCAL_TEST_COLUMN } from "./helpers/localProvider.ts";
+import { allReady } from "./helpers/twoEngines.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const DOTCOM = "github.com";
@@ -88,6 +92,12 @@ const ownDirectories = (t: TestContext): void => {
   });
 };
 
+/** Starts a server and waits for its launch, whose failure is the start's. */
+const launching = async (options: Parameters<typeof startServerWith>[0]): Promise<void> => {
+  const { opened } = await startServerWith(options);
+  await opened;
+};
+
 const closing = (t: TestContext, server: PurrServer): (() => Promise<void>) => {
   let closed: Promise<void> | null = null;
   const close = (): Promise<void> =>
@@ -101,13 +111,14 @@ const startOn = async (t: TestContext, { order = ORDERS[0]!, top, ...each }: Set
   ownDirectories(t);
   const opened: string[] = [];
   const made = order.map((host) => ({ host, ...engineOn(t, host, opened, each) }));
-  const server = await startServerWith({
+  const { server, opened: launched } = await startServerWith({
     port: 0,
-    open: false,
     ...top,
-    engines: made.map(({ options }) => options),
+    servers: made.map(({ options }) => slotOf(options)),
   });
   const close = closing(t, server);
+  const outcome = await launched;
+  await allReady(server);
   const address = server.address();
   assert.ok(address !== null && typeof address === "object");
   const ghOf = (host: Host): FakeGitHub => {
@@ -117,7 +128,8 @@ const startOn = async (t: TestContext, { order = ORDERS[0]!, top, ...each }: Set
   };
   /** Every request any host was sent. */
   const asked = () => made.flatMap(({ gh }) => gh.requests());
-  return { server, close, base: `http://127.0.0.1:${address.port}`, opened, ghOf, asked };
+  const base = `http://127.0.0.1:${address.port}`;
+  return { server, close, base, opened, outcome, ghOf, asked };
 };
 
 const bodyOf = async (res: Response): Promise<Record<string, unknown>> => {
@@ -331,12 +343,12 @@ const neverChecked: FakeGitHubOptions = {
 
 void test("two engines on one host are refused at startup", async (t) => {
   ownDirectories(t);
-  const engines = [DOTCOM, GHE, "www.github.com"].map(
-    (host) => engineOn(t, host, [], { github: neverChecked }).options,
+  const servers = [DOTCOM, GHE, "www.github.com"].map((host) =>
+    slotOf(engineOn(t, host, [], { github: neverChecked }).options),
   );
   // At once: no engine was made, or it would wait for its account.
-  await assert.rejects(startServerWith({ port: 0, open: false, engines }), /github\.com.*twice/);
-  await assert.rejects(startServerWith({ port: 0, open: false, engines: [] }), /no host/);
+  await assert.rejects(startServerWith({ port: 0, servers }), /github\.com.*twice/);
+  await assert.rejects(startServerWith({ port: 0, servers: [] }), /no host/);
 });
 
 void test("two spellings of one server are refused at startup, in either order", async (t) => {
@@ -344,8 +356,7 @@ void test("two spellings of one server are refused at startup, in either order",
   const start = (hosts: readonly string[]) =>
     startServerWith({
       port: 0,
-      open: false,
-      engines: hosts.map((host) => engineOn(t, host, [], { github: neverChecked }).options),
+      servers: hosts.map((host) => slotOf(engineOn(t, host, [], { github: neverChecked }).options)),
     });
   for (const names of [
     [GHE, `${GHE}:443`],
@@ -363,10 +374,10 @@ void test("two engines with one downloader between them are refused at startup",
   ownDirectories(t);
   const one = engineOn(t, DOTCOM, [], { github: neverChecked });
   const deepen = createDeepener({ github: one.gh.github, scope: createDisposerScope() });
-  const engines = [one.options, engineOn(t, GHE, [], { github: neverChecked }).options].map(
-    (options) => ({ ...options, deepen }),
+  const servers = [one.options, engineOn(t, GHE, [], { github: neverChecked }).options].map(
+    (options) => slotOf({ ...options, deepen }),
   );
-  await assert.rejects(startServerWith({ port: 0, open: false, engines }), /downloads/);
+  await assert.rejects(startServerWith({ port: 0, servers }), /downloads/);
 });
 
 void test("an engine is refused a client that reads as another account than its own", async (t) => {
@@ -395,43 +406,87 @@ void test("an engine is refused a client that reads as another account than its 
   for (const [what, options] of crossed) {
     // oxlint-disable-next-line no-await-in-loop -- one server at a time
     await assert.rejects(
-      startServerWith({ port: 0, open: false, storage, engines: [options] }),
+      launching({ port: 0, storage, servers: [slotOf(options)] }),
       /client must read as its own account/,
       what,
     );
   }
-  assert.equal(addUser.callCount(), 0, "refused before it takes part in anything");
+  assert.deepEqual(
+    addUser.calls.map(({ arguments: [user] }) => user.host),
+    crossed.map(() => "AI"),
+    "refused before it takes part in anything: only what the server has once does",
+  );
   assert.deepEqual([...one.gh.requests(), ...other.gh.requests()], []);
 });
 
-void test("where one engine cannot be made, none is left running", async (t) => {
-  ownDirectories(t);
+/** A janitor of the test's own, with who protects clones from it now. */
+const countedStorage = (t: TestContext) => {
   const storage = createStorageJanitor({ scope: createDisposerScope() });
   t.after(() => storage.dispose());
-  let users = 0;
+  const users: string[] = [];
   const addUser = storage.addUser.bind(storage);
   t.mock.method(storage, "addUser", (...[user]: Parameters<typeof addUser>) => {
     const remove = addUser(user);
-    users += 1;
+    users.push(user.host);
     return () => {
-      users -= 1;
+      users.splice(users.indexOf(user.host), 1);
       remove();
     };
   });
-  const [good, bad] = [engineOn(t, DOTCOM, []), engineOn(t, GHE, [])];
-  const disposed = t.mock.method(good.gh.scope, "dispose").mock;
-  for (const engines of [
-    [good.options, { ...bad.options, identities: good.gh.identities }],
-    [{ ...bad.options, identities: good.gh.identities }, good.options],
+  return { storage, users: () => users };
+};
+
+/** The URL of `path` on the smoke PR of `host`, at a server. */
+const smokeUrl = (server: PurrServer, host: string, path: string): string => {
+  const address = server.address();
+  assert.ok(address !== null && typeof address === "object");
+  return `http://127.0.0.1:${address.port}${prApiPath({ locator: smokeOn(host) })}/${path}`;
+};
+
+void test("where one engine cannot be made, its host is 503 host-failed and the other is served", async (t) => {
+  ownDirectories(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const opened: string[] = [];
+  const [good, bad] = [engineOn(t, DOTCOM, opened), engineOn(t, GHE, opened)];
+  const crossed = { ...bad.options, identities: good.gh.identities };
+  const why = "identity contexts must be built over the server's account";
+  for (const options of [
+    [good.options, crossed],
+    [crossed, good.options],
   ]) {
-    await assert.rejects(
-      startServerWith({ port: 0, open: false, storage, engines }),
-      /identity contexts must be built over the server's account/,
+    logged.mock.resetCalls();
+    opened.length = 0;
+    const { storage, users } = countedStorage(t);
+    const servers = options.map(slotOf);
+    const { server } = await startServerWith({ port: 0, storage, servers });
+    const close = closing(t, server);
+    const failed = await fetch(smokeUrl(server, GHE, "session"));
+    assert.equal(failed.status, 503);
+    assert.deepEqual(await bodyOf(failed), {
+      error: `${GHE} could not be started: ${why}`,
+      code: "host-failed",
+      host: GHE,
+    });
+    assert.equal(failed.headers.get(ACCOUNT), null, "no account answered");
+    await fetch(smokeUrl(server, DOTCOM, "session"));
+    assert.deepEqual(opened, [DOTCOM]);
+    assert.deepEqual(users(), ["AI", DOTCOM], "what failed protects no clone");
+    assert.deepEqual(
+      logged.mock.calls.map(({ arguments: [, host] }) => host),
+      [GHE],
     );
-    assert.equal(users, 0, "it protects no clone any more");
-    assert.ok(disposed.callCount() > 0, "and what it held is let go");
-    disposed.resetCalls();
+    await close();
+    assert.deepEqual(users(), []);
   }
+});
+
+void test("where the only engine cannot be made, the start fails with that error itself", async (t) => {
+  ownDirectories(t);
+  // What `purr` prints is read off the error: its class, and a git failure's `stderr`.
+  const why = new Error("no engine for this host");
+  const source = slotOf(engineOn(t, DOTCOM, []).options);
+  const failing = { ...source, make: () => Promise.reject(why) };
+  await assert.rejects(launching({ port: 0, servers: [failing] }), (error) => error === why);
 });
 
 void test("a start that fails ends the event broker it made, and nothing it was given", async (t) => {
@@ -455,7 +510,11 @@ void test("a start that fails ends the event broker it made, and nothing it was 
   const broker = new EventBroker();
   t.after(() => broker.close());
   const start = (top: Partial<TopLayerOptions>, engine: Partial<EngineOptions> = {}) =>
-    startServerWith({ open: false, storage, ...top, engines: [{ ...options, deepen, ...engine }] });
+    launching({
+      storage,
+      ...top,
+      servers: [slotOf({ ...options, deepen, ...engine })],
+    });
 
   const other = engineOn(t, DOTCOM, []).options.identities;
   await assert.rejects(start({}, { identities: other }), /identity contexts must be built/);
@@ -486,21 +545,10 @@ void test("a start that fails ends the event broker it made, and nothing it was 
   );
 });
 
-void test("where engines cannot be made, all that were are ended, and the first reason is given", async (t) => {
+void test("closing ends every engine that was made, beside those that could not be", async (t) => {
   ownDirectories(t);
   const logged = t.mock.method(console, "error", () => {});
-  const storage = createStorageJanitor({ scope: createDisposerScope() });
-  t.after(() => storage.dispose());
-  let users = 0;
-  const addUser = storage.addUser.bind(storage);
-  t.mock.method(storage, "addUser", (...[user]: Parameters<typeof addUser>) => {
-    const remove = addUser(user);
-    users += 1;
-    return () => {
-      users -= 1;
-      remove();
-    };
-  });
+  const { storage, users } = countedStorage(t);
   const [stuck, good] = [engineOn(t, DOTCOM, []), engineOn(t, GHE, [])];
   const deepen = createDeepener({ github: stuck.gh.github, scope: createDisposerScope() });
   t.mock.method(deepen, "stopAll", () => {
@@ -511,20 +559,28 @@ void test("where engines cannot be made, all that were are ended, and the first 
     ...engineOn(t, host, []).options,
     identities: good.gh.identities,
   }));
-  const engines = [{ ...stuck.options, deepen }, bad[0]!, bad[1]!, good.options];
-  await assert.rejects(
-    startServerWith({ port: 0, open: false, storage, engines }),
-    /identity contexts must be built over the server's account/,
+  const servers = [{ ...stuck.options, deepen }, ...bad, good.options].map(slotOf);
+  const { server } = await startServerWith({ port: 0, storage, servers });
+  const close = closing(t, server);
+  const slots = slotsOf(server);
+  assert.ok(slots);
+  await Promise.allSettled(slots.names().map((host) => slots.whenReady(host)));
+  assert.deepEqual(
+    slots.names().map((host) => slots.phaseOf(host).phase),
+    ["ready", "failed", "failed", "ready"],
   );
-  assert.equal(users, 0, "none protects a clone any more");
+  await close();
+  assert.deepEqual(users(), [], "none protects a clone any more");
   assert.ok(disposed.callCount() > 0, "one that fails to end keeps no other open");
   const lines = logged.mock.calls.map(({ arguments: [, host, error] }) => [host, String(error)]);
-  assert.deepEqual(new Set(lines.map(([host]) => host)), new Set([DOTCOM, "two.example"]));
-  assert.match(lines.find(([host]) => host === DOTCOM)?.[1] ?? "", /still in use/);
+  assert.deepEqual(
+    lines.map(([host]) => host),
+    ["one.example", "two.example", DOTCOM],
+  );
+  assert.match(lines[2]?.[1] ?? "", /still in use/);
 });
 
 void test("several hosts open no PR that names none, also beside one that names its host", async (t) => {
-  const printed = t.mock.method(console, "log", () => {});
   const opened: string[] = [];
   const engine: Partial<EngineOptions> = {
     openFn: (ref) => {
@@ -534,37 +590,35 @@ void test("several hosts open no PR that names none, also beside one that names 
   };
   const initial = { ...SMOKE, number: 2 };
   const top = { initial, launchTarget: smokeOn(GHE) };
-  const { close } = await startOn(t, { top, engine });
+  const { close, outcome } = await startOn(t, { top, engine });
   await eventually(() => opened.length > 0, "the locator's PR is opened");
   await close();
   assert.ok(
     opened.every((ref) => !ref.includes("2")),
     opened.join(),
   );
-  const lines = printed.mock.calls.map(({ arguments: [line] }) => line).join("\n");
-  assert.match(lines, /several servers/);
+  assert.equal(outcome.kind, "refused");
+  assert.match(formatLaunchLine(outcome), /several servers/);
 });
 
 void test("a launch opens its change on the host it names, and none when it names none of several", async (t) => {
-  const printed = t.mock.method(console, "log", () => {});
   for (const order of ORDERS) {
     const { opened, close } = await startOn(t, { order, top: { launchTarget: smokeOn(GHE) } });
     await eventually(() => opened.length > 0, "the launch's PR is opened");
     await close();
     assert.deepEqual([...new Set(opened)], [GHE]);
   }
-  const lines = (): string => printed.mock.calls.map(({ arguments: [line] }) => line).join("\n");
   for (const top of [{ launchTarget: "octo/smoke#1" }, { initial: SMOKE }]) {
-    printed.mock.resetCalls();
-    const { opened, asked, close } = await startOn(t, { top });
+    const { opened, asked, close, outcome } = await startOn(t, { top });
     await close();
     assert.deepEqual([opened, asked()], [[], []]);
-    assert.match(lines(), /several servers/);
+    assert.match(formatLaunchLine(outcome), /several servers/);
   }
-  printed.mock.resetCalls();
-  const { close } = await startOn(t, { top: { launchTarget: smokeOn("elsewhere.example") } });
+  const { close, outcome } = await startOn(t, {
+    top: { launchTarget: smokeOn("elsewhere.example") },
+  });
   await close();
-  assert.match(lines(), /not elsewhere\.example/);
+  assert.match(formatLaunchLine(outcome), /not elsewhere\.example/);
 });
 
 void test("a server's hooks name their host when it has several", async (t) => {
@@ -587,7 +641,7 @@ void test("a server's hooks name their host when it has several", async (t) => {
   assert.throws(() => server.mergesInFlight, /several hosts/);
 
   const one = engineOn(t, GHE, []);
-  const alone = await startServer({ port: 0, open: false, ...one.options });
+  const alone = await startServer({ port: 0, ...one.options });
   closing(t, alone);
   assert.equal(identitiesOf(alone), one.gh.identities);
   assert.equal(identitiesOf(alone, GHE), one.gh.identities);
@@ -603,9 +657,10 @@ void test("an engine that fails to start its background work keeps no other from
     heard[0]?.mockImplementation(() => {
       throw new Error("no connection to follow");
     });
-    const engines = made.map(({ options }) => options);
-    const server = await startServerWith({ port: 0, open: false, engines });
+    const servers = made.map(({ options }) => slotOf(options));
+    const { server } = await startServerWith({ port: 0, servers });
     const close = closing(t, server);
+    await allReady(server);
     assert.ok(server.listening);
     assert.ok((heard[1]?.callCount() ?? 0) > 0, "the other's work was started");
     assert.deepEqual(

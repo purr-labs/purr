@@ -1943,7 +1943,6 @@ void test("a late old-generation response does not populate viewerLogin memo", a
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

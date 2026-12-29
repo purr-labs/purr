@@ -9,7 +9,6 @@ void test("Sec-Fetch-Site rejects cross-site API fetches and allows same-origin 
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -60,7 +59,6 @@ void test("malformed request line returns 400 bad request url and keeps server a
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

@@ -151,7 +151,6 @@ const withServer = async (
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -330,7 +329,6 @@ void test("GET /api/activity's touch reaches the SAME live poller a scheduled ti
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

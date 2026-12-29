@@ -464,14 +464,12 @@ void test("isolation: one server shutdown leaves the other server running", asyn
     github: fakeA.github,
     connectivity: fakeA.connectivity,
     port: 0,
-    open: false,
   });
 
   serverB = await startServer({
     github: fakeB.github,
     connectivity: fakeB.connectivity,
     port: 0,
-    open: false,
   });
 
   const addressA = serverA.address();
@@ -607,7 +605,6 @@ void test("isolation: server /api/connectivity uses app dispatch lastSync withou
     github: fakeA.github,
     connectivity: fakeA.connectivity,
     port: 0,
-    open: false,
   });
   t.after(() => new Promise<void>((resolve) => serverA.close(() => resolve())));
 

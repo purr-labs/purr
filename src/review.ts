@@ -11,7 +11,7 @@ import {
   type LocalChangeId,
   type LocalProviders,
 } from "./providers/dispatch.ts";
-import { GITHUB_PROVIDER, legacyKey } from "./providers/github/prKeys.ts";
+import { GITHUB_PROVIDER, legacyKey, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
 import { locatorProvider } from "./providers/localLocator.ts";
 import type { LocalSessions } from "./providers/localSessions.ts";
 import {
@@ -284,6 +284,8 @@ export interface ReviewDeps {
    * without it, the sync waits for the next refresh.
    */
   currentHeadOid?: () => Promise<string>;
+  /** What goes before the PR's name in a log line: its server when purr has several. */
+  logPrefix?: () => string;
   /** What the PR's provider supports (its host's column). */
   capabilities: ProviderCapabilities;
 }
@@ -591,6 +593,7 @@ const fetchFromGitHub = async (
           deps.capabilities,
         ).diffBase({ baseBranch: change.baseBranch, head: change.head })
     : null;
+  const logPrefix = deps.logPrefix?.() ?? "";
   return git.fetchPullRequest(
     {
       number: change.number,
@@ -606,6 +609,12 @@ const fetchFromGitHub = async (
       mergeBase,
       account,
       scope,
+      // In full only where a server is named with it: `#number` says it all on one server.
+      ...(logPrefix === ""
+        ? {}
+        : {
+            prName: `${logPrefix}${legacyKeyAsGivenOfSlug(terminalSafe(repo), change.number)}`,
+          }),
       // Bounded ONLY while the clone's deepen job is in its finishing
       // `--unshallow` — one fetch of all the remaining history — so a refresh or
       // a second PR queued behind THAT reports what is happening instead of
@@ -3751,6 +3760,10 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
     if (stillBound && !stillBound()) throw new AccountChangedError("binding moved");
   };
 
+  /** The PR as the lines below name it. */
+  const prName = (): string =>
+    `${effectiveDeps?.logPrefix?.() ?? ""}${legacyKeyAsGivenOfSlug(terminalSafe(session.repo), session.pr.number)}`;
+
   const runWithClient = async (pinnedGh: GitHub): Promise<void> => {
     // Read once this migration holds the PR's turn: an earlier one may have
     // posted some or all of the drafts already.
@@ -3782,7 +3795,7 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
             // saved text for the next open.
             if (!(error instanceof ReviewBodyRefusedError)) throw error;
             console.log(
-              `could not carry the saved review body onto the existing pending review (${terminalSafe(session.repo)}#${session.pr.number})`,
+              `could not carry the saved review body onto the existing pending review (${prName()})`,
             );
           }
         }
@@ -3796,7 +3809,7 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
       store.clearLegacyLocalDrafts(session.state);
       persist(session);
       console.log(
-        `migrated ${legacy.drafts.length} local drafts to a GitHub pending review (${terminalSafe(session.repo)}#${session.pr.number})`,
+        `migrated ${legacy.drafts.length} local drafts to a GitHub pending review (${prName()})`,
       );
     } catch (error) {
       if (error instanceof AccountChangedError) {
@@ -3804,7 +3817,7 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
       }
       const message = error instanceof Error ? error.message : String(error);
       console.log(
-        `could not migrate local drafts for ${terminalSafe(session.repo)}#${session.pr.number} (kept locally): ${terminalSafe(message)}`,
+        `could not migrate local drafts for ${prName()} (kept locally): ${terminalSafe(message)}`,
       );
     }
   };

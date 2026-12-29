@@ -193,7 +193,6 @@ void test("GET .../symbols returns oldOutline, newOutline, changed, and formatti
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     highlightService,
@@ -408,7 +407,6 @@ const serverWithDiskMoves = async (t: TestContext): Promise<{ base: string; head
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     highlightService,
@@ -552,7 +550,6 @@ void test("GET .../symbols computes formattingOnlyRuns per change block for the 
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

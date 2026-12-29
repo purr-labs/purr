@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 
 import { PAGE_SECRET_HEADER, PAGE_SECRET_PARAM } from "@purr/api-types";
 
+import { showPage } from "../src/pageSecret.ts";
 import { changeRoutesOf, pageSecretOf, startServer } from "../src/server.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -75,8 +76,6 @@ const launch = async (
   const server = await startServer({
     initial: null,
     port: 0,
-    open: options.open,
-    ...(options.terminal === false ? {} : { showLink: (link: string) => shown.push(link) }),
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -86,6 +85,13 @@ const launch = async (
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
   const secret = pageSecretOf(server);
+  const removeFile = showPage({
+    address: base,
+    secret,
+    open: options.open,
+    showLink: options.terminal === false ? undefined : (link) => void shown.push(link),
+  });
+  server.on("close", removeFile);
   return {
     server,
     secret,

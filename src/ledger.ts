@@ -162,6 +162,8 @@ export interface LedgerInit {
   state: ReviewState;
   /** Writes the state to the change's own file. */
   save: (repo: string, pr: number, state: ReviewState) => void;
+  /** The change as a log line names it (default: `changeName`). */
+  logName?: (change: ChangeKeyRef) => string;
   /** Called on each admission (the owner registry's recency). */
   onAdmit?: () => void;
   /** The operation registry's bounds (defaults: `createOperationRegistry`'s). */
@@ -175,6 +177,7 @@ export const createLedger = ({
   epoch,
   state,
   save,
+  logName = changeName,
   onAdmit,
   operations,
 }: LedgerInit): Ledger => {
@@ -268,7 +271,7 @@ export const createLedger = ({
       change.install?.();
       if (change.undo) applyUndoChange(key, change.undo);
     } catch (error) {
-      console.error(`purr: installing a publish of ${name} failed`, error);
+      console.error(`purr: installing a publish of ${logName(owned)} failed`, error);
     } finally {
       revision += 1;
     }
@@ -277,7 +280,7 @@ export const createLedger = ({
       try {
         listener(stamp);
       } catch (error) {
-        console.error(`purr: a publish listener of ${name} failed`, error);
+        console.error(`purr: a publish listener of ${logName(owned)} failed`, error);
       }
     }
     return { revision, published: true, moved: false };

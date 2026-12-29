@@ -176,7 +176,6 @@ void test("restart with a saved session whose clone is gone: local-copy-gone, on
   const restartedOnline = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: prServer.gh.github,
     connectivity: prServer.gh.connectivity,
     sessionCache: true,
@@ -231,7 +230,6 @@ void test("restart with a saved session whose head or base is missing, whose fil
     const restarted = await startServer({
       initial: null,
       port: 0,
-      open: false,
       github: prServer.gh.github,
       connectivity: prServer.gh.connectivity,
       sessionCache: true,
@@ -272,7 +270,6 @@ void test("restart with a saved session whose head or base is missing, whose fil
     const restarted = await startServer({
       initial: null,
       port: 0,
-      open: false,
       github: prServer.gh.github,
       connectivity: prServer.gh.connectivity,
       sessionCache: true,
@@ -310,7 +307,6 @@ void test("restart with a saved session whose head or base is missing, whose fil
     const restarted = await startServer({
       initial: null,
       port: 0,
-      open: false,
       github: prServer.gh.github,
       connectivity: prServer.gh.connectivity,
       sessionCache: true,
@@ -359,7 +355,6 @@ void test("restart with a saved session whose head or base is missing, whose fil
     const restarted = await startServer({
       initial: null,
       port: 0,
-      open: false,
       github: prServer.gh.github,
       connectivity: prServer.gh.connectivity,
       sessionCache: true,
@@ -493,7 +488,6 @@ void test("a principal mismatch still behaves exactly as today in this commit", 
   const restarted = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh2.github,
     connectivity: gh2.connectivity,
     account: accountUser2,
@@ -631,7 +625,6 @@ void test("gone Refresh does not rebuild while known offline", async (t) => {
   t.after(() => scope.dispose());
   const server = await startServer({
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     openFn: async (_ref, ledger) => {
@@ -689,7 +682,6 @@ void test("startup with an explicit lost-copy PR must still serve the Refresh UI
   const server = await startServer({
     initial: fixture.ref,
     port: 0,
-    open: false,
     github: fixture.gh.github,
     connectivity: fixture.gh.connectivity,
     sessionCache: true,

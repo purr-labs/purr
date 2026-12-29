@@ -214,7 +214,6 @@ describe("queries account revision protocol", () => {
     const server = await startServer({
       initial: null,
       port: 0,
-      open: false,
       github: gh.github,
       connectivity: gh.connectivity,
     });

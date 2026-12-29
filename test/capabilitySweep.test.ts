@@ -659,7 +659,6 @@ const listen = async (
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     sessionCache: true,
     github: gh.github,
     connectivity: gh.connectivity,

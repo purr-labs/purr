@@ -77,7 +77,6 @@ const startTestServer = async (
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     shell,
     github: gh.github,
     connectivity: gh.connectivity,

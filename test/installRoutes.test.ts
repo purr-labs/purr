@@ -14,7 +14,8 @@ import type {
 } from "@purr/api-types";
 import { accountIdentities, accountsIdentities, type ReportedAccount } from "../src/usage.ts";
 import { hostProfile } from "../src/account/hostProfile.ts";
-import { createHostRegistry, type HostAnswers } from "../src/hostAnswers.ts";
+import type { HostAnswers } from "../src/hostAnswers.ts";
+import { createHostSlots, type HostDescriptor, type SlotEngine } from "../src/hostSlots.ts";
 import { createInstallRoutes, joinRoutes, type InstallDeps } from "../src/installRoutes.ts";
 import { providerCapabilities } from "../src/providers/capabilities.ts";
 import {
@@ -36,6 +37,7 @@ const GHE = "ghe.example.com";
 const SMOKE = { owner: "octo", repo: "smoke", number: 1 };
 const ON_DOTCOM = builtLocator(DOTCOM, SMOKE);
 const ON_GHE = builtLocator(GHE, SMOKE);
+const BOTH = `${ON_DOTCOM},${ON_GHE}`;
 const LOCAL = `${TEST_PROVIDER}:local:alone#1`;
 
 /** The routes' clock. */
@@ -81,17 +83,12 @@ const PROVIDERS: LocalProviders = new Map([
 type Told = [asked: string, ...given: unknown[]];
 
 /** A host named `host`, writing down what it is told; `over` replaces what it answers. */
-const handMade = (host: string, told: Told[], over: Partial<HostAnswers> = {}): HostAnswers => ({
+const handMade = (host: string, told: Told[], over: Partial<HostAnswers> = {}): SlotEngine => ({
   host,
   openTarget: () => ({
     origin: `https://${host}`,
     currentRepo: async () => "octo/smoke",
     resolveArgument: async () => ({ ...SMOKE, number: 9 }),
-  }),
-  describe: () => ({
-    needsAccount: true,
-    capabilities: providerCapabilities(host),
-    providerName: host,
   }),
   noteOpen: (refs) => told.push([`${host} noteOpen`, refs]),
   activity: (asked, active) => {
@@ -109,27 +106,51 @@ const handMade = (host: string, told: Told[], over: Partial<HostAnswers> = {}): 
   presence: (window, hints) => told.push([`${host} presence`, window, hints]),
   whitespaceModeChanged: (before, after) => told.push([`${host} whitespace`, before, after]),
   usageAccounts: () => [{ provider: "github", host, handle: null, company: null }],
+  close: () => {},
+  detach: () => {},
   ...over,
+});
+
+/** What is known of a hand-made host unasked: of the two, only github.com's PRs merge. */
+const describing = (host: string): HostDescriptor => ({
+  host,
+  webOrigin: `https://${host}`,
+  capabilities: { ...providerCapabilities(host), merge: host === DOTCOM },
 });
 
 interface Setup {
   /** What each host answers in place of `handMade`'s, by its name, in the order it is served. */
   hosts?: Readonly<Record<string, Partial<HostAnswers>>>;
+  /** What is known of a host, in place of `describing`'s. */
+  described?: (host: string) => HostDescriptor;
+  /** Hosts that load until `release`, which gives their name. */
+  held?: readonly string[];
   deps?: Partial<InstallDeps>;
 }
 
 /** The install's routes over hand-made hosts, both by default; `ask` runs one of them. */
-const install = (t: TestContext, { hosts = { [DOTCOM]: {}, [GHE]: {} }, deps }: Setup = {}) => {
+const install = (
+  t: TestContext,
+  { hosts = { [DOTCOM]: {}, [GHE]: {} }, described = describing, held = [], deps }: Setup = {},
+) => {
   withEnv(t, {
     PURR_STATE_DIR: tmpDir(t, "purr-install-routes-state-"),
     PURR_CACHE_DIR: tmpDir(t, "purr-install-routes-cache-"),
   });
   const told: Told[] = [];
   const leases: unknown[] = [];
+  const gate = Promise.withResolvers<void>();
+  const slots = createHostSlots(
+    Object.entries(hosts).map(([host, over]) => ({
+      descriptor: described(host),
+      make: async () => {
+        if (held.includes(host)) await gate.promise;
+        return handMade(host, told, over);
+      },
+    })),
+  );
   const routes = createInstallRoutes({
-    hosts: createHostRegistry(
-      Object.entries(hosts).map(([host, over]) => handMade(host, told, over)),
-    ),
+    hosts: slots,
     dispatch: createChangeDispatch({ providers: PROVIDERS, hosts: new Set(Object.keys(hosts)) }),
     localChanges: {
       describe: () => ({
@@ -146,6 +167,7 @@ const install = (t: TestContext, { hosts = { [DOTCOM]: {}, [GHE]: {} }, deps }: 
         leases.push(update);
         return true;
       },
+      windowLive: () => true,
     },
     events: { isClosed: false, handleConnection: () => {} },
     storage: undefined,
@@ -156,39 +178,35 @@ const install = (t: TestContext, { hosts = { [DOTCOM]: {}, [GHE]: {} }, deps }: 
     now: () => NOW,
     ...deps,
   });
+  slots.load();
+  let released = false;
+  const ready = () => slots.names().filter((host) => released || !held.includes(host));
+  const release = async (): Promise<void> => {
+    released = true;
+    gate.resolve();
+    await Promise.all(slots.names().map((host) => slots.whenReady(host)));
+  };
   const ask = async (
     route: string,
-    { query = {}, body = {} }: { query?: Record<string, string>; body?: unknown } = {},
+    {
+      query = {},
+      body = {},
+      signal = new AbortController().signal,
+    }: { query?: Record<string, string>; body?: unknown; signal?: AbortSignal } = {},
   ): Promise<unknown> => {
+    await Promise.all(ready().map((host) => slots.whenReady(host)));
     const handler = routes[route];
     assert.ok(handler, `no route ${route}`);
     const url = new URL(`http://localhost${route.slice(route.indexOf(" ") + 1)}`);
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
     const req = new IncomingMessage(new Socket());
-    return await handler(url, body, new AbortController().signal, req, new ServerResponse(req));
+    return await handler(url, body, signal, req, new ServerResponse(req));
   };
-  return { ask, told, leases };
+  return { ask, told, leases, release };
 };
 
 const badRequest = (message: RegExp) => (error: unknown) =>
   error instanceof BadRequest && message.test(error.message);
-
-void test("a registry answers by name, all of them, and the only one when there is one", () => {
-  const [dotcom, ghe] = [handMade(DOTCOM, []), handMade(GHE, [])];
-  const both = createHostRegistry([dotcom, ghe]);
-  assert.equal(both.get(GHE), ghe);
-  assert.deepEqual(both.all(), [dotcom, ghe]);
-  assert.equal(both.only(), undefined, "no host stands for several");
-  assert.throws(() => both.get("elsewhere.example"), /no host elsewhere\.example is served/);
-  assert.equal(createHostRegistry([ghe]).only(), ghe);
-});
-
-void test("a registry refuses two hosts of one name, however it is spelled, and none at all", () => {
-  const twice = [handMade(DOTCOM, []), handMade("GitHub.com", [])];
-  assert.throws(() => createHostRegistry(twice), /github\.com is served twice/);
-  assert.throws(() => createHostRegistry([]), /no host is served/);
-  assert.equal(createHostRegistry([handMade(GHE, [])]).get("GHE.example.com").host, GHE);
-});
 
 void test("a route both the install and a host answer is refused by name", () => {
   const answer = () => ({});
@@ -216,13 +234,13 @@ void test("activity: each host is told and asked of its own PRs, and a local cha
   const heads = Object.fromEntries(
     Object.entries(answered).map(([key, entry]) => [
       key,
-      [entry.headOid, entry.ref?.locator, entry.ref?.providerName],
+      [entry.headOid, entry.ref?.locator, entry.ref?.capabilities?.merge],
     ]),
   );
   assert.deepEqual(heads, {
-    [ON_GHE]: [`head on ${GHE}`, ON_GHE, GHE],
+    [ON_GHE]: [`head on ${GHE}`, ON_GHE, false],
     [LOCAL]: ["local head", undefined, undefined],
-    [ON_DOTCOM]: [`head on ${DOTCOM}`, ON_DOTCOM, DOTCOM],
+    [ON_DOTCOM]: [`head on ${DOTCOM}`, ON_DOTCOM, true],
   });
 });
 
@@ -279,13 +297,13 @@ void test("identity: the same owner, repo and number on two hosts are two answer
   const titles = Object.fromEntries(
     Object.entries(answered.identities).map(([key, { title, ref }]) => [
       key,
-      [title, ref?.locator, ref?.providerName],
+      [title, ref?.locator, ref?.capabilities?.merge],
     ]),
   );
   assert.deepEqual(titles, {
-    [ON_GHE]: [`on ${GHE}`, ON_GHE, GHE],
+    [ON_GHE]: [`on ${GHE}`, ON_GHE, false],
     [LOCAL]: ["local", undefined, undefined],
-    [ON_DOTCOM]: [`on ${DOTCOM}`, ON_DOTCOM, DOTCOM],
+    [ON_DOTCOM]: [`on ${DOTCOM}`, ON_DOTCOM, true],
   });
 });
 
@@ -374,19 +392,22 @@ void test("identity: a host that fails is its own remote; the request fails only
 
 void test("tab batches: a host that cannot say how it serves its PRs is left out, the other answered", async (t) => {
   const logged = t.mock.method(console, "error", () => {});
-  const broken: Partial<HostAnswers> = {
-    describe: () => {
-      throw new Error("broken");
-    },
-  };
+  const brokenAt =
+    (bad: string) =>
+    (host: string): HostDescriptor => ({
+      ...describing(host),
+      get capabilities() {
+        if (host === bad) throw new Error("broken");
+        return describing(host).capabilities;
+      },
+    });
   const query = { prs: `${ON_DOTCOM},${ON_GHE}` };
   for (const [bad, good, onGood] of [
     [DOTCOM, GHE, ON_GHE],
     [GHE, DOTCOM, ON_DOTCOM],
   ] as const) {
     logged.mock.resetCalls();
-    const both = { [DOTCOM]: {}, [GHE]: {}, [bad]: broken };
-    const { ask } = install(t, { hosts: both });
+    const { ask } = install(t, { described: brokenAt(bad) });
     const observed = activityOf(await ask("GET /api/activity", { query }));
     assert.deepEqual(Object.keys(observed), [onGood]);
     assert.equal(observed[onGood]?.headOid, `head on ${good}`);
@@ -400,7 +421,7 @@ void test("tab batches: a host that cannot say how it serves its PRs is left out
     );
   }
   // The only host's failure is the request's.
-  const alone = install(t, { hosts: { [DOTCOM]: broken } });
+  const alone = install(t, { hosts: { [DOTCOM]: {} }, described: brokenAt(DOTCOM) });
   for (const route of ["GET /api/activity", "GET /api/prs/identity"]) {
     await assert.rejects(alone.ask(route, { query: { prs: ON_DOTCOM } }), /broken/, route);
   }
@@ -452,7 +473,7 @@ void test("presence: hints are replaced on every host, or stand on every host", 
     accepted = true,
   ): Promise<unknown[]> => {
     const { ask, told } = install(t, {
-      deps: { owners: { connect: () => () => {}, lease: () => accepted } },
+      deps: { owners: { connect: () => () => {}, lease: () => accepted, windowLive: () => true } },
     });
     await ask("PUT /api/presence", {
       body: { window: "w1", seq: 1, prs, ...(acting && { acting }) },
@@ -487,6 +508,100 @@ void test("presence: an identity on a PR no host serves still replaces the hints
     [`${DOTCOM} presence`, "w1", []],
     [`${GHE} presence`, "w1", []],
   ]);
+});
+
+void test("presence: a host that loads hears, once ready, what each window still there last said", async (t) => {
+  const gone = new Set<string>();
+  let accepted = true;
+  const { ask, told, release } = install(t, {
+    held: [GHE],
+    deps: {
+      owners: {
+        connect: () => () => {},
+        lease: () => accepted,
+        windowLive: (window) => !gone.has(window),
+      },
+    },
+  });
+  const [asHubot, asMona] = [builtIdentityKey(GHE, "U_hubot"), builtIdentityKey(GHE, "U_mona")];
+  const show = (window: string, identityKey?: string) =>
+    ask("PUT /api/presence", {
+      body: {
+        window,
+        seq: 1,
+        prs: [ON_GHE],
+        acting: identityKey === undefined ? {} : { [ON_GHE]: identityKey },
+      },
+    });
+  await show("changing", asHubot);
+  await show("steady", asHubot);
+  await show("closed", asHubot);
+  await show("changing", asMona);
+  // Said again, it is no change: of two windows naming one PR the last to change counts.
+  await show("steady", asHubot);
+  accepted = false;
+  await show("steady", asMona);
+  gone.add("closed");
+  assert.deepEqual([...new Set(told.map(([line]) => line))], [`${DOTCOM} presence`]);
+
+  told.length = 0;
+  await release();
+  assert.deepEqual(told, [
+    [`${GHE} presence`, "steady", [{ ref: SMOKE, identityKey: asHubot }]],
+    [`${GHE} presence`, "changing", [{ ref: SMOKE, identityKey: asMona }]],
+  ]);
+});
+
+void test("tab batches: the only host is waited for, one of several is not", async (t) => {
+  const alone = install(t, { hosts: { [GHE]: {} }, held: [GHE] });
+  const waiting = ["GET /api/activity", "GET /api/prs/identity"].map((route) =>
+    alone.ask(route, { query: { prs: ON_GHE } }),
+  );
+  // What asks nothing of the host is answered all the same.
+  await alone.ask("GET /api/activity", { query: { prs: LOCAL } });
+  await alone.ask("GET /api/prs/identity", { query: { prs: LOCAL } });
+  assert.deepEqual(alone.told, []);
+  await alone.release();
+  const [activity, identity] = await Promise.all(waiting);
+  assert.deepEqual(Object.keys(activityOf(activity)), [ON_GHE]);
+  assert.deepEqual(Object.keys(identitiesOf(identity).identities), [ON_GHE]);
+
+  const several = install(t, { held: [GHE] });
+  const query = { prs: BOTH };
+  const answered = identitiesOf(await several.ask("GET /api/prs/identity", { query }));
+  assert.deepEqual(Object.keys(answered.identities), [ON_DOTCOM]);
+  assert.deepEqual(answered.remote, { status: "error", remaining: null });
+  assert.equal(answered.nextAttemptAt, new Date(NOW + 2000).toISOString(), "asked again soon");
+  await several.release();
+  const later = identitiesOf(await several.ask("GET /api/prs/identity", { query }));
+  assert.deepEqual(Object.keys(later.identities).toSorted(), [ON_DOTCOM, ON_GHE].toSorted());
+});
+
+void test("the usage report shown waits for the only host, and names the ready of several", async (t) => {
+  const hostsIn = (shown: unknown): string[] =>
+    [DOTCOM, GHE].filter((host) => JSON.stringify(shown).includes(`"${host}"`));
+  const alone = install(t, { hosts: { [GHE]: {} }, held: [GHE] });
+  const waiting = alone.ask("GET /api/usage");
+  await alone.release();
+  assert.deepEqual(hostsIn(await waiting), [GHE]);
+  assert.deepEqual(hostsIn(await install(t, { held: [GHE] }).ask("GET /api/usage")), [DOTCOM]);
+  assert.deepEqual(hostsIn(await install(t, { held: [DOTCOM, GHE] }).ask("GET /api/usage")), []);
+});
+
+void test("identity: a window that went away is no host's failure in the log", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const { ask } = install(t, { held: [GHE] });
+  await ask("GET /api/prs/identity", { query: { prs: BOTH }, signal: AbortSignal.abort() });
+  assert.equal(logged.mock.callCount(), 0);
+});
+
+void test("a host whose web origin is not known yet says it once it is ready", async (t) => {
+  const described = (host: string): HostDescriptor => ({ ...describing(host), webOrigin: null });
+  const { ask } = install(t, { hosts: { [GHE]: {} }, described });
+  const text = `https://${GHE}/octo/smoke/pull/1`;
+  assert.equal(locatorOf(await ask("POST /api/prs/resolve", { body: { text } })), ON_GHE);
+  const several = install(t, { described });
+  await assert.rejects(several.ask("POST /api/pr/open", { body: { ref: text } }), BadRequest);
 });
 
 const locatorOf = (payload: unknown): unknown =>
@@ -568,7 +683,6 @@ const failingAt = (ask: keyof HostAnswers): Partial<HostAnswers> => ({
   },
 });
 
-const BOTH = `${ON_DOTCOM},${ON_GHE}`;
 /** What the routes ask of every host in turn: a request that does, and what a host that was notes. */
 const ASKED_OF_EVERY_HOST = [
   { ask: "noteOpen", notes: "noteOpen", route: "GET /api/activity", query: { prs: BOTH } },
@@ -652,6 +766,27 @@ void test("no usage report is shown when no host of several can name its account
     logged.mock.calls.map(({ arguments: [, host] }) => host),
     [DOTCOM, GHE],
   );
+});
+
+void test("of several hosts the only one ready failing its accounts is logged by name, not the request's failure", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const { ask } = install(t, {
+    hosts: { [DOTCOM]: failingAt("usageAccounts"), [GHE]: {} },
+    held: [GHE],
+  });
+  for (const [route, body] of [
+    ["GET /api/usage", {}],
+    ["PUT /api/usage", { optOut: true }],
+  ] as const) {
+    logged.mock.resetCalls();
+    const shown = JSON.stringify(await ask(route, { body }));
+    assert.ok(shown.includes('"identities":[]'), shown);
+    assert.deepEqual(
+      logged.mock.calls.map(({ arguments: [, host] }) => host),
+      [DOTCOM],
+      route,
+    );
+  }
 });
 
 void test("the usage report shown names what one sent now would, also when an account fails", async (t) => {

@@ -1508,7 +1508,6 @@ void test("boot storage failure allows the server to start signed in with warnin
   const gh = fakeGitHub(t);
   const server = await startServer({
     port: 0,
-    open: false,
     account,
     github: githubFor(gh, account),
     connectivity: gh.connectivity,
@@ -2523,7 +2522,6 @@ void test("activation while another purr holds the lock reports lock-busy copy",
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -3038,7 +3036,6 @@ void test("lock busy is not reported as offline", async (t) => {
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     account,
     github: githubFor(gh, account),
     connectivity: gh.connectivity,

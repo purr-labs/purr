@@ -161,6 +161,13 @@ export interface ChangeDescription {
   readonly providerName: string;
 }
 
+/** How a GitHub server that offers `capabilities` serves each of its PRs, ready or not. */
+export const describePr = (capabilities: ProviderCapabilities): ChangeDescription => ({
+  needsAccount: kindNeedsAccount("github"),
+  capabilities,
+  providerName: GITHUB_PROVIDER_NAME,
+});
+
 /**
  * `id` as a ref payload, carrying how it is `served`: the server's one answer for what the change
  * offers, the one its session carries too, and its provider's name. Every ref the server sends for one change goes out
@@ -417,28 +424,40 @@ const refusal = (
   error: string,
 ): { refused: ChangeRefusal } => ({ refused: { status, code, error } });
 
+/** The names of the hosts served, as they are now. */
+export interface ServedHosts {
+  names(): readonly string[];
+  serves(host: string): boolean;
+}
+
+/** The hosts of a fixed set of names. */
+const servedOf = (hosts: ReadonlySet<string>): ServedHosts => {
+  // oxlint-disable-next-line purr/no-adhoc-state -- constant: the names of the hosts served
+  const served = new Set([...hosts].map(normalizeHost));
+  return { names: () => [...served], serves: (host) => served.has(host) };
+};
+
 /**
- * The server's one provider decision. `hosts` are the names of those served: a PR of any other is
- * refused, and none stands for one that is not named.
+ * The server's one provider decision. `hosts` are the names of those served, a set or the server's
+ * own, asked at each use: a PR of any other is refused, and none stands for one that is not named.
  */
 export const createChangeDispatch = ({
   providers,
   hosts,
 }: {
   providers: LocalProviders;
-  hosts: ReadonlySet<string>;
+  hosts: ReadonlySet<string> | ServedHosts;
 }): ChangeDispatch => {
   assertProviderNames(providers);
-  // oxlint-disable-next-line purr/no-adhoc-state -- constant: the names of the hosts served
-  const served = new Set([...hosts].map(normalizeHost));
+  const served = "serves" in hosts ? hosts : servedOf(hosts);
 
   const classifyLocator = (locator: string): Classified => {
     const provider = locatorProvider(locator);
     if (provider === GITHUB_PROVIDER) {
       const located = refFromLocator(locator);
       if (!located) return refusal(400, "invalid-locator", "invalid PR locator");
-      if (!served.has(located.host)) {
-        const all = new Intl.ListFormat("en").format(served);
+      if (!served.serves(located.host)) {
+        const all = new Intl.ListFormat("en").format(served.names());
         return refusal(404, "unserved-host", `this purr serves ${all}, not ${located.host}`);
       }
       return { id: githubChangeId(located.host, located.ref) };

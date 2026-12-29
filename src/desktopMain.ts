@@ -15,13 +15,18 @@ import { execFile } from "node:child_process";
 import { delimiter, parse } from "node:path";
 import { promisify } from "node:util";
 
-import { type DesktopMessage, desktopMessageLine, knownBinDirs } from "./desktopEnv.ts";
-import { createGitHubContext } from "./github.ts";
+import {
+  announceReady,
+  type DesktopMessage,
+  desktopMessageLine,
+  knownBinDirs,
+} from "./desktopEnv.ts";
 import { selectHost } from "./account/hostSelection.ts";
-import { createShutdown, type LaunchedWeb, launchWeb } from "./launch.ts";
+import { HostsClosedError } from "./hostSlots.ts";
+import { githubServer } from "./hostSource.ts";
+import { createShutdown, launchWeb } from "./launch.ts";
 import { pageSecretOf } from "./server.ts";
 import { probeShell, resolveGhPath, SHELL_PROBE_TIMEOUT_MS, userShells } from "./shellPath.ts";
-import { createDisposerScope, type DisposerScope } from "./cache.ts";
 import { DESKTOP_INSTANCE, load as loadUiState } from "./uiState.ts";
 
 // The shell starts us in the bundle's `server/` folder only so Bun reads the
@@ -80,8 +85,6 @@ if (resolution.path !== process.env.PATH) process.env.PATH = resolution.path;
  * `listen` would otherwise leave the window on its splash page: the shell's
  * native dialog, then exit 1.
  */
-let launched: LaunchedWeb;
-let desktopScope: DisposerScope;
 try {
   const hostSelection = selectHost({
     env: process.env,
@@ -89,51 +92,34 @@ try {
   if ("error" in hostSelection) {
     throw await fatal(hostSelection.error);
   }
-  desktopScope = createDisposerScope();
-  const context = createGitHubContext({ host: hostSelection.host, scope: desktopScope });
-  await context.account.ready;
   // The shell runs this in the bundle's own directory, never the launch
   // directory: no branch to infer a PR from, so land sessionless.
-  // `open: false`: the window IS the browser; do not also spawn the default one.
-  launched = await launchWeb({
-    initial: null,
+  const launched = await launchWeb({
+    servers: [githubServer(hostSelection.host)],
+    asked: null,
     port: 0,
-    open: false,
     shell: "desktop",
     onThemeChange: (theme) => {
       void send({ kind: "theme", theme });
     },
-    github: context.github,
-    connectivity: context.connectivity,
-    account: context.account,
-    identities: context.identities,
   });
-} catch (err) {
-  await fatal(
-    `purr could not start its server:\n\n${err instanceof Error ? err.message : String(err)}`,
+  // Before the launch is waited for: the shell may go while an account is still being read.
+  const shutdown = createShutdown(launched.server, launched.stopBackground);
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, shutdown);
+  process.stdin.on("end", shutdown);
+  process.stdin.on("error", shutdown);
+  process.stdin.resume();
+
+  await announceReady(
+    { ...launched, page: pageSecretOf(launched.server) },
+    () => loadUiState(DESKTOP_INSTANCE).global.theme,
+    send,
   );
-  throw err; // unreachable: `fatal` exits
-}
-const { server, stopBackground } = launched;
-
-const shutdown = createShutdown(server, () => {
-  stopBackground();
-  desktopScope.dispose();
-});
-
-for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, shutdown);
-process.stdin.on("end", shutdown);
-process.stdin.on("error", shutdown);
-process.stdin.resume();
-
-const address = server.address();
-// Always an AddressInfo for a TCP listener; a string only for a pipe or socket path.
-if (address === null || typeof address === "string") {
-  await fatal(`purr could not start its server:\n\nunexpected address ${String(address)}`);
-} else {
-  const storedTheme = loadUiState(DESKTOP_INSTANCE).global.theme;
-  if (storedTheme === "light" || storedTheme === "dark") {
-    await send({ kind: "theme", theme: storedTheme });
+} catch (err) {
+  // Closed while it loaded: the shutdown ends the process, and there is no failure to tell.
+  if (!(err instanceof HostsClosedError)) {
+    await fatal(
+      `purr could not start its server:\n\n${err instanceof Error ? err.message : String(err)}`,
+    );
   }
-  await send({ kind: "ready", port: address.port, page: pageSecretOf(server) });
 }

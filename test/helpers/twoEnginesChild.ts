@@ -7,18 +7,19 @@
 // Prints `PORT=<n>` once listening. Ends when its input does, with 0 only if every request it
 // sent carried its own host's token.
 
+import { slotOf } from "../../src/hostSource.ts";
 import { startServerWith } from "../../src/server.ts";
-import { checkTokensOf, engineOn, githubOn, HOSTS } from "./twoEngines.ts";
+import { allReady, checkTokensOf, engineOn, githubOn, HOSTS } from "./twoEngines.ts";
 
 const [root = "", head = "", ...order] = process.argv.slice(2);
 const engines = HOSTS.map((host) => ({ host, gh: githubOn(undefined, host, head) })).toSorted(
   (a, b) => order.indexOf(a.host) - order.indexOf(b.host),
 );
-const server = await startServerWith({
+const { server } = await startServerWith({
   port: 0,
-  open: false,
-  engines: engines.map(({ host, gh }) => engineOn(root, host, gh)),
+  servers: engines.map(({ host, gh }) => slotOf(engineOn(root, host, gh))),
 });
+await allReady(server);
 const address = server.address();
 if (address === null || typeof address === "string") throw new Error("no port");
 process.stdout.write(`PORT=${address.port}\n`);

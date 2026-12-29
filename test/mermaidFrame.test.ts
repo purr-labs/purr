@@ -79,7 +79,6 @@ const serve = async (t: TestContext, read: () => Promise<string | null>): Promis
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     mermaidFrameScript: read,
     github: gh.github,
     connectivity: gh.connectivity,

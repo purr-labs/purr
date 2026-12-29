@@ -27,7 +27,7 @@ import { changeKey, githubChangeRef, type ChangeRef } from "../src/providers/dis
 import { createStorageJanitor, type StorageUser } from "../src/storage.ts";
 import { noConversations } from "./helpers/fakeAi.ts";
 import { withEnv } from "./helpers/env.ts";
-import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -64,9 +64,20 @@ const sharedServices = (t: TestContext, storage?: SharedServices["storage"]): Sh
     conversations: noConversations(),
     operations: createChangeOperations({ owners, scope, unresolved: () => false }),
     storage,
+    deepenerFor: undefined,
     localSubjects: {},
+    prLabel: (host, { owner, repo, number }) => `${host}/${owner}/${repo}#${number}`,
+    logPrefix: (host) => `${host}/`,
   };
 };
+
+/** What an engine reads `gh`'s GitHub with. */
+const ofFake = ({ github, connectivity, account, identities }: FakeGitHub) => ({
+  github,
+  connectivity,
+  account,
+  identities,
+});
 
 /** An engine for `host`, the PRs it was told are let go, and its calls that end something. */
 const engineFor = async (
@@ -296,6 +307,62 @@ void test("an engine and its downloads are one user of the clones, for its own h
   assert.equal(states[0], undefined, "another host's clone is not its to describe");
   assert.equal((await states[1])?.state, "full");
   assert.deepEqual(described, [`${GHE} octo/smoke`]);
+});
+
+void test("an engine that can't be made leaves nothing behind, and what it was given to its caller", async (t) => {
+  ownDirectories(t);
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
+  t.after(() => storage.dispose());
+  let users = 0;
+  t.mock.method(storage, "addUser", () => {
+    users += 1;
+    return () => void (users -= 1);
+  });
+  const shared = sharedServices(t, storage);
+  const gh = fakeGitHub(t, { host: GHE });
+  const deepen = createDeepener({ github: gh.github, scope: createDisposerScope() });
+  let following = 0;
+  t.mock.method(deepen, "onComplete", () => {
+    following += 1;
+    return () => void (following -= 1);
+  });
+  const given = [t.mock.method(gh.scope, "dispose"), t.mock.method(deepen, "stopAll")];
+  const heard = t.mock.method(shared.events, "publishReviewPublished").mock;
+  let held: number[] = [];
+  const onRetired = gh.identities.onRetired.bind(gh.identities);
+  t.mock.method(gh.identities, "onRetired", (...[listener]: Parameters<typeof onRetired>) => {
+    // Once it follows the PRs and the clones: one of the last things done as an engine is made.
+    held = [users, following];
+    if (users > 0) throw new Error("no more");
+    return onRetired(listener);
+  });
+  await assert.rejects(engineFor(t, GHE, shared, { ...ofFake(gh), deepen }), /no more/);
+  assert.deepEqual(held, [1, 1]);
+  assert.deepEqual([users, following], [0, 0]);
+  const ledger = await shared.owners.forHost(GHE).acquire("octo/smoke", 1);
+  await ledger.publish({ install: () => {} });
+  assert.equal(heard.callCount(), 0, "it hears of no PR");
+  assert.deepEqual(
+    given.map(({ mock }) => mock.callCount()),
+    [0, 0],
+  );
+});
+
+void test("an engine whose account is still being read is given up at once", async (t) => {
+  ownDirectories(t);
+  const gh = fakeGitHub(t, {
+    host: GHE,
+    fingerprintKnown: false,
+    fetchViewer: () => new Promise(() => {}),
+  });
+  const giving = new AbortController();
+  const making = createEngine(
+    { ...ofFake(gh), reachRefresh: false },
+    sharedServices(t),
+    giving.signal,
+  );
+  giving.abort(new Error("purr is closing"));
+  await assert.rejects(making, /purr is closing/);
 });
 
 void test("an engine that closed starts nothing", async (t) => {

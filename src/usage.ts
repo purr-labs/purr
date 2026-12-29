@@ -556,16 +556,18 @@ export type ReportedAccount = Pick<
 
 /**
  * What a report of several `hosts` names, for whoever sends or shows it. Each is `read` by
- * itself: one that throws is logged under its name and left out, and only when none answers is
- * that the caller's to deal with. The only host's failure is the caller's.
+ * itself: one that throws is logged under its name and left out, and only when all the `configured`
+ * ones threw is that the caller's to deal with. The only one configured fails as the caller's.
+ * `hosts` are those there are to read, maybe not yet all of the `configured`.
  */
 export const readReported = <T>(
   hosts: readonly T[],
   read: (host: T) => UsageIdentity[],
   nameOf: (host: T) => string,
+  configured: number = hosts.length,
 ): UsageIdentity[] => {
   const [only] = hosts;
-  if (only !== undefined && hosts.length === 1) return read(only);
+  if (only !== undefined && configured === 1) return read(only);
   const failures: unknown[] = [];
   const lists = hosts.flatMap((host) => {
     try {
@@ -576,7 +578,9 @@ export const readReported = <T>(
       return [];
     }
   });
-  if (lists.length === 0) throw failures[0] ?? new Error("no host names an account");
+  if (lists.length === 0 && failures.length === configured) {
+    throw failures[0] ?? new Error("no host names an account");
+  }
   return joinReported(lists);
 };
 

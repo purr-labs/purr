@@ -319,7 +319,6 @@ void test("the server answers the demo's package facts from the sample its regis
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     dependencyInsight: live,
@@ -401,7 +400,6 @@ void test("every demo scenario's change adds the fictional docs tool as a dev de
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     providers: new Map([[DEMO_PROVIDER, demoRegistration()]]),

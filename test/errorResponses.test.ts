@@ -52,7 +52,6 @@ const defaultTestServer = (
   return startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     ...opts,
@@ -331,7 +330,6 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
   const server = await startServer({
     initial: { owner: "octo", repo: "sec", number: 1 },
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     openFn: async (_ref, ledger) => {
@@ -657,7 +655,6 @@ void test("404 on PR route returns not-found-or-inaccessible code, current login
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -693,7 +690,6 @@ void test("404 on PR route returns not-found-or-inaccessible code and copy witho
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -729,7 +725,6 @@ void test("SSO required on PR route returns 403 with sso-required code, checked 
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -767,7 +762,6 @@ void test("OAuth app access restriction returns 403 with org-restricted code, or
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -799,7 +793,6 @@ void test("forbidden without SSO or org restriction returns 403 with forbidden c
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -828,7 +821,6 @@ void test("422 returns 422 with GitHub message", async (t) => {
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -855,7 +847,6 @@ void test("5xx returns 5xx with generic trouble copy and suppresses raw details"
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -1061,7 +1052,6 @@ void test("source token: 403 on a review write produces forbidden code and pull 
   const server = await startServer({
     initial: { owner: "octo", repo: "sec", number: 1 },
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -1142,7 +1132,6 @@ void test("source token: 403 on a GET read produces forbidden code and contents 
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -1174,7 +1163,6 @@ void test("source token: 403 on a merge produces forbidden code and contents wri
   const server = await startServer({
     initial: { owner: "octo", repo: "sec", number: 1 },
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -1261,7 +1249,6 @@ void test("source token: 404 on an excluded repository yields not-found message 
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -1304,7 +1291,6 @@ void test("source token: GitHub masks both excluded repo and missing PR and purr
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,

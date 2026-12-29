@@ -86,7 +86,6 @@ void test("boot read refused for source 'app' does not retry until manual retry"
   const gh = fakeGitHub(t);
   const server = await startServer({
     port: 0,
-    open: false,
     account,
     github: githubFor(gh, account),
     connectivity: gh.connectivity,
@@ -221,7 +220,6 @@ void test("no stored entry stays signed out with no error and no retries", async
   const gh = fakeGitHub(t);
   const server = await startServer({
     port: 0,
-    open: false,
     account,
     github: githubFor(gh, account),
     connectivity: gh.connectivity,
@@ -294,7 +292,6 @@ void test("same boot-refusal test for source 'token'", async (t) => {
   const gh = fakeGitHub(t);
   const server = await startServer({
     port: 0,
-    open: false,
     account,
     github: githubFor(gh, account),
     connectivity: gh.connectivity,
@@ -464,7 +461,6 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
   const gh = fakeGitHub(t);
   const server = await startServer({
     port: 0,
-    open: false,
     account,
     github: githubFor(gh, account),
     connectivity: gh.connectivity,

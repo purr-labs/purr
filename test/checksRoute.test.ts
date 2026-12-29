@@ -168,7 +168,6 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -333,7 +332,6 @@ void test("POST review/reviewers/request 503s offline, without calling requestRe
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: defaultConnectivity,
   });
@@ -401,7 +399,6 @@ void test("GET status after an open answers from the poller's first check, not t
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });

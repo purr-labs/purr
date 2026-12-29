@@ -30,7 +30,6 @@ const signedInServer = async (options: {
   const other = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: signedIn.github,
     connectivity: signedIn.connectivity,
     account: signedIn.account,
@@ -71,7 +70,6 @@ void describe("usage routes (/api/usage)", () => {
     server = await startServer({
       initial: null,
       port: 0,
-      open: false,
       github: gh.github,
       connectivity: gh.connectivity,
       account: gh.account,

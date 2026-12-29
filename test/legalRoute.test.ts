@@ -76,7 +76,6 @@ void describe("legal routes (/legal/*)", () => {
     server = await startServer({
       initial: null,
       port: 0,
-      open: false,
       legalBase,
       github: gh.github,
       connectivity: gh.connectivity,

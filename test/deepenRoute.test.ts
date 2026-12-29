@@ -33,6 +33,8 @@ import { makeBareSlot } from "./helpers/bareSlot.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { protectedCacheDirs, type SessionManager } from "../src/sessions.ts";
 import { launchWeb } from "../src/launch.ts";
+import type { EngineOptions } from "../src/engine.ts";
+import { slotOf } from "../src/hostSource.ts";
 import { createDeepener } from "../src/deepen.ts";
 import type { Deepener, DeepenerOptions } from "../src/deepen.ts";
 import {
@@ -100,7 +102,6 @@ const startTestServer = async (
   const server: Server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     ...serverOptions,
@@ -285,12 +286,11 @@ void test("launchWeb's downloads describe their own server's clones; any other i
   makeShallow(other);
   makeClone("ghe.example", "whole");
   const launched = await launchWeb({
-    initial: null,
+    servers: [slotOf({ github: gh.github, connectivity: gh.connectivity })],
+    asked: null,
     port: 0,
-    open: false,
-    github: gh.github,
-    connectivity: gh.connectivity,
   });
+  await launched.opened;
   t.after(() => {
     launched.stopBackground();
     launched.server.close();
@@ -321,7 +321,11 @@ void test("launchWeb's downloads describe their own server's clones; any other i
   assert.equal(now.get("ghe.example/octo/smoke"), "full");
 });
 
-void test("launchWeb's stopBackground ends a download that runs, at once", async (t) => {
+/** A server of a shallow clone whose every fetch is a process that would go on for a minute. */
+const launchedOverSlowFetch = async (
+  t: TestContext,
+  launch: { openFn?: EngineOptions["openFn"]; target?: string } = {},
+) => {
   useTempEnv(t);
   const gh = fakeGitHub(t, { defaultDeny: true });
   const dir = clonePlaces({ host: "github.com", owner: "octo", repo: "smoke" }).usual;
@@ -329,7 +333,7 @@ void test("launchWeb's stopBackground ends a download that runs, at once", async
   builderGit("init", "-q", "--bare", dir);
   builderGit("-C", dir, "remote", "add", "origin", join(dir, "gone"));
   writeFileSync(join(dir, "shallow"), `${"1".repeat(40)}\n`);
-  // Every fetch is a process that would go on for a minute, in a group of its own as git's is.
+  // In a group of its own, as git's is.
   const fetching = Promise.withResolvers<ChildProcess>();
   t.after(
     setGitLauncherForTests((base) => ({
@@ -342,25 +346,36 @@ void test("launchWeb's stopBackground ends a download that runs, at once", async
       },
     })),
   );
-  const launched = await launchWeb({
-    initial: null,
+  const { openFn, target } = launch;
+  const { github, connectivity } = gh;
+  const web = await launchWeb({
+    servers: [slotOf({ github, connectivity, ...(openFn ? { openFn } : {}) })],
+    asked: target === undefined ? null : { target },
     port: 0,
-    open: false,
-    github: gh.github,
-    connectivity: gh.connectivity,
   });
   t.after(() => {
-    launched.stopBackground();
-    launched.server.close();
+    web.stopBackground();
+    web.server.close();
   });
-  const address = launched.server.address();
-  assert.ok(address && typeof address !== "string");
-  const route = `http://127.0.0.1:${address.port}/api/storage/clone/octo/smoke/deepen`;
+  const route = `${web.address}/api/storage/clone/octo/smoke/deepen`;
   assert.equal((await fetch(route, { method: "POST" })).status, 200);
   const child = await fetching.promise;
   t.after(() => child.kill("SIGKILL"));
-  const ended = once(child, "exit");
-  launched.stopBackground();
+  return { ...web, ended: once(child, "exit") };
+};
+
+void test("launchWeb's stopBackground ends a download that runs, at once", async (t) => {
+  const { stopBackground, ended } = await launchedOverSlowFetch(t);
+  stopBackground();
+  assert.deepEqual(await ended, [null, "SIGTERM"]);
+});
+
+void test("a launch that fails ends a download that runs", async (t) => {
+  const answer = Promise.withResolvers<never>();
+  const openFn = (): Promise<never> => answer.promise;
+  const { opened, ended } = await launchedOverSlowFetch(t, { openFn, target: "octo/smoke#1" });
+  answer.reject(new Error("no such pull request"));
+  await assert.rejects(opened, /no such pull request/);
   assert.deepEqual(await ended, [null, "SIGTERM"]);
 });
 

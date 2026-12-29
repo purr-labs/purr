@@ -17,7 +17,6 @@ const startTestServer = async (fake: FakeGitHub) => {
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: fake.github,
     connectivity: fake.connectivity,
   });
@@ -177,7 +176,6 @@ void test("server sets X-Purr-Account on a 500 response", async (t) => {
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
     openFn: () => {
@@ -324,7 +322,6 @@ void test("launch resolution across account switch does not install old account'
     initial: null,
     launchTarget: "1",
     port: 0,
-    open: false,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -387,7 +384,6 @@ void test("server close unregisters every cache and controller registered on acc
   const server = await startServer({
     initial: null,
     port: 0,
-    open: false,
     github,
     connectivity: gh.connectivity,
   });
