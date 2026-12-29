@@ -77,7 +77,9 @@ const NUMBER = /\p{N}[\p{ID_Continue}$\u200c\u200d]*/uy;
 /** `\n`, `\u{41}` and `&lt;` are values, each a whole. */
 const ESCAPE = /\\(?:\p{ID_Continue}+(?:\{[^{}]*\})?|.)|&(?:#\w+|lt|gt|amp|quot|apos|nbsp);/uy;
 /** `%d`, `%-8.*lf`, `%(name)s`, in quotes: outside of them it is a remainder. */
-const FORMAT = /%(?:\([^()]*\))?[-+ #*.$\d]*\p{ID_Continue}+/uy;
+const FORMAT = /%(?:\([^()]*\))?[-+#*.$\d]*(?:hh?|ll?|[Lqjzt])?[A-Za-z](?!\p{ID_Continue})/uy;
+/** An escape, an entity or a format, as `wordsOf` cuts them. */
+const isValue = (word: string): boolean => word.length > 1 && /^[\\&%]/.test(word);
 const QUOTES = "\"'`";
 
 /**
@@ -158,7 +160,7 @@ const isReserved = (word: string): boolean => {
 const isName = (word: string): boolean =>
   /^[\p{ID_Start}_$]/u.test(bare(word)) &&
   !isReserved(bare(word)) &&
-  !(word.startsWith(QUOTED) && bare(word).length === 1);
+  !(word.startsWith(QUOTED) && /^.\p{M}*$/u.test(bare(word)));
 
 const isRename = (from: string, to: string): boolean =>
   isName(from) &&
@@ -243,8 +245,11 @@ const hasOnly = (
   const before = new Set([...there].map(bare));
   const swapped = swapList(new Map([...swaps].filter(([from]) => there.has(from))));
   const after = new Set(now.flat().map(bare));
+  const values = [...after].filter(isValue);
   if (swapped.some(({ to }) => before.has(to))) return false;
-  if (swapList(swaps).some(({ from }) => after.has(from))) return false;
+  // In a value too, whose end may be the name: `\nuser`.
+  const isLeft = (name: string) => after.has(name) || values.some((value) => value.includes(name));
+  if (swapList(swaps).some(({ from }) => isLeft(from))) return false;
   if (new Set(swapped.map(({ to }) => to)).size < swapped.length) return false;
   return old.every((words, line) => {
     const next = now[line]!;
@@ -273,8 +278,8 @@ export const commonSwaps = (edits: readonly Edit[]): ReadonlyMap<string, string>
 };
 
 /**
- * What `edit` is to `swaps`: `same` when they are all it does, `near` when it has one of them
- * somewhere and does something else too or leaves the old name elsewhere, null when it has none.
+ * What `edit` is to `swaps`: `same` when they are all it does, `near` when it is not and has the old
+ * name of one before and the new one after, null for any other.
  */
 export const compareEdit = (
   edit: Edit,
@@ -288,43 +293,13 @@ export const compareEdit = (
   }
   const lines = [...edit.removed, ...edit.added];
   if (lines.some((line) => line.length > MAX_LINE_CHARS)) return null;
-  const old = countsOf(edit.removed);
-  const now = countsOf(edit.added);
-  const isNear = swapList(swaps).some(({ from, to }) => {
-    const [fromOld, toNow] = [old.get(from) ?? 0, now.get(to) ?? 0];
-    if (fromOld === 0 || toNow === 0) return false;
-    return (now.get(from) ?? 0) < fromOld || (old.get(to) ?? 0) < toNow;
-  });
-  return isNear || hasOneInPlace(edit, swaps) ? "near" : null;
+  const old = namesIn(edit.removed);
+  const now = namesIn(edit.added);
+  return swapList(swaps).some(({ from, to }) => old.has(from) && now.has(to)) ? "near" : null;
 };
 
-/**
- * Whether a name of `swaps` became its new one where it stands, though both were there before.
- * Spaces do not count: this only says that the place is worth a look.
- */
-const hasOneInPlace = ({ removed, added }: Edit, swaps: ReadonlyMap<string, string>): boolean => {
-  const names = new Map([...swaps].map(([from, to]) => [bare(from), bare(to)]));
-  return removed.some((line, at) => {
-    const next = visibleWordsOf(added[at] ?? "");
-    return visibleWordsOf(line).some((word, index) => {
-      const to = names.get(word);
-      return to !== undefined && next[index] === to;
-    });
-  });
-};
-
-const visibleWordsOf = (line: string): string[] =>
-  wordsOf(line)
-    .filter((word) => word.trim() !== "")
-    .map(bare);
-
-/** How often each word is in `lines`, in quotes or not. */
-const countsOf = (lines: readonly string[]): ReadonlyMap<string, number> => {
-  const counts = new Map<string, number>();
-  for (const word of lines.flatMap(wordsOf).map(bare))
-    counts.set(word, (counts.get(word) ?? 0) + 1);
-  return counts;
-};
+const namesIn = (lines: readonly string[]): ReadonlySet<string> =>
+  new Set(lines.flatMap(wordsOf).map(bare));
 
 /** The swaps as a reader is told of them: one that is in quotes and outside of them once. */
 export const swapList = (swaps: ReadonlyMap<string, string>): NameSwap[] => {

@@ -71,6 +71,10 @@ void test("an edit that does anything else is no swap of names", () => {
     ['"%(name)s"', '"%(name)d"'],
     ['"{:d}"', '"{:x}"'],
     ["x = 'a'", "x = 'b'"],
+    ["x = '𝑥'", "x = '𝑦'"],
+    ["x = 'e\u0301'", "x = 'o\u0301'"],
+    ['done ? "100% done" : ""', 'ready ? "100% done" : ""'],
+    ['log(user, "\\nuser")', 'log(account, "\\nuser")'],
     ["a.next = &a;", "b.next = &a;"],
     ["a-b", "b-a"],
     ["price-tax", "price"],
@@ -122,6 +126,7 @@ void test("another edit is the same, near, or has nothing to do with it", () => 
   assert.equal(kind("pair(getUser(), getAccount())", "pair(getAccount(), other())"), "near");
   assert.equal(kind("pair(getUser(), getAccount())", "pair(getAccount(), getUser())"), "near");
   assert.equal(kind("x = getUser ?? getAccount;", "  x = getAccount ?? getUser;"), "near");
+  assert.equal(kind("x = getUser ?? getAccount;", "x =\n  getAccount ?? getUser;"), "near");
   assert.equal(kind("on = &getUser;", "on = &getAccount;"), "same");
   // The other name is still there, in quotes.
   assert.equal(kind('getUser("User")', 'getAccount("User")'), "near");
