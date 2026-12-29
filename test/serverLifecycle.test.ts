@@ -422,7 +422,12 @@ void test("closing the only host's server frees its locks, also when each step o
   assert.equal(storageEnds.callCount(), 1, "what ends after the engine ends too");
   assert.deepEqual(
     logged.mock.calls.map(({ arguments: [line, host] }): unknown => [line, host]),
-    ["stop", "close", "let go of its clones"].map((what) => [`purr: %s could not ${what}`, HOST]),
+    [
+      ["purr: %s could not stop", HOST],
+      ["purr: %s could not close", HOST],
+      ["purr: %s could not let go of its clones", "AI"],
+      ["purr: %s could not let go of its clones", HOST],
+    ],
   );
 });
 

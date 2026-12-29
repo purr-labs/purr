@@ -13,6 +13,7 @@ export const ENGINE_SOURCE = "engine.ts";
 export const NEUTRAL_SOURCES: readonly string[] = [
   "changeServices.ts",
   "changeArtifacts.ts",
+  "changeConversations.ts",
   "changeDependencies.ts",
   "changeNotes.ts",
   "changeSymbols.ts",

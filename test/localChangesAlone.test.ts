@@ -15,6 +15,8 @@ import {
   type SessionPayload,
   type SubmitResult,
 } from "@purr/api-types";
+import { createAiConversations } from "../src/ai/conversations.ts";
+import { createChangeConversations } from "../src/changeConversations.ts";
 import { createArtifactService } from "../src/artifacts/service.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { createChangeOperations } from "../src/changeOperations.ts";
@@ -127,6 +129,9 @@ const alone = async (t: TestContext) => {
       providers,
       dispatch,
       services,
+      conversations: createChangeConversations(
+        createAiConversations({ features: [], provider: () => null }),
+      ),
       owners,
       operations,
       events,

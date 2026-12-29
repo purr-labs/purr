@@ -4,6 +4,8 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { ClonePayload } from "@purr/api-types";
+import { createAiConversations } from "../src/ai/conversations.ts";
+import { createChangeConversations } from "../src/changeConversations.ts";
 import { createDeviceFlow } from "../src/account/deviceFlow.ts";
 import { createArtifactService } from "../src/artifacts/service.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -60,6 +62,9 @@ const sharedServices = (t: TestContext, storage?: SharedServices["storage"]): Sh
       insightFor: () => assert.fail("a package was looked up"),
       scope,
     }),
+    conversations: createChangeConversations(
+      createAiConversations({ features: [], provider: () => null }),
+    ),
     operations: createChangeOperations({ owners, scope, unresolved: () => false }),
     storage,
     localSubjects: {},

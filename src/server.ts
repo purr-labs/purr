@@ -16,6 +16,10 @@ import {
   joinRoutes,
   rejectedKeys,
 } from "./installRoutes.ts";
+import { createAiConversations } from "./ai/conversations.ts";
+import type { Feature } from "./ai/features/feature.ts";
+import type { AiProvider } from "./ai/providers/provider.ts";
+import { createChangeConversations } from "./changeConversations.ts";
 import { createLocalChanges } from "./localChanges.ts";
 import { legacyKey } from "./providers/github/prKeys.ts";
 import { createPrOwners, type PrOwners } from "./prOwners.ts";
@@ -480,6 +484,10 @@ export interface TopLayerOptions {
   providers?: LocalProviders;
   /** Dependency insight service; defaults to production service with disk caching. */
   dependencyInsight?: InsightService;
+  /**
+   * The AI features offered, and who answers them (null: nobody is set up). Defaults to none.
+   */
+  ai?: { features: readonly Feature[]; provider: () => AiProvider | null };
   /** Test hook: overrides the outline resolver for GET definition (defaults to createHighlightSides.outline). */
   outlineFor?: (
     commit: string,
@@ -664,6 +672,7 @@ export const startServerWith = async ({
   outlineFor: explicitOutlineFor,
   now = () => Date.now(),
   providers = new Map(),
+  ai = { features: [], provider: () => null },
 }: TopLayerOptions & { engines: readonly EngineOptions[] }): Promise<PurrServer> => {
   // Refused before anything is made: two engines on one host would each take the other's PRs, and
   // an engine that closes ends the downloads it was given.
@@ -757,11 +766,16 @@ export const startServerWith = async ({
     outlineFor: explicitOutlineFor,
     scope: serverScope,
   });
+  const aiConversations = createAiConversations(ai);
+  const conversations = createChangeConversations(aiConversations);
+  const stopSweeping = owners.onRelease(() => conversations.sweep());
+  unlessStarted.defer(stopSweeping);
   /** The changes local providers serve, which no account, identity or host takes part in. */
   const localChanges = createLocalChanges({
     providers,
     dispatch: changeDispatch,
     services,
+    conversations,
     owners,
     operations,
     events: eventBroker,
@@ -774,6 +788,7 @@ export const startServerWith = async ({
       owners,
       events: eventBroker,
       services,
+      conversations,
       moves: moveService,
       operations,
       storage,
@@ -782,6 +797,13 @@ export const startServerWith = async ({
       ),
     }),
   );
+  // What a conversation reads is protected as what an open session does. Asked only once
+  // the engines are made: a start that they refuse takes part in nothing.
+  const stopProtectingClones = storage?.addUser({
+    host: "AI",
+    protectedDirs: () => aiConversations.dirs(),
+  });
+  if (stopProtectingClones) unlessStarted.defer(stopProtectingClones);
   /** The engine that answers what names no host; undefined when there are several. */
   const only = hosts.only();
 
@@ -1192,13 +1214,16 @@ export const startServerWith = async ({
   // shutdown to proceed immediately.
   const rawClose = server.close.bind(server);
   server.close = (callback?: (err?: Error) => void): Server => {
+    const conversationsClosed = aiConversations.close();
     eventBroker.close();
     endEach(hosts, "stop", (engine) => engine.stop());
     void localChanges.close();
     // The PR locks go with the server, released before `callback` runs, so a
     // server started after it (a test's restart, another worktree) owns them.
     return rawClose((err) => {
-      void owners.closeAll().finally(() => {
+      void Promise.all([conversationsClosed, owners.closeAll()]).finally(() => {
+        stopSweeping();
+        if (stopProtectingClones) askGuarded("AI", "let go of its clones", stopProtectingClones);
         endEach(hosts, "let go of its clones", (engine) => engine.detach());
         callback?.(err);
       });

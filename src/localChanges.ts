@@ -26,8 +26,10 @@ import type {
 import { HEAD_SCOPE } from "@purr/scope";
 import { LOCAL_FRAME_INCARNATION } from "./artifacts/frame.ts";
 import { accountFreeAssetUrl, asAssetUrlsBody } from "./assetUrls.ts";
+import type { ConversationOwner } from "./ai/conversations.ts";
 import type { DisposerScope } from "./cache.ts";
 import { relationContext } from "./changeArtifacts.ts";
+import { localAiHandlers, type ChangeConversations } from "./changeConversations.ts";
 import { noteIdRoute } from "./changeNotes.ts";
 import {
   carriedReceipt,
@@ -244,6 +246,7 @@ export const createLocalChanges = ({
   providers,
   dispatch: changeDispatch,
   services,
+  conversations,
   owners,
   operations: { status: operationStatus, register: registerOperation },
   events: eventBroker,
@@ -255,6 +258,8 @@ export const createLocalChanges = ({
   dispatch: Pick<ChangeDispatch, "registrationOf" | "resolveLocator">;
   /** The handlers and services every provider's changes share. */
   services: ChangeServices;
+  /** The conversations with a model about any change, and how their routes are served. */
+  conversations: ChangeConversations;
   /** Who owns which change: the same registry every host's changes are owned through. */
   owners: PrOwners;
   /** The records of writes' operations, shared with every host's changes. */
@@ -662,8 +667,19 @@ export const createLocalChanges = ({
     read: async ({ req, id, body, params, session }) =>
       await noteIdRoute(req.method, laneRouteChange(id, session), params, body),
   };
+  /** A local change's conversations: those of this process's ownership of it. */
+  const conversationOwner = (id: LocalChangeId): ConversationOwner => {
+    const ledger = owners.getChange(id);
+    return {
+      key: `${changeKey(id)}@${ledger === undefined ? "" : String(ledger.epoch)}`,
+      stands: () => ledger !== undefined && owners.getChange(id) === ledger,
+      hold: () => () => {},
+    };
+  };
   /** The routes a local change is served through the local path. */
   const localHandlers: LocalHandlers = {
+    ...localAiHandlers(conversations.handlers, localHost, conversationOwner),
+
     "GET review/ops/:id": {
       serve: {
         unadmitted: async ({ url, id, params }) => localOperationStatus(id, url, params),

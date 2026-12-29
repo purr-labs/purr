@@ -74,6 +74,48 @@
     "local": true
   },
   {
+    "key": "GET ai/conversations",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST ai/conversations",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET ai/conversations/:id",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "DELETE ai/conversations/:id",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST ai/conversations/:id/turns",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "POST ai/conversations/:id/turns/:turn/stop",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
+    "key": "GET ai/conversations/:id/turns/:turn/stream",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
     "key": "GET raw",
     "needs": [],
     "github": true,
