@@ -95,7 +95,7 @@ import {
   type SearchParams,
 } from "./keys.ts";
 import { sessionQuery } from "./session.ts";
-import { definitionQuery, useDefinition } from "./definition.ts";
+import { definitionQuery, definitionsQuery, useDefinition } from "./definition.ts";
 import { rabbitHoleQuery } from "./rabbitHole.ts";
 import {
   dequeueFromMergeQueue,
@@ -323,6 +323,16 @@ describe("merge, dependencies, search, browse, and global queries", () => {
           path: "src/file.ts",
           line: 1,
           column: 0,
+        }),
+      },
+      {
+        name: "definitionsQuery",
+        route: "GET definitions",
+        def: definitionsQuery(fixtureRef, "snap-1", {
+          commit: "head",
+          scope: "head",
+          path: "src/file.ts",
+          from: 1,
         }),
       },
       {

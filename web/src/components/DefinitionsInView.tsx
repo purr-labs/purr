@@ -1,0 +1,116 @@
+// Has the definitions of the functions on screen ready before any is
+// ⌘-clicked: once the pane is still, the blocks of lines its rows show are
+// asked for (`GET definitions`), one request at a time and behind everything
+// else the server does. Lines never shown are never asked for.
+import { DEFINITIONS_BLOCK_LINES } from "@purr/api-types";
+import { useEffect, useState, type ReactNode, type RefObject } from "react";
+
+import { cellLocationOf } from "../lib/cellLocation.ts";
+import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
+import { createPrefetchQueue } from "../lib/prefetch.ts";
+import { useUi } from "../store.ts";
+import { useDefinitionsBlock, type DefinitionsBlock } from "../queries/definition.ts";
+
+/** How long rows may keep arriving before the pane is looked at. */
+const LOOK_DELAY_MS = 100;
+
+/**
+ * Those of `elements`, laid out one under the other, that are between `top`
+ * and `bottom`: the first is found by halves, so a long file costs few reads.
+ */
+const between = <T extends Element>(
+  elements: HTMLCollectionOf<T>,
+  top: number,
+  bottom: number,
+): T[] => {
+  let low = 0;
+  let high = elements.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (elements[mid]!.getBoundingClientRect().bottom > top) high = mid;
+    else low = mid + 1;
+  }
+  const found: T[] = [];
+  for (let i = low; i < elements.length; i++) {
+    const element = elements[i]!;
+    if (element.getBoundingClientRect().top >= bottom) break;
+    found.push(element);
+  }
+  return found;
+};
+
+/** The code cells a reader sees in `pane`. Reads layout: only while nothing moves. */
+const cellsInView = (pane: HTMLElement): HTMLElement[] => {
+  const { top, bottom } = pane.getBoundingClientRect();
+  if (bottom <= top) return [];
+  return [...pane.querySelectorAll<HTMLTableElement>("table[data-path]")].flatMap((table) => {
+    const rect = table.getBoundingClientRect();
+    if (rect.bottom <= top || rect.top >= bottom) return [];
+    return between(table.tBodies, top, bottom)
+      .flatMap((body) => between(body.rows, top, bottom))
+      .flatMap((row) => [...row.querySelectorAll<HTMLElement>("td[data-code-cell]")]);
+  });
+};
+
+export const DefinitionsInView = ({
+  paneRef,
+}: {
+  paneRef: RefObject<HTMLElement | null>;
+}): ReactNode => {
+  const blockFor = useDefinitionsBlock();
+  const scope = useUi((state) => state.scope);
+  // The pane's element can mount after this, or be swapped.
+  const [pane, setPane] = useState<HTMLElement | null>(null);
+  useEffect(() => setPane(paneRef.current));
+
+  useEffect(() => {
+    if (!pane) return undefined;
+    // One at a time: a browser holds few connections to a server, and what a
+    // reader waits for must find one free.
+    const queue = createPrefetchQueue<DefinitionsBlock>({
+      runBatch: (blocks) => Promise.all(blocks.map((block) => block.fetch())),
+      batchSize: 1,
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopWaiting: (() => void) | undefined;
+    const look = (): void => {
+      timer = undefined;
+      if (isGestureActive()) {
+        stopWaiting = onGestureIdle(look);
+        return;
+      }
+      const blocks = new Map<string, DefinitionsBlock>();
+      for (const cell of cellsInView(pane)) {
+        const at = cellLocationOf(cell);
+        if (!at) continue;
+        const { line, surface: _surface, ...file } = at;
+        const from = line - ((line - 1) % DEFINITIONS_BLOCK_LINES);
+        const block = blockFor({ ...file, scope, from });
+        if (block) blocks.set(block.id, block);
+      }
+      queue.want("view", [...blocks.values()]);
+    };
+    const lookSoon = (): void => {
+      timer ??= setTimeout(look, LOOK_DELAY_MS);
+    };
+    const onScroll = (): void => {
+      queue.noteScroll();
+      lookSoon();
+    };
+    // Rows come by themselves too: a diff that loads, a file opened in the
+    // pane, a chunk mounted.
+    const rows = new MutationObserver(lookSoon);
+    rows.observe(pane, { childList: true, subtree: true });
+    pane.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    lookSoon();
+    return () => {
+      clearTimeout(timer);
+      stopWaiting?.();
+      rows.disconnect();
+      pane.removeEventListener("scroll", onScroll, true);
+      queue.stop();
+    };
+  }, [pane, blockFor, scope]);
+
+  return null;
+};

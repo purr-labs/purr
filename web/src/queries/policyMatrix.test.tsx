@@ -84,7 +84,13 @@ import { recentPrsQuery } from "./recentPrs.ts";
 import { resolvePrQuery } from "./resolve.ts";
 import { reviewQuery } from "./review.ts";
 import { repoSearchQuery, searchQuery } from "./search.ts";
-import { definitionDisabledQuery, definitionQuery, repoDefinitionQuery } from "./definition.ts";
+import {
+  definitionDisabledQuery,
+  definitionQuery,
+  definitionsQuery,
+  repoDefinitionQuery,
+  repoDefinitionsQuery,
+} from "./definition.ts";
 import { rabbitHoleDisabledQuery, rabbitHoleQuery, repoRabbitHoleQuery } from "./rabbitHole.ts";
 import { sessionQuery } from "./session.ts";
 import { statusQuery } from "./status.ts";
@@ -282,6 +288,16 @@ const entries: PolicyEntry[] = [
     }),
   },
   {
+    name: "definitionsQuery",
+    route: "GET definitions",
+    def: definitionsQuery(fixtureRef, "snap-1", {
+      commit: "head",
+      scope: "head",
+      path: "src/file.ts",
+      from: 1,
+    }),
+  },
+  {
     name: "definitionDisabledQuery",
     def: definitionDisabledQuery(),
   },
@@ -298,6 +314,17 @@ const entries: PolicyEntry[] = [
         path: "src/file.ts",
         line: 1,
         column: 0,
+        diffOid: "oid",
+      }),
+  },
+  {
+    name: "repoDefinitionsQuery",
+    scoped: (scope) =>
+      repoDefinitionsQuery(scope, "octo/purr", {
+        commit: "oid",
+        scope: "head",
+        path: "src/file.ts",
+        from: 1,
         diffOid: "oid",
       }),
   },

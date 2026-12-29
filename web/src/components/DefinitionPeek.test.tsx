@@ -9,7 +9,13 @@ import {
   within,
 } from "@testing-library/react";
 import { useRef, type ReactNode } from "react";
-import type { DefinitionPayload, DiffResponse, HighlightPayload } from "@purr/api-types";
+import type {
+  DefinitionPayload,
+  DefinitionsPayload,
+  DiffResponse,
+  HighlightPayload,
+} from "@purr/api-types";
+import { resetGestureTrackingForTests } from "../lib/gesture.ts";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 
 import {
@@ -18,6 +24,7 @@ import {
   highlightKey,
   marksQueryOptions,
   notesKey,
+  repoDefinitionKey,
   repoHighlightKey,
   reviewKey,
   sessionKey,
@@ -2131,6 +2138,158 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       fireEvent.keyDown(document, { key: "Meta", metaKey: true });
       await rest(0);
       expect(columns()).toEqual(["0"]);
+    });
+  });
+
+  describe("the definitions of the lines in view are fetched before any click", () => {
+    const blockUrl = /^\/api\/repos\/octo\/lib\/definitions\?/;
+    const ROW = 20;
+    let asked: string[];
+    let scrollTop: number;
+    let answer: (url: string) => Promise<Response>;
+    const blocks = () =>
+      asked
+        .filter((url) => blockUrl.test(url))
+        .map((url) => {
+          const params = new URL(url, "http://localhost").searchParams;
+          return `${params.get("side")} ${params.get("from")}-${params.get("to")}`;
+        });
+
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      resetGestureTrackingForTests();
+      resetUi({
+        pr: null,
+        tabs: [],
+        activeCommit: { repoPath: "octo/lib", oid: "c0ffee", path: "src/a.ts", tab: "t1" },
+        booted: true,
+      });
+      asked = [];
+      scrollTop = 0;
+      answer = () =>
+        Promise.resolve(
+          jsonResponse({
+            answers: [{ at: [[2, 0]], definition: backoffCandidate("modified", "src/b.ts") }],
+          } satisfies DefinitionsPayload),
+        );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string | URL | Request) => {
+          asked.push(urlOf(url));
+          return answer(urlOf(url));
+        }),
+      );
+      // Rows of 20px in a pane 200px high, laid out as the scroller has them.
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: Element,
+      ) {
+        const box = (top: number, height: number) => new DOMRect(0, top, 800, height);
+        const rows = [...document.querySelectorAll("tr")];
+        if (this instanceof HTMLTableRowElement) {
+          return box(rows.indexOf(this) * ROW - scrollTop, ROW);
+        }
+        if (this instanceof HTMLTableElement || this instanceof HTMLTableSectionElement) {
+          return box(-scrollTop, rows.length * ROW);
+        }
+        return this.matches("div[data-panel-id]") ? box(0, 200) : box(0, 0);
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      resetGestureTrackingForTests();
+    });
+
+    const settle = (ms = 400) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const show = (count = 400): void => {
+      renderSurface({
+        table: { "data-repo": "octo/lib", "data-commit": "c0ffee", "data-path": "src/a.ts" },
+        rows: Array.from({ length: count }, (_, i) => ({
+          line: i + 1,
+          side: "RIGHT" as const,
+          html: i === 1 ? "backoffDelay()" : "x",
+        })),
+        panelId: "main",
+      });
+    };
+    const scrollTo = (line: number): void => {
+      scrollTop = (line - 1) * ROW;
+      fireEvent.scroll(document.querySelector("div[data-panel-id]")!);
+    };
+
+    it("asks for the block in view once, and a ⌘-click there shows its answer without asking", async () => {
+      show();
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      const before = asked.filter((url) => !blockUrl.test(url)).length;
+      expect(before).toBe(0);
+      fireEvent.click(screen.getByText("backoffDelay()"), { metaKey: true });
+      expect(document.querySelector("[data-definition-peek]")?.textContent).toContain("src/b.ts:2");
+      expect(asked.filter((url) => url.includes("/definition?"))).toEqual([]);
+    });
+
+    it("asks nothing while scrolling, then for where the reader stopped", async () => {
+      show();
+      await settle();
+      for (let line = 20; line <= 200; line += 20) {
+        scrollTo(line);
+        await settle(50);
+      }
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      scrollTo(296);
+      await settle();
+      // Lines 296 to 305 are in two blocks; the ones passed over are asked for by nobody.
+      expect(blocks()).toEqual(["RIGHT 1-100", "RIGHT 201-300", "RIGHT 301-400"]);
+      scrollTo(1);
+      await settle();
+      expect(blocks()).toHaveLength(3);
+    });
+
+    it("has one request under way at a time, and drops a block that left the view before its turn", async () => {
+      const slow = Promise.withResolvers<Response>();
+      answer = () => slow.promise;
+      show();
+      scrollTo(96);
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      scrollTo(250);
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      slow.resolve(jsonResponse({ answers: [] } satisfies DefinitionsPayload));
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100", "RIGHT 201-300"]);
+    });
+
+    it("asks for rows that come into the document later", async () => {
+      show(0);
+      await settle();
+      expect(blocks()).toEqual([]);
+      const body = document.querySelector("tbody")!;
+      const row = document.createElement("tr");
+      row.setAttribute("data-right-key", "RIGHT:7");
+      row.innerHTML = '<td data-code-cell data-side="RIGHT">run()</td>';
+      body.append(row);
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+    });
+
+    it("leaves an answer a click already has alone", async () => {
+      const key = repoDefinitionKey(GLOBAL_READ_SCOPE, "octo/lib", {
+        commit: "c0ffee",
+        scope: "head",
+        side: "RIGHT",
+        path: "src/a.ts",
+        line: 2,
+        column: 0,
+        diffOid: "c0ffee",
+      });
+      const clicked = backoffCandidate("none", "src/clicked.ts");
+      queryClient.setQueryData(key, clicked);
+      show();
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100"]);
+      expect(queryClient.getQueryData(key)).toBe(clicked);
     });
   });
 
