@@ -11,11 +11,13 @@ import { useQuery, type DefaultError, type UseQueryResult } from "@tanstack/reac
 
 import { incarnationOf } from "../api.ts";
 import { HEAD_SCOPE } from "../lib/scope.ts";
+import type { StopView } from "../lib/walkPart.ts";
+import { stopById } from "../lib/walkPath.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { useCanBeAsked, type AiOwner } from "./ai.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { aiWalkthroughKey } from "./keys.ts";
+import { aiWalkthroughKey, isAiWalkthroughKeyIn } from "./keys.ts";
 import { sessionQuery, useRoutedPr, useSessionIncarnation, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 
@@ -59,7 +61,9 @@ const NO_WALKTHROUGH = {
 
 /**
  * The walkthrough of the scope on screen. Read again when the turn that writes it brings a result
- * or ends (`aiTurnQuery`).
+ * or ends (`aiTurnQuery`). While another version or whitespace setting of the same scope is read,
+ * the one before stays: the page of a stop would empty under its reader. It says which versions its
+ * lines are of.
  */
 export const useWalkthrough = (): UseQueryResult<WalkthroughPayload> => {
   const pr = useRoutedPr();
@@ -73,6 +77,10 @@ export const useWalkthrough = (): UseQueryResult<WalkthroughPayload> => {
     ...(isKnown
       ? walkthroughQuery({ ref: pr, incarnation }, { snapshotId, scope, ws })
       : NO_WALKTHROUGH),
+    placeholderData: (previous, query) =>
+      isKnown && query !== undefined && isAiWalkthroughKeyIn(pr, scope, query.queryKey)
+        ? previous
+        : undefined,
     enabled: isKnown && canBeAny,
   });
 };
@@ -95,4 +103,12 @@ export const walkthroughNow = (): Walkthrough | null => {
     { snapshotId: session.snapshotId, scope, ws: hideWhitespace ? "hidden" : "shown" },
   );
   return walkOf(queryClient.getQueryData(queryKey));
+};
+
+/** The stop a panel (the active one, unless named) shows, as read by now; null when it shows none. */
+export const stopNow = (panelId = useUi.getState().panels.active): StopView | null => {
+  const id = useUi.getState().panels.panels.find((panel) => panel.id === panelId)?.stop;
+  const walk = id === undefined ? null : walkthroughNow();
+  const stop = walk === null || id === undefined ? null : stopById(walk, id);
+  return walk === null || stop === null ? null : { walk, stop };
 };

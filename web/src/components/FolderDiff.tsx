@@ -21,18 +21,19 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ContextType,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, MessageSquare } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { DiffResponse, FileView } from "@purr/api-types";
+import type { DiffResponse, FileView, WalkFile } from "@purr/api-types";
 
 import { css, cva } from "styled-system/css";
-import { EmptyState, IconButton } from "@/ui";
+import { Button, EmptyState, IconButton } from "@/ui";
 
-import { activateSection, openInSplit, setReviewed } from "../actions.ts";
+import { activateSection, openInSplit, setReviewed, setStopFileReviewed } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { pinnedDraftPathsInScope } from "../lib/drafts.ts";
 import { statusLetter } from "../lib/files.ts";
@@ -54,12 +55,15 @@ import { queryLineElement, SECTION_HEAD_ATTRIBUTE } from "../lib/panels.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { usePaneReveal } from "../lib/usePaneReveal.ts";
 import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
+import { foldsKey, partIn, shapeIn, stopFile, type StopView } from "../lib/walkPart.ts";
+import { filesProgress, stopById } from "../lib/walkPath.ts";
 import { publishCollapsedSections } from "../lib/collapsedSections.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
 import {
   diffKey,
   useDiffArrivals,
   useDiffShapes,
+  useMarks,
   useMoves,
   useMovedSinceReview,
   useReview,
@@ -68,6 +72,8 @@ import {
   SessionContext,
   ReviewContext,
 } from "../queries.ts";
+import { useAiProvider } from "../queries/ai.ts";
+import { useWalkthrough, walkOf } from "../queries/walkthrough.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { gatedSectionEstimate, type FileAnnotationCounts } from "../lib/fileAnnotations.ts";
@@ -87,6 +93,7 @@ import { Tooltip } from "./Tooltip.tsx";
 import { MoveStatusBanner } from "./MoveMarkers.tsx";
 import { NothingToReview } from "./NothingToReview.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
+import { WalkStopContext } from "./WalkStop.tsx";
 import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
 /** Which sections to mount before any IntersectionObserver has fired: the
@@ -160,6 +167,40 @@ const COLLAPSE_ICON = <ChevronDown size={14} className={inlineIconClass} aria-hi
 const RENAME_ARROW = <ArrowRight size={12} className={inlineIconClass} aria-hidden="true" />;
 const FILE_COMMENT_ICON = <MessageSquare size={14} aria-hidden="true" />;
 
+const linesIn = (ranges: WalkFile["lines"]["after"]): number =>
+  ranges.reduce((sum, { start, end }) => sum + end - start + 1, 0);
+
+/** The tick of a file's section in a stop: it is of the stop's lines of the file only. */
+const StopReviewed = ({
+  at,
+  file,
+  part,
+}: {
+  at: StopView;
+  file: FileView;
+  part: WalkFile;
+}): ReactNode => {
+  const marks = useMarks(useUi((state) => state.scope)).data;
+  const { changed, left, isDone } = filesProgress([part], {
+    marks,
+    isReviewed: () => file.reviewed,
+  });
+  const isSome = left > 0 && left < changed;
+  return (
+    <label className={reviewedToggleClass}>
+      <input
+        type="checkbox"
+        checked={isDone}
+        ref={(input) => {
+          if (input) input.indeterminate = isSome;
+        }}
+        onChange={(event) => void setStopFileReviewed(at, file.path, event.target.checked)}
+      />
+      Reviewed
+    </label>
+  );
+};
+
 const SectionHeader = memo(function SectionHeader({
   file,
   collapsed,
@@ -171,6 +212,8 @@ const SectionHeader = memo(function SectionHeader({
   onToggle: (path: string) => void;
   panelId?: string;
 }): ReactNode {
+  const at = useContext(WalkStopContext);
+  const part = at === null ? null : stopFile(at, file.path);
   return (
     <header className="file-section-head" {...{ [SECTION_HEAD_ATTRIBUTE]: "" }}>
       <button
@@ -231,8 +274,8 @@ const SectionHeader = memo(function SectionHeader({
         </span>
       </Tooltip>
       <ChurnWidget
-        additions={file.additions}
-        deletions={file.deletions}
+        additions={part === null ? file.additions : linesIn(part.lines.after)}
+        deletions={part === null ? file.deletions : linesIn(part.lines.before)}
         generated={file.generated}
       />
       <Tooltip content="Add a comment on the whole file">
@@ -251,6 +294,8 @@ const SectionHeader = memo(function SectionHeader({
       <SinceMarker path={file.path} outstanding={file.coverage?.outstanding ?? 0} />
       {!countsForReview(file) ? (
         <NothingToReview />
+      ) : at !== null && part !== null ? (
+        <StopReviewed at={at} file={file} part={part} />
       ) : (
         <label className={reviewedToggleClass}>
           <input
@@ -288,6 +333,7 @@ const FolderDiffInner = ({
   active: boolean;
   panelId?: string;
 }): ReactNode => {
+  const at = useContext(WalkStopContext);
   const pr = useUi((state) => state.pr);
   const session = useConsumerSession(pr);
   const scope = useUi((state) => state.scope);
@@ -378,6 +424,7 @@ const FolderDiffInner = ({
             groupByDirectory,
             dir,
             pinnedPaths: pinnedDraftPaths,
+            stopPaths: at?.stop.files.map((file) => file.path),
           })
         : [],
     [
@@ -390,6 +437,7 @@ const FolderDiffInner = ({
       groupByDirectory,
       dir,
       pinnedDraftPaths,
+      at,
     ],
   );
 
@@ -490,7 +538,7 @@ const FolderDiffInner = ({
     if (!wrapEnabled || charPx === null || (renderedWidth <= 0 && paneWidth.current === null)) {
       return null;
     }
-    const at = (oneSided: boolean) =>
+    const charsFor = (oneSided: boolean) =>
       wrapCharsFor({
         tableWidthPx: renderedWidth > 0 ? renderedWidth : (paneWidth.current ?? 0),
         blameOpen: blameGutterOpen,
@@ -499,7 +547,7 @@ const FolderDiffInner = ({
         view,
         oneSided,
       });
-    return { twoSided: at(false), oneSided: at(true) };
+    return { twoSided: charsFor(false), oneSided: charsFor(true) };
   }, [wrapEnabled, charPx, renderedWidth, blameGutterOpen, paneWidth, view]);
   const snapshotId = session?.snapshotId ?? "unbound";
   const queryClient = useQueryClient();
@@ -520,6 +568,7 @@ const FolderDiffInner = ({
     [pr, queryClient, snapshotId, scope, context, hideWhitespace, shapes],
   );
   const diffArrivals = useDiffArrivals(pr, snapshotId);
+  const openedFolds = useUi((state) => (at === null ? null : state.openedFolds));
   const prevEstimatesRef = useRef<ReadonlyMap<string, number>>(new Map());
   const estimates = useMemo(() => {
     const map = new Map<string, number>();
@@ -538,17 +587,30 @@ const FolderDiffInner = ({
             ?.files.find((entry) => (entry.displayPath ?? entry.path) === file.path)
         : undefined;
       if (cached) {
-        map.set(
-          file.path,
-          Math.max(MIN_SECTION_HEIGHT, diffBodyHeight(cached, view, sectionChars)),
-        );
+        const hunks =
+          at === null
+            ? cached.hunks
+            : partIn(at, file.path, cached.hunks, {
+                opened: openedFolds?.[foldsKey(at, file.path)] ?? [],
+                context,
+              });
+        const shown = hunks === cached.hunks ? cached : { ...cached, hunks: [...hunks] };
+        map.set(file.path, Math.max(MIN_SECTION_HEIGHT, diffBodyHeight(shown, view, sectionChars)));
         continue;
       }
       const shape = shapes?.get(file.path);
       if (shape) {
         map.set(
           file.path,
-          Math.max(MIN_SECTION_HEIGHT, shapeBodyHeight(shape, context, view, sectionChars)),
+          Math.max(
+            MIN_SECTION_HEIGHT,
+            shapeBodyHeight(
+              at === null ? shape : shapeIn(at, file.path, shape),
+              context,
+              view,
+              sectionChars,
+            ),
+          ),
         );
         continue;
       }
@@ -581,6 +643,8 @@ const FolderDiffInner = ({
     queryClient,
     diffArrivals,
     isOneSidedFile,
+    at,
+    openedFolds,
   ]);
 
   const sectionIds = useMemo(() => {
@@ -670,7 +734,13 @@ const FolderDiffInner = ({
         </EmptyState>
       );
     }
-    return <EmptyState>No files under {folderViewLabel(dir)}</EmptyState>;
+    return (
+      <EmptyState>
+        {at === null
+          ? `No files under ${folderViewLabel(dir)}`
+          : "The filter hides the files of this stop"}
+      </EmptyState>
+    );
   }
 
   return (
@@ -678,7 +748,7 @@ const FolderDiffInner = ({
       <ReviewContext.Provider value={review}>
         <FolderMovesContext.Provider value={movesContextValue}>
           <FolderDiffSections
-            dir={dir}
+            document={at === null ? dir : `stop:${at.stop.id}`}
             active={active}
             panelId={panelId}
             files={files}
@@ -706,7 +776,7 @@ const FolderDiffInner = ({
 };
 
 const FolderDiffSections = memo(function FolderDiffSections({
-  dir,
+  document,
   active,
   panelId,
   files,
@@ -727,7 +797,8 @@ const FolderDiffSections = memo(function FolderDiffSections({
   keeper,
   blockHeights,
 }: {
-  dir: string;
+  /** Which document this is: a folder's, or a stop's. */
+  document: string;
   active: boolean;
   panelId?: string;
   files: FileView[];
@@ -758,14 +829,14 @@ const FolderDiffSections = memo(function FolderDiffSections({
     prefetchFiles(files.filter((file) => near.has(file.path)));
   }, [near, files, prefetchFiles]);
 
-  // A different folder is a different document: reseed the near set from the
+  // A different folder or stop is a different document: reseed the near set from the
   // new files' estimates (the observer refines it as soon as it fires). The
   // registry itself is NOT cleared — it is keyed by path, which is already
   // folder-independent (a file's path is globally unique in the PR), so old
   // measurements stay reusable if the same file reappears under another dir.
-  const [seededFor, setSeededFor] = useState(dir);
-  if (seededFor !== dir) {
-    setSeededFor(dir);
+  const [seededFor, setSeededFor] = useState(document);
+  if (seededFor !== document) {
+    setSeededFor(document);
     setNear(seedNear(files, loadedLargeDiffs));
   }
 
@@ -814,7 +885,7 @@ const FolderDiffSections = memo(function FolderDiffSections({
       io.disconnect();
       observer.current = null;
     };
-  }, [dir, hasFiles]);
+  }, [document, hasFiles]);
 
   // A single stable ref callback (the section's path rides on its
   // data-section-path attribute): React 19 runs the returned cleanup on
@@ -938,7 +1009,8 @@ const FolderDiffSections = memo(function FolderDiffSections({
           MIN_SECTION_HEIGHT;
         return (
           <FileSection
-            key={file.path}
+            // A file's part in another stop is another section.
+            key={`${document}\0${file.path}`}
             file={file}
             collapsed={collapsed.has(file.path)}
             mounted={near.has(file.path) || pinned.has(file.path)}
@@ -959,18 +1031,66 @@ const FolderDiffSections = memo(function FolderDiffSections({
   );
 });
 
-export const FolderDiff = memo(function FolderDiff(props: {
+export const FolderDiff = memo(function FolderDiff({
+  stop,
+  ...props
+}: {
   dir: string;
+  /** The stop of a walkthrough to show in place of a folder. */
+  stop?: string;
   active: boolean;
   panelId?: string;
 }): ReactNode {
+  return stop === undefined ? (
+    <FolderDocument {...props} />
+  ) : (
+    <StopDocument stop={stop} {...props} />
+  );
+});
+
+const FolderDocument = (props: ComponentProps<typeof FolderDiffInner>): ReactNode => {
   const scope = useUi((state) => state.scope);
   return (
     <FileAnnotationsProvider scope={scope}>
       <FolderDiffInner {...props} />
     </FileAnnotationsProvider>
   );
-});
+};
+
+/** The files of one stop as a document, each cut to the lines that are the stop's. */
+const StopDocument = ({
+  stop: id,
+  ...props
+}: ComponentProps<typeof FolderDiffInner> & { stop: string }): ReactNode => {
+  const { data, isPending, isFetching, isError, error, refetch } = useWalkthrough();
+  const provider = useAiProvider();
+  const walk = walkOf(data);
+  const stop = walk === null ? null : stopById(walk, id);
+  const at = useMemo(() => (walk === null || stop === null ? null : { walk, stop }), [walk, stop]);
+  if (at === null && isPending && (isFetching || provider.isPending)) {
+    return (
+      <EmptyState>
+        <KrakenLoadingLine text="Loading…" />
+      </EmptyState>
+    );
+  }
+  if (at === null && isError) {
+    return (
+      <EmptyState>
+        Couldn't load the walkthrough: {error.message}
+        <Button size="sm" onClick={() => void refetch()}>
+          Retry
+        </Button>
+      </EmptyState>
+    );
+  }
+  if (at === null) return <EmptyState>This stop is not in the walkthrough any more</EmptyState>;
+  return (
+    <WalkStopContext.Provider value={at}>
+      <FolderDocument {...props} />
+    </WalkStopContext.Provider>
+  );
+};
 
 const BLOCK_OPTIONS = { kind: "block" } as const;
 

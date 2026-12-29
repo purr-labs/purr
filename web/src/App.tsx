@@ -107,6 +107,7 @@ import { SameEditOffer } from "./components/SameEditOffer.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, isLegacyPrParam, parseHash, type HashLocation } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
+import { activePanelStop } from "./lib/panels.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
 import { markPrefetchedRangeScope } from "./lib/reviewDemand.ts";
@@ -713,7 +714,9 @@ const useFileBoot = (): void => {
       groupByDirectory,
       path: restored,
       dir: restoredDir,
+      panels,
     } = useUi.getState();
+    const restoredStop = activePanelStop(panels);
     // A fetched-scope deep link (`commit=a..b`, `commit=since:abc`) boots once
     // its view has loaded (`useRangeScope`
     // fetches it; the merge re-fires this effect), so the hash's `file=` and
@@ -742,7 +745,9 @@ const useFileBoot = (): void => {
         inDir.find((file) => !file.reviewed)?.path ??
         inDir[0]?.path ??
         null;
-      setActivePanelLocation(path, dir);
+      // The hash has no word for a stop: its page is all files there.
+      const stop = dir === "" && restoredDir === "" ? restoredStop : null;
+      setActivePanelLocation(path, dir, stop ?? undefined);
       useUi.setState({ booted: true });
       if (path) expandAncestors(path);
       return;

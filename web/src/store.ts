@@ -135,7 +135,7 @@ import {
   panelAnchors,
   setActiveLocation,
   setActivePath,
-  setLocation,
+  setSection,
   type PanelLayout,
 } from "./lib/panels.ts";
 import { prune, type ScopeLocation } from "./lib/scopeMemory.ts";
@@ -403,6 +403,11 @@ export interface PrSnapshot {
    * Per-file symbol expansion and fold state (§3). Session UI state per tab.
    */
   symbolView: Readonly<Record<string, SymbolFileViewState>>;
+  /**
+   * What the reader opened of other stops' lines in a stop of a walkthrough: the folds
+   * (`DiffHunk.elsewhere`) by the file and stop they are in (`foldsKey` in lib/walkPart.ts).
+   */
+  openedFolds: Readonly<Record<string, readonly string[]>>;
   /** Back/Forward history of navigation jumps (lib/visitList.ts). Per tab, session only. */
   visits: VisitList;
   /**
@@ -533,6 +538,7 @@ export const freshSnapshot = (): PrSnapshot => {
     collapsedDirs: new Set(),
     loadedLargeDiffs: new Set(),
     symbolView: {},
+    openedFolds: {},
     visits: EMPTY_VISITS,
     navCursor: null,
   };
@@ -579,6 +585,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   collapsedDirs: state.collapsedDirs,
   loadedLargeDiffs: state.loadedLargeDiffs,
   symbolView: state.symbolView,
+  openedFolds: state.openedFolds,
   visits: state.visits,
   // Not the live cursor: it names a place in this tab's panes as they stood,
   // and the next press after a return starts from the reader's own place.
@@ -2618,15 +2625,20 @@ export const setActivePanelPath = (path: string | null): void => {
 
 /**
  * Points the active panel at a full location: `path` plus the folder-view
- * root (`dir` non-null keeps/enters folder view; null is single-file view).
+ * root (`dir` non-null keeps/enters folder view; null is single-file view),
+ * or the stop of a walkthrough (`dir` is "" then).
  * Used by folder-view section switches, where `path` moves between sections
  * WITHOUT leaving the document.
  */
-export const setActivePanelLocation = (path: string | null, dir: string | null): void => {
+export const setActivePanelLocation = (
+  path: string | null,
+  dir: string | null,
+  stop?: string,
+): void => {
   useUi.setState((state) => {
     const isSamePath = state.path === path;
     return {
-      panels: setActiveLocation(state.panels, path, dir),
+      panels: setActiveLocation(state.panels, path, dir, stop),
       path,
       dir,
       focusLine: isSamePath ? state.focusLine : null,
@@ -2639,22 +2651,21 @@ export const setActivePanelLocation = (path: string | null, dir: string | null):
 };
 
 /**
- * Points ONE panel (by id) at a location. Only when that panel IS the active
+ * Makes `path` the current file of the document ONE panel (by id) shows. Only when that panel IS the active
  * one do the top-level mirrors (`path`/`dir`) and the per-line UI state
  * (focus, composer, selection, note form) follow — a section click in an
  * INACTIVE folder-view panel must not touch the active panel's state (Dockview
  * activates on focus, which fires after mousedown, so at mousedown time the
  * OLD panel is still active).
  */
-export const setPanelLocation = (id: string, path: string | null, dir: string | null): void => {
+export const setPanelSection = (id: string, path: string): void => {
   useUi.setState((state) => {
-    const panels = setLocation(state.panels, id, path, dir);
+    const panels = setSection(state.panels, id, path);
     if (panels === state.panels) return state;
     if (state.panels.active !== id) return { panels };
     return {
       panels,
       path,
-      dir,
       focusLine: null,
       composer: null,
       fileComposerPath: null,
@@ -3126,9 +3137,7 @@ export const openFileComposer = (path: string, panelId?: string): void => {
       panels = activatePanel(panels, panelId);
       const panel = panels.panels.find((p) => p.id === panelId);
       if (panel) {
-        if (panel.dir !== null && panel.path !== path) {
-          panels = setLocation(panels, panelId, path, panel.dir);
-        }
+        panels = setSection(panels, panelId, path);
         currentPath = path;
         dir = panel.dir;
       }
@@ -3203,9 +3212,7 @@ export const beginLineSelection = (
       panels = activatePanel(panels, panelId!);
       const panel = panels.panels.find((p) => p.id === panelId);
       if (panel) {
-        if (panel.dir !== null && panel.path !== path) {
-          panels = setLocation(panels, panelId!, path, panel.dir);
-        }
+        panels = setSection(panels, panelId!, path);
         currentPath = path;
         dir = panel.dir;
       }
@@ -3273,9 +3280,7 @@ export const focusOn = (side: Side, line: number, targetPath?: string, panelId?:
       panels = activatePanel(panels, panelId);
       const panel = panels.panels.find((p) => p.id === panelId);
       if (panel) {
-        if (targetPath && panel.dir !== null && panel.path !== targetPath) {
-          panels = setLocation(panels, panelId, targetPath, panel.dir);
-        }
+        if (targetPath) panels = setSection(panels, panelId, targetPath);
         path = targetPath ?? panel.path;
         dir = panel.dir;
       }
@@ -3948,16 +3953,14 @@ export const openNoteForm = (
       panels = activatePanel(panels, panelId);
       const panel = panels.panels.find((p) => p.id === panelId);
       if (panel) {
-        if (targetPath && panel.dir !== null && panel.path !== targetPath) {
-          panels = setLocation(panels, panelId, targetPath, panel.dir);
-        }
+        if (targetPath) panels = setSection(panels, panelId, targetPath);
         path = targetPath ?? panel.path;
         dir = panel.dir;
       }
     } else if (dir !== null && path !== null && activePanelPath(panels) !== path) {
       // A press on a line of another file of the folder moves `path` alone (`beginLineSelection`),
       // and a form shows only in the file its panel is on.
-      panels = setActiveLocation(panels, path, dir);
+      panels = setSection(panels, panels.active, path);
     }
 
     return {
@@ -4610,6 +4613,16 @@ export const toggleSymbolFold = (
         [path]: next,
       },
     };
+  });
+};
+
+/** Shows the changed lines of other stops that `fold` stands for, in the file and stop `at` names. */
+export const openFold = (at: string, fold: string): void => {
+  useUi.setState(({ openedFolds }) => {
+    const opened = openedFolds[at] ?? [];
+    return opened.includes(fold)
+      ? {}
+      : { openedFolds: { ...openedFolds, [at]: [...opened, fold] } };
   });
 };
 

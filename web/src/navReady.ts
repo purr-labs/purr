@@ -4,7 +4,7 @@ import { queryClient } from "./queryClient.ts";
 // revisions. Data that is invalidated, mid-refresh, a placeholder, failed or
 // at other revisions is not ready, and is never read as "nothing left".
 
-import type { DiffResponse, FileView, MarksPayload } from "@purr/api-types";
+import type { DiffFile, DiffHunk, DiffResponse, FileView, MarksPayload } from "@purr/api-types";
 
 import { ApiError } from "./api.ts";
 import { effectiveView, isMarkdownFilename } from "./lib/diff.ts";
@@ -15,6 +15,7 @@ import { reviewModel } from "./lib/reviewModels.ts";
 import { effectiveCoverage, rowOrder, targetKeys } from "./lib/reviewProgress.ts";
 import type { FileData } from "./lib/reviewNav.ts";
 import { fetchedScopeQuery, isFetchedScope } from "./lib/scope.ts";
+import { foldsKey, isOfRevs, isShared, partIn, type StopView } from "./lib/walkPart.ts";
 import { prBlobQuery } from "./queries/blob.ts";
 import { diffQuery, marksQuery, rangeViewQuery, sessionQuery } from "./queries.ts";
 import { useUi } from "./store.ts";
@@ -27,6 +28,8 @@ export interface NavInputs {
   hideWhitespace: boolean;
   view: "unified" | "split";
   markdownDiffMode?: "rendered" | "raw";
+  /** The stop of a walkthrough the panel shows: only its lines are to review. */
+  stop?: StopView | null;
 }
 
 /** What changes when the data under a navigation changes (never the composed session: it is new per read). */
@@ -130,12 +133,35 @@ const freshMarks = (pr: PrTab, scope: string): MarksPayload | undefined => {
 const fileOf = (diff: DiffResponse, file: FileView) =>
   diff.files.find((f) => (f.path ?? f.oldPath) === file.path) ?? diff.files[0];
 
+/** How `file` is shown: a stop's part of one, which other stops have lines of too, as its source. */
+const markdownModeOf = (i: NavInputs, file: FileView): "rendered" | "raw" =>
+  !isMarkdownFilename(file.path) || (i.stop && isShared(i.stop, file.path))
+    ? "raw"
+    : (i.markdownDiffMode ?? useUi.getState().markdownDiffMode);
+
+/** The hunks of `whole` the panel shows: all, or its stop's part; null while that is not known. */
+const shownHunks = (
+  i: NavInputs,
+  whole: DiffFile,
+  path: string,
+  { revs }: DiffResponse,
+): readonly DiffHunk[] | null => {
+  const at = i.stop;
+  if (!at) return whole.hunks;
+  if (!isOfRevs(at, revs)) return null;
+  const opened = useUi.getState().openedFolds[foldsKey(at, path)] ?? [];
+  return partIn(at, path, whole.hunks, { opened, context: i.context });
+};
+
 /**
- * Each diff payload's derived rows and targets, by the marks payload, view and
+ * Each diff payload's derived rows and targets (or those of the part of it a stop shows), by the marks payload, view and
  * verdict they were derived under: a held `n` walks the same files press after
  * press, and the derivation (split pairing included) is the walk's real cost.
  */
-const derived = new WeakMap<DiffResponse, WeakMap<MarksPayload, Map<string, FileData>>>();
+const derived = new WeakMap<
+  DiffResponse | readonly DiffHunk[],
+  WeakMap<MarksPayload, Map<string, FileData>>
+>();
 
 const diffDefOf = (i: NavInputs, path: string) => {
   const session = queryClient.getQueryData(sessionQuery(i.pr).queryKey);
@@ -152,23 +178,26 @@ export const fileData = (i: NavInputs, file: FileView): FileData => {
   // scope's pending line writes applied (lib/pendingReview.ts). With nothing
   // pending it is the stored payload itself, so the cache below still hits.
   const marks = composeMarks(stored, i.scope, pendingFor(i.pr)) ?? stored;
-  let byMarks = derived.get(diff);
+  const whole = fileOf(diff, file);
+  const hunks = whole && shownHunks(i, whole, file.path, diff);
+  if (hunks === null) return { state: "unloaded" };
+  const isPart = hunks !== undefined && hunks !== whole?.hunks;
+  const rows = isPart ? hunks : diff;
+  let byMarks = derived.get(rows);
   if (!byMarks) {
     byMarks = new WeakMap();
-    derived.set(diff, byMarks);
+    derived.set(rows, byMarks);
   }
   let byKey = byMarks.get(marks);
   if (!byKey) {
     byKey = new Map();
     byMarks.set(marks, byKey);
   }
-  const mdMode = isMarkdownFilename(file.path)
-    ? (i.markdownDiffMode ?? useUi.getState().markdownDiffMode)
-    : "raw";
-  const key = `${i.view}|${mdMode}|${file.path}|${String(file.reviewed)}`;
+  const key = `${i.view}|${markdownModeOf(i, file)}|${file.path}|${String(file.reviewed)}`;
   const hit = byKey.get(key);
   if (hit) return hit;
-  const result = deriveFileData(i, file, diff, marks);
+  const shown = whole && isPart ? { ...whole, hunks: [...hunks] } : whole;
+  const result = deriveFileData(i, file, diff, shown, marks);
   // Only a ready answer is worth keeping: an unready one is retried.
   if (result.state === "ready") byKey.set(key, result);
   return result;
@@ -178,9 +207,9 @@ const deriveFileData = (
   i: NavInputs,
   file: FileView,
   diff: DiffResponse,
+  shown: DiffFile | undefined,
   marks: MarksPayload,
 ): FileData => {
-  const shown = fileOf(diff, file);
   if (!shown) {
     // The diff has no rows for the file at all: hide-whitespace emptied it.
     return { state: "ready", rows: [], targets: [], whitespaceOnly: diff.whitespaceOnly };
@@ -194,11 +223,7 @@ const deriveFileData = (
   });
   if (coverage.state !== "ready") return { state: "unloaded" };
 
-  if (
-    isMarkdownFilename(file.path) &&
-    !shown.binary &&
-    (i.markdownDiffMode ?? useUi.getState().markdownDiffMode) === "rendered"
-  ) {
+  if (!shown.binary && markdownModeOf(i, file) === "rendered") {
     const state = useUi.getState();
     const hasBefore = shown.status !== "added" && Boolean(shown.oldPath);
     const hasAfter = shown.status !== "removed" && Boolean(shown.path);
@@ -279,10 +304,7 @@ export const readyFile = async (i: NavInputs, file: FileView): Promise<"ready" |
     if (freshDiff(diffDef) === undefined) {
       await queryClient.fetchQuery({ ...diffDef, staleTime: 0 });
     }
-    if (
-      isMarkdownFilename(file.path) &&
-      (i.markdownDiffMode ?? useUi.getState().markdownDiffMode) === "rendered"
-    ) {
+    if (markdownModeOf(i, file) === "rendered") {
       const diff = freshDiff(diffDef);
       const shown = diff ? fileOf(diff, file) : undefined;
       if (diff && shown && !shown.binary) {

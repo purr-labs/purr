@@ -206,6 +206,7 @@ import {
   prKey as queryPrKey,
   statusKey,
   invalidateMarks,
+  composedMarks,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { readActivityOf } from "./queries/activity.ts";
@@ -301,12 +302,17 @@ import { FULL_CONTEXT } from "./lib/diff.ts";
 import { claimDraftFocus } from "./lib/draftFocus.ts";
 import { rowsRead } from "./lib/rowRevs.ts";
 import { overviewItem, overviewRows } from "./lib/overviewRows.ts";
+import { stopFiles } from "./lib/sectionOrder.ts";
+import { isDoneIn, isShared, stopMarks, type StopView } from "./lib/walkPart.ts";
+import { stopNow } from "./queries/walkthrough.ts";
 import {
   activatePanel,
+  activePanelDir,
   activePanelPath,
+  activePanelStop,
+  leaveStops,
   panelAnchors,
-  setActiveLocation,
-  setLocation,
+  setSection,
   type PanelLayout,
   placeRowIn,
 } from "./lib/panels.ts";
@@ -366,7 +372,7 @@ import {
   setActivePanelLocation,
   setActivePanelPath,
   setCommitActiveSurface,
-  setPanelLocation,
+  setPanelSection,
   setInboxCursor,
   setInboxFilter,
   setInboxReplyOpen,
@@ -897,7 +903,16 @@ const currentVisible = (): FileView[] => {
   );
 };
 
+/** The files of the stop the active panel shows, in its order; null when it shows no stop. */
+const shownStopFiles = (): FileView[] | null => {
+  const { panels, filter } = useUi.getState();
+  if (activePanelStop(panels) === null) return null;
+  return stopFiles(scopeFiles(), filter, stopNow()?.stop.files.map(({ path }) => path) ?? []);
+};
+
 const orderedVisible = (): FileView[] => {
+  const ofStop = shownStopFiles();
+  if (ofStop !== null) return ofStop;
   const state = useUi.getState();
   const { treeView, collapsedDirs, fileSort, fileSortDirection, groupByDirectory } = state;
   const compiled = compilePathFilter(state.filter);
@@ -922,9 +937,11 @@ const orderedVisible = (): FileView[] => {
  * filter, the same list j/k walk, but every file in it, so collapsed tree
  * directories and hidden reviewed files are included (reviewed files have
  * nothing to land on anyway, unless a queued write unmarks one), limited to
- * the open folder's root.
+ * the open folder's root, or the files of the open stop.
  */
 export const navOrderFiles = (): FileView[] => {
+  const ofStop = shownStopFiles();
+  if (ofStop !== null) return ofStop;
   const state = useUi.getState();
   const { treeView, fileSort, fileSortDirection, groupByDirectory, dir } = state;
   const compiled = compilePathFilter(state.filter);
@@ -1022,10 +1039,19 @@ export const openPrFromText = (
     else openPr(result.ref);
   });
 
+/** Whether the document the active panel shows, of a folder or a stop, has a section for `path`. */
+const hasSection = (path: string): boolean => {
+  const { dir } = useUi.getState();
+  const ofStop = shownStopFiles();
+  return ofStop === null
+    ? dir !== null && underDir(path, dir)
+    : ofStop.some((file) => file.path === path);
+};
+
 /**
  * Selects a file. In folder view, a file under the document's root just moves
  * the active SECTION (the document stays); a file outside it drops back to the
- * single-file view — the document has no section to land on.
+ * single-file view — the document has no section to land on. So it is in a stop.
  */
 const flushOpenDiffDrafts = (): void => {
   const { composer, fileComposerPath, replyTo } = useUi.getState();
@@ -1036,9 +1062,12 @@ const flushOpenDiffDrafts = (): void => {
 
 export const selectFile = (path: string | null): void => {
   flushOpenDiffDrafts();
-  const { dir } = useUi.getState();
-  if (path !== null && dir !== null && underDir(path, dir)) setActivePanelLocation(path, dir);
-  else setActivePanelPath(path);
+  const { dir, panels } = useUi.getState();
+  if (path !== null && hasSection(path)) {
+    setActivePanelLocation(path, dir, activePanelStop(panels) ?? undefined);
+  } else {
+    setActivePanelPath(path);
+  }
   if (path) expandAncestors(path);
 };
 
@@ -1048,8 +1077,7 @@ export const selectFile = (path: string | null): void => {
  * the document scrolls by itself only on a change.
  */
 export const pickFile = (path: string): void => {
-  const { dir } = useUi.getState();
-  if (dir === null || !underDir(path, dir)) {
+  if (!hasSection(path)) {
     readerChose();
     selectFile(path);
     return;
@@ -1593,6 +1621,7 @@ const applyScopeMemory = (
  * is what closes it and drops the draft.
  */
 const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
+  const panels = leaveStops(state.panels);
   const composer = state.composer;
   const keepLine =
     composer !== null &&
@@ -1617,6 +1646,8 @@ const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
     lineSelection: null,
     focusLine: null,
     noteForm: null,
+    panels,
+    dir: activePanelDir(panels),
   };
 };
 
@@ -1955,6 +1986,21 @@ export const openFolderView = (dir: string): void => {
   }
 };
 
+/** Shows stop `id` of the walkthrough in the panel, at a line of one of its files. */
+export const openStop = (
+  id: string,
+  { path, side, line }: { path: string; side: Side; line: number },
+  panelId?: string,
+): void => {
+  void jump(() => ({
+    kind: "diff",
+    path,
+    stop: id,
+    ...(panelId === undefined ? {} : { panelId }),
+    target: { kind: "line", side, line },
+  }));
+};
+
 /** Leaves folder view, keeping the active section's file as the single file. */
 export const closeFolderView = (): void => {
   flushOpenDiffDrafts();
@@ -1996,7 +2042,7 @@ export const activateSection = (path: string, panelId?: string): void => {
   const id = panelId ?? state.panels.active;
   const panel = state.panels.panels.find((entry) => entry.id === id);
   if (!panel || panel.dir === null || panel.path === path) return;
-  setPanelLocation(id, path, panel.dir);
+  setPanelSection(id, path);
 };
 
 /* -------------------------------------------------------------- reviewed */
@@ -2339,17 +2385,19 @@ const setReviewedFor = (
 
 /**
  * Moves the selection to the next unreviewed file after `path` in the
- * click-time order `before` — within the open folder in folder view, where
- * selectFile then scrolls to that section.
+ * click-time order `before` — within the open folder in folder view, or the
+ * open stop, where selectFile then scrolls to that section.
  */
 const advancePast = (path: string, before: readonly string[]): void => {
-  const { dir } = useUi.getState();
+  const { dir, pr, scope } = useUi.getState();
   const remainingAll = orderedVisible();
-  const remaining = dir === null ? remainingAll : filesUnderDir(remainingAll, dir);
-  const next =
-    remaining.find(
-      (entry) => !entry.reviewed && before.indexOf(entry.path) > before.indexOf(path),
-    ) ?? remaining.find((entry) => !entry.reviewed);
+  const at = stopNow();
+  const remaining = dir === null || at !== null ? remainingAll : filesUnderDir(remainingAll, dir);
+  const marks = at === null || pr === null ? undefined : composedMarks(pr, scope);
+  const isDone = (file: FileView): boolean =>
+    at === null ? file.reviewed : isDoneIn(at, file, marks);
+  const open = remaining.filter((file) => !isDone(file));
+  const next = open.find((file) => before.indexOf(file.path) > before.indexOf(path)) ?? open[0];
   if (next) selectFile(next.path);
 };
 
@@ -2858,16 +2906,58 @@ export const setReviewed = (
 };
 
 /**
+ * Marks (or unmarks) the lines of `path` that are of the stop `at`, in one write that one undo
+ * takes back. A file no other stop has lines of is checked as a file: its name and its mode are
+ * reviewed with it.
+ */
+export const setStopFileReviewed = async (
+  at: StopView,
+  path: string,
+  reviewed: boolean,
+): Promise<void> => {
+  if (!isShared(at, path)) {
+    await setReviewed(path, reviewed, { advance: true });
+    return;
+  }
+  flushActiveDrafts();
+  const pr = activePr();
+  const before = orderedVisible().map((file) => file.path);
+  const written = batchSetMarks(stopMarks(at, path, reviewed), {
+    expectedBase: at.walk.revs.left,
+    expectedHead: at.walk.revs.right,
+  });
+  if (reviewed) advancePast(path, before);
+  try {
+    const answer = await written;
+    const text = reviewed ? "Marked reviewed" : "Marked unreviewed";
+    if (answer?.transactionId) offerUndo(pr, text, answer.transactionId);
+  } catch (error) {
+    failureToast("Mark failed", error);
+  }
+};
+
+/**
  * The file row menu's Reset review here: one write that unmarks every changed
  * line of the file in the current view. In stage 1 that is exactly an uncheck.
  */
 export const resetFileReview = (path: string): Promise<void> => setReviewed(path, false);
+
+const toggleStopFileReviewed = (file: FileView): void => {
+  const at = stopNow();
+  const { pr, scope } = useUi.getState();
+  if (at === null || pr === null) return;
+  void setStopFileReviewed(at, file.path, !isDoneIn(at, file, composedMarks(pr, scope)));
+};
 
 export const toggleReviewed = (): void => {
   const { path } = useUi.getState();
   if (!path) return;
   const file = fileEntry(path);
   if (!file || !countsForReview(file)) return;
+  if (activePanelStop(useUi.getState().panels) !== null) {
+    toggleStopFileReviewed(file);
+    return;
+  }
   void setReviewed(path, !file.reviewed, { advance: true });
 };
 
@@ -5032,10 +5122,10 @@ const displayedModel = (panelId: string | undefined, path: string): ReviewModel 
 const shownCoverage = (model: ReviewModel): Coverage =>
   model.coverage.state === "ready" ? model.coverage.coverage : NO_COVERAGE;
 
-/** `model`'s rows on `side` with a number in `bounds`. */
+/** `model`'s rows on `side` with a number in `bounds`, those folded away between them too. */
 const rowsIn = (model: ReviewModel, side: Side, bounds: WriteBounds): DiffLine[] =>
   model.hunks.flatMap((hunk) =>
-    hunk.lines.filter((line) => {
+    (hunk.elsewhere?.rows ?? hunk.lines).filter((line) => {
       const n = side === "LEFT" ? line.oldNumber : line.newNumber;
       return n !== null && n >= bounds.start && n <= bounds.end;
     }),
@@ -5331,7 +5421,7 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
       ),
     );
   }
-  targetHunk ??= model.hunks[0];
+  targetHunk ??= model.hunks.find(({ elsewhere }) => elsewhere === undefined);
   if (targetHunk) {
     await toggleHunkMark(path, targetHunk);
   }
@@ -5884,14 +5974,12 @@ export const resumeLineDraft = (
         panels = activatePanel(panels, panelId);
         const panel = panels.panels.find((p) => p.id === panelId);
         if (panel) {
-          if (effectivePath && panel.dir !== null && panel.path !== effectivePath) {
-            panels = setLocation(panels, panelId, effectivePath, panel.dir);
-          }
+          if (effectivePath) panels = setSection(panels, panelId, effectivePath);
           path = effectivePath || panel.path;
           dir = panel.dir;
         }
       } else if (effectivePath && state.path !== effectivePath && state.dir !== null) {
-        panels = setActiveLocation(panels, effectivePath, state.dir);
+        panels = setSection(panels, panels.active, effectivePath);
         path = effectivePath;
       }
 
@@ -5938,14 +6026,12 @@ export const resumeLineDraft = (
       panels = activatePanel(panels, panelId);
       const panel = panels.panels.find((p) => p.id === panelId);
       if (panel) {
-        if (effectivePath && panel.dir !== null && panel.path !== effectivePath) {
-          panels = setLocation(panels, panelId, effectivePath, panel.dir);
-        }
+        if (effectivePath) panels = setSection(panels, panelId, effectivePath);
         path = effectivePath || panel.path;
         dir = panel.dir;
       }
     } else if (effectivePath && state.path !== effectivePath && state.dir !== null) {
-      panels = setActiveLocation(panels, effectivePath, state.dir);
+      panels = setSection(panels, panels.active, effectivePath);
       path = effectivePath;
     }
 
@@ -7271,7 +7357,7 @@ export const toggleFocusedHunkSymbol = (): void => {
       ),
     );
   }
-  targetHunk ??= model.hunks[0];
+  targetHunk ??= model.hunks.find(({ elsewhere }) => elsewhere === undefined);
   if (!targetHunk) return;
 
   const cachedSymbols = cachedActiveFileSymbols(state, path);

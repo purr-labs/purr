@@ -19,16 +19,18 @@ import { subscribeReviewModels } from "./reviewModels.ts";
 import { queryClient } from "../queryClient.ts";
 
 import type { PrTab } from "./prRef.ts";
-/** A pane's document for find: the PR, the scope, and the file or folder it shows. */
+/** A pane's document for find: the PR, the scope, and the file, folder or stop it shows. */
 export const docIdOf = (
   pr: PrTab | null,
   scope: string,
   path: string | null,
   dir: string | null,
-): string | null =>
-  pr === null
-    ? null
-    : `${prKey(pr)}\u0000${scope}\u0000${dir !== null ? `d:${dir}` : `f:${path ?? ""}`}`;
+  stop?: string,
+): string | null => {
+  if (pr === null) return null;
+  const doc = stop !== undefined ? `s:${stop}` : dir !== null ? `d:${dir}` : `f:${path ?? ""}`;
+  return `${prKey(pr)}\u0000${scope}\u0000${doc}`;
+};
 
 /** Every store input of a panel's document and row sources, compared by identity. */
 const inputsOf = (state: UiState, panelId: string): readonly unknown[] => {
@@ -54,6 +56,7 @@ const inputsOf = (state: UiState, panelId: string): readonly unknown[] => {
     state.mermaidDiffMode,
     path,
     dir,
+    state.openedFolds,
   ];
 };
 
@@ -62,8 +65,8 @@ export const appFindEnv = (panelId: string): FindEnv => ({
     const surface = getFindSurface(panelId);
     if (surface) return surface.docId();
     const state = useUi.getState();
-    const { path, dir } = panelPlace(state, panelId);
-    return docIdOf(state.pr, state.scope, path, dir);
+    const { path, dir, stop } = panelPlace(state, panelId);
+    return docIdOf(state.pr, state.scope, path, dir, stop);
   },
   sources: () => getFindSurface(panelId)?.readSources(useUi.getState()) ?? readFindSources(panelId),
   anchorRow: (index) => {

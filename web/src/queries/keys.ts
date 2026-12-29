@@ -1882,6 +1882,12 @@ export const isAiViewKeyOf = (ref: PrLocated, key: readonly unknown[]): boolean 
   (key[4] === "places" || key[4] === "walkthrough");
 export const isAiWalkthroughKeyOf = (ref: PrLocated, key: readonly unknown[]): boolean =>
   isAiViewKeyOf(ref, key) && key[4] === "walkthrough";
+/** Whether `key` is a walkthrough of what `scope` of `ref` shows, at any snapshot and `ws`. */
+export const isAiWalkthroughKeyIn = (
+  ref: PrLocated,
+  scope: string,
+  key: readonly unknown[],
+): boolean => isAiWalkthroughKeyOf(ref, key) && key[6] === scope;
 /** The walkthrough of what `scope` shows; which lines it shows depends on `ws`. */
 export const aiWalkthroughKey = (
   ref: PrLocated,

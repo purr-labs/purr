@@ -6,6 +6,7 @@ import type { BlobPayload, DiffFile, DiffHunk, DiffResponse, FileView } from "@p
 
 import { cachedDiff, cachedSession, diffQuery, reviewKey } from "../queries.ts";
 import type { ReviewPayload } from "@purr/api-types";
+import { stopNow } from "../queries/walkthrough.ts";
 import { queryClient } from "../queryClient.ts";
 import { effectiveContext, useUi, type UiState } from "../store.ts";
 import { collapsedSections } from "./collapsedSections.ts";
@@ -21,6 +22,7 @@ import {
   type RegisteredFindSurface,
 } from "./findSurfaces.ts";
 import { sectionOrder } from "./sectionOrder.ts";
+import { foldsKey, isOfRevs, partIn } from "./walkPart.ts";
 
 export { COMMIT_MAIN_PANEL_ID };
 
@@ -66,16 +68,16 @@ export interface FindSources {
   readonly files: readonly FindSource[];
 }
 
-/** The file and folder `panelId` shows ("main" falls back to the top-level slot). */
+/** The file, folder and stop `panelId` shows ("main" falls back to the top-level slot). */
 export const panelPlace = (
   state: UiState,
   panelId: string,
-): { path: string | null; dir: string | null } => {
+): { path: string | null; dir: string | null; stop?: string } => {
   if (state.activeCommit?.blob?.id === panelId) {
     return { path: state.activeCommit.blob.path, dir: null };
   }
   const panel = state.panels.panels.find((entry) => entry.id === panelId);
-  if (panel) return { path: panel.path, dir: panel.dir };
+  if (panel) return { path: panel.path, dir: panel.dir, stop: panel.stop };
   return panelId === "main" ? { path: state.path, dir: state.dir } : { path: null, dir: null };
 };
 
@@ -94,7 +96,8 @@ export const readFindSources = (panelId: string): FindSources => {
   const view = state.view;
   const pr = state.pr;
   if (!pr) return { view, files: [] };
-  const { path, dir } = panelPlace(state, panelId);
+  const { path, dir, stop } = panelPlace(state, panelId);
+  const at = stop === undefined ? null : stopNow(panelId);
   const session = cachedSession(queryClient, pr);
   const snapshotId = session?.snapshotId ?? "unbound";
   let shown: { path: string; fileView: FileView | null }[] = [];
@@ -109,6 +112,7 @@ export const readFindSources = (panelId: string): FindSources => {
         fileSortDirection: state.fileSortDirection,
         groupByDirectory: state.groupByDirectory,
         dir,
+        stopPaths: stop === undefined ? undefined : (at?.stop.files.map((file) => file.path) ?? []),
         pinnedPaths: pinnedDraftPathsInScope(
           state.drafts,
           state.draftMeta,
@@ -135,12 +139,17 @@ export const readFindSources = (panelId: string): FindSources => {
       model?.source !== undefined &&
       model.source.response === cached.response &&
       model.source.file === cached.file;
+    // A section that is not mounted shows its stop's part as the mounted ones do.
+    const inStop = (hunks: readonly DiffHunk[]): readonly DiffHunk[] =>
+      at !== null && isOfRevs(at, cached.response.revs)
+        ? partIn(at, p, hunks, { opened: state.openedFolds[foldsKey(at, p)] ?? [], context })
+        : hunks;
     return {
       path: p,
       eligibility: "loaded",
       response: cached.response,
       file: cached.file,
-      hunks: accepted ? model.hunks : cached.file.hunks,
+      hunks: accepted ? model.hunks : inStop(cached.file.hunks),
       whitespace: cached.file.whitespace,
       renderedFind:
         accepted && state.markdownDiffMode === "rendered" ? model.renderedFind : undefined,

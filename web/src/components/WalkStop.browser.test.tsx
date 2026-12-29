@@ -1,0 +1,330 @@
+// @vitest-environment node
+// The reader's line in a stop of a walkthrough, in a real browser (headless Chrome over CDP): what
+// Show, the context, wrap, the split view and going between a stop and the whole file do above it
+// must not move it. The page is the real pane (`WalkStop.browserEntry.tsx`) with purr's styles.
+
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve as resolvePath } from "node:path";
+import { dehydrate, QueryClient } from "@tanstack/react-query";
+import react from "@vitejs/plugin-react";
+import { build, type Rollup } from "vite";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { DiffLine, WalkFile } from "@purr/api-types";
+
+import { ChromeClient } from "../../../.smoke/cdp.mjs";
+import { incarnationOf } from "../api.ts";
+import { FULL_CONTEXT } from "../lib/diff.ts";
+import { diffKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { aiWalkthroughKey } from "../queries/keys.ts";
+import type { UiState } from "../store.ts";
+import { diffOf, fileRows, hunksAt } from "../test/diffRows.ts";
+import {
+  emptyMarks,
+  emptyNotes,
+  emptyReview,
+  fixtureRef,
+  makeFile,
+  makeSession,
+} from "../test/fixtures.tsx";
+import { generatePandaCss } from "../test/pandaCss.ts";
+import {
+  makeWalkthrough,
+  walkFile,
+  walkPart,
+  walkPayload,
+  walkStop,
+} from "../test/walkFixtures.ts";
+
+/** The web package; the suite runs from the repository root (`bun run test:web`). */
+const WEB = resolvePath("web");
+const [FIRST, SECOND] = ["src/first.ts", "src/second.ts"];
+const REVS = { left: "base-sha", right: "head-sha" };
+
+/** A stretch of a file: what git would show of it, and the stop its changes are in. */
+const STRETCH: [run: string, stop?: string][] = [
+  [" 8"],
+  ["+2", "one"],
+  [" 2"],
+  ["+1", "three"],
+  [" 7"],
+  ["-2", "two"],
+  ["+9", "two"],
+  [" 6"],
+  ["-1", "one"],
+  ["+2", "one"],
+  [" 22"],
+  ["+6", "three"],
+  [" 5"],
+];
+const RUNS = Array.from({ length: 12 }, () => STRETCH).flat();
+
+/** Every fifth line is too long for the pane. */
+const rows: DiffLine[] = fileRows(RUNS.map(([run]) => run)).map((row, index) =>
+  index % 5 === 0 ? { ...row, text: `${row.text} // ${"and so on ".repeat(30)}` } : row,
+);
+
+/** The lines of `path` that are of `stop`. */
+const partOfStop = (path: string, stop: string): WalkFile => {
+  const before: [number, number][] = [];
+  const after: [number, number][] = [];
+  let index = 0;
+  for (const [run, owner] of RUNS) {
+    const own = rows.slice(index, (index += Number(run.slice(1))));
+    if (owner !== stop) continue;
+    const [first, last] = [own[0]!, own.at(-1)!];
+    if (first.type === "del") before.push([first.oldNumber!, last.oldNumber!]);
+    else after.push([first.newNumber!, last.newNumber!]);
+  }
+  return walkFile(path, after, before);
+};
+
+const seeded = (): unknown => {
+  const client = new QueryClient();
+  const session = makeSession({
+    snapshotId: "snap-1",
+    headFiles: [FIRST, SECOND].map((path) => makeFile(path, { additions: 240, deletions: 36 })),
+  });
+  client.setQueryData(sessionKey(fixtureRef), session);
+  client.setQueryData(reviewKey(fixtureRef), emptyReview);
+  client.setQueryData(notesKey(fixtureRef, "snap-1"), emptyNotes);
+  client.setQueryData(marksKey(fixtureRef, "snap-1", "head", "shown"), {
+    ...emptyMarks,
+    base: REVS.left,
+    head: REVS.right,
+  });
+  const stops = ["one", "two", "three"].map((id) =>
+    walkStop(
+      id,
+      [FIRST, SECOND].map((path) => partOfStop(path, id)),
+    ),
+  );
+  client.setQueryData(
+    aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
+    walkPayload(makeWalkthrough([walkPart("p", stops)], { revs: REVS })),
+  );
+  for (const path of [FIRST, SECOND]) {
+    for (const context of [3, 12, FULL_CONTEXT]) {
+      client.setQueryData(
+        diffKey(fixtureRef, "snap-1", "head", path, context, false),
+        diffOf(path, hunksAt(rows, context)),
+      );
+    }
+  }
+  return dehydrate(client);
+};
+
+const UI: Partial<UiState> = {
+  pr: fixtureRef,
+  scope: "head",
+  booted: true,
+  routeSettled: true,
+  path: FIRST,
+  dir: "",
+  panels: { active: "main", panels: [{ id: "main", path: FIRST, dir: "", stop: "one" }] },
+  hideWhitespace: false,
+  view: "unified",
+  wrap: false,
+  context: 3,
+};
+
+let chrome: ChromeClient;
+let server: Server | undefined;
+let sessionId = "";
+let profile = "";
+let url = "";
+let script = "";
+
+const evaluate = async <T,>(expression: string): Promise<T> => {
+  const res = await chrome.send<{
+    result?: { value?: T };
+    exceptionDetails?: { text: string; exception?: { description?: string } };
+  }>("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
+  if (res.exceptionDetails) {
+    throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the expression's own value
+  return res.result?.value as T;
+};
+
+const call = <T,>(name: string, ...args: unknown[]): Promise<T> =>
+  evaluate<T>(`purrStopTest.${name}(${args.map((arg) => JSON.stringify(arg)).join(", ")})`);
+
+const mount = async (): Promise<void> => {
+  await chrome.send("Page.navigate", { url }, sessionId);
+  const start = Date.now();
+  while ((await evaluate<string>("location.href + document.readyState")) !== `${url}complete`) {
+    if (Date.now() - start > 15_000) throw new Error(`${url} did not load`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await evaluate(`${script}\n;globalThis.purrStopTest = purrStopTest; 0`);
+  await call("mount", seeded(), UI);
+};
+
+beforeAll(async () => {
+  const res = await build({
+    configFile: false,
+    root: WEB,
+    publicDir: false,
+    logLevel: "silent",
+    plugins: [
+      react(),
+      {
+        name: "scm-as-text",
+        enforce: "pre",
+        load: (id) =>
+          id.endsWith(".scm") ? `export default ${JSON.stringify(readFileSync(id, "utf8"))}` : null,
+      },
+    ],
+    resolve: {
+      alias: {
+        "styled-system": join(WEB, "styled-system"),
+        "@/ui": join(WEB, "src/ui/index.ts"),
+      },
+    },
+    define: {
+      "process.env.NODE_ENV": '"development"',
+      __PURR_PERF__: "false",
+      __PURR_VERSION__: '"test"',
+    },
+    build: {
+      write: false,
+      minify: false,
+      lib: {
+        entry: join(WEB, "src/components/WalkStop.browserEntry.tsx"),
+        formats: ["iife"],
+        name: "purrStopTest",
+        fileName: () => "entry.js",
+      },
+      rollupOptions: { output: { codeSplitting: false } },
+    },
+  });
+  const result = Array.isArray(res) ? res[0] : res;
+  if (!result || !("output" in result)) throw new Error("Expected a RollupOutput");
+  script = result.output.find((item): item is Rollup.OutputChunk => item.type === "chunk")!.code;
+
+  const sheet = (name: string, layer: string): string =>
+    `@layer ${layer} { ${readFileSync(join(WEB, "src/styles", name), "utf8")} }`;
+  // As web/src/styles/panda.css layers them.
+  const css = [
+    "@layer reset, base, tokens, recipes, utilities;",
+    sheet("reset.css", "reset"),
+    sheet("tokens.css", "tokens"),
+    sheet("families.css", "tokens"),
+    sheet("diff-canvas.css", "base"),
+    (await generatePandaCss()).css,
+  ].join("\n");
+  const html = `<!doctype html><html data-theme="light"><head><meta charset="utf-8"><style>${css}</style></head><body></body></html>`;
+  // Served from loopback, a secure context as purr's own page is.
+  server = createServer((_, response) => {
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    response.end(html);
+  });
+  await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (typeof address !== "object" || address === null) throw new Error("The page has no port");
+  url = `http://127.0.0.1:${String(address.port)}/`;
+
+  const scratchRoot = process.env.PURR_TEST_SCRATCH ?? tmpdir();
+  mkdirSync(scratchRoot, { recursive: true });
+  profile = mkdtempSync(join(scratchRoot, "purr-walk-stop-"));
+  chrome = await ChromeClient.launch(profile);
+  ({ sessionId } = await chrome.createTarget());
+  await chrome.send("Page.enable", {}, sessionId);
+  await chrome.send("Runtime.enable", {}, sessionId);
+}, 240_000);
+
+afterAll(async () => {
+  await chrome?.close();
+  await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+  if (profile) rmSync(profile, { recursive: true, force: true });
+});
+
+interface Seen {
+  key: string;
+  top: number;
+}
+
+/** Own lines of the stop, which every setting shows, from three places of the first file. */
+const PLACES = [2, 5, 9].map(
+  (at) => `RIGHT:${String(partOfStop(FIRST, "one").lines.after[at]!.start)}`,
+);
+
+/** Puts the row of `key` right under the headers, so it is the first line a reader sees. */
+const readFrom = async (key: string): Promise<Seen> => {
+  await call("scrollTo", key, 74);
+  const seen = await call<Seen>("first");
+  expect(seen.key).toBe(key);
+  return seen;
+};
+
+describe("the first line on screen in a stop", () => {
+  it.each(PLACES)(
+    "stays where it is at %s through every setting",
+    async (key) => {
+      await mount();
+      let before = await readFrom(key);
+      const moved: unknown[] = [];
+      const gestures = [
+        "x",
+        "x",
+        "x",
+        "wrap",
+        "x",
+        "x",
+        "x",
+        "split",
+        "x",
+        "x",
+        "x",
+        "wrap",
+        "split",
+      ];
+      for (const gesture of gestures) {
+        await call("press", gesture);
+        const top = await call<number | null>("topOf", key);
+        const drift = top === null ? null : top - before.top;
+        if (drift === null || Math.abs(drift) > 0.5) {
+          moved.push({ gesture, drift, now: await call("setting") });
+          before = { key, top: top ?? before.top };
+        }
+      }
+      expect(moved).toEqual([]);
+    },
+    120_000,
+  );
+
+  it.each(["below", "above"])(
+    "stays where it is when Show opens lines %s it",
+    async (where) => {
+      await mount();
+      for (const key of PLACES) {
+        // With a fold above in sight, the first line is one of those that come after it.
+        await call("scrollTo", key, where === "above" ? 150 : 74);
+        const before = await call<Seen>("first");
+        expect(await call("show", where, before.key)).toBe(true);
+        const after = await call<number>("topOf", before.key);
+        expect(Math.abs(after - before.top)).toBeLessThanOrEqual(0.5);
+      }
+    },
+    120_000,
+  );
+
+  it.each(PLACES)(
+    "is there again at %s after a look at the whole file",
+    async (key) => {
+      await mount();
+      const inStop = await readFrom(key);
+      await call("go", FIRST);
+      await call("scrollTo", PLACES[1]!, 74);
+      const whole = await call<Seen>("first");
+      await call("go", FIRST, "one");
+      expect(Math.abs((await call<number>("topOf", key)) - inStop.top)).toBeLessThanOrEqual(0.5);
+      await call("go", FIRST);
+      const again = await call<number>("topOf", whole.key);
+      expect(Math.abs(again - whole.top)).toBeLessThanOrEqual(0.5);
+    },
+    120_000,
+  );
+});

@@ -45,6 +45,7 @@ describe("isReviewLine", () => {
     expect(isReviewLine(del(1))).toBe(true);
     expect(isReviewLine(ctx(1, 1))).toBe(false);
     expect(isReviewLine(null)).toBe(false);
+    expect(isReviewLine({ ...add(1), elsewhere: "s2" })).toBe(false);
   });
 });
 
@@ -201,6 +202,51 @@ describe("reviewWrite", () => {
       reviewWrite("a.ts", [add(5), ctx(4, 6)], { intent: false }, { RIGHT: { start: 4, end: 8 } })
         .changes,
     ).toEqual([{ path: "a.ts", side: "RIGHT", start: 4, end: 8, on: false }]);
+  });
+
+  it("writes a span for each stretch between rows of another stop, over the context in it", () => {
+    const other = (line: DiffLine): DiffLine => ({ ...line, elsewhere: "s2" });
+    // Line 2 may have changed in whitespace only, as in a hunk of one stop.
+    const rows = [
+      del(1),
+      add(1),
+      ctx(2, 2),
+      del(3),
+      add(3),
+      other(del(4)),
+      other(add(4)),
+      other(add(5)),
+      add(6),
+      ctx(5, 7),
+      add(8),
+    ];
+    expect(reviewWrite("a.ts", rows, { coverage: NO_COVERAGE }).changes).toEqual([
+      { path: "a.ts", side: "RIGHT", start: 1, end: 3, on: true },
+      { path: "a.ts", side: "RIGHT", start: 6, end: 8, on: true },
+      { path: "a.ts", side: "LEFT", start: 1, end: 3, on: true },
+    ]);
+  });
+
+  it("leaves another stop's rows out of a selection's bounds, and its lines out of the toggle", () => {
+    const other: DiffLine = { ...add(6), elsewhere: "s2" };
+    const covered = { coveredNew: new Set([5, 7]), coveredOld: new Set<number>() };
+    expect(
+      reviewWrite(
+        "a.ts",
+        [add(5), other, add(7)],
+        { coverage: covered },
+        { RIGHT: { start: 5, end: 7 } },
+      ),
+    ).toEqual({
+      on: false,
+      changes: [
+        { path: "a.ts", side: "RIGHT", start: 5, end: 5, on: false },
+        { path: "a.ts", side: "RIGHT", start: 7, end: 7, on: false },
+      ],
+    });
+    expect(
+      reviewWrite("a.ts", [other], { intent: true }, { RIGHT: { start: 6, end: 6 } }).changes,
+    ).toEqual([]);
   });
 
   it("writes nothing for rows with no line to review", () => {

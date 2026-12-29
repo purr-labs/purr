@@ -5,6 +5,7 @@
 // request) is cleared by that transaction's token and no other's.
 
 import type { Place } from "./lib/visitList.ts";
+import { activePanelStop } from "./lib/panels.ts";
 import { useUi } from "./store.ts";
 
 export type NavKind = "step" | "history" | "jump";
@@ -221,6 +222,7 @@ const watched = (s: ReturnType<typeof useUi.getState>): Watched => [
   s.scope,
   s.panels.active,
   s.dir,
+  activePanelStop(s.panels),
   s.path,
   s.filter,
   s.view,

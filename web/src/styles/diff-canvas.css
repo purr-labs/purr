@@ -424,6 +424,38 @@ td.code.del:where([data-reviewed="true"]) {
   background: var(--bg);
 }
 
+/* A line of another stop of a walkthrough: still the change it is, but not one to review here. */
+tr.add.elsewhere td.code,
+td.code.add.elsewhere,
+:where(table.diff-table:not(.split)) tr.add.elsewhere td[data-move-lane] {
+  background: color-mix(in srgb, var(--add-bg) 40%, var(--bg));
+}
+tr.del.elsewhere td.code,
+td.code.del.elsewhere,
+:where(table.diff-table:not(.split)) tr.del.elsewhere td[data-move-lane] {
+  background: color-mix(in srgb, var(--del-bg) 40%, var(--bg));
+}
+tr.add.elsewhere td.num,
+td.num.add.elsewhere {
+  background: color-mix(in srgb, var(--add-gutter) 40%, var(--bg));
+}
+tr.del.elsewhere td.num,
+td.num.del.elsewhere {
+  background: color-mix(in srgb, var(--del-gutter) 40%, var(--bg));
+}
+tr.elsewhere .code-body > span:not([data-elsewhere-note]),
+td.elsewhere .code-body > span:not([data-elsewhere-note]) {
+  opacity: 0.65;
+}
+
+/* The row for changed lines of other stops that are folded away. It is as tall as a hunk's header,
+   but goes with the text: nothing below is under it. */
+tr.elsewhere-fold td {
+  padding: 2px 10px;
+  background: var(--bg-sunken);
+  border-block: 1px solid var(--border-muted);
+}
+
 .diff-table td.empty {
   background: var(--bg-sunken);
   display: table-cell;

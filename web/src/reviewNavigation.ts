@@ -56,6 +56,8 @@ import {
 } from "./navTransaction.ts";
 import { composedMarks, diffQuery } from "./queries.ts";
 import { sessionQuery } from "./queries/session.ts";
+import { stopNow } from "./queries/walkthrough.ts";
+import { isDoneIn, isShared } from "./lib/walkPart.ts";
 import { lineWritesIn, pendingFor } from "./lib/pendingReview.ts";
 import {
   effectiveContext,
@@ -127,6 +129,7 @@ const inputs = (): NavInputs | null => {
     hideWhitespace: state.hideWhitespace,
     view: state.view,
     markdownDiffMode: state.markdownDiffMode,
+    stop: stopNow(),
   };
 };
 
@@ -156,7 +159,20 @@ const navFiles = (i: NavInputs): { files: FileView[]; nav: NavFile[] } => {
     ),
   );
   const loaded = useUi.getState().loadedLargeDiffs;
-  return { files, nav: files.map((file) => toNavFile(file, queued, loaded)) };
+  const { stop } = i;
+  const nav = files.map((file) => {
+    const facts = toNavFile(file, queued, loaded);
+    // The server's verdict is about the whole file: of one that other stops share, what is left
+    // may be all theirs.
+    return stop && isShared(stop, file.path)
+      ? {
+          ...facts,
+          reviewed: isDoneIn(stop, file, composedMarks(i.pr, i.scope)),
+          outstanding: false,
+        }
+      : facts;
+  });
+  return { files, nav };
 };
 
 /**
@@ -382,6 +398,8 @@ export type JumpDestination =
       thread?: string;
       /** Transiently widen rendered context to FULL_CONTEXT so unchanged lines exist. */
       widenContext?: boolean;
+      /** The stop of a walkthrough to show the file in; else the panel keeps what it shows. */
+      stop?: string;
       /** `"keep"` (default) keeps Folder View when under `dir`; `"single-file"` exits Folder View. */
       folderMode?: "keep" | "single-file";
       /** Open a new split panel beside the active one and land in it. */
@@ -501,6 +519,10 @@ export const jump = (
           expandAncestors(dest.path);
         } else {
           targetPanelId = dest.panelId ?? useUi.getState().panels.active;
+        }
+        if (dest.stop !== undefined) {
+          if (useUi.getState().panels.active !== targetPanelId) setActivePanel(targetPanelId);
+          setActivePanelLocation(dest.path, "", dest.stop);
         }
       });
       const navTarget: NavTarget =
@@ -761,7 +783,7 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     if (place.contextOverride !== undefined) {
       useUi.setState({ contextOverride: place.contextOverride });
     }
-    if (place.dir !== null) setActivePanelLocation(place.path, place.dir);
+    if (place.dir !== null) setActivePanelLocation(place.path, place.dir, place.stop);
     else setActivePanelPath(place.path);
   });
   if (place.kind === "file-start") return landOn(tx, { kind: "file", path: place.path }, panelId);
@@ -773,6 +795,7 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     hideWhitespace: now.hideWhitespace,
     view: now.view,
     markdownDiffMode: now.markdownDiffMode,
+    stop: stopNow(),
   };
   const file = filesInScope(getSessionNow()!, place.scope).find((f) => f.path === place.path);
   if (!file || (await readyFile(i, file)) === "failed") {

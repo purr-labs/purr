@@ -8,6 +8,8 @@ export interface PlaceLocation {
   scope: string;
   panelId: string;
   dir: string | null;
+  /** The stop of a walkthrough, when it was a stop's document. */
+  stop?: string;
   path: string;
 }
 
@@ -101,7 +103,7 @@ export const sameDocument = (a: Place, b: Place): boolean => {
   if (a.kind === "blob" || b.kind === "blob") {
     return a.kind === "blob" && b.kind === "blob" && a.path === b.path && a.rev === b.rev;
   }
-  return a.scope === b.scope && a.dir === b.dir && a.path === b.path;
+  return a.scope === b.scope && a.dir === b.dir && a.stop === b.stop && a.path === b.path;
 };
 
 /** The same place: location and kind, and for a reading position its revisions and anchor. */
@@ -121,6 +123,7 @@ export const samePlace = (a: Place, b: Place): boolean => {
     a.scope !== b.scope ||
     a.panelId !== b.panelId ||
     a.dir !== b.dir ||
+    a.stop !== b.stop ||
     a.path !== b.path
   ) {
     return false;

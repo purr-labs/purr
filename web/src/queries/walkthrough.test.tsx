@@ -14,7 +14,9 @@ import {
   walkPayload,
   walkStop,
 } from "../test/walkFixtures.ts";
+import { useUi } from "../store.ts";
 import { useAiConversation, useAiTurn, type AiOwner } from "./ai.ts";
+import { aiWalkthroughKey } from "./keys.ts";
 import { useWalkthrough, walkOf, walkthroughNow } from "./walkthrough.ts";
 
 const session = makeSession({ snapshotId: "snap-1" });
@@ -117,4 +119,22 @@ it("one of other versions than the view is none", () => {
   expect(walkOf({ ...payload, revs: { ...payload.revs, right: "c".repeat(40) } })).toBeNull();
   expect(walkOf({ ...payload, walkthrough: null })).toBeNull();
   expect(walkOf(undefined)).toBeNull();
+});
+
+it("keeps the page of a stop while the lines without white space are read, and not in another scope", async () => {
+  openedByPurr();
+  const first = withStops(1);
+  queryClient.setQueryData(
+    aiWalkthroughKey(fixtureRef, incarnationOf(session), "snap-1", "head", "shown"),
+    first,
+  );
+  fakeAiServer();
+  const { result } = renderHook(() => useWalkthrough(), { wrapper });
+  expect(result.current.data).toBe(first);
+  act(() => useUi.setState({ hideWhitespace: true }));
+  expect([result.current.data, result.current.isPlaceholderData]).toEqual([first, true]);
+  // A key press waits for the lines it would mark.
+  expect(walkthroughNow()).toBeNull();
+  act(() => useUi.setState({ scope: "commit:abc" }));
+  expect(result.current.data).toBeUndefined();
 });

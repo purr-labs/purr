@@ -149,4 +149,21 @@ describe("sectionOrder", () => {
       "src/gamma.ts",
     ]);
   });
+
+  it("shows the files of a stop in its own order, reviewed ones too, as far as the filter goes", () => {
+    const stopPaths = ["root.txt", "docs/api.md", "gone.ts", "src/alpha.ts"];
+    const of = (filter: FileFilter): string[] =>
+      sectionOrder(session, {
+        scope: "head",
+        filter,
+        hideReviewed: true,
+        fileSort: "size",
+        fileSortDirection: "desc",
+        groupByDirectory: true,
+        dir: "",
+        stopPaths,
+      }).map((file) => file.path);
+    expect(of(EMPTY_FILE_FILTER)).toEqual(["root.txt", "docs/api.md", "src/alpha.ts"]);
+    expect(of(fileFilter("!docs"))).toEqual(["root.txt", "src/alpha.ts"]);
+  });
 });

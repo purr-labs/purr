@@ -311,6 +311,7 @@ const panelTitle = (panel: PanelState): string => {
     const shortRev = panel.rev.slice(0, 7);
     return `${filename} @ ${shortRev}`;
   }
+  if (panel.stop !== undefined) return "Walkthrough";
   if (panel.dir !== null)
     return panel.dir === "" ? "All files" : (panel.dir.split("/").pop() ?? "");
   return panel.path?.split("/").pop() ?? "Select a file";

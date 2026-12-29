@@ -71,7 +71,7 @@ export const capturePlace = (): Place | null => {
   const effectivePath =
     dir !== null ? (anchor?.sectionPath ?? context?.visibleSectionPath ?? path) : path;
   if (!effectivePath) return null;
-  const location = { scope, panelId, dir, path: effectivePath };
+  const location = { scope, panelId, dir, stop: activePanel?.stop, path: effectivePath };
   const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
   const snapshotId = session?.snapshotId ?? "unbound";
   const diff = queryClient.getQueryData(
