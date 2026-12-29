@@ -9,6 +9,7 @@ import {
   parseDiff,
   rawDiffWithin,
   type FileChange,
+  type FileChurn,
 } from "../../git.ts";
 import { directoryPath, filePath, fit, LINE_CUT, MAX_LINE_CHARS, type RepoSides } from "./repo.ts";
 import { answered, defineTool, refused, type Tool } from "./tool.ts";
@@ -75,6 +76,12 @@ const KINDS: Record<FileStatus, string> = {
   copied: "C",
 };
 
+/** A file of a change in a line; `lines` is null for a binary. */
+export const fileLine = ({ status, path, oldPath, lines }: FileChurn): string => {
+  const size = lines ? `+${String(lines.additions)} -${String(lines.deletions)}` : "binary";
+  return `${KINDS[status]} ${size} ${oldPath === path ? path : `${oldPath} → ${path}`}`;
+};
+
 const changedFiles = (repo: RepoSides): Tool =>
   defineTool({
     name: "changed_files",
@@ -97,12 +104,7 @@ const changedFiles = (repo: RepoSides): Tool =>
       if (files.length === 0) {
         return answered(`The change changes nothing${under === "" ? "" : ` under ${under}`}.`);
       }
-      const shown = fit(
-        files.slice(0, MAX_FILES).map(({ status, path, oldPath, lines }) => {
-          const size = lines ? `+${String(lines.additions)} -${String(lines.deletions)}` : "binary";
-          return `${KINDS[status]} ${size} ${oldPath === path ? path : `${oldPath} → ${path}`}`;
-        }),
-      );
+      const shown = fit(files.slice(0, MAX_FILES).map(fileLine));
       const more = files.length - shown.length;
       if (more > 0) shown.push(`[${String(more)} more files. Use under to list one directory.]`);
       return answered(shown.join("\n"));

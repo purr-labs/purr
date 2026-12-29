@@ -32,6 +32,10 @@ const DONE = new Map<string, (label: string) => string>([
   ["read_comments", () => "Read the comments"],
   ["read_review_threads", (path) => `Read the review comments${path && ` on ${path}`}`],
   ["read_commits", () => "Read the commit messages"],
+  [
+    "read_stacked_pr",
+    (label) => (label === "" ? "Listed the stack" : `Read ${label} of the stack`),
+  ],
   ["read_artifact", (title) => (title === "" ? "Listed the artifacts" : `Read “${title}”`)],
 ]);
 

@@ -145,6 +145,9 @@ describe("an explanation", () => {
       ["read_review_threads", "", "Read the review comments"],
       ["read_review_threads", "src/a.ts", "Read the review comments on src/a.ts"],
       ["read_commits", "", "Read the commit messages"],
+      ["read_stacked_pr", "", "Listed the stack"],
+      ["read_stacked_pr", "#41", "Read #41 of the stack"],
+      ["read_stacked_pr", "a.ts in #41", "Read a.ts in #41 of the stack"],
       ["read_artifact", "", "Listed the artifacts"],
       ["read_artifact", "The spec", "Read “The spec”"],
     ] as const;
@@ -158,7 +161,7 @@ describe("an explanation", () => {
       })),
       { kind: "end", outcome: "done" },
     );
-    await screen.findByText("Looked at 6 places");
+    await screen.findByText("Looked at 9 places");
     for (const [, , shown] of read) expect(screen.getByText(shown)).toBeTruthy();
   });
 

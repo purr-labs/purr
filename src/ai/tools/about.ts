@@ -4,9 +4,11 @@ import type { ThreadAnchor } from "@purr/scope";
 import { z } from "zod";
 
 import { isAccountError } from "../../cache.ts";
-import type { AboutChange, ArtifactEntry, Remark, TalkThread } from "../about.ts";
+import type { StackedChange, StackedFile } from "../../providers/operations.ts";
+import type { AboutChange, ArtifactEntry, Remark, StackEntry, TalkThread } from "../about.ts";
 import { material, oneLine, pageOf, type Material } from "../material.ts";
 import { traceOf } from "../trace.ts";
+import { fileLine } from "./change.ts";
 import { filePath, type RepoSides } from "./repo.ts";
 import { answered, defineTool, refused, type Tool, type ToolAnswer } from "./tool.ts";
 
@@ -207,10 +209,85 @@ const readArtifact = ({ list, read }: NonNullable<AboutChange["artifacts"]>): To
   });
 };
 
+type OneOfStack = Pick<StackEntry, "title" | "state" | "isDraft"> & { isThis?: boolean };
+
+/** A pull request of the stack in a line: what purr knows of it, then the title its author chose. */
+export const stackLine = (
+  number: number,
+  { title, state, isDraft, isThis }: OneOfStack,
+): string => {
+  const how = isDraft && state === "OPEN" ? "draft" : state.toLowerCase();
+  return `#${String(number)}${isThis === true ? " (this one)" : ""}, ${how}: ${oneLine(title)}`;
+};
+
+/** The pull requests of the stack, one a line, and which of them is the change itself. */
+export const stackLines = (entries: readonly StackEntry[]): string[] =>
+  entries.map((one) => stackLine(one.number, one));
+
+/** What the pull request says, and the files it changes. */
+const saidBy = (pr: string, { author, description, files, hasMoreFiles }: StackedChange) => {
+  const lines = files.map((file) => fileLine({ ...file, lines: file }));
+  if (hasMoreFiles) lines.push("[It changes more files, which purr does not read.]");
+  return [
+    ...(description.trim() === ""
+      ? []
+      : [material("description", { pr, by: author ?? undefined }, description.trim())]),
+    material("files", { pr }, lines.join("\n")),
+  ];
+};
+
+const readStacked = ({ list, read }: NonNullable<AboutChange["stack"]>): Tool =>
+  defineTool({
+    name: "read_stacked_pr",
+    description:
+      `Read another pull request of the stack the change is in, by its number: its description ` +
+      `and the files it changes, or with path what it does to that file, as a diff. The ` +
+      `repository you read has nothing of those above the change. ` +
+      `Without a number, lists the stack from the bottom up. ${PARTS}`,
+    input: z.strictObject({
+      number: z.int().min(1).optional().describe("Its number, as the stack is listed."),
+      path: filePath.optional().describe("A file it changes, new or old name."),
+      next,
+    }),
+    label: ({ number, path }) => {
+      if (number === undefined) return "";
+      const pr = `#${String(number)}`;
+      return path === undefined ? pr : `${path} in ${pr}`;
+    },
+    run: async ({ number, path, next: after }, signal) =>
+      await orUnread(signal, async () => {
+        if (number === undefined) {
+          const { entries, hasMore } = await list();
+          const lines = stackLines(entries).join("\n");
+          return inPages(
+            entries.length === 0 ? [] : [material("stack", {}, lines)],
+            after,
+            hasMore ? "[There are more, which purr has not read.]" : "",
+          );
+        }
+        const pr = `#${String(number)}`;
+        const one = await read(number, signal);
+        if (one === null) return refused(`${pr} is not another pull request of this stack.`);
+        const note = stackLine(number, one);
+        if (path === undefined) return inPages(saidBy(pr, one), after, note);
+        const isIt = (key: "path" | "oldPath") => (file: StackedFile) => file[key] === path;
+        const file = one.files.find(isIt("path")) ?? one.files.find(isIt("oldPath"));
+        if (file === undefined) {
+          const some = one.hasMoreFiles ? ", as far as purr read which files it changes" : "";
+          return refused(`${pr} does not change ${path}${some}.`);
+        }
+        if (file.patch === null) {
+          return refused(`There is no diff of ${path}: it is binary, too long, or only renamed.`);
+        }
+        return inPages([material("diff", { pr, path: file.path }, file.patch)], after, note);
+      }),
+  });
+
 /** The tools that show what is said of the change between `sides`, as far as `about` has it. */
 export const aboutTools = (about: AboutChange, sides: RepoSides): Tool[] => [
   readComments(about),
   readThreads(about, sides),
   readCommits(about),
   ...(about.artifacts ? [readArtifact(about.artifacts)] : []),
+  ...(about.stack ? [readStacked(about.stack)] : []),
 ];

@@ -15,11 +15,13 @@ import type {
   ChecksRollupPayload,
   ConversationCommentPayload,
   EnableAutoMergeResultPayload,
+  FileStatus,
   MergeBoxPayload,
   MergeErrorCode,
   MergeLayerOutcome,
   MergeMethod,
   MentionableUser,
+  PrGithubState,
   PrLifecyclePayload,
   ProviderCapabilities,
   PendingReviewPayload,
@@ -504,6 +506,30 @@ export type ArtifactsPageResult =
     }
   | { kind: "not-modified" };
 
+/** What a change of a stack does to one file. */
+export interface StackedFile {
+  readonly path: string;
+  /** Its name before, the same unless the change renames or copies it. */
+  readonly oldPath: string;
+  readonly status: FileStatus;
+  readonly additions: number;
+  readonly deletions: number;
+  /** Its hunks as a diff has them; null when the provider gives none: a binary or a long one. */
+  readonly patch: string | null;
+}
+
+/** Another change of the stack one is in, as its reader needs it: what it says and does. */
+export interface StackedChange {
+  readonly title: string;
+  readonly author: string | null;
+  readonly state: PrGithubState;
+  readonly isDraft: boolean;
+  readonly description: string;
+  readonly files: readonly StackedFile[];
+  /** Whether it changes more files than were read. */
+  readonly hasMoreFiles: boolean;
+}
+
 /** The review workflow's operations on one change, bound to it by the adapter's factory. */
 export interface ChangeOperations {
   /** The provider's column: which capabilities the answers below may carry data for. */
@@ -680,6 +706,11 @@ export interface ChangeOperations {
   updateBranch(input: { expectedHeadOid: string; method: UpdateBranchMethod }): Promise<void>;
   /** Publish the stack together or refuse the entire update. Requires nativeStacks. */
   rebaseStack(input: StackRebaseInput): Promise<number[]>;
+  /**
+   * Reads change `number` of the stack this one is in; the caller knows that it is one of them.
+   * Refused without `nativeStacks`. Asks for nothing more once `signal` aborts.
+   */
+  stackedChange(number: number, signal: AbortSignal): Promise<StackedChange>;
   /** The login acting on the change through this provider; null when it cannot tell now. */
   viewer(): Promise<string | null>;
   /** Each of the change's commits' checks, by oid; null for a commit the provider reports none on. */

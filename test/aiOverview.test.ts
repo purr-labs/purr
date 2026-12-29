@@ -8,7 +8,7 @@ import type { AiAskedPlace } from "@purr/api-types";
 import type { AboutChange, TalkThread } from "../src/ai/about.ts";
 import { overviewOf, threadsOn } from "../src/ai/overview.ts";
 import { AccountChangedError } from "../src/account/account.ts";
-import { aboutOf, anchor, artifact, remark, thread } from "./helpers/aiAbout.ts";
+import { aboutOf, anchor, artifact, layer, remark, thread } from "./helpers/aiAbout.ts";
 import { change, contextOf, file, historyOf, numbered } from "./helpers/aiChange.ts";
 
 const told = async (
@@ -96,6 +96,17 @@ void test("commits have the first line of their message, artifacts their title",
   );
   assert.ok(long.length < 10_500, String(long.length));
   assert.match(long, /\n\[3\d more, use read_artifact\.\]/);
+});
+
+void test("a stack is listed with the change marked, and one of nobody else is none", async (t) => {
+  const own = layer(42, "Use it", { isThis: true });
+  assert.match(
+    await told(t, aboutOf({ stack: [layer(41, "Retry", { state: "MERGED" }), own] })),
+    /from the bottom up:\n<stack>\n#41, merged: Retry\n#42 \(this one\), open: Use it\n<\/stack>/,
+  );
+  for (const stack of [[], [own]]) {
+    assert.doesNotMatch(await told(t, aboutOf({ stack })), /stack/);
+  }
 });
 
 void test("nothing anyone wrote can end the block it is in", async (t) => {

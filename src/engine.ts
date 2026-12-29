@@ -22,6 +22,7 @@ import {
   sameLogin,
 } from "./changeWrites.ts";
 import type { ConversationOwner } from "./ai/conversations.ts";
+import type { AboutChange } from "./ai/about.ts";
 import type { AboutSource } from "./changeAbout.ts";
 import { githubAiHandlers, type ChangeConversations } from "./changeConversations.ts";
 import { type EarlyBody, admitRoute, readEarly } from "./changeRequests.ts";
@@ -67,7 +68,12 @@ import { forgetOlderReviewPaging, resolveRequestScopes } from "./requestScopes.t
 import { relationContext } from "./changeArtifacts.ts";
 import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
-import { GITHUB_PROVIDER, legacyKey, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
+import {
+  GITHUB_PROVIDER,
+  legacyKey,
+  legacyKeyAsGivenOfSlug,
+  legacyKeyOfSlug,
+} from "./providers/github/prKeys.ts";
 import { identityKey, userIdOfKey } from "./providers/github/identityKeys.ts";
 import { NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
 import {
@@ -185,6 +191,7 @@ import {
   runWithMutationAttempt,
 } from "./githubTransport.ts";
 import {
+  GitHubAbortError,
   GitHubApiError,
   GitHubNetworkError,
   isSamlForbidden,
@@ -255,7 +262,7 @@ import {
   type PrBrowser,
 } from "./browse.ts";
 import { createMergedBrowser, extractBrowseTarget, pickAllBrowseIdentity } from "./browseMerged.ts";
-import { createPrIdentityProvider } from "./prIdentity.ts";
+import { createPrIdentityProvider, isIdentityStale } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
 import {
   actingWithKeys,
@@ -322,6 +329,7 @@ import {
   ReviewBodyRefusedError,
   type ChangeOperations,
   type CommentKind,
+  type StackedChange,
 } from "./providers/operations.ts";
 import { currentWhitespaceMode } from "./whitespaceMode.ts";
 import { accountIdentities } from "./usage.ts";
@@ -331,6 +339,7 @@ import {
   type AttachmentRequest,
   type AuthPayload,
   type GhAccountsPayload,
+  type PrStackRead,
   type IdentityPayload,
   type SignInPayload,
   type BootPayload,
@@ -2140,6 +2149,13 @@ const cacheWriteContext = (
     ...(you ? { you } : {}),
   };
 };
+
+/**
+ * How old what purr knows of a PR's stack may be: to list it, as old as the tabs show it; to read
+ * another PR because it is in it, much less.
+ */
+const STACK_LISTED_MS = 10 * 60_000;
+const STACK_READ_MS = 60_000;
 
 /** What the process has once, whichever host a change is on. Nothing in it names a host. */
 export interface SharedServices {
@@ -5275,14 +5291,94 @@ export const createEngine = async (
       },
     };
   };
+  // Other pull requests of a stack, as a model reads them: a file at a time, in parts.
+  const stackedChanges = createCache<string, StackedChange>(
+    {
+      name: "stackedChanges",
+      invalidation: { on: "shared" },
+      okTtlMs: 60_000,
+      failureTtlMs: 0,
+      maxEntries: 20,
+    },
+    { account, scope: engineScope },
+    (key) => key,
+  );
+  /**
+   * The stack PR `ref` is in, as GitHub said no longer than `mostMs` ago; null when it is in none.
+   * Throws when that is not known: it says what else may be read for a conversation about `ref`.
+   */
+  const stackOf = async (ref: PrRef, mostMs: number): Promise<PrStackRead | null> => {
+    const known = (): PrStackRead | null | undefined => {
+      const record = poller.identityRecord(ref);
+      if (record === null || "inaccessible" in record.value) return undefined;
+      const isOld = Date.now() - record.observedAt > mostMs || isIdentityStale(poller, ref);
+      return isOld ? undefined : record.value.stack;
+    };
+    if (known() === undefined) await poller.identityTier.ensure([ref], "refresh");
+    const stack = known();
+    if (stack === undefined) throw new Error("which stack the pull request is in is not known");
+    return stack;
+  };
+  /** What a model is told of the stack `ref` is in, read as `served` has it. */
+  const aboutStack = (
+    ref: PrRef,
+    served: () => Promise<{ session: GitHubSession }>,
+  ): NonNullable<AboutChange["stack"]> => ({
+    list: async () => {
+      await served();
+      const stack = await stackOf(ref, STACK_LISTED_MS);
+      const layers = stack?.layers ?? [];
+      return {
+        entries: layers.map(({ number, title, state, isDraft }) => ({
+          number,
+          title,
+          state,
+          isDraft,
+          isThis: number === ref.number,
+        })),
+        hasMore: (stack?.size ?? 0) > layers.length,
+      };
+    },
+    read: async (number, signal) => {
+      const isInStack = async (): Promise<boolean> => {
+        const stack = await stackOf(ref, STACK_READ_MS);
+        return number !== ref.number && (stack?.layers ?? []).some((one) => one.number === number);
+      };
+      for (;;) {
+        await served();
+        if (!(await isInStack())) return null;
+        const { session } = await served();
+        const load = async () => {
+          const change = await pinnedOperationsOf(session, served);
+          return { kind: "ok" as const, value: await change.stackedChange(number, signal) };
+        };
+        const key = legacyKeyOfSlug(session.repo, number);
+        try {
+          const { value } = await stackedChanges.get(key, load, {
+            account: ctxOf(session).account,
+          });
+          // It may have been taken out while it was read.
+          return (await isInStack()) ? value : null;
+        } catch (error) {
+          // Whoever asked for it first was stopped, and this one was not: it asks itself, if it
+          // still may.
+          if (!(error instanceof GitHubAbortError) || signal.aborted) throw error;
+        }
+      }
+    },
+  });
   /** A PR's conversations: those its account had, reached through its binding as it stands, `live`. */
   const prConversationOwner = (ref: PrRef, live: BindingIncarnation): ConversationOwner => {
     const id = changeOnHost(ref);
     const stands = (): boolean => bindings.incarnationOf(ref)?.incarnation === live.incarnation;
-    const served = async (): Promise<AboutSource> => {
+    const served = async () => {
       if (!stands()) throw new AccountChangedError();
       const entry = sessions.peekEntry(ref);
       if (entry === undefined) throw new Error("the pull request is not open");
+      return entry;
+    };
+    const source = async (): Promise<AboutSource> => {
+      const entry = await served();
       const { session } = entry;
       return {
         id,
@@ -5311,7 +5407,7 @@ export const createEngine = async (
       saved: { change: locatorOf(id), account: live.identity.userId },
       stands,
       hold: () => bindings.hold(ref),
-      about: conversations.about(hostCapabilities(), served),
+      about: conversations.about(hostCapabilities(), source, aboutStack(ref, served)),
     };
   };
   /** The conversations a PR's request reaches; one that changes something is admitted strictly. */

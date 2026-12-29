@@ -83,10 +83,12 @@ read which models it has; it may contact its own provider as it starts. When you
 ask, the provider you chose receives the lines you ask about with
 the change around them, the pull request's title and description, its author's
 comments, the comments on those lines, the first line of its commit messages,
-the names of its artifacts, and your questions. It also receives whatever the
+the names of its artifacts, the titles of the pull requests it is stacked with,
+and your questions. It also receives whatever the
 model reads to answer: files of that repository, the list of files the pull
 request changes and their diffs, and every comment, review, commit message and
-artifact of the pull request, with who wrote it. A comment or review you have
+artifact of the pull request, with who wrote it, and the descriptions and diffs
+of the others in its stack. A comment or review you have
 not sent is not among them. Follow-up questions send the earlier ones and their
 answers too.
 purr sends this from your computer straight to the provider, or gives it to the
@@ -96,7 +98,8 @@ data above.
 What the provider does with it is up to your agreement with them, including how
 long they keep it. An agent you have installed may also keep the conversation in
 its own history. purr limits most agents to its own tools, which read only that
-repository and what people said about the pull request. Settings → AI says when
+repository, what people said about the pull request, and the others in its stack.
+Settings → AI says when
 it cannot, and asks you first.
 
 Your questions, the answers, and what was sent with a question (the code quoted

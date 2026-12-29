@@ -3,7 +3,12 @@ import { trimTrailingSlashes } from "@purr/github-refs";
 import type { Lease } from "./account/account.ts";
 import { AccountChangedError } from "./account/account.ts";
 import { fingerprint } from "./account/fingerprints.ts";
-import { GitHubAbortError, GitHubNetworkError, GitHubTimeoutError } from "./githubErrors.ts";
+import {
+  GitHubAbortError,
+  GitHubNetworkError,
+  GitHubTimeoutError,
+  GitHubTooLongError,
+} from "./githubErrors.ts";
 
 export class AccountNotWritableError extends Error {
   constructor(message = "account is not writable") {
@@ -78,6 +83,8 @@ export type GitHubRequest = {
   body?: string | Uint8Array;
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** A longer answer is given up as it comes, with `GitHubTooLongError`. */
+  maxBytes?: number;
   /** Reports write dispatch phases as the transport executes this request. */
   onPhase?: (phase: MutationPhase) => void;
 };
@@ -88,6 +95,19 @@ export type GitHubResponse = {
   body: string;
   generation: number;
   authFingerprint: string | null;
+};
+
+/** The text of `response`, of which no more than `most` bytes are ever held. */
+const textWithin = async ({ body }: Response, most: number): Promise<string> => {
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for await (const chunk of body ?? []) {
+    size += chunk.byteLength;
+    if (size > most) throw new GitHubTooLongError();
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
 };
 
 export type GitHubTransport = (lease: Lease, request: GitHubRequest) => Promise<GitHubResponse>;
@@ -308,7 +328,10 @@ export const fetchGitHubTransport = (deps: {
 
       notifyPhase("maybe-sent");
       const response = await fetchImpl(finalUrl, init);
-      const body = await response.text();
+      const body =
+        request.maxBytes === undefined
+          ? await response.text()
+          : await textWithin(response, request.maxBytes);
 
       return {
         status: response.status,

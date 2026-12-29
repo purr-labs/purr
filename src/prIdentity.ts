@@ -53,6 +53,10 @@ const statusStackDiverged = (poller: Poller, ref: PrRef): boolean => {
   return stackDiffers(identityStack, statusStack);
 };
 
+/** Whether `ref`'s identity is known to be out of date, its stack included. */
+export const isIdentityStale = (poller: Poller, ref: PrRef): boolean =>
+  poller.identityTier.isStale(ref) || statusStackDiverged(poller, ref);
+
 export const createPrIdentityProvider = ({
   poller,
   saved,
@@ -91,7 +95,7 @@ export const createPrIdentityProvider = ({
     for (const ref of requested) {
       if (poller.identityRecord(ref) === null) {
         unobserved.push(ref);
-      } else if (poller.identityTier.isStale(ref) || statusStackDiverged(poller, ref)) {
+      } else if (isIdentityStale(poller, ref)) {
         stale.push(ref);
       }
     }
