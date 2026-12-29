@@ -45,7 +45,12 @@ const followedIn = async (
         ),
       )
       .join("\n");
-  return (await blocksOf(language, code))
+  const blocks = await blocksOf(language, code);
+  assert.ok(
+    blocks.every((block) => block.elseCut === undefined),
+    "every chain here is complete",
+  );
+  return blocks
     .filter((block) => block.kind === "else")
     .map((block) => [block.start.line, block.elseOf, block.elsePast?.map(textOf)]);
 };
@@ -727,6 +732,7 @@ void test("python: an else after one-line excepts still follows the try", async 
   ]);
   assert.equal(outlineOf(blocks), "try 1-2\ncatch 4-5\nelse 7-8");
   assert.equal(blocks[2]!.elseOf, 0);
+  assert.equal(blocks[2]!.elseCut, undefined);
 });
 
 void test("go: braces that are a whole case are its brackets", async () => {

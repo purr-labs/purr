@@ -546,6 +546,8 @@ export interface CodeBlock {
     start: { line: number; column: number };
     openerEnd: { line: number; column: number };
   }[];
+  /** A branch before this can't be trusted, so the conditions from there back are unknown. */
+  elseCut?: true;
   /** The two brackets or tags; absent for blocks without them. */
   marks?: [BlockMark, BlockMark];
 }

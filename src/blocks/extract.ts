@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v1";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "61de89d97749a21153e09fe1bd8ccd3b0840371e9cf7d6c8b5d5b4ea56148917";
+  "1549d62969827ed050eae81ab30e3d6df3b87f6d36683abdd758c225ee09970b";
 
 /** A file past either limit has no blocks at all, rather than some of them. */
 export const MAX_BLOCKS = 20_000;
@@ -185,7 +185,8 @@ const openerOf = (
 
 /**
  * Sets what the `else` with `key` follows: the nearest branch that is a block, and the openers of
- * those skipped on the way. Each branch is skipped for one block at most.
+ * those skipped on the way. Each branch is skipped for one block at most. It is cut when the
+ * branch before one of them, or what is between the two, can't be trusted.
  */
 const setFollowed = (
   block: CodeBlock,
@@ -196,16 +197,22 @@ const setFollowed = (
   damage: ParseDamage,
 ): void => {
   const past: NonNullable<CodeBlock["elsePast"]> = [];
-  for (let branch = before.get(key); branch !== undefined; branch = before.get(branch)) {
-    const index = indexByKey.get(branch);
+  let at = key;
+  while (candidates.get(at)?.kind === "else") {
+    const branch = before.get(at);
+    const index = branch === undefined ? undefined : indexByKey.get(branch);
     if (index !== undefined) {
       block.elseOf = index;
       break;
     }
-    const candidate = candidates.get(branch);
+    const candidate = branch === undefined ? undefined : candidates.get(branch);
     const opener = candidate && openerOf(candidate, damage);
-    if (!opener) break;
+    if (branch === undefined || !opener) {
+      block.elseCut = true;
+      break;
+    }
     past.push(opener);
+    at = branch;
   }
   if (past.length > 0) block.elsePast = past.toReversed();
 };

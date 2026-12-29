@@ -1837,6 +1837,18 @@ void test("blocks: what an else follows is read back from disk", async (t) => {
   assert.equal(load.calls, 0);
 });
 
+void test("blocks: that an else is cut is read back from disk", async (t) => {
+  const source = "if a: go()\nelif b: go(x y)\nelif c: go()\nelse:\n    stop()\n";
+  const first = blockService(t);
+  const blocks = await first.service.blocks("b1", "python", loading(source));
+  assert.equal(blocks?.[0]?.elseCut, true);
+  await first.service.stop();
+  const second = blockService(t, { cacheDir: first.cacheDir });
+  const load = loading("SOMETHING ELSE");
+  assert.deepEqual(await second.service.blocks("b1", "python", load), blocks);
+  assert.equal(load.calls, 0);
+});
+
 void test("blocks: a corrupt, truncated or misshapen disk entry is a miss", async (t) => {
   const cacheDir = tmpDir(t, "purr-blocks-corrupt-");
   const at = { line: 1, column: 0 };
@@ -1863,6 +1875,8 @@ void test("blocks: a corrupt, truncated or misshapen disk entry is a miss", asyn
       { ...good, parent: undefined },
       { ...good, named: "yes" },
       { ...good, elseOf: 7 },
+      { ...later, elseCut: false },
+      { ...later, elseCut: 1 },
       { ...later, elsePast: [] },
       { ...later, elsePast: {} },
       { ...later, elsePast: [{ start: past.start }] },

@@ -312,12 +312,48 @@ func f() {
 }
 `;
   const [block] = (await engine.extractBlocks(between, "go"))!;
-  assert.deepEqual([block!.kind, block!.elseOf, block!.elsePast], ["else", undefined, undefined]);
+  assert.deepEqual(
+    [block!.kind, block!.elseOf, block!.elsePast, block!.elseCut],
+    ["else", undefined, undefined, true],
+  );
+});
+
+void test("only the branch right after a doubtful one says that its conditions are cut", async () => {
+  const followed = async (language: string, code: string): Promise<unknown> =>
+    (await engine.extractBlocks(code, language))
+      ?.filter((block) => block.kind === "else")
+      .map((block) => [block.start.line, block.elseOf, block.elsePast?.length, block.elseCut]);
+  const long = (body: string): string =>
+    `if a:\n    go()\nelif b:\n    ${body}\nelif c:\n    go()\nelse:\n    stop()\n`;
+  assert.deepEqual(await followed("python", long("go(x y)")), [
+    [5, undefined, undefined, true],
+    [7, 0, undefined, undefined],
+  ]);
+  assert.deepEqual(await followed("python", long("go()")), [
+    [3, 0, undefined, undefined],
+    [5, 1, undefined, undefined],
+    [7, 2, undefined, undefined],
+  ]);
+  // The branches in between are listed, and the list is still cut.
+  const short = (body: string): string =>
+    `if a: go()\nelif b: ${body}\nelif c: go()\nelse:\n    stop()\n`;
+  assert.deepEqual(await followed("python", short("go(x y)")), [[4, undefined, 1, true]]);
+  assert.deepEqual(await followed("python", short("go()")), [[4, undefined, 3, undefined]]);
+
+  const script = (body: string): string =>
+    `if (a) {\n  go();\n} else if (b) {\n  ${body}\n} else if (c) {\n  go();\n} else {\n  stop();\n}\n`;
+  assert.deepEqual(await followed("typescript", script("let as = 1;")), [
+    [5, undefined, undefined, true],
+    [7, 0, undefined, undefined],
+  ]);
 });
 
 void test("an else does not follow a declaration without a body", async () => {
   const [block] = (await engine.extractBlocks("if (\n    ok\n):\nelse:\n    work()\n", "python"))!;
-  assert.deepEqual([block!.kind, block!.elseOf, block!.elsePast], ["else", undefined, undefined]);
+  assert.deepEqual(
+    [block!.kind, block!.elseOf, block!.elsePast, block!.elseCut],
+    ["else", undefined, undefined, true],
+  );
 });
 
 void test("an else does not name the branch before an error", async () => {

@@ -62,6 +62,7 @@ const isBlock = (value: unknown, index: number): boolean =>
   (value.named === undefined || value.named === true) &&
   (value.elseOf === undefined || isEarlier(value.elseOf, index)) &&
   (value.elsePast === undefined || areOpenersBefore(value.elsePast, value)) &&
+  (value.elseCut === undefined || value.elseCut === true) &&
   (value.marks === undefined ||
     (Array.isArray(value.marks) && value.marks.length === 2 && value.marks.every(isMark)));
 
