@@ -3,7 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 
 import { defineQuery } from "./define.ts";
-import { holdAnswer } from "./hold.ts";
+import { fetchHeld, holdAnswer } from "./hold.ts";
 
 const setUp = () => {
   const client = new QueryClient();
@@ -51,5 +51,32 @@ describe("holdAnswer", () => {
     holdAnswer(client, def, told);
     expect(told).toHaveBeenCalledExactlyOnceWith("cached");
     expect(signals).toEqual([]);
+  });
+});
+
+describe("fetchHeld", () => {
+  it("settles with the answer, and at once when it is cached", async () => {
+    const { client, answer, signals, def } = setUp();
+    const { signal } = new AbortController();
+    const done = fetchHeld(client, def, signal);
+    answer("defined");
+    await done;
+    expect(client.getQueryData(def.queryKey)).toBe("defined");
+    await fetchHeld(client, def, signal);
+    expect(signals).toHaveLength(1);
+  });
+
+  it("an abort settles it, and cancels the fetch only when nobody else waits for it", async () => {
+    const { client, signals, def } = setUp();
+    const mine = new AbortController();
+    const theirs = new AbortController();
+    const first = fetchHeld(client, def, mine.signal);
+    const second = fetchHeld(client, def, theirs.signal);
+    mine.abort();
+    await first;
+    expect(signals.map((s) => s.aborted)).toEqual([false]);
+    theirs.abort();
+    await second;
+    expect(signals.map((s) => s.aborted)).toEqual([true]);
   });
 });

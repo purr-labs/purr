@@ -1485,8 +1485,29 @@ export const findDefinitions = async (
   req: DefinitionRequest,
   deps: DefinitionLookupDeps,
 ): Promise<DefinitionPayload> => {
-  const proven = await lookUp(req, deps, "foreground");
-  return "byName" in proven ? proven.byName() : proven;
+  const diff = diffReadOnce(deps);
+  const proven = await lookUp(req, diff.deps, "foreground");
+  const definition = "byName" in proven ? await proven.byName() : proven;
+  return diff.failed() ? { ...definition, transient: true } : definition;
+};
+
+/**
+ * `deps` with a diff that is read once and is empty when git fails, and
+ * whether it did: each `prStatus` told from it is then a guess, not to be kept.
+ */
+const diffReadOnce = (
+  deps: DefinitionLookupDeps,
+): { deps: DefinitionLookupDeps; failed: () => boolean } => {
+  let failed = false;
+  let files: Promise<readonly DiffFile[]> | undefined;
+  const { scopeDiffFiles } = deps;
+  if (!scopeDiffFiles) return { deps, failed: () => false };
+  const read = (): Promise<readonly DiffFile[]> =>
+    scopeDiffFiles().catch(() => {
+      failed = true;
+      return [];
+    });
+  return { deps: { ...deps, scopeDiffFiles: () => (files ??= read()) }, failed: () => failed };
 };
 
 /** What a reader calls and constructs, which is what a block of lines is asked for. */
@@ -1522,24 +1543,20 @@ export const findDefinitionsInLines = async (
   // reads nothing of the position it is for.
   const alike = Map.groupBy(block?.references ?? [], ({ resolved }) => JSON.stringify(resolved));
 
-  let diffFiles: Promise<readonly DiffFile[]> | undefined;
-  const { scopeDiffFiles } = deps;
-  const blockDeps: DefinitionLookupDeps = {
-    ...deps,
-    ...(scopeDiffFiles ? { scopeDiffFiles: () => (diffFiles ??= scopeDiffFiles()) } : {}),
-  };
-
+  const diff = diffReadOnce(deps);
   const answers: DefinitionsPayload["answers"] = [];
   for (const uses of alike.values()) {
     at.signal?.throwIfAborted();
     const [first] = uses;
     if (!first) continue;
     const { line, column, resolved } = first;
-    const definition = await lookUp({ ...at, line, column }, blockDeps, "background", resolved);
+    const definition = await lookUp({ ...at, line, column }, diff.deps, "background", resolved);
+    if (diff.failed()) return { answers: [] };
     if ("byName" in definition || definition.transient) continue;
     if (!definition.candidates.some((candidate) => CALLABLE_KINDS.has(candidate.kind))) continue;
     answers.push({ at: uses.map((use) => [use.line, use.column]), definition });
   }
+  at.signal?.throwIfAborted();
   return { answers };
 };
 
@@ -1618,9 +1635,7 @@ const lookUp = async (
   }
 
   const { identifier: name, chain, position, binding } = resolved;
-  const diffFiles = deps.scopeDiffFiles
-    ? await deps.scopeDiffFiles().catch((): readonly DiffFile[] => [])
-    : ([] as readonly DiffFile[]);
+  const diffFiles = deps.scopeDiffFiles ? await deps.scopeDiffFiles() : ([] as readonly DiffFile[]);
   const sameFileDiff = findDiffFileForPath(diffFiles, req.path, isLeft);
 
   let crossTransient = false;

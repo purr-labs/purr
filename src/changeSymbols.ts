@@ -130,6 +130,9 @@ export interface ChangeSymbolsDeps {
   readonly scope: DisposerScope;
 }
 
+/** How many definitions' files a block of lines has highlighted ahead of a peek. */
+const MAX_WARMED_FILES = 20;
+
 export const createChangeSymbols = ({
   moves: moveService,
   highlight: highlightService,
@@ -695,7 +698,7 @@ export const createChangeSymbols = ({
       void highlightSides
         .highlight(
           dir,
-          [...files].map((path) => ({ rev: commit, path })),
+          [...files].slice(0, MAX_WARMED_FILES).map((path) => ({ rev: commit, path })),
           "background",
           knownHighlightRevs(change),
         )
@@ -765,6 +768,7 @@ export const createChangeSymbols = ({
           { base: resolvedScopeValue.left, head: resolvedScopeValue.right },
           "shown",
         );
+        if (marks.scopeDiffFailed(load)) throw new Error("git diff failed");
         return load.files;
       },
     };

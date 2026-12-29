@@ -127,6 +127,35 @@ describe("createPrefetchQueue", () => {
     expect(runBatch).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
+
+  it("aborts a batch once no pane wants any of it, then goes on to what is wanted", async () => {
+    vi.useFakeTimers();
+    const started: { ids: string[]; signal: AbortSignal }[] = [];
+    const queue = createPrefetchQueue({
+      batchSize: 1,
+      idleMs: 150,
+      runBatch: (items, signal) => {
+        started.push({ ids: items.map((item) => item.id), signal });
+        return new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+      },
+    });
+    const item = (id: string) => ({ id, done: () => false });
+    queue.want("left", [item("a")]);
+    queue.want("right", [item("a")]);
+    await vi.advanceTimersByTimeAsync(150);
+    queue.want("left", [item("b")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started.map(({ ids, signal }) => [ids, signal.aborted])).toEqual([[["a"], false]]);
+    queue.release("right");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started.map(({ ids, signal }) => [ids, signal.aborted])).toEqual([
+      [["a"], true],
+      [["b"], false],
+    ]);
+    queue.stop();
+    expect(started[1]?.signal.aborted).toBe(true);
+    vi.useRealTimers();
+  });
 });
 
 describe("prefetchable", () => {

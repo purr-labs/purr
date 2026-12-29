@@ -9,6 +9,7 @@ import {
   findDefinitionsInLines,
   type DefinitionLookupDeps,
 } from "../src/definition.ts";
+import { MAX_REFERENCES_RESOLVED } from "../src/symbols/scopes.ts";
 import { createEngine } from "../src/highlight/engine.ts";
 import { OutlineUnavailableError, type HighlightPriority } from "../src/highlightService.ts";
 import { testGrammarsDir } from "./helpers/grammarsDir.ts";
@@ -201,4 +202,46 @@ void test("a file with no grammar, or none at all, answers nothing", async () =>
       answers: [],
     });
   }
+});
+
+void test("a diff that cannot be read is no answer to keep, for a block or a click", async () => {
+  const { deps } = depsOver(FILES, {
+    scopeDiffFiles: () => Promise.reject(new Error("git diff failed")),
+  });
+  const block = { commit: "c", path: "src/run.ts", from: 9, to: 11 };
+  assert.deepEqual(await findDefinitionsInLines(block, deps), { answers: [] });
+  const clicked = await findDefinitions(
+    { commit: "c", path: "src/run.ts", line: 9, column: 2 },
+    deps,
+  );
+  assert.equal(clicked.candidates[0]?.line, 4);
+  assert.equal(clicked.transient, true);
+});
+
+void test("a reader who left during the last lookup gets no answer", async () => {
+  const controller = new AbortController();
+  const { deps } = depsOver(FILES);
+  await assert.rejects(
+    findDefinitionsInLines(
+      { commit: "c", path: "src/run.ts", from: 11, to: 11, signal: controller.signal },
+      {
+        ...deps,
+        resolveFor: (commit, path, line, column, query) => {
+          if (query?.exportedName !== undefined) controller.abort();
+          return deps.resolveFor(commit, path, line, column, query);
+        },
+      },
+    ),
+    { name: "AbortError" },
+  );
+});
+
+void test("lines packed with calls are resolved up to a limit", async () => {
+  const packed = `function f() {}\n${`${"f();".repeat(400)}\n`.repeat(20)}`;
+  const { deps } = depsOver({ "src/packed.ts": packed });
+  const { answers } = await findDefinitionsInLines(
+    { commit: "c", path: "src/packed.ts", from: 2, to: 21 },
+    deps,
+  );
+  assert.equal(answers.flatMap(({ at }) => at).length, MAX_REFERENCES_RESOLVED);
 });

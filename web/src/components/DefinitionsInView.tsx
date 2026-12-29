@@ -2,17 +2,26 @@
 // ⌘-clicked: once the pane is still, the blocks of lines its rows show are
 // asked for (`GET definitions`), one request at a time and behind everything
 // else the server does. Lines never shown are never asked for.
-import { DEFINITIONS_BLOCK_LINES } from "@purr/api-types";
-import { useEffect, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useState, type ReactNode, type RefObject } from "react";
 
 import { cellLocationOf } from "../lib/cellLocation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { createPrefetchQueue } from "../lib/prefetch.ts";
 import { useUi } from "../store.ts";
-import { useDefinitionsBlock, type DefinitionsBlock } from "../queries/definition.ts";
+import { blockStartOf, useDefinitionsBlock, type DefinitionsBlock } from "../queries/definition.ts";
 
 /** How long rows may keep arriving before the pane is looked at. */
 const LOOK_DELAY_MS = 100;
+
+/**
+ * One queue for every pane, one request at a time: a browser holds few
+ * connections to a server, and what a reader waits for must find one free. A
+ * block no pane shows any more is dropped, under way or not.
+ */
+const queue = createPrefetchQueue<DefinitionsBlock>({
+  runBatch: (blocks, signal) => Promise.all(blocks.map((block) => block.fetch(signal))),
+  batchSize: 1,
+});
 
 /**
  * Those of `elements`, laid out one under the other, that are between `top`
@@ -57,6 +66,7 @@ export const DefinitionsInView = ({
 }: {
   paneRef: RefObject<HTMLElement | null>;
 }): ReactNode => {
+  const owner = useId();
   const blockFor = useDefinitionsBlock();
   const scope = useUi((state) => state.scope);
   // The pane's element can mount after this, or be swapped.
@@ -65,17 +75,12 @@ export const DefinitionsInView = ({
 
   useEffect(() => {
     if (!pane) return undefined;
-    // One at a time: a browser holds few connections to a server, and what a
-    // reader waits for must find one free.
-    const queue = createPrefetchQueue<DefinitionsBlock>({
-      runBatch: (blocks) => Promise.all(blocks.map((block) => block.fetch())),
-      batchSize: 1,
-    });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopWaiting: (() => void) | undefined;
     const look = (): void => {
       timer = undefined;
       if (isGestureActive()) {
+        stopWaiting?.();
         stopWaiting = onGestureIdle(look);
         return;
       }
@@ -84,11 +89,10 @@ export const DefinitionsInView = ({
         const at = cellLocationOf(cell);
         if (!at) continue;
         const { line, surface: _surface, ...file } = at;
-        const from = line - ((line - 1) % DEFINITIONS_BLOCK_LINES);
-        const block = blockFor({ ...file, scope, from });
+        const block = blockFor({ ...file, scope, from: blockStartOf(line) });
         if (block) blocks.set(block.id, block);
       }
-      queue.want("view", [...blocks.values()]);
+      queue.want(owner, [...blocks.values()]);
     };
     const lookSoon = (): void => {
       timer ??= setTimeout(look, LOOK_DELAY_MS);
@@ -98,7 +102,8 @@ export const DefinitionsInView = ({
       lookSoon();
     };
     // Rows come by themselves too: a diff that loads, a file opened in the
-    // pane, a chunk mounted.
+    // pane, a chunk mounted. Rows a resize alone reveals wait for the next
+    // scroll: the reader's place needs the pane's one resize observer to itself.
     const rows = new MutationObserver(lookSoon);
     rows.observe(pane, { childList: true, subtree: true });
     pane.addEventListener("scroll", onScroll, { capture: true, passive: true });
@@ -108,9 +113,9 @@ export const DefinitionsInView = ({
       stopWaiting?.();
       rows.disconnect();
       pane.removeEventListener("scroll", onScroll, true);
-      queue.stop();
+      queue.release(owner);
     };
-  }, [pane, blockFor, scope]);
+  }, [pane, blockFor, scope, owner]);
 
   return null;
 };

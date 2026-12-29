@@ -30,3 +30,31 @@ export const holdAnswer = <TData, TKey extends QueryKey>(
   tell(observer.getCurrentResult());
   return release;
 };
+
+/**
+ * Fetches `def` if its answer is missing or stale, held as above until it
+ * settles or `signal` aborts. Resolves then, whatever came of it: the cache
+ * has the answer or the error.
+ */
+export const fetchHeld = <TData, TKey extends QueryKey>(
+  client: QueryClient,
+  def: QueryDef<TData, DefaultError, TKey>,
+  signal: AbortSignal,
+): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const observer = new QueryObserver<TData, DefaultError, TData, TData, TKey>(client, def);
+    const settle = (): void => {
+      release();
+      signal.removeEventListener("abort", settle);
+      resolve();
+    };
+    const release = observer.subscribe(({ fetchStatus }) => {
+      if (fetchStatus !== "fetching") settle();
+    });
+    signal.addEventListener("abort", settle);
+    if (observer.getCurrentResult().fetchStatus !== "fetching") settle();
+  });

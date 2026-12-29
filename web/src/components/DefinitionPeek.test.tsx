@@ -1986,7 +1986,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       lines: ["// b", '<span class="hl-fn">backoffDelay</span>'],
     };
     let asked: { url: string; signal: AbortSignal | null | undefined }[];
-    let answer: (url: string) => Promise<Response>;
+    let answer: (url: string, init?: RequestInit) => Promise<Response>;
     const definitions = () => asked.filter((r) => definitionUrl.test(r.url));
     const columns = () =>
       definitions().map((r) => new URL(r.url, "http://localhost").searchParams.get("column"));
@@ -2146,7 +2146,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
     const ROW = 20;
     let asked: string[];
     let scrollTop: number;
-    let answer: (url: string) => Promise<Response>;
+    let answer: (url: string, init?: RequestInit) => Promise<Response>;
     const blocks = () =>
       asked
         .filter((url) => blockUrl.test(url))
@@ -2174,9 +2174,9 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
         );
       vi.stubGlobal(
         "fetch",
-        vi.fn((url: string | URL | Request) => {
+        vi.fn((url: string | URL | Request, init?: RequestInit) => {
           asked.push(urlOf(url));
-          return answer(urlOf(url));
+          return answer(urlOf(url), init);
         }),
       );
       // Rows of 20px in a pane 200px high, laid out as the scroller has them.
@@ -2198,6 +2198,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
     afterEach(() => {
       vi.useRealTimers();
       vi.restoreAllMocks();
+      vi.unstubAllGlobals();
       resetGestureTrackingForTests();
     });
 
@@ -2246,19 +2247,67 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       expect(blocks()).toHaveLength(3);
     });
 
-    it("has one request under way at a time, and drops a block that left the view before its turn", async () => {
+    it("has one request under way at a time", async () => {
       const slow = Promise.withResolvers<Response>();
       answer = () => slow.promise;
       show();
       scrollTo(96);
       await settle();
       expect(blocks()).toEqual(["RIGHT 1-100"]);
-      scrollTo(250);
-      await settle();
-      expect(blocks()).toEqual(["RIGHT 1-100"]);
       slow.resolve(jsonResponse({ answers: [] } satisfies DefinitionsPayload));
       await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100", "RIGHT 101-200"]);
+    });
+
+    it("cancels a block that left the view, and asks for it again when it comes back", async () => {
+      const signals: (AbortSignal | null | undefined)[] = [];
+      answer = (_url, init) => {
+        signals.push(init?.signal);
+        return new Promise(() => {});
+      };
+      show();
+      await settle();
+      scrollTo(250);
+      await settle();
       expect(blocks()).toEqual(["RIGHT 1-100", "RIGHT 201-300"]);
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
+      scrollTo(1);
+      await settle();
+      expect(blocks()).toEqual(["RIGHT 1-100", "RIGHT 201-300", "RIGHT 1-100"]);
+      unmountAll();
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, true, true]);
+    });
+
+    it("asks again for a block that failed, but not for one refused", async () => {
+      for (const [status, times] of [
+        [500, 2],
+        [400, 1],
+      ] as const) {
+        queryClient.clear();
+        asked = [];
+        answer = () => Promise.resolve(new Response('{"error":"no"}', { status }));
+        show();
+        await settle();
+        scrollTo(2);
+        await settle();
+        expect(blocks()).toHaveLength(times);
+        unmountAll();
+      }
+    });
+
+    it("still knows a block's answers once a click's own copy is gone", async () => {
+      show();
+      await settle();
+      const click = () => fireEvent.click(screen.getByText("backoffDelay()"), { metaKey: true });
+      click();
+      queryClient.removeQueries({
+        predicate: ({ queryKey }) => queryKey.includes("definition") && !queryKey.includes("block"),
+      });
+      unmountAll();
+      show();
+      click();
+      expect(document.querySelector("[data-definition-peek]")?.textContent).toContain("src/b.ts:2");
+      expect(asked.filter((url) => url.includes("/definition?"))).toEqual([]);
     });
 
     it("asks for rows that come into the document later", async () => {

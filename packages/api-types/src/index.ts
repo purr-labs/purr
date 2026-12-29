@@ -4928,7 +4928,7 @@ export interface DefinitionPayload {
   complete: boolean;
   /** True when the 40-file grep inspection cap was hit. */
   filesCapped?: boolean;
-  /** True when transient outline errors occurred during cross-file candidate resolution. */
+  /** True when an outline or the diff could not be read just now: asked again, the answer may differ. */
   transient?: true;
 }
 

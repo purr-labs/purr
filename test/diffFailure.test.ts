@@ -243,3 +243,39 @@ void test("an honest empty diff for whitespace-only with ws=hide answers 200", a
   assert.deepEqual(data.files, []);
   assert.equal(data.whitespaceOnly, true);
 });
+
+void test("a definition looked up while git diff fails is not to be kept, and is right once it works", async (t: TestContext) => {
+  const repo = initRepo(t, "purr-diff-fail-definition-");
+  const base = commitFile(repo, "f.ts", "function a() {}\na();\n", "base");
+  const head = commitFile(repo, "f.ts", "function a() { return 1; }\na();\n", "change");
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "change" }],
+  });
+  const at = `rev=${head.oid}&side=RIGHT&path=f.ts`;
+  const read = async (tail: string): Promise<unknown> => {
+    const res = await fetch(`${server.pr}/${tail}`);
+    assert.equal(res.status, 200, await res.clone().text());
+    return res.json();
+  };
+  const answer = {
+    name: "a",
+    candidates: [
+      { path: "f.ts", line: 1, kind: "function", name: "a", prStatus: "modified", match: "scope" },
+    ],
+    complete: true,
+  };
+
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
+  gits.fail();
+  assert.deepEqual(await read(`definitions?${at}&from=1&to=2`), { answers: [] });
+  assert.deepEqual(await read(`definition?${at}&line=2&column=0`), {
+    ...answer,
+    candidates: [{ ...answer.candidates[0], prStatus: "none" }],
+    transient: true,
+  });
+  gits.heal();
+  assert.deepEqual(await read(`definition?${at}&line=2&column=0`), answer);
+});

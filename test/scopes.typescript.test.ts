@@ -2194,3 +2194,40 @@ void test("mutation-verification of key scope guards: uniqueness, file-wide bans
     "collapsing type and value namespaces must fail the type-vs-value conformance case",
   );
 });
+
+void test("a name far down a long file is found without reading every statement before it", async () => {
+  const count = 4000;
+  const source = `function f() {}\n${"f();\n".repeat(count)}`;
+  const { parser, lang, query } = await getGrammarAndParser("typescript");
+  parser.setLanguage(lang);
+  const tree = parser.parse(source)!;
+  try {
+    const scopeTree = buildScopeTree(
+      tree.rootNode,
+      query.matches(tree.rootNode),
+      SCOPE_GRAMMAR_TABLES.typescript,
+    );
+    const read = new Set<number>();
+    const { rootNode } = scopeTree;
+    const statements = new Proxy(rootNode.namedChildren, {
+      get: (target, key) => {
+        if (typeof key === "string" && /^\d+$/.test(key)) read.add(Number(key));
+        // oxlint-disable-next-line typescript/no-unsafe-return -- passes the array's own members through
+        return Reflect.get(target, key);
+      },
+    });
+    const counted = new Proxy(rootNode, {
+      // oxlint-disable-next-line typescript/no-unsafe-return -- passes the node's own members through
+      get: (target, key) => (key === "namedChildren" ? statements : Reflect.get(target, key)),
+    });
+    const resolved = resolveAt(
+      { ...scopeTree, rootNode: counted },
+      { line: count, column: 0 },
+      { text: source },
+    );
+    assert.equal(resolved.binding.kind, "module");
+    assert.ok(read.size <= 20, `read ${read.size} statements`);
+  } finally {
+    tree.delete();
+  }
+});

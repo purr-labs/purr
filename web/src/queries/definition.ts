@@ -6,19 +6,16 @@ import {
   useQueryClient,
   type DefaultError,
   type QueryClient,
-  type QueryKey,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { DefinitionPayload, DefinitionsPayload, PrLocated } from "@purr/api-types";
 import { useUi } from "../store.ts";
-import { captureAccountFence } from "./clientEpoch.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { holdAnswer } from "./hold.ts";
+import { fetchHeld, holdAnswer } from "./hold.ts";
 import {
   definitionDisabledKey,
   definitionKey,
   definitionsKey,
-  prKey,
   repoDefinitionKey,
   repoDefinitionsKey,
   repoParentParam,
@@ -81,6 +78,7 @@ export const definitionQuery = (
   ref: PrLocated,
   snapshotId: string,
   p: DefinitionParams,
+  initialData?: () => DefinitionPayload | undefined,
 ): QueryDef<DefinitionPayload, DefaultError, DefinitionQueryKey> =>
   defineQuery<DefinitionPayload, DefinitionQueryKey>({
     class: "snapshot",
@@ -88,6 +86,7 @@ export const definitionQuery = (
     route: "GET definition",
     snapshotId,
     queryKey: definitionKey(ref, snapshotId, p),
+    ...(initialData ? { initialData } : {}),
     retry: false,
     staleTime: (query) => (query.state.data?.transient ? 0 : Infinity),
     refetchOnMount: (query) => Boolean(query.state.data?.transient),
@@ -109,11 +108,13 @@ export const repoDefinitionQuery = (
   scope: ReadScope,
   repoPath: string,
   p: DefinitionParams,
+  initialData?: () => DefinitionPayload | undefined,
 ): QueryDef<DefinitionPayload, DefaultError, DefinitionQueryKey> =>
   defineQuery<DefinitionPayload, DefinitionQueryKey>({
     class: "snapshot",
     account: "local",
     queryKey: repoDefinitionKey(scope, repoPath, p),
+    ...(initialData ? { initialData } : {}),
     retry: false,
     staleTime: (query) => (query.state.data?.transient ? 0 : Infinity),
     refetchOnMount: (query) => Boolean(query.state.data?.transient),
@@ -126,79 +127,48 @@ export const repoDefinitionQuery = (
       ),
   });
 
-/**
- * Fetches a block's answers and puts each where a click at its position reads
- * it. What is kept for the block itself is only that they were asked for.
- */
-const fetchDefinitions = async (
-  client: QueryClient,
-  fetchBlock: () => Promise<DefinitionsPayload>,
-  keyAt: (line: number, column: number) => QueryKey,
-  pr: PrLocated | undefined,
-): Promise<true> => {
-  const current = captureAccountFence(pr === undefined ? undefined : prKey(pr));
-  const { answers } = await fetchBlock();
-  if (!current()) throw new Error("the account changed");
-  for (const { at, definition } of answers) {
-    for (const [line, column] of at) {
-      // One already there is a click's own.
-      client.setQueryData<DefinitionPayload>(keyAt(line, column), (held) => held ?? definition);
-    }
-  }
-  return true;
-};
-
-/** The definitions of the functions used in a block of a file's lines, into `definitionQuery`'s cache. */
+/** The definitions of the functions used in a block of a file's lines; a click's query starts from them. */
 export const definitionsQuery = (
   ref: PrLocated,
   snapshotId: string,
   p: DefinitionsParams,
-): QueryDef<true, DefaultError, ReturnType<typeof definitionsKey>> =>
-  defineQuery<true, ReturnType<typeof definitionsKey>>({
+): QueryDef<DefinitionsPayload, DefaultError, ReturnType<typeof definitionsKey>> =>
+  defineQuery<DefinitionsPayload, ReturnType<typeof definitionsKey>>({
     class: "snapshot",
     account: "local",
     route: "GET definitions",
     snapshotId,
     queryKey: definitionsKey(ref, snapshotId, p),
     retry: false,
-    queryFn: ({ client, signal }) =>
-      fetchDefinitions(
-        client,
-        () =>
-          snapshotApi<DefinitionsPayload>(
-            ref,
-            `${prApiPath(ref)}/definitions?${prParams(p, linesOf(p))}`,
-            snapshotId,
-            { signal },
-          ),
-        (line, column) => definitionKey(ref, snapshotId, { ...p, line, column }),
+    // Stale only once invalidated.
+    refetchOnMount: true,
+    queryFn: ({ signal }) =>
+      snapshotApi<DefinitionsPayload>(
         ref,
+        `${prApiPath(ref)}/definitions?${prParams(p, linesOf(p))}`,
+        snapshotId,
+        { signal },
       ),
   });
 
-/** `definitionsQuery` outside a PR session, into `repoDefinitionQuery`'s cache. */
+/** `definitionsQuery` outside a PR session. */
 export const repoDefinitionsQuery = (
   scope: ReadScope,
   repoPath: string,
   p: DefinitionsParams,
-): QueryDef<true, DefaultError, ReturnType<typeof repoDefinitionsKey>> =>
-  defineQuery<true, ReturnType<typeof repoDefinitionsKey>>({
+): QueryDef<DefinitionsPayload, DefaultError, ReturnType<typeof repoDefinitionsKey>> =>
+  defineQuery<DefinitionsPayload, ReturnType<typeof repoDefinitionsKey>>({
     class: "snapshot",
     account: "local",
     queryKey: repoDefinitionsKey(scope, repoPath, p),
     retry: false,
-    queryFn: ({ client, signal }) =>
-      fetchDefinitions(
-        client,
-        () =>
-          scopedRepoApi<DefinitionsPayload>(
-            scope,
-            repoPath,
-            `/definitions?${repoParams(p, linesOf(p))}`,
-            { signal },
-          ),
-        (line, column) => repoDefinitionKey(scope, repoPath, { ...p, line, column }),
-        scope.kind === "pr" ? scope.pr : undefined,
+    refetchOnMount: true,
+    queryFn: ({ signal }) =>
+      scopedRepoApi<DefinitionsPayload>(
+        scope,
+        repoPath,
+        `/definitions?${repoParams(p, linesOf(p))}`,
+        { signal },
       ),
   });
 
@@ -253,33 +223,57 @@ const useDefinitionRoute = (
   );
 };
 
-/** Which query answers a lookup where the caller is. */
+/** The first line of the block `line` is in. */
+export const blockStartOf = (line: number): number => line - ((line - 1) % DEFINITIONS_BLOCK_LINES);
+
+const blockQueryFor = (route: DefinitionRoute, p: DefinitionsParams) =>
+  route.kind === "pr"
+    ? definitionsQuery(route.pr, route.snapshotId, p)
+    : repoDefinitionsQuery(route.scope, route.repoPath, p);
+
+/** What a block already fetched says of a position in it. */
+const answerInBlock = (
+  client: QueryClient,
+  route: DefinitionRoute,
+  { line, column, ...file }: DefinitionParams,
+): DefinitionPayload | undefined => {
+  const { queryKey } = blockQueryFor(route, { ...file, from: blockStartOf(line) });
+  const state = client.getQueryState<DefinitionsPayload>(queryKey);
+  if (!state?.data || state.isInvalidated) return undefined;
+  return state.data.answers.find(({ at }) => at.some(([l, c]) => l === line && c === column))
+    ?.definition;
+};
+
+/** Which query answers a lookup where the caller is, starting from its block's answer if there is one. */
 const useDefinitionQueryFor = (
   overrideSnapshotId?: string,
 ): ((p: DefinitionParams) => DefinitionQueryDef | null) => {
+  const queryClient = useQueryClient();
   const routeOf = useDefinitionRoute(overrideSnapshotId);
   return useCallback(
     (p) => {
       if (p.path.length === 0 || p.line < 1 || p.column < 0) return null;
       const route = routeOf(p.repoPath);
       if (route === null) return null;
+      const known = () => answerInBlock(queryClient, route, p);
       return route.kind === "pr"
-        ? definitionQuery(route.pr, route.snapshotId, p)
-        : repoDefinitionQuery(route.scope, route.repoPath, p);
+        ? definitionQuery(route.pr, route.snapshotId, p, known)
+        : repoDefinitionQuery(route.scope, route.repoPath, p, known);
     },
-    [routeOf],
+    [queryClient, routeOf],
   );
 };
 
 export interface DefinitionsBlock {
   /** Names the block: the same lines of the same file, wherever they are shown. */
   id: string;
-  /** Whether it needs no asking: answered or refused. */
+  /** Whether its answers are in the cache. One refused is not, but `fetch` asks for it no more. */
   done: () => boolean;
-  fetch: () => Promise<unknown>;
+  /** Settles with the request, or once `signal` aborts: it is then cancelled unless wanted elsewhere. */
+  fetch: (signal: AbortSignal) => Promise<void>;
 }
 
-/** Fetches a block of lines' definitions into the cache `useDefinition` reads, before any is shown. */
+/** Fetches the definitions of a block of lines, which `useDefinition` starts from, before any is shown. */
 export const useDefinitionsBlock = (): ((p: DefinitionsParams) => DefinitionsBlock | null) => {
   const queryClient = useQueryClient();
   const routeOf = useDefinitionRoute();
@@ -287,20 +281,18 @@ export const useDefinitionsBlock = (): ((p: DefinitionsParams) => DefinitionsBlo
     (p) => {
       const route = routeOf(p.repoPath);
       if (route === null) return null;
-      const blockOf = (queryKey: QueryKey, fetch: () => Promise<unknown>): DefinitionsBlock => ({
+      const { queryKey } = blockQueryFor(route, p);
+      return {
         id: hashKey(queryKey),
         done: () => {
           const state = queryClient.getQueryState(queryKey);
-          return state !== undefined && !state.isInvalidated && state.status !== "pending";
+          return state?.data !== undefined && !state.isInvalidated;
         },
-        fetch,
-      });
-      if (route.kind === "pr") {
-        const def = definitionsQuery(route.pr, route.snapshotId, p);
-        return blockOf(def.queryKey, () => queryClient.fetchQuery(def));
-      }
-      const def = repoDefinitionsQuery(route.scope, route.repoPath, p);
-      return blockOf(def.queryKey, () => queryClient.fetchQuery(def));
+        fetch: (signal) =>
+          route.kind === "pr"
+            ? fetchHeld(queryClient, definitionsQuery(route.pr, route.snapshotId, p), signal)
+            : fetchHeld(queryClient, repoDefinitionsQuery(route.scope, route.repoPath, p), signal),
+      };
     },
     [queryClient, routeOf],
   );
