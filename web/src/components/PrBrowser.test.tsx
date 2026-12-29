@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { Profiler, type ReactElement } from "react";
 import {
   ALL_SCOPE,
   type AuthPayload,
@@ -3972,7 +3972,7 @@ describe("PrBrowser identity list (merged answers)", () => {
 
     /**
      * The list, read well as `first`, left and opened again; `away` happens in between, and says
-     * what the server answers from then on.
+     * what the server answers from then on. `commits` are the rows as each commit left them.
      */
     const openedAgain = async (first: string[], away: () => Said = () => first) => {
       let said: (url: URL) => Said = () => first;
@@ -3991,13 +3991,17 @@ describe("PrBrowser identity list (merged answers)", () => {
       const since = away();
       said = () => since;
       // As the page's own: what the reader left is held, and is shown at once.
+      const commits: (string | null)[][] = [];
       render(
         <QueryClientProvider client={client}>
-          <PrBrowser />
+          <Profiler id="list" onRender={() => commits.push(shownTitles())}>
+            <PrBrowser />
+          </Profiler>
         </QueryClientProvider>,
       );
       return {
         calls,
+        commits,
         says: (next: Said | ((url: URL) => Said)): void => {
           said = typeof next === "function" ? next : () => next;
         },
@@ -4059,6 +4063,35 @@ describe("PrBrowser identity list (merged answers)", () => {
       expect(calls).toHaveLength(2);
       expect(shownTitles()).toEqual([]);
     });
+
+    const press = (name: string): void => {
+      fireEvent.click(screen.getByRole("button", { name }));
+    };
+    it.each<[string, () => void, () => void]>([
+      ["filter", () => press("Created"), () => press("Involved")],
+      ["state", () => press("Recently closed"), () => press("Open")],
+      [
+        "scope",
+        () => act(() => setLandingScope(ownerScope("octo"))),
+        () => act(() => setLandingScope(repoScope("octo/purr"))),
+      ],
+    ])(
+      "shows none of its rows, in no commit, under another %s that failed before",
+      async (_what, change, back) => {
+        const { calls, commits, says } = await openedAgain(["Held row"]);
+        says(OFFLINE);
+        change();
+        await screen.findByText(/^Offline/);
+        back();
+        await waitFor(() => expect(shownTitles()).toEqual(["Held row"]));
+        commits.length = 0;
+        change();
+        await screen.findByText(/^Offline/);
+        expect(calls, "both lists are held").toHaveLength(2);
+        expect(commits.length).toBeGreaterThan(0);
+        expect(commits.flat()).toEqual([]);
+      },
+    );
 
     describe.each<[string, AuthPayload, RemoteSearchState]>([
       ["another account", makeAuth({ login: "hubot", revision: "rev.2" }), OFFLINE],
