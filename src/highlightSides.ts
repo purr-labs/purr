@@ -191,6 +191,12 @@ export const createHighlightSides = (
     priority?: HighlightPriority,
     knownRevs?: HighlightKnownRevs,
   ) => Promise<PromiseSettledResult<ServerBlobOutline | null>[]>;
+  /** Whether each side is a file at its rev, asked of git together. */
+  present: (
+    dir: string,
+    sides: HighlightSide[],
+    knownRevs?: HighlightKnownRevs,
+  ) => Promise<boolean[]>;
   /** Resolves the binding and member chain at `(line, column)` on `side` at foreground priority (§3.1). */
   resolve: (
     dir: string,
@@ -547,6 +553,11 @@ export const createHighlightSides = (
           return { blob: oid, language, lines };
         }),
       );
+    },
+    present: async (dir, sides, knownRevs) => {
+      const resolvedSides = await resolveRevs(dir, sides, knownRevs);
+      await resolve(dir, resolvedSides);
+      return resolvedSides.map((side) => Boolean(resolved.peek(keyOf(dir, side))?.value.oid));
     },
     outlineEach,
     outline: async (dir, sides, priority, knownRevs) =>

@@ -777,3 +777,12 @@ void test("when blobs cannot be read together each is read alone, and only the u
     ["fulfilled", "rejected"],
   );
 });
+
+void test("which paths are files is one git read, kept for the outlines that follow", async () => {
+  const { deps, calls } = fakeGit({ "c1:h/index.ts": "oid-h" }, { "oid-h": "h" });
+  const sides = createHighlightSides(fakeOutliner(), deps, { scope: createDisposerScope() });
+  const paths = ["h.ts", "h.tsx", "h/index.ts"].map((path) => ({ rev: "c1", path }));
+  assert.deepEqual(await sides.present("/repo", paths), [false, false, true]);
+  await sides.outline("/repo", [paths[2]!]);
+  assert.deepEqual(calls.blobsAt, [["h.ts", "h.tsx", "h/index.ts"]]);
+});

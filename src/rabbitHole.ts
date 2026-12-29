@@ -263,6 +263,8 @@ export interface RabbitHoleRequest {
 
 export interface RabbitHoleDeps {
   readonly fileText: (commit: string, path: string) => Promise<string | null>;
+  /** As `DefinitionLookupDeps.filesExist`. */
+  readonly filesExist?: DefinitionLookupDeps["filesExist"];
   readonly fileBlobOid?: (commit: string, path: string) => Promise<string | null>;
   readonly outlineFor: (
     commit: string,
@@ -1049,6 +1051,7 @@ const traceRabbitHoleInternal = async (
 
   const defDeps: DefinitionLookupDeps = {
     fileText: deps.fileText,
+    ...(deps.filesExist ? { filesExist: deps.filesExist } : {}),
     outlineFor: (_commit, filePath) => getOutline(filePath, "foreground"),
     resolveFor: deps.resolveFor,
     grepFiles: deps.grepFiles,

@@ -40,6 +40,12 @@ export interface DefinitionLookupDeps {
   /** Reads the UTF-8 text of `path` at `commit`, or `null` when absent or binary. */
   fileText: (commit: string, path: string) => Promise<string | null>;
   /**
+   * Which of `paths` are files at `commit`, asked of git together. Without it
+   * each is read, in order, until one is there.
+   * Wired to `createHighlightSides(...).present`.
+   */
+  filesExist?: (commit: string, paths: readonly string[]) => Promise<readonly boolean[]>;
+  /**
    * Resolves the symbol outline for `path` at `commit`.
    * Rejects with `OutlineUnavailableError` when the outline service cannot
    * answer right now (transient failure); a deterministic absence is `null`.
@@ -221,6 +227,8 @@ const MAX_INHERITS_HOPS = 8;
 
 interface LanguageModuleResolverContext {
   readonly checkFileExists: (filePath: string) => Promise<boolean>;
+  /** The first of `filePaths` that is a file. */
+  readonly firstExisting: (filePaths: readonly string[]) => Promise<string | null>;
   readonly getCrossOutline: (filePath: string) => Promise<ServerBlobOutline | null>;
   readonly runResolveOnFile: (
     filePath: string,
@@ -364,11 +372,7 @@ const locateExistingTsJsModule = async (
   specifier: string,
 ): Promise<string | null> => {
   const norm = normalizeRelativeImportPath(baseDir, specifier);
-  if (!norm) return null;
-  for (const p of expandRelativeModuleCandidates(norm)) {
-    if (await ctx.checkFileExists(p)) return p;
-  }
-  return null;
+  return norm ? ctx.firstExisting(expandRelativeModuleCandidates(norm)) : null;
 };
 
 const TS_JS_MODULE_RESOLVER: LanguageModuleResolver = {
@@ -1504,8 +1508,19 @@ export const findDefinitions = async (
     return p;
   };
 
-  const checkFileExists = (filePath: string): Promise<boolean> =>
-    getFileText(filePath).then((t) => t !== null);
+  const firstExisting = async (filePaths: readonly string[]): Promise<string | null> => {
+    if (deps.filesExist) {
+      const present = await deps.filesExist(req.commit, filePaths);
+      return filePaths.find((_, i) => present[i]) ?? null;
+    }
+    for (const filePath of filePaths) {
+      if ((await getFileText(filePath)) !== null) return filePath;
+    }
+    return null;
+  };
+
+  const checkFileExists = async (filePath: string): Promise<boolean> =>
+    (await firstExisting([filePath])) !== null;
 
   const runResolveOnFile = (
     filePath: string,
@@ -1598,6 +1613,7 @@ export const findDefinitions = async (
 
   const resolverCtx: LanguageModuleResolverContext = {
     checkFileExists,
+    firstExisting,
     getCrossOutline,
     runResolveOnFile,
   };
@@ -2121,10 +2137,8 @@ export const findDefinitions = async (
       const matched = hits.filter((p) => pathSet.has(p));
       if (matched.length > 0) return matched;
     }
-    for (const p of item.paths) {
-      if (await checkFileExists(p)) return [p];
-    }
-    return [];
+    const existing = await firstExisting(item.paths);
+    return existing === null ? [] : [existing];
   };
 
   const extraTargetsToLocate: ResolvedImportTarget[] = [

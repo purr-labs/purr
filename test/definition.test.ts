@@ -4191,3 +4191,32 @@ void test("a lookup its reader gave up on parses no candidate files", async () =
   );
   assert.deepEqual(asked, ["src/b.ts"]);
 });
+
+void test("an import's file is looked for among all the paths it can name at once, reading none of them", async () => {
+  const text: Record<string, string> = {
+    "src/a.ts": 'import { helper } from "./h";\nhelper();\n',
+    "src/h/index.ts": "export function helper() {}\n",
+  };
+  const looked: (readonly string[])[] = [];
+  const res = await rawFindDefinitions(
+    { commit: "c", path: "src/a.ts", line: 2, column: 0 },
+    {
+      fileText: (_c, p) => Promise.reject(new Error(`read ${p}`)),
+      filesExist: (_c, paths) => {
+        looked.push(paths);
+        return Promise.resolve(paths.map((p) => p in text));
+      },
+      outlineFor: (_c, p) =>
+        Promise.resolve(
+          makeOutline(p === "src/h/index.ts" ? [makeSymbol("function", "helper", 1, 1)] : []),
+        ),
+      resolveFor: (_c, p, line, column, query) =>
+        sharedTestEngine.resolve(text[p] ?? "", languageFor(p), line, column, query),
+    },
+  );
+  assert.deepEqual(looked, [expandRelativeModuleCandidates("src/h")]);
+  assert.deepEqual(
+    res.candidates.map((c) => [c.path, c.line, c.match]),
+    [["src/h/index.ts", 1, "import"]],
+  );
+});
