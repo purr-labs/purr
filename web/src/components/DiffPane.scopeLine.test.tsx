@@ -112,7 +112,11 @@ const stubFetch = (others: (url: string) => unknown = () => ({})): void => {
       const old = rev.startsWith("base") || rev.startsWith("parent");
       const blob = old ? "old-blob" : "new-blob";
       if (url.includes("/highlight?")) {
-        return json({ blob, language: "typescript", lines: old ? OLD : NEW });
+        return json({
+          blob,
+          language: "typescript",
+          lines: (old ? OLD : NEW).map((text) => `<b>${text}</b>`),
+        });
       }
       if (url.includes("/blocks?")) {
         await blocksGate;
@@ -193,16 +197,19 @@ const point = (target: Element): void => {
   x += 1;
   fireEvent.pointerOver(target, { clientX: x, clientY: 5 });
 };
-const blocksIn = async (count = 2): Promise<void> => {
-  await waitFor(() => expect(blockRequests()).toHaveLength(count));
-  // Past the deferred render that hands the blocks to the rows.
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
+/** Waits until the rows at `keys` have their blocks: pointing at one draws a line. */
+const blocksIn = async (keys = ["LEFT:3", "RIGHT:3"], path = "src/a.ts"): Promise<void> => {
+  for (const key of keys) {
+    await waitFor(() => {
+      point(cell(key, path));
+      expect(marked()).not.toEqual([]);
+    });
+    fireEvent.pointerLeave(root());
+  }
 };
 
-const IF_ROWS = ["2|2", "3|", "|3", "|4", "4|5"];
-const ALL_ROWS = ["1|1", ...IF_ROWS, "5|6"];
+const IF_ROWS = ["3|", "|3", "|4"];
+const ALL_ROWS = ["2|2", ...IF_ROWS, "4|5"];
 
 beforeEach(() => {
   requested = [];
@@ -246,9 +253,10 @@ describe("the scope line in the diff", () => {
     show("split");
     await blocksIn();
     point(cell("RIGHT:4"));
-    expect(marked()).toEqual(["2|2:RIGHT", "3|3:RIGHT", "|4:RIGHT", "4|5:RIGHT"]);
+    expect(marked()).toEqual(["3|3:RIGHT", "|4:RIGHT"]);
+    // On past the blank beside the line only the new side has.
     point(cell("LEFT:3"));
-    expect(marked()).toEqual(["1|1:LEFT", "2|2:LEFT", "3|3:LEFT", "4|5:LEFT", "5|6:LEFT"]);
+    expect(marked()).toEqual(["2|2:LEFT", "3|3:LEFT", "|4:LEFT", "4|5:LEFT"]);
   });
 
   it("works in one column, for an added file", async () => {
@@ -260,24 +268,24 @@ describe("the scope line in the diff", () => {
       hunks: [{ header: "@@ -0,0 +1,6 @@", oldStart: 0, newStart: 1, lines }],
     });
     show("split", [added]);
-    await blocksIn(1);
+    await blocksIn(["RIGHT:3"]);
     point(cell("RIGHT:3"));
-    expect(marked()).toEqual(["|2", "|3", "|4", "|5"]);
+    expect(marked()).toEqual(["|3", "|4"]);
   });
 
   it("draws a line and no brackets for a block without them", async () => {
     answers.RIGHT = [block("function", 1, 6, null), block("if", 2, 5, 0)];
     show("unified", [fileAt("src/a.py")]);
-    await blocksIn();
+    await blocksIn(undefined, "src/a.py");
     point(cell("RIGHT:3", "src/a.py"));
-    expect(marked()).toEqual(IF_ROWS);
+    expect(marked()).toEqual([...IF_ROWS, "4|5"]);
     expect(brackets()).toEqual([]);
   });
 
   it("marks only the file pointed at in a folder", async () => {
     show("unified", [fileAt("src/a.ts"), fileAt("src/b.ts")], "");
     await waitFor(() => expect(document.querySelectorAll("table[data-path]")).toHaveLength(2));
-    await blocksIn(4);
+    await blocksIn(undefined, "src/b.ts");
     point(cell("RIGHT:3", "src/b.ts"));
     expect(marked()).toEqual(IF_ROWS);
     expect(document.querySelectorAll('table[data-path="src/a.ts"] [data-scope-line]')).toHaveLength(
@@ -315,6 +323,7 @@ describe("the scope line in the diff", () => {
     );
     resetUi({ pr: null, view: "unified", activeCommit: { ...commit, tab: "commit" } });
     renderWithData(<CommitViewer commit={commit} />);
+    await waitFor(() => expect(document.querySelector("table[data-path]")).not.toBeNull());
     await blocksIn();
     expect(root().dataset.panelId).toBe(COMMIT_MAIN_PANEL_ID);
     point(cell("RIGHT:3"));
@@ -354,6 +363,40 @@ describe("the scope line in the diff", () => {
     expect(marked()).toEqual(ALL_ROWS);
   });
 
+  it("gives the pointer control again when it moves within the element it was resting on", async () => {
+    show("unified");
+    await blocksIn();
+    fireEvent.pointerOver(cell("RIGHT:3"), { clientX: 700, clientY: 50 });
+    act(() => useUi.setState({ focusLine: "RIGHT:1" }));
+    fireEvent.pointerMove(cell("RIGHT:3"), { clientX: 700, clientY: 50 });
+    expect(marked()).toEqual(ALL_ROWS);
+    fireEvent.pointerMove(cell("RIGHT:3"), { clientX: 702, clientY: 50 });
+    expect(marked()).toEqual(IF_ROWS);
+  });
+
+  it.each([
+    ["stays on the focused line when a scroll passes under a resting mouse", 700, ALL_ROWS],
+    ["goes to the pointer when it really moved during a scroll", 710, IF_ROWS],
+  ])("%s", async (_name, clientX, expected) => {
+    show("unified");
+    await blocksIn();
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: () => cell("RIGHT:4"),
+    });
+    try {
+      fireEvent.pointerOver(cell("RIGHT:3"), { clientX: 700, clientY: 50 });
+      act(() => useUi.setState({ focusLine: "RIGHT:1" }));
+      fireEvent.scroll(root());
+      fireEvent.pointerOver(cell("RIGHT:4"), { clientX, clientY: 50 });
+      expect(marked()).toEqual(ALL_ROWS);
+      fireEvent(window, new Event("scrollend"));
+      expect(marked()).toEqual(expected);
+    } finally {
+      Reflect.deleteProperty(document, "elementFromPoint");
+    }
+  });
+
   it("holds its block during a scroll, then takes the line under the pointer", async () => {
     show("unified");
     await blocksIn();
@@ -385,7 +428,7 @@ describe("the scope line in the diff", () => {
     });
     expect(brackets()).toContain("{");
     act(() => useUi.setState({ view: "split" }));
-    expect(marked()).toEqual(["2|2:RIGHT", "3|3:RIGHT", "|4:RIGHT", "4|5:RIGHT"]);
+    expect(marked()).toEqual(["3|3:RIGHT", "|4:RIGHT"]);
   });
 
   it("clears at once when turned off, and is back when turned on", async () => {
@@ -414,12 +457,12 @@ describe("the scope line in the diff", () => {
 
   it("asks for no blocks while off", async () => {
     show("unified", undefined, null, { showCurrentBlock: false });
-    await waitFor(() =>
-      expect(requested.filter((url) => url.includes("/highlight?"))).toHaveLength(2),
-    );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    // Blocks are asked for by the render that shows a side's highlighting.
+    await waitFor(() => {
+      expect(cell("LEFT:3").querySelector("b")).not.toBeNull();
+      expect(cell("RIGHT:3").querySelector("b")).not.toBeNull();
     });
+    await act(async () => {});
     expect(blockRequests()).toEqual([]);
     act(() => setShowCurrentBlock(true));
     await blocksIn();
@@ -431,12 +474,24 @@ describe("the scope line's styles", () => {
   const css = readFileSync(join(dirname(__filename), "../styles/diff-canvas.css"), "utf8");
 
   it("are a background, which changes no layout, over the row's own", () => {
-    const at = css.indexOf("table.diff-table td.code[data-code-cell][data-scope-line] {");
+    const at = css.indexOf(
+      "table.diff-table td.code:is([data-code-cell], [data-blank-cell])[data-scope-line] {",
+    );
     expect(at).toBeGreaterThan(-1);
     const rule = css.slice(at, css.indexOf("}", at));
     expect(rule).toMatch(/background-image:[^;]*var\(--text-muted\)[^;]*var\(--row-wash, none\)/);
     expect(rule).toMatch(/background-size:\s*1px 100%,\s*auto;/);
     expect(rule).not.toMatch(/padding|border|margin|width|background:|!important/);
+  });
+
+  it("leave out the draft wash where the row's own colour covers it", () => {
+    for (const selector of [
+      "table.diff-table tr.range-selected td.code,",
+      "tr.symbol-fold-row:not(.range-selected) td.code,",
+    ]) {
+      const from = css.indexOf(selector);
+      expect(css.slice(from, css.indexOf("}", from))).toMatch(/--row-wash: none;/);
+    }
   });
 
   it("mark the brackets in a neutral colour", () => {

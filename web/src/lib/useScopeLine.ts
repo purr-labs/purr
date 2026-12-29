@@ -130,12 +130,6 @@ const focusedSpot = (
   return file === null ? null : { path: file, side, line: Number(line) };
 };
 
-/** Whether rows or a line's HTML changed, and not a card, a form or the line actions in a cell. */
-const changedCode = ({ target }: MutationRecord): boolean => {
-  const cell = target instanceof Element ? target.closest("td") : null;
-  return cell === null || cell.hasAttribute("data-code-cell");
-};
-
 /** Draws the scope line in a pane while its setting is on. Returns what its rows publish to. */
 export const useScopeLine = (
   container: RefObject<HTMLElement | null>,
@@ -154,8 +148,8 @@ export const useScopeLine = (
 
     /** Where the pointer is, while it is over the pane. */
     let pointer: { x: number; y: number } | null = null;
-    /** Where it was when the focused line moved: still there, it is resting, not pointing. */
-    let resting: { x: number; y: number } | null = null;
+    /** The focused line moved after it did: rows passing under it are no pointing. */
+    let resting = false;
     let focused: ScopeSpot | null = null;
     const refocus = (): void => {
       const next = focusedSpot(root, useUi.getState(), focusRef.current);
@@ -166,21 +160,24 @@ export const useScopeLine = (
       )
         return;
       focused = next;
-      resting = pointer;
+      resting = true;
       line.focusOn(next);
     };
     refocusRef.current = refocus;
 
-    const onMove = ({ clientX, clientY }: PointerEvent): void => {
+    const onOver = ({ clientX, clientY, target }: PointerEvent): void => {
+      const moved = clientX !== pointer?.x || clientY !== pointer.y;
       pointer = { x: clientX, y: clientY };
-    };
-    const onOver = (event: PointerEvent): void => {
-      onMove(event);
-      if (event.clientX === resting?.x && event.clientY === resting.y) return;
-      resting = null;
+      if (resting && !moved) return;
+      resting = false;
       // Between lines (a comment, a hunk header) the last one stays pointed at.
-      const spot = event.target instanceof Element ? spotAt(event.target) : null;
+      const spot = target instanceof Element ? spotAt(target) : null;
       if (spot) line.pointAt(spot);
+    };
+    // Only where it is, except for the first move after a rest, which may be within one element.
+    const onMove = (event: PointerEvent): void => {
+      if (resting) onOver(event);
+      else pointer = { x: event.clientX, y: event.clientY };
     };
     const onLeave = (): void => {
       pointer = null;
@@ -197,13 +194,14 @@ export const useScopeLine = (
           pointer && typeof document.elementFromPoint === "function"
             ? document.elementFromPoint(pointer.x, pointer.y)
             : null;
-        line.scrollSettled(under && root.contains(under) ? spotAt(under) : null);
+        const spot = under && root.contains(under) ? spotAt(under) : null;
+        line.scrollSettled(spot);
+        // Moved during a scroll that began with the focused line in charge.
+        if (spot && !resting) line.pointAt(spot);
       });
     };
 
-    const observer = new MutationObserver((records) => {
-      if (records.some(changedCode)) line.repaint();
-    });
+    const observer = new MutationObserver((records) => line.changed(records));
     observer.observe(root, { childList: true, subtree: true });
     const stopBlocks = blocks.onChange(() => {
       refocus();

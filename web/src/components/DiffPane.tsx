@@ -7172,7 +7172,11 @@ const SplitCell = ({
       <>
         {blameGutterOpen && <td className="blame-col empty" data-blame-col="" data-side={side} />}
         <td className={`num empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
-        <td className={`code empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
+        <td
+          data-blank-cell
+          className={`code empty ${side === "LEFT" ? "left" : "right"}`}
+          data-side={side}
+        />
       </>
     );
   }

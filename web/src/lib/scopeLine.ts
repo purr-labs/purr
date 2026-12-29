@@ -25,6 +25,8 @@ export interface ScopeLineController {
   scrollSettled(under: ScopeSpot | null): void;
   /** Rows were mounted or their HTML was replaced: paint the current block on them. */
   repaint(): void;
+  /** The pane's DOM changed: repaints if that touched the shown file's rows or code. */
+  changed(records: readonly MutationRecord[]): void;
   dispose(): void;
 }
 
@@ -42,12 +44,15 @@ const lineOf = (row: Element, side: Side): number | null => {
   return key === null ? null : Number(key.slice(side.length + 1));
 };
 
-/** The row's cell with `side`'s code: a unified row has one for both. */
+/**
+ * The row's cell for `side`'s code: a unified row has one for both, and a split row a blank one
+ * where only the other side has a line.
+ */
 const codeCellOn = (row: Element, side: Side): HTMLElement | null => {
   for (const cell of row.children) {
     if (
       cell instanceof HTMLElement &&
-      cell.hasAttribute("data-code-cell") &&
+      (cell.hasAttribute("data-code-cell") || cell.hasAttribute("data-blank-cell")) &&
       (cell.dataset.side ?? side) === side
     )
       return cell;
@@ -74,16 +79,16 @@ export const spotAt = (element: Element): ScopeSpot | null => {
 };
 
 /**
- * The mounted code cells of the block, with their lines on its side. A unified row that has no line
- * there (a deleted one, for the new side) is in the block when the lines before and after it are.
+ * The block's mounted code cells, its ends' too, with their lines on its side. A row that has no
+ * line there (a deleted one, for the new side) is in the block when it is between its two ends.
  */
 const cellsOf = (
   table: HTMLTableElement,
   side: Side,
-  { start, close }: CodeBlock,
+  { start, openerEnd, close }: CodeBlock,
 ): { cell: HTMLElement; line: number | null }[] => {
   const cells: { cell: HTMLElement; line: number | null }[] = [];
-  const goesOnPast = (line: number): boolean => line >= start.line && line < close;
+  const goesOnPast = (line: number): boolean => line >= openerEnd.line && line < close;
   /** The side's last line so far in this hunk, and the cells waiting for its first. */
   let before: number | null = null;
   let waiting: HTMLElement[] = [];
@@ -133,6 +138,12 @@ const isMatched = (text: Text, cell: Element): boolean => {
   return false;
 };
 
+const sameRange = (a: StaticRange, b: StaticRange | undefined): boolean =>
+  a.startContainer === b?.startContainer &&
+  a.startOffset === b.startOffset &&
+  a.endContainer === b.endContainer &&
+  a.endOffset === b.endOffset;
+
 /** The mark's text in the cell, if the cell shows `text`, the line the mark was found in. */
 const rangeOf = (
   cell: Element,
@@ -172,6 +183,9 @@ const bracketHighlight = (): Highlight | null => {
   return highlight;
 };
 
+const sameSpot = (a: ScopeSpot | null, b: ScopeSpot | null): boolean =>
+  a?.path === b?.path && a?.side === b?.side && a?.line === b?.line;
+
 interface Shown {
   path: string;
   side: Side;
@@ -192,13 +206,15 @@ export const createScopeLine = (
   let last: "pointer" | "focus" = "pointer";
   let scrolling = false;
   let shown: Shown | null = null;
+  /** The table painted last. */
+  let table: HTMLTableElement | null = null;
   let painted = new Map<HTMLElement, string>();
   let ranges: StaticRange[] = [];
 
   const fileTable = (path: string): HTMLTableElement | null =>
     root.querySelector<HTMLTableElement>(`table[data-path="${cssEscape(path)}"]`);
 
-  /** In unified a line on both sides is the new side's, though it was focused in split. */
+  /** In unified a line on both sides is the new side's, though it was picked in split. */
   const asShown = (spot: ScopeSpot): ScopeSpot => {
     if (spot.side === "RIGHT") return spot;
     const row = fileTable(spot.path)?.querySelector(
@@ -209,17 +225,19 @@ export const createScopeLine = (
   };
 
   const find = (): Shown | null => {
-    const spot = last === "pointer" ? (pointer ?? focus) : (focus ?? pointer);
+    const focused = focus && asShown(focus);
+    const spot = last === "pointer" ? (pointer ?? focused) : (focused ?? pointer);
     if (!spot) return null;
-    const { path, side, line } = asShown(spot);
-    const table = tableOf(path, side);
-    const index = table?.scopeAt(line) ?? null;
-    const block = index === null ? undefined : table?.blocks[index];
+    const { path, side, line } = spot;
+    const blocks = tableOf(path, side);
+    const index = blocks?.scopeAt(line) ?? null;
+    const block = index === null ? undefined : blocks?.blocks[index];
     return block ? { path, side, block } : null;
   };
 
   const markBrackets = (next: StaticRange[]): void => {
-    if (ranges.length === 0 && next.length === 0) return;
+    if (next.length === ranges.length && next.every((range, i) => sameRange(range, ranges[i])))
+      return;
     const highlight = bracketHighlight();
     for (const range of ranges) highlight?.delete(range);
     for (const range of next) highlight?.add(range);
@@ -230,15 +248,18 @@ export const createScopeLine = (
     const next = new Map<HTMLElement, string>();
     const brackets: StaticRange[] = [];
     const opener = shown && textOf(shown.path, shown.side, shown.block.start.line);
-    const table = shown && fileTable(shown.path);
+    table = shown && fileTable(shown.path);
     if (shown && table && opener !== null) {
       const { path, side, block } = shown;
       const cells = cellsOf(table, side, block);
       // Unified code comes after a one-column +/- marker, which a leading tab's stop counts too.
       const unified = cells[0] !== undefined && cells[0].cell.dataset.side === undefined;
       const column = String(indentColumns(unified ? ` ${opener}` : opener));
+      // The line is between the ends. Without a closing token, the last line isn't one.
+      const lastLine = block.marks ? block.close - 1 : block.close;
       for (const { cell, line } of cells) {
-        next.set(cell, column);
+        if (line === null || (line > block.openerEnd.line && line <= lastLine))
+          next.set(cell, column);
         for (const mark of block.marks ?? []) {
           if (mark.line !== line) continue;
           const text = textOf(path, side, line);
@@ -269,10 +290,17 @@ export const createScopeLine = (
     paint();
   };
 
+  const repaint = (): void => {
+    // The rows may be another view's now.
+    pointer &&= asShown(pointer);
+    shown = find();
+    paint();
+  };
+
   return {
     pointAt: (spot) => {
       // Rows sliding under a still pointer; where it is after the scroll is what counts.
-      if (scrolling) return;
+      if (scrolling || (last === "pointer" && sameSpot(spot, pointer))) return;
       pointer = spot;
       last = "pointer";
       update();
@@ -290,9 +318,17 @@ export const createScopeLine = (
       pointer = under;
       update();
     },
-    repaint: () => {
-      shown = find();
-      paint();
+    repaint,
+    changed: (records) => {
+      if (!table) return;
+      const inCode = ({ target }: MutationRecord): boolean => {
+        const element = target instanceof Element ? target : target.parentElement;
+        if (element?.closest("table[data-path]") !== table) return false;
+        // Rows, or a line's HTML; not a card, a form or the line actions in a cell.
+        const cell = element.closest("td");
+        return cell === null || cell.hasAttribute("data-code-cell");
+      };
+      if (!root.contains(table) || records.some(inCode)) repaint();
     },
     dispose: () => {
       pointer = null;
