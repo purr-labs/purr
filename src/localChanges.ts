@@ -462,8 +462,11 @@ export const createLocalChanges = ({
     const registration = providers.get(provider);
     if (registration === undefined) return;
     try {
-      await pruneRetiredLocalChanges(provider, registration, (change) =>
-        owners.holds(changeKey(change)),
+      await pruneRetiredLocalChanges(
+        provider,
+        registration,
+        (change) => owners.holds(changeKey(change)),
+        conversations.forget,
       );
     } catch (error) {
       console.error(`purr: ${provider}'s retired changes could not be pruned`, error);
@@ -667,11 +670,11 @@ export const createLocalChanges = ({
     read: async ({ req, id, body, params, session }) =>
       await noteIdRoute(req.method, laneRouteChange(id, session), params, body),
   };
-  /** A local change's conversations: those of this process's ownership of it. */
+  /** A local change's conversations, reached through this process's ownership of it. */
   const conversationOwner = (id: LocalChangeId): ConversationOwner => {
     const ledger = owners.getChange(id);
     return {
-      key: `${changeKey(id)}@${ledger === undefined ? "" : String(ledger.epoch)}`,
+      saved: { change: id.locator, account: null },
       stands: () => ledger !== undefined && owners.getChange(id) === ledger,
       hold: () => () => {},
     };

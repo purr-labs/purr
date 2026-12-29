@@ -2,7 +2,8 @@
 // published record is the only evidence of it: a provider not serving a change now (unavailable,
 // say) never retires it. A retired change keeps only what a lookup of its operations reads: its
 // provider state's receipts and what it replaced (`pruneLocalChangeState`), and its review
-// state's receipts. Its caches and repository, review and provider data go once nothing owns it.
+// state's receipts. Its caches and repository, review and provider data, and what was asked about it,
+// go once nothing owns it.
 // Its directory, receipts and all, goes only once it was retired longer ago than a lookup is
 // answered (`RELEASED_OPERATIONS_MAX_AGE_MS`) and newer retired changes of its name number
 // `RETIRED_KEPT` at least.
@@ -24,13 +25,15 @@ const STALE_STAGING_MS = 10 * 60_000;
 
 /**
  * Prunes every retired change of `provider`'s offered names, newest first, skipping one this
- * process owns (`owned`) or another process holds the lock of. `now` is the time
- * retirements are aged by. Failures are reported and left for the next run.
+ * process owns (`owned`) or another process holds the lock of. `forget` removes what purr keeps of
+ * a change elsewhere, by its locator and under its lock. `now` is the time retirements are aged by.
+ * Failures are reported and left for the next run.
  */
 export const pruneRetiredLocalChanges = async (
   provider: string,
   registration: LocalProviderRegistration,
   owned: (change: LocalChangeAddress) => boolean,
+  forget: (locator: string) => void,
   now: () => number = Date.now,
 ): Promise<void> => {
   const names = new Set(((await registration.offers?.()) ?? []).map((offer) => offer.name));
@@ -43,7 +46,8 @@ export const pruneRetiredLocalChanges = async (
       if (owned({ kind: "local", provider, locator, name, number })) continue;
       const answered = at === undefined || now() - at < RELEASED_OPERATIONS_MAX_AGE_MS;
       try {
-        await pruneRetired(provider, name, number, index >= RETIRED_KEPT && !answered);
+        const whole = index >= RETIRED_KEPT && !answered;
+        await pruneRetired(provider, name, number, whole, () => forget(locator));
       } catch (error) {
         console.error(`purr: ${locator} could not be pruned`, error);
       }
@@ -61,6 +65,7 @@ const pruneRetired = async (
   name: string,
   number: number,
   whole: boolean,
+  forget: () => void,
 ): Promise<void> => {
   const files = localChangeFiles(provider, name, number);
   // Never opened here (replaced before anything acquired it): nothing of it to prune.
@@ -68,6 +73,7 @@ const pruneRetired = async (
   const lock = await tryLock(files.lock);
   if (lock === null) return;
   try {
+    forget();
     rmSync(localChangeCachesDir(provider, name, number), {
       recursive: true,
       force: true,

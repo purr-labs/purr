@@ -575,9 +575,15 @@ purr's address, so AI works only on a page opened by the app, by `purr` itself,
 or from the link it prints in the terminal. A page opened at the bare address
 does everything else.
 
-Conversations are kept in memory: they end when purr quits. After a push, one
-about the earlier version says so. It still answers questions about it, for as
-long as git keeps that version in purr's copy of the repository.
+Conversations are saved on your computer, in `ai/conversations/` under the folder
+described in [State](#state), so they are there after a restart. purr deletes them
+a week after the pull request was last open in one of its tabs, and it keeps the
+latest 100 of each pull request. Closing the pull request in every window stops
+an answer that is still being written.
+
+After a push, a conversation about the earlier version says so. It still answers
+questions about it, for as long as git keeps that version in purr's copy of the
+repository.
 
 ## State
 

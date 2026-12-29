@@ -304,6 +304,7 @@ import {
   kindNeedsAccount,
   GITHUB_PROVIDER_NAME,
   type GitHubChangeId,
+  locatorOf,
 } from "./providers/dispatch.ts";
 import {
   providerCapabilities,
@@ -5244,9 +5245,9 @@ export const createEngine = async (
     },
   };
 
-  /** A PR's conversations: those of its binding as it stands, `live`. */
+  /** A PR's conversations: those its account had, reached through its binding as it stands, `live`. */
   const prConversationOwner = (ref: PrRef, live: BindingIncarnation): ConversationOwner => ({
-    key: `${changeKey(changeOnHost(ref))}@${live.incarnation}`,
+    saved: { change: locatorOf(changeOnHost(ref)), account: live.identity.userId },
     stands: () => bindings.incarnationOf(ref)?.incarnation === live.incarnation,
     hold: () => bindings.hold(ref),
   });

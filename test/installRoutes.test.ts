@@ -149,6 +149,7 @@ const install = (t: TestContext, { hosts = { [DOTCOM]: {}, [GHE]: {} }, deps }: 
     },
     events: { isClosed: false, handleConnection: () => {} },
     storage: undefined,
+    openChanges: { listed: async () => {} },
     mermaidFrame: async () => null,
     shell: undefined,
     onThemeChange: undefined,

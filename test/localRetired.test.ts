@@ -5,6 +5,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createSavedConversations } from "../src/ai/saved.ts";
 import { RELEASED_OPERATIONS_MAX_AGE_MS, runAsOperation } from "../src/operations.ts";
 import type { LocalProviderRegistration } from "../src/providers/dispatch.ts";
 import {
@@ -24,6 +25,7 @@ import { loadFile, saveFile } from "../src/state.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { LOCAL_TEST_COLUMN } from "./helpers/localProvider.ts";
 import { withEnv } from "./helpers/env.ts";
+import { conversationOf } from "./helpers/savedConversation.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const PROVIDER = "testlocal";
@@ -103,12 +105,20 @@ void test("a retired change nothing owns keeps only its receipts; one this proce
   await publishLocalChange(PROVIDER, NAME, null, { number: 1, op: "op-a" });
   await publishLocalChange(PROVIDER, NAME, null, { number: 2, op: "op-b" });
   await opened(4, "op-4");
-  const owned = `${PROVIDER}:local:${NAME}#2`;
+  const [first, owned, active] = [1, 2, 4].map((n) => `${PROVIDER}:local:${NAME}#${String(n)}`);
+  assert.ok(first && owned && active);
+  const saved = createSavedConversations({ exclusively: async () => false, setDown: () => true });
+  const ask = (change: string): void => saved.write({ change, account: null }, conversationOf(1));
+  for (const change of [first, owned, active]) ask(change);
+  const asked = (change: string) => saved.list({ change, account: null }).length;
   await pruneRetiredLocalChanges(
     PROVIDER,
     offering(() => 4),
     ({ locator }) => locator === owned,
+    saved.removeChange,
   );
+  // A retired local change takes its conversations with it.
+  assert.deepEqual([first, owned, active].map(asked), [0, 1, 1]);
 
   assert.equal(existsSync(localChangeCachesDir(PROVIDER, NAME, 1)), false);
   const review = loadFile(localChangeFiles(PROVIDER, NAME, 1).state);
@@ -140,6 +150,7 @@ void test("a retired change's directory goes only once its lookups are no longer
     PROVIDER,
     offering(() => active),
     () => false,
+    () => {},
     () => at,
   );
   assert.ok(existsSync(dir), "a lookup of it is still answered");
@@ -149,6 +160,7 @@ void test("a retired change's directory goes only once its lookups are no longer
     PROVIDER,
     offering(() => active),
     () => false,
+    () => {},
     later,
   );
   assert.equal(existsSync(dir), false);
@@ -171,6 +183,7 @@ void test("pruning removes what a stopped publication staged long ago, and leave
     PROVIDER,
     offering(() => 1),
     () => false,
+    () => {},
   );
   assert.equal(existsSync(stale), false);
   assert.ok(existsSync(fresh));

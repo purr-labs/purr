@@ -627,25 +627,42 @@ const evictSessions = (state: StoredUiState): void => {
  * wants, and evicting it would silently lose that tab's file and split layout the
  * moment they clicked on it.
  */
-const openPrKeys = (state: StoredUiState): Set<string> => {
-  const open = new Set<string>();
-  for (const session of Object.values(state.sessions)) {
-    if (!Array.isArray(session.tabs)) continue;
-    for (const tab of session.tabs) {
-      if (isRecord(tab) && typeof tab.locator === "string") open.add(tab.locator);
-    }
+export const openLocators = (state: Pick<StoredUiState, "sessions">): Set<string> =>
+  new Set(Object.values(state.sessions).flatMap(tabLocators));
+
+/** The PRs in the tabs of one session, or of a patch to it. */
+export const tabLocators = ({ tabs }: UiBucket): string[] =>
+  Array.isArray(tabs)
+    ? tabs.flatMap((tab: unknown) =>
+        isRecord(tab) && typeof tab.locator === "string" ? [tab.locator] : [],
+      )
+    : [];
+
+/**
+ * `openLocators` of what is on disk now; null when that cannot be told. `load` answers an empty
+ * store then, which would say that nothing is open.
+ */
+export const readOpenLocators = (): ReadonlySet<string> | null => {
+  try {
+    const stored: unknown = JSON.parse(readFileSync(uiStateFile(), "utf8"));
+    if (!isRecord(stored) || !isRecord(stored.sessions)) return null;
+    return openLocators({ sessions: asBucketMap(stored.sessions) });
+  } catch (error) {
+    if (!isErrnoException(error) || error.code !== "ENOENT") return null;
+    // A file that is still to be imported has them, but not by these names.
+    const isImported = [v1UiStateFile(), legacyUiStateFile()].every((path) => !existsSync(path));
+    return isImported ? new Set() : null;
   }
-  return open;
 };
 
 /**
  * Drops the least-recently-written PR buckets past `MAX_PR_ENTRIES`. A bucket
  * with no `touched` entry (written by an older purr, or hand-added) sorts
  * oldest — it is the least evidence of recent use there is. Buckets belonging to
- * an OPEN tab are never candidates, however old (see `openPrKeys`).
+ * an OPEN tab are never candidates, however old (see `openLocators`).
  */
 const evict = (state: StoredUiState): void => {
-  const pinned = openPrKeys(state);
+  const pinned = openLocators(state);
   const keys = Object.keys(state.prs);
   if (keys.length <= MAX_PR_ENTRIES) return;
   const stale = keys

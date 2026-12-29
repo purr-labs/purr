@@ -3,7 +3,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { changeKey, changeName, githubChangeRef } from "../src/providers/dispatch.ts";
+import {
+  changeKey,
+  changeName,
+  githubChangeRef,
+  locatorOf,
+  locatorOfKey,
+} from "../src/providers/dispatch.ts";
 import { isLocalProviderName } from "../src/providers/localLocator.ts";
 import { nextChecksRevision, nextReviewRevision } from "../src/processStamps.ts";
 import { testChangeId } from "./helpers/localProvider.ts";
@@ -31,6 +37,17 @@ void test("a change numbered 0 still has a key", () => {
 void test("a local change's key is its locator, and no local provider may be registered as github", async () => {
   assert.equal(changeKey(await testChangeId("smoke", 1)), "testlocal:local:smoke#1");
   assert.equal(isLocalProviderName("github"), false);
+});
+
+void test("a key tells its change's locator, or that it has none", async () => {
+  for (const change of [
+    githubChangeRef("github.com", REF),
+    githubChangeRef("GHE.example:8443", REF),
+    await testChangeId("smoke", 1),
+  ]) {
+    assert.equal(locatorOfKey(changeKey(change)), locatorOf(change));
+  }
+  assert.equal(locatorOfKey(changeKey(githubChangeRef("github.com", { ...REF, number: 0 }))), null);
 });
 
 void test("a message names a change without its host", async () => {

@@ -37,6 +37,9 @@
   "POST ai/conversations": {
     "scopedRead": true
   },
+  "DELETE ai/conversations": {
+    "scopedRead": true
+  },
   "POST ai/places": {
     "scopedRead": true
   },
@@ -44,6 +47,9 @@
     "scopedRead": true
   },
   "DELETE ai/conversations/:id": {
+    "scopedRead": true
+  },
+  "POST ai/conversations/:id/seen": {
     "scopedRead": true
   },
   "POST ai/conversations/:id/turns": {

@@ -11,6 +11,8 @@ import type {
   ProviderEvent,
   ProviderTurn,
 } from "../../src/ai/providers/provider.ts";
+import type { Said } from "../../src/ai/providers/retold.ts";
+import { createSavedConversations } from "../../src/ai/saved.ts";
 import type { AiSettings } from "../../src/ai/settings.ts";
 import type { Tool, ToolAnswer } from "../../src/ai/tools/tool.ts";
 import {
@@ -30,7 +32,7 @@ export type Script = (turn: ScriptedTurn) => AsyncIterable<ProviderEvent>;
 export interface FakeAi {
   provider: AiProvider;
   /** What each conversation was opened with. */
-  opened: { instructions: string; tools: readonly Tool[] }[];
+  opened: { instructions: string; tools: readonly Tool[]; said?: readonly Said[] }[];
   /** What the model was asked, turn by turn. */
   prompts: string[];
   closed: number;
@@ -116,7 +118,7 @@ const place = z.strictObject({
   to: z.int(),
 });
 
-type FeatureOptions = Partial<Pick<Feature, "limits" | "unwatched">>;
+type FeatureOptions = Partial<Pick<Feature, "limits" | "tools" | "unwatched">>;
 
 /** Asks about one line, and may ask about another one later. */
 export const lineFeature = (options: FeatureOptions = {}): Feature =>
@@ -159,7 +161,16 @@ export const outlineFeature = (options: FeatureOptions = {}): Feature =>
   });
 
 /** The conversations of a server that offers no AI. */
-export const noConversations = (): ChangeConversations =>
-  createChangeConversations(
-    createAiConversations({ features: [], answerer: () => null, provider: async () => null }),
+export const noConversations = (): ChangeConversations => {
+  const saved = createSavedConversations({ exclusively: async () => false, setDown: () => true });
+  return createChangeConversations(
+    createAiConversations({
+      features: [],
+      answerer: () => null,
+      provider: async () => null,
+      whyNot: () => "AI is not set up.",
+      saved,
+    }),
+    saved,
   );
+};

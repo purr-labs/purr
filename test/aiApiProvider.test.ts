@@ -11,6 +11,7 @@ import {
   type ProviderEvent,
   type ProviderSession,
 } from "../src/ai/providers/provider.ts";
+import type { Said } from "../src/ai/providers/retold.ts";
 import { answered, refused, type Tool, type ToolAnswer } from "../src/ai/tools/tool.ts";
 import { aborted } from "./helpers/fakeAi.ts";
 import { withEnv } from "./helpers/env.ts";
@@ -59,6 +60,7 @@ const open = (
     model?: string;
     effort?: AiApiEffort;
     stands?: () => boolean;
+    said?: readonly Said[];
   } = {},
 ): { session: ProviderSession; requests: FakeRequest[] } => {
   const api = fakeModelApi(vendor, rounds);
@@ -72,8 +74,13 @@ const open = (
     fetch: options.fetch ?? api.fetch,
   });
   const tool = options.tool ?? readTool(async (input) => answered(JSON.stringify(input)));
+  const { said } = options;
   return {
-    session: provider.open({ instructions: "Explain code.", tools: [tool] }),
+    session: provider.open({
+      instructions: "Explain code.",
+      tools: [tool],
+      ...(said === undefined ? {} : { said }),
+    }),
     requests: api.requests,
   };
 };
@@ -139,6 +146,17 @@ for (const vendor of ["anthropic", "openai"] as const) {
         outputTokens: 20,
       });
       assert.equal(requests.length, 2);
+    });
+
+    void it("goes on from what was said in another session, told once", async () => {
+      const said = [{ prompt: "Why?", answer: "Because." }];
+      const { session, requests } = open(vendor, [{ text: "Yes." }, { text: "Now." }], { said });
+      await ask(session, "Sure?");
+      await ask(session, "And now?");
+      const all = JSON.stringify(historyOf(vendor, requests[1]));
+      assert.match(all, /The conversation so far:.*Why\?.*Because\..*The question now:.*Sure\?/);
+      assert.equal(all.split("The conversation so far:").length, 2);
+      assert.match(all, /Yes\..*And now\?/);
     });
 
     void it("asks for the effort chosen, and says what it answers with", async () => {

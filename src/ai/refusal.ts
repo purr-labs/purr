@@ -11,6 +11,11 @@ const REFUSALS: Readonly<Record<AiRefusalCode, { status: number; message: string
   "ai-view-changed": { status: 409, message: "The change moved on; look at it again and retry" },
   "ai-conversation-gone": { status: 404, message: "This conversation has ended" },
   "ai-conversation-over": { status: 409, message: "This conversation takes no more replies" },
+  "ai-version-gone": {
+    status: 409,
+    message:
+      "This version of the code is no longer in purr's copy of the repository, so the conversation ended.",
+  },
   "ai-turn-running": { status: 409, message: "The last question is still being answered" },
   "ai-turn-limit": { status: 409, message: "This conversation is as long as it can get" },
   "ai-lines-moved": {
@@ -34,8 +39,9 @@ const REFUSALS: Readonly<Record<AiRefusalCode, { status: number; message: string
 export class AiRefusedError extends Error {
   readonly code: AiRefusalCode;
   readonly status: number;
-  constructor(code: AiRefusalCode) {
-    super(REFUSALS[code].message);
+  /** `message`: words of its own, where the reason is known better than its code says. */
+  constructor(code: AiRefusalCode, message: string = REFUSALS[code].message) {
+    super(message);
     this.name = "AiRefusedError";
     this.code = code;
     this.status = REFUSALS[code].status;

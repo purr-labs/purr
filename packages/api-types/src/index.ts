@@ -4907,6 +4907,7 @@ export type PurrEventName =
   | "whitespace-mode"
   | "snapshot-changed"
   | "pr-acting"
+  | "ai-changed"
   | "auth-changed";
 
 /** Payload of `formatting-updated`: which file's formatting-only classification settled. */
@@ -5247,6 +5248,20 @@ export const prActingEventSchema: z.ZodType<PrActingEvent> = z.object({
 
 // oxlint-disable-next-line @typescript-eslint/no-unused-vars
 type _CheckPrActingEvent = _AssertEqual<PrActingEvent, z.infer<typeof prActingEventSchema>>;
+
+/**
+ * Payload of `ai-changed`: a turn started or ended in one of a change's conversations, or one was
+ * deleted or seen. Clients showing them read them again.
+ */
+export interface AiChangedEvent {
+  /** The change's locator (`PrRefPayload.locator`); compare with `===`. */
+  locator: string;
+}
+
+export const aiChangedEventSchema: z.ZodType<AiChangedEvent> = z.object({ locator: z.string() });
+
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckAiChangedEvent = _AssertEqual<AiChangedEvent, z.infer<typeof aiChangedEventSchema>>;
 
 /** The GET /api/pr/:owner/:repo/:number/moves response. */
 export interface MovesResponse {
@@ -5710,9 +5725,9 @@ export interface AiPlace {
 
 /**
  * How a turn ended: the model finished, the reader stopped it, nobody was watching, it reached
- * a limit, or it failed.
+ * a limit, it failed, or purr itself ended.
  */
-export type AiOutcome = "done" | "stopped" | "unwatched" | "limit" | "failed";
+export type AiOutcome = "done" | "stopped" | "unwatched" | "limit" | "failed" | "cut";
 
 /**
  * One NDJSON record of a turn's stream. `seq` rises within the turn, and `?after=` follows on
@@ -5764,6 +5779,14 @@ export interface AiConversationSummary extends AiView {
   subject: unknown;
   /** Who answers: as its last turn has it. */
   answeredBy: AiAnsweredBy;
+  /** What it began with; null when the reader only gave lines, and the feature asked. */
+  question: string | null;
+  /** How its last turn ended; null while that runs. */
+  last: AiOutcome | null;
+  /** Whether that ended since the reader last saw it (`POST ai/conversations/:id/seen`). */
+  isNew: boolean;
+  /** When it was last asked something. */
+  usedAt: number;
   /** Why it takes no more replies, for the reader; null while it does. */
   over: string | null;
   /** The turn in progress, if any. */
@@ -5783,10 +5806,12 @@ export interface AiConversation extends Omit<AiConversationSummary, "running"> {
 /** `POST ai/conversations?snapshot=`. */
 export interface AiStartBody {
   /**
-   * The page's id for this start: repeating it answers the same turn, never a second one. Once
-   * the conversation is gone it is refused (`ai-conversation-gone`), for as long as the server
-   * remembers it: past its latest 1000 such starts, and across a restart, it is a new start. An id
-   * that began nothing, since the same question was being answered already, counts among those
+   * The page's id for this start: repeating it answers the same turn, never a second one, for as
+   * long as the conversation is kept, also across a restart. When it cannot be told whether it is
+   * one of those, the request fails and nothing is asked. Once the conversation is deleted it is
+   * refused (`ai-conversation-gone`), for as long as this server remembers it: past its latest 1000
+   * such starts, and across a restart, it is a new start. Of the ids that began nothing, since the
+   * same question was being answered already, a turn keeps the first 20; more count among those
    * 1000 even while that conversation is there.
    */
   start: string;
@@ -5865,6 +5890,19 @@ export interface AiReplyBody {
   text: string;
   /** What else of the change it is about, in the shape of the feature's own subject. */
   subject?: unknown;
+}
+
+/** `POST ai/conversations/:id/seen`: the reader saw how `turn` ended. */
+export interface AiSeenBody {
+  turn: string;
+}
+
+/** `DELETE /api/ai/conversations`: every saved question is gone, but those of so many changes. */
+export interface AiDeletedPayload {
+  /** Changes open in another purr, which has their files, or in which something is being asked. */
+  left: number;
+  /** Changes whose folder does not say which one it is, until that is opened again. */
+  unread: number;
 }
 
 export interface AiStarted {
@@ -6056,6 +6094,7 @@ export type AiRefusalCode =
   | "ai-conversation-gone"
   /** It takes no more replies (`AiConversationSummary.over`). */
   | "ai-conversation-over"
+  | "ai-version-gone"
   | "ai-turn-running"
   | "ai-turn-limit"
   /** The lines asked about are not in this version of the change as they were. */

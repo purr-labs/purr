@@ -2,22 +2,17 @@
 // server, is paid for once however often it is asked for, and is followed by any number of pages
 // without one of them losing or repeating a record.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { AiAnswerer, AiProviderId, AiRefusalCode, AiTurnRecord } from "@purr/api-types";
 import { z } from "zod";
 
 import {
   createAiConversations,
-  type AiConversations,
-  type ConversationOwner,
   type ReplyRequest,
   type StartRequest,
 } from "../src/ai/conversations.ts";
-import { defineFeature, type Feature, type FeatureContext } from "../src/ai/features/feature.ts";
+import { defineFeature, type Feature } from "../src/ai/features/feature.ts";
 import { ProviderError, type ProviderEvent } from "../src/ai/providers/provider.ts";
 import { AiRefusedError } from "../src/ai/refusal.ts";
 import { BadRequest } from "../src/scope.ts";
@@ -25,153 +20,23 @@ import type { RepoSides } from "../src/ai/tools/repo.ts";
 import { SHUTDOWN_GRACE_MS } from "../src/launch.ts";
 import { answered, defineTool, type Tool, type ToolAnswer } from "../src/ai/tools/tool.ts";
 import {
-  aborted,
-  lineFeature,
-  fakeAi,
-  outlineFeature,
-  says,
-  type FakeAi,
-  type Script,
-} from "./helpers/fakeAi.ts";
-import { builderGit } from "./helpers/fixtureGit.ts";
-import { tmpDir } from "./helpers/tmp.ts";
-
-/** A repository of two commits: `src/a.ts` has two lines before the change and three after. */
-const repository = (t: TestContext) => {
-  const dir = tmpDir(t, "purr-ai-conversations-");
-  builderGit("init", "-q", "-b", "main", dir);
-  mkdirSync(join(dir, "src"));
-  const commit = (content: string): string => {
-    writeFileSync(join(dir, "src/a.ts"), content);
-    builderGit("-C", dir, "add", "-A");
-    builderGit("-C", dir, "commit", "-qm", "change");
-    return builderGit("-C", dir, "rev-parse", "HEAD");
-  };
-  const before = commit("one\ntwo\n");
-  return { dir, before, after: commit("one\n2\nthree\n") };
-};
-
-/** A change's owner a test can take the conversation away from. */
-const ownerOf = (key = "octo/smoke#1") => {
-  const owner = {
-    key,
-    standing: true as boolean,
-    held: 0,
-    stands: (): boolean => owner.standing,
-    hold: () => {
-      owner.held += 1;
-      return () => {
-        owner.held -= 1;
-      };
-    },
-  } satisfies ConversationOwner & { standing: boolean; held: number };
-  return owner;
-};
-
-/** A provider with settings of its own. */
-const by = (provider: AiProviderId, model: string | null = null): AiAnswerer => ({
-  provider,
-  model,
-  effort: null,
-});
-
-let starts = 0;
-/** A start id no other call used. */
-const newStart = (): string => `start-${String(++starts).padStart(8, "0")}`;
-
-/** For places that are of the conversation's own versions. */
-const follow: FeatureContext["follow"] = async (places) => [...places];
-
-const world = (
-  t: TestContext,
-  scripts: Script[],
-  options: {
-    features?: Feature[];
-    ceilings?: Parameters<typeof createAiConversations>[0]["ceilings"];
-    /** Who can be asked besides `custom`, which plays `scripts` and is the main choice. */
-    others?: Partial<Record<AiProviderId, FakeAi>>;
-  } = {},
-) => {
-  const repo = repository(t);
-  const ai = fakeAi(...scripts);
-  const asked: Partial<Record<AiProviderId, FakeAi>> = { ...options.others, custom: ai };
-  let main = by("custom");
-  const conversations = createAiConversations({
-    features: options.features ?? [lineFeature(), outlineFeature()],
-    answerer: () => main,
-    provider: async ({ provider }) => asked[provider]?.provider ?? null,
-    ...(options.ceilings ? { ceilings: options.ceilings } : {}),
-  });
-  t.after(() => conversations.close());
-  const owner = ownerOf();
-  const request = (changes: Partial<StartRequest> = {}): StartRequest => ({
-    owner,
-    start: newStart(),
-    feature: "line",
-    subject: { path: "src/a.ts", line: 2 },
-    // Its own: the same question of the same view would join the one being answered.
-    view: { snapshotId: `snapshot-${String(starts)}`, resolution: "resolution", scope: null },
-    prepare: async () => ({ repo, title: "Two is 2", description: "", follow }),
-    ...changes,
-  });
-  const choose = (answerer: AiAnswerer): void => {
-    main = answerer;
-  };
-  return { ai, choose, conversations, owner, repo, request };
-};
-
-/** Follows a turn, collecting what it is told. */
-const watch = (
-  conversations: AiConversations,
-  owner: ConversationOwner,
-  { conversation, turn }: { conversation: string; turn: string },
-  after = 0,
-) => {
-  const records: AiTurnRecord[] = [];
-  const ended = Promise.withResolvers<"end" | "cut">();
-  const leave = conversations.follow(owner, conversation, turn, after, {
-    record: (record) => {
-      records.push(record);
-      if (record.kind === "end") ended.resolve("end");
-    },
-    cut: () => ended.resolve("cut"),
-  });
-  return { records, ended: ended.promise, leave };
-};
-
-const kinds = (records: readonly AiTurnRecord[]): string[] => records.map(({ kind }) => kind);
-
-/** What was said in `records`. */
-const text = (records: readonly AiTurnRecord[]): string =>
-  records.map((record) => (record.kind === "text" ? record.text : "")).join("");
-
-const outcomeOf = (records: readonly AiTurnRecord[]): string | undefined => {
-  const last = records.at(-1);
-  return last?.kind === "end" ? last.outcome : undefined;
-};
-
-const refusal = (code: AiRefusalCode) => (error: unknown) =>
-  error instanceof AiRefusedError && error.code === code;
-
-/** Resolves once `done` holds. */
-const until = async (done: () => boolean, what: string): Promise<void> => {
-  for (let waited = 0; !done(); waited += 5) {
-    assert.ok(waited < 5000, `never happened: ${what}`);
-    await sleep(5);
-  }
-};
-
-const hello: Script = async function* () {
-  yield says("Hel");
-  yield says("lo.");
-};
-
-/** Says "Hello", then nothing until it is stopped. */
-const talksUntilStopped: Script = async function* ({ signal }) {
-  yield says("Hello");
-  await aborted(signal);
-  yield says(" too late");
-};
+  ownerOf,
+  by,
+  newStart,
+  follow,
+  closing,
+  world,
+  inMemory,
+  watch,
+  kinds,
+  text,
+  outcomeOf,
+  refusal,
+  until,
+  hello,
+  talksUntilStopped,
+} from "./helpers/aiWorld.ts";
+import { aborted, fakeAi, lineFeature, says, type Script } from "./helpers/fakeAi.ts";
 
 void test("a turn is asked once and every record is numbered", async (t) => {
   const { ai, conversations, owner, request } = world(t, [hello]);
@@ -369,7 +234,7 @@ void test("a turn keeps who answered it, with the names it had then", async (t) 
   const small = { model: "s-1", modelName: "Small", effort: "low", effortName: "Low" };
   const large = { model: "l-1", modelName: "Large", effort: null, effortName: null };
   const more = Promise.withResolvers<void>();
-  const { ai, conversations, owner, request } = world(t, [
+  const { ai, askMore, conversations, owner, request } = world(t, [
     async function* () {
       // It says which only once it has started.
       ai.answering = small;
@@ -388,10 +253,7 @@ void test("a turn keeps who answered it, with the names it had then", async (t) 
   assert.deepEqual(read().turns[0]?.answeredBy, { ...BY_FAKE, ...small });
   more.resolve();
   await watch(conversations, owner, started).ended;
-  const reply = await conversations.reply(owner, started.conversation, {
-    start: newStart(),
-    text: "?",
-  });
+  const reply = await askMore(started.conversation, { text: "?" });
   await watch(conversations, owner, reply).ended;
   assert.deepEqual(
     read().turns.map(({ answeredBy }) => answeredBy),
@@ -453,30 +315,33 @@ void test("the ids that only joined a conversation are remembered up to a limit"
   const { view } = request();
   const paid = request({ view });
   const first = await conversations.start(paid);
-  const joins = [request({ view }), request({ view }), request({ view })];
+  const joins = Array.from({ length: 23 }, () => request({ view }));
   for (const again of joins) await conversations.start(again);
   conversations.stop(paid.owner, first.conversation, first.turn);
-  // The latest, and the one that was paid for, still name it.
-  for (const known of [joins[2]!, joins[1]!, paid]) {
+  // The latest, those its file has room for, and the one that was paid for, still name it.
+  for (const known of [joins[22]!, joins[21]!, joins[0]!, joins[19]!, paid]) {
     assert.deepEqual(await conversations.start(known), first);
   }
-  const forgotten = await conversations.start(joins[0]!);
+  const forgotten = await conversations.start(joins[20]!);
   assert.notEqual(forgotten.conversation, first.conversation);
 });
 
-void test("a start whose conversation is gone is refused, never paid for again", async (t) => {
+void test("a start whose conversation left memory is that one; whose is deleted, refused", async (t) => {
   const { ai, conversations, owner, request } = world(t, [hello], {
     ceilings: { conversations: 1 },
   });
   const evicted = request();
-  await watch(conversations, owner, await conversations.start(evicted)).ended;
+  const first = await conversations.start(evicted);
+  await watch(conversations, owner, first).ended;
   const removed = request();
   const second = await conversations.start(removed);
   await watch(conversations, owner, second).ended;
+  assert.deepEqual(inMemory(conversations, owner), [second.conversation]);
   conversations.remove(owner, second.conversation);
-  for (const asked of [evicted, removed]) {
-    await assert.rejects(conversations.start(asked), refusal("ai-conversation-gone"));
-  }
+  assert.deepEqual(await conversations.start(evicted), first);
+  await assert.rejects(conversations.start(removed), refusal("ai-conversation-gone"));
+  conversations.remove(owner, first.conversation);
+  await assert.rejects(conversations.start(evicted), refusal("ai-conversation-gone"));
   assert.equal(ai.prompts.length, 2);
 });
 
@@ -526,20 +391,27 @@ for (const fails of [false, true]) {
       Array.from({ length: 3 }, () => (fails ? "rejected" : "fulfilled")),
     );
     if (first?.status === "fulfilled") await watch(conversations, owner, first.value).ended;
-    // From here on it is one of those that joined, of which only the latest is remembered.
+    // The other's file has it.
+    if (!fails) {
+      await assert.rejects(conversations.start(reused), refusal("ai-start-reused"));
+      assert.equal(ai.prompts.length, 1);
+      return;
+    }
     const paid = await conversations.start(reused);
     assert.deepEqual(await conversations.start(reused), paid);
-    assert.equal(ai.prompts.length, fails ? 1 : 2);
+    assert.equal(ai.prompts.length, 1);
   });
 }
 
-void test("an id that joined an answer under way is free only once that is settled", async (t) => {
+void test("an id that joined an answer and was forgotten begins one thing, once", async (t) => {
   const { ai, conversations, request } = world(t, [talksUntilStopped], { ceilings: { starts: 1 } });
   const { view } = request();
   await conversations.start(request({ view }));
+  // As many as its file has room for.
+  for (let n = 0; n < 20; n++) await conversations.start(request({ view }));
   const ready = Promise.withResolvers<void>();
   const joins = [request({ view }), request({ view })];
-  const joining = joins.map((one) => conversations.start(one));
+  await Promise.all(joins.map((one) => conversations.start(one)));
   // The first of them is forgotten for the second by now. Its id begins something else.
   const other = request({ ...joins[0]!, subject: { path: "src/a.ts", line: 1 } });
   const { prepare } = other;
@@ -548,7 +420,6 @@ void test("an id that joined an answer under way is free only once that is settl
     return await prepare(signal);
   };
   const first = conversations.start(other);
-  await Promise.all(joining);
   const again = conversations.start(other);
   ready.resolve();
   assert.deepEqual(await again, await first);
@@ -593,7 +464,7 @@ void test("nothing is sent once the owner went while the start was prepared", as
 });
 
 void test("what a start names is checked before anything is prepared", async (t) => {
-  const { conversations, request } = world(t, [hello]);
+  const { conversations, files, request } = world(t, [hello]);
   const prepare = () => assert.fail("prepared");
   await assert.rejects(
     conversations.start(request({ feature: "nope", prepare })),
@@ -607,34 +478,27 @@ void test("what a start names is checked before anything is prepared", async (t)
     features: [lineFeature()],
     answerer: () => null,
     provider: async () => null,
+    whyNot: () => null,
+    saved: files,
   });
-  t.after(() => none.close());
+  closing(t, none);
   await assert.rejects(none.start(request({ prepare })), refusal("ai-not-set-up"));
 });
 
 void test("a reply continues the conversation, one turn at a time", async (t) => {
-  const { ai, conversations, owner, request } = world(t, [talksUntilStopped, hello]);
+  const { ai, askMore, conversations, owner, request } = world(t, [talksUntilStopped, hello]);
   const first = await conversations.start(request());
   const { conversation } = first;
   const start = newStart();
-  await assert.rejects(
-    conversations.reply(owner, conversation, { start, text: "And?" }),
-    refusal("ai-turn-running"),
-  );
+  await assert.rejects(askMore(conversation, { start, text: "And?" }), refusal("ai-turn-running"));
   const watched = watch(conversations, owner, first);
   conversations.stop(owner, conversation, first.turn);
   // Stopping: the model has not let go yet, so its place is still taken.
-  await assert.rejects(
-    conversations.reply(owner, conversation, { start, text: "And?" }),
-    refusal("ai-turn-running"),
-  );
+  await assert.rejects(askMore(conversation, { start, text: "And?" }), refusal("ai-turn-running"));
   await watched.ended;
-  const second = await conversations.reply(owner, conversation, { start, text: "And?" });
-  assert.deepEqual(await conversations.reply(owner, conversation, { start, text: "And?" }), second);
-  await assert.rejects(
-    conversations.reply(owner, conversation, { start, text: "Other" }),
-    refusal("ai-start-reused"),
-  );
+  const second = await askMore(conversation, { start, text: "And?" });
+  assert.deepEqual(await askMore(conversation, { start, text: "And?" }), second);
+  await assert.rejects(askMore(conversation, { start, text: "Other" }), refusal("ai-start-reused"));
   assert.notEqual(second.turn, first.turn);
   await watch(conversations, owner, second).ended;
   assert.deepEqual(ai.prompts, ["What does src/a.ts:2 do?", "And?"]);
@@ -650,7 +514,7 @@ void test("a reply continues the conversation, one turn at a time", async (t) =>
 });
 
 /** A question that brings line `line` to a conversation, which finds it where it was. */
-const about = (line: number, changes: Partial<ReplyRequest> = {}): ReplyRequest => ({
+const about = (line: number, changes: Partial<ReplyRequest> = {}): Omit<ReplyRequest, "open"> => ({
   start: newStart(),
   text: "And?",
   more: { subject: { path: "src/a.ts", line }, follow },
@@ -679,8 +543,8 @@ const answeredOnce = async (t: TestContext, ...scripts: Script[]) => {
   const first = await all.conversations.start(all.request());
   await watch(all.conversations, all.owner, first).ended;
   const { conversation } = first;
-  const reply = (asked: ReplyRequest) => all.conversations.reply(all.owner, conversation, asked);
-  return { ...all, first, conversation, reply };
+  const reply = (asked: Partial<ReplyRequest>) => all.askMore(conversation, asked);
+  return { all, ...all, first, conversation, reply };
 };
 
 void test("a follow-up may bring more of the change to talk about", async (t) => {
@@ -768,12 +632,11 @@ void test("a follow-up whose lines cannot be read takes no place, and may be sen
 });
 
 void test("a feature without follow-up lines takes the question alone", async (t) => {
-  const { conversations, owner, request } = world(t, [hello]);
+  const { askMore, conversations, owner, request } = world(t, [hello]);
   const subject = { depth: "short" };
   const first = await conversations.start(request({ feature: "outline", subject }));
   await watch(conversations, owner, first).ended;
-  const reply = (changes: Partial<ReplyRequest>) =>
-    conversations.reply(owner, first.conversation, { start: newStart(), text: "?", ...changes });
+  const reply = (changes: Partial<ReplyRequest>) => askMore(first.conversation, changes);
   await assert.rejects(reply({ more: { subject, follow } }), BadRequest);
   await reply({});
 });
@@ -819,7 +682,7 @@ for (const [what, end] of Object.entries({
 }
 
 void test("a start given up while its provider is looked up reads nothing of the change", async (t) => {
-  const { ai, owner, request } = world(t, []);
+  const { ai, files, owner, request } = world(t, []);
   const looking = Promise.withResolvers<void>();
   const found = Promise.withResolvers<void>();
   const conversations = createAiConversations({
@@ -830,8 +693,10 @@ void test("a start given up while its provider is looked up reads nothing of the
       await found.promise;
       return ai.provider;
     },
+    whyNot: () => null,
+    saved: files,
   });
-  t.after(() => conversations.close());
+  closing(t, conversations);
   let prepared = false;
   const { prepare } = request();
   const refused = assert.rejects(
@@ -861,7 +726,7 @@ for (const [what, end] of Object.entries(ENDS)) {
     const { asked, reading } = slowly(1);
     const refused = assert.rejects(all.reply(asked), refusal("ai-conversation-gone"));
     const signal = await reading;
-    end(all);
+    end(all.all);
     await refused;
     assert.equal(signal.aborted, true);
     assert.equal(all.ai.prompts.length, 1);
@@ -925,25 +790,25 @@ void test("an account that changed unnoticed while lines were read asks nothing"
 });
 
 void test("a conversation about to be asked more is not let go to make room", async (t) => {
-  const { ai, conversations, owner, request } = world(t, [hello], {
+  const { ai, askMore, conversations, owner, request } = world(t, [hello], {
     ceilings: { conversations: 1 },
   });
   const first = await conversations.start(request());
   await watch(conversations, owner, first).ended;
   const { asked, reading, found } = slowly(1);
-  const reply = conversations.reply(owner, first.conversation, asked);
+  const reply = askMore(first.conversation, asked);
   await reading;
   await assert.rejects(conversations.start(request()), AiRefusedError);
   found();
   await watch(conversations, owner, await reply).ended;
   assert.equal(ai.prompts.length, 2);
   // Idle again, it is.
-  await conversations.start(request());
-  assert.deepEqual(conversations.list(owner).length, 1);
+  const last = await conversations.start(request());
+  assert.deepEqual(inMemory(conversations, owner), [last.conversation]);
 });
 
 void test("Stop ends the turn it names, may be repeated, and keeps what was said", async (t) => {
-  const { conversations, owner, request } = world(t, [talksUntilStopped]);
+  const { askMore, conversations, owner, request } = world(t, [talksUntilStopped]);
   const first = await conversations.start(request());
   const watched = watch(conversations, owner, first);
   await until(() => watched.records.length === 1, "the first words");
@@ -956,10 +821,7 @@ void test("Stop ends the turn it names, may be repeated, and keeps what was said
     { seq: 2, kind: "end", outcome: "stopped" },
   ]);
   // A Stop that comes late never touches the next turn.
-  const second = await conversations.reply(owner, first.conversation, {
-    start: newStart(),
-    text: "Go",
-  });
+  const second = await askMore(first.conversation, { text: "Go" });
   conversations.stop(owner, first.conversation, first.turn);
   assert.equal(conversations.read(owner, first.conversation).turns[1]?.state, "running");
   conversations.stop(owner, first.conversation, second.turn);
@@ -989,6 +851,10 @@ void test("a reload reads the whole conversation at once, and following from the
     snapshotId: "snapshot",
     resolution: "resolution",
     scope: null,
+    question: null,
+    last: null,
+    isNew: false,
+    usedAt: read.usedAt,
     over: null,
     turns: [
       {
@@ -1012,12 +878,13 @@ void test("a reload reads the whole conversation at once, and following from the
   await rest.ended;
   assert.equal(text(rest.records), "d");
   const { turns: _turns, ...summary } = read;
-  assert.deepEqual(conversations.list(owner), [{ ...summary, running: null }]);
+  const over = { last: "done", isNew: true, running: null };
+  assert.deepEqual(conversations.list(owner), [{ ...summary, ...over }]);
 });
 
 void test("a turn nobody watches is stopped, from its very start and after the last follower leaves", async (t) => {
   const features = [lineFeature({ unwatched: { stopAfterMs: 40 } })];
-  const { conversations, owner, request } = world(t, [talksUntilStopped], { features });
+  const { askMore, conversations, owner, request } = world(t, [talksUntilStopped], { features });
   const outcome = (id: { conversation: string }): string | undefined =>
     outcomeOf(conversations.read(owner, id.conversation).turns.at(-1)?.records ?? []);
 
@@ -1039,10 +906,7 @@ void test("a turn nobody watches is stopped, from its very start and after the l
   watched.leave();
   conversations.stop(owner, next.conversation, next.turn);
   await until(() => outcome(next) === "stopped", "stopped by the reader");
-  const reply = await conversations.reply(owner, next.conversation, {
-    start: newStart(),
-    text: "Go",
-  });
+  const reply = await askMore(next.conversation, { text: "Go" });
   const following = watch(conversations, owner, { ...next, turn: reply.turn });
   await sleep(120);
   assert.equal(outcome(next), undefined);
@@ -1192,25 +1056,19 @@ void test("a turn past a limit of its feature is stopped and says so", async (t)
 });
 
 void test("a conversation takes so many turns and no more", async (t) => {
-  const { conversations, owner, request } = world(t, [hello], {
+  const { askMore, conversations, owner, request } = world(t, [hello], {
     features: [lineFeature({ limits: { turns: 2 } })],
   });
   const first = await conversations.start(request());
   await watch(conversations, owner, first).ended;
-  const second = await conversations.reply(owner, first.conversation, {
-    start: newStart(),
-    text: "a",
-  });
+  const second = await askMore(first.conversation, { text: "a" });
   await watch(conversations, owner, second).ended;
-  await assert.rejects(
-    conversations.reply(owner, first.conversation, { start: newStart(), text: "b" }),
-    refusal("ai-turn-limit"),
-  );
+  await assert.rejects(askMore(first.conversation, { text: "b" }), refusal("ai-turn-limit"));
 });
 
 void test("a provider that fails ends the turn with a message, and only its own words are shown", async (t) => {
   const logged = t.mock.method(console, "error", () => {});
-  const { conversations, owner, request } = world(t, [
+  const { askMore, conversations, owner, request } = world(t, [
     async function* () {
       yield says("Well");
       throw new ProviderError("The key was refused.", "401");
@@ -1230,8 +1088,7 @@ void test("a provider that fails ends the turn with a message, and only its own 
     { seq: 2, kind: "error", message: "The key was refused." },
     { seq: 3, kind: "end", outcome: "failed" },
   ]);
-  const ask = () =>
-    conversations.reply(owner, first.conversation, { start: newStart(), text: "Again" });
+  const ask = () => askMore(first.conversation, { text: "Again" });
   const second = watch(conversations, owner, await ask());
   await second.ended;
   assert.equal(outcomeOf(second.records), "failed");
@@ -1247,7 +1104,7 @@ void test("a provider that fails ends the turn with a message, and only its own 
 });
 
 void test("a conversation whose revision is gone says so and ends, its transcript kept", async (t) => {
-  const { conversations, owner, repo, request } = world(t, [
+  const { askMore, conversations, owner, repo, request } = world(t, [
     async function* ({ call }) {
       yield says("Let me look.");
       // A provider that hands every tool error to its model goes on regardless.
@@ -1266,10 +1123,7 @@ void test("a conversation whose revision is gone says so and ends, its transcrip
   const { over, turns } = conversations.read(owner, started.conversation);
   assert.match(over ?? "", /no longer/);
   assert.equal(turns.length, 1);
-  await assert.rejects(
-    conversations.reply(owner, started.conversation, { start: newStart(), text: "?" }),
-    refusal("ai-conversation-over"),
-  );
+  await assert.rejects(askMore(started.conversation, { text: "?" }), refusal("ai-version-gone"));
 });
 
 void test("a conversation goes with its owner: followers are cut, the model stopped, tools refused", async (t) => {
@@ -1320,7 +1174,8 @@ const withSlowTool = (go: Promise<void>, begun: () => void): Feature =>
   defineFeature({
     id: "line",
     subject: z.unknown(),
-    begin: () => ({ instructions: "", prompt: "?", tools: [slowTool(go, begun)] }),
+    begin: () => ({ instructions: "", prompt: "?" }),
+    tools: [slowTool(go, begun)],
     unwatched: "runs-on",
   });
 
@@ -1410,7 +1265,7 @@ void test("a result counts as saved only when the reader gets it, in the turn th
   const go = Promise.withResolvers<void>();
   const checking = Promise.withResolvers<void>();
   const told = Promise.withResolvers<ToolAnswer>();
-  const { conversations, owner, request } = world(
+  const { askMore, conversations, owner, request } = world(
     t,
     [
       // Ends without waiting for the tool it called.
@@ -1425,10 +1280,7 @@ void test("a result counts as saved only when the reader gets it, in the turn th
   const first = await conversations.start(request());
   await checking.promise;
   await watch(conversations, owner, first).ended;
-  const second = await conversations.reply(owner, first.conversation, {
-    start: newStart(),
-    text: "?",
-  });
+  const second = await askMore(first.conversation, { text: "?" });
   const watched = watch(conversations, owner, second);
   await until(() => watched.records.length === 1, "the second answer");
   go.resolve();
@@ -1474,7 +1326,7 @@ void test("a sweep ends the conversations whose owner is gone, and only those", 
 });
 
 void test("another change's page reaches nothing of a conversation", async (t) => {
-  const { conversations, owner, request } = world(t, [talksUntilStopped]);
+  const { conversations, owner, repo, request } = world(t, [talksUntilStopped]);
   const started = await conversations.start(request());
   const other = ownerOf("octo/smoke#2");
   const { conversation, turn } = started;
@@ -1485,7 +1337,11 @@ void test("another change's page reaches nothing of a conversation", async (t) =
   assert.throws(() => conversations.stop(other, conversation, turn), gone);
   assert.throws(() => conversations.remove(other, conversation), gone);
   await assert.rejects(
-    conversations.reply(other, conversation, { start: newStart(), text: "?" }),
+    conversations.reply(other, conversation, {
+      start: newStart(),
+      text: "?",
+      open: async () => repo.dir,
+    }),
     gone,
   );
   assert.equal(conversations.read(owner, conversation).turns[0]?.state, "running");
@@ -1505,28 +1361,24 @@ void test("removing a conversation stops its turn and closes its model", async (
 });
 
 void test("the oldest idle conversation makes room; a running one never does", async (t) => {
-  const { ai, conversations, owner, request } = world(t, [hello, hello, hello, talksUntilStopped], {
-    ceilings: { conversations: 2, running: 2 },
-  });
+  const { ai, askMore, conversations, owner, request } = world(
+    t,
+    [hello, hello, hello, talksUntilStopped],
+    {
+      ceilings: { conversations: 2, running: 2 },
+    },
+  );
   const first = await conversations.start(request());
   await watch(conversations, owner, first).ended;
   const second = await conversations.start(request());
   await watch(conversations, owner, second).ended;
   // Used again, so the other is now the oldest.
-  const reply = { start: newStart(), text: "?" };
-  await watch(conversations, owner, await conversations.reply(owner, first.conversation, reply))
-    .ended;
+  await watch(conversations, owner, await askMore(first.conversation)).ended;
   const third = await conversations.start(request());
-  assert.deepEqual(
-    conversations.list(owner).map(({ id }) => id),
-    [first.conversation, third.conversation],
-  );
+  assert.deepEqual(inMemory(conversations, owner), [first.conversation, third.conversation]);
   assert.equal(ai.closed, 1);
   const fourth = await conversations.start(request());
-  assert.deepEqual(
-    conversations.list(owner).map(({ id }) => id),
-    [third.conversation, fourth.conversation],
-  );
+  assert.deepEqual(inMemory(conversations, owner), [third.conversation, fourth.conversation]);
   await assert.rejects(conversations.start(request()), refusal("ai-busy"));
 });
 
@@ -1535,12 +1387,15 @@ void test("an idle conversation goes before a running one that is older", async 
     ceilings: { conversations: 2, running: 3 },
   });
   const running = await conversations.start(request());
-  await watch(conversations, owner, await conversations.start(request())).ended;
+  const idle = await conversations.start(request());
+  await watch(conversations, owner, idle).ended;
   const third = await conversations.start(request());
   assert.deepEqual(
     conversations.list(owner).map(({ id }) => id),
-    [running.conversation, third.conversation],
+    [running, idle, third].map(({ conversation }) => conversation),
+    "in the order they were used, in memory or not",
   );
+  assert.deepEqual(inMemory(conversations, owner), [running.conversation, third.conversation]);
 });
 
 void test("a turn still being let go counts as running, and its clone is still read", async (t) => {
@@ -1604,19 +1459,16 @@ void test("an answer makes room as it grows, and stops when there is none left t
   const second = await conversations.start(request());
   const watched = watch(conversations, owner, second);
   await until(() => watched.records.length === 1, "the first words");
-  assert.equal(conversations.list(owner).length, 2);
+  assert.equal(inMemory(conversations, owner).length, 2);
   more.resolve();
   await watched.ended;
-  assert.deepEqual(
-    conversations.list(owner).map(({ id }) => id),
-    [second.conversation],
-  );
+  assert.deepEqual(inMemory(conversations, owner), [second.conversation]);
   assert.equal(text(watched.records).length, 600);
   assert.equal(outcomeOf(watched.records), "limit");
 });
 
 void test("a question counts too: what it takes is freed before it is sent", async (t) => {
-  const { ai, conversations, owner, request } = world(
+  const { ai, askMore, conversations, owner, request } = world(
     t,
     [
       async function* () {
@@ -1630,21 +1482,15 @@ void test("a question counts too: what it takes is freed before it is sent", asy
   const second = await conversations.start(request());
   await watch(conversations, owner, second).ended;
   const reply = (length: number) => () =>
-    conversations.reply(owner, second.conversation, {
-      start: newStart(),
-      text: "?".repeat(length),
-    });
+    askMore(second.conversation, { text: "?".repeat(length) });
   await assert.rejects(reply(1000), refusal("ai-turn-limit"));
   assert.equal(ai.prompts.length, 2);
   await reply(300)();
-  assert.deepEqual(
-    conversations.list(owner).map(({ id }) => id),
-    [second.conversation],
-  );
+  assert.deepEqual(inMemory(conversations, owner), [second.conversation]);
 });
 
 void test("a question that leaves its answer no room is refused before it is sent", async (t) => {
-  const { ai, conversations, owner, request } = world(t, [hello], {
+  const { ai, askMore, conversations, owner, request } = world(t, [hello], {
     features: [lineFeature({ limits: { chars: 1000 } }), withLongPrompt],
   });
   const first = await conversations.start(request());
@@ -1652,10 +1498,7 @@ void test("a question that leaves its answer no room is refused before it is sen
   // The second leaves some, but less than the smallest answer takes.
   for (const length of [1000, 990]) {
     const long = { start: newStart(), text: "?".repeat(length) };
-    await assert.rejects(
-      conversations.reply(owner, first.conversation, long),
-      refusal("ai-question-too-long"),
-    );
+    await assert.rejects(askMore(first.conversation, long), refusal("ai-question-too-long"));
   }
   await assert.rejects(
     conversations.start(request({ feature: "long" })),
@@ -1736,11 +1579,11 @@ void test("a turn that ended first leaves another the room it started with", asy
   go[1].resolve();
   await second.ended;
   assert.equal(outcomeOf(second.records), "done");
-  assert.equal(conversations.list(owner).length, 2);
+  assert.equal(inMemory(conversations, owner).length, 2);
 });
 
 void test("what a session keeps besides counts too, and goes with its conversation", async (t) => {
-  const { conversations, owner, request } = world(
+  const { askMore, conversations, owner, request } = world(
     t,
     [
       async function* ({ keep }) {
@@ -1763,14 +1606,8 @@ void test("what a session keeps besides counts too, and goes with its conversati
   await ended;
   assert.equal(text(records), "dropped the first");
   assert.equal(outcomeOf(records), "limit");
-  assert.deepEqual(
-    conversations.list(owner).map(({ id }) => id),
-    [second.conversation],
-  );
-  await assert.rejects(
-    conversations.reply(owner, second.conversation, { start: newStart(), text: "More?" }),
-    refusal("ai-turn-limit"),
-  );
+  assert.deepEqual(inMemory(conversations, owner), [second.conversation]);
+  await assert.rejects(askMore(second.conversation, { text: "More?" }), refusal("ai-turn-limit"));
 });
 
 void test("a tool whose end takes the turn past its limit answers nothing", async (t) => {
@@ -1808,10 +1645,7 @@ void test("conversations past the memory they may hold together make room too", 
     ids.push(started.conversation);
     await watch(conversations, owner, started).ended;
   }
-  assert.deepEqual(
-    conversations.list(owner).map(({ id }) => id),
-    ids.slice(2),
-  );
+  assert.deepEqual(inMemory(conversations, owner), ids.slice(2));
 });
 
 void test("closing ends every turn and waits for the models, but not forever", async (t) => {
@@ -1827,7 +1661,8 @@ void test("closing ends every turn and waits for the models, but not forever", a
     }),
   );
   await conversations.close();
-  assert.equal(await watched.ended, "cut");
+  assert.equal(await watched.ended, "end");
+  assert.equal(outcomeOf(watched.records), "stopped");
   assert.equal(ai.closed, 1);
   late.resolve();
   await assert.rejects(starting, refusal("ai-conversation-gone"));
@@ -1898,7 +1733,7 @@ void test("a turn ends once it used its tokens, those read again from a cache co
 void test("the versions an owner's conversations read are known for that owner alone", async (t) => {
   const { conversations, owner, repo, request } = world(t, [async function* () {}]);
   const known = (whose = owner) =>
-    [repo.before, repo.after, "1".repeat(40)].map((rev) => conversations.reads(whose, rev));
+    [repo.before, repo.after, "1".repeat(40)].map((rev) => conversations.versions(whose).has(rev));
   assert.deepEqual(known(), [false, false, false]);
   const { conversation } = await conversations.start(request());
   assert.deepEqual(known(), [true, true, false]);
@@ -1907,24 +1742,27 @@ void test("the versions an owner's conversations read are known for that owner a
   assert.deepEqual(known(), [false, false, false]);
 });
 
-void test("a provider that no longer stands takes its conversations with it", async (t) => {
+void test("a provider that no longer stands stops its answers, which stay to be read", async (t) => {
   const { ai, conversations, owner, request } = world(t, [talksUntilStopped], {
     ceilings: { standingMs: 20 },
   });
-  const { conversation, turn } = await conversations.start(request());
-  const running = watch(conversations, owner, { conversation, turn });
+  const started = await conversations.start(request());
+  const running = watch(conversations, owner, started);
+  await until(() => running.records.length === 1, "the first words");
   ai.standing = false;
   conversations.sweep();
-  assert.equal(await running.ended, "cut");
-  assert.throws(() => conversations.read(owner, conversation), refusal("ai-conversation-gone"));
+  assert.equal(await running.ended, "end");
+  assert.equal(outcomeOf(running.records), "stopped");
   await until(() => ai.closed === 1, "its session closed");
+  assert.deepEqual(inMemory(conversations, owner), []);
+  assert.equal(text(conversations.read(owner, started.conversation).turns[0]!.records), "Hello");
 
   // Nobody has to sweep, or its model to say anything.
   ai.standing = true;
   const silent = await conversations.start(request());
   const watched = watch(conversations, owner, silent);
   ai.standing = false;
-  assert.equal(await watched.ended, "cut");
+  assert.equal(await watched.ended, "end");
   await until(() => ai.closed === 2, "its session closed too");
 
   // One that went while the start was prepared is never asked.
@@ -1942,7 +1780,7 @@ void test("a provider that no longer stands takes its conversations with it", as
 });
 
 void test("an answer that ran to its end says which code it names", async (t) => {
-  const { conversations, owner, repo, request } = world(t, [
+  const { askMore, conversations, owner, repo, request } = world(t, [
     async function* () {
       yield says("It is in `src/a");
       yield says(".ts:3`.");
@@ -1967,20 +1805,14 @@ void test("an answer that ran to its end says which code it names", async (t) =>
     { seq: 4, kind: "end", outcome: "done" },
   ]);
 
-  const second = await conversations.reply(owner, started.conversation, {
-    start: newStart(),
-    text: "?",
-  });
+  const second = await askMore(started.conversation, { text: "?" });
   const stopped = watch(conversations, owner, second);
   await until(() => stopped.records.length > 0, "the answer began");
   conversations.stop(owner, started.conversation, second.turn);
   await stopped.ended;
   assert.deepEqual(kinds(stopped.records), ["text", "end"]);
 
-  const third = await conversations.reply(owner, started.conversation, {
-    start: newStart(),
-    text: "?",
-  });
+  const third = await askMore(started.conversation, { text: "?" });
   const none = watch(conversations, owner, third);
   await none.ended;
   assert.deepEqual(kinds(none.records), ["text", "end"]);
@@ -2052,4 +1884,67 @@ void test("a whole answer is not cut by its time limit while the code it names i
   assert.ok(reads > 0);
   assert.deepEqual(kinds(records), ["text", "places", "end"]);
   assert.equal(outcomeOf(records), "done");
+});
+
+void test("deleting all an account asked in a change leaves other changes and other accounts", async (t) => {
+  const { ai, askMore, conversations, files, owner, request } = world(t, [
+    hello,
+    hello,
+    hello,
+    talksUntilStopped,
+  ]);
+  const others = [ownerOf("octo/smoke#2"), ownerOf(owner.saved.change, "U_hubot")];
+  const idle = await conversations.start(request());
+  await watch(conversations, owner, idle).ended;
+  for (const other of others) {
+    await watch(conversations, other, await conversations.start(request({ owner: other }))).ended;
+  }
+  const running = await conversations.start(request());
+  const { ended } = watch(conversations, owner, running);
+  const hanging = askMore(idle.conversation, { open: () => new Promise<never>(() => {}) });
+  const refused = assert.rejects(hanging, refusal("ai-conversation-gone"));
+  conversations.removeAll(owner);
+  await refused;
+  assert.equal(await ended, "cut");
+  await until(() => ai.closed === 2, "both models let go");
+  assert.deepEqual(conversations.list(owner), []);
+  assert.deepEqual(files.list(owner.saved), []);
+  for (const other of others) assert.equal(conversations.list(other).length, 1);
+});
+
+void test("a change something is asked in is not set down; idle, it leaves memory saved", async (t) => {
+  const { askMore, conversations, dir, owner, repo, request } = world(t, [
+    hello,
+    talksUntilStopped,
+  ]);
+  const { change } = owner.saved;
+  const { conversation, turn } = await conversations.start(request());
+  await watch(conversations, owner, { conversation, turn }).ended;
+  const opening = Promise.withResolvers<string>();
+  const asking = askMore(conversation, { open: () => opening.promise });
+  assert.equal(conversations.setDown(change), false, "a question is prepared");
+  opening.resolve(repo.dir);
+  const reply = await asking;
+  assert.equal(conversations.setDown(change), false, "one is being answered");
+  assert.equal(conversations.setDown("octo/smoke#2"), true);
+  const { ended } = watch(conversations, owner, reply);
+  conversations.stop(owner, conversation, reply.turn);
+  await ended;
+  assert.equal(conversations.setDown(change), true);
+  assert.deepEqual(inMemory(conversations, owner), []);
+  const again = world(t, [hello], { after: { repo, dir } });
+  assert.equal(again.conversations.read(owner, conversation).turns.length, 2);
+});
+
+void test("closing a change lets its idle models go too, and none of another", async (t) => {
+  const { ai, conversations, owner, request } = world(t, [hello]);
+  const other = ownerOf("octo/smoke#2");
+  for (const one of [owner, other]) {
+    await watch(conversations, one, await conversations.start(request({ owner: one }))).ended;
+  }
+  conversations.closed(owner.saved.change);
+  await until(() => ai.closed === 1, "its model let go");
+  assert.deepEqual(inMemory(conversations, owner), []);
+  assert.equal(conversations.list(owner).length, 1);
+  assert.equal(inMemory(conversations, other).length, 1);
 });

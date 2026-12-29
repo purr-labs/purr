@@ -41,8 +41,6 @@ export interface FeatureOpening<Subject = unknown> {
   prompt: string;
   /** The subject as it is kept, where that says more than the request did. */
   subject?: Subject;
-  /** Tools beside those that read the repository. */
-  tools?: readonly Tool[];
 }
 
 /** The limits of one conversation. */
@@ -72,6 +70,8 @@ export interface ResultType {
 export interface Feature {
   id: string;
   results: readonly ResultType[];
+  /** Beside those that read the repository. */
+  tools: readonly Tool[];
   /** Below purr's own ceilings, where the feature needs less. */
   limits: Partial<ConversationLimits>;
   /** What becomes of a turn nobody follows. */
@@ -104,11 +104,13 @@ export const defineFeature = <Subject>(definition: {
     question: string,
   ) => FollowUp<Subject> | Promise<FollowUp<Subject>>;
   results?: readonly ResultType[];
+  tools?: readonly Tool[];
   limits?: Partial<ConversationLimits>;
   unwatched: Feature["unwatched"];
 }): Feature => ({
   id: definition.id,
   results: definition.results ?? [],
+  tools: definition.tools ?? [],
   limits: definition.limits ?? {},
   unwatched: definition.unwatched,
   read: (raw) => {
@@ -160,8 +162,10 @@ export const defineResult = <Data>(definition: {
 export const toolsOf = (
   feature: Feature,
   repo: RepoSides,
-  own: readonly Tool[],
 ): { tool: Tool; result: ResultType | null }[] => [
-  ...[...repoTools(repo), ...changeTools(repo), ...own].map((tool) => ({ tool, result: null })),
+  ...[...repoTools(repo), ...changeTools(repo), ...feature.tools].map((tool) => ({
+    tool,
+    result: null,
+  })),
   ...feature.results.map((result) => ({ tool: result.tool(repo), result })),
 ];

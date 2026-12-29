@@ -169,6 +169,7 @@ const ENDED: Readonly<Record<AiOutcome, string | null>> = {
   unwatched: "Stopped, since nobody was reading it",
   limit: null,
   failed: null,
+  cut: "Cut off, since purr was closed",
 };
 
 const tokens = ({ inputTokens, outputTokens }: AiUsage): string =>

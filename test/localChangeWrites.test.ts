@@ -1817,6 +1817,7 @@ const PATTERN_TAILS: Readonly<Record<string, string>> = {
   "GET ai/conversations/:id": "ai/conversations/some-id",
   "DELETE ai/conversations/:id": "ai/conversations/some-id",
   "POST ai/conversations/:id/turns": "ai/conversations/some-id/turns",
+  "POST ai/conversations/:id/seen": "ai/conversations/some-id/seen",
   "POST ai/conversations/:id/turns/:turn/stop": "ai/conversations/some-id/turns/some-turn/stop",
   "GET ai/conversations/:id/turns/:turn/stream": "ai/conversations/some-id/turns/some-turn/stream",
 };

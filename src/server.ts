@@ -18,6 +18,9 @@ import {
 } from "./installRoutes.ts";
 import { createAiConversations } from "./ai/conversations.ts";
 import type { Feature } from "./ai/features/feature.ts";
+import { createOpenChanges } from "./ai/openChanges.ts";
+import { createSavedConversations } from "./ai/saved.ts";
+import { traceOf } from "./ai/trace.ts";
 import { createAiInstallRoutes } from "./ai/installRoutes.ts";
 import type { AiSettings } from "./ai/settings.ts";
 import { createChangeConversations } from "./changeConversations.ts";
@@ -74,6 +77,8 @@ import {
   type LocalChangeAddress,
   type LocalChangeId,
   type LocalProviders,
+  locatorOf,
+  locatorOfKey,
 } from "./providers/dispatch.ts";
 import { locatorProvider } from "./providers/localLocator.ts";
 import { UnservedOperationError } from "./providers/capabilities.ts";
@@ -496,7 +501,12 @@ export interface TopLayerOptions {
   /** Dependency insight service; defaults to production service with disk caching. */
   dependencyInsight?: InsightService;
   /** The AI features offered, and the settings that say who answers them. Defaults to no AI. */
-  ai?: { features: readonly Feature[]; settings: AiSettings };
+  ai?: {
+    features: readonly Feature[];
+    settings: AiSettings;
+    /** The time saved conversations go by. */
+    now?: () => number;
+  };
   /** Test hook: overrides the outline resolver for GET definition (defaults to createHighlightSides.outline). */
   outlineFor?: (
     commit: string,
@@ -570,6 +580,8 @@ export type PurrServer = Server & {
   mergeOps: MergeOpReconciler;
   mergeService: MergeService;
   mergesInFlight: Map<string, MergeHold>;
+  /** Deletes the saved AI conversations of changes that were closed for a week. */
+  tidyConversations: () => Promise<void>;
 };
 
 /** Returns the Poller instance for a running server's host (for test use only). */
@@ -788,14 +800,68 @@ export const startServerWith = async ({
     scope: serverScope,
   });
   const pageSecret = createPageSecret();
+  const savedConversations = createSavedConversations({
+    ...(ai?.now === undefined ? {} : { now: ai.now }),
+    exclusively: async (change, use) => await owners.exclusively(change, use),
+    setDown: (change) => aiConversations.setDown(change),
+  });
   const aiConversations = createAiConversations({
     features: ai?.features ?? [],
     answerer: (feature) => ai?.settings.answerer(feature) ?? null,
     provider: async (answerer) => (await ai?.settings.provider(answerer)) ?? null,
+    whyNot: (provider) => (ai ? ai.settings.whyNot(provider) : "AI is not set up."),
+    saved: savedConversations,
+    changed: (change) => eventBroker.publishAiChanged({ locator: change }),
+    ...(ai?.now === undefined ? {} : { now: ai.now }),
   });
-  const conversations = createChangeConversations(aiConversations);
+  /** `change` is open here, or was until now: the week until its questions go has not begun. */
+  const markOpen = async (change: string): Promise<boolean> => {
+    try {
+      await savedConversations.opened(change);
+      return true;
+    } catch (error) {
+      console.error("purr: marking AI conversations as open failed:", traceOf(error));
+      return false;
+    }
+  };
+  const openChanges = createOpenChanges({
+    saved: () => {
+      const instance = uiStateStore.instanceKey(shell);
+      return new Set(
+        uiStateStore.tabLocators(uiStateStore.load(instance).sessions[instance] ?? {}),
+      );
+    },
+    leased: () =>
+      [...owners.leasedKeys()].flatMap((key) => {
+        const locator = locatorOfKey(key);
+        return locator === null ? [] : [locator];
+      }),
+    mark: markOpen,
+    onClosed: (change) => aiConversations.closed(change),
+  });
+  /** Those open in any purr, or null: a list lost from the file is still known to its own purr. */
+  const openAnywhere = (): ReadonlySet<string> | null => {
+    const listed = uiStateStore.readOpenLocators();
+    return listed === null ? null : new Set([...listed, ...openChanges.here()]);
+  };
+  const tidyConversations = async (): Promise<void> => {
+    try {
+      await openChanges.settle();
+      await savedConversations.tidy(openAnywhere);
+    } catch (error) {
+      console.error("purr: tidying the saved AI conversations failed:", traceOf(error));
+    }
+  };
+  const conversations = createChangeConversations(aiConversations, savedConversations);
   const stopSweeping = owners.onRelease(() => conversations.sweep());
   unlessStarted.defer(stopSweeping);
+  // What is still said about a change is saved before another purr may have it.
+  const stopAiReleases = [
+    owners.onReleasing((change) => aiConversations.releasing(locatorOf(change))),
+    owners.beforeUnlock(async (change) => await aiConversations.release(locatorOf(change))),
+    owners.onLeases(() => void openChanges.look()),
+  ];
+  for (const stop of stopAiReleases) unlessStarted.defer(stop);
   /** The changes local providers serve, which no account, identity or host takes part in. */
   const localChanges = createLocalChanges({
     providers,
@@ -986,12 +1052,19 @@ export const startServerWith = async ({
         owners,
         events: eventBroker,
         storage,
+        openChanges,
         mermaidFrame: createMermaidFrameDocument(mermaidFrameScript),
         shell,
         onThemeChange,
         now,
       }),
-      ...createAiInstallRoutes({ settings: ai?.settings, sweep: () => conversations.sweep() }),
+      ...createAiInstallRoutes({
+        settings: ai?.settings,
+        sweep: () => conversations.sweep(),
+        conversations: aiConversations,
+        openChanges,
+        events: eventBroker,
+      }),
     },
     hostRoutes,
   );
@@ -1252,16 +1325,20 @@ export const startServerWith = async ({
   const rawClose = server.close.bind(server);
   server.close = (callback?: (err?: Error) => void): Server => {
     const conversationsClosed = aiConversations.close();
+    // What is open now stays so until purr runs again, for all another one knows.
+    // Those closed a moment ago, whose mark is not made yet, too.
+    const marked = openChanges.settle();
     eventBroker.close();
     endEach(hosts, "stop", (engine) => engine.stop());
     void localChanges.close();
     // The PR locks go with the server, released before `callback` runs, so a
     // server started after it (a test's restart, another worktree) owns them.
     return rawClose((err) => {
-      void Promise.all([conversationsClosed, owners.closeAll()]).finally(() => {
+      void Promise.all([conversationsClosed, marked, owners.closeAll()]).finally(() => {
         stopSweeping();
         if (stopProtectingClones) askGuarded("AI", "let go of its clones", stopProtectingClones);
         endEach(hosts, "let go of its clones", (engine) => engine.detach());
+        for (const stop of stopAiReleases) stop();
         callback?.(err);
       });
     });
@@ -1325,10 +1402,11 @@ export const startServerWith = async ({
   const riding = (name: "mergeOps" | "mergeService" | "mergesInFlight"): PropertyDescriptor => ({
     get: () => testHooksOf(server, undefined)?.[name],
   });
-  // oxlint-disable-next-line no-unsafe-type-assertion -- the three properties just defined
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the four properties just defined
   return Object.defineProperties(server, {
     mergeOps: riding("mergeOps"),
     mergeService: riding("mergeService"),
     mergesInFlight: riding("mergesInFlight"),
+    tidyConversations: { value: tidyConversations },
   }) as PurrServer;
 };

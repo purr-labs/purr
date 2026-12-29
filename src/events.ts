@@ -11,6 +11,7 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
+  AiChangedEvent,
   CheckAnnotationsUpdatedEvent,
   FormattingUpdatedEvent,
   MoveIndexUpdatedEvent,
@@ -59,6 +60,8 @@ export type PurrEventPayloadMap = {
   "status-changed": PrEventOf<StatusChangedEvent>;
   "snapshot-changed": PrEventOf<SnapshotChangedEvent>;
   "pr-acting": PrEventOf<PrActingEvent>;
+  /** Names its change by its locator already, as the files of its conversations do. */
+  "ai-changed": AiChangedEvent;
   /** The auth answer (identities, the "you" set) changed server-side; no payload. */
   "auth-changed": Record<string, never>;
 };
@@ -78,6 +81,7 @@ type WireEventPayloadMap = {
   "status-changed": StatusChangedEvent;
   "snapshot-changed": SnapshotChangedEvent;
   "pr-acting": PrActingEvent;
+  "ai-changed": AiChangedEvent;
   "auth-changed": Record<string, never>;
 };
 
@@ -357,6 +361,10 @@ export class EventBroker {
 
   publishPrActing(change: ChangeRef): void {
     this.broadcastAbout("pr-acting", change, {});
+  }
+
+  publishAiChanged(event: AiChangedEvent): void {
+    this.broadcast("ai-changed", event);
   }
 
   publishAuthChanged(): void {

@@ -1739,6 +1739,12 @@ export const isAiSettingsWriteKey = (key: readonly unknown[] | undefined): boole
 /** Everything of a PR's AI conversations in one binding of it, which they never outlive. */
 const aiPrefix = (ref: PrLocated, incarnation: string | null) =>
   ["pr", prKey(ref), "ai", incarnation ?? "none"] as const;
+/** The prefix of the turns followed in the conversation `key` is about; null for any other key. */
+export const aiTurnsOfKey = (key: readonly unknown[]): readonly unknown[] | null =>
+  key[2] === "ai" && key[4] === "conversation" ? [...key.slice(0, 6), "turn"] : null;
+/** Those that read a change's conversations: which there are, one of them, or a turn of it. */
+export const isAiReadKey = (key: readonly unknown[]): boolean =>
+  isArea(key, "ai") && keyPr(key) !== null && (key[4] === "list" || aiTurnsOfKey(key) !== null);
 export const aiConversationsKey = (ref: PrLocated, incarnation: string | null) =>
   accountKey([...aiPrefix(ref, incarnation), "list"] as const);
 export const aiConversationKey = (ref: PrLocated, incarnation: string | null, id: string) =>

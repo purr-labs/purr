@@ -56,6 +56,7 @@ import {
   type GitHubChangeId,
   type WireRef,
 } from "./providers/dispatch.ts";
+import type { OpenChanges } from "./ai/openChanges.ts";
 import { refFromLegacyKey } from "./providers/github/prKeys.ts";
 import type { AskedPr } from "./providers/github/wireKeys.ts";
 import { LocalSessionStaleError } from "./providers/localSessions.ts";
@@ -383,6 +384,8 @@ export interface InstallDeps {
   readonly owners: Pick<PrOwners, "connect" | "lease">;
   readonly events: Pick<EventBroker, "isClosed" | "handleConnection">;
   readonly storage: Pick<StorageJanitor, "payload" | "setPolicy" | "gc"> | undefined;
+  /** Told the tabs a window saves. */
+  readonly openChanges: Pick<OpenChanges, "listed">;
   readonly mermaidFrame: ReturnType<typeof createMermaidFrameDocument>;
   readonly shell: "desktop" | undefined;
   readonly onThemeChange: ((theme: ThemePref) => void) | undefined;
@@ -396,6 +399,7 @@ export const createInstallRoutes = ({
   owners,
   events,
   storage,
+  openChanges,
   mermaidFrame,
   shell,
   onThemeChange,
@@ -664,12 +668,19 @@ export const createInstallRoutes = ({
      * two purr instances running at once keep their own strips instead of
      * overwriting each other's, while still sharing the display prefs in `global`.
      */
-    "PUT /api/ui-state/session": (_url, body): UiStateSessionResult => {
+    "PUT /api/ui-state/session": async (_url, body): Promise<UiStateSessionResult> => {
       const instance = uiStateStore.instanceKey(shell);
       const state = uiStateStore.load(instance);
       const checked = asUiStatePatch(body);
+      // Before the file is written: until a window says so, the tabs are those it has.
+      const marked =
+        "tabs" in checked.patch
+          ? openChanges.listed(uiStateStore.tabLocators(checked.patch))
+          : undefined;
       const result = uiStateStore.patchSession(state, instance, checked.patch);
       uiStateStore.save(state);
+      // Before it is answered: a purr that is killed after leaves none to be deleted too early.
+      await marked;
       return { session: result.bucket, ...rejectedKeys(checked.rejected, result.rejected) };
     },
 

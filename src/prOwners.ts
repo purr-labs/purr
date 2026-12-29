@@ -11,7 +11,16 @@
 // host's view of it (`forHost`), which names PRs without a host and never another host's.
 
 import { hostname } from "node:os";
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname } from "node:path";
 import type { PrRef } from "@purr/github-refs";
 import { createLedger, NotOwnerError, type Ledger } from "./ledger.ts";
 import { normalizeHost } from "./account/hostProfile.ts";
@@ -34,6 +43,8 @@ import { clearTransactions } from "./reviewUndo.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 import { storageRoot } from "./hostStorage.ts";
+import { refFromLocator } from "./providers/github/prKeys.ts";
+import { parseLocalLocator } from "./providers/localLocator.ts";
 
 interface OwnerInfo {
   host: string;
@@ -147,6 +158,13 @@ export interface PrOwners {
   windowLive(window: string): boolean;
   /** Whether a window leases the PR now. */
   leased(key: ChangeKey): boolean;
+  /** The keys of all changes a window leases now. */
+  leasedKeys(): ReadonlySet<ChangeKey>;
+  /**
+   * Calls `listener` when what is leased may have changed: after each accepted update, and when
+   * a window's leases lapse. Answers the unsubscribe.
+   */
+  onLeases(listener: () => void): () => void;
   /** Releases one PR: closing, drained, dropped, unlocked (spec §2.5 steps 1–4). */
   release(key: ChangeKey): Promise<void>;
   /** Releases every held PR (server close), waiting for each; one that fails is logged. */
@@ -155,6 +173,23 @@ export interface PrOwners {
   setPort(port: number): void;
   /** Also calls `listener` where `onRelease` is called; answers the unsubscribe. */
   onRelease(listener: (ledger: Ledger, change: ChangeRef) => void): () => void;
+  /**
+   * Calls `listener` with a change as its release starts, before the requests it admitted are
+   * waited for: to give up what they wait for. Answers the unsubscribe.
+   */
+  onReleasing(listener: (change: ChangeRef) => void): () => void;
+  /**
+   * Waits for `step`, given a change, between its last admitted request and `onRelease`: for what
+   * still writes the change's files. One that fails is logged, and the lock goes all the same.
+   * Answers the unsubscribe.
+   */
+  beforeUnlock(step: (change: ChangeRef) => Promise<void>): () => void;
+  /**
+   * Runs `use` while no other process has the change `locator`: under its lock here, or under one
+   * taken for as long as that lasts. False, without running it, when another process has it, or
+   * this one can't let go of it.
+   */
+  exclusively(locator: string, use: () => Promise<void>): Promise<boolean>;
   /**
    * Calls `listener` each time a lock is freshly acquired (never when an acquire answers a held
    * ledger), with the PR's storage host; answers the unsubscribe. One that throws is logged, and
@@ -176,6 +211,23 @@ interface ChangeFiles {
   stampInteraction(state: ReviewState): void;
   save(state: ReviewState): void;
 }
+
+/** The key and the lock of the change `locator` names; null for one no locator can name. */
+const lockOf = (locator: string): { key: ChangeKey; lock: string } | null => {
+  const located = refFromLocator(locator);
+  if (located !== null) {
+    const { host, ref } = located;
+    return {
+      key: changeKey(githubChangeRef(host, ref)),
+      lock: store.lockFileFor(`${ref.owner}/${ref.repo}`, ref.number, host),
+    };
+  }
+  const local = parseLocalLocator(locator);
+  if (local === null) return null;
+  const { lock } = localChangeFiles(local.provider, local.name, local.number);
+  requireCanonical(lock);
+  return { key: changeKey({ kind: "local", locator, ...local }), lock };
+};
 
 /** `change`'s files: a GitHub PR's in `host`'s storage, a local change's in its namespace. */
 const filesOf = (change: ChangeRef, repo: string, host: string): ChangeFiles => {
@@ -276,6 +328,8 @@ interface Window {
   prs: ReadonlySet<ChangeKey>;
   /** When the leases lapse once no stream is open; null while one is. */
   lapsesAt: number | null;
+  /** Tells the listeners once they lapsed. */
+  lapse: NodeJS.Timeout | undefined;
 }
 
 /** Whether a window's leases have lapsed at time `t`. */
@@ -307,8 +361,16 @@ export const createPrOwners = ({
   const acquiring = new Map<ChangeKey, Promise<Ledger>>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR window leases
   const windows = new Map<string, Window>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: listeners told that the leases changed
+  const leaseListeners = new Set<() => void>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: PR lock release listeners
   const releaseListeners = new Set<(ledger: Ledger, change: ChangeRef) => void>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: listeners told that a PR's release starts
+  const releasingListeners = new Set<(change: ChangeRef) => void>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: what a PR's release waits for before its lock closes
+  const unlockSteps = new Set<(change: ChangeRef) => Promise<void>>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PRs whose lock is taken for one use, each until that is over
+  const borrowed = new Map<ChangeKey, Promise<void>>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: PR lock acquire listeners
   const acquireListeners = new Set<(ledger: Ledger, host: string, change: ChangeRef) => void>();
   let port: number | null = null;
@@ -359,6 +421,29 @@ export const createPrOwners = ({
     for (const [id, w] of windows) if (lapsed(w, t)) windows.delete(id);
   };
 
+  const leasesChanged = (): void => {
+    for (const listener of leaseListeners) listener();
+  };
+
+  /** Gives `w`, which has no stream, the time of grace from now on. */
+  const startGrace = (id: string, w: Window): void => {
+    w.lapsesAt = now() + leaseGraceMs;
+    clearTimeout(w.lapse);
+    w.lapse = setTimeout(() => {
+      if (windows.get(id) === w) windows.delete(id);
+      leasesChanged();
+    }, leaseGraceMs);
+    w.lapse.unref();
+  };
+
+  const newWindow = (): Window => ({
+    streams: 0,
+    seq: -1,
+    prs: new Set(),
+    lapsesAt: null,
+    lapse: undefined,
+  });
+
   const leased = (key: ChangeKey): boolean => {
     const t = now();
     for (const w of windows.values()) if (w.prs.has(key) && !lapsed(w, t)) return true;
@@ -370,14 +455,22 @@ export const createPrOwners = ({
     if (!entry) return Promise.resolve();
     entry.releasing ??= (async () => {
       try {
-        await entry.ledger.close();
-        try {
-          onRelease?.(entry.ledger, entry.change);
-          for (const listener of releaseListeners) listener(entry.ledger, entry.change);
-          clearTransactions(entry.ledger.key);
-        } catch (error) {
-          console.error(`purr: releasing ${entry.ledger.name} failed`, error);
+        const drained = entry.ledger.close();
+        for (const listener of releasingListeners) {
+          whileHeld(entry.change, "announcing the release", () => listener(entry.change));
         }
+        await drained;
+        const steps = [...unlockSteps].map(async (step) => await step(entry.change));
+        for (const result of await Promise.allSettled(steps)) {
+          if (result.status === "rejected") {
+            console.error(`purr: releasing ${entry.ledger.name} failed`, result.reason);
+          }
+        }
+        // One that fails keeps none of the others from hearing of it.
+        for (const told of [onRelease, ...releaseListeners]) {
+          whileHeld(entry.change, "the release", () => told?.(entry.ledger, entry.change));
+        }
+        whileHeld(entry.change, "the release", () => clearTransactions(entry.ledger.key));
         // The owner file goes first: once the lock is free it names nobody.
         rmSync(entry.files.owner, { force: true });
         entry.lock.close();
@@ -447,6 +540,7 @@ export const createPrOwners = ({
     const { key } = target;
     await held.get(key)?.releasing;
     await makeRoom();
+    await borrowed.get(key);
     // The slot is given back the moment the lock is held (it then counts in
     // `held`), or when the acquisition fails.
     const slot = { taken: true };
@@ -534,6 +628,47 @@ export const createPrOwners = ({
     return work;
   };
 
+  const exclusively: PrOwners["exclusively"] = async (locator, use) => {
+    const target = lockOf(locator);
+    if (target === null) return false;
+    const { key, lock: path } = target;
+    for (;;) {
+      if (closed) return false;
+      const entry = held.get(key);
+      // Its release failed, and its lock never closes: there is nothing to wait for.
+      if (entry?.stuck) return false;
+      if (entry && !entry.releasing) {
+        const end = entry.ledger.admit();
+        try {
+          await use();
+          return true;
+        } finally {
+          end();
+        }
+      }
+      const underWay = entry?.releasing ?? acquiring.get(key) ?? borrowed.get(key);
+      if (underWay === undefined) break;
+      await Promise.allSettled([underWay]);
+    }
+    // Whoever opens the change here meanwhile waits, rather than find its lock taken.
+    const over = Promise.withResolvers<void>();
+    borrowed.set(key, over.promise);
+    try {
+      // Without the folder its lock would be in, nobody has it.
+      const lock = existsSync(dirname(path)) ? await tryLock(path) : { close: () => {} };
+      if (lock === null) return false;
+      try {
+        await use();
+        return true;
+      } finally {
+        lock.close();
+      }
+    } finally {
+      borrowed.delete(key);
+      over.resolve();
+    }
+  };
+
   const getKey = (key: ChangeKey): Ledger | undefined => {
     const h = held.get(key);
     return h && !h.releasing ? h.ledger : undefined;
@@ -604,33 +739,30 @@ export const createPrOwners = ({
     holds: (key) => held.has(key),
     connect: (window) => {
       prune();
-      const w = windows.get(window) ?? { streams: 0, seq: -1, prs: new Set(), lapsesAt: null };
+      const w = windows.get(window) ?? newWindow();
       w.streams += 1;
       w.lapsesAt = null;
+      clearTimeout(w.lapse);
       windows.set(window, w);
       let open = true;
       return () => {
         if (!open) return;
         open = false;
         w.streams -= 1;
-        if (w.streams === 0) w.lapsesAt = now() + leaseGraceMs;
+        if (w.streams === 0) startGrace(window, w);
       };
     },
     lease: (window, seq, prs) => {
       prune();
-      const w = windows.get(window) ?? {
-        streams: 0,
-        seq: -1,
-        prs: new Set<ChangeKey>(),
-        lapsesAt: now() + leaseGraceMs,
-      };
+      const w = windows.get(window) ?? newWindow();
       if (seq <= w.seq) return false;
       w.seq = seq;
       w.prs = new Set(prs);
       // A window whose stream cannot connect (the browser's connection
       // limit) keeps its leases by sending presence: each update renews them.
-      if (w.streams === 0) w.lapsesAt = now() + leaseGraceMs;
+      if (w.streams === 0) startGrace(window, w);
       windows.set(window, w);
+      leasesChanged();
       return true;
     },
     windowLive: (window) => {
@@ -638,9 +770,18 @@ export const createPrOwners = ({
       return w !== undefined && !lapsed(w, now());
     },
     leased,
+    leasedKeys: () => {
+      const t = now();
+      return new Set([...windows.values()].flatMap((w) => (lapsed(w, t) ? [] : [...w.prs])));
+    },
+    onLeases: (listener) => {
+      leaseListeners.add(listener);
+      return () => void leaseListeners.delete(listener);
+    },
     release,
     closeAll: async () => {
       closed = true;
+      for (const { lapse } of windows.values()) clearTimeout(lapse);
       await Promise.allSettled(acquiring.values());
       // One that fails keeps none of the others from being waited for: what the caller lets go of
       // next (its clones' protection) is still theirs until each is released.
@@ -651,9 +792,18 @@ export const createPrOwners = ({
           console.error(`purr: releasing ${changeName(change)} failed`, error);
         }
       });
-      await Promise.all(releasing);
+      await Promise.all([...releasing, ...borrowed.values()]);
     },
     onRelease: addReleaseListener,
+    onReleasing: (listener) => {
+      releasingListeners.add(listener);
+      return () => void releasingListeners.delete(listener);
+    },
+    beforeUnlock: (step) => {
+      unlockSteps.add(step);
+      return () => void unlockSteps.delete(step);
+    },
+    exclusively,
     onAcquire: addAcquireListener,
     setPort: (p) => {
       port = p;

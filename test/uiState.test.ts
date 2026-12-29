@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { execFileSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { writeStateFile } from "./helpers/stateFile.ts";
@@ -1127,4 +1127,25 @@ void test("the PR ui-state route bounds the number for GitHub's PRs and local ch
     "github:github.com:octo/purr#7",
     "testlocal:local:purr#8",
   ]);
+});
+
+void test("the changes open in any session are read from disk, and null is not none", (t) => {
+  const dir = join(useTempStateDir(t), "ui");
+  const file = join(dir, "ui-state.v2.json");
+  assert.deepEqual(uiState.readOpenLocators(), new Set());
+  const state = uiState.load("/one");
+  uiState.patchSession(state, "/one", { tabs: [{ locator: L7 }, { number: 1 }, null] });
+  uiState.patchSession(state, "/two", { tabs: [{ locator: SMOKE(1) }, { locator: L7 }] });
+  uiState.patchSession(state, "/three", { tabs: "none" });
+  uiState.save(state);
+  assert.deepEqual(uiState.readOpenLocators(), new Set([L7, SMOKE(1)]));
+  for (const broken of ["", "{", "[]", "null", "{}", '{"sessions":[]}']) {
+    writeFileSync(file, broken);
+    assert.equal(uiState.readOpenLocators(), null, broken);
+  }
+  rmSync(file);
+  assert.deepEqual(uiState.readOpenLocators(), new Set());
+  // One of an earlier purr, still to be imported, has tabs by other names.
+  writeFileSync(join(dir, "ui-state.json"), "{}");
+  assert.equal(uiState.readOpenLocators(), null);
 });
