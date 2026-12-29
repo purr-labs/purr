@@ -6,6 +6,7 @@ import { explainLines } from "../../explain.ts";
 import { queryClient } from "../../queryClient.ts";
 import { useUi } from "../../store.ts";
 import {
+  BY_CLAUDE,
   fakeAiServer,
   makeConversation,
   openedByPurr,
@@ -96,6 +97,16 @@ describe("an explanation", () => {
     expect(panel()).toContain("src/widget.ts:3-5");
   });
 
+  it("says who answered, with the names it had then", async () => {
+    await asking();
+    await screen.findByText("Claude Code is answering…");
+    const turn = server.conversation!.turns.at(-1)!;
+    // It says which model only while it answers; the page reads that once it is over.
+    turn.answeredBy = { ...BY_CLAUDE, modelName: "Sonnet 5.6", effortName: "High" };
+    await send({ kind: "text", text: "It adds." }, { kind: "end", outcome: "done" });
+    await screen.findByText("Claude Code · Sonnet 5.6 · High");
+  });
+
   it("shows what is looked at, then finished paragraphs, then all of it with its tokens", async () => {
     await asking();
     const read = { kind: "activity", tool: "read_file", label: "src/a.ts" } as const;
@@ -179,6 +190,7 @@ describe("an explanation", () => {
         {
           id: "t1",
           question: null,
+          answeredBy: BY_CLAUDE,
           state: "running",
           records: [{ seq: 2, kind: "text", text: "One.\n\nTw" }],
           lastSeq: 2,
@@ -443,6 +455,7 @@ describe("going on with it", () => {
         {
           id: "t1",
           question: null,
+          answeredBy: BY_CLAUDE,
           state: "ended",
           records: [{ seq: 1, kind: "end", outcome: "done" }],
           lastSeq: 1,

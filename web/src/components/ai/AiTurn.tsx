@@ -201,6 +201,7 @@ export const AiTurnView = ({
   const stopping = running && (stop.isPending || stop.isSuccess || turn.state === "stopping");
   const doing = entries.findLast((entry) => entry.kind === "activity" && entry.state === "running");
   const ended = outcome === null ? null : ENDED[outcome];
+  const { name, modelName, effortName } = turn.answeredBy;
   const stopButton = (
     <Button
       size="sm"
@@ -249,7 +250,7 @@ export const AiTurnView = ({
                 ? "Stopping…"
                 : doing?.kind === "activity"
                   ? `${activityText(doing)}…`
-                  : `${conversation.provider} is answering…`
+                  : `${turn.answeredBy.name} is answering…`
             }
             size="sm"
             inline
@@ -272,7 +273,7 @@ export const AiTurnView = ({
       )}
       {!running && (
         <Text as="div" size="caption" tone="muted">
-          {[ended, conversation.provider, usage && tokens(usage)].filter(Boolean).join(" · ")}
+          {[ended, name, modelName, effortName, usage && tokens(usage)].filter(Boolean).join(" · ")}
         </Text>
       )}
     </Stack>

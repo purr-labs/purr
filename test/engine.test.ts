@@ -4,8 +4,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { ClonePayload } from "@purr/api-types";
-import { createAiConversations } from "../src/ai/conversations.ts";
-import { createChangeConversations } from "../src/changeConversations.ts";
 import { createDeviceFlow } from "../src/account/deviceFlow.ts";
 import { createArtifactService } from "../src/artifacts/service.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -27,6 +25,7 @@ import { MoveService } from "../src/moveService.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { changeKey, githubChangeRef, type ChangeRef } from "../src/providers/dispatch.ts";
 import { createStorageJanitor, type StorageUser } from "../src/storage.ts";
+import { noConversations } from "./helpers/fakeAi.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
@@ -62,9 +61,7 @@ const sharedServices = (t: TestContext, storage?: SharedServices["storage"]): Sh
       insightFor: () => assert.fail("a package was looked up"),
       scope,
     }),
-    conversations: createChangeConversations(
-      createAiConversations({ features: [], provider: () => null }),
-    ),
+    conversations: noConversations(),
     operations: createChangeOperations({ owners, scope, unresolved: () => false }),
     storage,
     localSubjects: {},

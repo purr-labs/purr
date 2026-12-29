@@ -59,8 +59,8 @@ export type AiHandlers = Readonly<Record<AiRouteKey, AiServe>>;
 export interface ChangeConversations {
   readonly handlers: AiHandlers;
   /**
-   * Ends the AI conversations whose change was let go or moved to another account, or whose key
-   * was replaced or removed, once what is changing that is done. They would find out by
+   * Ends the AI conversations whose change was let go or moved to another account, or whose key or
+   * command was replaced or removed, once what is changing that is done. They would find out by
    * themselves at the model's next word or request.
    */
   sweep(): void;
@@ -75,7 +75,14 @@ export const createChangeConversations = (conversations: AiConversations): Chang
     owner: ConversationOwner,
     { id, url, body, snapshot, host, session: sessionOf }: AiChangeRequest,
   ): Promise<AiStarted> => {
-    const { start, feature, subject, resolution, scope: named = null } = startBodyOf(body);
+    const {
+      start,
+      feature,
+      subject,
+      resolution,
+      answerer,
+      scope: named = null,
+    } = startBodyOf(body);
     if (snapshot === null) throw new BadRequest("missing snapshot");
     return await conversations.start({
       owner,
@@ -83,6 +90,7 @@ export const createChangeConversations = (conversations: AiConversations): Chang
       feature,
       subject,
       view: { snapshotId: snapshot, resolution, scope: named },
+      answerer,
       prepare: async () => {
         const session = await sessionOf();
         // Once: the conversation keeps this session's revisions, the ones the page showed, even

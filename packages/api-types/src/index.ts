@@ -5723,10 +5723,24 @@ export type AiTurnRecord = (AiPart | { kind: "end"; outcome: AiOutcome }) & { se
 /** `stopping`: asked to stop, and the model has not let go yet. */
 export type AiTurnState = "running" | "stopping" | "ended";
 
+/**
+ * Who answered a turn, with the names it had then: those of the model and effort are null while
+ * it has not said. `provider` may be one this purr does not know.
+ */
+export interface AiAnsweredBy {
+  provider: string;
+  name: string;
+  model: string | null;
+  modelName: string | null;
+  effort: string | null;
+  effortName: string | null;
+}
+
 export interface AiTurn {
   id: string;
   /** What the reader asked; null for the first turn, which the feature asks. */
   question: string | null;
+  answeredBy: AiAnsweredBy;
   state: AiTurnState;
   /** What it produced up to `lastSeq`, text that came in pieces joined under its last one's `seq`. */
   records: AiTurnRecord[];
@@ -5746,8 +5760,8 @@ export interface AiConversationSummary extends AiView {
   id: string;
   feature: string;
   subject: unknown;
-  /** Who answers, by name. */
-  provider: string;
+  /** Who answers: as its last turn has it. */
+  answeredBy: AiAnsweredBy;
   /** Why it takes no more replies, for the reader; null while it does. */
   over: string | null;
   /** The turn in progress, if any. */
@@ -5779,6 +5793,8 @@ export interface AiStartBody {
   /** The resolution token of the view on screen. */
   resolution: string;
   scope?: string;
+  /** Who answers; without it, whoever is chosen in the settings. */
+  answerer?: AiAnswerer;
 }
 
 /** What `explain` is asked about: some lines of a file, on one side of the change. */
@@ -5823,6 +5839,53 @@ export type AiAgentId = (typeof AI_AGENTS)[number];
 
 export type AiProviderId = AiVendor | AiAgentId;
 
+/** How much thought a model asked over an API gives an answer. An agent has names of its own. */
+export const AI_EFFORTS = ["low", "medium", "high"] as const;
+export type AiApiEffort = (typeof AI_EFFORTS)[number];
+
+/** Who answers. A model or effort that is null is the provider's own setting. */
+export interface AiAnswerer {
+  provider: AiProviderId;
+  model: string | null;
+  effort: string | null;
+}
+
+/** A model or an effort to choose. */
+export interface AiOption {
+  id: string;
+  name: string;
+}
+
+/**
+ * `POST /api/ai/options`: what there is to choose for a provider. An agent is started to find out,
+ * once; `again` starts it again.
+ */
+export interface AiOptionsBody {
+  provider: AiProviderId;
+  /** The agent's, as the page shows it: no other is started in its place. Null for an API. */
+  command: string | null;
+  /** Whose efforts are asked for; null for the provider's own. */
+  model: string | null;
+  again?: boolean;
+}
+
+/** What `POST /api/ai/options` answers. */
+export interface AiOptionsPayload {
+  /** Empty for an agent that tells none. */
+  models: AiOption[];
+  /** Those of the model asked about; the provider's own when it was none, or one it has not. */
+  efforts: AiOption[];
+  /** The provider's own setting, by name, as far as it tells. */
+  own: { model: string | null; effort: string | null };
+}
+
+/** What is chosen for one provider: null for its own setting, and what is left out stays. */
+export interface AiChoice {
+  /** Another one of an agent's puts its effort back to its own setting, unless that is given. */
+  model?: string | null;
+  effort?: string | null;
+}
+
 /** One provider in Settings → AI that answers over an API. */
 export interface AiApiInfo {
   kind: "api";
@@ -5830,8 +5893,11 @@ export interface AiApiInfo {
   name: string;
   /** Whether a key is saved. The key itself never comes back. */
   keySet: boolean;
-  /** The model it is asked for. */
-  model: string;
+  /** The model and effort chosen for it; null for purr's own choice. */
+  model: string | null;
+  effort: string | null;
+  /** False when a later purr chose them in a way this one cannot read: nothing is asked then. */
+  choiceKnown: boolean;
   /** Models to suggest, purr's own choice first; any other name may be typed. */
   models: string[];
 }
@@ -5841,7 +5907,7 @@ export interface AiAgentInfo {
   kind: "agent";
   id: AiAgentId;
   name: string;
-  /** What starts it: the user's, or else purr's own. */
+  /** What starts it: the user's, or else purr's own. Empty when only a later purr can read it. */
   command: string;
   /** purr's own; empty where the user has to say. */
   defaultCommand: string;
@@ -5856,6 +5922,11 @@ export interface AiAgentInfo {
   checkedWith: string | null;
   /** Whether the user confirmed this very command. */
   confirmed: boolean;
+  /** The model and effort chosen for it; null for the agent's own setting. */
+  model: string | null;
+  effort: string | null;
+  /** As an `AiApiInfo`'s. */
+  choiceKnown: boolean;
 }
 
 export type AiProviderInfo = AiApiInfo | AiAgentInfo;
@@ -5879,8 +5950,8 @@ export interface AiChosenPayload {
 export interface AiSettingsBody {
   /** One that can be asked, with its key saved or its command confirmed, or nobody. */
   provider?: AiProviderId | null;
-  /** A model for each provider named; empty for purr's own choice. */
-  models?: Partial<Record<AiVendor, string>>;
+  /** The model and effort of each provider named, in use or not. */
+  choices?: Partial<Record<AiProviderId, AiChoice>>;
   agents?: Partial<Record<AiAgentId, AiAgentChange>>;
 }
 
@@ -5904,11 +5975,18 @@ export interface AiVendorBody {
   provider: AiVendor;
 }
 
+/** How a page shows a provider: its command, null for an API, and what is chosen for it. */
+export interface AiShown {
+  command: string | null;
+  model: string | null;
+  effort: string | null;
+}
+
 /** `POST /api/ai/test`. */
-export interface AiProviderBody {
+export interface AiTestBody {
   provider: AiProviderId;
-  /** The agent's command, or the model, as the page shows it: no other is tested in its place. */
-  expected?: string;
+  /** Refused when it is set otherwise by now: nothing else is paid for in its place. */
+  shown: AiShown;
 }
 
 /** `POST /api/ai/test`: whether the provider answered a short question. */

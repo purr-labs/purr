@@ -3,7 +3,7 @@
 // history is kept here and only ever grows, which the vendors' caches and signed reasoning need.
 import { randomUUID } from "node:crypto";
 
-import type { AiVendor } from "@purr/api-types";
+import type { AiApiEffort, AiVendor } from "@purr/api-types";
 import {
   chat,
   combineStrategies,
@@ -15,7 +15,9 @@ import {
 } from "@tanstack/ai";
 import { createAnthropicChat } from "@tanstack/ai-anthropic";
 import { createOpenaiChat, OPENAI_CHAT_MODELS } from "@tanstack/ai-openai";
+import { z } from "zod";
 
+import { effortName } from "../answerer.ts";
 import {
   ProviderError,
   type AiProvider,
@@ -48,9 +50,6 @@ const MAX_ANSWER_TOKENS = 32_000;
 
 const knownToOpenai = (model: string): boolean =>
   OPENAI_CHAT_MODELS.some((known) => known === model);
-
-/** How hard a model that reasons does: most of what is asked is read, not worked out. */
-const REASONING = { level: "medium", summary: false } as const;
 
 /**
  * The most requests of one turn. What ends a turn that goes on is purr's own count of its tool
@@ -90,6 +89,23 @@ export const pinnedTo = (
   return Object.assign(pinned, { preconnect: () => {} });
 };
 
+/**
+ * The effort a request made for `chosen` asks for. Null when it asks for none: an adapter leaves
+ * it out for a model it does not know to take one.
+ */
+const effortIn = (body: unknown, chosen: AiApiEffort): string | null => {
+  if (typeof body !== "string") return null;
+  const asks = z.object({
+    reasoning: z.object({ effort: z.string().nullish() }).nullish(),
+    output_config: z.object({ effort: z.string().nullish() }).nullish(),
+    thinking: z.object({ budget_tokens: z.number().optional() }).nullish(),
+  });
+  const asked = asks.safeParse(JSON.parse(body)).data;
+  const named = asked?.reasoning?.effort ?? asked?.output_config?.effort;
+  // Some models take it as the room they have to think in.
+  return named ?? (asked?.thinking?.budget_tokens === undefined ? null : chosen);
+};
+
 const adapterOf = (options: ApiProviderOptions) => {
   const { vendor, model, key, fetch: send = fetch } = options;
   const shared = {
@@ -122,7 +138,7 @@ const failureOf = (name: string, model: string, code: string): ProviderError => 
     "401": `${name} refused the API key. Check it in settings.`,
     "403": `${name} refused the API key for this. Check its permissions.`,
     "402": `The ${name} account has no credit left.`,
-    "404": `${name} has no model ${model} for this API key. Choose another in settings.`,
+    "no-model": `${name} has no model ${model} for this API key. Choose another in settings.`,
     "429": `${name} got too many requests from this account. Try again in a moment.`,
     context_overflow: `The conversation is too long for the model at ${name}. Start a new one.`,
     max_tokens: `The answer from ${name} was cut off at its longest length.`,
@@ -142,7 +158,8 @@ const failureOf = (name: string, model: string, code: string): ProviderError => 
 const SAME_AS: Readonly<Record<string, string>> = {
   invalid_api_key: "401",
   insufficient_quota: "402",
-  model_not_found: "404",
+  "404": "no-model",
+  model_not_found: "no-model",
   rate_limit_exceeded: "429",
   "incomplete-stream": "lost",
   // A request that never got an answer has no status.
@@ -162,8 +179,20 @@ const openSession = (
   options: ApiProviderOptions,
   { instructions, tools }: Parameters<AiProvider["open"]>[0],
 ): ProviderSession => {
-  const { vendor, name, model, stands } = options;
-  const adapter = adapterOf(options);
+  const { vendor, name, model, effort, stands } = options;
+  /** The effort it answers with: the one chosen, until a request says what is asked for. */
+  let asks: string | null = effort;
+  let sent = false;
+  const { fetch: send = fetch } = options;
+  const adapter = adapterOf({
+    ...options,
+    fetch: (input, init) => {
+      // All of a session's ask the same.
+      if (!sent) asks = effortIn(init?.body, effort);
+      sent = true;
+      return send(input, init);
+    },
+  });
   const threadId = randomUUID();
   let history: ModelMessage[] = [];
   let held = 0;
@@ -207,7 +236,7 @@ const openSession = (
         // The loop waits for it, stopped or not, as a turn has to (`ProviderSession.turn`).
         execute: async (input: unknown) => (await tool.call(input, abortController.signal)).text,
       })),
-      reasoning: REASONING,
+      reasoning: { level: effort, summary: false },
       modelOptions:
         vendor === "anthropic"
           ? { max_tokens: MAX_ANSWER_TOKENS }
@@ -277,7 +306,17 @@ const openSession = (
     if (finish !== "stop") throw failureOf(name, model, "rounds");
   }
 
-  return { turn, held: () => held, close: async () => {} };
+  return {
+    turn,
+    answering: () => ({
+      model,
+      modelName: model,
+      effort: asks,
+      effortName: asks === null ? null : effortName(asks),
+    }),
+    held: () => held,
+    close: async () => {},
+  };
 };
 
 export interface ApiProviderOptions {
@@ -285,6 +324,8 @@ export interface ApiProviderOptions {
   /** The vendor's, for the reader. */
   name: string;
   model: string;
+  /** How hard a model that reasons does. */
+  effort: AiApiEffort;
   key: string;
   /** Whether `key` is still the one to use. */
   stands: () => boolean;
@@ -293,7 +334,7 @@ export interface ApiProviderOptions {
 }
 
 export const apiProvider = (options: ApiProviderOptions): AiProvider => ({
-  name: `${options.name} (${options.model})`,
+  name: options.name,
   stands: options.stands,
   open: (opening) => openSession(options, opening),
 });

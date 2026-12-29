@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { AiRefusalCode, AiTurnRecord } from "@purr/api-types";
+import type { AiAnswerer, AiProviderId, AiRefusalCode, AiTurnRecord } from "@purr/api-types";
 import { z } from "zod";
 
 import {
@@ -27,6 +27,7 @@ import {
   fakeAi,
   outlineFeature,
   says,
+  type FakeAi,
   type Script,
 } from "./helpers/fakeAi.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
@@ -64,6 +65,13 @@ const ownerOf = (key = "octo/smoke#1") => {
   return owner;
 };
 
+/** A provider with settings of its own. */
+const by = (provider: AiProviderId, model: string | null = null): AiAnswerer => ({
+  provider,
+  model,
+  effort: null,
+});
+
 let starts = 0;
 /** A start id no other call used. */
 const newStart = (): string => `start-${String(++starts).padStart(8, "0")}`;
@@ -74,13 +82,18 @@ const world = (
   options: {
     features?: Feature[];
     ceilings?: Parameters<typeof createAiConversations>[0]["ceilings"];
+    /** Who can be asked besides `custom`, which plays `scripts` and is the main choice. */
+    others?: Partial<Record<AiProviderId, FakeAi>>;
   } = {},
 ) => {
   const repo = repository(t);
   const ai = fakeAi(...scripts);
+  const asked: Partial<Record<AiProviderId, FakeAi>> = { ...options.others, custom: ai };
+  let main = by("custom");
   const conversations = createAiConversations({
     features: options.features ?? [askFeature(), outlineFeature()],
-    provider: () => ai.provider,
+    answerer: () => main,
+    provider: async ({ provider }) => asked[provider]?.provider ?? null,
     ...(options.ceilings ? { ceilings: options.ceilings } : {}),
   });
   t.after(() => conversations.close());
@@ -95,7 +108,10 @@ const world = (
     prepare: async () => ({ repo, title: "Two is 2" }),
     ...changes,
   });
-  return { ai, conversations, owner, repo, request };
+  const choose = (answerer: AiAnswerer): void => {
+    main = answerer;
+  };
+  return { ai, choose, conversations, owner, repo, request };
 };
 
 /** Follows a turn, collecting what it is told. */
@@ -252,6 +268,149 @@ void test("the same question asked again while it is answered joins it, whatever
   assert.deepEqual(await ask({ start: late }), first);
 });
 
+/** Who the fake says it is, with settings of its own. */
+const BY_FAKE = {
+  provider: "custom",
+  name: "Fake",
+  model: null,
+  modelName: null,
+  effort: null,
+  effortName: null,
+};
+
+void test("a start may name who answers, and one at the same time another", async (t) => {
+  const others = { codex: fakeAi(talksUntilStopped), openai: fakeAi(talksUntilStopped) };
+  const { ai, conversations, owner, request } = world(t, [talksUntilStopped], { others });
+  const started = await Promise.all([
+    conversations.start(request({ answerer: by("codex") })),
+    conversations.start(request({ answerer: by("openai", "gpt-7") })),
+    conversations.start(request()),
+  ]);
+  assert.deepEqual(
+    started.map(({ conversation }) => {
+      const { answeredBy, turns } = conversations.read(owner, conversation);
+      assert.deepEqual(turns[0]?.answeredBy, answeredBy);
+      return [answeredBy.provider, turns[0]?.state];
+    }),
+    [
+      ["codex", "running"],
+      ["openai", "running"],
+      ["custom", "running"],
+    ],
+  );
+  assert.deepEqual(
+    [ai, others.codex, others.openai].map(({ prompts }) => prompts.length),
+    [1, 1, 1],
+  );
+});
+
+void test("one named that is not set up is refused, not replaced", async (t) => {
+  const { ai, conversations, request } = world(t, [hello]);
+  await assert.rejects(
+    conversations.start(request({ answerer: by("codex") })),
+    refusal("ai-not-set-up"),
+  );
+  assert.equal(ai.prompts.length, 0);
+});
+
+void test("the same question to another answerer is another question", async (t) => {
+  const others = { codex: fakeAi(talksUntilStopped) };
+  const { conversations, request } = world(t, [talksUntilStopped], { others });
+  const { view } = request();
+  const main = await conversations.start(request({ view }));
+  const start = newStart();
+  const other = await conversations.start(request({ view, start, answerer: by("codex") }));
+  assert.notEqual(other.conversation, main.conversation);
+  assert.deepEqual(await conversations.start(request({ view, answerer: by("codex") })), other);
+  await assert.rejects(
+    conversations.start(request({ view, start, answerer: by("codex", "another") })),
+    refusal("ai-start-reused"),
+  );
+});
+
+void test("a start sent again is the same turn, whoever is chosen by then; a new one asks them", async (t) => {
+  const others = { codex: fakeAi(talksUntilStopped) };
+  const { ai, choose, conversations, owner, request } = world(t, [talksUntilStopped], { others });
+  const paid = request();
+  const first = await conversations.start(paid);
+  choose(by("codex"));
+  assert.deepEqual(await conversations.start(paid), first);
+  assert.equal(others.codex.prompts.length, 0);
+  // The first is still being answered, by another.
+  const second = await conversations.start(request({ view: paid.view }));
+  assert.notEqual(second.conversation, first.conversation);
+  assert.equal(conversations.read(owner, second.conversation).answeredBy.provider, "codex");
+  assert.equal(ai.prompts.length, 1);
+  // The same provider with another model is another one.
+  choose(by("codex", "large"));
+  assert.notEqual(
+    (await conversations.start(request({ view: paid.view }))).conversation,
+    second.conversation,
+  );
+});
+
+void test("a turn keeps who answered it, with the names it had then", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const small = { model: "s-1", modelName: "Small", effort: "low", effortName: "Low" };
+  const large = { model: "l-1", modelName: "Large", effort: null, effortName: null };
+  const more = Promise.withResolvers<void>();
+  const { ai, conversations, owner, request } = world(t, [
+    async function* () {
+      // It says which only once it has started.
+      ai.answering = small;
+      yield says("Hello.");
+      await more.promise;
+    },
+    // oxlint-disable-next-line require-yield -- it fails before it says anything
+    async function* () {
+      ai.answering = large;
+      throw new ProviderError("No.", "no");
+    },
+  ]);
+  const started = await conversations.start(request());
+  const read = () => conversations.read(owner, started.conversation);
+  await until(() => read().turns[0]?.lastSeq === 1, "its first word");
+  assert.deepEqual(read().turns[0]?.answeredBy, { ...BY_FAKE, ...small });
+  more.resolve();
+  await watch(conversations, owner, started).ended;
+  const reply = conversations.reply(owner, started.conversation, { start: newStart(), text: "?" });
+  await watch(conversations, owner, reply).ended;
+  assert.deepEqual(
+    read().turns.map(({ answeredBy }) => answeredBy),
+    [
+      { ...BY_FAKE, ...small },
+      { ...BY_FAKE, ...large },
+    ],
+  );
+  assert.deepEqual(read().answeredBy, { ...BY_FAKE, ...large });
+  assert.equal(conversations.list(owner)[0]?.answeredBy.modelName, "Large");
+});
+
+void test("who gave an answer stays, whatever changes while its places are looked for", async (t) => {
+  const small = { model: "s-1", modelName: "Small", effort: null, effortName: null };
+  const { ai, conversations, owner, request } = world(t, [
+    async function* () {
+      ai.answering = small;
+      yield says("It is in `src/a.ts:3`.");
+      // As late as can be: nothing of the answer comes from what it changes to.
+      queueMicrotask(() => {
+        setImmediate(() => {
+          ai.answering = { ...small, modelName: "Another" };
+        });
+      });
+    },
+  ]);
+  const started = await conversations.start(request());
+  const { records, ended } = watch(conversations, owner, started);
+  await ended;
+  assert.deepEqual(kinds(records), ["text", "places", "end"]);
+  assert.equal(ai.answering.modelName, "Another");
+  assert.equal(
+    conversations.read(owner, started.conversation).turns[0]?.answeredBy.modelName,
+    "Small",
+  );
+});
+
 void test("what is asked for again while it is answered is the last used, whatever came between", async (t) => {
   const { conversations, owner, request } = world(t, [talksUntilStopped, talksUntilStopped]);
   const { view } = request();
@@ -373,7 +532,11 @@ void test("what a start names is checked before anything is prepared", async (t)
     conversations.start(request({ subject: { path: "src/a.ts", line: 0 }, prepare })),
     /line/,
   );
-  const none = createAiConversations({ features: [askFeature()], provider: () => null });
+  const none = createAiConversations({
+    features: [askFeature()],
+    answerer: () => null,
+    provider: async () => null,
+  });
   t.after(() => none.close());
   await assert.rejects(none.start(request({ prepare })), refusal("ai-not-set-up"));
 });
@@ -455,7 +618,7 @@ void test("a reload reads the whole conversation at once, and following from the
     id: started.conversation,
     feature: "ask",
     subject: { path: "src/a.ts", line: 2 },
-    provider: "Fake",
+    answeredBy: BY_FAKE,
     snapshotId: "snapshot",
     resolution: "resolution",
     scope: null,
@@ -464,6 +627,7 @@ void test("a reload reads the whole conversation at once, and following from the
       {
         id: started.turn,
         question: null,
+        answeredBy: BY_FAKE,
         state: "running",
         lastSeq: 4,
         // Text that came in pieces is one record, under its last piece's number.
@@ -1354,7 +1518,9 @@ void test("a turn ends once it used its tokens, those read again from a cache co
 });
 
 void test("a provider that no longer stands takes its conversations with it", async (t) => {
-  const { ai, conversations, owner, request } = world(t, [talksUntilStopped, hello]);
+  const { ai, conversations, owner, request } = world(t, [talksUntilStopped], {
+    ceilings: { standingMs: 20 },
+  });
   const { conversation, turn } = await conversations.start(request());
   const running = watch(conversations, owner, { conversation, turn });
   ai.standing = false;
@@ -1362,6 +1528,14 @@ void test("a provider that no longer stands takes its conversations with it", as
   assert.equal(await running.ended, "cut");
   assert.throws(() => conversations.read(owner, conversation), refusal("ai-conversation-gone"));
   await until(() => ai.closed === 1, "its session closed");
+
+  // Nobody has to sweep, or its model to say anything.
+  ai.standing = true;
+  const silent = await conversations.start(request());
+  const watched = watch(conversations, owner, silent);
+  ai.standing = false;
+  assert.equal(await watched.ended, "cut");
+  await until(() => ai.closed === 2, "its session closed too");
 
   // One that went while the start was prepared is never asked.
   ai.standing = true;

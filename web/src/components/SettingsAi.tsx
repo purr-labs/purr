@@ -6,9 +6,11 @@ import { css } from "styled-system/css";
 import type {
   AiAgentInfo,
   AiApiInfo,
-  AiProviderBody,
+  AiChoice,
+  AiOption,
   AiProviderInfo,
   AiSettingsPayload,
+  AiTestBody,
 } from "@purr/api-types";
 
 import { Button, Flex, ListRow, Spacer, Stack, Text, TextInput } from "@/ui";
@@ -16,8 +18,10 @@ import { pageSecret } from "../lib/pageSecret.ts";
 import {
   isRefused,
   takenOnce,
+  useAiOptions,
   useAiSettings,
   useChangeAiSettings,
+  useLookAgain,
   useTestAiProvider,
 } from "../queries/ai.ts";
 import { useUi } from "../store.ts";
@@ -67,7 +71,12 @@ const rowClass = css({
   gap: "3",
 });
 
-const TryIt = ({ asked }: { asked: AiProviderBody }): ReactNode => {
+/** Tests a provider as it is shown. What came of it says nothing of another choice. */
+const TryIt = (asked: AiTestBody): ReactNode => (
+  <TryShown key={JSON.stringify(asked)} asked={asked} />
+);
+
+const TryShown = ({ asked }: { asked: AiTestBody }): ReactNode => {
   const test = useTestAiProvider();
   const problem = test.error?.message ?? (test.data?.ok === false ? test.data.message : null);
   return (
@@ -96,8 +105,203 @@ const Problem = ({ error }: { error: Error | null }): ReactNode =>
     </Text>
   );
 
+const picksClass = css({
+  display: "grid",
+  gridTemplateColumns: "[repeat(auto-fit, minmax(160px, 1fr))]",
+  gap: "3",
+});
+
+const pickClass = css({
+  width: "full",
+  height: "controlMd",
+  minWidth: "[0]",
+  maxWidth: "full",
+  paddingInline: "3",
+  font: "[inherit]",
+  fontSize: "body",
+  color: "text",
+  background: "bg",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "control",
+  "&:focus-visible": { borderColor: "accent", outline: "[none]" },
+  "&:disabled": { opacity: "[0.5]" },
+});
+
+/** One of what a provider offers, if it offers any; null chosen is its `own` setting. */
+const Pick = ({
+  label,
+  own,
+  chosen,
+  offered,
+  disabled,
+  onPick,
+}: {
+  label: string;
+  own: string;
+  chosen: string | null;
+  /** Null while it is not known. */
+  offered: readonly AiOption[] | null;
+  disabled: boolean;
+  onPick: (id: string | null) => void;
+}): ReactNode => {
+  const field = useId();
+  const missing = chosen !== null && !offered?.some(({ id }) => id === chosen);
+  if (offered?.length === 0 && !missing) return null;
+  return (
+    <div className={fieldClass}>
+      <Text as="label" size="caption" htmlFor={field}>
+        {label}
+      </Text>
+      <select
+        id={field}
+        className={pickClass}
+        value={chosen ?? ""}
+        disabled={disabled || offered === null}
+        onChange={(event) => onPick(event.target.value || null)}
+      >
+        {(offered !== null || chosen === null) && <option value="">{own}</option>}
+        {missing && (
+          <option value={chosen}>
+            {offered === null ? chosen : `${chosen} (no longer offered)`}
+          </option>
+        )}
+        {offered?.map(({ id, name }) => (
+          <option key={id} value={id}>
+            {name}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+};
+
+/** `whose` setting, and which that is where it is known. */
+const ownText = (whose: string, name: string | null | undefined): string =>
+  name === null || name === undefined ? whose : `${whose} (${name})`;
+
+/** The model and effort of an agent, which is started to say what it has. */
+const AgentChoice = ({ info }: { info: AiAgentInfo }): ReactNode => {
+  const { id, name, command, model, effort } = info;
+  const asked = { provider: id, command, model };
+  const { data, error, isFetching, isPlaceholderData, refetch } = useAiOptions(asked);
+  const again = useLookAgain(id, command);
+  const change = useChangeAiSettings();
+  const pick = (choice: AiChoice): void =>
+    change.mutate({
+      kind: "settings",
+      // The names are this command's.
+      body: { choices: { [id]: choice }, agents: { [id]: { expected: command } } },
+    });
+  const busy = change.isPending || again.isPending;
+  const looking = isFetching || again.isPending;
+  const problem = error ?? again.error ?? change.error;
+  const whose = `${name}'s own setting`;
+  const none = data?.models.length === 0 && data.efforts.length === 0;
+  if (none && model === null && effort === null) {
+    return (
+      <Text as="div" size="caption" tone="muted">
+        {name} does not tell purr which models it has. To use another than its own, set that in{" "}
+        {name} or in its command.
+      </Text>
+    );
+  }
+  return (
+    <>
+      <div className={picksClass}>
+        <Pick
+          label="Model"
+          own={ownText(whose, data?.own.model)}
+          chosen={model}
+          offered={data?.models ?? null}
+          disabled={busy}
+          onPick={(picked) => pick({ model: picked })}
+        />
+        <Pick
+          label="Effort"
+          // What it told is about its own model.
+          own={ownText(whose, model === null ? data?.own.effort : null)}
+          chosen={effort}
+          offered={isPlaceholderData ? null : (data?.efforts ?? null)}
+          disabled={busy}
+          onPick={(picked) => pick({ effort: picked })}
+        />
+      </div>
+      {looking ? (
+        <LoadingLine text={`Asking ${name} which models it has…`} size="sm" inline />
+      ) : (
+        <div className={rowClass}>
+          <Problem error={problem} />
+          {error === null ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={change.isPending}
+              onClick={() => again.mutate(asked)}
+            >
+              Look again
+            </Button>
+          ) : (
+            <Button size="sm" onClick={() => void refetch()}>
+              Try again
+            </Button>
+          )}
+        </div>
+      )}
+    </>
+  );
+};
+
+/** Instead of the model and effort where a later purr chose them in a way this one cannot read. */
+const LaterChoice = ({ info }: { info: AiProviderInfo }): ReactNode => {
+  const { id, name } = info;
+  const change = useChangeAiSettings();
+  const agents = info.kind === "agent" ? { agents: { [id]: { expected: info.command } } } : {};
+  const body = { choices: { [id]: { model: null, effort: null } }, ...agents };
+  return (
+    <>
+      <Text as="div" size="caption" tone="muted">
+        A later version of purr chose the model for {name}, in a way this one cannot read. {name}{" "}
+        does not answer here until you forget that choice.
+      </Text>
+      <div className={rowClass}>
+        <Button
+          disabled={change.isPending}
+          onClick={() => change.mutate({ kind: "settings", body })}
+        >
+          Forget that choice
+        </Button>
+      </div>
+      <Problem error={change.error} />
+    </>
+  );
+};
+
+/** The effort of a model over an API. */
+const ApiEffort = ({ info }: { info: AiApiInfo }): ReactNode => {
+  const { data, error } = useAiOptions({ provider: info.id, command: null, model: null });
+  const change = useChangeAiSettings();
+  return (
+    <>
+      <Pick
+        label="Effort"
+        own={ownText("purr's own choice", data?.own.effort)}
+        chosen={info.effort}
+        offered={data?.efforts ?? null}
+        disabled={change.isPending}
+        onPick={(effort) =>
+          change.mutate({ kind: "settings", body: { choices: { [info.id]: { effort } } } })
+        }
+      />
+      <Problem error={error ?? change.error} />
+    </>
+  );
+};
+
 const AgentDetail = ({ info, inUse }: { info: AiAgentInfo; inUse: boolean }): ReactNode => {
   const { id, name, command, defaultCommand, installed, restricted, checkedWith } = info;
+  const { model, effort, choiceKnown } = info;
   const change = useChangeAiSettings();
   const [draft, setDraft] = useState(command);
   const field = useId();
@@ -126,6 +330,12 @@ const AgentDetail = ({ info, inUse }: { info: AiAgentInfo; inUse: boolean }): Re
           </Text>
         )}
       </div>
+      {command === "" && defaultCommand !== "" && (
+        <Text as="div" size="caption" tone="muted">
+          A later version of purr set this command, in a way this one cannot read. {name} does not
+          answer here until you set it again.
+        </Text>
+      )}
       {!installed && !edited && command !== "" && (
         <Text as="div" size="caption" tone="muted">
           purr did not find this on your computer.
@@ -149,10 +359,12 @@ const AgentDetail = ({ info, inUse }: { info: AiAgentInfo; inUse: boolean }): Re
           )}
         </Text>
       )}
+      {!choiceKnown && command !== "" && <LaterChoice info={info} />}
+      {mayStart && installed && choiceKnown && <AgentChoice info={info} />}
       <div className={rowClass}>
         {mayStart ? (
           <>
-            {!inUse && (
+            {!inUse && choiceKnown && (
               <Button
                 variant="primary"
                 disabled={change.isPending || !installed}
@@ -166,7 +378,7 @@ const AgentDetail = ({ info, inUse }: { info: AiAgentInfo; inUse: boolean }): Re
                 Use {name}
               </Button>
             )}
-            {installed && <TryIt asked={{ provider: id, expected: command }} />}
+            {installed && choiceKnown && <TryIt provider={id} shown={{ command, model, effort }} />}
           </>
         ) : (
           <Button
@@ -224,7 +436,8 @@ const ApiDetail = ({
   inUse: boolean;
   keyStorage: AiSettingsPayload["keyStorage"];
 }): ReactNode => {
-  const { id, name, keySet, model, models } = info;
+  const { id, name, keySet, models, choiceKnown } = info;
+  const model = info.model ?? models[0] ?? "";
   const change = useChangeAiSettings();
   const [draft, setDraft] = useState(model);
   const keyField = useId();
@@ -247,7 +460,10 @@ const ApiDetail = ({
   };
   const saveModel = (event: FormEvent): void => {
     event.preventDefault();
-    change.mutate({ kind: "settings", body: { models: { [id]: draft.trim() } } });
+    change.mutate({
+      kind: "settings",
+      body: { choices: { [id]: { model: draft.trim() || null } } },
+    });
   };
   return (
     <div className={detailClass}>
@@ -290,45 +506,58 @@ const ApiDetail = ({
           {name} bills you for what you ask.
         </Text>
       </form>
-      <form className={fieldClass} onSubmit={saveModel}>
-        <Text as="label" size="caption" htmlFor={modelField}>
-          Model
-        </Text>
-        <div className={rowClass}>
-          <TextInput
-            id={modelField}
-            list={modelList}
-            mono
-            noAutocorrect
-            value={draft}
-            placeholder={models[0]}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-          <datalist id={modelList}>
-            {models.map((suggested) => (
-              <option key={suggested} value={suggested} />
-            ))}
-          </datalist>
-          <Button type="submit" disabled={change.isPending || draft.trim() === model}>
-            Save model
-          </Button>
-        </div>
-      </form>
+      {!choiceKnown && <LaterChoice info={info} />}
+      {choiceKnown && (
+        <>
+          <form className={fieldClass} onSubmit={saveModel}>
+            <Text as="label" size="caption" htmlFor={modelField}>
+              Model
+            </Text>
+            <div className={rowClass}>
+              <TextInput
+                id={modelField}
+                list={modelList}
+                mono
+                noAutocorrect
+                value={draft}
+                placeholder={models[0]}
+                onChange={(event) => setDraft(event.target.value)}
+              />
+              <datalist id={modelList}>
+                {models.map((suggested) => (
+                  <option key={suggested} value={suggested} />
+                ))}
+              </datalist>
+              <Button type="submit" disabled={change.isPending || draft.trim() === model}>
+                Save model
+              </Button>
+            </div>
+          </form>
+          <ApiEffort info={info} />
+        </>
+      )}
       {keySet && (
         <div className={rowClass}>
           {inUse ? (
             <TurnOff />
           ) : (
-            <Button
-              variant="primary"
-              disabled={change.isPending}
-              onClick={() => change.mutate({ kind: "settings", body: { provider: id } })}
-            >
-              Use {name}
-            </Button>
+            choiceKnown && (
+              <Button
+                variant="primary"
+                disabled={change.isPending}
+                onClick={() => change.mutate({ kind: "settings", body: { provider: id } })}
+              >
+                Use {name}
+              </Button>
+            )
           )}
           {/* What is tested is what is saved. */}
-          {draft.trim() === model && <TryIt asked={{ provider: id, expected: model }} />}
+          {choiceKnown && draft.trim() === model && (
+            <TryIt
+              provider={id}
+              shown={{ command: null, model: info.model, effort: info.effort }}
+            />
+          )}
         </div>
       )}
       <Problem error={change.error} />
@@ -337,9 +566,11 @@ const ApiDetail = ({
 };
 
 const stateOf = (info: AiProviderInfo, inUse: boolean): string => {
+  if (info.kind === "api" && !info.keySet) return "Needs an API key";
+  if (info.kind === "agent" && info.command === "") return "";
+  if (!info.choiceKnown) return "Needs a model";
   if (inUse) return "In use";
-  if (info.kind === "api") return info.keySet ? "Key saved" : "Needs an API key";
-  if (info.command === "") return "";
+  if (info.kind === "api") return "Key saved";
   return info.installed ? "Installed" : "Not found";
 };
 
@@ -367,7 +598,12 @@ const ProviderRow = ({
         (info.kind === "agent" ? (
           <AgentDetail key={info.command} info={info} inUse={inUse} />
         ) : (
-          <ApiDetail key={info.model} info={info} inUse={inUse} keyStorage={settings.keyStorage} />
+          <ApiDetail
+            key={info.model ?? ""}
+            info={info}
+            inUse={inUse}
+            keyStorage={settings.keyStorage}
+          />
         ))}
     </div>
   );

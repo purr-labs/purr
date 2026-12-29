@@ -15,8 +15,6 @@ import {
   type SessionPayload,
   type SubmitResult,
 } from "@purr/api-types";
-import { createAiConversations } from "../src/ai/conversations.ts";
-import { createChangeConversations } from "../src/changeConversations.ts";
 import { createArtifactService } from "../src/artifacts/service.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { createChangeOperations } from "../src/changeOperations.ts";
@@ -36,6 +34,7 @@ import {
 } from "../src/providers/dispatch.ts";
 import { localChangeCachesDir, localOriginDir } from "../src/providers/local/namespace.ts";
 import { publishLocalChange } from "../src/providers/local/state.ts";
+import { noConversations } from "./helpers/fakeAi.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import {
   createLocalProvider,
@@ -129,9 +128,7 @@ const alone = async (t: TestContext) => {
       providers,
       dispatch,
       services,
-      conversations: createChangeConversations(
-        createAiConversations({ features: [], provider: () => null }),
-      ),
+      conversations: noConversations(),
       owners,
       operations,
       events,

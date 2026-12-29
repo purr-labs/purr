@@ -80,6 +80,7 @@ const NOT_PR_DERIVED: Record<string, string> = {
   RETIRED_UI_STATE_PR_PATH: "refused: an outdated page's route shape",
   GLOBAL_ASSET_URLS_PATH: "images on a surface that reads for no change, judged with no account",
   "GET /api/ai/provider": "AI settings: who answers",
+  "POST /api/ai/options": "AI settings: what there is to choose for a provider",
   "GET /api/ai/settings": "AI settings: who answers",
   "PUT /api/ai/settings": "AI settings: who answers",
   "PUT /api/ai/key": "AI settings: an API key",

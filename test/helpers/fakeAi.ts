@@ -3,10 +3,20 @@
 // results and runs on unwatched. What the base does for both is what it does for any feature.
 import { z } from "zod";
 
+import { createAiConversations } from "../../src/ai/conversations.ts";
 import { defineFeature, defineResult, type Feature } from "../../src/ai/features/feature.ts";
-import type { AiProvider, ProviderEvent, ProviderTurn } from "../../src/ai/providers/provider.ts";
+import type {
+  AiProvider,
+  Answering,
+  ProviderEvent,
+  ProviderTurn,
+} from "../../src/ai/providers/provider.ts";
 import type { AiSettings } from "../../src/ai/settings.ts";
 import type { Tool, ToolAnswer } from "../../src/ai/tools/tool.ts";
+import {
+  createChangeConversations,
+  type ChangeConversations,
+} from "../../src/changeConversations.ts";
 
 export interface ScriptedTurn extends ProviderTurn {
   /** Calls a tool the conversation was given, as the model would. */
@@ -26,7 +36,11 @@ export interface FakeAi {
   closed: number;
   /** Whether it may still be asked. */
   standing: boolean;
+  /** What it says it answers with. */
+  answering: Answering;
 }
+
+const ITS_OWN: Answering = { model: null, modelName: null, effort: null, effortName: null };
 
 export const says = (text: string): ProviderEvent => ({ kind: "text", text });
 
@@ -37,6 +51,7 @@ export const fakeAi = (...scripts: Script[]): FakeAi => {
     prompts: [],
     closed: 0,
     standing: true,
+    answering: ITS_OWN,
     provider: {
       name: "Fake",
       stands: () => fake.standing,
@@ -58,6 +73,7 @@ export const fakeAi = (...scripts: Script[]): FakeAi => {
             };
             return script({ ...turn, call, keep });
           },
+          answering: () => fake.answering,
           held: () => held,
           close: async () => {
             fake.closed += 1;
@@ -74,11 +90,14 @@ export const settingsFor = (ai: FakeAi): AiSettings => {
   const fixed = async (): Promise<never> => Promise.reject(new Error("fixed settings"));
   return {
     chosen: () => ({ id: "custom", name: ai.provider.name }),
+    answerer: () => ({ provider: "custom", model: null, effort: null }),
+    whyNot: () => null,
     payload: async () => ({ provider: null, providers: [], keyStorage: "file" }),
     update: fixed,
     setKey: fixed,
     removeKey: fixed,
     provider: async () => ai.provider,
+    options: fixed,
     test: fixed,
   };
 };
@@ -133,3 +152,9 @@ export const outlineFeature = (options: FeatureOptions = {}): Feature =>
     unwatched: "runs-on",
     ...options,
   });
+
+/** The conversations of a server that offers no AI. */
+export const noConversations = (): ChangeConversations =>
+  createChangeConversations(
+    createAiConversations({ features: [], answerer: () => null, provider: async () => null }),
+  );

@@ -3,8 +3,10 @@
 import {
   AI_AGENTS,
   AI_VENDORS,
+  type AiAnsweredBy,
   type AiConversation,
   type AiChosenPayload,
+  type AiOptionsPayload,
   type AiPart,
   type AiSettingsPayload,
   type AiTurnRecord,
@@ -31,13 +33,18 @@ export const makeAiSettings = (over: Partial<AiSettingsPayload> = {}): AiSetting
       restricted: id !== "antigravity" && id !== "custom",
       checkedWith: "1.2.3",
       confirmed: false,
+      model: null,
+      effort: null,
+      choiceKnown: true,
     })),
     ...AI_VENDORS.map((id) => ({
       kind: "api" as const,
       id,
       name: id,
       keySet: false,
-      model: `${id}-1`,
+      model: null,
+      effort: null,
+      choiceKnown: true,
       models: [`${id}-1`, `${id}-2`],
     })),
   ],
@@ -45,11 +52,34 @@ export const makeAiSettings = (over: Partial<AiSettingsPayload> = {}): AiSetting
   ...over,
 });
 
+export const makeAiOptions = (over: Partial<AiOptionsPayload> = {}): AiOptionsPayload => ({
+  models: [
+    { id: "small", name: "Small" },
+    { id: "large", name: "Large" },
+  ],
+  efforts: [
+    { id: "low", name: "Low" },
+    { id: "high", name: "High" },
+  ],
+  own: { model: "Small", effort: "Low" },
+  ...over,
+});
+
+/** Claude Code with a model it chose itself, which it has not named. */
+export const BY_CLAUDE: AiAnsweredBy = {
+  provider: "claude-code",
+  name: "Claude Code",
+  model: null,
+  modelName: null,
+  effort: null,
+  effortName: null,
+};
+
 export const makeConversation = (over: Partial<AiConversation> = {}): AiConversation => ({
   id: "c1",
   feature: "explain",
   subject: { path: "src/widget.ts", side: "RIGHT", from: 3, to: 5 },
-  provider: "Claude Code",
+  answeredBy: BY_CLAUDE,
   over: null,
   snapshotId: "s",
   scope: null,
@@ -74,6 +104,7 @@ export interface FakeAiServer {
   conversation: AiConversation | null;
   provider: AiChosenPayload;
   settings: AiSettingsPayload;
+  options: AiOptionsPayload;
   /** Answers the next request to `path` with `response` (or fails to), in place of its own. */
   next: (path: string, response: () => Response | Promise<Response>) => void;
   /** Adds records to the running turn; whoever follows it gets them. */
@@ -98,6 +129,7 @@ export const fakeAiServer = (): FakeAiServer => {
     conversation: null,
     provider: CLAUDE,
     settings: makeAiSettings(),
+    options: makeAiOptions(),
     next: (path, response) => void replaced.push({ path, response }),
     send: (...parts) => {
       const turn = server.conversation?.turns.at(-1);
@@ -129,7 +161,10 @@ export const fakeAiServer = (): FakeAiServer => {
     const id = `t${String(conversation.turns.length + 1)}`;
     server.conversation = {
       ...conversation,
-      turns: [...conversation.turns, { id, question, state: "running", records: [], lastSeq: 0 }],
+      turns: [
+        ...conversation.turns,
+        { id, question, answeredBy: BY_CLAUDE, state: "running", records: [], lastSeq: 0 },
+      ],
     };
     return json({ conversation: conversation.id, turn: id });
   };
@@ -139,6 +174,7 @@ export const fakeAiServer = (): FakeAiServer => {
     const { conversation } = server;
     if (route === "provider") return json(server.provider);
     if (route === "settings" || route === "key") return json(server.settings);
+    if (route === "options") return json(server.options);
     if (route === "test") return json({ ok: true });
     if (route === "conversations" && method === "POST") {
       server.conversation = makeConversation({ subject: body.subject });

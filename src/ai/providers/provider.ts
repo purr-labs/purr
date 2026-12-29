@@ -1,7 +1,7 @@
 // What purr needs of whoever runs the model, an agent the user has installed or an API: one
 // session a conversation, asked one turn at a time. Everything else about a conversation (its
 // transcript, limits, followers, lifetime) is purr's own and the same for all of them.
-import type { AiPart, AiTestResult } from "@purr/api-types";
+import type { AiAnsweredBy, AiPart, AiTestResult } from "@purr/api-types";
 
 import type { Tool } from "../tools/tool.ts";
 import { traceOf } from "../trace.ts";
@@ -18,6 +18,9 @@ export interface ProviderTurn {
   signal: AbortSignal;
 }
 
+/** What a session answers with, as far as it is known. */
+export type Answering = Omit<AiAnsweredBy, "provider" | "name">;
+
 export interface ProviderSession {
   /**
    * Asks the model. The iteration ends only once nothing of the turn runs any more, stopped or
@@ -29,6 +32,8 @@ export interface ProviderSession {
    * model's history is the provider's to decide, by what keeps that history valid.
    */
   turn(turn: ProviderTurn): AsyncIterable<ProviderEvent>;
+  /** Asked for at every event: some say only once they run, and can change it then. */
+  answering(): Answering;
   /**
    * How many characters of the conversation it keeps in purr's memory besides the questions and
    * the text of the answers, such as what tools answered. Asked for at every event.
@@ -41,7 +46,7 @@ export interface ProviderSession {
 export interface AiProvider {
   /** Who answers, for the reader. */
   name: string;
-  /** Whether it may still be asked: its key can be removed, or its settings changed for good. */
+  /** Whether it may still be asked: its key can be removed, or its command changed. */
   stands: () => boolean;
   /** Starts nothing that costs money: the first turn does. */
   open(options: { instructions: string; tools: readonly Tool[] }): ProviderSession;

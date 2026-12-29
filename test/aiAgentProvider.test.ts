@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createIdleAgents, type IdleAgents } from "../src/ai/agents/idle.ts";
 import { wordsOf } from "../src/ai/agents/command.ts";
 import { programEnv } from "../src/ai/agents/programs.ts";
-import { agentProvider } from "../src/ai/providers/acp.ts";
+import { agentOptions, agentProvider, type AgentProviderOptions } from "../src/ai/providers/acp.ts";
 import {
   ProviderError,
   type ProviderEvent,
@@ -28,26 +28,37 @@ const readTool = (call: (input: unknown, signal: AbortSignal) => Promise<ToolAns
   call,
 });
 
-const open = (
-  t: TestContext,
-  options: {
-    start?: FakeStart;
-    stubborn?: boolean;
-    tool?: Tool;
-    asksForTools?: boolean;
-    idle?: IdleAgents;
-    slowTools?: boolean;
-    meta?: Record<string, unknown>;
-    mode?: string;
-  } = {},
-): { session: ProviderSession; started: () => number } => {
+interface OpenOptions {
+  start?: FakeStart;
+  stubborn?: boolean;
+  tool?: Tool;
+  asksForTools?: boolean;
+  idle?: IdleAgents;
+  slowTools?: boolean;
+  meta?: Record<string, unknown>;
+  mode?: string;
+  stands?: () => boolean;
+  /** Runs while what to start is found out. */
+  launching?: () => void;
+  command?: string;
+  model?: string;
+  effort?: string;
+}
+
+/** The fake agent as purr has it set up, how often it was started, and where. */
+const setUp = (options: OpenOptions) => {
   let started = 0;
-  const provider = agentProvider({
+  const folders: string[] = [];
+  const given: AgentProviderOptions = {
     name: "Fake",
     signIn: "Run `fake login`.",
-    launch: async () => {
+    stands: options.stands ?? (() => true),
+    launch: async ({ folder }) => {
       started += 1;
-      const [program = "", ...args] = wordsOf(fakeAgentCommand(options.start)) ?? [];
+      folders.push(folder);
+      options.launching?.();
+      const command = options.command ?? fakeAgentCommand(options.start);
+      const [program = "", ...args] = wordsOf(command) ?? [];
       return {
         program,
         args: [...args, ...(options.stubborn ? ["stubborn"] : [])],
@@ -59,11 +70,22 @@ const open = (
     asksForTools: options.asksForTools ?? false,
     slowTools: options.slowTools ?? false,
     idle: options.idle ?? createIdleAgents(),
-  });
+    model: options.model ?? null,
+    effort: options.effort ?? null,
+  };
+  return { given, folders, started: () => started };
+};
+
+const open = (
+  t: TestContext,
+  options: OpenOptions = {},
+): { session: ProviderSession; started: () => number } => {
+  const { given, started } = setUp(options);
+  const provider = agentProvider(given);
   const tool = options.tool ?? readTool(async (input) => answered(JSON.stringify(input)));
   const session = provider.open({ instructions: "Explain code.", tools: [tool] });
   t.after(() => session.close());
-  return { session, started: () => started };
+  return { session, started };
 };
 
 const ask = async (
@@ -86,6 +108,9 @@ interface About {
   meta: unknown;
   cwd: string;
   prompts: string[];
+  /** What it answers with, and what purr set to have it so. */
+  now: { model: string; effort: string };
+  sets: string[];
 }
 
 const about = async (session: ProviderSession): Promise<About> =>
@@ -122,6 +147,46 @@ void test("an agent answers with purr's tools, and a reply reaches the same one"
   const { prompts } = await about(session);
   assert.deepEqual(prompts, ["Explain code.\n\nWhat is a? [tool read_file]", "Who? [about]"]);
   assert.equal(started(), 1);
+});
+
+void test("an agent whose command was changed is not asked, whenever that was", async (t) => {
+  const removed = {
+    code: "removed",
+    message: "The command that starts Fake was changed.",
+  };
+  const before = open(t, { stands: () => false });
+  await assert.rejects(ask(before.session, "Hi? [die]"), removed);
+  assert.equal(before.started(), 0);
+  // While what to start is found out: nothing is.
+  const ran = join(tmpDir(t, "purr-ai-ran-"), "ran");
+  let allowed = true;
+  const launching = open(t, {
+    command: `/bin/sh -c "touch ${ran}"`,
+    stands: () => allowed,
+    launching: () => {
+      allowed = false;
+    },
+  });
+  await assert.rejects(ask(launching.session, "Hi?"), removed);
+  assert.equal(existsSync(ran), false);
+  // While its session opens, which takes it 300 ms.
+  let since = Infinity;
+  const opening = open(t, {
+    start: "late-tools",
+    stands: () => {
+      since = Math.min(since, performance.now());
+      return performance.now() - since < 150;
+    },
+  });
+  await assert.rejects(ask(opening.session, "Hi? [die]"), removed);
+  assert.equal(opening.started(), 1);
+  // Between two questions.
+  let standing = true;
+  const { session } = open(t, { stands: () => standing });
+  const { pid } = await about(session);
+  standing = false;
+  await assert.rejects(ask(session, "And now?"), removed);
+  await until(() => !isRunning(pid), "it ended");
 });
 
 void test("nothing is asked before the agent has purr's tools", async (t) => {
@@ -204,6 +269,163 @@ void test("an agent that leaves the mode that is held is ended, asked or not", a
   // One that is not held may do as it likes.
   const free = open(t);
   assert.equal(textOf(await ask(free.session, "Go. [change-mode build]")), "Changing.");
+});
+
+void test("the model and effort chosen are set before the first question", async (t) => {
+  const { session } = open(t, { start: "options", model: "large", effort: "high" });
+  const { now, sets } = await about(session);
+  assert.deepEqual([now.model, now.effort], ["large", "high"]);
+  assert.deepEqual(sets, ["which=large", "thinking=high"]);
+  assert.deepEqual(session.answering(), {
+    model: "large",
+    modelName: "Large",
+    effort: "high",
+    effortName: "High",
+  });
+});
+
+void test("an agent's own setting is left alone, and named", async (t) => {
+  const { session } = open(t, { start: "options" });
+  const unsaid = { model: null, modelName: null, effort: null, effortName: null };
+  assert.deepEqual(session.answering(), unsaid);
+  assert.deepEqual((await about(session)).sets, []);
+  assert.deepEqual(session.answering(), {
+    model: "small",
+    modelName: "Small",
+    effort: "low",
+    effortName: "Low",
+  });
+  // Nor is what it has anyway set.
+  const same = open(t, { start: "options", model: "small", effort: "low" });
+  assert.deepEqual((await about(same.session)).sets, []);
+  // One that tells of no models answers with whatever it has.
+  const silent = open(t);
+  assert.equal(textOf(await ask(silent.session, "Hi?")), "Answer 1");
+  assert.deepEqual(silent.session.answering(), unsaid);
+});
+
+void test("a model or effort it does not have is said, and nothing is asked", async (t) => {
+  const cases: [OpenOptions, string, string][] = [
+    [
+      { start: "options", model: "gone" },
+      "no-model",
+      "Fake does not offer the model gone. Choose another in Settings → AI.",
+    ],
+    [
+      { start: "ready", model: "large" },
+      "no-model",
+      "Fake does not offer the model large. Choose another in Settings → AI.",
+    ],
+    [
+      { start: "options", effort: "high" },
+      "no-effort",
+      "Fake does not offer the effort high with its model. Choose another in Settings → AI.",
+    ],
+    [
+      { start: "options-ignored", model: "large" },
+      "no-model",
+      "Fake did not change to the model Large. Choose another in Settings → AI.",
+    ],
+    [
+      { start: "effort-resets-model", model: "large", effort: "high" },
+      "no-model",
+      "Fake did not change to the model Large. Choose another in Settings → AI.",
+    ],
+  ];
+  for (const [options, code, message] of cases) {
+    const { session } = open(t, options);
+    // Asked, it would die, which is another failure.
+    await assert.rejects(ask(session, "Hi? [die]"), { code, message });
+  }
+});
+
+void test("an agent that leaves the mode it is held in over a choice is asked nothing", async (t) => {
+  const { session } = open(t, {
+    start: "choice-leaves-mode",
+    mode: "held",
+    model: "large",
+    effort: "high",
+  });
+  await assert.rejects(ask(session, "Hi? [die]"), { code: "other-mode" });
+  const stays = open(t, { start: "choice-leaves-mode", mode: "held" });
+  assert.equal(textOf(await ask(stays.session, "Hi?")), "Answer 1");
+});
+
+void test("an agent that no longer says which mode it is in is not taken to be held", async (t) => {
+  // What it tells once a model is set, or by itself, leaves the mode out.
+  const set = open(t, { start: "choice-hides-mode", mode: "held", model: "large" });
+  await assert.rejects(ask(set.session, "Hi? [die]"), { code: "other-mode" });
+  const own = open(t, { start: "choice-hides-mode", mode: "held" });
+  const { pid } = await about(own.session);
+  await assert.rejects(ask(own.session, "Go. [change-model large]"), { code: "other-mode" });
+  assert.equal(isRunning(pid), false);
+  // One that tells its mode apart from its options need not repeat it there.
+  const apart = open(t, { start: "mode-apart", mode: "held", model: "large" });
+  assert.equal(textOf(await ask(apart.session, "Go. [change-model large]")), "Changing. Changed.");
+});
+
+void test("an agent that goes on with another model than the one chosen is stopped", async (t) => {
+  const { session, started } = open(t, { start: "options", model: "large" });
+  const { pid } = await about(session);
+  assert.equal(textOf(await ask(session, "Stay. [change-model large]")), "Changing. Changed.");
+  await assert.rejects(ask(session, "Go. [change-model small]"), {
+    code: "other-model",
+    message: "Fake went on with another model (Small), so purr stopped it.",
+  });
+  assert.equal(isRunning(pid), false);
+  assert.equal(session.answering().modelName, "Large", "who gave what was shown");
+  // Between two questions too: the next one is asked of the one chosen again.
+  const again = await about(session);
+  await ask(session, "Later. [change-model-later small]");
+  await until(() => !isRunning(again.pid), "it ended between turns");
+  assert.equal((await about(session)).now.model, "large");
+  assert.equal(started(), 3);
+  // Its own setting is its own to change.
+  const free = open(t, { start: "options" });
+  assert.equal(textOf(await ask(free.session, "Go. [change-model large]")), "Changing. Changed.");
+  assert.equal(free.session.answering().modelName, "Large");
+  // With only the effort chosen, the model still is.
+  const alone = open(t, { start: "options", effort: "low" });
+  assert.equal(textOf(await ask(alone.session, "Go. [change-model large]")), "Changing. Changed.");
+});
+
+void test("what an agent has to choose from is read without asking it anything", async () => {
+  const never = new AbortController().signal;
+  const read = async (options: OpenOptions, model: string | null) => {
+    const { given, folders } = setUp(options);
+    return await agentOptions(given, model, never).finally(() => {
+      // Its folder goes last, once it has ended.
+      assert.deepEqual(folders.map(existsSync), [false]);
+    });
+  };
+  const models = [
+    { id: "small", name: "Small" },
+    { id: "large", name: "Large" },
+  ];
+  const own = { model: "Small", effort: "Low" };
+  assert.deepEqual(await read({ start: "options" }, null), {
+    models,
+    efforts: [{ id: "low", name: "Low" }],
+    own,
+  });
+  assert.deepEqual(await read({ start: "options" }, "large"), {
+    models,
+    efforts: [
+      { id: "low", name: "Low" },
+      { id: "high", name: "High" },
+    ],
+    own,
+  });
+  // What is chosen already does not matter, and one it has not still tells the rest.
+  assert.deepEqual((await read({ start: "options", model: "gone" }, "gone")).models, models);
+  assert.deepEqual(await read({ start: "ready" }, null), {
+    models: [],
+    efforts: [],
+    own: { model: null, effort: null },
+  });
+  // It is given no tools, so it need not load any.
+  assert.deepEqual((await read({ start: "no-tools" }, null)).models, []);
+  await assert.rejects(read({ start: "signed-out" }, null), { code: "signed-out" });
 });
 
 void test("what an agent asks for once its turn is stopped is cancelled, not answered", async (t) => {
