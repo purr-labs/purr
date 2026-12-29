@@ -4,8 +4,8 @@
  *
  * It compares text, not a language's syntax, so it works for any file. Whatever is not certain
  * counts as different: another word, number, sign, space or line break, a name that is swapped in
- * one place of a line and not in the next, a new name that was there before, or a name in quotes,
- * which may be a value, where the other is not.
+ * one place of a line and not in the next, a new name that was there before, or a name in quotes
+ * or beside a hyphen, which may be a value or a part of a longer one, where the other is not.
  *
  * Pure.
  */
@@ -71,18 +71,27 @@ const spanOf = (numbers: readonly (number | null)[]): LineRange | null => {
   return start === null || end === null ? null : { start, end };
 };
 
-/** A name, whole: with the marks and joiners a letter can have, and `user-page` as one. */
-const NAME =
-  /[\p{ID_Start}_$][\p{ID_Continue}$\u200c\u200d]*(?:-[\p{ID_Start}_$][\p{ID_Continue}$\u200c\u200d]*)*/uy;
+/** A name, with the marks and joiners a letter can have. */
+const NAME = /[\p{ID_Start}_$][\p{ID_Continue}$\u200c\u200d]*/uy;
 const NUMBER = /\p{N}[\p{ID_Continue}$\u200c\u200d]*/uy;
-/** `\n` and `%d` are values, and what follows them can be a part of one, as in `\x41`. */
-const ESCAPE = /\\(?:\p{ID_Continue}+|.)|%\p{ID_Continue}+/uy;
+/** `\n`, `\u{41}` and `&lt;` are values, each a whole. */
+const ESCAPE = /\\(?:\p{ID_Continue}+(?:\{[^{}]*\})?|.)|&#?[\p{L}\p{N}]+;/uy;
+/** `%d`, in quotes: outside of them it is a remainder. */
+const FORMAT = /%\p{ID_Continue}+/uy;
 const QUOTES = "\"'`";
 
-/** Before a name in quotes, so that it is another word than the same name outside of them. */
+/**
+ * Before a name in quotes, and before one that may be a part of something longer (`user-page`,
+ * `%s`): so it is another word than the same name by itself.
+ */
 const QUOTED = '"';
-const isQuoted = (word: string): boolean => word.length > 1 && word.startsWith(QUOTED);
-const bare = (word: string): string => (isQuoted(word) ? word.slice(QUOTED.length) : word);
+const JOINED = "-";
+const PLACED_NAME = /^["-]+(?=[\p{ID_Start}_$])/u;
+const bare = (word: string): string => word.replace(PLACED_NAME, "");
+
+/** A hyphen or a percent sign right before `at`, or a hyphen right after it and more after that. */
+const isJoined = (line: string, from: number, to: number): boolean =>
+  /[-%]/.test(line.charAt(from - 1)) || /^-[\p{ID_Continue}$]/u.test(line.slice(to, to + 3));
 
 /**
  * `line` cut into names, numbers, escapes and single other characters, spaces included. Quotes are
@@ -97,12 +106,17 @@ const wordsOf = (line: string): string[] => {
   };
   for (let at = 0; at < line.length;) {
     const name = matchAt(NAME, at);
-    const word =
+    const word: string =
       name ??
       matchAt(NUMBER, at) ??
       matchAt(ESCAPE, at) ??
+      (quote === null ? undefined : matchAt(FORMAT, at)) ??
       String.fromCodePoint(line.codePointAt(at)!);
-    words.push(name !== undefined && quote !== null ? QUOTED + name : word);
+    if (name === undefined) words.push(word);
+    else {
+      const joined = isJoined(line, at, at + name.length) ? JOINED : "";
+      words.push((quote === null ? "" : QUOTED) + joined + name);
+    }
     if (quote === word) quote = null;
     else if (quote === null && QUOTES.includes(word)) quote = word;
     at += word.length;
@@ -120,24 +134,33 @@ const RESERVED: ReadonlySet<string> = new Set(
 sealed weak unowned lazy suspend and or not is in xor div andalso orelse isnot like ilike between exists
 asc desc string str number integer decimal size_t usize isize`.split(/\s+/),
 );
-/** Those which are common names too when they are not in capitals. */
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: words of SQL
-const IN_CAPITALS: ReadonlySet<string> = new Set(
-  `all any some select insert update set into values join inner outer left right full cross on by
-group order having limit offset distinct intersect grant revoke cascade restrict commit rollback
-min max sum avg count first last primary unique begin end`.split(/\s+/),
+/**
+ * Of these one for another is a choice between them, as a left join for a right one, though each is
+ * a common name too.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: words of SQL and of functions
+const CHOICES: ReadonlySet<string> = new Set(
+  `all any some every none select insert update delete union intersect except inner outer left right
+full cross natural min max sum avg count first last primary unique foreign cascade restrict commit
+rollback grant revoke true false on off yes no`.split(/\s+/),
 );
 /** `i32`, `uint8_t`, `float64`. */
 const SIZED_TYPE = /^(?:[iuf]|u?int|float)(?:8|16|32|64|128)(?:_t)?$/;
 
+/** A keyword as it is written, or in capitals, as in SQL. */
 const isReserved = (word: string): boolean => {
   const lower = word.toLowerCase();
   if (KEYWORDS.has(word) || RESERVED.has(lower) || SIZED_TYPE.test(lower)) return true;
-  return word === word.toUpperCase() && (KEYWORDS.has(lower) || IN_CAPITALS.has(lower));
+  return word === word.toUpperCase() && KEYWORDS.has(lower);
 };
 
 const isName = (word: string): boolean =>
-  /^[\p{ID_Start}_$]/u.test(bare(word)) && !bare(word).split("-").some(isReserved);
+  /^[\p{ID_Start}_$]/u.test(bare(word)) && !isReserved(bare(word));
+
+const isRename = (from: string, to: string): boolean =>
+  isName(from) &&
+  isName(to) &&
+  !(CHOICES.has(bare(from).toLowerCase()) && CHOICES.has(bare(to).toLowerCase()));
 
 /** What git's output has in place of bytes that are no text: two of them may be different ones. */
 const UNREADABLE = "\uFFFD";
@@ -152,30 +175,34 @@ const isLineForLine = ({ removed, added, hasLineEndChange }: Edit): boolean =>
     (line) => line.length <= MAX_LINE_CHARS && !line.includes(UNREADABLE),
   );
 
+type IsMarked = (side: "before" | "after", line: number) => boolean;
+
+/** Which lines of `range` are marked, in their order. */
+const markedIn = (range: LineRange | null, isMarked: (line: number) => boolean): boolean[] =>
+  range === null
+    ? []
+    : Array.from({ length: range.end - range.start + 1 }, (_, at) => isMarked(range.start + at));
+
 /**
- * The lines of `edit` for which `isMarked`, each with the one it stands for on the other side; null
- * for none. Lines that have no such other one stay together.
+ * What of `edit` is marked, and whether that is all. Lines with one that stands for them on the
+ * other side go with it, whichever of the two is marked; others stay together.
  */
-export const partOf = (
+export const markedOf = (
   edit: Edit,
-  isMarked: (side: "before" | "after", line: number) => boolean,
-): Edit | null => {
-  const { before, after, removed, added } = edit;
-  const marked = (side: "before" | "after", index: number): boolean => {
-    const range = side === "before" ? before : after;
-    return (
-      range !== null && range.start + index <= range.end && isMarked(side, range.start + index)
-    );
-  };
-  const indexes = Array.from({ length: Math.max(removed.length, added.length) }, (_, at) => at);
-  const isIn = indexes.map((at) => marked("before", at) || marked("after", at));
-  if (!isIn.includes(true)) return null;
-  if (removed.length !== added.length || !isIn.includes(false)) return edit;
-  return {
-    ...edit,
-    removed: removed.filter((_, at) => isIn[at]),
-    added: added.filter((_, at) => isIn[at]),
-  };
+  isMarked: IsMarked,
+): { part: Edit | null; isWhole: boolean } => {
+  const { removed, added } = edit;
+  const before = markedIn(edit.before, (line) => isMarked("before", line));
+  const after = markedIn(edit.after, (line) => isMarked("after", line));
+  if (before.length !== after.length) {
+    const all = [...before, ...after];
+    return { part: all.includes(true) ? edit : null, isWhole: !all.includes(false) };
+  }
+  const pairs = before.map((one, at) => one || after[at] === true);
+  if (!pairs.includes(true)) return { part: null, isWhole: false };
+  const isIn = (_: string, at: number): boolean => pairs[at] === true;
+  const part = { ...edit, removed: removed.filter(isIn), added: added.filter(isIn) };
+  return { part, isWhole: !pairs.includes(false) };
 };
 
 /** The names `edit` swaps, old to new; null when it does anything else too. */
@@ -190,7 +217,7 @@ export const swapsOf = (edit: Edit): ReadonlyMap<string, string> | null => {
     for (const [at, word] of words.entries()) {
       const to = next[at]!;
       if (word === to) continue;
-      if (!isName(word) || !isName(to)) return null;
+      if (!isRename(word, to)) return null;
       if ((swaps.get(word) ?? to) !== to) return null;
       swaps.set(word, to);
     }
@@ -201,8 +228,8 @@ export const swapsOf = (edit: Edit): ReadonlyMap<string, string> | null => {
 
 /**
  * Whether `now` is `old` with each name of `swaps` replaced wherever it stands, and nothing else.
- * Not when a new name was there before, or two names become one: then the code may mean something
- * else, as two arguments that trade places do.
+ * Not when a new name was there before, an old one is left, in quotes for one, or two names become
+ * one: then the code may mean something else, as two arguments that trade places do.
  */
 const hasOnly = (
   old: readonly (readonly string[])[],
@@ -212,7 +239,8 @@ const hasOnly = (
   const there = new Set(old.flat());
   const before = new Set([...there].map(bare));
   const swapped = swapList(new Map([...swaps].filter(([from]) => there.has(from))));
-  if (swapped.some(({ to }) => before.has(to))) return false;
+  const after = new Set(now.flat().map(bare));
+  if (swapped.some(({ from, to }) => before.has(to) || after.has(from))) return false;
   if (new Set(swapped.map(({ to }) => to)).size < swapped.length) return false;
   return old.every((words, line) => {
     const next = now[line]!;
@@ -258,9 +286,24 @@ export const compareEdit = (
   if (lines.some((line) => line.length > MAX_LINE_CHARS)) return null;
   const old = countsOf(edit.removed);
   const now = countsOf(edit.added);
-  const isFewer = (name: string): boolean => (now.get(name) ?? 0) < (old.get(name) ?? 0);
-  const isMore = (name: string): boolean => (now.get(name) ?? 0) > (old.get(name) ?? 0);
-  return swapList(swaps).some(({ from, to }) => isFewer(from) && isMore(to)) ? "near" : null;
+  const isNear = swapList(swaps).some(({ from, to }) => {
+    const [fromOld, toNow] = [old.get(from) ?? 0, now.get(to) ?? 0];
+    if (fromOld === 0 || toNow === 0) return false;
+    return (now.get(from) ?? 0) < fromOld || (old.get(to) ?? 0) < toNow;
+  });
+  return isNear || hasOneInPlace(edit, swaps) ? "near" : null;
+};
+
+/** Whether a name of `swaps` became its new one where it stands, though both were there before. */
+const hasOneInPlace = ({ removed, added }: Edit, swaps: ReadonlyMap<string, string>): boolean => {
+  const names = new Map([...swaps].map(([from, to]) => [bare(from), bare(to)]));
+  return removed.some((line, at) => {
+    const next = wordsOf(added[at] ?? "").map(bare);
+    return wordsOf(line).some((word, index) => {
+      const to = names.get(bare(word));
+      return to !== undefined && next[index] === to;
+    });
+  });
 };
 
 /** How often each word is in `lines`, in quotes or not. */

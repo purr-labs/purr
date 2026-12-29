@@ -105,6 +105,18 @@ void test("the lines beside the marked ones do not say what the edit is", async 
   assert.deepEqual(paths(other.same), ["b.ts"]);
 });
 
+void test("an edit marked in part is still listed", async (t) => {
+  const at = await scenario(t, [
+    { "a.ts": "getUser(1);\nsame\ngetUser(2);\nold();\n" },
+    { "a.ts": "getAccount(1);\nsame\ngetAccount(2);\nnew1();\nmore();\n" },
+  ]);
+  const near = async (lines: string) =>
+    paths((await sameEdits(at, `path=a.ts&lines=${lines}`)).near);
+  assert.deepEqual(await near("RIGHT:1-1"), ["a.ts"]);
+  assert.deepEqual(await near("RIGHT:1-3"), ["a.ts"]);
+  assert.deepEqual(await near("LEFT:1-4,RIGHT:1-5"), []);
+});
+
 void test("a commit's own edits are looked for in that commit", async (t) => {
   const at = await scenario(t, [BEFORE, { "src/a.ts": AFTER["src/a.ts"]! }, AFTER]);
   const first = await sameEdits(at, `path=src/a.ts&scope=${at.oids[1]}`);

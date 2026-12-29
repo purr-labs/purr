@@ -8,7 +8,7 @@ import {
   commonSwaps,
   compareEdit,
   editsOf,
-  partOf,
+  markedOf,
   placeOf,
   swapList,
   type Edit,
@@ -61,18 +61,14 @@ export const sameEditsFor = async (
   if (scopeDiffFailed(load)) throw new Error(`git diff failed for ${revs.left}..${revs.right}`);
   const marked = load.files.find((file) => (file.path ?? file.oldPath) === path);
   if (marked === undefined) return none;
-  const markedPart = (edit: Edit): Edit | null =>
-    partOf(
-      edit,
-      (at, line) =>
-        lines === null ||
-        lines.some(
-          ({ side, start, end }) =>
-            side === (at === "before" ? "LEFT" : "RIGHT") && start <= line && line <= end,
-        ),
+  const isAsked = (at: "before" | "after", line: number): boolean =>
+    lines === null ||
+    lines.some(
+      ({ side, start, end }) =>
+        side === (at === "before" ? "LEFT" : "RIGHT") && start <= line && line <= end,
     );
   // Only what is marked says what the edit is: the lines beside it may do something else.
-  const swaps = commonSwaps(editsOf(marked).flatMap((edit) => markedPart(edit) ?? []));
+  const swaps = commonSwaps(editsOf(marked).flatMap((edit) => markedOf(edit, isAsked).part ?? []));
   if (swaps === null) return none;
 
   const covered = await projectMarks(session, scope, mode);
@@ -82,8 +78,7 @@ export const sameEditsFor = async (
   };
   const found = { same: [] as Edit[], near: [] as Edit[] };
   const names = swapList(swaps).map(({ from }) => from);
-  const isMarked = (edit: Edit): boolean =>
-    edit.path === path && markedPart(edit)?.removed.length === edit.removed.length;
+  const isMarked = (edit: Edit): boolean => edit.path === path && markedOf(edit, isAsked).isWhole;
   for (const [index, file] of load.files.entries()) {
     if (index % FILES_AT_ONCE === FILES_AT_ONCE - 1) {
       await new Promise<void>((resolve) => setImmediate(resolve));

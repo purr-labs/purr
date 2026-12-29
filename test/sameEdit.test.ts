@@ -35,7 +35,6 @@ void test("an edit that only swaps names says which", () => {
   });
   // In a string, a comment and a language nobody parses here, all the same.
   assert.deepEqual(swapped('import "./user-page"; # user', 'import "./account-page"; # account'), {
-    "user-page": "account-page",
     user: "account",
   });
   assert.deepEqual(swapped("straße.größe", "straße.länge"), { größe: "länge" });
@@ -67,6 +66,14 @@ void test("an edit that does anything else is no swap of names", () => {
     ['split("\\n")', 'split("\\r")'],
     ['"\\x41"', '"\\x42"'],
     ['print("%d")', 'print("%s")'],
+    ["a-b", "b-a"],
+    ["price-tax", "price"],
+    ["a%b", "b%b"],
+    ["f(a, x%a)", "f(b, x%a)"],
+    ["f(user, 'user')", "f(account, 'user')"],
+    ["a left join b", "a right join b"],
+    ["&lt;", "&gt;"],
+    ['"\\u{CAFE}"', '"\\u{FACE}"'],
     // Two bytes that are no text look alike.
     ["getUser('\uFFFD')", "getAccount('\uFFFD')"],
   ] as const) {
@@ -105,15 +112,33 @@ void test("another edit is the same, near, or has nothing to do with it", () => 
   assert.equal(kind("getUser(1)", "getUser(2)"), null);
   // Only one of the two.
   assert.equal(kind("pair(getUser(), getUser())", "pair(getAccount(), getUser())"), "near");
+  assert.equal(kind("pair(getUser(), x())", "pair(getAccount(), getUser())"), "near");
+  assert.equal(kind("pair(getUser(), getAccount())", "pair(getAccount(), other())"), "near");
+  assert.equal(kind("pair(getUser(), getAccount())", "pair(getAccount(), getUser())"), "near");
   assert.equal(kind("getUser('\uFFFD')", "getAccount('\uFFFD')"), "near");
 });
 
 void test("a longer name that begins like a swapped one is another name", () => {
   const swaps = new Map([["getUser", "getAccount"]]);
-  for (const end of ["\u200cID", "\u0301", "\u00b7x", "-x", "$", "9"]) {
+  for (const end of ["\u200cID", "\u0301", "\u00b7x", "$", "9"]) {
     const longer = edit(`getUser${end}()`, `getAccount${end}()`);
     assert.equal(compareEdit(longer, swaps), null, JSON.stringify(end));
   }
+});
+
+void test("a name beside a hyphen or a percent sign may be part of a longer one", () => {
+  const swaps = swapsOf(edit("user()", "account()"))!;
+  for (const [old, now] of [
+    [".user-card {", ".account-card {"],
+    ["--user", "--account"],
+    ["x-user", "x-account"],
+    ["x%user", "x%account"],
+  ] as const) {
+    assert.equal(compareEdit(edit(old, now), swaps), "near", old);
+  }
+  assert.equal(compareEdit(edit("user->id - 1", "account->id - 1"), swaps), "same");
+  assert.equal(compareEdit(edit("user--", "account--"), swaps), "same");
+  assert.deepEqual(swapped(".user-card {", ".account-card {"), { user: "account" });
 });
 
 void test("a name in quotes may be a value, so it is another one than outside of them", () => {
@@ -129,6 +154,8 @@ void test("a name in quotes may be a value, so it is another one than outside of
   assert.equal(compareEdit(edit("a()", "b()"), both), "same");
   const names = swaps("n()", "r()");
   assert.equal(compareEdit(edit('x("\\n")', 'x("\\r")'), names), null);
+  const hex = swaps("k('CAFE')", "k('FACE')");
+  assert.equal(compareEdit(edit('k("\\u{CAFE}")', 'k("\\u{FACE}")'), hex), null);
 });
 
 void test("the names of several edits are taken together, without those that are not clear", () => {
