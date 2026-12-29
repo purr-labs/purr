@@ -848,7 +848,7 @@ describe("reviewQueue", () => {
 
     it("a held write whose PR now acts as another identity is offered again, never sent", async () => {
       stubLookups({ status: "committed", receipt: { committed: 2 } });
-      const { setAccountRevision } = await import("../api.ts");
+      const { setAccountRevision } = await import("../test/hosts.ts");
       await setAccountRevision("rev-a");
       const p1 = enqueue(pr, {
         intent: fakeIntent,
@@ -875,7 +875,7 @@ describe("reviewQueue", () => {
     });
 
     it("a queued write whose PR is rebound before its turn is never sent: one check, one text", async () => {
-      const { setAccountRevision } = await import("../api.ts");
+      const { setAccountRevision } = await import("../test/hosts.ts");
       await setAccountRevision("rev-a");
       const first = Promise.withResolvers<{ ok: boolean }>();
       const p1 = enqueue(pr, { intent: fakeIntent, send: () => first.promise, landed: vi.fn() });
@@ -1089,7 +1089,7 @@ describe("reviewQueue", () => {
     });
 
     it("a PR rebound while its session opens sends nothing: the write lands rebound", async () => {
-      const { setAccountRevision } = await import("../api.ts");
+      const { setAccountRevision } = await import("../test/hosts.ts");
       await setAccountRevision("rev-a");
       const send = vi.fn(() => Promise.resolve({ ok: true }));
       const binding = captureWriteBinding(cold.locator);
@@ -1108,7 +1108,7 @@ describe("reviewQueue", () => {
     });
 
     it("a stale_epoch refusal is not sent again once the PR was rebound", async () => {
-      const { setAccountRevision } = await import("../api.ts");
+      const { setAccountRevision } = await import("../test/hosts.ts");
       await setAccountRevision("rev-a");
       const send = vi.fn(async () => {
         await setAccountRevision("rev-b");

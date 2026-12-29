@@ -35,7 +35,7 @@ import {
 import { useSnapshotId } from "./session.ts";
 import { buildSnapshotUrl, onSnapshotConflict } from "./snapshot.ts";
 import { scopedRepoApiNdjson } from "./repoRead.ts";
-import { isPrRepo, readScopeKey, type ReadScope } from "../lib/prRef.ts";
+import { hostReadScope, isPrRepo, readScopeKey, type ReadScope } from "../lib/prRef.ts";
 import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
 
 async function* snapshotApiNdjson<T extends { kind: string }>(
@@ -96,12 +96,13 @@ export const useArmClonePoll = (shallow: boolean, updatedAt: number): void => {
   const client = useQueryClient();
   const pr = useUi((state) => state.pr);
   const repo = pr?.repoPath ?? null;
+  const host = pr?.host;
   const armed = useRef(0);
   useEffect(() => {
     if (!shallow || repo === null || updatedAt === 0 || armed.current === updatedAt) return;
     armed.current = updatedAt;
-    void client.invalidateQueries({ queryKey: cloneKey(repo) });
-  }, [shallow, repo, updatedAt, client]);
+    void client.invalidateQueries({ queryKey: cloneKey(hostReadScope(host), repo) });
+  }, [shallow, host, repo, updatedAt, client]);
 };
 
 const runLineHistoryStep = async ({

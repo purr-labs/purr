@@ -142,7 +142,7 @@ const adoptServerSession = (_client: unknown, pr: PrRefPayload, payload: Session
   queryClient.setQueryData(def.queryKey, payload);
 };
 import { queryClient } from "./queryClient.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "./test/hosts.ts";
 import { actingKey, hasPendingWrites, installPrScope } from "./queries/acting.ts";
 import { resetMergeOperationsForTests } from "./lib/mergeOperations.ts";
 import {
@@ -639,7 +639,7 @@ const cloneBusyResponse = (): { ok: boolean; json: () => Promise<unknown> } => (
     }),
 });
 
-/** `GET /api/storage/clone/:owner/:repo`, mid-finisher or done. */
+/** `GET /api/hosts/:host/repos/:owner/:repo/clone`, mid-finisher or done. */
 const cloneStatePayload = (finishing: boolean): unknown => ({
   repo: fixtureRef.repoPath,
   state: finishing ? "deepening" : "full",
@@ -672,7 +672,7 @@ describe("a refresh blocked by the repo's own history download", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string) => {
-        if (url.includes("/api/storage/clone")) {
+        if (url.includes("/repos/octo/purr/clone")) {
           const payload = cloneStatePayload(finishing);
           // The next read reports it done — one poll's worth of waiting.
           finishing = false;

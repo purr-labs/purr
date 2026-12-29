@@ -4,7 +4,15 @@
 // and the api layer names the PR's identity and revision on its requests
 // through the resolver installed here.
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   matchQuery,
   useMutation,
@@ -46,7 +54,7 @@ import { advanceReviewDemandOnAccountChange } from "../lib/reviewDemand.ts";
 import { dropQueuedIntents } from "../lib/reviewQueue.ts";
 import { queryClient } from "../queryClient.ts";
 import { adoptPrDetails, clearTabRouteVia, setTabActing, useUi, type UiState } from "../store.ts";
-import { useAccountRevision } from "./account.ts";
+import { soleHost, subscribeAccountRevision } from "../lib/hostRevisions.ts";
 import { bumpClientEpoch, getClientEpoch } from "./clientEpoch.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
@@ -95,14 +103,13 @@ export const actingSwitchKey = (
 export const isActingKey = (key: readonly unknown[] | undefined): boolean =>
   key !== undefined && keyArea(key) === "acting";
 
-/** A query whose answer is the viewer's own (review, merge, auth…): an account reset removes it. */
+/** A query whose answer is the viewer's own (review, merge, usage…): an account reset removes it. */
 export const holdsViewerAnswer = (query: Query<any, any, any, any>): boolean => {
   if (isActingKey(query.queryKey)) return false;
   const area = keyArea(query.queryKey);
   return (
     query.meta?.account === "viewer" ||
-    (query.meta?.account === undefined &&
-      (area === "review" || area === "merge" || area === "boot" || area === "auth"))
+    (query.meta?.account === undefined && (area === "review" || area === "merge"))
   );
 };
 
@@ -130,16 +137,20 @@ const retireBinding = (pr: string, nextRevision: string): void => {
 };
 
 /**
- * Removes the mutations an account reset ends: non-PR ones (but auth writes and those of this
- * machine's AI settings) when `global`, and those of the PRs `owns` accepts (but a PR's switch).
+ * Removes the mutations an account reset ends: those outside any PR (but auth writes and those of
+ * this machine's AI settings) whose key `ownsKey` accepts, and those of the PRs `owns` accepts (but
+ * a PR's switch).
  */
-export const removeResetMutations = (global: boolean, owns: (pr: string) => boolean): void => {
+export const removeResetMutations = (
+  ownsKey: (key: readonly unknown[] | undefined) => boolean,
+  owns: (pr: string) => boolean,
+): void => {
   const cache = queryClient.getMutationCache();
   for (const mutation of cache.getAll()) {
     const key = mutation.options.mutationKey;
     if (key?.[0] === "auth" || isActingKey(key) || isAiSettingsWriteKey(key)) continue;
     const pr = key === undefined ? null : keyPr(key);
-    if (pr === null ? global : owns(pr)) cache.remove(mutation);
+    if (pr === null ? ownsKey(key) : owns(pr)) cache.remove(mutation);
   }
 };
 
@@ -167,8 +178,8 @@ export const setIdentityChoicesPrefetcher = (fn: () => void): void => {
 };
 
 /**
- * The single write point for a PR's acting answer (the per-PR
- * `setAccountRevision`): called by the acting query's `queryFn`, whose result
+ * The single write point for a PR's acting answer (what `adoptHosts` is for
+ * the servers' accounts): called by the acting query's `queryFn`, whose result
  * TanStack stores. An answer identical to the cached one keeps its
  * `previousRevision`, so structural sharing keeps the cached object and
  * nothing re-renders. It also records the identity the tab is served as
@@ -216,7 +227,7 @@ export const adoptActing = (
 
 /**
  * Shared account-scope query reset used by both `resetPr` (one PR) and
- * `handleAccountRevisionChange` (global + default-served PRs): cancels and
+ * `handleAccountRevisionChange` (a server + default-served PRs): cancels and
  * removes obsolete viewer queries of other revisions, and marks GitHub queries
  * at `nextRevision` stale so revisited revisions refresh cleanly.
  */
@@ -281,7 +292,7 @@ export const resetScopedViewerQueries = async ({
 export const resetPr = async (pr: string, nextRevision: string): Promise<void> => {
   const epoch = bumpClientEpoch(pr);
   const owns = (key: string): boolean => key === pr;
-  removeResetMutations(false, owns);
+  removeResetMutations(() => false, owns);
   nextEpochSnapshot(owns);
   advanceReviewDemandOnAccountChange(owns);
   dropQueuedIntents(owns);
@@ -756,6 +767,11 @@ export const needsAccountOf = (locator: string): boolean | undefined =>
   needsAccountInState(useUi.getState(), locator) ??
   cachedRefs(locator).find((ref) => ref.needsAccount !== undefined)?.needsAccount;
 
+/** The server `locator`'s change is on, as a ref the client holds says; undefined while none does. */
+const hostOfRef = (locator: string): string | undefined =>
+  stateRefs(useUi.getState(), locator).find((ref) => ref.host !== undefined)?.host ??
+  cachedRefs(locator).find((ref) => ref.host !== undefined)?.host;
+
 /**
  * The server's description of `ref`'s change as the client holds it: the first ref naming it that
  * carries one (`ref` itself first, then `heldRefs`). A ref the server sends for one change carries
@@ -959,6 +975,8 @@ export const refreshActing = async (ref: PrLocated): Promise<ActingAnswer | null
 /** Scopes every PR request and key to its PR's acting answer; returns the uninstall. */
 export const installPrScope = (): (() => void) =>
   setPrScopeResolver({
+    // The only server needs no looking up, which is asked with every request.
+    hostOf: (pr) => soleHost()?.entry.host ?? hostOfRef(pr) ?? null,
     needsAccountOf,
     ensureRef,
     revisionOf: prRevisionOf,
@@ -1021,6 +1039,15 @@ const NO_ACTING = {
   select: selectRevision,
 };
 
+/**
+ * Reactive: the revision PR keys go under without PR scoping, the only server's default account's
+ * (`revisionOfPr`). With it installed, a PR's own answer says, and this names none.
+ */
+const useUnscopedRevision = (): string | null => {
+  const read = (): string | null => (isPrScoped() ? null : (soleHost()?.revision ?? null));
+  return useSyncExternalStore(subscribeAccountRevision, read, read);
+};
+
 /** The observer of the PR's revision (all of the answer that PR hooks read), and whether PR scoping is installed. */
 const useRevisionObserver = (
   ref: PrLocated | null,
@@ -1038,11 +1065,11 @@ const useRevisionObserver = (
 /**
  * Reactive: the PR's revision once its acting answer is known, undefined
  * until then, so a PR hook gates on `revision !== undefined` and re-keys
- * when it changes. Without PR scoping installed it is the global revision,
+ * when it changes. Without PR scoping installed it is the default account's,
  * which a hook reads as known (or null for a PR that needs no account).
  */
 export const usePrRevision = (ref: PrLocated | null): string | null | undefined => {
-  const global = useAccountRevision();
+  const global = useUnscopedRevision();
   const { scoped, noAccount, result } = useRevisionObserver(ref);
   if (noAccount) return null;
   return scoped ? result.data : global;
@@ -1074,7 +1101,7 @@ const waitingFailure = (data: unknown, reason: Error | null): Error | null =>
 export const usePrRevisionState = (
   ref: PrLocated | null,
 ): { revision: string | null | undefined; unreachable: Error | null } => {
-  const global = useAccountRevision();
+  const global = useUnscopedRevision();
   const { scoped, noAccount, result } = useRevisionObserver(ref);
   const { data, error, failureReason } = result;
   // A recovery read resets `error` while it runs, and its quick retries keep
@@ -1141,7 +1168,7 @@ export const ActivePrActingContext = createContext<ActivePrActing | null>(null);
 export const useActivePrValues = (
   ref: PrLocated | null,
 ): { revision: ActivePrRevision; acting: ActivePrActing } => {
-  const global = useAccountRevision();
+  const global = useUnscopedRevision();
   const scoped = isPrScoped();
   const needsAccount = useNeedsAccount(ref);
   const noAccount = needsAccount === false;
@@ -1222,12 +1249,13 @@ const activeStateOf = (
  * Reactive, observing nothing: `usePrRevisionState` for the active PR, read
  * from `PrRevisionProvider`. `ref` is the active PR or null; any other PR
  * throws, as does a missing provider while PR scoping is installed. Without
- * PR scoping it is the global revision, as `usePrRevisionState` reads it.
+ * PR scoping it is the only server's default account's revision, as
+ * `usePrRevisionState` reads it.
  */
 export const useActivePrRevisionState = (
   ref: PrLocated | null,
 ): Pick<ActivePrRevision, "revision" | "unreachable"> => {
-  const global = useAccountRevision();
+  const global = useUnscopedRevision();
   const active = useContext(ActivePrRevisionContext);
   if (!isPrScoped()) return { revision: global, unreachable: null };
   return ref === null ? NO_ACTIVE_PR : activeStateOf(active, ref);
@@ -1239,7 +1267,7 @@ export const useActivePrRevisionState = (
  * `revision !== undefined` and re-key when it changes.
  */
 export const useActivePrRevision = (ref: PrLocated | null): string | null | undefined => {
-  const global = useAccountRevision();
+  const global = useUnscopedRevision();
   const active = useContext(ActivePrRevisionContext);
   if (!isPrScoped()) return global;
   return ref === null ? undefined : activeStateOf(active, ref).revision;
@@ -1296,10 +1324,10 @@ export const useOpenTabRevisionsValue = (tabs: readonly PrLocated[]): OpenTabRev
  * observer per tab at each caller put one on every tab for each of a dozen
  * callers, re-set on each of their renders. Each ref is an open tab (a tab
  * with no answer yet reads ""); a missing provider throws while PR scoping is
- * installed. The global revision without PR scoping.
+ * installed. The only server's default account's revision without PR scoping.
  */
 export const usePrRevisions = (refs: readonly PrLocated[]): string => {
-  const global = useAccountRevision();
+  const global = useUnscopedRevision();
   const open = useContext(OpenTabRevisionsContext);
   if (!isPrScoped()) return global ?? "";
   if (open === null) throw new Error("usePrRevisions rendered outside an OpenTabRevisionsProvider");

@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
 import {
   fixtureRef,
   makeComment,

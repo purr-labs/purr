@@ -1,3 +1,4 @@
+import { resetAccountRevisionForTests } from "../test/hosts.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -123,6 +124,7 @@ describe("mermaidDiffMode store actions", () => {
 describe("DiffPane standalone .mmd/.mermaid rendering", () => {
   beforeEach(() => {
     queryClient.clear();
+    resetAccountRevisionForTests();
     clearMermaidCache();
     renderMock.mockReset();
     setMermaidMode("rendered");
@@ -519,6 +521,7 @@ describe("DiffPane standalone .mmd/.mermaid rendering", () => {
 describe("BlobPane standalone .mmd/.mermaid rendering", () => {
   beforeEach(() => {
     queryClient.clear();
+    resetAccountRevisionForTests();
     clearMermaidCache();
     renderMock.mockReset();
   });
@@ -644,6 +647,7 @@ describe("where a mermaid diff reads its two sides", () => {
 
   beforeEach(() => {
     queryClient.clear();
+    resetAccountRevisionForTests();
     clearMermaidCache();
     renderMock.mockReset();
     renderMock.mockResolvedValue("<svg><text>Graph</text></svg>");
@@ -682,7 +686,7 @@ describe("where a mermaid diff reads its two sides", () => {
   });
 
   it.each<[string, ReadScope, string]>([
-    ["a commit tab of its own", GLOBAL_READ_SCOPE, "/api/repos/acme/lib/blob?"],
+    ["a commit tab of its own", GLOBAL_READ_SCOPE, "/api/hosts/github.com/repos/acme/lib/blob?"],
     [
       "a commit opened from the PR",
       prReadScope(fixtureRef),

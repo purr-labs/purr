@@ -96,8 +96,8 @@ export interface InitialScopeInputs {
   currentPr?: RepoParts | null;
   /** The last scope this variant was explicitly given (see `loadRememberedScope`). */
   remembered?: FinderScope | null;
-  /** gh's resolved base repo for the server's cwd (the boot payload). */
-  bootRepo?: string | null;
+  /** The repo of the directory purr was started in (`LaunchPayload.currentRepo`). */
+  startedInRepo?: string | null;
   /** The most recently used recents entry — "the last active one". */
   recent?: RepoParts | null;
 }
@@ -109,19 +109,19 @@ export interface InitialScopeInputs {
  *    "the current repo" in the only sense that matters, and it beats even an
  *    explicit earlier choice;
  * 2. the last scope you chose in this variant (the durable UI store);
- * 3. gh's resolved base repo for the server's cwd;
+ * 3. the repo of the directory purr was started in, once it is known;
  * 4. the most recently used recents entry's repo ("the last active one");
  * 5. everything.
  */
 export const initialScope = ({
   currentPr,
   remembered,
-  bootRepo,
+  startedInRepo,
   recent,
 }: InitialScopeInputs): FinderScope =>
   (currentPr ? repoScopeOfRef(currentPr) : null) ??
   remembered ??
-  repoScopeOf(bootRepo) ??
+  repoScopeOf(startedInRepo) ??
   (recent ? repoScopeOfRef(recent) : null) ?? { kind: "global" };
 
 /* ------------------------------------------------------------ persistence
@@ -143,11 +143,11 @@ export type FinderVariant = "inline" | "dialog";
  * choice is persisted across a relaunch.
  *
  * `global` is never a remembered choice, only the FALLBACK: storing it would
- * stop boot's repo and the last active repo from ever applying again.
+ * stop the started-in repo and the last active repo from ever applying again.
  *
  * The chip lives in the per-instance SESSION bucket, not the shared `global` one —
  * see `SessionUiState.finderScope` in lib/uiState.ts for the reasoning (short
- * version: it is a working-set choice that outranks the boot repo, so sharing it
+ * version: it is a working-set choice that outranks the started-in repo, so sharing it
  * let one window hijack another's starting repo). Hence `readSession` /
  * `persistSession` below; please keep it there.
  */

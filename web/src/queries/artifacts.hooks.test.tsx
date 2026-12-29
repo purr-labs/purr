@@ -15,7 +15,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { ARTIFACT_VERSION_GONE_CODE } from "@purr/api-types";
-import { resetAccountRevisionForTests } from "../api.ts";
+import { resetAccountRevisionForTests } from "../test/hosts.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   closePanelById,

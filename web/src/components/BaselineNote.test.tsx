@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { screen } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import type { CloneHistoryState, ScopeBaselineReason } from "@purr/api-types";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { cloneKey } from "../queries.ts";
 import {
   emptyChurn,
@@ -49,7 +50,7 @@ const renderBanner = ({
       }),
     },
   };
-  client.setQueryData(cloneKey("octo/purr"), {
+  client.setQueryData(cloneKey(GLOBAL_READ_SCOPE, "octo/purr"), {
     repo: "octo/purr",
     state: clone.state,
     progress: null,
@@ -86,7 +87,7 @@ const renderRail = ({
       }),
     ],
   });
-  client.setQueryData(cloneKey("octo/purr"), {
+  client.setQueryData(cloneKey(GLOBAL_READ_SCOPE, "octo/purr"), {
     repo: "octo/purr",
     state: clone.state,
     progress: null,

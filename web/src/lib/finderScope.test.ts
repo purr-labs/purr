@@ -100,7 +100,7 @@ describe("initialScope precedence", () => {
       initialScope({
         currentPr: pr("cli", "cli"),
         remembered: PURR,
-        bootRepo: "faux-org/demo",
+        startedInRepo: "faux-org/demo",
         recent: pr("other", "tools"),
       }),
     ).toEqual({ kind: "repo", owner: "cli", repo: "cli" });
@@ -108,12 +108,18 @@ describe("initialScope precedence", () => {
 
   it("then the remembered choice, which beats the derived defaults", () => {
     expect(
-      initialScope({ remembered: OWNER, bootRepo: "faux-org/demo", recent: pr("other", "tools") }),
+      initialScope({
+        remembered: OWNER,
+        startedInRepo: "faux-org/demo",
+        recent: pr("other", "tools"),
+      }),
     ).toEqual(OWNER);
   });
 
   it("then gh's resolved base repo, then the last active repo, then global", () => {
-    expect(initialScope({ bootRepo: "faux-org/demo", recent: pr("other", "tools") })).toEqual(PURR);
+    expect(initialScope({ startedInRepo: "faux-org/demo", recent: pr("other", "tools") })).toEqual(
+      PURR,
+    );
     expect(initialScope({ recent: pr("Other", "Tools") })).toEqual({
       kind: "repo",
       owner: "other",
@@ -123,9 +129,9 @@ describe("initialScope precedence", () => {
   });
 
   it("skips a source it cannot use rather than falling all the way through", () => {
-    // An unusable boot repo must not shadow the next candidate.
-    expect(initialScope({ currentPr: null, bootRepo: "faux-org/demo" })).toEqual(PURR);
-    expect(initialScope({ bootRepo: "nonsense", recent: pr("other", "tools") })).toEqual({
+    // An unusable starting repo must not shadow the next candidate.
+    expect(initialScope({ currentPr: null, startedInRepo: "faux-org/demo" })).toEqual(PURR);
+    expect(initialScope({ startedInRepo: "nonsense", recent: pr("other", "tools") })).toEqual({
       kind: "repo",
       owner: "other",
       repo: "tools",
@@ -173,10 +179,12 @@ describe("remembering an explicit choice", () => {
   it("ignores a stored scope it cannot use, falling back to the derived default", () => {
     // The state file is hand-editable, so a garbage value has to degrade rather
     // than propagate: `null` here means "nothing remembered", and
-    // `initialScope` then applies boot's repo exactly as if nothing was stored.
+    // `initialScope` then applies the repo purr was started in exactly as if nothing was stored.
     persistSession({ finderScope: { inline: "repo:../etc/passwd" } });
     expect(loadRememberedScope("inline")).toBeNull();
-    expect(initialScope({ remembered: loadRememberedScope("inline"), bootRepo: "o/r" })).toEqual({
+    expect(
+      initialScope({ remembered: loadRememberedScope("inline"), startedInRepo: "o/r" }),
+    ).toEqual({
       kind: "repo",
       owner: "o",
       repo: "r",

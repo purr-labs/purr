@@ -6,7 +6,7 @@ import { visuallyHidden } from "styled-system/patterns";
 import { Button, HStack, Stack, Wrap } from "@/ui";
 import { post, send, ApiError } from "../api.ts";
 import { useAuth } from "../queries.ts";
-import { ghAccountsQuery, useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
+import { authPath, ghAccountsQuery, useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
 import { toastIfReplaced } from "../lib/identitySource.ts";
 import {
   authDeviceCancelKey,
@@ -133,42 +133,41 @@ const ignoredVariablesNote = (names: readonly string[]): string => {
 };
 
 export interface SignInOptionsProps {
+  /** The server signed in to; undefined while it isn't known. */
+  host: string | undefined;
   onSuccess?: () => void;
   variant?: "card" | "settings";
 }
 
-export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProps): ReactNode => {
+export const SignInOptions = ({
+  host,
+  onSuccess,
+  variant = "card",
+}: SignInOptionsProps): ReactNode => {
   const tokenRef = useRef("");
-  const startDevice = useAuthMutation(
-    () => post<DeviceCodeResponsePayload>("/api/auth/device"),
-    (previous, data) => ({ ...previous, device: { flowId: data.flowId, state: "pending" } }),
+  const startDevice = useAuthMutation(host, () =>
+    post<DeviceCodeResponsePayload>(authPath(host, "device")),
   );
-  const cancelDevice = useAuthMutation(
-    () => send("DELETE", "/api/auth/device"),
-    (previous) => ({ ...previous, device: null }),
-  );
+  const cancelDevice = useAuthMutation(host, () => send("DELETE", authPath(host, "device")));
   const ghAccountRef = useRef<string | undefined>(undefined);
-  const signInGh = useAuthMutation(
-    () => post<SignInPayload>("/api/auth/gh", { ghAccount: ghAccountRef.current }),
-    (_previous, data) => data,
+  const signInGh = useAuthMutation(host, () =>
+    post<SignInPayload>(authPath(host, "gh"), { ghAccount: ghAccountRef.current }),
   );
-  const signInToken = useAuthMutation(
-    () => post<SignInPayload>("/api/auth/token", { token: tokenRef.current }),
-    (_previous, data) => data,
+  const signInToken = useAuthMutation(host, () =>
+    post<SignInPayload>(authPath(host, "token"), { token: tokenRef.current }),
   );
   const {
     retry: handleRetryKeychain,
     busy: keychainBusy,
     error: keychainError,
-  } = useKeychainRetry({ onSuccess });
-  const authQueryResult = useAuth();
-  const auth = authQueryResult.data;
+  } = useKeychainRetry(host, { onSuccess });
+  const auth = useAuth(host).data;
   // The sign-in screen names another identity's keychain refusal (the server's `warning`
   // beside `keychainRetry`) whatever the default's own state, so Try again is there too.
   // Settings shows the same warning and Try again above its identity list.
   const recoveryWarning =
     variant === "card" && auth?.keychainRetry && auth.warning ? auth.warning : null;
-  const ghAccounts = useQuery(ghAccountsQuery());
+  const ghAccounts = useQuery(ghAccountsQuery(host));
 
   const [deviceCodeData, setDeviceCodeData] = useState<DeviceCodeResponsePayload | null>(null);
   const [copied, setCopied] = useState(false);

@@ -4,7 +4,8 @@ import { fireEvent, render as rtlRender, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { Avatar } from "./Avatar.tsx";
-import { authQuery, CachedAuthContext, WebOriginContext } from "../queries/auth.ts";
+import { WebOriginContext } from "../queries/auth.ts";
+import { AccountsContext } from "../queries/hosts.ts";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { userProfileKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
@@ -16,6 +17,7 @@ import {
   resetUi,
   seedSession,
 } from "../test/fixtures.tsx";
+import { accountsWith, seedAuth } from "../test/hosts.ts";
 
 /** Renders inside the app's query client and root web origin context, as every in-app avatar is. */
 const renderOnHost = (ui: ReactNode, origin: string | undefined) =>
@@ -37,11 +39,11 @@ const renderBot = (ui: ReactNode, profiles: Record<string, string> = {}) => {
   for (const [login, avatarUrl] of Object.entries(profiles)) {
     client.setQueryData(userProfileKey(GLOBAL_READ_SCOPE, login), { login, avatarUrl });
   }
-  const auth = makeAuth();
+  const accounts = accountsWith(makeAuth());
   return rtlRender(ui, {
     wrapper: ({ children }) => (
       <QueryClientProvider client={client}>
-        <CachedAuthContext.Provider value={auth}>{children}</CachedAuthContext.Provider>
+        <AccountsContext.Provider value={accounts}>{children}</AccountsContext.Provider>
       </QueryClientProvider>
     ),
   });
@@ -151,10 +153,7 @@ describe("Avatar", () => {
         expect(container.querySelector("[data-avatar-fallback]")?.textContent).toBe("O");
 
         // The origin, not the host as spelled: `ghe.example:443` is `https://ghe.example`.
-        client.setQueryData(
-          authQuery().queryKey,
-          makeAuth({ host: "ghe.example:443", webOrigin: "https://ghe.example" }),
-        );
+        seedAuth(makeAuth({ host: "ghe.example:443", webOrigin: "https://ghe.example" }));
         await waitFor(() =>
           expect(container.querySelector("img")?.getAttribute("src")).toBe(
             "https://ghe.example/octocat.png?size=40",
@@ -195,7 +194,9 @@ describe("Avatar", () => {
         expect(container.querySelector("img")).toBeNull();
         expect(container.querySelector("[data-avatar-fallback]")?.textContent).toBe("G");
         expect(fetchSpy).toHaveBeenCalledTimes(1);
-        expect(fetchSpy.mock.calls[0]?.[0]).toContain("/api/user/github-actions%5Bbot%5D");
+        expect(fetchSpy.mock.calls[0]?.[0]).toContain(
+          "/api/hosts/github.com/user/github-actions%5Bbot%5D",
+        );
       } finally {
         vi.unstubAllGlobals();
       }

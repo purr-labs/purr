@@ -477,7 +477,10 @@ export interface Deepener {
    * download that turned out to be bigger or slower than they wanted.
    */
   cancel: (dir: string, repo: string) => Promise<ClonePayload>;
-  /** Dirs with a job in flight — unioned into the storage janitor's protected set. */
+  /**
+   * Dirs with a job in flight, or with an `ensure` that has yet to say whether it starts one —
+   * unioned into the storage janitor's protected set.
+   */
   activeDirs: () => Set<string>;
   /**
    * Whether this clone's job is in its finishing `--unshallow` — one fetch of
@@ -533,6 +536,12 @@ interface Job {
   failure: DeepenFailure | null;
   updatedAt: string | null;
   running: boolean;
+  /**
+   * How many `ensure` calls have not answered yet. They read the clone before they start its job,
+   * and it must not be deleted under them (`activeDirs`). It is no state of the download: nothing
+   * is downloading yet.
+   */
+  starting: number;
   child: StepHandle | null;
   stopped: boolean;
   /** GitHub's reported size for the repo, once asked; the `large` state's number. */
@@ -1079,6 +1088,7 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
       failure: null,
       updatedAt: null,
       running: false,
+      starting: 0,
       child: null,
       stopped: false,
       owner: {},
@@ -1118,6 +1128,99 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
     notifyTransition(dir);
   };
 
+  /** `ensure`, for a job counted as starting while this runs. */
+  const start = async (
+    dir: string,
+    job: Job,
+    ensureOptions: EnsureOptions | undefined,
+  ): Promise<ClonePayload> => {
+    // Noted before anything awaits: a cancel, a stop or another start while
+    // this one reads means this one must not start.
+    const seen = job.owner;
+    await job.ready;
+    const consented = ensureOptions?.consented === true;
+    const canReplaceSignedOut =
+      consented &&
+      ensureOptions?.github !== undefined &&
+      job.github.account.state().kind === "signed-out" &&
+      ensureOptions.github.account.state().kind !== "signed-out";
+    if (job.running && !canReplaceSignedOut) {
+      // An explicit Download now that lands on an ALREADY-RUNNING automatic
+      // job is consent for the finishing fetch this job has not reached yet.
+      // Dropped, that click did nothing at all: the job ran on to the size
+      // gate and stopped `large` again, and the only way out was to Stop it
+      // and ask twice.
+      if (consented) job.consented = true;
+      return payloadOf(dir, job);
+    }
+    if (job.running && canReplaceSignedOut) {
+      // The running job is stuck waiting on a signed-out account: drop its
+      // claim so the caller's signed-in client takes over below.
+      job.stopped = true;
+      job.running = false;
+      job.owner = {};
+    }
+    const shallowNow = exists(dir) && (await isShallow(dir));
+    // Read before the claim, so the job opens with the commits already local.
+    const commitsLocal = shallowNow ? await commitsLocalOf(dir) : 0;
+    // Re-checked after the reads: a concurrent `ensure` may have started the
+    // job meanwhile, and nothing below awaits until this one claims it.
+    if (job.running) {
+      if (consented) job.consented = true;
+      return payloadOf(dir, job);
+    }
+    if (!canReplaceSignedOut && job.owner !== seen) return payloadOf(dir, job);
+    if (!shallowNow) {
+      job.state = exists(dir) ? "full" : await observedState(dir);
+      return payloadOf(dir, job);
+    }
+    // An automatic trigger must not restart a job the size gate already
+    // stopped — that is what `large` MEANS. Only an explicit request does.
+    // `largeSeen` rather than the state alone, because a `cancel` in between
+    // legitimately re-derived `shallow` from the clone.
+    if ((job.state === "large" || job.largeSeen) && !consented) {
+      job.state = "large";
+      return payloadOf(dir, job);
+    }
+    job.state = "deepening";
+    job.stopped = false;
+    job.error = null;
+    job.failure = null;
+    job.finishing = false;
+    job.consented = consented;
+    job.github = ensureOptions?.github ?? options.github;
+    job.running = true;
+    // Claiming the job is what makes this loop the live one: any older loop
+    // still unwinding no longer holds the token and declines to act.
+    const token = {};
+    job.owner = token;
+    job.progress = {
+      phase: "counting",
+      percent: null,
+      commitsLocal,
+      commitsTotal: null,
+      objectsDone: 0,
+      objectsTotal: 0,
+      bytesReceived: 0,
+      step: 0,
+      startedAt: stamp(),
+    };
+    notifyTransition(dir);
+    void loop(dir, job, token)
+      .catch((error: unknown) => {
+        // The loop's own failures are classified inside it; anything that
+        // escapes is a purr bug and must not become an unhandled rejection.
+        if (job.owner !== token) return;
+        fail(dir, job, "unknown", error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => {
+        // A newer loop owns the job now; leaving `running` alone is what keeps
+        // a stale unwind from reporting a live job as finished.
+        if (job.owner === token) job.running = false;
+      });
+    return payloadOf(dir, job);
+  };
+
   const record = async (dir: string, repo: string): Promise<Job> => {
     const job = jobFor(dir, repo);
     await job.ready;
@@ -1147,91 +1250,14 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
 
     ensure: async (dir, repo, ensureOptions) => {
       const job = jobFor(dir, repo);
-      // Noted before anything awaits: a cancel, a stop or another start while
-      // this one reads means this one must not start.
-      const seen = job.owner;
-      await job.ready;
-      const consented = ensureOptions?.consented === true;
-      const canReplaceSignedOut =
-        consented &&
-        ensureOptions?.github !== undefined &&
-        job.github.account.state().kind === "signed-out" &&
-        ensureOptions.github.account.state().kind !== "signed-out";
-      if (job.running && !canReplaceSignedOut) {
-        // An explicit Download now that lands on an ALREADY-RUNNING automatic
-        // job is consent for the finishing fetch this job has not reached yet.
-        // Dropped, that click did nothing at all: the job ran on to the size
-        // gate and stopped `large` again, and the only way out was to Stop it
-        // and ask twice.
-        if (consented) job.consented = true;
-        return payloadOf(dir, job);
+      job.starting += 1;
+      try {
+        return await start(dir, job, ensureOptions);
+      } finally {
+        job.starting -= 1;
+        // Nothing runs after all: a listing made meanwhile has the clone as in use.
+        if (job.starting === 0 && !job.running) notifyTransition(dir);
       }
-      if (job.running && canReplaceSignedOut) {
-        // The running job is stuck waiting on a signed-out account: drop its
-        // claim so the caller's signed-in client takes over below.
-        job.stopped = true;
-        job.running = false;
-        job.owner = {};
-      }
-      const shallowNow = exists(dir) && (await isShallow(dir));
-      // Read before the claim, so the job opens with the commits already local.
-      const commitsLocal = shallowNow ? await commitsLocalOf(dir) : 0;
-      // Re-checked after the reads: a concurrent `ensure` may have started the
-      // job meanwhile, and nothing below awaits until this one claims it.
-      if (job.running) {
-        if (consented) job.consented = true;
-        return payloadOf(dir, job);
-      }
-      if (!canReplaceSignedOut && job.owner !== seen) return payloadOf(dir, job);
-      if (!shallowNow) {
-        job.state = exists(dir) ? "full" : await observedState(dir);
-        return payloadOf(dir, job);
-      }
-      // An automatic trigger must not restart a job the size gate already
-      // stopped — that is what `large` MEANS. Only an explicit request does.
-      // `largeSeen` rather than the state alone, because a `cancel` in between
-      // legitimately re-derived `shallow` from the clone.
-      if ((job.state === "large" || job.largeSeen) && !consented) {
-        job.state = "large";
-        return payloadOf(dir, job);
-      }
-      job.state = "deepening";
-      job.stopped = false;
-      job.error = null;
-      job.failure = null;
-      job.finishing = false;
-      job.consented = consented;
-      job.github = ensureOptions?.github ?? options.github;
-      job.running = true;
-      // Claiming the job is what makes this loop the live one: any older loop
-      // still unwinding no longer holds the token and declines to act.
-      const token = {};
-      job.owner = token;
-      job.progress = {
-        phase: "counting",
-        percent: null,
-        commitsLocal,
-        commitsTotal: null,
-        objectsDone: 0,
-        objectsTotal: 0,
-        bytesReceived: 0,
-        step: 0,
-        startedAt: stamp(),
-      };
-      notifyTransition(dir);
-      void loop(dir, job, token)
-        .catch((error: unknown) => {
-          // The loop's own failures are classified inside it; anything that
-          // escapes is a purr bug and must not become an unhandled rejection.
-          if (job.owner !== token) return;
-          fail(dir, job, "unknown", error instanceof Error ? error.message : String(error));
-        })
-        .finally(() => {
-          // A newer loop owns the job now; leaving `running` alone is what keeps
-          // a stale unwind from reporting a live job as finished.
-          if (job.owner === token) job.running = false;
-        });
-      return payloadOf(dir, job);
     },
 
     cancel: async (dir, repo) => {
@@ -1262,7 +1288,8 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
       return payloadOf(dir, job);
     },
 
-    activeDirs: () => new Set([...jobs].filter(([, job]) => job.running).map(([dir]) => dir)),
+    activeDirs: () =>
+      new Set([...jobs].filter(([, job]) => job.running || job.starting > 0).map(([dir]) => dir)),
 
     finishing: (dir) => {
       const job = jobs.get(dir);

@@ -12,7 +12,8 @@ import {
   visibleReleases,
 } from "../lib/discovery.ts";
 import { buildHelpSections, shortcutText } from "../lib/shortcuts.ts";
-import { CachedAuthContext } from "../queries/auth.ts";
+import { offeredAnywhere } from "../lib/accounts.ts";
+import { AccountsContext } from "../queries/hosts.ts";
 import { navigateUnreviewed } from "../reviewNavigation.ts";
 import {
   closeActiveModal,
@@ -383,8 +384,8 @@ export const Help = (): ReactNode => {
   }, [open, helpInitialTab, tab]);
 
   // Derived from the canonical shortcut registry (`lib/shortcuts.ts`), so Help, tooltips and
-  // runtime handlers share one source of truth, for the provider the host's column describes.
-  const sections = buildHelpSections(useContext(CachedAuthContext)?.capabilities);
+  // runtime handlers share one source of truth, for what any server's provider has.
+  const sections = buildHelpSections(offeredAnywhere(useContext(AccountsContext)));
   const releases = visibleReleases();
   const unseenCount = unseenReleases(seenReleaseIds).length;
 

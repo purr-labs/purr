@@ -65,6 +65,8 @@ import {
 import type { HostAnswers } from "./hostAnswers.ts";
 import {
   CLONE_PATH,
+  REPO_CLONE_PATH,
+  STORED_CLONE_PATH,
   REPOS_PATH,
   USER_PATH,
   cloneAction,
@@ -117,13 +119,7 @@ import {
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { existsSync } from "node:fs";
 import { extname, join, posix } from "node:path";
-import {
-  assetEntry,
-  canonicalWebOrigin,
-  isPlainHttps,
-  isUrlShaped,
-  isValidLogin,
-} from "@purr/github-refs";
+import { assetEntry, canonicalWebOrigin, isPlainHttps, isValidLogin } from "@purr/github-refs";
 import { camoEligibleHref, createCamoResolver, type CamoResolver } from "./camo.ts";
 import * as git from "./git.ts";
 import * as review from "./review.ts";
@@ -203,6 +199,7 @@ import {
   GitHubAbortError,
   GitHubApiError,
   GitHubNetworkError,
+  isNotFoundOrInaccessible,
   isSamlForbidden,
   isUnauthorized,
   ssoAuthoriseUrl,
@@ -211,6 +208,7 @@ import {
 } from "./githubErrors.ts";
 import { isNetworkError, type Connectivity } from "./connectivity.ts";
 import {
+  classifyRemoteError,
   createCache,
   createDisposerScope,
   createWeakOwnerMemo,
@@ -237,7 +235,7 @@ import {
 } from "./mergeService.ts";
 import * as store from "./state.ts";
 import { storageRoot } from "./hostStorage.ts";
-import { cloneDirFor, clonePlaces, isManagedCloneDir } from "./cloneLayout.ts";
+import { cloneDirFor, clonePlaces, isManagedCloneDir, type CloneId } from "./cloneLayout.ts";
 import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
@@ -272,7 +270,12 @@ import {
 } from "./browse.ts";
 import { createMergedBrowser, extractBrowseTarget, pickAllBrowseIdentity } from "./browseMerged.ts";
 import { createPrIdentityProvider, isIdentityStale } from "./prIdentity.ts";
-import { launchIntent, resolveLaunchTarget, type LaunchRequest } from "./launchTarget.ts";
+import {
+  launchIntent,
+  launchTargetLabel,
+  resolveLaunchTarget,
+  type LaunchRequest,
+} from "./launchTarget.ts";
 import {
   actingWithKeys,
   authWithKeys,
@@ -294,7 +297,7 @@ import {
   type MergeStarter,
 } from "./mergeOps.ts";
 import { createMergeOpReconciler, type MergeOpReconciler } from "./mergeOpReconciler.ts";
-import { effectiveHistoryPolicy, type StorageJanitor } from "./storage.ts";
+import { effectiveHistoryPolicy, StorageDisabledError, type StorageJanitor } from "./storage.ts";
 import type { Deepener } from "./deepen.ts";
 import * as sessionCache from "./sessionCache.ts";
 import type { SessionCacheDeps } from "./sessionCache.ts";
@@ -351,6 +354,9 @@ import {
   type IdentityPayload,
   type SignInPayload,
   type BootPayload,
+  type HostAuthPayload,
+  type HostEntry,
+  type LaunchOutcomePayload,
   type BrowsePayload,
   type BrowseSource,
   type CheckAnnotationsPayload,
@@ -1093,8 +1099,8 @@ const profileAnswer = (
 
 export interface EngineOptions {
   /**
-   * Wires up the background history download: `GET/POST
-   * /api/storage/clone/:owner/:repo`, and (from the next layer) the shallow
+   * Wires up the background history download: the routes of a clone
+   * (`hostRouteTable.ts`), and (from the next layer) the shallow
    * fast path itself. `undefined` — the default, and what every test that
    * doesn't ask for one gets — means the clone routes 503
    * `deepen_disabled`, `createOpenFn` keeps using `gh repo clone --bare`, and
@@ -2173,6 +2179,11 @@ export interface SharedServices {
    * server and a slash when purr has several, else nothing.
    */
   readonly logPrefix: (host: string) => string;
+  /**
+   * What an engine says of the launch (`Engine.launchOutcome`, `Engine.startedIn`) may be another
+   * than before: the pages are told if it is.
+   */
+  readonly launchChanged: () => void;
 }
 
 /** What a launch asks one host to open: a PR, or a target to resolve once the account can. */
@@ -2195,6 +2206,9 @@ export interface LaunchOpened {
   /** Whether what was asked for waits for an account that can act. */
   readonly kept: boolean;
 }
+
+/** One host as it is now, as its `HostEntry` says it. */
+export type EngineSnapshot = Omit<Extract<HostEntry["state"], { phase: "ready" }>, "phase">;
 
 /** What the app opens with of one host: all of the boot but the local changes offered. */
 export type EngineBoot = Omit<BootPayload, "localChanges">;
@@ -2240,14 +2254,45 @@ export interface Engine extends HostAnswers {
   hostRoute(key: HostRouteKey): RouteHandler;
   /** What the app opens with. A failure is the caller's to answer. */
   boot(): Promise<EngineBoot>;
+  /** The host's accounts and its connection as they are now: GitHub is asked nothing. */
+  snapshot(): EngineSnapshot;
+  /**
+   * What came of the launch here, as far as it is known now. Reading it changes nothing, and a
+   * failure stays: unlike `boot`, which delivers it once.
+   */
+  launchOutcome(): LaunchOutcomePayload;
+  /**
+   * The repository on this host of the directory purr was started in: null outside a clone, and
+   * in one of another host, and until the clone's remotes have been read, which nothing waits
+   * for. As they spell it until GitHub has said what it calls the repository, then so, or null
+   * while that is one it doesn't know for this account. Asks GitHub nothing.
+   */
+  startedIn(): string | null;
+  /**
+   * Looks up what a page that opens may still lack, and waits for none of it; the pages are told
+   * of what changes.
+   *
+   * What GitHub calls the repository of `startedIn`, which may have been renamed. It is asked once
+   * for an account that can act. A look-up that fails is tried again by a later call a minute on;
+   * and from the first call on by itself, once an account can act or GitHub is reached again. When
+   * GitHub doesn't know it, a later call a minute on reads the clone's remotes again, which may
+   * have been corrected, and asks for what they name then.
+   *
+   * The clone's remotes, when they could not be read: again a minute on.
+   *
+   * The pull request of the branch purr was launched on, when it had none: it may have been
+   * created since. Not while one is looked up, nor within ten seconds of the last look-up's end:
+   * the pages read the launch again when told of that.
+   */
+  lookUpForPage(): void;
   /**
    * Answers a request on the host's PR `ref`, failures included. False, with nothing sent, when
    * its route is none a PR is served.
    */
   serve(request: EngineRequest, ref: PrRef, routed: ChangeRouted | null): Promise<boolean>;
   /**
-   * Answers a request whose path names a user or a repository of the host, failures included.
-   * False, with nothing sent, for any other (`isHostPattern`).
+   * Answers a request whose path names a user, a repository or a stored clone of the host,
+   * failures included. False, with nothing sent, for any other.
    */
   servePattern(request: EngineRequest, body: unknown): Promise<boolean>;
 
@@ -2318,6 +2363,7 @@ export const createEngine = async (
     localSubjects,
     prLabel,
     logPrefix,
+    launchChanged,
   }: SharedServices,
   givenUp?: AbortSignal,
 ): Promise<Engine> => {
@@ -2471,6 +2517,37 @@ export const createEngine = async (
   );
   let mergeService: MergeService;
   const deviceFlow = explicitDeviceFlow ?? createDeviceFlow({ account });
+  /** How long after a look-up of what purr's directory is of fails it may be tried again. */
+  const REPO_LOOKUP_HOLD_MS = 60_000;
+  /**
+   * Whether the remotes of the clone purr was started in were read, for the client to say what
+   * they name (`remoteRepo`). A read that failed is held for `REPO_LOOKUP_HOLD_MS`; one that found
+   * no repository of this host is final.
+   */
+  const remotesRead = createCache<string, "read" | "failed">(
+    {
+      name: "startedInRemotes",
+      invalidation: { on: "never", why: "the remotes of the directory purr was started in" },
+      okTtlMs: Infinity,
+      failureTtlMs: REPO_LOOKUP_HOLD_MS,
+      maxEntries: 1,
+    },
+    { scope: engineScope, now },
+    () => "",
+  );
+  const readRemotes = async (): Promise<void> => {
+    await remotesRead.get("", async () => {
+      try {
+        await unadmittedRootGithub.readRemoteRepo();
+        return { kind: "ok", value: "read" };
+      } catch {
+        return { kind: "failure", value: "failed" };
+      }
+    });
+  };
+  // Begun beside the account and waited for by nothing: a host is ready without it. It rejects
+  // only as the engine has closed.
+  readRemotes().catch(() => {});
   // Bounded by the viewer verification timeout (`viewerTimeoutMs`, 10 s, in
   // createGitHubContext): requests must not race the initial verification
   // and observe a transient unverified state.
@@ -4222,9 +4299,111 @@ export const createEngine = async (
   let currentInitialPr: GitHubChangeId | null = null;
   let pendingLaunchTarget: string | null = null;
   let launchError: { target: string; message: string } | null = null;
+  /** The same failure for good: the snapshots say it for as long as purr runs. */
+  let launchFailure: { target: string; message: string } | null = null;
+  /** Whether what was asked for has been taken in, by `prepareLaunch`. */
+  let launchKnown = false;
   /** Settles once what the command line asked for is known as `currentInitialPr` or kept. */
   let launchAdopted: Promise<void> = Promise.resolve();
   let pendingResolution: { generation: number; promise: Promise<PrRef | null> } | null = null;
+  /** When the last look-up of the launch's target ended, unless its account changed meanwhile. */
+  let resolutionEndedAt = -Infinity;
+  /** How long after that a page's launch has it looked up no more. */
+  const RESOLUTION_HOLD_MS = 10_000;
+
+  /**
+   * Whether GitHub knows the repository purr was started in, for the account of now; its name is
+   * the client's (`knownRepo`). That it doesn't, or a failure, is kept, so not asked again, for
+   * `REPO_LOOKUP_HOLD_MS`.
+   */
+  const repoLookup = createCache<string, "known" | "unknown" | "failed">(
+    {
+      name: "startedInRepo",
+      invalidation: { on: "generation" },
+      okTtlMs: Infinity,
+      failureTtlMs: REPO_LOOKUP_HOLD_MS,
+      maxEntries: 1,
+    },
+    { account, scope: engineScope, now },
+    () => "",
+  );
+  /** The repository GitHub said last it doesn't know, for the account of now, as the remotes had it. */
+  const unknownRepo = createCache<string, string | null>(
+    {
+      name: "startedInUnknownRepo",
+      invalidation: { on: "generation" },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1,
+    },
+    { account, scope: engineScope },
+    () => "",
+  );
+  const startedIn = (): string | null => {
+    const known = unadmittedRootGithub.knownRepo();
+    const remote = unadmittedRootGithub.remoteRepo();
+    if (known === null) return unknownRepo.peek("")?.value === remote ? null : remote;
+    return account.state().kind === "signed-out" ? remote : known;
+  };
+
+  /** Has the pages told what changed of `launchOutcome` or `startedIn`, if anything did. */
+  const tellLaunchChanged = (): void => {
+    if (!stopped) launchChanged();
+  };
+  /** Whether a page has read the launch: GitHub is asked for the repository's name for one only. */
+  let repoNameWanted = false;
+  const lookUpRepoName = (): void => {
+    if (!repoNameWanted || stopped) return;
+    if (unadmittedRootGithub.remoteRepo() === null || account.state().kind !== "signed-in") return;
+    if (unadmittedRootGithub.knownRepo() !== null || repoLookup.peek("") !== undefined) return;
+    void repoLookup
+      .get("", async () => {
+        try {
+          await unadmittedRootGithub.currentRepo();
+          return { kind: "ok", value: "known" };
+        } catch (error) {
+          if (isNotFoundOrInaccessible(error)) return { kind: "failure", value: "unknown" };
+          const failure = classifyRemoteError(error, { now, errorTtlMs: REPO_LOOKUP_HOLD_MS });
+          return failure.kind === "account"
+            ? { kind: "account", value: "failed" }
+            : { kind: "failure", value: "failed", retryAt: failure.retryAt };
+        }
+      })
+      .then((answer) => {
+        if (answer.value === "unknown" && answer.isCurrent()) {
+          unknownRepo.put("", { kind: "ok", value: unadmittedRootGithub.remoteRepo() });
+        }
+        tellLaunchChanged();
+      })
+      // It rejects only as the engine has closed, when nobody is told.
+      .catch(() => {});
+  };
+  /** Goes on from the read of the remotes, under way, over or begun by this. */
+  const followRemotes = (): void => {
+    void readRemotes()
+      .then(() => {
+        tellLaunchChanged();
+        lookUpRepoName();
+      })
+      .catch(() => {});
+  };
+  engineScope.add(account.onChange(lookUpRepoName));
+  /** GitHub is reached again: a look-up that failed is repeated at once. */
+  const retryRepoName = (): void => {
+    if (repoLookup.peek("")?.value === "failed") repoLookup.delete("");
+    lookUpRepoName();
+  };
+  /** What came of the launch on this host, as far as it is known now. */
+  const launchOutcome = (): LaunchOutcomePayload => {
+    if (!launchKnown) return { kind: "pending" };
+    const ref = currentInitialPr ? wireOrNull(currentInitialPr) : null;
+    if (ref !== null) return { kind: "open", ref };
+    if (launchFailure !== null) return { kind: "failed", ...launchFailure };
+    if (pendingLaunchTarget === null) return { kind: "none" };
+    if (account.state().kind !== "signed-in") return { kind: "sign-in", host };
+    // Looked up and kept, it is the branch of a directory that has no PR.
+    return { kind: pendingResolution === null ? "none" : "pending" };
+  };
 
   const startPendingResolution = (): Promise<PrRef | null> | null => {
     const curGen = account.generation();
@@ -4281,21 +4460,28 @@ export const createEngine = async (
         }
         pendingLaunchTarget = null;
         const message = err instanceof Error ? err.message : String(err);
-        // A URL-shaped target is never echoed (it can carry credentials): the boot payload
-        // names it generically.
-        launchError = {
-          target: isUrlShaped(targetToResolve) ? "the PR URL given" : targetToResolve,
-          message,
-        };
+        launchError = { target: launchTargetLabel(targetToResolve), message };
+        launchFailure = launchError;
         return null;
       } finally {
         if (pendingResolution?.promise === promise) {
           pendingResolution = null;
+          resolutionEndedAt = now();
         }
+        tellLaunchChanged();
       }
     })();
     pendingResolution = { generation: curGen, promise };
+    // It may end as it was before it began: told only of that, a page that read it meanwhile
+    // would go on taking it for pending.
+    tellLaunchChanged();
     return promise;
+  };
+  const lookUpForPage = (): void => {
+    repoNameWanted = true;
+    if (remotesRead.peek("") === undefined) followRemotes();
+    lookUpRepoName();
+    if (now() - resolutionEndedAt >= RESOLUTION_HOLD_MS) void startPendingResolution();
   };
 
   /** One pending-review write of the PR at a time; `writer` is the account it posts as. */
@@ -4998,6 +5184,56 @@ export const createEngine = async (
       keychainRetry: retrying.has(userId),
     }));
   };
+  /** The host's auth routes whose answer has yet to go out, and whether the accounts changed. */
+  let authRoutesRunning = 0;
+  let authChangeHeld = false;
+  /**
+   * Tells the pages of the accounts, once no auth route of the host is running: a page that reads
+   * the accounts before its own sign-in or sign-out is answered takes that answer for a stale one.
+   */
+  const publishAuthChanged = (): void => {
+    authChangeHeld = authRoutesRunning > 0;
+    if (!authChangeHeld) eventBroker.publishAuthChanged(host);
+  };
+  /** Counts an auth route as running until `res` has been sent, or its client is gone. */
+  const authRouteRuns = (res: ServerResponse): void => {
+    if (res.closed || res.destroyed) return;
+    authRoutesRunning += 1;
+    let running = true;
+    const over = (): void => {
+      if (!running) return;
+      running = false;
+      authRoutesRunning -= 1;
+      if (authChangeHeld) publishAuthChanged();
+    };
+    res.once("finish", over);
+    res.once("close", over);
+  };
+  /** Whether the pages are about to be told of the accounts. */
+  let tellingAccounts = false;
+  /**
+   * Has the pages read the host's auth answer again, once for all that changes in one go: a
+   * switch moves the revision, the identities and who can act together. A page only reads the
+   * answer on it, which changes nothing, so telling never leads to more telling.
+   */
+  const tellAccountsChanged = (): void => {
+    if (tellingAccounts) return;
+    tellingAccounts = true;
+    queueMicrotask(() => {
+      tellingAccounts = false;
+      publishAuthChanged();
+      tellLaunchChanged();
+    });
+  };
+  // The revision of any account, with or without a change of user (`Account.onChange` leaves out
+  // a credential still being checked after a sign-out).
+  registerAccountScoped(account, engineScope, { name: "accounts", reset: tellAccountsChanged });
+  eachPinnedContext((ctx) =>
+    registerAccountScoped(ctx.account, engineScope, {
+      name: "accounts",
+      reset: tellAccountsChanged,
+    }),
+  );
   // Kept as one last-seen list because `SettingsStore` has no change listener and choices
   // combine stored entries with live pinned accounts.
   let lastIdentityStatuses = storedIdentityStatuses();
@@ -5010,7 +5246,7 @@ export const createEngine = async (
     if (previous.length <= 1 && next.length <= 1) return false;
     // The public auth answer changed (membership, a status, a login, a label or colour, who
     // can act): every window reads it again.
-    eventBroker.publishAuthChanged();
+    tellAccountsChanged();
     // The set of logins that count as "you" changed: every open session's since-review
     // baseline was read with the old set, so its viewer state is stale. Refreshed through the
     // viewer refresh (which publishes to every window), not throttled by an earlier attempt.
@@ -5085,7 +5321,10 @@ export const createEngine = async (
     let stopped = false;
     let lastRevision = ctx.account.revision();
     const onSettled = (): void => {
-      if (!stopped && identities.isLive(ctx)) publishIfIdentitiesChanged();
+      if (stopped || !identities.isLive(ctx)) return;
+      // Loaded, it has a revision to answer (`HostAuthPayload`), whatever its state.
+      tellAccountsChanged();
+      publishIfIdentitiesChanged();
     };
     void ctx.account.ready.then(onSettled, onSettled);
     const off = ctx.account.onChange(() => {
@@ -7232,15 +7471,20 @@ export const createEngine = async (
     error,
     asked,
   }: Launch): Promise<LaunchOpened> => {
+    followRemotes();
     currentInitialPr = initial ? githubId(initial) : null;
     pendingLaunchTarget = target;
     launchError = error;
+    launchFailure = error;
+    launchKnown = asked === undefined;
     let opening = initial;
     if (asked !== undefined) {
       const adopting = askedIntent(asked).then((intent) => {
         opening = intent.initial;
         currentInitialPr = opening ? githubId(opening) : null;
         pendingLaunchTarget = intent.launchTarget;
+        launchKnown = true;
+        tellLaunchChanged();
       });
       launchAdopted = adopting.catch(() => {});
       await adopting;
@@ -7260,6 +7504,7 @@ export const createEngine = async (
         if (account.state().kind === "signed-in" && pendingLaunchTarget !== null) {
           void startPendingResolution();
         }
+        tellLaunchChanged();
       }),
     );
 
@@ -7392,14 +7637,58 @@ export const createEngine = async (
     return names.length === 0 ? payload : { ...payload, ignoredTokenVariables: names };
   };
 
-  /** What every auth route answers: the accounts' payload, with reach's SAML warnings and you. */
-  const authAnswer = (): AuthPayload =>
-    authWithKeys(
-      host,
-      withIgnoredTokenVariables(
-        withSubjects(withYou(withNeedsAuthorising(authAnswerOfAccounts()))),
-      ),
-    );
+  /** The accounts' payload, with reach's SAML warnings and you. */
+  const authRead = (): AuthPayloadRead =>
+    withIgnoredTokenVariables(withSubjects(withYou(withNeedsAuthorising(authAnswerOfAccounts()))));
+
+  /** What every auth route answers. */
+  const authAnswer = (): AuthPayload => authWithKeys(host, authRead());
+
+  /** The queued comments, counted on disk: throws when they can't be. */
+  const countOutbox = (): number => {
+    lastOutboxCount = outbox.outboxCount(hostStateDir(), identities.signedIn);
+    outboxCountFailing = false;
+    return lastOutboxCount;
+  };
+  let lastOutboxCount = 0;
+  let outboxCountFailing = false;
+  /** `countOutbox`, or the last count known: one host's files keep no other's state unsaid. */
+  const knownOutboxCount = (): number => {
+    try {
+      return countOutbox();
+    } catch (error) {
+      if (!outboxCountFailing) {
+        console.error("purr: %s could not count its queued comments", host, error);
+      }
+      outboxCountFailing = true;
+      return lastOutboxCount;
+    }
+  };
+  const connectivityPayload = (outboxCount: number): ConnectivityPayload => ({
+    ...connectivity.snapshot(),
+    outboxCount,
+    lastSync: dispatch.getLastSync(),
+  });
+
+  /** The revision of a stored identity's account: null while it isn't loaded, which loads nothing. */
+  const identityRevision = (userId: string): string | null => {
+    const ctx = identities.liveFor({ userId });
+    return ctx !== null && identities.loaded(ctx) ? ctx.account.revision() : null;
+  };
+
+  const hostSnapshot = (): EngineSnapshot => {
+    const { identities: stored, ...auth } = authRead();
+    return {
+      auth: authWithKeys<HostAuthPayload>(host, {
+        ...auth,
+        identities: stored.map((identity) => ({
+          ...identity,
+          revision: identityRevision(identity.userId),
+        })),
+      }),
+      connectivity: connectivityPayload(knownOutboxCount()),
+    };
+  };
 
   /** What the app opens with, of this host: its launch PR, its account and where it stands. */
   const boot = async (): Promise<EngineBoot> => {
@@ -7407,6 +7696,7 @@ export const createEngine = async (
     const p = startPendingResolution();
     if (p) await p;
     const currentRepo = await unadmittedRootGithub.currentRepoOrNull();
+    tellLaunchChanged();
     const viewer = await viewerLogin();
     const auth = authAnswer();
     const deliveredError = launchError;
@@ -7713,13 +8003,7 @@ export const createEngine = async (
       }
     },
 
-    "GET /api/connectivity": (): ConnectivityPayload => {
-      return {
-        ...connectivity.snapshot(),
-        outboxCount: outbox.outboxCount(hostStateDir(), identities.signedIn),
-        lastSync: dispatch.getLastSync(),
-      };
-    },
+    "GET /api/connectivity": () => connectivityPayload(countOutbox()),
 
     // Shares the searcher's 30s cache (see `cachedRecents`): the finder opens by
     // hitting this route AND the search route together, and an uncached call here
@@ -7841,6 +8125,70 @@ export const createEngine = async (
     },
   };
 
+  /** Answers with the history of the clone in `dir`, after `action` on its download. */
+  const serveClone = async (
+    res: ServerResponse,
+    dir: string,
+    { owner, repo: name }: CloneId,
+    action: ReturnType<typeof cloneAction>,
+  ): Promise<void> => {
+    if (!deepen) throw new DeepenDisabledError();
+    const repo = `${owner}/${name}`;
+    // 404, never a clone: the cache dir either exists or this repo has
+    // never been opened on this machine, and a poll must not create it.
+    if (!existsSync(dir)) {
+      sendJson(res, 404, { error: `no cached clone for ${repo}`, code: "clone_missing" });
+      return;
+    }
+    // `existsSync` was not enough. A cache SLOT can be a symlink to the
+    // user's own clone — a supported layout the janitor explicitly refuses
+    // to delete for exactly this reason — and `POST …/deepen` on one would
+    // have run a fetch job inside somebody's working repository. Every action
+    // is gated: purr never reports on, and never touches, a directory it
+    // did not create.
+    if (!isManagedCloneDir(dir)) {
+      sendJson(res, 409, {
+        error: `${repo}'s cache slot is not a clone purr created — purr never downloads history into a directory it does not own`,
+        code: "clone_unmanaged",
+      });
+      return;
+    }
+    if (action === "cancel") {
+      sendJson(res, 200, await deepen.cancel(dir, repo));
+      return;
+    }
+    sendJson(
+      res,
+      200,
+      action === "deepen"
+        ? await deepen.ensure(dir, repo, {
+            consented: true,
+            github: deepenClientOf(owner, name),
+          })
+        : await deepen.state(dir, repo),
+    );
+  };
+
+  /** `serveClone` for the clone in storage with this id, when it is one of this host. */
+  const serveStoredClone = async (
+    res: ServerResponse,
+    id: string,
+    action: ReturnType<typeof cloneAction>,
+  ): Promise<void> => {
+    if (!storage) throw new StorageDisabledError();
+    const found = storage.cloneById(id);
+    if (found?.clone.host !== host) {
+      sendJson(res, 404, {
+        error: "that clone is no longer in storage",
+        code: "clone_missing",
+      });
+      return;
+    }
+    // Nothing is awaited between that look at the disk and `deepen.ensure`, which has the clone in
+    // use from its call on, so what was found stays until the download has started.
+    await serveClone(res, found.dir, found.clone, action);
+  };
+
   /**
    * Answers the routes of one host whose path names a user or a repository: a profile, a clone's
    * history, a read of a repository. False, with nothing sent, for any other path or method
@@ -7852,6 +8200,11 @@ export const createEngine = async (
     url: URL,
     body: unknown,
   ): Promise<boolean> => {
+    const [, storedId, storedTail] = STORED_CLONE_PATH.exec(url.pathname) ?? [];
+    if (req.method === "POST" && storedId !== undefined) {
+      await serveStoredClone(res, storedId, cloneAction(storedTail));
+      return true;
+    }
     if (!isHostPattern(req.method, url.pathname)) return false;
     const userMatch = USER_PATH.exec(url.pathname);
     if (userMatch?.[1]) {
@@ -7860,53 +8213,14 @@ export const createEngine = async (
       sendJson(res, status, profile);
       return true;
     }
-    const cloneMatch = CLONE_PATH.exec(url.pathname);
+    const cloneMatch = REPO_CLONE_PATH.exec(url.pathname) ?? CLONE_PATH.exec(url.pathname);
     if (cloneMatch?.[1] && cloneMatch[2]) {
       const [, owner, name, deepenTail] = cloneMatch;
       if (!isValidRepoSegment(owner) || !isValidRepoSegment(name)) {
         throw new BadRequest(`invalid repo: ${owner}/${name}`);
       }
-      const action = cloneAction(deepenTail);
-      if (!deepen) throw new DeepenDisabledError();
-      const ref = { owner: owner.toLowerCase(), repo: name.toLowerCase(), number: 0 };
-      const dir = cloneDirFor({ host, owner: ref.owner, repo: ref.repo });
-      const repo = `${ref.owner}/${ref.repo}`;
-      // 404, never a clone: the cache dir either exists or this repo has
-      // never been opened on this machine, and a poll must not create it.
-      if (!existsSync(dir)) {
-        sendJson(res, 404, {
-          error: `no cached clone for ${repo}`,
-          code: "clone_missing",
-        });
-        return true;
-      }
-      // `existsSync` was not enough. A cache SLOT can be a symlink to the
-      // user's own clone — a supported layout the janitor explicitly refuses
-      // to delete for exactly this reason — and `POST …/deepen` on one would
-      // have run a fetch job inside somebody's working repository. Both verbs
-      // are gated: purr never reports on, and never touches, a directory it
-      // did not create.
-      if (!isManagedCloneDir(dir)) {
-        sendJson(res, 409, {
-          error: `${repo}'s cache slot is not a clone purr created — purr never downloads history into a directory it does not own`,
-          code: "clone_unmanaged",
-        });
-        return true;
-      }
-      if (action === "cancel") {
-        sendJson(res, 200, await deepen.cancel(dir, repo));
-        return true;
-      }
-      sendJson(
-        res,
-        200,
-        action === "deepen"
-          ? await deepen.ensure(dir, repo, {
-              consented: true,
-              github: deepenClientOf(ref.owner, ref.repo),
-            })
-          : await deepen.state(dir, repo),
-      );
+      const id = { host, owner: owner.toLowerCase(), repo: name.toLowerCase() };
+      await serveClone(res, cloneDirFor(id), id, cloneAction(deepenTail));
       return true;
     }
     const reposMatch = REPOS_PATH.exec(url.pathname);
@@ -8186,6 +8500,7 @@ export const createEngine = async (
     (route: RouteHandler): RouteHandler =>
     async (url, body, signal, req, res) => {
       const isAuthRoute = url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/");
+      if (isAuthRoute) authRouteRuns(res);
       try {
         try {
           const result = await route(url, body, signal, req, res);
@@ -8355,7 +8670,9 @@ export const createEngine = async (
     };
 
     unsubscribeReplay = connectivity.onTransition((online) => {
-      if (online) replayUnawaited(runReplay);
+      if (!online) return;
+      retryRepoName();
+      replayUnawaited(runReplay);
     });
     // Entries left over from a previous run (the server was killed while
     // offline) replay on startup too — if GitHub is still unreachable, the
@@ -8372,7 +8689,7 @@ export const createEngine = async (
         onUpdated: (_userId, ssoOwners, teamsChanged) => {
           publishPrActingUnder(ssoOwners);
           // The "you" set carries the effective teams; clients re-read the auth answer.
-          if (teamsChanged) eventBroker.publishAuthChanged();
+          if (teamsChanged) tellAccountsChanged();
         },
       });
       reachController = controller;
@@ -8495,6 +8812,10 @@ export const createEngine = async (
     unreachable,
     hostRoute: (key) => answeringRoute(hostRoutes[key]),
     boot,
+    snapshot: hostSnapshot,
+    launchOutcome,
+    startedIn,
+    lookUpForPage,
     serve: serveRequest,
     servePattern,
     prepareLaunch,

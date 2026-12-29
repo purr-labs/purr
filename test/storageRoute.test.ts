@@ -1,5 +1,5 @@
-// End-to-end coverage for the three storage routes (GET /api/storage,
-// PUT /api/storage/policy, POST /api/storage/gc) against the REAL server
+// End-to-end coverage for the storage routes (GET /api/storage, PUT /api/storage/policy, POST
+// /api/storage/cleanup, POST /api/storage/gc and a row's downloads) against the REAL server
 // (startServer), same scratch-origin shape as checksRoute.test.ts's smoke
 // test — except the PR's clone lives AT its cache path
 // (`cloneLayout.ts#cloneDirFor`), so opening the session protects it for
@@ -8,8 +8,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync, utimesSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { request as httpRequest, type Server } from "node:http";
 import type { TestContext } from "node:test";
 
@@ -18,11 +26,23 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { makeBareSlot } from "./helpers/bareSlot.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
-import { startServer } from "../src/server.ts";
+import { allReady } from "./helpers/twoEngines.ts";
+import { eventually } from "./helpers/multiAccountServer.ts";
+import { builderGit } from "./helpers/fixtureGit.ts";
+import { startServer, startServerWith } from "../src/server.ts";
+import { slotOf } from "../src/hostSource.ts";
+import { createDeepener, type DeepenerOptions } from "../src/deepen.ts";
+import { isShallowRepository } from "../src/git.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import { cloneDirFor } from "../src/cloneLayout.ts";
+import { cloneDirFor, clonePlaces, type CloneId } from "../src/cloneLayout.ts";
 import { createStorageJanitor, DEFAULT_POLICY } from "../src/storage.ts";
-import type { GcResult, SessionPayload, StoragePayload, StoragePolicy } from "@purr/api-types";
+import type {
+  GcResult,
+  SessionPayload,
+  StoragePayload,
+  StoragePolicy,
+  StorageRepoStatus,
+} from "@purr/api-types";
 import { createDisposerScope } from "../src/cache.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { prApiPath } from "@purr/api-types";
@@ -457,4 +477,499 @@ void test("opening a PR whose cache slot is a non-bare directory answers 409 clo
   assert.equal(res.status, 409);
   const body = await json<{ error: string; code: string }>(res);
   assert.equal(body.code, "clone_unmanaged");
+});
+
+/* ------------------------------------------------ rows and cleanup by id */
+
+const DOTCOM = "github.com";
+const GHE = "ghe.example.com";
+const smokeOn = (host: string): CloneId => ({ host, owner: "octo", repo: "smoke" });
+
+/** A server of `hosts`, each with its own downloads, over one storage. */
+const startServing = async (
+  t: TestContext,
+  hosts: readonly string[],
+  deepenWith: Partial<DeepenerOptions> = {},
+): Promise<string> => {
+  const servers = hosts.map((host) => {
+    const gh = fakeGitHub(t, { host, defaultDeny: true });
+    const deepen = createDeepener({
+      github: gh.github,
+      scope: createDisposerScope(),
+      commitsTotal: () => Promise.resolve(null),
+      ...deepenWith,
+    });
+    t.after(() => deepen.stopAll());
+    return slotOf({
+      github: gh.github,
+      connectivity: gh.connectivity,
+      account: gh.account,
+      identities: gh.identities,
+      reachRefresh: false,
+      deepen,
+    });
+  });
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
+  const { server, opened } = await startServerWith({ port: 0, storage, servers });
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  await opened;
+  await allReady(server);
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return `http://127.0.0.1:${address.port}`;
+};
+
+const post = (url: string, body: unknown = {}): Promise<Response> =>
+  fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+const rowsOf = async (base: string): Promise<StorageRepoStatus[]> =>
+  (await json<StoragePayload>(await fetch(`${base}/api/storage`))).repos;
+
+/** The one row named `repo`. */
+const rowOf = async (base: string, repo: string): Promise<StorageRepoStatus> => {
+  const [row, ...more] = (await rowsOf(base)).filter((each) => each.repo === repo);
+  assert.ok(row, `no row ${repo}`);
+  assert.deepEqual(more, []);
+  return row;
+};
+
+const cleanUp = async (base: string, body: unknown): Promise<GcResult> => {
+  const res = await post(`${base}/api/storage/cleanup`, body);
+  const text = await res.text();
+  assert.equal(res.status, 200, text);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON
+  return JSON.parse(text) as GcResult;
+};
+
+const namesOf = (items: { repo: string }[]): string[] => items.map(({ repo }) => repo).toSorted();
+
+/** purr's clone at `dir`, last used 90 days ago. */
+const makeIdleAt = (dir: string): string => {
+  const fetchHead = join(makeBareSlot(dir), "FETCH_HEAD");
+  writeFileSync(fetchHead, "deadbeef\n");
+  utimesSync(fetchHead, daysAgo(90), daysAgo(90));
+  return dir;
+};
+
+/** A clone of `id` that holds the last of three commits, from an origin on this disk. */
+const makeShallowClone = (
+  root: string,
+  id: CloneId,
+  place: "usual" | "separate" = "usual",
+): string => {
+  const origin = join(root, "origins", place, id.host, id.owner, `${id.repo}.git`);
+  const work = join(root, "work", place, id.host);
+  mkdirSync(work, { recursive: true });
+  builderGit("init", "-q", "-b", "main", work);
+  for (const text of ["one", "two", "three"]) {
+    writeFileSync(join(work, "file.txt"), text);
+    builderGit("-C", work, "add", ".");
+    builderGit("-C", work, "commit", "-q", "-m", text);
+  }
+  builderGit("clone", "-q", "--bare", work, origin);
+  const dir = clonePlaces(id)[place];
+  mkdirSync(dirname(dir), { recursive: true });
+  builderGit("clone", "-q", "--bare", "--depth", "1", `file://${origin}`, dir);
+  assert.ok(isShallow(dir));
+  return dir;
+};
+const isShallow = (dir: string): boolean => existsSync(join(dir, "shallow"));
+
+void test("Download on an Enterprise clone downloads that clone", async (t) => {
+  for (const hosts of [[GHE], [DOTCOM, GHE]]) {
+    // oxlint-disable-next-line no-await-in-loop -- one server after the other
+    await t.test(hosts.join(" and "), async (sub) => {
+      const { root } = useTempEnv(sub);
+      const onGhe = makeShallowClone(root, smokeOn(GHE));
+      const onDotcom = makeShallowClone(root, smokeOn(DOTCOM));
+      const base = await startServing(sub, hosts);
+
+      const row = await rowOf(base, `${GHE}/octo/smoke`);
+      assert.deepEqual([row.host, row.canDownload, row.history], [GHE, true, "shallow"]);
+      const at = `${base}/api/hosts/${row.host}/storage/clones/${row.id}`;
+      const stopped = await post(`${at}/cancel`);
+      assert.equal(stopped.status, 200, await stopped.text());
+      const started = await post(`${at}/deepen`);
+      assert.equal(started.status, 200, await started.text());
+      await eventually(() => !isShallow(onGhe), "the whole history");
+      assert.ok(isShallow(onDotcom), "github.com's clone of that name is as it was");
+      assert.equal((await rowOf(base, `${GHE}/octo/smoke`)).id, row.id, "it is the same clone");
+    });
+  }
+});
+
+void test("two folders of one repository are two rows, and removing one keeps the other", async (t) => {
+  useTempEnv(t);
+  const { usual, separate } = clonePlaces(smokeOn(DOTCOM));
+  for (const dir of [usual, separate]) makeIdleAt(dir);
+  writeFileSync(join(separate, "pack"), "x".repeat(100_000));
+  const base = await startServing(t, [DOTCOM]);
+
+  const rows = await rowsOf(base);
+  assert.deepEqual(namesOf(rows), ["octo/smoke", "octo/smoke"]);
+  const [small, large] = rows.toSorted((a, b) => a.bytes - b.bytes);
+  assert.ok(small && large);
+  assert.notEqual(small.id, large.id);
+  const planned = await cleanUp(base, { dryRun: true });
+  assert.deepEqual(
+    planned.evicted.map(({ id }) => id).toSorted(),
+    [small.id, large.id].toSorted(),
+    "the answer names each by its id",
+  );
+
+  const result = await cleanUp(base, { dryRun: false, ids: [large.id] });
+  assert.deepEqual(
+    [result.evicted.map(({ id }) => id), result.kept.map(({ id }) => id), result.failed],
+    [[large.id], [small.id], []],
+  );
+  assert.deepEqual([existsSync(usual), existsSync(separate)], [true, false]);
+  assert.deepEqual(
+    (await rowsOf(base)).map(({ id }) => id),
+    [small.id],
+  );
+});
+
+void test("of two folders of one repository, Download is of the row's own", async (t) => {
+  for (const place of ["usual", "separate"] as const) {
+    // oxlint-disable-next-line no-await-in-loop -- one after the other
+    await t.test(place, async (sub) => {
+      const { root } = useTempEnv(sub);
+      const dirs = {
+        usual: makeShallowClone(root, smokeOn(GHE), "usual"),
+        separate: makeShallowClone(root, smokeOn(GHE), "separate"),
+      };
+      const other = place === "usual" ? "separate" : "usual";
+      writeFileSync(join(dirs[place], "pack"), "x".repeat(1_000_000));
+      const base = await startServing(sub, [GHE]);
+      const row = (await rowsOf(base)).toSorted((a, b) => b.bytes - a.bytes)[0]!;
+      const started = await post(`${base}/api/hosts/${GHE}/storage/clones/${row.id}/deepen`);
+      assert.equal(started.status, 200, await started.text());
+      await eventually(() => !isShallow(dirs[place]), "the whole history");
+      assert.ok(isShallow(dirs[other]));
+    });
+  }
+});
+
+void test("a cleanup during a slowed start keeps the clone", async (t) => {
+  for (const slowed of ["isShallow", "commitsLocal"] as const) {
+    // oxlint-disable-next-line no-await-in-loop -- one read after the other
+    await t.test(slowed, async (sub) => {
+      const { root } = useTempEnv(sub);
+      const dir = makeShallowClone(root, smokeOn(DOTCOM));
+      utimesSync(dir, daysAgo(90), daysAgo(90));
+      const entered = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      // Before the server is closed, which waits for the held request.
+      sub.after(() => released.resolve());
+      let armed = false;
+      /** Holds the first read after the click. */
+      const hold = async (read: typeof slowed): Promise<void> => {
+        if (!armed || read !== slowed) return;
+        armed = false;
+        entered.resolve();
+        await released.promise;
+      };
+      const base = await startServing(sub, [DOTCOM], {
+        isShallow: async (at) => {
+          await hold("isShallow");
+          return await isShallowRepository(at);
+        },
+        commitsLocal: async () => {
+          await hold("commitsLocal");
+          return 1;
+        },
+      });
+      const { id, evictable } = await rowOf(base, "octo/smoke");
+      assert.equal(evictable, "idle", "nothing but the start keeps it");
+
+      armed = true;
+      const answer = post(`${base}/api/hosts/${DOTCOM}/storage/clones/${id}/deepen`);
+      await entered.promise;
+      const result = await cleanUp(base, { dryRun: false, ids: [id] });
+      assert.deepEqual(
+        [result.evicted, result.kept.map(({ reason }) => reason)],
+        [[], ["protected"]],
+      );
+      assert.ok(existsSync(dir));
+      const row = await rowOf(base, "octo/smoke");
+      assert.deepEqual([row.protected, row.history], [true, "shallow"], "in use, not downloading");
+
+      released.resolve();
+      assert.equal((await json<{ state: string }>(await answer)).state, "deepening");
+      await eventually(() => !isShallow(dir), "the whole history");
+    });
+  }
+});
+
+void test("only clones that share a name say where in the cache they are", async (t) => {
+  const { root } = useTempEnv(t);
+  const { usual, separate } = clonePlaces(smokeOn(DOTCOM));
+  const onGhe = clonePlaces(smokeOn(GHE)).usual;
+  for (const dir of [usual, separate, onGhe]) makeIdleAt(dir);
+  utimesSync(join(usual, "FETCH_HEAD"), new Date(), new Date());
+  const base = await startServing(t, [DOTCOM]);
+
+  const placesOf = (items: { repo: string; place?: string }[]): [string, string | undefined][] =>
+    items
+      .map(({ repo, place }): [string, string | undefined] => [repo, place])
+      .toSorted((a, b) => String(a).localeCompare(String(b)));
+  const inUsual: [string, string] = ["octo/smoke", join("repos", "octo", "smoke")];
+  const inSeparate: [string, string] = [
+    "octo/smoke",
+    join("_clones", "github.com", "octo", "smoke"),
+  ];
+  const unique: [string, undefined] = [`${GHE}/octo/smoke`, undefined];
+  const rows = await rowsOf(base);
+  assert.deepEqual(placesOf(rows), [unique, inSeparate, inUsual]);
+  const plan = await cleanUp(base, { dryRun: true });
+  assert.deepEqual(placesOf(plan.evicted), [unique, inSeparate]);
+  assert.deepEqual(placesOf(plan.kept), [inUsual]);
+  for (const sent of [rows, plan]) {
+    assert.ok(!JSON.stringify(sent).includes(root), "nothing of the path above the cache");
+  }
+  for (const item of [...rows, ...plan.evicted]) {
+    assert.equal("place" in item, item.repo === "octo/smoke", "a unique name has no such field");
+  }
+
+  // Alone again, it is named as any other.
+  await cleanUp(base, {
+    dryRun: false,
+    ids: plan.evicted.filter(({ repo }) => repo === "octo/smoke").map(({ id }) => id),
+  });
+  assert.deepEqual(placesOf(await rowsOf(base)), [unique, ["octo/smoke", undefined]]);
+});
+
+void test("a clone of a server purr isn't serving can be removed, and offers no download", async (t) => {
+  const { root } = useTempEnv(t);
+  const dir = makeShallowClone(root, smokeOn(GHE));
+  utimesSync(dir, daysAgo(90), daysAgo(90));
+  const base = await startServing(t, [DOTCOM]);
+
+  const row = await rowOf(base, `${GHE}/octo/smoke`);
+  assert.deepEqual([row.host, row.canDownload, row.history], [GHE, false, "shallow"]);
+  for (const host of [GHE, DOTCOM]) {
+    // oxlint-disable-next-line no-await-in-loop -- one path at a time
+    const res = await post(`${base}/api/hosts/${host}/storage/clones/${row.id}/deepen`);
+    assert.equal(res.status, 404, host);
+  }
+  assert.ok(isShallow(dir));
+  const result = await cleanUp(base, { dryRun: false, ids: [row.id] });
+  assert.deepEqual([namesOf(result.evicted), existsSync(dir)], [[`${GHE}/octo/smoke`], false]);
+});
+
+void test("a made-up or outdated id removes nothing", async (t) => {
+  const { root } = useTempEnv(t);
+  const { usual: dir } = clonePlaces(smokeOn(DOTCOM));
+  const leftover = join(dirname(dir), ".evicting-old-00000000-0000-4000-8000-000000000000");
+  makeBareSlot(leftover);
+  /** Each puts another repository's clone where the listed one was, as long unused. */
+  const replacements: Record<string, () => void> = {
+    "made anew": () => {
+      rmSync(dir, { recursive: true });
+      makeIdleAt(dir);
+    },
+    "moved there": () => {
+      const other = makeIdleAt(join(root, "other"));
+      rmSync(dir, { recursive: true });
+      renameSync(other, dir);
+    },
+    "made in the same directory": () => {
+      for (const name of readdirSync(dir)) rmSync(join(dir, name), { recursive: true });
+      makeIdleAt(dir);
+    },
+  };
+  const base = await startServing(t, [DOTCOM]);
+  const removesNothing = async (id: string, what: string): Promise<void> => {
+    const result = await cleanUp(base, { dryRun: false, ids: [id] });
+    assert.deepEqual([result.evicted, result.failed, result.freedBytes], [[], [], 0], what);
+    assert.ok(existsSync(join(dir, "HEAD")), what);
+    assert.ok(existsSync(leftover), `${what}: not even an earlier removal's leftover`);
+  };
+  for (const [what, replace] of Object.entries(replacements)) {
+    rmSync(dir, { recursive: true, force: true });
+    makeIdleAt(dir);
+    writeFileSync(join(dir, "shallow"), `${"1".repeat(40)}\n`);
+    // A row is up to a minute old, so the listing is of a purr that has just started.
+    // oxlint-disable-next-line no-await-in-loop -- one replacement after the other
+    const listed = await rowOf(await startServing(t, [DOTCOM]), "octo/smoke");
+    replace();
+    // oxlint-disable-next-line no-await-in-loop -- one replacement after the other
+    await removesNothing(listed.id, what);
+    writeFileSync(join(dir, "shallow"), `${"1".repeat(40)}\n`);
+    // oxlint-disable-next-line no-await-in-loop -- one replacement after the other
+    const res = await post(`${base}/api/hosts/${DOTCOM}/storage/clones/${listed.id}/deepen`);
+    // oxlint-disable-next-line no-await-in-loop -- one replacement after the other
+    assert.deepEqual(
+      [res.status, (await json<{ code: string }>(res)).code],
+      [404, "clone_missing"],
+    );
+  }
+  for (const id of ["made-up", "", dir, "octo/smoke", "../../octo/smoke"]) {
+    // oxlint-disable-next-line no-await-in-loop -- one id at a time
+    await removesNothing(id, JSON.stringify(id));
+  }
+  // It costs the ids beside it nothing.
+  const { id } = await rowOf(await startServing(t, [DOTCOM]), "octo/smoke");
+  const result = await cleanUp(base, { dryRun: false, ids: ["made-up", id] });
+  assert.deepEqual([namesOf(result.evicted), result.failed], [["octo/smoke"], []]);
+  assert.deepEqual([existsSync(dir), existsSync(leftover)], [false, false]);
+});
+
+void test("of two folders that could go, only the confirmed one does, by the old path and by the new", async (t) => {
+  const { cacheDir } = useTempEnv(t);
+  const [a, b] = ["a", "b"].map((repo) => makeIdleClone(cacheDir, "octo", repo));
+  assert.ok(a && b);
+  const base = await startServing(t, [DOTCOM]);
+  const old = async (body: unknown): Promise<GcResult> =>
+    await json<GcResult>(await post(`${base}/api/storage/gc`, body));
+
+  const byName = await old({ dryRun: false, repos: ["octo/a"] });
+  assert.deepEqual([namesOf(byName.evicted), namesOf(byName.kept)], [["octo/a"], ["octo/b"]]);
+  assert.deepEqual([existsSync(a), existsSync(b)], [false, true]);
+  makeIdleClone(cacheDir, "octo", "a");
+  const { id } = (await cleanUp(base, { dryRun: true })).evicted.find(
+    ({ repo }) => repo === "octo/b",
+  )!;
+  await cleanUp(base, { dryRun: false, ids: [id] });
+  assert.deepEqual([existsSync(a), existsSync(b)], [true, false]);
+
+  // Two of one name: the old path can't tell which was meant, and removes neither.
+  const { usual, separate } = clonePlaces(smokeOn(DOTCOM));
+  for (const dir of [usual, separate]) makeIdleAt(dir);
+  const unclear = await old({ dryRun: false, repos: ["octo/smoke", "octo/a"] });
+  assert.deepEqual(namesOf(unclear.evicted), ["octo/a"]);
+  assert.deepEqual(namesOf(unclear.kept), ["octo/smoke", "octo/smoke"]);
+  assert.deepEqual([existsSync(usual), existsSync(separate)], [true, true]);
+  // Nor where one of them stays anyway: which of the two was shown is not known.
+  utimesSync(join(usual, "FETCH_HEAD"), new Date(), new Date());
+  assert.deepEqual((await old({ dryRun: false, repos: ["octo/smoke"] })).evicted, []);
+  assert.deepEqual([existsSync(usual), existsSync(separate)], [true, true]);
+});
+
+void test("a cleanup without a selection of ids is refused", async (t) => {
+  const { cacheDir } = useTempEnv(t);
+  const dir = makeIdleClone(cacheDir, "octo", "a");
+  const base = await startServing(t, [DOTCOM]);
+  for (const body of [
+    null,
+    [],
+    {},
+    { ids: ["x"] },
+    { dryRun: false },
+    { dryRun: false, ids: null },
+    { dryRun: false, ids: "octo/a" },
+    { dryRun: false, ids: [1] },
+    { dryRun: false, repos: ["octo/a"] },
+    { dryRun: false, all: true },
+    { dryRun: "false", ids: [] },
+    { dryRun: true, ids: null },
+  ]) {
+    // oxlint-disable-next-line no-await-in-loop -- one body at a time
+    const res = await post(`${base}/api/storage/cleanup`, body);
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+  assert.ok(existsSync(dir));
+});
+
+void test("an empty selection removes nothing, and a dry run nothing it names", async (t) => {
+  const { cacheDir } = useTempEnv(t);
+  const [a, b] = ["a", "b"].map((repo) => makeIdleClone(cacheDir, "octo", repo));
+  const leftover = join(dirname(a!), ".evicting-old-00000000-0000-4000-8000-000000000000");
+  makeBareSlot(leftover);
+  const base = await startServing(t, [DOTCOM]);
+  const none = await cleanUp(base, { dryRun: false, ids: [] });
+  assert.deepEqual([none.evicted, namesOf(none.kept)], [[], ["octo/a", "octo/b"]]);
+  const { id } = await rowOf(base, "octo/a");
+  const shown = await cleanUp(base, { dryRun: true, ids: [id] });
+  assert.deepEqual([namesOf(shown.evicted), namesOf(shown.kept)], [["octo/a"], ["octo/b"]]);
+  assert.deepEqual(
+    [a, b, leftover].map((dir) => existsSync(dir!)),
+    [true, true, true],
+  );
+});
+
+void test("an id adds nothing to what the policy would remove", async (t) => {
+  const { cacheDir } = useTempEnv(t);
+  const fresh = makeIdleClone(cacheDir, "octo", "fresh");
+  utimesSync(join(fresh, "FETCH_HEAD"), new Date(), new Date());
+  const { cloneDir, headOid } = makeSessionClone(cacheDir, "octo", "smoke");
+  // The reader's own repository where a clone would be.
+  const own = clonePlaces({ host: DOTCOM, owner: "octo", repo: "own" }).usual;
+  mkdirSync(join(own, ".git"), { recursive: true });
+  utimesSync(own, daysAgo(90), daysAgo(90));
+  const outer = makeIdleAt(clonePlaces({ host: DOTCOM, owner: "corp", repo: "tools" }).usual);
+  const inner = makeIdleAt(clonePlaces({ host: "corp", owner: "tools", repo: "cli" }).usual);
+  utimesSync(join(inner, "FETCH_HEAD"), new Date(), new Date());
+  const gh = fakeGitHub(t);
+  const { base } = await startTestServer(t, { withStorage: true, gh });
+  await openSession(base, gh, headOid);
+
+  const ids = (await rowsOf(base)).map(({ id }) => id);
+  assert.equal(new Set(ids).size, 5);
+  // More than the policy is asked for is not listened to.
+  const result = await cleanUp(base, { dryRun: false, ids, all: true, idleDays: 1, maxBytes: 1 });
+  assert.deepEqual(result.evicted, []);
+  assert.deepEqual(namesOf(result.failed), ["octo/own"], "refused right before its rename");
+  for (const dir of [fresh, cloneDir, own, outer, inner]) assert.ok(existsSync(dir), dir);
+});
+
+void test("an id is told by its own server alone", async (t) => {
+  const { root } = useTempEnv(t);
+  const dirs = [DOTCOM, GHE].map((host) => makeShallowClone(root, smokeOn(host)));
+  const base = await startServing(t, [DOTCOM, GHE]);
+  const { id } = await rowOf(base, "octo/smoke");
+  for (const path of [
+    `/api/hosts/${GHE}/storage/clones/${id}/deepen`,
+    `/api/hosts/${GHE}/storage/clones/${id}/cancel`,
+    `/api/hosts/${DOTCOM}/storage/clones/made-up/deepen`,
+    `/api/hosts/${DOTCOM}/storage/clones/${encodeURIComponent(dirs[0]!)}/deepen`,
+    // Without a server named, or an action, there is no such route.
+    `/api/storage/clones/${id}/deepen`,
+    `/api/hosts/${DOTCOM}/storage/clones/${id}`,
+  ]) {
+    // oxlint-disable-next-line no-await-in-loop -- one path at a time
+    assert.equal((await post(base + path)).status, 404, path);
+  }
+  const read = await fetch(`${base}/api/hosts/${DOTCOM}/storage/clones/${id}/deepen`);
+  assert.equal(read.status, 404, "a GET starts nothing");
+  assert.deepEqual(
+    (await rowsOf(base)).map(({ history }) => history),
+    ["shallow", "shallow"],
+  );
+  assert.ok(dirs.every(isShallow));
+});
+
+void test("a PR's repository has its clone's history under its own server", async (t) => {
+  const { root } = useTempEnv(t);
+  const onGhe = makeShallowClone(root, smokeOn(GHE));
+  const onDotcom = makeShallowClone(root, smokeOn(DOTCOM));
+  const base = await startServing(t, [DOTCOM, GHE]);
+  const at = (host: string, repo = "octo/smoke"): string =>
+    `${base}/api/hosts/${host}/repos/${repo}/clone`;
+  const stateOn = async (host: string): Promise<string> =>
+    (await json<{ state: string }>(await fetch(at(host)))).state;
+
+  assert.equal((await post(`${at(GHE)}/cancel`)).status, 200);
+  assert.equal((await post(`${at(GHE)}/deepen`)).status, 200);
+  await eventually(() => !isShallow(onGhe), "the whole history");
+  for (let tries = 0; (await stateOn(GHE)) !== "full"; tries += 1) {
+    assert.ok(tries < 100, "timed out waiting for its state");
+    // oxlint-disable-next-line no-await-in-loop -- a poll
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(await stateOn(DOTCOM), "shallow");
+  assert.ok(isShallow(onDotcom));
+
+  const missing = await fetch(at(GHE, "octo/none"));
+  assert.deepEqual(
+    [missing.status, (await json<{ code: string }>(missing)).code],
+    [404, "clone_missing"],
+  );
+  assert.equal((await fetch(at(GHE, "-a/b"))).status, 400);
+  assert.equal((await fetch(`${at(GHE)}/deepen`)).status, 404, "a GET starts nothing");
+  assert.equal((await post(at(GHE))).status, 404);
 });

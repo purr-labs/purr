@@ -24,12 +24,13 @@ import { queryClient } from "../../queryClient.ts";
 import { FRAME_ALLOW, openArtifactOf, selectionOf } from "../../lib/artifacts.ts";
 import type { CommentLinkContext } from "../../lib/commentLinkTarget.ts";
 import { artifactFrameUrl } from "../../queries/artifacts.ts";
-import { authKey, highlightSnippetKey } from "../../queries/keys.ts";
+import { highlightSnippetKey } from "../../queries/keys.ts";
 import { useUi } from "../../store.ts";
 import { useTheme } from "../../theme.ts";
 import { ArtifactHtml } from "./ArtifactHtml.tsx";
 import { ArtifactReader } from "./ArtifactReader.tsx";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
+import { seedAuth } from "../../test/hosts.ts";
 
 const REV = "1234abc".padEnd(40, "0");
 const BASE = "9876fed".padEnd(40, "0");
@@ -768,7 +769,7 @@ describe("ArtifactHtml", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(authKey(), makeAuth());
+    seedAuth(makeAuth());
     client.setQueryData(
       highlightSnippetKey(`${prApiPath(fixtureRef)}/highlight/snippets`, "html", source),
       {
@@ -804,7 +805,7 @@ describe("ArtifactHtml", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(authKey(), makeAuth());
+    seedAuth(makeAuth());
     client.setQueryData(
       highlightSnippetKey(`${prApiPath(fixtureRef)}/highlight/snippets`, "html", source),
       { status: "ok", lines: ['<span class="hl-tag">&lt;h1&gt;</span>Visual diff'] },
@@ -990,7 +991,7 @@ describe("ArtifactHtml in the reader", () => {
   });
 
   const renderReader = (onClose = vi.fn()) => {
-    queryClient.setQueryData(authKey(), makeAuth());
+    seedAuth(makeAuth());
     renderWithData(
       <ArtifactReader
         open={openArtifactOf(selectionOf(row), [row], "head")}
@@ -1005,7 +1006,7 @@ describe("ArtifactHtml in the reader", () => {
 
   it("Close is reachable while the frame has focus", async () => {
     // Close is the switcher bar's (F10), above the reader: the panel holds both.
-    queryClient.setQueryData(authKey(), makeAuth());
+    seedAuth(makeAuth());
     renderWithData(<ArtifactsPanel />, {
       client: queryClient,
       artifacts: {

@@ -3,7 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { PrActingPayload } from "@purr/api-types";
 
-import { resetAccountRevisionForTests } from "../api.ts";
+import { resetAccountRevisionForTests } from "../test/hosts.ts";
 import { actingKey, installPrScope } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
@@ -87,6 +87,7 @@ let uninstall: (() => void) | undefined;
 beforeEach(() => {
   resetUi({ pr: fixtureRef, tabs: [fixtureRef] });
   queryClient.clear();
+  resetAccountRevisionForTests();
   uninstall = installPrScope();
 });
 
@@ -537,7 +538,8 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
           const method = (init?.method ?? "GET").toUpperCase();
           const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
           calls.push({ url, method, body });
-          if (url === "/api/auth/identities/reach-refresh") return Promise.resolve(refresh());
+          if (url === "/api/hosts/github.com/auth/identities/reach-refresh")
+            return Promise.resolve(refresh());
           if (url === `${PR}/acting` && method === "GET") {
             const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
             return Promise.resolve(json(200, answer, answer.revision));
@@ -620,7 +622,12 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       );
       expect(
         calls.filter((call) => call.method === "POST").map(({ url, body }) => ({ url, body })),
-      ).toEqual([{ url: "/api/auth/identities/reach-refresh", body: { identityKey: "u-mona" } }]);
+      ).toEqual([
+        {
+          url: "/api/hosts/github.com/auth/identities/reach-refresh",
+          body: { identityKey: "u-mona" },
+        },
+      ]);
       expect(calls.some((call) => call.url === `${PR}/acting` && call.method === "GET")).toBe(true);
       // No inline caption or error line: the banner keeps its text (and height).
       expect(status.textContent).toBe(before);
@@ -692,7 +699,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
         vi.fn((url: string, init?: RequestInit) => {
           const method = (init?.method ?? "GET").toUpperCase();
           calls.push({ url, method });
-          if (url === "/api/auth/keychain-retry") return Promise.resolve(retry());
+          if (url === "/api/hosts/github.com/auth/keychain-retry") return Promise.resolve(retry());
           if (url === `${PR}/acting` && method === "GET") {
             return Promise.resolve(json(200, answer, answer.revision));
           }
@@ -772,7 +779,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
 
       await waitFor(() => expect(useUi.getState().toast?.message).toBe(REFUSED_AGAIN));
       expect(calls.filter((call) => call.method === "POST").map((call) => call.url)).toEqual([
-        "/api/auth/keychain-retry",
+        "/api/hosts/github.com/auth/keychain-retry",
       ]);
       expect(calls.some((call) => call.url === `${PR}/acting` && call.method === "GET")).toBe(true);
       // The banner keeps its text (and so its height): the toast says it.

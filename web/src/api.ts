@@ -7,7 +7,15 @@ import {
 } from "@purr/api-types";
 
 import { clientFetch, withClientHeaders } from "./lib/clientFetch.ts";
+import {
+  defaultRevisionOf,
+  heldHosts,
+  learnRevision,
+  previousDefaultRevisionOf,
+  soleHost,
+} from "./lib/hostRevisions.ts";
 import { recordRequest } from "./perfInstrumentation.ts";
+import { rereadHost, rereadHostAfterChange, rereadHosts, rereadUnderWay } from "./queries/hosts.ts";
 
 /**
  * The server's "GitHub is unreachable" rejection (HTTP 503 with an `offline`
@@ -178,9 +186,14 @@ export class DiscardedResponseError extends Error {
 
 /**
  * `acting` is a PR's own `…/acting` route: its answer names the PR's revision
- * (header and payload must agree) and never moves the global one.
+ * (header and payload must agree) and never moves its server's. `authMutation`
+ * changes a server's accounts. `install` is no account's: what the server is
+ * told of the window, what a locator or a link names, the clones on this
+ * machine, whether usage is reported, who answers AI questions, and the
+ * snapshots of the servers, which say every account's revision themselves
+ * (`adoptHosts`).
  */
-export type AdoptionKind = "boot" | "auth" | "authMutation" | "acting" | "normal";
+export type AdoptionKind = "authMutation" | "acting" | "install" | "normal";
 
 export type AdoptionResult =
   | { decision: "adopt"; revision: string }
@@ -188,18 +201,13 @@ export type AdoptionResult =
   | { decision: "discard"; message: string }
   | { decision: "pass" };
 
-const EXACT_PATH_KINDS: Record<string, AdoptionKind> = {
-  "/api/boot": "boot",
-  "/api/auth": "auth",
-  "/api/auth/token": "authMutation",
-  "/api/auth/gh": "authMutation",
-  "/api/auth/sign-out": "authMutation",
-  "/api/auth/keychain-retry": "authMutation",
-  "/api/auth/identities/activate": "authMutation",
-  "/api/auth/identities/remove": "authMutation",
-  "/api/auth/identities/profile": "authMutation",
-  "/api/auth/confirm": "authMutation",
-};
+const INSTALL_PATH =
+  /^\/api\/(?:launch|hosts(?:\/[^/]+(?:\/retry)?)?|pr\/open|prs\/resolve|whitespace-mode|storage(?:\/policy|\/cleanup|\/gc)?|ui-state(?:\/.+)?)$/;
+/** The setting is the install's, but what would be reported, which a read shows, is the accounts'. */
+const USAGE_WRITE_PATH = /^\/api\/usage(?:\/notice)?$/;
+
+/** `/api/hosts/<host>/<tail>`: a route of one server's own. */
+const HOST_PATH = /^\/api\/hosts\/([^/]+)\/(.+)$/;
 
 const pathnameOf = (path: string): string => {
   try {
@@ -209,12 +217,22 @@ const pathnameOf = (path: string): string => {
   }
 };
 
-export const pathKindOf = (path: string): AdoptionKind => {
+/** The server a path names, and what follows it; null for a path that names none. */
+const hostPathOf = (path: string): { host: string; tail: string } | null => {
+  const [, segment, tail] = HOST_PATH.exec(pathnameOf(path)) ?? [];
+  return segment === undefined || tail === undefined
+    ? null
+    : { host: decodeURIComponent(segment), tail };
+};
+
+export const pathKindOf = (path: string, isNonGet = false): AdoptionKind => {
   const pathname = pathnameOf(path);
-  return (
-    EXACT_PATH_KINDS[pathname] ??
-    (parsePrApiPath(pathname)?.tail === "acting" ? "acting" : "normal")
-  );
+  if (INSTALL_PATH.test(pathname) || pathname.startsWith(GLOBAL_AI_ROUTES)) return "install";
+  if (isNonGet && USAGE_WRITE_PATH.test(pathname)) return "install";
+  const tail = hostPathOf(path)?.tail;
+  // Which accounts gh has is read, and changes none.
+  if (tail?.startsWith("auth/") && tail !== "auth/gh-accounts") return "authMutation";
+  return parsePrApiPath(pathname)?.tail === "acting" ? "acting" : "normal";
 };
 
 export const adoptionOf = (
@@ -224,20 +242,6 @@ export const adoptionOf = (
   payloadRev: string | null,
   currentRev: string | null,
 ): AdoptionResult => {
-  if (kind === "boot") {
-    if (responseRev !== null && payloadRev !== null && responseRev !== payloadRev) {
-      return {
-        decision: "discard+resync",
-        message: "Response discarded: account revision mismatch between header and payload",
-      };
-    }
-    const rev = responseRev ?? payloadRev;
-    if (rev && currentRev === null) {
-      return { decision: "adopt", revision: rev };
-    }
-    return { decision: "pass" };
-  }
-
   if (kind === "acting") {
     if (responseRev !== null && payloadRev !== null && responseRev !== payloadRev) {
       return {
@@ -248,8 +252,13 @@ export const adoptionOf = (
     return { decision: "pass" };
   }
 
-  if (kind === "auth" || kind === "authMutation") {
-    if (requestRev !== currentRev) {
+  if (kind === "install") return { decision: "pass" };
+
+  if (kind === "authMutation") {
+    const said = responseRev ?? payloadRev;
+    // The account it says may be known already: a snapshot taken after the write can arrive
+    // before the write's own answer. Any other account than that one is a later change's.
+    if (requestRev !== currentRev && said !== currentRev) {
       return {
         decision: "discard",
         message: "Response discarded: account changed during authentication",
@@ -261,11 +270,9 @@ export const adoptionOf = (
         message: "Response discarded: account revision mismatch between header and payload",
       };
     }
-    const rev = responseRev ?? payloadRev;
-    if (rev && rev !== currentRev) {
-      return { decision: "adopt", revision: rev };
-    }
-    return { decision: "pass" };
+    return said !== null && said !== currentRev
+      ? { decision: "adopt", revision: said }
+      : { decision: "pass" };
   }
 
   // kind === "normal"
@@ -290,56 +297,16 @@ export const adoptionOf = (
   return { decision: "pass" };
 };
 
-let currentRevision: string | null = null;
-let previousRevision: string | null = null;
-let inFlightAuth: Promise<unknown> | null = null;
-
-export const getAccountRevision = (): string | null => currentRevision;
-export const getPreviousAccountRevision = (): string | null => previousRevision;
-
-type RevisionListener = (rev: string) => void | Promise<void>;
-const revisionListeners = new Set<RevisionListener>();
-const revisionObservers = new Set<() => void>();
-
-/** Subscribe React views to the current account identity. */
-export const subscribeAccountRevision = (listener: () => void): (() => void) => {
-  revisionObservers.add(listener);
-  return () => revisionObservers.delete(listener);
-};
-
-export const onAccountRevisionChange = (listener: RevisionListener): (() => void) => {
-  revisionListeners.add(listener);
-  return () => {
-    revisionListeners.delete(listener);
-  };
-};
-
-export const setAccountRevision = async (rev: string | null): Promise<void> => {
-  const previous = currentRevision;
-  if (rev !== previous) previousRevision = previous;
-  currentRevision = rev;
-  if (previous !== null && rev !== previous) for (const listener of revisionObservers) listener();
-  if (rev !== null && previous !== null && rev !== previous) {
-    for (const listener of revisionListeners) {
-      await listener(rev);
-    }
-  }
-};
-
-export const resetAccountRevisionForTests = (): void => {
-  currentRevision = null;
-  previousRevision = null;
-  inFlightAuth = null;
-};
-
 /**
  * What the api layer asks the tab-identity layer (`queries/acting.ts`) about a
  * PR, keyed by its locator. Installed once at startup; without it a PR's
- * requests and keys go under the global revision and name no identity, as
- * before tabs had identities (the web tests that do not exercise identities
- * run that way).
+ * requests and keys go under the only server's default account and name no
+ * identity, as before tabs had identities (the web tests that do not exercise
+ * identities run that way).
  */
 export interface PrScopeResolver {
+  /** The server the change is on; null while no ref the client holds says. */
+  hostOf(pr: string): string | null;
   /** Whether the change is opened as a GitHub account; undefined while no ref the client holds says. */
   needsAccountOf(pr: string): boolean | undefined;
   /** `needsAccountOf`, asking the server when no held ref says; rejects as any read would. */
@@ -366,7 +333,7 @@ export interface PrScopeResolver {
   ensure(pr: PrLocated): Promise<void>;
   /** Reads the PR's acting answer again, fresh, and resolves once it is current. */
   refresh(pr: PrLocated): Promise<void>;
-  /** Re-reads the PR's acting answer: the per-PR form of `resyncAuth`. */
+  /** Re-reads the PR's acting answer: the per-PR form of `rereadHost`. */
   stale(pr: string): void;
 }
 
@@ -380,19 +347,31 @@ export const setPrScopeResolver = (resolver: PrScopeResolver): (() => void) => {
   };
 };
 
+/** The server `pr`'s change is on; null while nothing the client holds says. */
+export const hostOfPr = (pr: string): string | null => prScope?.hostOf(pr) ?? soleHostName();
+
 /** Whether PR requests and keys are scoped to each PR's acting answer. */
 export const isPrScoped = (): boolean => prScope !== null;
 
+/** The only server's name, for a path or a PR that names none; null while there isn't just one. */
+const soleHostName = (): string | null => soleHost()?.entry.host ?? null;
+
+const revisionOfHost = (host: string | null): string | null =>
+  host === null ? null : defaultRevisionOf(host);
+
 /**
  * The revision a PR's keys and requests go under: its acting answer's when PR
- * scoping is installed, else the global revision.
+ * scoping is installed, else the only server's default account's.
  */
 export const revisionOfPr = (pr: string): string | null =>
-  prScope ? prScope.revisionOf(pr) : currentRevision;
+  prScope ? prScope.revisionOf(pr) : revisionOfHost(soleHostName());
 
-/** `getPreviousAccountRevision` for a PR: the revision its keys went under before. */
-export const previousRevisionOfPr = (pr: string): string | null =>
-  prScope ? prScope.previousRevisionOf(pr) : previousRevision;
+/** The revision a PR's keys went under before the present one. */
+export const previousRevisionOfPr = (pr: string): string | null => {
+  if (prScope) return prScope.previousRevisionOf(pr);
+  const host = soleHostName();
+  return host === null ? null : previousDefaultRevisionOf(host);
+};
 
 /** The PR's binding incarnation from its acting answer; null while none, or unscoped. */
 export const incarnationOfPr = (pr: string): string | null =>
@@ -431,9 +410,9 @@ export const captureWriteBinding = (pr: string): WriteBinding => {
 
 /**
  * A PR response's adoption: it is compared with the revision its request went
- * under and with the PR's revision now, never with the global one, and it
- * never moves the global one. With no acting answer to compare (it could not
- * be read) the response passes, and the PR route answers for itself.
+ * under and with the PR's revision now, never with its server's default
+ * account's, and it never moves that one. With no acting answer to compare (it
+ * could not be read) the response passes, and the PR route answers for itself.
  */
 export const prAdoptionOf = (
   requestRev: string | null,
@@ -447,52 +426,25 @@ export const prAdoptionOf = (
   return requestRev === currentPrRev ? "discard+stale" : "discard";
 };
 
-const RESYNC_BACKOFF_MS = [500, 1000, 2000, 5000];
-
-export const resyncAuth = async (): Promise<unknown> => {
-  if (inFlightAuth) return inFlightAuth;
-  inFlightAuth = (async () => {
-    let attempt = 0;
-    try {
-      while (true) {
-        try {
-          const response = await clientFetch("/api/auth");
-          const respRev = response.headers?.get?.("x-purr-account") ?? null;
-          let payload: Record<string, unknown> | null = null;
-          try {
-            // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-            payload = (await response.json()) as Record<string, unknown>;
-          } catch {}
-          const rev = respRev ?? (typeof payload?.revision === "string" ? payload.revision : null);
-          if (rev && rev !== currentRevision) {
-            await setAccountRevision(rev);
-          }
-          return payload;
-        } catch (err) {
-          attempt++;
-          if (attempt > 5) {
-            throw err;
-          }
-          const delay = RESYNC_BACKOFF_MS[Math.min(attempt - 1, RESYNC_BACKOFF_MS.length - 1)]!;
-          await new Promise((resolve) => setTimeout(resolve, delay));
-        }
-      }
-    } finally {
-      inFlightAuth = null;
-    }
-  })();
-  return inFlightAuth;
+/**
+ * Reads the accounts of `host` again, or of every server while none is known
+ * by name, and resolves once they are held, or can't be read: what asked for
+ * it says what became of its own request, never of this one.
+ */
+const resync = async (host: string | null): Promise<void> => {
+  if (host === null) rereadHosts();
+  else await rereadHost(host).catch(() => {});
 };
 
 /**
  * Asks the user to confirm a credential source (spec §13) and resolves true
  * once Keep has confirmed it on the server, false for any other answer.
  * `pr` is the PR whose write was refused: the question is about that PR's
- * tab identity, by login; null for a global write (the active identity).
+ * tab identity, by login; null for any other write (the active identity).
  * Registered by the UI that can ask (the source confirmation dialog); writes
  * refused while none is registered fail with the server's refusal.
  */
-type UnconfirmedWriteHandler = (pr: PrLocated | null) => Promise<boolean>;
+type UnconfirmedWriteHandler = (pr: PrLocated | null, host: string | null) => Promise<boolean>;
 let unconfirmedWriteHandler: UnconfirmedWriteHandler | null = null;
 
 /** Registers who answers a write refused with 409 `account-unconfirmed`; returns the unregister. */
@@ -543,9 +495,16 @@ interface ExecutedFetch {
   isNonGet: boolean;
   /** Whether it is a read that may be dropped or asked again (`isRetryableScopedRead`). */
   isRead: boolean;
-  /** The PR this request is scoped to; null for a global request or with no scoping installed. */
+  /** The PR this request is scoped to; null for any other request or with no scoping installed. */
   pr: ScopedPr | null;
+  /** The server it is of: its path's, its PR's, or the only one; null while that isn't known. */
+  host: string | null;
+  /** `host` as known now, for a request sent before any server was. */
+  hostNow: () => string | null;
 }
+
+/** The server an answer is of: the one its request went to, or, when none was known then, now. */
+const hostOfAnswer = ({ host, hostNow }: ExecutedFetch): string | null => host ?? hostNow();
 
 /**
  * The PR of a PR-scoped path while PR scoping is installed: the locator the
@@ -572,6 +531,8 @@ type SentBinding = Pick<WriteBinding, "revision" | "incarnation">;
  * under), else the PR's binding as the write is issued; a part of it that names none (no acting
  * answer then) is the PR's at send. The server refuses it once that binding is no longer the
  * PR's (`account-changed`, `rebound`): nothing here checks it again.
+ * Any other write goes under its server's default account as it was issued, and is refused in the
+ * same way once that has changed.
  *
  * A PR path (while scoping is installed) waits for the PR's acting answer,
  * except `…/acting` itself, then names the PR's identity in `X-Purr-Identity`
@@ -587,22 +548,38 @@ const executeFetch = async (
   const method = (options?.method ?? "GET").toUpperCase();
   const isNonGet = method !== "GET" && method !== "HEAD";
   const isRead = isRetryableScopedRead(path, isNonGet);
-  const pathKind = pathKindOf(path);
-  const pr = scopedPrOf(path);
+  const pathKind = pathKindOf(path, isNonGet);
+  const pr = pathKind === "install" ? null : scopedPrOf(path);
+  const hostNow = (): string | null =>
+    pr !== null ? pr.resolver.hostOf(pr.key) : (hostPathOf(path)?.host ?? soleHostName());
   // The binding the caller issued this request under, read before any wait: its keys were
-  // built with it. A change that needs no account was issued under none.
-  const issued: SentBinding | null =
+  // built with it, and its account is the one the user saw. A change that needs no account was
+  // issued under none.
+  const issued: SentBinding =
     binding ??
     (pr !== null
       ? {
           revision: pr.needsAccount !== false ? pr.resolver.revisionOf(pr.key) : null,
           incarnation: pr.resolver.incarnationOf(pr.key),
         }
-      : null);
+      : { revision: revisionOfHost(hostNow()), incarnation: null });
 
-  // If auth resync is running and this is not boot/auth read, wait for it
-  if (inFlightAuth !== null && pathKind !== "boot" && pathKind !== "auth") {
-    await inFlightAuth;
+  // While its own server's accounts are read again, a request waits to know whether the one it
+  // was issued under still is. When they can't be read, the request's own answer says.
+  // Another server's keep nothing waiting, and what is no account's waits for none.
+  if (pathKind !== "install") {
+    const waitsFor = hostNow();
+    const underWay = waitsFor === null ? null : rereadUnderWay(waitsFor);
+    if (underWay !== null) await underWay.catch(() => {});
+  }
+  // As a PR's read below: its answer would be another account's than the one its key names.
+  if (
+    pr === null &&
+    isRead &&
+    issued.revision !== null &&
+    revisionOfHost(hostNow()) !== issued.revision
+  ) {
+    throw new DiscardedResponseError("Request discarded: the account changed");
   }
   if (pr !== null && pathKind !== "acting") {
     // A change no held ref names (an inbox target, a detached commit) is
@@ -619,7 +596,6 @@ const executeFetch = async (
       const incarnation = pr.resolver.incarnationOf(pr.key);
       if (
         isRead &&
-        issued !== null &&
         ((issued.revision !== null && pr.resolver.revisionOf(pr.key) !== issued.revision) ||
           (issued.incarnation !== null &&
             incarnation !== null &&
@@ -630,18 +606,20 @@ const executeFetch = async (
     }
   }
 
-  const noAccount = pr !== null && pr.needsAccount === false;
+  const host = hostNow();
+  const defaultRevision = revisionOfHost(host);
+  const noAccount = pathKind === "install" || (pr !== null && pr.needsAccount === false);
   const requestRevision = noAccount
     ? null
-    : isNonGet && issued !== null && issued.revision !== null
+    : isNonGet && issued.revision !== null
       ? issued.revision
       : pr !== null
         ? pr.resolver.revisionOf(pr.key)
-        : currentRevision;
+        : defaultRevision;
   const requestIncarnation =
     noAccount || !isNonGet || pr === null
       ? null
-      : (issued?.incarnation ?? pr.resolver.incarnationOf(pr.key));
+      : (issued.incarnation ?? pr.resolver.incarnationOf(pr.key));
   // Read after the wait: a read queued behind an acting re-read that answered
   // the notice names the identity. While a notice is unanswered (guess or
   // re-route), reads name none: naming the id would bind it concretely on a
@@ -652,13 +630,13 @@ const executeFetch = async (
     pr !== null && !noAccount && (isNonGet || !pr.resolver.isGuess(pr.key))
       ? pr.resolver.identityOf(pr.key)
       : null;
-  // A PR write with no acting answer (it could not be read) still names the
-  // global revision, so the server answers as before (401 signed-out, 409
+  // A PR write with no acting answer (it could not be read) still names its
+  // server's default account, so the server answers as before (401 signed-out, 409
   // account-changed) rather than refusing a header-less write. Only the
   // header: the response is still adopted against the PR's revision.
   const accountHeader = noAccount
     ? null
-    : (requestRevision ?? (pr !== null ? currentRevision : null));
+    : (requestRevision ?? (pr !== null ? defaultRevision : null));
 
   const headers = withClientHeaders(options?.headers);
   if (options?.body && !headers["content-type"] && !headers["Content-Type"]) {
@@ -668,10 +646,7 @@ const executeFetch = async (
     headers["X-Purr-Identity"] = identity;
   }
   // A route that takes no account is never told one.
-  const pathname = pathnameOf(path);
-  const takesAccount =
-    pathname !== GLOBAL_ASSET_URLS_ROUTE && !pathname.startsWith(GLOBAL_AI_ROUTES);
-  if (isNonGet && accountHeader !== null && takesAccount) {
+  if (isNonGet && accountHeader !== null && pathnameOf(path) !== GLOBAL_ASSET_URLS_ROUTE) {
     headers["X-Purr-Account"] = accountHeader;
     if (requestIncarnation !== null) headers[BINDING_INCARNATION_HEADER] = requestIncarnation;
   }
@@ -699,22 +674,26 @@ const executeFetch = async (
     isNonGet,
     isRead,
     pr,
+    host,
+    hostNow,
   };
 };
 
 /**
- * A PR request that went under the global revision (the default account
- * serves the PR, as with one identity) learned that the account changed:
- * the account is resynced, as before tabs had identities. `awaitResync` is
- * false for a stream, which never held its consumer for the resync.
+ * A PR request that went under a server's default account (it serves the PR,
+ * as with one identity) learned that the account changed: that server's
+ * accounts are read again, as before tabs had identities. `awaitResync` is
+ * false for a stream, which never held its consumer for it.
  */
 const resyncIfDefaultServed = async (
   requestRevision: string | null,
   awaitResync: boolean,
 ): Promise<void> => {
-  if (requestRevision !== currentRevision) return;
-  if (awaitResync) await resyncAuth();
-  else void resyncAuth();
+  // A revision is one account's of one server, so it names the server too.
+  const served = heldHosts()?.hosts.find(({ revision }) => revision === requestRevision);
+  if (served === undefined) return;
+  const resynced = resync(served.entry.host);
+  if (awaitResync) await resynced;
 };
 
 /**
@@ -768,12 +747,14 @@ const adoptIncarnation = async (pr: ScopedPr, answered: string | null): Promise<
 
 /**
  * Applies the adoption rule to a response, throwing `DiscardedResponseError`
- * when it is discarded. A global response adopts and resyncs globally, as
- * always. A PR response is compared with its PR's current incarnation and
- * revision: an incarnation mismatch re-asks the PR's acting answer once and
- * drops the response if its incarnation is still not current; a revision
- * mismatch re-reads that PR's acting answer (and resyncs the default account
- * when default-served).
+ * when it is discarded. A response of a server's own is compared with its
+ * default account; a mismatch reads that server again, and an auth write's
+ * answer is followed by a read of what the accounts are after it, for the
+ * answer itself has no number to order it by. A PR response is compared with
+ * its PR's current incarnation and revision: an incarnation mismatch re-asks
+ * the PR's acting answer once and drops the response if its incarnation is
+ * still not current; a revision mismatch re-reads that PR's acting answer (and
+ * its server's accounts when default-served).
  */
 const adoptResponse = async (
   fetched: ExecutedFetch,
@@ -796,21 +777,28 @@ const adoptResponse = async (
     }
     throw new DiscardedResponseError();
   }
+  const host = hostOfAnswer(fetched);
   const adoption = adoptionOf(
     pathKind,
     requestRevision,
     responseRevision,
     payloadRev,
-    currentRevision,
+    revisionOfHost(host),
   );
-  if (adoption.decision === "adopt") {
-    await setAccountRevision(adoption.revision);
-  } else if (adoption.decision === "discard+resync") {
-    if (awaitResync) await resyncAuth();
-    else void resyncAuth();
+  if (adoption.decision === "discard+resync" || adoption.decision === "discard") {
+    if (adoption.decision === "discard+resync") {
+      const resynced = resync(host);
+      if (awaitResync) await resynced;
+    }
     throw new DiscardedResponseError(adoption.message);
-  } else if (adoption.decision === "discard") {
-    throw new DiscardedResponseError(adoption.message);
+  }
+  if (host === null) return;
+  if (pathKind === "authMutation") {
+    // Its outcome stands whether or not the accounts can be read now: the next poll reads them.
+    await rereadHostAfterChange(host).catch(() => {});
+  } else if (adoption.decision === "adopt" && learnRevision(host, adoption.revision)) {
+    // The server is ready, then, which the page was not told yet.
+    rereadHosts();
   }
 };
 
@@ -979,7 +967,7 @@ const requestWithMeta = async <T>(
   if (!response.ok) {
     if (payload === undefined) throw new ApiError("request failed", response.status);
     const revisionNow = (): string | null =>
-      pr !== null ? pr.resolver.revisionOf(pr.key) : getAccountRevision();
+      pr !== null ? pr.resolver.revisionOf(pr.key) : revisionOfHost(hostOfAnswer(fetched));
     if (
       response.status === 409 &&
       payload.code === "account-unconfirmed" &&
@@ -991,7 +979,7 @@ const requestWithMeta = async <T>(
     ) {
       const ask = unconfirmedWriteHandler;
       return retryAfterConfirmation<T>(
-        () => ask(pr?.ref ?? null),
+        () => ask(pr?.ref ?? null, hostOfAnswer(fetched)),
         path,
         options,
         sent,
@@ -1027,7 +1015,7 @@ const requestWithMeta = async <T>(
  * from an account that is no longer current is discarded without asking,
  * and any answer but Keep, or an account change while asking, discards it.
  * `revisionNow` is the revision the write's scope has now: its PR's for a PR
- * write, the global one otherwise.
+ * write, its server's default account's otherwise.
  */
 const retryAfterConfirmation = async <T>(
   ask: () => Promise<boolean>,

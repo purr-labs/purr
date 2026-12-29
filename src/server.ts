@@ -9,6 +9,7 @@ import {
 import { createChangeOperations } from "./changeOperations.ts";
 import { accountFreeAssetUrl } from "./assetUrls.ts";
 import { askGuarded, endEach } from "./hostAnswers.ts";
+import { createHostRoutes, parseHostPath } from "./hostRoutes.ts";
 import { HOST_ROUTES, isHostPattern } from "./hostRouteTable.ts";
 import { createHostSlots, HostFailedError, HostsClosedError, type HostSlots } from "./hostSlots.ts";
 import { slotOf, type HostSource } from "./hostSource.ts";
@@ -59,7 +60,7 @@ import type { MergeHold } from "./appDispatch.ts";
 import { cacheDir } from "./hostStorage.ts";
 import type { PrRef } from "@purr/github-refs";
 import type { MergeOpReconciler } from "./mergeOpReconciler.ts";
-import type { StorageJanitor } from "./storage.ts";
+import { effectiveHistoryPolicy, type StorageJanitor } from "./storage.ts";
 import { MoveService } from "./moveService.ts";
 import { createOutlinesForMoves } from "./outlinesForMoves.ts";
 import { HighlightService, type HighlightPriority } from "./highlightService.ts";
@@ -91,12 +92,13 @@ import { answeredError } from "./providers/operations.ts";
 import { createInsightService, type InsightService } from "./dependencies/insight.ts";
 import { createOutbound } from "./dependencies/fetch.ts";
 import { createTtlCache } from "./dependencies/cache.ts";
-import type { LaunchOutcome, LaunchRequest } from "./launchTarget.ts";
+import { launchTargetLabel, type LaunchOutcome, type LaunchRequest } from "./launchTarget.ts";
 import { untilAborted } from "./untilAborted.ts";
 import { loadWhitespaceMode } from "./whitespaceMode.ts";
 import { createArtifactService } from "./artifacts/service.ts";
 import {
   type BootPayload,
+  type LaunchOutcomePayload,
   type UiStatePrResult,
   MAX_ASSET_URLS,
   type AssetUrlsPayload,
@@ -463,10 +465,10 @@ export interface TopLayerOptions {
    */
   onThemeChange?: (theme: ThemePref) => void;
   /**
-   * Wires up `GET /api/storage`, `PUT /api/storage/policy`, and
-   * `POST /api/storage/gc`, and the post-clone cap-only sweep hook
+   * Wires up `GET /api/storage`, `PUT /api/storage/policy`, `POST /api/storage/cleanup` and
+   * `POST /api/storage/gc`, a row's downloads, and the post-clone cap-only sweep hook
    * (`sessions.ts#createOpenFn`). `undefined` — the default, and what every
-   * test that doesn't ask for one gets — means those three routes 503 with
+   * test that doesn't ask for one gets — means those routes 503 with
    * `storage disabled` and NOTHING here ever calls `scanCache`: the route-
    * test fleet must never reach the real `~/.cache/purr`, which it would
    * otherwise (tests set `PURR_STATE_DIR` but not always `PURR_CACHE_DIR`).
@@ -643,12 +645,12 @@ const stampAccountRevision = (res: ServerResponse, revision: () => string | unde
   } as typeof res.writeHead;
 };
 
-// oxlint-disable-next-line purr/no-adhoc-state -- registry: the answers about no account, by response
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: the answers that are no one account's, by response
 const ACCOUNT_FREE = new WeakSet<ServerResponse>();
 
 /**
- * Marks `res` as an answer that is about no account (local changes only, or this computer's own
- * settings): it goes out without the account revision, which it never reads
+ * Marks `res` as an answer that is no one account's, such as one about local changes only or this
+ * computer's own settings: it goes out without an account revision, and reads none to say
  * (`stampAccountRevision`).
  */
 const answerWithoutAccount = (res: ServerResponse): void => {
@@ -920,6 +922,7 @@ export const startServerWith = async ({
     ),
     prLabel,
     logPrefix,
+    launchChanged: () => launchChanged(),
   };
   // What a conversation reads is protected as what an open session does.
   const stopProtectingClones = storage?.addUser({
@@ -1043,8 +1046,50 @@ export const startServerWith = async ({
     (launch.initial !== null ||
       (launchOn === undefined &&
         (launch.target ?? launch.error ?? launch.asked?.target ?? null) !== null));
+  /** What the page is told of a launch that is `unnamed`. */
+  const unplaced = launch.error ?? {
+    target: launchTargetLabel(
+      launch.target ?? launch.asked?.target ?? (launch.initial ? legacyKey(launch.initial) : ""),
+    ),
+    message: "purr serves several servers, and this names none of them",
+  };
   if (only === undefined) launch = { ...launch, initial: null, asked: undefined };
   localChanges.start();
+  /** Whether nothing was asked for, so no server is waited for to say what came of it. */
+  const nothingAsked =
+    (launch.initial ?? launch.target ?? launch.error ?? launch.asked ?? null) === null;
+  /** What came of the launch as a page is told it, as far as it is known now. */
+  const launchOutcome = (): LaunchOutcomePayload => {
+    if (localInitial !== null) {
+      const ref = wireRefOrNull(localInitial, localChanges.describe(localInitial));
+      return ref === null ? { kind: "none" } : { kind: "open", ref };
+    }
+    if (unnamed) return { kind: "failed", ...unplaced };
+    if (nothingAsked || launchOn === undefined) return { kind: "none" };
+    const state = slots.phaseOf(launchOn);
+    if (state.phase === "loading") return { kind: "pending" };
+    if (state.phase === "failed")
+      return { kind: "host-failed", host: launchOn, error: state.error };
+    return state.engine.launchOutcome();
+  };
+  /** The routes that say which server they are of. */
+  const namedRoutes = createHostRoutes({
+    slots,
+    events: eventBroker,
+    launch: launchOutcome,
+    // As `Engine.boot`: with no background downloads, every clone really is eager.
+    historyPolicy: () =>
+      deepenerFor !== undefined || downloaders.length > 0 ? effectiveHistoryPolicy() : "eager",
+    offers: () => localChanges.offers(),
+  });
+  /** `SharedServices.launchChanged`: whoever changed something has done so, told or not. */
+  const launchChanged = (): void => {
+    try {
+      namedRoutes.changed();
+    } catch (error) {
+      console.error("purr: could not tell what came of the launch", error);
+    }
+  };
   /** What the app opens with: `engine`'s part, with the local changes and the one launched. */
   const boot = async (engine: Engine): Promise<BootPayload> => {
     const { initialPr, ...host } = await engine.boot();
@@ -1097,6 +1142,7 @@ export const startServerWith = async ({
         openChanges,
         events: eventBroker,
       }),
+      ...namedRoutes.snapshots,
     },
     hostRoutes,
   );
@@ -1112,7 +1158,7 @@ export const startServerWith = async ({
     };
     // A PR route answers as its bound identity (spec §8.3); everything else as the default.
     let revision = (): string | undefined => answering()?.revision();
-    // Stamped when the headers go out, unless the answer is about local changes only.
+    // Stamped when the headers go out, unless the answer is no one account's.
     stampAccountRevision(res, () => revision());
     let url: URL;
     try {
@@ -1152,6 +1198,25 @@ export const startServerWith = async ({
         revision = bound;
       },
     };
+    // A server not served is refused before a body is read or anything is asked.
+    const hostPath = parseHostPath(url.pathname, slots);
+    if (hostPath !== null && "unserved" in hostPath) {
+      answerWithoutAccount(res);
+      const { unserved: host } = hostPath;
+      return sendJson(res, 404, {
+        error: `purr serves no server ${host}`,
+        code: "unserved-host",
+        host,
+      });
+    }
+    if (hostPath !== null) answeringHost = hostPath.host;
+    // A snapshot is of every account: it says each one's revision itself.
+    if (
+      Object.hasOwn(namedRoutes.snapshots, `${req.method} ${url.pathname}`) ||
+      (hostPath !== null && namedRoutes.isSnapshot(req.method, hostPath.tail))
+    ) {
+      answerWithoutAccount(res);
+    }
     // The body, read first for a route whose body names changes, so they are classified with
     // the rest.
     let earlyBody: { body: unknown } | { error: unknown } | null = null;
@@ -1246,6 +1311,12 @@ export const startServerWith = async ({
       if (earlyBody && "error" in earlyBody) throw earlyBody.error;
       if (earlyBody) body = earlyBody.body;
       else if (hasBody) body = await readBody(req);
+      if (
+        hostPath !== null &&
+        (await namedRoutes.serve(request, hostPath.host, hostPath.tail, body))
+      ) {
+        return;
+      }
       const route = routes.get(`${req.method} ${url.pathname}`);
       if (route) {
         const result = await route(url, body, abandoned, req, res);
@@ -1455,6 +1526,8 @@ export const startServerWith = async ({
     // The launch's is awaited below; no other of several rejects.
     begun.catch(() => {});
   });
+  // After the work above has begun: the pages are told of a server that has taken the launch in.
+  slots.onChange(() => namedRoutes.changed());
 
   /** Waits for the server the launch is on, or for any when it is on none, and tells its outcome. */
   const launchSettled = async (): Promise<LaunchOutcome> => {

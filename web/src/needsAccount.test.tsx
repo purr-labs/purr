@@ -13,13 +13,14 @@ import {
   type PrResolveResult,
 } from "@purr/api-types";
 
-import { ApiError, api, resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
+import { ApiError, api } from "./api.ts";
+import { resetAccountRevisionForTests, seedAuth, setAccountRevision } from "./test/hosts.ts";
 import { IdentityChip } from "./components/IdentityChip.tsx";
 import { IdentityWriteQuestion } from "./components/IdentityWriteQuestion.tsx";
 import { presenceActingOf } from "./lib/presence.ts";
 import { actingKey, ensureActing, installPrScope } from "./queries/acting.ts";
 import { useSignInScreen } from "./queries/auth.ts";
-import { authKey, resolvePrKey } from "./queries/keys.ts";
+import { resolvePrKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { awaitIdentityAnswer, settleIdentityAnswer, useUi } from "./store.ts";
 import { makeAuth, resetUi } from "./test/fixtures.tsx";
@@ -170,7 +171,7 @@ describe("a change that needs no account", () => {
 
   it("opens with no sign-in screen while signed out; a GitHub change beside it still gets it", () => {
     const auth = makeAuth({ state: "signed-out", anyCanAct: undefined });
-    queryClient.setQueryData(authKey(), auth);
+    seedAuth(auth);
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     );
@@ -184,8 +185,7 @@ describe("a change that needs no account", () => {
   });
 
   it("shows no identity chip, where a GitHub change with a choice shows one", async () => {
-    queryClient.setQueryData(
-      authKey(),
+    seedAuth(
       makeAuth({
         identities: [
           {
@@ -307,7 +307,7 @@ describe("a change no held ref names", () => {
 describe("a change on screen that its ref does not name yet, while signed out", () => {
   const signedOut = () => {
     const auth = makeAuth({ state: "signed-out", anyCanAct: undefined });
-    queryClient.setQueryData(authKey(), auth);
+    seedAuth(auth);
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     );

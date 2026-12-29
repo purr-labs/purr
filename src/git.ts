@@ -504,11 +504,13 @@ const runGit = async (
   input?: string,
   env: NodeJS.ProcessEnv = gitEnv(),
   cwd?: string,
+  signal?: AbortSignal,
 ): Promise<{ status: number | null; stdout: string; stderr: string }> => {
   const result = await gitRaw(args, {
     input: input ?? "",
     env,
     ...(cwd === undefined ? {} : { cwd }),
+    ...(signal === undefined ? {} : { signal }),
   });
   return { ...result, stdout: result.stdout.toString("utf8") };
 };
@@ -595,13 +597,20 @@ export const gitText = async (args: string[], input?: string): Promise<string> =
   throw new GitError(args, status, stderr);
 };
 
-/** Untrimmed stdout, or null on a non-zero exit; `RepoMissingError` when the clone is gone. */
-export const gitOrNull = async (...args: string[]): Promise<string | null> => {
-  const { status, stdout, stderr } = await runGit(args);
+/** `gitOrNull`, its git ended when `signal` aborts: it then rejects with the signal's reason. */
+export const gitOrNullUntil = async (
+  signal: AbortSignal | undefined,
+  args: string[],
+): Promise<string | null> => {
+  const { status, stdout, stderr } = await runGit(args, undefined, undefined, undefined, signal);
   if (status === 0) return stdout;
   if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
   return null;
 };
+
+/** Untrimmed stdout, or null on a non-zero exit; `RepoMissingError` when the clone is gone. */
+export const gitOrNull = (...args: string[]): Promise<string | null> =>
+  gitOrNullUntil(undefined, args);
 
 export const insideRepo = async (): Promise<boolean> =>
   (await gitOrNull("rev-parse", "--git-dir")) !== null;

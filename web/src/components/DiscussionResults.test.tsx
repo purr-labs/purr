@@ -12,7 +12,7 @@ import type {
 import { matchSpans, parseSearchQuery, plainQuery } from "@purr/search-query";
 
 import type { openDiscussionResult } from "../actions.ts";
-import { resetAccountRevisionForTests } from "../api.ts";
+import { resetAccountRevisionForTests } from "../test/hosts.ts";
 import { conversationDraftKey, reviewBodyDraftKey } from "../lib/drafts.ts";
 import { selectSearch } from "../lib/searchTabs.ts";
 import type { TextMatchJob } from "../lib/textMatchWorker.ts";

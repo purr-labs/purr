@@ -1,6 +1,5 @@
 import {
-  authKey,
-  bootPrefix,
+  launchKey,
   identityPrefix,
   isArea,
   keyPr,
@@ -27,7 +26,7 @@ import {
   snapshotChangedEventSchema,
   prActingEventSchema,
   aiChangedEventSchema,
-  type BootPayload,
+  type LaunchPayload,
   type MoveIndexUpdatedEvent,
   type PrLocated,
   type RangeViewPayload,
@@ -54,6 +53,8 @@ import {
 import { sessionQuery } from "../queries/session.ts";
 import { hasActingAnswer, rereadUnansweredGuesses, staleActing } from "../queries/acting.ts";
 import { rereadAiConversations, rereadAiPlaces } from "../queries/ai.ts";
+import { rereadHostAfterChange, rereadHosts } from "../queries/hosts.ts";
+import { rereadLaunch } from "../queries/launch.ts";
 import { adoptMode, bumpModeGen } from "./whitespaceMode.ts";
 
 import { installOwnerListener, seeEpoch } from "./reviewOwners.ts";
@@ -66,7 +67,7 @@ import { parseScope, type SessionWithRanges } from "./scope.ts";
 import { commitTabScope } from "./readScope.tsx";
 import { useUi } from "../store.ts";
 import { resendPresence, startPresence, windowId } from "./presence.ts";
-import { isPrRepo } from "./prRef.ts";
+import { isPrRepo, isScopeHost, readScopeKey, type ReadScope } from "./prRef.ts";
 
 import type { PrTab } from "./prRef.ts";
 const cachedSessionPrs = (): PrLocated[] =>
@@ -168,6 +169,12 @@ const parseEvent = <T>(schema: { parse: (input: unknown) => T }, data: string): 
   }
 };
 
+/** Whether an event about a repo is about the one `commit` is shown in, on its server. */
+const isCommitRepo = (
+  event: { host?: string; repoPath: string },
+  commit: { scope?: ReadScope; repoPath: string },
+): boolean => isPrRepo(event, commit.repoPath) && isScopeHost(commitTabScope(commit), event.host);
+
 /**
  * Handles incoming `move-index-updated` event.
  * Validates payload against the shared zod schema, verifies scope match via sameScope,
@@ -190,7 +197,7 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
   const { activeCommit, pr, scope } = useUi.getState();
   if (payload.locator === null && activeCommit) {
     const commitMatches =
-      isPrRepo(payload, activeCommit.repoPath) &&
+      isCommitRepo(payload, activeCommit) &&
       (payload.head === activeCommit.oid ||
         payload.head.startsWith(activeCommit.oid) ||
         activeCommit.oid.startsWith(payload.head));
@@ -198,7 +205,7 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
     const { repoPath, oid } = activeCommit;
     const commitScope = commitTabScope(activeCommit);
     const s = getCoalescingState();
-    s.pendingMoveActions.set(`repo:${repoPath}@${oid}`, () => {
+    s.pendingMoveActions.set(`repo:${readScopeKey(commitScope)}:${repoPath}@${oid}`, () => {
       void queryClient.invalidateQueries({ queryKey: repoMovesPrefix(commitScope, repoPath, oid) });
       if (
         queryClient
@@ -279,7 +286,7 @@ export const handleFormattingUpdated = (data: string): boolean => {
 
   const { activeCommit, pr, scope } = useUi.getState();
   if (payload.locator === null && activeCommit) {
-    if (!isPrRepo(payload, activeCommit.repoPath)) return false;
+    if (!isCommitRepo(payload, activeCommit)) return false;
     const scopeOid = payload.scope.startsWith("commit:") ? payload.scope.slice(7) : payload.scope;
     if (
       scopeOid !== activeCommit.oid &&
@@ -432,8 +439,8 @@ export const handleReviewChanged = (data: string): boolean => {
 /** Whether the landing data this window holds offers the change `locator` names. */
 const offersChange = (locator: string): boolean =>
   queryClient
-    .getQueriesData<BootPayload>({ queryKey: bootPrefix })
-    .some(([, boot]) => boot?.localChanges.some((offer) => offer.ref.locator === locator) ?? false);
+    .getQueryData<LaunchPayload>(launchKey)
+    ?.localChanges.some((offer) => offer.ref.locator === locator) === true;
 
 /**
  * Handles `status-changed`: a poll saw the PR move upstream, or a local change was replaced by
@@ -446,7 +453,7 @@ export const handleStatusChanged = (data: string): boolean => {
   if (!event) return false;
   const { locator } = event;
   const ref: PrLocated = { locator };
-  if (offersChange(locator)) void queryClient.invalidateQueries({ queryKey: bootPrefix });
+  if (offersChange(locator)) rereadLaunch();
   if (!hasOpenTab(ref)) return true;
   void queryClient.invalidateQueries({ queryKey: statusKey(ref) });
   // A moved PR may have new artifact versions: both lists read again (never a version's content).
@@ -461,7 +468,7 @@ export const handleStatusChanged = (data: string): boolean => {
  * Re-reads that PR's acting answer when this window has one; its views follow
  * the answer. An open tab with no answer yet (restored, never opened) shows
  * only its tab strip entry, so the tab strip identities are read again, as
- * the server now reads that PR. An open Settings re-reads the auth answer
+ * the server now reads that PR. An open Settings re-reads the servers' accounts
  * too: a reach change publishes only `pr-acting`, and Settings lists each
  * identity's needs-authorising orgs.
  */
@@ -474,7 +481,7 @@ export const handlePrActing = (data: string): boolean => {
     void queryClient.invalidateQueries({ queryKey: identityPrefix });
   }
   if (useUi.getState().activeModal === "settings") {
-    void queryClient.invalidateQueries({ queryKey: authKey() });
+    rereadHosts();
     void queryClient.invalidateQueries({ queryKey: usageKey() });
   }
   return true;
@@ -489,12 +496,24 @@ export const handleAiChanged = (data: string): boolean => {
 };
 
 /**
- * Handles `auth-changed`: the server's auth answer (identities, the "you" set with its team
- * memberships) changed, so whichever view is open reads it again.
+ * Handles `auth-changed`: what one server says of its accounts (identities, the "you" set with its
+ * team memberships, any account's revision) changed, so it is read again, and no other.
  */
-export const handleAuthChanged = (): void => {
-  void queryClient.invalidateQueries({ queryKey: authKey() });
+export const handleAuthChanged = (data: string): void => {
+  let event: unknown;
+  try {
+    event = JSON.parse(data);
+  } catch {
+    return;
+  }
+  if (typeof event !== "object" || event === null || !("host" in event)) return;
+  if (typeof event.host !== "string") return;
+  // A read that can't be made now is made by the next poll.
+  rereadHostAfterChange(event.host).catch(() => {});
 };
+
+/** Handles `hosts-changed`: more is known of the servers, or of what purr was started on. */
+export const handleHostsChanged = (): void => rereadLaunch();
 
 /**
  * Handles `scope-baseline-changed` (design 2026-09-29 §1): a scope's
@@ -655,7 +674,8 @@ export const resetBootIdForTests = (): void => {
  * changed id means the server restarted and lost the resolutions behind
  * every cached view (a line map or blame against a replayed left would be
  * refused), so the settled sessions' views are re-asked too; the
- * provisional ones already are, on every reconnect.
+ * provisional ones already are, on every reconnect. Its accounts are others
+ * than the ones held, too, until it is asked.
  */
 export const handleEventsHello = (data: string): void => {
   let parsed: unknown;
@@ -668,7 +688,9 @@ export const handleEventsHello = (data: string): void => {
   const bootId = String(parsed.bootId);
   const restarted = lastBootId !== null && lastBootId !== bootId;
   lastBootId = bootId;
-  if (restarted) rereadCachedSessions({ kind: "restart" });
+  if (!restarted) return;
+  rereadLaunch();
+  rereadCachedSessions({ kind: "restart" });
 };
 
 /**
@@ -770,6 +792,9 @@ export const handleEventsOpen = (reconnect = true): void => {
   // notice (guess or re-route) sooner (an optimisation; their reads name no
   // identity anyway, and a write on an unrouted PR routes first).
   if (reconnect) void rereadUnansweredGuesses();
+  // What was told of the servers and the launch while no stream was open is gone, also what was
+  // told between the page's first answer and the stream's first opening.
+  rereadLaunch();
   // Events sent while the stream was down are gone; annotations are
   // event-driven, so re-ask all of them rather than keep what may be stale.
   // Not on the stream's FIRST open: nothing was missed, and the queries are
@@ -901,7 +926,11 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       if ("data" in e && typeof e.data === "string") handleAiChanged(e.data);
     };
 
-    const onAuthChangedMessage = (): void => handleAuthChanged();
+    const onAuthChangedMessage = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") handleAuthChanged(e.data);
+    };
+
+    const onHostsChangedMessage = (): void => handleHostsChanged();
 
     const onSinceMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
@@ -942,6 +971,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     es.addEventListener("pr-acting", onPrActingMessage);
     es.addEventListener("ai-changed", onAiChangedMessage);
     es.addEventListener("auth-changed", onAuthChangedMessage);
+    es.addEventListener("hosts-changed", onHostsChangedMessage);
     es.addEventListener("hello", onHello);
     es.addEventListener("open", onOpen);
 
@@ -962,6 +992,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       es.removeEventListener("pr-acting", onPrActingMessage);
       es.removeEventListener("ai-changed", onAiChangedMessage);
       es.removeEventListener("auth-changed", onAuthChangedMessage);
+      es.removeEventListener("hosts-changed", onHostsChangedMessage);
       es.removeEventListener("hello", onHello);
       es.removeEventListener("open", onOpen);
       es.close();

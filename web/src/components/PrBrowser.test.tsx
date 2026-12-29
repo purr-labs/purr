@@ -32,11 +32,20 @@ import {
   resetUi,
   testRef,
 } from "../test/fixtures.tsx";
-import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import {
+  heldAuth,
+  hostsAnswer,
+  isHostsUrl,
+  readyHost,
+  resetAccountRevisionForTests,
+  seedAuth,
+  setAccountRevision,
+  launchAnswer,
+} from "../test/hosts.ts";
 import { persistGlobal, readGlobal } from "../lib/uiState.ts";
 import { setLandingScope } from "../lib/landingScope.ts";
 import {
-  bootKey,
+  launchKey,
   browsePrsQuery,
   browsePrefix,
   recentPrsKey,
@@ -45,7 +54,8 @@ import {
 } from "../queries.ts";
 import { activityQuery } from "../queries/activity.ts";
 import { WebOriginContext } from "../queries/auth.ts";
-import { authKey } from "../queries/keys.ts";
+import { rereadHost } from "../queries/hosts.ts";
+import { getAccountRevision } from "../lib/hostRevisions.ts";
 import { sortRows } from "../lib/prSort.ts";
 import { dismissToast, useUi } from "../store.ts";
 import { PrBrowser, labelChipClass, labelsClusterClass, labelsMoreClass } from "./PrBrowser.tsx";
@@ -106,7 +116,7 @@ const okPayload = (rows: BrowsePrRow[], total = rows.length): BrowsePayload => (
 
 /**
  * Stubs `fetch` for `/api/prs/browse` (the only path this component's own
- * hooks ever call once `boot`/`recent-prs` are pre-seeded): `answerFor` maps
+ * hooks ever call once `launch`/`recent-prs` are pre-seeded): `answerFor` maps
  * the request URL's `filter=` value to a payload. Returns `calls` — every
  * `/api/prs/browse` URL requested, in order — rather than a bare spy, so a
  * test's "does this refetch" question is answered by BROWSE traffic
@@ -120,6 +130,9 @@ const stubBrowseFetch = (answerFor: (filter: string) => BrowsePayload): { calls:
     "fetch",
     vi.fn((path: string) => {
       const url = new URL(path, "http://localhost");
+      if (url.pathname === "/api/prs/recent") {
+        return Promise.resolve(new Response(JSON.stringify({ prs: [] })));
+      }
       if (url.pathname !== "/api/prs/browse") {
         // Anything else (a `uiState` PUT, say) is answered harmlessly rather
         // than rejected: this component's own click handlers legitimately
@@ -148,10 +161,10 @@ const renderBrowser = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer });
-  client.setQueryData(recentPrsKey(), { prs: [] });
   // The signed-in account's host, which author avatars load from.
-  if (viewer !== null) client.setQueryData(authKey(), makeAuth({ login: viewer, capabilities }));
+  if (viewer !== null) seedAuth(makeAuth({ login: viewer, capabilities }));
+  client.setQueryData(launchKey, launchAnswer());
+  client.setQueryData(recentPrsKey(), { prs: [] });
   const { container } = render(
     <QueryClientProvider client={client}>
       <OpenTabRevisionsProvider>
@@ -240,12 +253,11 @@ describe("PrBrowser", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
-    client.setQueryData(recentPrsKey(), { prs: [] });
-    client.setQueryData(
-      authKey(),
+    seedAuth(
       makeAuth({ login: "octo", host: "ghe.example:8443", webOrigin: "https://ghe.example:8443" }),
     );
+    client.setQueryData(launchKey, launchAnswer());
+    client.setQueryData(recentPrsKey(), { prs: [] });
     const { container } = render(
       <QueryClientProvider client={client}>
         <WebOriginContext.Provider value="https://ghe.example:8443">
@@ -368,11 +380,11 @@ describe("PrBrowser", () => {
     persistGlobal({ browseRefinements: ["draft"] });
     stubBrowseFetch(() => okPayload([row({ isDraft: false })]));
     // No auth answer yet: what the host's provider supports is unknown.
-    const { client } = renderBrowser(null);
+    renderBrowser(null);
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
     expect(screen.queryByRole("button", { name: "Draft" })).toBeNull();
     // The answer arrives: the saved refinement applies, and the non-draft row is hidden.
-    act(() => void client.setQueryData(authKey(), makeAuth({ login: "octo" })));
+    act(() => void seedAuth(makeAuth({ login: "octo" })));
     const draft = await screen.findByRole("button", { name: "Draft" });
     expect(draft.getAttribute("aria-pressed")).toBe("true");
     expect(screen.queryByText("Fix the bug")).toBeNull();
@@ -405,7 +417,7 @@ describe("PrBrowser", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    client.setQueryData(launchKey, launchAnswer());
     client.setQueryData(recentPrsKey(), { prs: [] });
     render(
       <QueryClientProvider client={client}>
@@ -443,11 +455,7 @@ describe("PrBrowser", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: null,
-      currentRepo: "faux-org/demo",
-      viewer: "octo",
-    });
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
     client.setQueryData(recentPrsKey(), { prs: [] });
     render(
       <QueryClientProvider client={client}>
@@ -576,11 +584,7 @@ describe("PrBrowser", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: null,
-      currentRepo: "faux-org/demo",
-      viewer: "octo",
-    });
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
     client.setQueryData(recentPrsKey(), { prs: [] });
     const { container } = render(
       <QueryClientProvider client={client}>
@@ -599,11 +603,7 @@ describe("PrBrowser", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: null,
-      currentRepo: "faux-org/demo",
-      viewer: "octo",
-    });
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
     client.setQueryData(recentPrsKey(), { prs: [] });
     render(
       <QueryClientProvider client={client}>
@@ -1801,6 +1801,30 @@ describe("PrBrowser author filter and remote typed search", () => {
     expect(readGlobal().browseAuthors).toEqual([]);
     const widenCalls = calls.slice(callsBeforeWiden);
     expect(widenCalls.some((url) => url.includes("authors="))).toBe(false);
+  });
+
+  it("takes the repo purr was started in when it is known late, keeping the author picked meanwhile", async () => {
+    persistGlobal({ browseAuthors: ["alice"] });
+    const { calls } = stubBrowseFetch(() => okPayload([]));
+    const { client } = renderBrowser();
+    await waitFor(() => expect(calls.at(-1)).toContain("authors=alice"));
+    expect(calls.at(-1)).not.toContain("faux-org");
+    act(() => void client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" })));
+    await waitFor(() => expect(calls.at(-1)).toContain("faux-org"));
+    expect(calls.at(-1)).toContain("authors=alice");
+  });
+
+  it("keeps the scope the user chose when the repo purr was started in is known late", async () => {
+    const { calls } = stubBrowseFetch(() => okPayload([]));
+    const { client } = renderBrowser();
+    act(() => setLandingScope({ kind: "owner", owner: "octo" }));
+    await waitFor(() => expect(calls.at(-1)).toContain("octo"));
+    act(() => void client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" })));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(calls.some((url) => url.includes("faux-org"))).toBe(false);
+    expect(screen.getByLabelText("Scope: octo. Change scope")).toBeDefined();
   });
 
   it("disables the Author control under 'Created' with a tooltip, omits authors from the request, and restores them when switching back", async () => {
@@ -3326,9 +3350,9 @@ describe("PrBrowser: you as every identity (spec §4)", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    seedAuth(makeAuth({ login: "octo", you: ["octo", "hubot"] }));
+    client.setQueryData(launchKey, launchAnswer());
     client.setQueryData(recentPrsKey(), { prs: [] });
-    client.setQueryData(authKey(), makeAuth({ login: "octo", you: ["octo", "hubot"] }));
     const { container } = render(
       <QueryClientProvider client={client}>
         <OpenTabRevisionsProvider>
@@ -3351,10 +3375,7 @@ describe("PrBrowser: you as every identity (spec §4)", () => {
     // render, which predates the set.)
     const sorted = vi.mocked(sortRows).mock.calls.length;
     act(() => {
-      client.setQueryData(
-        authKey(),
-        makeAuth({ login: "octo", warning: "unrelated", you: ["octo", "hubot"] }),
-      );
+      seedAuth(makeAuth({ login: "octo", warning: "unrelated", you: ["octo", "hubot"] }));
     });
     await waitFor(() => expect(vi.mocked(sortRows).mock.calls.length).toBeGreaterThan(sorted));
     const sets = new Set(
@@ -3364,7 +3385,7 @@ describe("PrBrowser: you as every identity (spec §4)", () => {
         .map((call) => call[3]),
     );
     expect(sets.size).toBe(1);
-    expect([...sets][0]).toEqual(["octo", "hubot"]);
+    expect([...sets][0]).toEqual([{ host: "github.com", you: ["octo", "hubot"] }]);
 
     fireEvent.click(screen.getByRole("button", { name: "Waiting on you" }));
     await waitFor(() => expect(screen.queryByText("Asks dave")).toBeNull());
@@ -3393,9 +3414,9 @@ describe("PrBrowser: you as every identity (spec §4)", () => {
         row({ number: 4, title: "Carol's", author: "carol" }),
       ]),
     );
-    const { client } = renderBrowser("octo");
+    renderBrowser("octo");
     act(() => {
-      client.setQueryData(authKey(), makeAuth({ login: "octo", you: ["octo", "hubot"] }));
+      seedAuth(makeAuth({ login: "octo", you: ["octo", "hubot"] }));
     });
     await waitFor(() => expect(screen.getByText("Carol's")).toBeDefined());
     await waitFor(() => expect(roleCellOf("Asks hubot")).toBe("R"));
@@ -3483,7 +3504,7 @@ describe("PrBrowser identity list (merged answers)", () => {
   const renderMerged = (auth = twoAuth()) => {
     const out = renderBrowser("octo");
     act(() => {
-      out.client.setQueryData(authKey(), auth);
+      seedAuth(auth);
     });
     return out;
   };
@@ -3553,7 +3574,7 @@ describe("PrBrowser identity list (merged answers)", () => {
     expect(readGlobal().browseIdentities).toEqual([]);
   });
 
-  it("a not-live source shows Load; clicking posts /api/auth/identities/load and refetches the list", async () => {
+  it("a not-live source shows Load; clicking posts /api/hosts/github.com/auth/identities/load and refetches the list", async () => {
     let loaded = false;
     const { calls, posts } = stubMerged(
       () =>
@@ -3572,11 +3593,46 @@ describe("PrBrowser identity list (merged answers)", () => {
     fireEvent.click(load);
     await waitFor(() =>
       expect(posts).toEqual([
-        { path: "/api/auth/identities/load", body: { identityKey: "u-hubot" } },
+        { path: "/api/hosts/github.com/auth/identities/load", body: { identityKey: "u-hubot" } },
       ]),
     );
     await waitFor(() => expect(calls.length).toBeGreaterThan(before));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Load @hubot" })).toBeNull());
+  });
+
+  it("a Load clicked while the account is read again goes as the account shown at the click", async () => {
+    stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [src("u-octo"), src("u-hubot", { status: "not-live" })],
+      ),
+    );
+    renderMerged();
+    const load = await screen.findByRole("button", { name: "Load @hubot" });
+    const answered = fetch;
+    const accounts = Promise.withResolvers<Response>();
+    const loads: (string | null)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, init?: RequestInit) => {
+        if (isHostsUrl(path)) return accounts.promise;
+        if (path.endsWith("/identities/load")) {
+          loads.push(new Headers(init?.headers).get("x-purr-account"));
+        }
+        return answered(path, init);
+      }),
+    );
+    const shown = getAccountRevision();
+    const reread = rereadHost("github.com");
+    fireEvent.click(load);
+    await act(async () => {
+      accounts.resolve(
+        new Response(JSON.stringify(hostsAnswer(readyHost(twoAuth({ revision: "rev-other" }))))),
+      );
+      await reread;
+    });
+    await waitFor(() => expect(loads).toEqual([shown]));
+    expect(getAccountRevision()).toBe("rev-other");
   });
 
   it("a signed-out source with three stored identities offers Try again after a keychain refusal, else Settings; two stored offer neither", async () => {
@@ -3586,7 +3642,7 @@ describe("PrBrowser identity list (merged answers)", () => {
         [src("u-octo"), src("u-hubot"), src("u-carol", { status: "signed-out" })],
       ),
     );
-    const { client } = renderMerged(
+    renderMerged(
       twoAuth({
         identities: [octo, hubot, carol],
         warning: "The keychain refused",
@@ -3598,7 +3654,7 @@ describe("PrBrowser identity list (merged answers)", () => {
       identityRow()!.querySelector('[data-identity-user="u-carol"]')!.hasAttribute("disabled"),
     ).toBe(true);
     act(() => {
-      client.setQueryData(authKey(), twoAuth({ identities: [octo, hubot, carol] }));
+      seedAuth(twoAuth({ identities: [octo, hubot, carol] }));
     });
     await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeNull());
     expect(screen.getByRole("button", { name: "Settings" })).toBeDefined();
@@ -3924,16 +3980,18 @@ describe("PrBrowser identity list (merged answers)", () => {
       () => makeAuth({ login: "octo", identities: [octo] }),
       gate,
     );
-    const { client } = renderMerged();
+    renderMerged();
     fireEvent.click(await screen.findByRole("button", { name: "Load @hubot" }));
     await act(async () => {
       await setAccountRevision("rev.2");
     });
+    const held = heldAuth();
+    expect(held?.identities.map(({ identityKey }) => identityKey)).toEqual(["u-octo", "u-hubot"]);
     await act(async () => {
       release?.();
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
-    expect(client.getQueryData(authKey())).toBeUndefined();
+    expect(heldAuth()).toBe(held);
   });
 
   it("with hubot under 500 remaining and octocat healthy, only hubot's toggle marks its automatic refresh paused", async () => {
@@ -4154,7 +4212,7 @@ describe("PrBrowser identity list (merged answers)", () => {
         );
       },
       (path) => {
-        if (path === "/api/auth/identities/load") hubotLive = true;
+        if (path === "/api/hosts/github.com/auth/identities/load") hubotLive = true;
         return twoAuth();
       },
     );
@@ -4176,7 +4234,7 @@ describe("PrBrowser identity list (merged answers)", () => {
     fireEvent.click(loadBtn);
     await waitFor(() =>
       expect(posts).toEqual([
-        { path: "/api/auth/identities/load", body: { identityKey: "u-hubot" } },
+        { path: "/api/hosts/github.com/auth/identities/load", body: { identityKey: "u-hubot" } },
       ]),
     );
     await waitFor(() => expect(screen.getByText("Hubot all row")).toBeDefined());
@@ -4248,7 +4306,7 @@ describe("PrBrowser identity list (merged answers)", () => {
     await waitFor(() => expect(screen.getByText("Hubot private extra row")).toBeDefined());
     hubotStored = false;
     act(() => {
-      client.setQueryData(authKey(), makeAuth({ login: "octo", identities: [octo] }));
+      seedAuth(makeAuth({ login: "octo", identities: [octo] }));
     });
     await act(() => client.invalidateQueries({ queryKey: browsePrefix }));
     await waitFor(() => expect(screen.queryByText("Hubot private extra row")).toBeNull());
@@ -4490,7 +4548,8 @@ describe("PrBrowser identity list (merged answers)", () => {
             [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
             [src("u-octo"), src("u-hubot", { status: "not-live" })],
           ),
-        (path) => (path === "/api/auth/keychain-retry" ? retryAnswer(path) : answer),
+        (path) =>
+          path === "/api/hosts/github.com/auth/keychain-retry" ? retryAnswer(path) : answer,
       );
       renderMerged();
       answer = refusedAuth();

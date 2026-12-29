@@ -4,7 +4,7 @@
 import type { PrIdentity } from "@purr/api-types";
 
 import type { TabGroupRecord } from "./tabGroups.ts";
-import { makeContiguous } from "./branchGroups.ts";
+import { makeContiguous, ruleKey, serverOfGroup, type ServerOf } from "./branchGroups.ts";
 
 import type { PrTab } from "./prRef.ts";
 export interface TitleRulesState {
@@ -13,6 +13,7 @@ export interface TitleRulesState {
   tabGroups: readonly TabGroupRecord[];
   dismissedTitles?: readonly string[];
   autoGroupByTitle: boolean;
+  serverOf: ServerOf;
 }
 
 export interface TitleRulesResult {
@@ -23,7 +24,7 @@ export interface TitleRulesResult {
 export const normalizeTitle = (title: string): string => title.trim().toLowerCase();
 
 export const applyTitleRules = (state: TitleRulesState): TitleRulesResult => {
-  const { tabs, identities, tabGroups, dismissedTitles = [], autoGroupByTitle } = state;
+  const { tabs, identities, tabGroups, dismissedTitles = [], autoGroupByTitle, serverOf } = state;
 
   if (!autoGroupByTitle) {
     return { tabGroups, tabs };
@@ -34,15 +35,16 @@ export const applyTitleRules = (state: TitleRulesState): TitleRulesResult => {
   // 1. Any tab already in a custom group must NOT be touched
   const customGroupKeys = new Set(tabGroups.flatMap((g) => g.keys));
 
-  // 2. Track existing title groups (by normalized title)
+  // 2. Track existing title groups (by server and normalized title)
   const titleGroupMap = new Map<string, TabGroupRecord>();
   for (const tg of tabGroups) {
-    if (tg.title) {
-      titleGroupMap.set(normalizeTitle(tg.title), tg);
+    const server = tg.title ? serverOfGroup(tg, tabs, serverOf) : null;
+    if (tg.title && server !== null) {
+      titleGroupMap.set(ruleKey(server, normalizeTitle(tg.title)), tg);
     }
   }
 
-  // 3. For eligible tabs not in any custom group, gather candidates by title
+  // 3. For eligible tabs not in any custom group, gather candidates by server and title
   const titleCandidates = new Map<string, { rawTitle: string; keys: string[] }>();
 
   for (const tab of tabs) {
@@ -56,14 +58,14 @@ export const applyTitleRules = (state: TitleRulesState): TitleRulesResult => {
     const norm = normalizeTitle(rawTitle);
     if (dismissedSet.has(norm)) continue;
 
-    const existingGroup = titleGroupMap.get(norm);
-    if (existingGroup) {
-      if (existingGroup.excluded?.includes(key)) continue;
-    }
+    const server = serverOf(tab);
+    if (server === null) continue;
+    const rule = ruleKey(server, norm);
+    if (titleGroupMap.get(rule)?.excluded?.includes(key)) continue;
 
-    const current = titleCandidates.get(norm) ?? { rawTitle, keys: [] };
+    const current = titleCandidates.get(rule) ?? { rawTitle, keys: [] };
     current.keys.push(key);
-    titleCandidates.set(norm, current);
+    titleCandidates.set(rule, current);
   }
 
   let nextTabGroups = [...tabGroups];
@@ -71,8 +73,8 @@ export const applyTitleRules = (state: TitleRulesState): TitleRulesResult => {
   let changed = false;
 
   // 4. Update existing title groups or create new title groups
-  for (const [norm, { rawTitle, keys: candidateKeys }] of titleCandidates) {
-    const existingGroup = titleGroupMap.get(norm);
+  for (const [rule, { rawTitle, keys: candidateKeys }] of titleCandidates) {
+    const existingGroup = titleGroupMap.get(rule);
     if (existingGroup) {
       const newKeys = candidateKeys.filter((k) => !existingGroup.keys.includes(k));
       if (newKeys.length > 0) {

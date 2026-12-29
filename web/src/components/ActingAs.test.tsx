@@ -4,8 +4,9 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AuthPayload, PrActingPayload } from "@purr/api-types";
 
-import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
-import { authKey } from "../queries.ts";
+import { resetAccountRevisionForTests, seedAuth } from "../test/hosts.ts";
+import { heldHostsKey } from "../queries/keys.ts";
+import { queryClient } from "../queryClient.ts";
 import { actingKey, installPrScope } from "../queries/acting.ts";
 import { useActingLogin } from "../queries/auth.ts";
 import { useUi } from "../store.ts";
@@ -40,7 +41,7 @@ const clientWith = (payload: AuthPayload): QueryClient => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(authKey(), payload);
+  seedAuth(payload);
   return client;
 };
 
@@ -147,8 +148,7 @@ describe("ActingAs follows the PR's tab identity", () => {
     expect(screen.getByText("as @jane")).toBeTruthy();
     unmount();
     // Signed out, a PR the default account serves (its revision is the global one) names nothing.
-    await setAccountRevision("rev-work");
-    const signedOut = clientWith(auth({ state: "signed-out", login: null }));
+    const signedOut = clientWith(auth({ revision: "rev-work", state: "signed-out", login: null }));
     signedOut.setQueryData(actingKey(fixtureRef), actingAnswer({}));
     const { container } = render(<ActingAs pr={fixtureRef} />, {
       wrapper: wrapperFor(signedOut),
@@ -158,8 +158,9 @@ describe("ActingAs follows the PR's tab identity", () => {
 
   it("names the identity serving the PR while the default account is signed out", async () => {
     uninstall = installPrScope();
-    await setAccountRevision("rev-default");
-    const signedOut = clientWith(auth({ state: "signed-out", login: null }));
+    const signedOut = clientWith(
+      auth({ revision: "rev-default", state: "signed-out", login: null }),
+    );
     signedOut.setQueryData(actingKey(fixtureRef), actingAnswer({}));
     render(<ActingAs pr={fixtureRef} />, { wrapper: wrapperFor(signedOut) });
     expect(screen.getByText("as @work")).toBeTruthy();
@@ -192,7 +193,7 @@ describe("ActingAs rows add no observers", () => {
       );
       const count = {
         acting: observers(client, actingKey(fixtureRef)),
-        auth: observers(client, authKey()),
+        auth: observers(queryClient, heldHostsKey),
         labels: screen.queryAllByText("as @work").length,
       };
       unmount();
@@ -213,7 +214,7 @@ describe("ActingAs rows add no observers", () => {
       </>,
       { wrapper: wrapperFor(client) },
     );
-    expect(observers(client, authKey())).toBe(1);
+    expect(observers(queryClient, heldHostsKey)).toBe(1);
     expect(screen.getAllByText("work").length).toBe(50);
     unmount();
   });

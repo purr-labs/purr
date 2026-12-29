@@ -1,3 +1,4 @@
+import { resetAccountRevisionForTests } from "../test/hosts.ts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { queryClient } from "../queryClient.ts";
@@ -19,6 +20,7 @@ describe("syntax highlight query definitions and caching", () => {
   beforeEach(() => {
     nextEpoch();
     queryClient.clear();
+    resetAccountRevisionForTests();
     vi.restoreAllMocks();
   });
 
@@ -64,7 +66,9 @@ describe("syntax highlight query definitions and caching", () => {
 
     const res = await queryClient.fetchQuery(def);
     expect(res.lines).toEqual(['<span class="hl-keyword">const</span> x = 1;']);
-    expect(urls).toEqual(["/api/repos/octo/purr/highlight?rev=rev-1&path=src%2Ffile.ts"]);
+    expect(urls).toEqual([
+      "/api/hosts/github.com/repos/octo/purr/highlight?rev=rev-1&path=src%2Ffile.ts",
+    ]);
   });
 
   it("highlightQuery uses default gcTime (no 10-minute override)", () => {
@@ -133,7 +137,8 @@ describe("syntax highlight query definitions and caching", () => {
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         urls.push(url);
         if (url === "/api/pr/L1/highlight/bulk") return bulkGate.promise;
-        if (url === "/api/repos/octo/purr/highlight/bulk") return repoBulkGate.promise;
+        if (url === "/api/hosts/github.com/repos/octo/purr/highlight/bulk")
+          return repoBulkGate.promise;
         return Promise.resolve(
           new Response(
             JSON.stringify({
@@ -175,8 +180,8 @@ describe("syntax highlight query definitions and caching", () => {
     expect(urls).toEqual([
       "/api/pr/L1/highlight/bulk",
       "/api/pr/L1/highlight?rev=rev-1&path=src%2Fb.ts",
-      "/api/repos/octo/purr/highlight/bulk",
-      "/api/repos/octo/purr/highlight?rev=rev-1&path=src%2Fb.ts",
+      "/api/hosts/github.com/repos/octo/purr/highlight/bulk",
+      "/api/hosts/github.com/repos/octo/purr/highlight?rev=rev-1&path=src%2Fb.ts",
     ]);
 
     bulkGate.resolve(

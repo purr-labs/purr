@@ -3,9 +3,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { AuthPayload, DeviceCodeResponsePayload } from "@purr/api-types";
 import { SignIn } from "./SignIn.tsx";
-import { authKey } from "../queries.ts";
+
 import { useUi } from "../store.ts";
-import { getAccountRevision, setAccountRevision } from "../api.ts";
+import { getAccountRevision } from "../lib/hostRevisions.ts";
+import {
+  hostsAnswer,
+  isHostsUrl,
+  readyHost,
+  seedAuth,
+  setAccountRevision,
+  launchAnswer,
+} from "../test/hosts.ts";
 import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 
 describe("SignIn", () => {
@@ -46,11 +54,11 @@ describe("SignIn", () => {
       confirmed: true,
       ...authData,
     };
-    queryClient.setQueryData(authKey(), fullAuth);
+    seedAuth(fullAuth);
 
     return render(
       <QueryClientProvider client={queryClient}>
-        <SignIn />
+        <SignIn host={fullAuth.host} />
       </QueryClientProvider>,
     );
   };
@@ -108,16 +116,16 @@ describe("SignIn", () => {
     globalThis.fetch = vi.fn().mockImplementation((input: unknown, init?: RequestInit) => {
       const url = typeof input === "string" ? input : "";
       const method = init?.method ?? "GET";
-      if (url.includes("/api/auth/device") && method === "POST") {
+      if (url.includes("/api/hosts/github.com/auth/device") && method === "POST") {
         postCalled = true;
         return Promise.resolve(new Response(JSON.stringify(deviceData), { status: 200 }));
       }
-      if (url.includes("/api/auth/device") && method === "DELETE") {
+      if (url.includes("/api/hosts/github.com/auth/device") && method === "DELETE") {
         deleteCalled = true;
         return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
       }
       // The landing data: no local change offered.
-      const fallback = url.includes("/api/boot") ? { initialPr: null, localChanges: [] } : {};
+      const fallback = url.includes("/api/launch") ? launchAnswer() : {};
       return Promise.resolve(new Response(JSON.stringify(fallback), { status: 200 }));
     });
 
@@ -188,7 +196,7 @@ describe("SignIn", () => {
     let capturedBody: { token?: string } | undefined;
     globalThis.fetch = vi.fn().mockImplementation((input: unknown, init?: RequestInit) => {
       const url = typeof input === "string" ? input : "";
-      if (url.includes("/api/auth/token") && init?.method === "POST") {
+      if (url.includes("/api/hosts/github.com/auth/token") && init?.method === "POST") {
         if (typeof init.body === "string") {
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion
           capturedBody = JSON.parse(init.body) as { token?: string };
@@ -201,7 +209,7 @@ describe("SignIn", () => {
         );
       }
       // The landing data: no local change offered.
-      const fallback = url.includes("/api/boot") ? { initialPr: null, localChanges: [] } : {};
+      const fallback = url.includes("/api/launch") ? launchAnswer() : {};
       return Promise.resolve(new Response(JSON.stringify(fallback), { status: 200 }));
     });
 
@@ -261,7 +269,7 @@ describe("SignIn", () => {
     globalThis.fetch = vi.fn().mockImplementation((input: unknown, init?: RequestInit) => {
       const url = typeof input === "string" ? input : "";
       const method = init?.method ?? "GET";
-      if (url.includes("/api/auth/device") && method === "POST") {
+      if (url.includes("/api/hosts/github.com/auth/device") && method === "POST") {
         return Promise.resolve(
           new Response(
             JSON.stringify({
@@ -273,7 +281,7 @@ describe("SignIn", () => {
         );
       }
       // The landing data: no local change offered.
-      const fallback = url.includes("/api/boot") ? { initialPr: null, localChanges: [] } : {};
+      const fallback = url.includes("/api/launch") ? launchAnswer() : {};
       return Promise.resolve(new Response(JSON.stringify(fallback), { status: 200 }));
     });
 
@@ -307,7 +315,7 @@ describe("SignIn", () => {
 
     globalThis.fetch = vi.fn().mockImplementation((input: unknown, init?: RequestInit) => {
       const url = typeof input === "string" ? input : "";
-      if (url.includes("/api/auth/token") && init?.method === "POST") {
+      if (url.includes("/api/hosts/github.com/auth/token") && init?.method === "POST") {
         return Promise.resolve(
           new Response(JSON.stringify(newAuthPayload), {
             status: 200,
@@ -318,8 +326,12 @@ describe("SignIn", () => {
           }),
         );
       }
+      if (isHostsUrl(url)) {
+        const answer = hostsAnswer(readyHost(newAuthPayload));
+        return Promise.resolve(new Response(JSON.stringify(answer), { status: 200 }));
+      }
       // The landing data: no local change offered.
-      const fallback = url.includes("/api/boot") ? { initialPr: null, localChanges: [] } : {};
+      const fallback = url.includes("/api/launch") ? launchAnswer() : {};
       return Promise.resolve(new Response(JSON.stringify(fallback), { status: 200 }));
     });
 

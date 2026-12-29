@@ -8,11 +8,9 @@ import type { ReactElement, ReactNode } from "react";
 import { SnapshotChangedError } from "../api.ts";
 import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
 import {
-  authKey,
   blobKey,
-  bootKey,
+  launchKey,
   repoCommitDetailKey,
-  connectivityKey,
   diffKey,
   historyKey,
   lineHistoryPageKey,
@@ -75,6 +73,7 @@ import { rangeViewQuery } from "./range.ts";
 import { marksQuery } from "./marks.ts";
 import { notesQuery } from "./notes.ts";
 import { searchQuery } from "./search.ts";
+import { makeAuth, seedAuth, seedConnectivity, launchAnswer, opens } from "../test/hosts.ts";
 
 // Minimal EventSource mock for SSE events
 class MockEventSource {
@@ -192,18 +191,15 @@ describe("snapshot changes across windows (UI)", () => {
   });
 
   const setupPrData = (snapshotId = "A", diffText = "line_from_snapshot_A") => {
+    seedAuth(makeAuth());
     const session = makeSession({ snapshotId, head: "head-sha", base: "base-sha" });
     client.setQueryData(sessionKey(fixtureRef), session);
-    client.setQueryData(bootKey(), {
-      state: "signed-in",
-      initialPr: fixtureRef,
-      currentRepo: fixtureRef.repoPath,
-      viewer: "octocat",
-      historyPolicy: "eager",
-    });
-    client.setQueryData(authKey(), { state: "signed-in", user: "octocat" });
+    client.setQueryData(
+      launchKey,
+      launchAnswer({ launch: opens(fixtureRef), currentRepo: fixtureRef.repoPath }),
+    );
     client.setQueryData(recentPrsKey(), { prs: [] });
-    client.setQueryData(connectivityKey, onlineConnectivity);
+    seedConnectivity(onlineConnectivity);
     client.setQueryData(statusKey(fixtureRef), makeStatus({ changed: false }));
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef, snapshotId), emptyNotes);
@@ -759,16 +755,13 @@ describe("snapshot changes across windows (UI)", () => {
     );
     const errorClient = queryClient;
     errorClient.clear();
-    errorClient.setQueryData(bootKey(), {
-      state: "signed-in",
-      initialPr: fixtureRef,
-      currentRepo: fixtureRef.repoPath,
-      viewer: "octocat",
-      historyPolicy: "eager",
-    });
-    errorClient.setQueryData(authKey(), { state: "signed-in", user: "octocat" });
+    seedAuth(makeAuth());
+    errorClient.setQueryData(
+      launchKey,
+      launchAnswer({ launch: opens(fixtureRef), currentRepo: fixtureRef.repoPath }),
+    );
     errorClient.setQueryData(recentPrsKey(), { prs: [] });
-    errorClient.setQueryData(connectivityKey, onlineConnectivity);
+    seedConnectivity(onlineConnectivity);
     errorClient.setQueryData(statusKey(fixtureRef), unchangedStatus);
     errorClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     errorClient.setQueryData(notesKey(fixtureRef, "A"), emptyNotes);
@@ -1050,16 +1043,13 @@ describe("snapshot changes across windows (UI)", () => {
       // a. Snapshot error with no data
       const noDataClient = queryClient;
       noDataClient.clear();
-      noDataClient.setQueryData(bootKey(), {
-        state: "signed-in",
-        initialPr: fixtureRef,
-        currentRepo: fixtureRef.repoPath,
-        viewer: "octocat",
-        historyPolicy: "eager",
-      });
-      noDataClient.setQueryData(authKey(), { state: "signed-in", user: "octocat" });
+      seedAuth(makeAuth());
+      noDataClient.setQueryData(
+        launchKey,
+        launchAnswer({ launch: opens(fixtureRef), currentRepo: fixtureRef.repoPath }),
+      );
       noDataClient.setQueryData(recentPrsKey(), { prs: [] });
-      noDataClient.setQueryData(connectivityKey, onlineConnectivity);
+      seedConnectivity(onlineConnectivity);
       noDataClient.setQueryData(statusKey(fixtureRef), unchangedStatus);
       noDataClient.setQueryData(reviewKey(fixtureRef), emptyReview);
       noDataClient.setQueryData(notesKey(fixtureRef, "A"), emptyNotes);
@@ -1088,16 +1078,13 @@ describe("snapshot changes across windows (UI)", () => {
       // b. Snapshot error with retained data keeps session on screen
       const retainedClient = queryClient;
       retainedClient.clear();
-      retainedClient.setQueryData(bootKey(), {
-        state: "signed-in",
-        initialPr: fixtureRef,
-        currentRepo: fixtureRef.repoPath,
-        viewer: "octocat",
-        historyPolicy: "eager",
-      });
-      retainedClient.setQueryData(authKey(), { state: "signed-in", user: "octocat" });
+      seedAuth(makeAuth());
+      retainedClient.setQueryData(
+        launchKey,
+        launchAnswer({ launch: opens(fixtureRef), currentRepo: fixtureRef.repoPath }),
+      );
       retainedClient.setQueryData(recentPrsKey(), { prs: [] });
-      retainedClient.setQueryData(connectivityKey, onlineConnectivity);
+      seedConnectivity(onlineConnectivity);
       retainedClient.setQueryData(statusKey(fixtureRef), unchangedStatus);
       retainedClient.setQueryData(reviewKey(fixtureRef), emptyReview);
       retainedClient.setQueryData(notesKey(fixtureRef, "A"), emptyNotes);
@@ -1123,16 +1110,13 @@ describe("snapshot changes across windows (UI)", () => {
       // c. Generic error shows original message and Try again
       const genericClient = queryClient;
       genericClient.clear();
-      genericClient.setQueryData(bootKey(), {
-        state: "signed-in",
-        initialPr: fixtureRef,
-        currentRepo: fixtureRef.repoPath,
-        viewer: "octocat",
-        historyPolicy: "eager",
-      });
-      genericClient.setQueryData(authKey(), { state: "signed-in", user: "octocat" });
+      seedAuth(makeAuth());
+      genericClient.setQueryData(
+        launchKey,
+        launchAnswer({ launch: opens(fixtureRef), currentRepo: fixtureRef.repoPath }),
+      );
       genericClient.setQueryData(recentPrsKey(), { prs: [] });
-      genericClient.setQueryData(connectivityKey, onlineConnectivity);
+      seedConnectivity(onlineConnectivity);
       genericClient.setQueryData(statusKey(fixtureRef), unchangedStatus);
       genericClient.setQueryData(reviewKey(fixtureRef), emptyReview);
       genericClient.setQueryData(notesKey(fixtureRef, "A"), emptyNotes);

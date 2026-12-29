@@ -180,9 +180,9 @@ describe("perfProbe", () => {
     expect(normalizeRoute("/api/pr/S42/checks")).toBe("checks");
     expect(normalizeRoute("/api/pr/S42/annotations")).toBe("annotations");
     expect(normalizeRoute("/api/activity?prs=octo%2Fsmoke%2342")).toBe("activity");
-    expect(normalizeRoute("/api/connectivity")).toBe("connectivity");
-    expect(normalizeRoute("/api/boot")).toBe("boot");
-    expect(normalizeRoute("/api/auth")).toBe("auth");
+    expect(normalizeRoute("/api/hosts")).toBe("hosts");
+    expect(normalizeRoute("/api/launch")).toBe("launch");
+    expect(normalizeRoute("/api/hosts/github.com/auth/token")).toBe("hosts/github.com/auth/token");
   });
 
   it("forbidden request filter catches injected session, diff, and diff/bulk requests", () => {
@@ -201,7 +201,7 @@ describe("perfProbe", () => {
     expect(isForbidden({ method: "GET", route: normalizeRoute("/api/activity?prs=...") })).toBe(
       false,
     );
-    expect(isForbidden({ method: "GET", route: normalizeRoute("/api/connectivity") })).toBe(false);
+    expect(isForbidden({ method: "GET", route: normalizeRoute("/api/hosts") })).toBe(false);
   });
 
   it("disabled UI readers are not ownership observers", () => {

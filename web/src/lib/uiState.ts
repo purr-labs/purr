@@ -262,7 +262,7 @@ export interface SessionUiState {
    *
    * IN THE SESSION BUCKET, NOT `global` — the one thing to know before moving it.
    * "Which repo am I browsing" is a working-set choice, exactly like the tab strip
-   * beside it, and it OUTRANKS the boot repo in `finderScope.ts`'s ranking. Shared,
+   * beside it, and it OUTRANKS the started-in repo in `finderScope.ts`'s ranking. Shared,
    * that meant choosing a chip in the window open on repo A made the window open on
    * repo B start on A's repo — precisely the cross-instance hijack per-instance
    * sessions exist to prevent. The dashboard's own filter/sort DO stay in `global`:
@@ -438,6 +438,7 @@ const isCapabilities = (value: unknown): value is ProviderCapabilities =>
 const asPrRef = (value: unknown): PrTab | undefined => {
   if (!isRecord(value)) return undefined;
   const {
+    host,
     locator,
     repoPath,
     repoName,
@@ -458,6 +459,7 @@ const asPrRef = (value: unknown): PrTab | undefined => {
     Number.isInteger(number) &&
     number > 0;
   return {
+    ...(typeof host === "string" && host !== "" ? { host } : {}),
     locator,
     ...(described ? { repoPath, repoName, repoOwner, number } : {}),
     ...(typeof needsAccount === "boolean" ? { needsAccount } : {}),

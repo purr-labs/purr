@@ -11,15 +11,23 @@ import {
   apiBytes,
   apiNdjson,
   send,
-  getAccountRevision,
-  setAccountRevision,
-  resetAccountRevisionForTests,
-  onAccountRevisionChange,
   adoptionOf,
   pathKindOf,
-  resyncAuth,
   setUnconfirmedWriteHandler,
 } from "./api.ts";
+import { getAccountRevision, onAccountRevisionChange } from "./lib/hostRevisions.ts";
+import { hostsQuery, rereadHost } from "./queries/hosts.ts";
+import { launchQuery } from "./queries/launch.ts";
+import { queryClient } from "./queryClient.ts";
+import {
+  hostsAnswer,
+  hostsAnswerAs,
+  isHostsUrl,
+  launchAnswer,
+  loadingHost,
+  resetAccountRevisionForTests,
+  setAccountRevision,
+} from "./test/hosts.ts";
 
 const respond = (
   status: number,
@@ -58,18 +66,19 @@ afterEach(() => {
 });
 
 describe("api transport", () => {
-  it("a cancelled auth response cannot adopt its revision", async () => {
+  it("a cancelled read of the servers cannot adopt its revision", async () => {
     await setAccountRevision("rev-1");
     const response = Promise.withResolvers<Response>();
     vi.stubGlobal(
       "fetch",
       vi.fn(() => response.promise),
     );
-    const controller = new AbortController();
-    const read = api("/api/auth", { signal: controller.signal });
-    controller.abort();
-    response.resolve(respond(200, JSON.stringify({ revision: "rev-2" })));
-    await expect(read).rejects.toThrow();
+    const read = queryClient.fetchQuery({ ...hostsQuery(), staleTime: 0 });
+    void queryClient.cancelQueries({ queryKey: hostsQuery().queryKey });
+    response.resolve(respond(200, JSON.stringify(hostsAnswerAs("rev-2"))));
+    // What was held stands for a cancelled read (TanStack Query's `revert`).
+    await expect(read).resolves.toMatchObject({ hosts: [{ revision: "rev-1" }] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(getAccountRevision()).toBe("rev-1");
   });
 
@@ -144,9 +153,9 @@ describe("api transport", () => {
         vi.fn(async () => refusal()),
       );
       await expect(api("/api/x")).rejects.toBeInstanceOf(ApiError);
-      await expect(send("POST", "/api/auth/confirm", { identityKey: "1" })).rejects.toBeInstanceOf(
-        ApiError,
-      );
+      await expect(
+        send("POST", "/api/hosts/github.com/auth/confirm", { identityKey: "1" }),
+      ).rejects.toBeInstanceOf(ApiError);
       expect(ask).not.toHaveBeenCalled();
 
       await expect(send("POST", "/api/x", {})).rejects.toBeInstanceOf(DiscardedResponseError);
@@ -196,6 +205,43 @@ describe("api transport", () => {
     });
   });
 
+  it("the retry carries the write's original revision, even if the account changes while it waits", async () => {
+    await setAccountRevision("rev-1");
+    const accounts = Promise.withResolvers<Response>();
+    const sent: (string | null)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (isHostsUrl(url)) return accounts.promise;
+        sent.push(new Headers(init?.headers).get("x-purr-account"));
+        return Promise.resolve(
+          sent.length === 1
+            ? respond(409, JSON.stringify({ code: "account-unconfirmed" }))
+            : respond(409, JSON.stringify({ code: "account-changed" }), {
+                "x-purr-account": "rev-2",
+              }),
+        );
+      }),
+    );
+    // As Keep is done, another window's change is being read.
+    const unregister = setUnconfirmedWriteHandler(() => {
+      void rereadHost("github.com");
+      return Promise.resolve(true);
+    });
+    try {
+      const write = send("POST", "/api/thing", { a: 1 });
+      write.catch(() => {});
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+      expect(sent).toEqual(["rev-1"]);
+      accounts.resolve(respond(200, JSON.stringify(hostsAnswerAs("rev-2"))));
+      await expect(write).rejects.toBeInstanceOf(DiscardedResponseError);
+      // The server refuses it, then, rather than writing as the new account.
+      expect(sent).toEqual(["rev-1", "rev-1"]);
+    } finally {
+      unregister();
+    }
+  });
+
   it("extracts SnapshotChangedError on 409 snapshot-changed", async () => {
     const body = {
       code: "snapshot-changed",
@@ -209,17 +255,15 @@ describe("api transport", () => {
     expect(error.current).toBe("snap-new");
   });
 
-  it("normal boot sets the revision before the first mutation (spy order)", async () => {
+  it("the launch's answer sets the revision before the first mutation (spy order)", async () => {
     const events: string[] = [];
 
     const mockFetch = vi.fn().mockImplementation((url: string, opts?: RequestInit) => {
       const path = typeof url === "string" ? url : (url as URL).pathname;
-      if (path === "/api/boot") {
-        events.push("fetch:boot");
+      if (path === "/api/launch") {
+        events.push("fetch:launch");
         return Promise.resolve(
-          respond(200, JSON.stringify({ revision: "rev-boot-1" }), {
-            "x-purr-account": "rev-boot-1",
-          }),
+          respond(200, JSON.stringify(launchAnswer(hostsAnswerAs("rev-boot-1")))),
         );
       }
       events.push(`fetch:mutation:${opts?.method}:${getAccountRevision()}`);
@@ -231,15 +275,18 @@ describe("api transport", () => {
     });
     vi.stubGlobal("fetch", mockFetch);
 
-    // Boot runs
-    await api("/api/boot");
+    await queryClient.fetchQuery(launchQuery());
     events.push(`revision:${getAccountRevision()}`);
 
     // Mutation runs
     await send("POST", "/api/mutate", { test: true });
 
-    // Verify spy order: boot sets revision before mutation
-    expect(events).toEqual(["fetch:boot", "revision:rev-boot-1", "fetch:mutation:POST:rev-boot-1"]);
+    // Verify spy order: the launch sets revision before mutation
+    expect(events).toEqual([
+      "fetch:launch",
+      "revision:rev-boot-1",
+      "fetch:mutation:POST:rev-boot-1",
+    ]);
 
     // Verify mutation carries X-Purr-Account
     const mutationCall = mockFetch.mock.calls[1]!;
@@ -265,12 +312,8 @@ describe("api transport", () => {
     });
 
     const mockFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes("/api/auth")) {
-        return Promise.resolve(
-          respond(200, JSON.stringify({ revision: "rev-B" }), {
-            "x-purr-account": "rev-B",
-          }),
-        );
+      if (isHostsUrl(url)) {
+        return Promise.resolve(respond(200, JSON.stringify(hostsAnswerAs("rev-B"))));
       }
       return fetchPromise;
     });
@@ -296,29 +339,15 @@ describe("api transport", () => {
     expect(getAccountRevision()).toBe("rev-B");
   });
 
-  it("concurrent triggers share one auth read", async () => {
+  it("concurrent triggers share one read of the server's accounts", async () => {
     await setAccountRevision("rev-A");
 
     let authFetchCount = 0;
     const mockFetch = vi.fn().mockImplementation((url: string) => {
-      if (url === "/api/auth") {
+      if (isHostsUrl(url)) {
         authFetchCount++;
         return new Promise((resolve) =>
-          setTimeout(
-            () =>
-              resolve(
-                respond(
-                  200,
-                  JSON.stringify({
-                    revision: "rev-B",
-                    state: "signed-in",
-                    login: "octocat",
-                  }),
-                  { "x-purr-account": "rev-B" },
-                ),
-              ),
-            10,
-          ),
+          setTimeout(() => resolve(respond(200, JSON.stringify(hostsAnswerAs("rev-B")))), 10),
         );
       }
       // Stamped with rev-B which triggers resync
@@ -336,12 +365,12 @@ describe("api transport", () => {
 
     await Promise.all([p1, p2]);
 
-    // Exactly ONE /api/auth read was made
+    // Exactly ONE read of the accounts was made
     expect(authFetchCount).toBe(1);
     expect(getAccountRevision()).toBe("rev-B");
   });
 
-  it("an identity GET resolving before /api/boot -> no discard, no removal", async () => {
+  it("an identity GET resolving before /api/launch -> no discard, no removal", async () => {
     let removalFired = false;
     const unsubscribe = onAccountRevisionChange(() => {
       removalFired = true;
@@ -359,7 +388,7 @@ describe("api transport", () => {
     });
     vi.stubGlobal("fetch", mockFetch);
 
-    // Identity GET resolves BEFORE /api/boot has been called (currentRevision is null)
+    // Identity GET resolves BEFORE /api/launch has been called (currentRevision is null)
     expect(getAccountRevision()).toBeNull();
     const result = await api<{ identities: Record<string, unknown> }>(
       "/api/prs/identity?prs=octo/smoke#1",
@@ -380,19 +409,9 @@ describe("api transport", () => {
 
     let authFetchCount = 0;
     const mockFetch = vi.fn().mockImplementation((url: string) => {
-      if (url === "/api/auth") {
+      if (isHostsUrl(url)) {
         authFetchCount++;
-        return Promise.resolve(
-          respond(
-            200,
-            JSON.stringify({
-              revision: "rev-B",
-              state: "signed-in",
-              login: "octocat",
-            }),
-            { "x-purr-account": "rev-B" },
-          ),
-        );
+        return Promise.resolve(respond(200, JSON.stringify(hostsAnswerAs("rev-B"))));
       }
       // Returns 500 error stamped with rev-B
       return Promise.resolve(
@@ -409,162 +428,119 @@ describe("api transport", () => {
     expect(getAccountRevision()).toBe("rev-B");
   });
 
-  it("when /api/boot header and body revision differ, it is not adopted, boot is discarded, and resync via /api/auth is triggered", async () => {
-    let authCalled = false;
-    const mockFetch = vi.fn().mockImplementation((url: string) => {
-      const path = typeof url === "string" ? url : (url as URL).pathname;
-      if (path === "/api/boot" || path.endsWith("/api/boot")) {
-        return Promise.resolve(
-          respond(200, JSON.stringify({ revision: "rev-body-A" }), {
-            "x-purr-account": "rev-header-B",
-          }),
-        );
-      }
-      if (path === "/api/auth" || path.endsWith("/api/auth")) {
-        authCalled = true;
-        return Promise.resolve(
-          respond(200, JSON.stringify({ revision: "rev-consistent-B" }), {
-            "x-purr-account": "rev-consistent-B",
-          }),
-        );
-      }
-      return Promise.resolve(respond(200, "{}"));
-    });
-    vi.stubGlobal("fetch", mockFetch);
-
-    await expect(api("/api/boot")).rejects.toThrow(DiscardedResponseError);
-    expect(authCalled).toBe(true);
-  });
-
-  it("auth mutations wait for in-flight resyncAuth while GET /api/auth and /api/boot do not", async () => {
+  it("auth mutations wait for a re-read of their server under way while GET /api/hosts and /api/launch do not", async () => {
     let authResolve: ((res: Response) => void) | null = null;
     let authCallCount = 0;
     let tokenPostDispatched = false;
-    let bootDispatched = false;
+    let tokenPostedAs: string | null = null;
+    let launchDispatched = false;
+    let listDispatched = false;
 
     const mockFetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
       const path = typeof url === "string" ? url : (url as URL).pathname;
-      if (path === "/api/auth" && (!init?.method || init.method === "GET")) {
+      if (path === "/api/hosts") {
+        listDispatched = true;
+        return Promise.resolve(respond(200, JSON.stringify(hostsAnswer(loadingHost()))));
+      }
+      if (path === "/api/hosts/github.com") {
         authCallCount++;
+        if (authCallCount > 1) {
+          return Promise.resolve(respond(200, JSON.stringify(hostsAnswerAs("rev-resynced"))));
+        }
         return new Promise<Response>((resolve) => {
           authResolve = resolve;
         });
       }
-      if (path === "/api/auth/token" && init?.method === "POST") {
+      if (path === "/api/hosts/github.com/auth/token" && init?.method === "POST") {
         tokenPostDispatched = true;
+        tokenPostedAs = new Headers(init.headers).get("x-purr-account");
         return Promise.resolve(
-          respond(200, JSON.stringify({ state: "signed-in", revision: "rev-fresh" }), {
-            "x-purr-account": "rev-fresh",
+          respond(409, JSON.stringify({ code: "account-changed" }), {
+            "x-purr-account": "rev-resynced",
           }),
         );
       }
-      if (path === "/api/boot") {
-        bootDispatched = true;
-        return Promise.resolve(
-          respond(200, JSON.stringify({ revision: "rev-boot" }), {
-            "x-purr-account": "rev-boot",
-          }),
-        );
+      if (path === "/api/launch") {
+        launchDispatched = true;
+        return Promise.resolve(respond(200, "{}"));
       }
       return Promise.resolve(respond(200, "{}"));
     });
     vi.stubGlobal("fetch", mockFetch);
 
-    // Trigger resyncAuth
-    const resyncPromise = resyncAuth();
-    expect(authCallCount).toBe(1);
+    await setAccountRevision("rev-1");
+    const resyncPromise = rereadHost("github.com");
+    await vi.waitFor(() => expect(authCallCount).toBe(1));
 
-    // Boot dispatches immediately without waiting for inFlightAuth
-    const bootPromise = api("/api/boot");
-    expect(bootDispatched).toBe(true);
-    await bootPromise;
+    // The list of servers and the launch dispatch immediately, without waiting for the re-read
+    await api("/api/hosts");
+    expect(listDispatched).toBe(true);
+    const launchPromise = api("/api/launch");
+    expect(launchDispatched).toBe(true);
+    await launchPromise;
 
-    // Auth mutation waits for inFlightAuth
-    const mutationPromise = api("/api/auth/token", { method: "POST", body: "{}" });
+    // Auth mutation waits for the re-read
+    const mutationPromise = api("/api/hosts/github.com/auth/token", { method: "POST", body: "{}" });
     expect(tokenPostDispatched).toBe(false);
 
-    // Settle resyncAuth
-    authResolve!(
-      respond(200, JSON.stringify({ revision: "rev-resynced" }), {
-        "x-purr-account": "rev-resynced",
-      }),
-    );
+    // Settle the re-read
+    authResolve!(respond(200, JSON.stringify(hostsAnswerAs("rev-resynced"))));
     await resyncPromise;
 
-    // Now the mutation should proceed and be dispatched
-    await mutationPromise;
+    // Now it is dispatched, as the account it was issued under, which the server refuses.
+    await expect(mutationPromise).rejects.toMatchObject({ status: 409, code: "account-changed" });
     expect(tokenPostDispatched).toBe(true);
+    expect(tokenPostedAs).toBe("rev-1");
   });
 
   describe("pathKindOf", () => {
     it("matches exact pathnames without endsWith false positives", () => {
-      expect(pathKindOf("/api/boot")).toBe("boot");
-      expect(pathKindOf("http://127.0.0.1:4000/api/boot")).toBe("boot");
-      expect(pathKindOf("/api/auth")).toBe("auth");
-      expect(pathKindOf("http://localhost/api/auth")).toBe("auth");
-      expect(pathKindOf("/api/auth/token")).toBe("authMutation");
-      expect(pathKindOf("/api/auth/gh")).toBe("authMutation");
-      expect(pathKindOf("/api/auth/sign-out")).toBe("authMutation");
-      expect(pathKindOf("/api/auth/identities/activate")).toBe("authMutation");
-      expect(pathKindOf("/api/auth/identities/remove")).toBe("authMutation");
-      expect(pathKindOf("/api/auth/identities/profile")).toBe("authMutation");
-      expect(pathKindOf("/api/auth/confirm")).toBe("authMutation");
-      expect(pathKindOf("/api/auth/keychain-retry")).toBe("authMutation");
-      expect(pathKindOf("http://localhost/api/auth/keychain-retry")).toBe("authMutation");
-      expect(pathKindOf("http://localhost/api/auth/token")).toBe("authMutation");
+      expect(pathKindOf("/api/launch")).toBe("install");
+      expect(pathKindOf("http://127.0.0.1:4000/api/launch")).toBe("install");
+      expect(pathKindOf("/api/hosts")).toBe("install");
+      expect(pathKindOf("http://localhost/api/hosts/github.com")).toBe("install");
+      expect(pathKindOf("/api/hosts/github.com/retry")).toBe("install");
+      expect(pathKindOf("/api/storage")).toBe("install");
+      expect(pathKindOf("/api/storage/cleanup", true)).toBe("install");
+      expect(pathKindOf("/api/hosts/github.com/storage/clones/an-id/deepen", true)).toBe("normal");
+      expect(pathKindOf("/api/hosts/github.com/repos/octo/purr/clone")).toBe("normal");
+      expect(pathKindOf("/api/ai/provider")).toBe("install");
+      expect(pathKindOf("/api/ai/settings", true)).toBe("install");
+      expect(pathKindOf("/api/pr/github.com~octo~purr~1/ai/conversations")).toBe("normal");
+      expect(pathKindOf("/api/usage")).toBe("normal");
+      expect(pathKindOf("/api/usage", true)).toBe("install");
+      expect(pathKindOf("/api/hosts/github.com/user/mona")).toBe("normal");
+      expect(pathKindOf("/api/hosts/github.com/auth/gh-accounts")).toBe("normal");
+      expect(pathKindOf("/api/hosts/github.com/auth/token")).toBe("authMutation");
+      expect(pathKindOf("/api/hosts/github.com/auth/gh")).toBe("authMutation");
+      expect(pathKindOf("/api/hosts/github.com/auth/sign-out")).toBe("authMutation");
+      expect(pathKindOf("/api/hosts/github.com/auth/identities/activate")).toBe("authMutation");
+      expect(pathKindOf("/api/hosts/github.com/auth/identities/remove")).toBe("authMutation");
+      expect(pathKindOf("/api/hosts/github.com/auth/identities/profile")).toBe("authMutation");
+      expect(pathKindOf("/api/hosts/github.com/auth/confirm")).toBe("authMutation");
+      expect(pathKindOf("/api/hosts/github.com/auth/keychain-retry")).toBe("authMutation");
+      expect(pathKindOf("http://localhost/api/hosts/github.com/auth/keychain-retry")).toBe(
+        "authMutation",
+      );
+      expect(pathKindOf("http://localhost/api/hosts/github.com/auth/token")).toBe("authMutation");
       expect(pathKindOf("/api/review/comments")).toBe("normal");
-      expect(pathKindOf("/api/prefix/api/boot")).toBe("normal");
-      expect(pathKindOf("/api/prefix/api/auth")).toBe("normal");
+      expect(pathKindOf("/api/prefix/api/launch")).toBe("normal");
+      expect(pathKindOf("/api/prefix/api/hosts")).toBe("normal");
     });
   });
 
   describe("adoptionOf table", () => {
-    it("boot: header/payload mismatch -> discard+resync", () => {
-      expect(adoptionOf("boot", null, "rev-header", "rev-body", null)).toEqual({
-        decision: "discard+resync",
-        message: "Response discarded: account revision mismatch between header and payload",
-      });
-    });
-
-    it("boot: adopts revision when current is null", () => {
-      expect(adoptionOf("boot", null, "rev-1", "rev-1", null)).toEqual({
-        decision: "adopt",
-        revision: "rev-1",
-      });
-      expect(adoptionOf("boot", null, "rev-1", null, null)).toEqual({
-        decision: "adopt",
-        revision: "rev-1",
-      });
-      expect(adoptionOf("boot", null, null, "rev-1", null)).toEqual({
-        decision: "adopt",
-        revision: "rev-1",
-      });
-    });
-
-    it("boot: passes when current revision is already set", () => {
-      expect(adoptionOf("boot", null, "rev-1", "rev-1", "rev-1")).toEqual({
-        decision: "pass",
-      });
-    });
-
-    it("auth: header/payload mismatch -> discard without resync loop", () => {
-      expect(adoptionOf("auth", null, "rev-header", "rev-body", null)).toEqual({
-        decision: "discard",
-        message: "Response discarded: account revision mismatch between header and payload",
-      });
-    });
-
-    it("auth: adopts new revision differing from current", () => {
-      expect(adoptionOf("auth", "rev-1", "rev-2", "rev-2", "rev-1")).toEqual({
-        decision: "adopt",
-        revision: "rev-2",
-      });
-    });
-
-    it("auth: passes when revision matches current", () => {
-      expect(adoptionOf("auth", "rev-1", "rev-1", "rev-1", "rev-1")).toEqual({
-        decision: "pass",
-      });
+    it("install: passes whatever revision it carries and whatever the account is now", () => {
+      for (const [requestRev, responseRev, currentRev] of [
+        [null, null, null],
+        [null, null, "rev-2"],
+        ["rev-1", null, "rev-2"],
+        ["rev-1", "rev-1", "rev-2"],
+      ] as const) {
+        expect(adoptionOf("install", requestRev, responseRev, null, currentRev)).toEqual({
+          decision: "pass",
+        });
+      }
     });
 
     it("auth mutation from an older account cannot adopt its response revision", () => {
@@ -574,7 +550,13 @@ describe("api transport", () => {
       });
     });
 
-    it("authMutation: shares auth adoption policy", () => {
+    it("auth mutation whose account a snapshot has said already is taken", () => {
+      expect(adoptionOf("authMutation", "rev-1", "rev-2", "rev-2", "rev-2")).toEqual({
+        decision: "pass",
+      });
+    });
+
+    it("authMutation: header/payload mismatch is discarded, a new revision adopted, the same one passed", () => {
       expect(adoptionOf("authMutation", null, "rev-header", "rev-body", null)).toEqual({
         decision: "discard",
         message: "Response discarded: account revision mismatch between header and payload",
@@ -716,13 +698,9 @@ describe("api transport", () => {
       });
 
       const mockFetch = vi.fn().mockImplementation((url: string) => {
-        if (url === "/api/auth") {
+        if (isHostsUrl(url)) {
           authCalled = true;
-          return Promise.resolve(
-            respond(200, JSON.stringify({ revision: "rev-new" }), {
-              "x-purr-account": "rev-new",
-            }),
-          );
+          return Promise.resolve(respond(200, JSON.stringify(hostsAnswerAs("rev-new"))));
         }
         return fetchPromise;
       });

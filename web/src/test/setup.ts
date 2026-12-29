@@ -26,6 +26,7 @@ import { resetGestureTrackingForTests } from "../lib/gesture.ts";
 import { resetEventsCoalescingForTests } from "../lib/events.ts";
 import { resetMovesSequenceForTests } from "../lib/moveContext.ts";
 import { queryClient } from "../queryClient.ts";
+import { resetAccountRevisionForTests } from "./hosts.ts";
 import { nextEpochSnapshot } from "../queries/snapshot.ts";
 import * as streams from "node:stream/web";
 import { renderInFrame } from "../lib/mermaidFrame.ts";
@@ -83,6 +84,7 @@ afterEach(() => {
 // before the next runs, as re-seeding the session used to do.
 beforeEach(() => {
   queryClient.clear();
+  resetAccountRevisionForTests();
 });
 
 // The durable UI-state store (lib/uiState.ts) is a module-level BACKGROUND

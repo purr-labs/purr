@@ -203,6 +203,8 @@ const OF_ONE_HOST: readonly (readonly [method: string, path: string, body?: unkn
   ["GET", "/api/user/octocat"],
   ["GET", "/api/storage/clone/octo/smoke"],
   ["POST", "/api/storage/clone/octo/smoke/deepen"],
+  ["GET", "/api/repos/octo/smoke/clone"],
+  ["POST", "/api/repos/octo/smoke/clone/deepen"],
   ["GET", "/api/repos/octo/smoke/file"],
 ];
 
@@ -250,7 +252,7 @@ void test("a hostRoutes request with several engines is refused, not sent to one
 void test("a clone's path is judged alike by one engine and for several", async (t) => {
   const alone = await startOn(t, { order: [DOTCOM] });
   const both = await startOn(t);
-  const paths: readonly (readonly [method: string, path: string, alone: number])[] = [
+  const refused: readonly (readonly [method: string, path: string, alone: number])[] = [
     // A name no repository has is refused as that first, also where the method has no route.
     ["GET", "/api/storage/clone/-a/b/deepen", 400],
     ["POST", "/api/storage/clone/-a/b", 400],
@@ -258,6 +260,15 @@ void test("a clone's path is judged alike by one engine and for several", async 
     ["GET", "/api/storage/clone/octo/smoke/deepen", 404],
     ["POST", "/api/storage/clone/octo/smoke", 404],
   ];
+  // By its older path and by the one of its repository.
+  const paths = refused.flatMap(([method, path, status]) => [
+    [method, path, status] as const,
+    [
+      method,
+      path.replace(/^\/api\/storage\/clone\/(-a\/b|octo\/smoke)/, "/api/repos/$1/clone"),
+      status,
+    ] as const,
+  ]);
   for (const [method, path, status] of paths) {
     assert.equal((await fetch(`${alone.base}${path}`, { method })).status, status, path);
     const several = status === 404 ? 404 : 501;

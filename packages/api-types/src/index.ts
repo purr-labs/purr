@@ -2231,6 +2231,11 @@ export interface DescriptionConflictPayload {
  * or parses any of them: it compares locators and shows the other two.
  */
 export interface PrRefPayload {
+  /**
+   * The server the PR is on, as `HostEntry.host` names it: what its links, its account and its
+   * server's routes are found by. Absent for a change a local provider serves, which is on none.
+   */
+  host?: string;
   /** `owner/repo` for display; never split or compared as an identity. */
   repoPath: string;
   /** The repo's own name (`repo` of `owner/repo`), for short labels such as a tab's `repo#n`. */
@@ -3345,6 +3350,91 @@ export interface BootPayload extends Partial<AuthPayload> {
 }
 
 /**
+ * A server's accounts, as its entry has them: what `GET /api/auth` answers, with each identity's
+ * account revision, null while that account isn't loaded.
+ */
+export type HostAuthPayload = Omit<AuthPayload, "identities"> & {
+  identities: (IdentityPayload & { revision: string | null })[];
+};
+
+/** A server purr is configured with. What is beside `state` is known before it is ready. */
+export interface HostEntry {
+  /** Its name, as every ref on it, event and `/api/hosts/<host>/…` route has it. */
+  host: string;
+  /** As `AuthPayload.webOrigin`. */
+  webOrigin: string | null;
+  capabilities: ProviderCapabilities;
+  state:
+    | { phase: "loading" }
+    /** It could not be started: `POST /api/hosts/<host>/retry` tries again. */
+    | { phase: "failed"; error: string }
+    | { phase: "ready"; auth: HostAuthPayload; connectivity: ConnectivityPayload };
+}
+
+/**
+ * `GET /api/hosts` (every server), `GET /api/hosts/<host>` and `POST /api/hosts/<host>/retry`
+ * (that one): the servers as they are now. It waits for none and asks GitHub nothing.
+ */
+export interface HostsPayload {
+  /**
+   * Grows with every change of what the servers and the launch show, in this server process: of
+   * two answers the one with the lower number is the older, and never replaces the other.
+   */
+  seq: number;
+  hosts: HostEntry[];
+}
+
+/** What came of what purr was started on, as the page is told it. */
+export type LaunchOutcomePayload =
+  /** Not known yet: its server is loading, or what was asked for is being looked up. */
+  | { kind: "pending" }
+  /** The change the page opens, which may still say why it can't be shown. */
+  | { kind: "open"; ref: PrRefPayload }
+  /** Nothing was asked for, or the directory's branch has no pull request. */
+  | { kind: "none" }
+  /** What was asked for names no change; a link is named generically, for it may hold a password. */
+  | { kind: "failed"; target: string; message: string }
+  /** What was asked for is kept until an account of `host` can act. */
+  | { kind: "sign-in"; host: string }
+  /** What was asked for is kept until `host` is added. */
+  | { kind: "add-server"; host: string }
+  /** `host`, which it is on, could not be started. */
+  | { kind: "host-failed"; host: string; error: string };
+
+/**
+ * `GET /api/launch`: what the page opens with. Like `HostsPayload` it waits for no server: a
+ * `hosts-changed` event says when to read it again. Reading it changes nothing.
+ */
+export interface LaunchPayload {
+  /** `HostsPayload.seq`, for all but `localChanges`, which are read after it. */
+  seq: number;
+  hosts: HostEntry[];
+  launch: LaunchOutcomePayload;
+  /**
+   * The repository of the directory purr was started in, which a bare PR number is on: null until
+   * its server is ready and the clone's remotes are read, outside a clone, and when two of the
+   * servers have it. As the remotes spell it until GitHub has said its present name, which this
+   * answer has it asked for without waiting (`hosts-changed` tells of each); null too when GitHub
+   * knows none.
+   */
+  currentRepo: { host: string; nameWithOwner: string } | null;
+  /** As `BootPayload.localChanges`. */
+  localChanges: LocalChangeOfferPayload[];
+  /** As `BootPayload.historyPolicy`. */
+  historyPolicy: HistoryPolicy;
+}
+
+/**
+ * The account a part of an answer was read as, and its revision then. Always by its key, also for
+ * the default account.
+ */
+export interface AnswerStamp {
+  host: string;
+  identityKey: string;
+  revision: string;
+}
+
+/**
  * The GET /api/prs/browse response: one page of a filtered, sorted PR search
  * — the dashboard's data source. `rows` mirrors `SearchPrsPayload.prs`'
  * remote tier but is never merged with recents/tabs (the dashboard's table is
@@ -3901,7 +3991,7 @@ export interface DeepenProgress {
   startedAt: string;
 }
 
-/** `GET /api/storage/clone/:owner/:repo`, and a per-repo row's detail in `GET /api/storage`. */
+/** `GET /api/hosts/:host/repos/:owner/:repo/clone`: the history of a repository's clone. */
 export interface ClonePayload {
   repo: string;
   state: CloneHistoryState;
@@ -3932,7 +4022,21 @@ export interface ClonePayload {
 
 /** One clone in `GET /api/storage`'s inventory, with the CURRENT policy's verdict on it. */
 export interface StorageRepoStatus {
+  /**
+   * Names this clone in a cleanup and in its row's actions. Opaque: two clones can have one `repo`,
+   * and one put in another's place has another id.
+   */
+  id: string;
+  /** The server it is a clone of. */
+  host: string;
+  /** Whether purr can download more of its history: false when it isn't serving `host`. */
+  canDownload: boolean;
   repo: string;
+  /**
+   * Where in purr's cache the clone is, from the cache's own directory on. Only on a clone whose
+   * `repo` another one has too: it is what tells the two apart for a reader. To be shown as it is.
+   */
+  place?: string;
   bytes: number;
   lastUsedAt: string | null;
   /** A live or opening session holds this clone — never evictable, whatever the policy says. */
@@ -3972,15 +4076,19 @@ export interface StoragePayload {
   lastSweepAt: string | null;
 }
 
-/** One evicted or kept clone in a `purr gc`/`POST /api/storage/gc` result. */
+/** One evicted or kept clone in a `GcResult`. */
 export interface GcPlanItem {
+  /** `StorageRepoStatus.id`. */
+  id: string;
   repo: string;
+  /** `StorageRepoStatus.place`. */
+  place?: string;
   bytes: number;
   reason: string;
 }
 
 /**
- * One clone (or leftover) `POST /api/storage/gc` tried to remove and
+ * One clone (or leftover) a cleanup tried to remove and
  * couldn't (permissions, a concurrent removal, a busy handle). `reason`
  * is `"apply"` for a plan item whose own eviction failed, or `"reap"` for
  * an `.evicting-*` crash leftover whose cleanup failed — distinct classes:
@@ -3988,13 +4096,15 @@ export interface GcPlanItem {
  * `"reap"` failure means only debris is (see `src/storage.ts#reapEvicting`).
  */
 export interface GcFailure {
+  /** `StorageRepoStatus.id`; a leftover has none. */
+  id?: string;
   repo: string;
   error: string;
   reason: "apply" | "reap";
 }
 
 /**
- * The `POST /api/storage/gc` response, and what `purr gc` prints. A
+ * The response to `POST /api/storage/cleanup` and `/gc`, and what `purr gc` prints. A
  * partial outcome — some repos evicted, others failed — is still a 200:
  * `failed` is how the caller learns which ones, rather than the whole
  * request 500ing and losing the repos that DID succeed.
@@ -4914,10 +5024,27 @@ export type PurrEventName =
   | "snapshot-changed"
   | "pr-acting"
   | "ai-changed"
-  | "auth-changed";
+  | "auth-changed"
+  | "hosts-changed";
+
+/**
+ * Payload of `auth-changed`: what `host`'s auth answer says changed, or the revision of any of
+ * its accounts, its default or another.
+ */
+export interface AuthChangedEvent {
+  host: string;
+}
+
+/**
+ * Payload of `hosts-changed`, which says nothing itself: a server is loading, ready or failed, or
+ * what came of the launch changed (`GET /api/launch`, `GET /api/hosts`).
+ */
+export type HostsChangedEvent = Record<string, never>;
 
 /** Payload of `formatting-updated`: which file's formatting-only classification settled. */
 export interface FormattingUpdatedEvent {
+  /** The server the change is on (`PrRefPayload.host`); absent for a local change. */
+  host?: string;
   /** The PR's locator (`PrRefPayload.locator`); null for a commit's scope, which is the repo's. */
   locator: string | null;
   /** The repo's `owner/repo` (`PrRefPayload.repoPath`): what a commit tab's scope is matched by. */
@@ -4927,6 +5054,7 @@ export interface FormattingUpdatedEvent {
 }
 
 export const formattingUpdatedEventSchema: z.ZodType<FormattingUpdatedEvent> = z.object({
+  host: z.string().optional(),
   locator: z.string().nullable(),
   repoPath: z.string(),
   scope: z.string(),
@@ -4935,6 +5063,8 @@ export const formattingUpdatedEventSchema: z.ZodType<FormattingUpdatedEvent> = z
 
 /** Payload of `move-index-updated`: which scope's move index changed. */
 export interface MoveIndexUpdatedEvent {
+  /** The server the change is on (`PrRefPayload.host`); absent for a local change. */
+  host?: string;
   /** The PR's locator (`PrRefPayload.locator`); null for a commit's index, which is the repo's. */
   locator: string | null;
   /** The repo's `owner/repo` (`PrRefPayload.repoPath`): what a commit tab's index is matched by. */
@@ -5161,6 +5291,7 @@ export const statusChangedEventSchema: z.ZodType<StatusChangedEvent> = z.object(
 
 /** Runtime zod schema validating untrusted `move-index-updated` event payloads. */
 export const moveIndexUpdatedEventSchema: z.ZodType<MoveIndexUpdatedEvent> = z.object({
+  host: z.string().optional(),
   locator: z.string().nullable(),
   repoPath: z.string(),
   scope: z.string(),

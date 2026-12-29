@@ -8,9 +8,10 @@ import { act } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { vi } from "vitest";
 import type { PrActingPayload, PrRefPayload } from "@purr/api-types";
-import { getAccountRevision } from "../api.ts";
+import { getAccountRevision, heldHosts } from "../lib/hostRevisions.ts";
 import { queryClient } from "../queryClient.ts";
 import { closeTab, prKey } from "../queries.ts";
+import { heldHostsKey } from "../queries/keys.ts";
 import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 import { ensureActing, installPrScope } from "../queries/acting.ts";
 import { onTabClose } from "../store.ts";
@@ -121,7 +122,10 @@ export const createProductionHarness = (clientOverride?: QueryClient): Productio
   vi.useFakeTimers();
 
   const client = clientOverride ?? queryClient;
+  // The accounts the test starts with are not an earlier test's leftovers.
+  const held = heldHosts();
   client.clear();
+  if (held !== undefined) queryClient.setQueryData(heldHostsKey, held);
   const offTabClose = onTabClose((closedPr) => closeTab(prKey(closedPr)));
   // The production path: every PR request and key is scoped to its PR's
   // acting answer, which one identity answers at the global revision unless

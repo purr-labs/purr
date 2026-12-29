@@ -28,6 +28,7 @@ import { diffTotal } from "./diffSize.ts";
 // `SortDirection` ("asc" | "desc") is generic enough to share with the file
 // pane's own sort toggle — one spelling of "which way", not two.
 import type { SortDirection } from "./files.ts";
+import { youOn, type YouByHost } from "./you.ts";
 
 export type SortField = "updated" | "created" | "court" | "checks" | "size";
 
@@ -94,10 +95,10 @@ const courtRank = (verdict: CourtVerdict): number => (verdict.yours ? 3 : SIDE_R
  * deterministic in both directions.
  */
 const courtComparator =
-  (direction: SortDirection, you: readonly string[]): Comparator =>
+  (direction: SortDirection, you: YouByHost): Comparator =>
   (a, b) => {
-    const rankA = courtRank(deriveCourtForRow(a, you));
-    const rankB = courtRank(deriveCourtForRow(b, you));
+    const rankA = courtRank(deriveCourtForRow(a, youOn(you, a)));
+    const rankB = courtRank(deriveCourtForRow(b, youOn(you, b)));
     const diff = direction === "desc" ? rankB - rankA : rankA - rankB;
     return diff !== 0 ? diff : byUpdatedDirectional(direction)(a, b);
   };
@@ -174,8 +175,8 @@ export const sortRows = (
   rows: readonly BrowsePrRow[],
   field: SortField,
   direction: SortDirection,
-  /** The logins that count as you (`youOf`): the court sort ranks your court first. */
-  you: readonly string[],
+  /** The logins that count as you on each server: the court sort ranks your court first. */
+  you: YouByHost,
 ): BrowsePrRow[] => {
   if (field === "court") return rows.toSorted(courtComparator(direction, you));
   if (field === "checks") return rows.toSorted(checksComparator(direction));

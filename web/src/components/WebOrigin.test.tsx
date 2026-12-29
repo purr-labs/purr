@@ -1,12 +1,20 @@
+import { heldHostsKey } from "../queries/keys.ts";
+import { queryClient } from "../queryClient.ts";
 import { useContext, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { PrRevisionProvider } from "./PrRevisionProvider.tsx";
-import { resetAccountRevisionForTests } from "../api.ts";
-import { authQuery, useAuth, useWebUrl, WebOriginContext } from "../queries/auth.ts";
-import { useBoot } from "../queries/boot.ts";
+import {
+  hostsAnswer,
+  isHostsUrl,
+  readyHost,
+  resetAccountRevisionForTests,
+  seedAuth,
+} from "../test/hosts.ts";
+import { useAuth, useWebUrl, WebOriginContext } from "../queries/auth.ts";
+import { useLaunch } from "../queries/launch.ts";
 import { makeAuth, resetUi } from "../test/fixtures.tsx";
 
 const ENTERPRISE = "https://ghe.example:8443";
@@ -48,25 +56,31 @@ describe("WebOriginContext", () => {
     );
     expect(origin()).toBe("unknown");
 
-    client.setQueryData(authQuery().queryKey, makeAuth({ webOrigin: ENTERPRISE }));
+    seedAuth(makeAuth({ webOrigin: ENTERPRISE }));
     await waitFor(() => expect(origin()).toBe(ENTERPRISE));
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("is known from a successful auth answer while boot has not answered (timed out)", async () => {
-    // Boot also carries the auth fields, but the origin must not wait for it: a boot that
+  it("is known from a successful auth answer while the launch has not answered", async () => {
+    // The launch also carries the servers, but the origin must not wait for it: one that
     // never answers is what the app's time-box gives up on.
     const fetchSpy = vi.fn((url: string) =>
-      url.endsWith("/api/auth")
-        ? Promise.resolve(respond(makeAuth({ revision: "A", webOrigin: ENTERPRISE }), "A"))
+      isHostsUrl(url)
+        ? Promise.resolve(
+            respond(
+              hostsAnswer(readyHost(makeAuth({ revision: "A", webOrigin: ENTERPRISE }))),
+              "A",
+            ),
+          )
         : new Promise<Response>(() => {}),
     );
     vi.stubGlobal("fetch", fetchSpy);
+    queryClient.removeQueries({ queryKey: heldHostsKey });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let booted = false;
     const App = (): ReactNode => {
-      booted = useBoot(true).data !== undefined;
-      void useAuth().data;
+      booted = useLaunch((answer) => answer.launch).data !== undefined;
+      void useAuth(undefined).data;
       return (
         <PrRevisionProvider>
           <Origin />
@@ -80,12 +94,12 @@ describe("WebOriginContext", () => {
     );
     await waitFor(() => expect(origin()).toBe(ENTERPRISE));
     expect(booted).toBe(false);
-    expect(fetchSpy.mock.calls.some(([url]) => url.endsWith("/api/boot"))).toBe(true);
+    expect(fetchSpy.mock.calls.some(([url]) => url.endsWith("/api/launch"))).toBe(true);
   });
 
   it("useWebUrl suppresses links when the active PR ref has webLinks: false", () => {
     const client = new QueryClient();
-    client.setQueryData(authQuery().queryKey, makeAuth({ webOrigin: "https://github.com" }));
+    seedAuth(makeAuth({ webOrigin: "https://github.com" }));
     const Builder = (): ReactNode => {
       const build = useWebUrl();
       return <output aria-label="built">{build ? build("/acme/api/pull/10") : "none"}</output>;

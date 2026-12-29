@@ -13,6 +13,7 @@ import {
   type PrRefPayload,
   type UiStatePayload,
 } from "@purr/api-types";
+import { hostsAnswer, isHostsUrl, readyHost } from "./test/hosts.ts";
 
 const githubRef: PrRefPayload = {
   locator: "github:github.com:acme/api#10",
@@ -120,8 +121,10 @@ const boot = async (served: Partial<UiStatePayload>, respond: Respond = () => un
       if (answer !== undefined) return Promise.resolve(answer);
       if (path === "/api/ui-state") return Promise.resolve(json(served));
       if (path.startsWith("/api/ui-state")) return Promise.resolve(json({}));
-      if (path === "/api/auth") {
-        return Promise.resolve(json(fixtures().makeAuth({ state: "signed-out", login: null })));
+      if (isHostsUrl(path)) {
+        return Promise.resolve(
+          json(hostsAnswer(readyHost(fixtures().makeAuth({ state: "signed-out", login: null })))),
+        );
       }
       if (path.startsWith(`${LOCAL}/session`)) {
         return Promise.resolve(
@@ -155,7 +158,7 @@ const boot = async (served: Partial<UiStatePayload>, respond: Respond = () => un
   const { userProfileQuery } = await import("./queries/userProfile.ts");
   const { prReadScope } = await import("./lib/prRef.ts");
   const { queryClient } = await import("./queryClient.ts");
-  const api = await import("./api.ts");
+  const hosts = await import("./test/hosts.ts");
   const queries = await import("./queries.ts");
   const { QueryClientProvider, onlineManager } = await import("@tanstack/react-query");
   online = onlineManager;
@@ -174,7 +177,7 @@ const boot = async (served: Partial<UiStatePayload>, respond: Respond = () => un
     userProfileQuery,
     prReadScope,
     queryClient,
-    api,
+    hosts,
     queries,
     makeAuth,
     wrapper,
@@ -205,7 +208,7 @@ describe("a strip with a GitHub PR and a local change, relaunched", () => {
     const state = w.store.useUi.getState();
     expect(state.tabs.map((tab) => tab.locator)).toEqual([githubRef.locator, localRef.locator]);
     expect(state.pr?.locator).toBe(localRef.locator);
-    // The boot answer, as the app applies it: it named no other change.
+    // The launch, as the app applies it: it named no other change.
     w.store.useUi.setState({ routeSettled: true });
 
     // Signed out, the local change is shown, not the sign-in screen; the GitHub PR beside it
@@ -224,7 +227,7 @@ describe("a strip with a GitHub PR and a local change, relaunched", () => {
 
     // Its session, a profile on it and its images are read with no account behind them, though
     // the window holds the signed-out account's revision.
-    await w.api.setAccountRevision(signedOut.revision);
+    await w.hosts.setAccountRevision(signedOut.revision);
     await w.queryClient.fetchQuery(w.sessionQuery(localRef));
     await expect(
       w.queryClient.fetchQuery(w.userProfileQuery(w.prReadScope(localRef), "hubot")),
@@ -243,7 +246,7 @@ describe("a strip with a GitHub PR and a local change, relaunched", () => {
     ]);
     expect(toLocal().filter((r) => r.identity !== null || r.account !== null)).toEqual([]);
     expect(sent.filter((r) => r.path.endsWith("/acting"))).toEqual([]);
-    expect(sent.filter((r) => r.path.startsWith("/api/user/"))).toEqual([]);
+    expect(sent.filter((r) => r.path.startsWith("/api/hosts/github.com/user/"))).toEqual([]);
   });
 
   it("keeps the local change's pending comment through a reload", async () => {
@@ -270,7 +273,7 @@ describe("a strip with a GitHub PR and a local change, relaunched", () => {
   it("keeps the local change through a GitHub account switch", async () => {
     const w = await boot(saved({ drafts: { [DRAFT_KEY]: PENDING } }));
     uninstall = w.uninstall;
-    await w.api.setAccountRevision("rev-a");
+    await w.hosts.setAccountRevision("rev-a");
     // Each PR's review as the window read it: the GitHub PR's under the account's revision.
     const local = w.reviewQuery(localRef);
     const github = w.reviewQuery(githubRef, "rev-a");
@@ -279,7 +282,7 @@ describe("a strip with a GitHub PR and a local change, relaunched", () => {
 
     // The GitHub account changes: what the PRs it served read as the old account goes; the
     // local change was served by none, so its answers, its draft and its tab stay.
-    await w.api.setAccountRevision("rev-b");
+    await w.hosts.setAccountRevision("rev-b");
     await w.queries.handleAccountRevisionChange();
 
     expect(w.queryClient.getQueryData(local.queryKey)).toBeDefined();

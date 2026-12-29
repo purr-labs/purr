@@ -12,7 +12,7 @@ import type {
 
 import { QueryClient } from "@tanstack/react-query";
 import { queryClient } from "../queryClient.ts";
-import { authKey } from "../queries/keys.ts";
+
 import {
   emptyChurn,
   fixtureRef,
@@ -29,6 +29,7 @@ import type { SessionWithRanges } from "../lib/scope.ts";
 import { useUi } from "../store.ts";
 import { RowRevsContext } from "../lib/rowRevs.ts";
 import { BlamePanel, HistoryPopoverContent, LineBlame } from "./BlamePanel.tsx";
+import { resetAccountRevisionForTests, seedAuth } from "../test/hosts.ts";
 
 const session = makeSession({
   repo: "octo/purr",
@@ -476,7 +477,8 @@ describe("BlamePanel", () => {
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
-      if (origin !== undefined) client.setQueryData(authKey(), makeAuth({ webOrigin: origin }));
+      if (origin === undefined) resetAccountRevisionForTests();
+      else seedAuth(makeAuth({ webOrigin: origin }));
       const { unmount } = renderWithData(<BlamePanel />, { session: noUrl, client });
       await waitFor(() => expect(screen.getByText("original scaffold")).toBeTruthy());
       expect(
@@ -494,7 +496,7 @@ describe("BlamePanel", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(authKey(), makeAuth({ webOrigin: "https://ghe.example:8443" }));
+    seedAuth(makeAuth({ webOrigin: "https://ghe.example:8443" }));
     renderWithData(<BlamePanel />, { session: noPage, client });
     await waitFor(() => expect(screen.getByText("original scaffold")).toBeTruthy());
     expect(screen.queryByRole("link", { name: "Open before1 on GitHub" })).toBeNull();
@@ -679,7 +681,7 @@ const routedFetchWithClone = (
 ) =>
   vi.fn((url: string, init?: RequestInit) => {
     requests.push(`${init?.method ?? "GET"} ${url}`);
-    if (url.includes("/api/storage/clone")) {
+    if (url.includes("/repos/octo/purr/clone")) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve(clone) });
     }
     if (url.includes("/line-history")) return Promise.resolve(ndjson(linePage(blame)));
@@ -694,7 +696,7 @@ describe("BlamePanel on a shallow clone", () => {
     const { container } = renderWithData(<BlamePanel />, { session });
     await waitFor(() => expect(screen.getByText("add widget core")).toBeTruthy());
     expect(container.querySelector("[data-blame-clone-banner]")).toBeNull();
-    expect(requests.some((request) => request.includes("/api/storage/clone"))).toBe(false);
+    expect(requests.some((request) => request.includes("/repos/octo/purr/clone"))).toBe(false);
   });
 
   it("drops the banner once the LIVE clone route says full, whatever the session snapshot says", async () => {
@@ -797,7 +799,7 @@ describe("BlamePanel on a shallow clone", () => {
       vi.stubGlobal("fetch", routedFetchWithClone(requests, deepeningClone(43)));
       renderWithData(<BlamePanel />, { session: shallowSession });
       const cloneReads = (): number =>
-        requests.filter((request) => request.includes("/api/storage/clone")).length;
+        requests.filter((request) => request.includes("/repos/octo/purr/clone")).length;
       await vi.waitFor(() => expect(cloneReads()).toBe(1));
       // Well past several poll intervals.
       await vi.advanceTimersByTimeAsync(5_000);
@@ -823,7 +825,7 @@ describe("BlamePanel on a shallow clone", () => {
       "fetch",
       vi.fn((url: string) => {
         requests.push(url);
-        if (url.includes("/api/storage/clone")) {
+        if (url.includes("/repos/octo/purr/clone")) {
           const payload = started ? deepeningClone(7) : clonePayload();
           started = true;
           return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
@@ -856,7 +858,9 @@ describe("BlamePanel on a shallow clone", () => {
     fireEvent.click(button);
     await waitFor(() =>
       expect(
-        requests.filter((request) => request === "POST /api/storage/clone/octo/purr/deepen").length,
+        requests.filter(
+          (request) => request === "POST /api/hosts/github.com/repos/octo/purr/clone/deepen",
+        ).length,
       ).toBe(1),
     );
   });
@@ -890,7 +894,9 @@ describe("BlamePanel on a shallow clone", () => {
     const retry = await waitFor(() => screen.getByRole("button", { name: "Retry" }));
     expect(screen.getByText(/Not enough disk space/)).toBeTruthy();
     fireEvent.click(retry);
-    await waitFor(() => expect(requests).toContain("POST /api/storage/clone/octo/purr/deepen"));
+    await waitFor(() =>
+      expect(requests).toContain("POST /api/hosts/github.com/repos/octo/purr/clone/deepen"),
+    );
   });
 
   it("offers the sized download when purr stopped short of one this big", async () => {
@@ -917,7 +923,9 @@ describe("BlamePanel on a shallow clone", () => {
     const button = screen.getByRole("button", { name: /Download full history/ });
     expect(button.textContent).toContain("1.2 GB");
     fireEvent.click(button);
-    await waitFor(() => expect(requests).toContain("POST /api/storage/clone/octo/purr/deepen"));
+    await waitFor(() =>
+      expect(requests).toContain("POST /api/hosts/github.com/repos/octo/purr/clone/deepen"),
+    );
   });
 
   it("says the rest is coming without a number while finishing, and offers Stop", async () => {
@@ -950,7 +958,9 @@ describe("BlamePanel on a shallow clone", () => {
     );
     expect(screen.queryByText(/99%/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-    await waitFor(() => expect(requests).toContain("POST /api/storage/clone/octo/purr/cancel"));
+    await waitFor(() =>
+      expect(requests).toContain("POST /api/hosts/github.com/repos/octo/purr/clone/cancel"),
+    );
   });
 
   it("ends the line's history with `≤ sha` when it reaches a shallow root", async () => {

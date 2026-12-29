@@ -12,7 +12,7 @@ import { cleanup, screen } from "@testing-library/react";
 import type { ArtifactContentPayload, ArtifactSummary } from "@purr/api-types";
 import { ChromeClient } from "../../../../.smoke/cdp.mjs";
 import { openArtifactOf, selectionOf } from "../../lib/artifacts.ts";
-import { authKey } from "../../queries/keys.ts";
+
 import {
   fixtureRef,
   makeArtifact,
@@ -23,6 +23,7 @@ import {
   resetUi,
 } from "../../test/fixtures.tsx";
 import { ArtifactReader } from "./ArtifactReader.tsx";
+import { seedAuth } from "../../test/hosts.ts";
 
 const FP = "SELSELSELSELSELSELSEL1";
 const root = join(dirname(__filename), "..", "..", "..", "..");
@@ -85,7 +86,7 @@ beforeEach(() => {
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(authKey(), makeAuth());
+  seedAuth(makeAuth());
 });
 afterEach(() => {
   cleanup();

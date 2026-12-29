@@ -783,7 +783,7 @@ const useMergeBoxUi = (
   retarget: () => void;
 } => {
   const [own, setOwn] = useState(initialMergeBoxUi);
-  const online = useGithubReachable();
+  const online = useGithubReachable(useUi((state) => state.pr?.host));
   const headMoved = useStatus().data?.headMoved ?? false;
 
   // The arming window: a timer, not a timestamp compared at click time, so the

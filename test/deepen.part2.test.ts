@@ -218,6 +218,50 @@ for (const stop of ["cancel", "stopAll"] as const) {
   });
 }
 
+void test("a clone is in use while its download is being started, and no longer when none starts", async () => {
+  const dir = "/unused";
+  const ended: string[] = [];
+  /** What the next read does; null answers at once. */
+  let gate: PromiseWithResolvers<boolean> | null = null;
+  const deepener = newDeepener({
+    queue: createFetchQueue(),
+    exists: () => true,
+    sizeOf: () => 0,
+    isShallow: () => gate?.promise ?? false,
+    onTransition: (at) => ended.push(at),
+  });
+  const active = (): string[] => [...deepener.activeDirs()];
+
+  // The very first read, which makes the record, throws.
+  gate = Promise.withResolvers<boolean>();
+  const first = deepener.ensure(dir, "o/r");
+  assert.deepEqual(active(), [dir], "from the call on");
+  gate.reject(new Error("first read"));
+  await assert.rejects(first, /first read/);
+  assert.deepEqual(active(), []);
+
+  // A later one throws, while a second start still reads.
+  gate = null;
+  await deepener.state(dir, "o/r");
+  gate = Promise.withResolvers<boolean>();
+  const failing = deepener.ensure(dir, "o/r");
+  await tick();
+  const failed = gate;
+  gate = Promise.withResolvers<boolean>();
+  const complete = deepener.ensure(dir, "o/r");
+  await tick();
+  failed.reject(new Error("a later read"));
+  await assert.rejects(failing, /a later read/);
+  assert.deepEqual(active(), [dir], "the second start still reads");
+
+  // It finds a complete clone: nothing to download.
+  ended.length = 0;
+  gate.resolve(false);
+  assert.equal((await complete).state, "full");
+  assert.deepEqual(active(), []);
+  assert.deepEqual(ended, [dir], "a listing made meanwhile says it is in use, and is dropped");
+});
+
 void test("a step queued when stopAll runs never spawns, and ensure afterwards starts exactly one loop", async (t) => {
   const { dir, repo } = await shallowFixture(t, "deepen-race");
   const spawns: string[] = [];

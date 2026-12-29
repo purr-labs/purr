@@ -12,7 +12,7 @@ import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { ReadScopeProvider } from "../lib/readScope.tsx";
 import { queryClient } from "../queryClient.ts";
 import type { BlockImages } from "../queries/assetUrls.ts";
-import { authKey } from "../queries/keys.ts";
+
 import {
   fixtureRef,
   makeAuth,
@@ -25,6 +25,7 @@ import { CommentBody } from "./DiffPane.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMarkdownImages } from "./MarkdownImages.tsx";
 import { SuggestionBody } from "./SuggestionDiff.tsx";
+import { seedAuth } from "../test/hosts.ts";
 
 const HELD = "https://tracker.example/p.gif";
 const ATTACHMENT = "https://github.com/user-attachments/assets/a";
@@ -72,7 +73,7 @@ const freshClient = (): QueryClient => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(authKey(), makeAuth());
+  seedAuth(makeAuth());
   return client;
 };
 

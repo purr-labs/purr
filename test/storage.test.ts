@@ -10,6 +10,7 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { ClonePayload } from "@purr/api-types";
+import * as fs from "node:fs";
 import {
   mkdirSync,
   writeFileSync,
@@ -71,6 +72,17 @@ import { createSessionManager as createManager, protectedCacheDirs } from "../sr
 import type { GitHubSession } from "../src/review.ts";
 import type { HostOwners } from "../src/prOwners.ts";
 import { withLedger, testOwners } from "./helpers/ledger.ts";
+
+/** A Bun spy: the only one that can stand in for a module namespace's function. */
+interface Spy {
+  mock: { calls: unknown[][] };
+  mockClear: () => void;
+  mockRestore: () => void;
+}
+// The repo carries no Bun type declarations, so its test module is imported by name.
+const bunTest = "bun:test";
+// oxlint-disable-next-line no-unsafe-type-assertion -- Bun's own test module, typed here
+const { spyOn } = (await import(bunTest)) as { spyOn: (object: object, method: string) => Spy };
 
 /** The manager under test, on its own owner registry (a temp state directory, no file locks). */
 const createSessionManager = (
@@ -134,6 +146,13 @@ const makeClone = (cache: string, owner: string, repo: string, fetchHeadAt: Date
 };
 
 const daysAgo = (n: number): Date => new Date(Date.now() - n * 24 * 60 * 60 * 1000);
+
+/** The id the clone in `dir` has now. */
+const idOf = (dir: string): string => {
+  const found = scanCache().repos.find((each) => each.dir === dir);
+  assert.ok(found, `no clone in ${dir}`);
+  return found.id;
+};
 
 /** A fake leftover from a crash mid-eviction: `.evicting-<repo>-<uuid>` with purr bare clone shape. */
 const makeEvictingLeftover = (cache: string, owner: string, repo: string): string => {
@@ -235,6 +254,7 @@ void test("scanCache falls back to the directory's own mtime when neither signal
 /* ----------------------------------------------------------- planEviction */
 
 const entry = (dir: string, owner: string, repo: string, bytes: number, lastUsedAt: number) => ({
+  id: `id of ${dir}`,
   owner,
   repo,
   dir,
@@ -621,7 +641,7 @@ void test("applyPlan with a hand-built plan containing a state-dir path deletes 
   writeFileSync(path, '{"collapsed":[]}');
 
   const plan: Plan = {
-    evict: [{ dir: path, repo: "owner/repo", bytes: 10, reason: "idle" }],
+    evict: [{ id: "state", dir: path, repo: "owner/repo", bytes: 10, reason: "idle" }],
     keep: [],
   };
   const result = applyPlan(plan, new Set());
@@ -647,7 +667,10 @@ void test("applyPlan dry-run reports the plan and touches nothing on disk", (t) 
   const before = readFileSync(join(state, "storage.json"), "utf8");
   const beforeMtime = statSync(dir).mtimeMs;
 
-  const plan: Plan = { evict: [{ dir, repo: "o/idle", bytes: 123, reason: "idle" }], keep: [] };
+  const plan: Plan = {
+    evict: [{ id: idOf(dir), dir, repo: "o/idle", bytes: 123, reason: "idle" }],
+    keep: [],
+  };
   const result = applyPlan(plan, new Set(), { dryRun: true });
 
   assert.deepEqual(result, { evicted: plan.evict, failed: [], freedBytes: 123, dryRun: true });
@@ -658,6 +681,140 @@ void test("applyPlan dry-run reports the plan and touches nothing on disk", (t) 
     before,
     "dry-run never writes lastRun",
   );
+});
+
+void test("applyPlan leaves another clone that took the planned one's place since", (t) => {
+  const { cache } = useTempDirs(t);
+  const [replaced, same] = ["replaced", "same"].map((repo) =>
+    makeClone(cache, "o", repo, daysAgo(40)),
+  );
+  assert.ok(replaced && same);
+  const plan = planEvictionAll(scanCache(), new Set());
+  rmSync(replaced, { recursive: true });
+  makeClone(cache, "o", "replaced", daysAgo(40));
+
+  const result = applyPlan(plan, new Set());
+  assert.deepEqual(
+    [result.evicted, result.failed].map((items) => items.map(({ repo }) => repo)),
+    [["o/same"], ["o/replaced"]],
+  );
+  assert.match(result.failed[0]?.error ?? "", /another clone is there now/);
+  assert.deepEqual([existsSync(replaced), existsSync(same)], [true, false]);
+});
+
+/* -------------------------------------------------------------- clone ids */
+
+void test("a clone keeps its id while it is there, and no two have one", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeClone(cache, "o", "r", daysAgo(5));
+  const { usual, separate } = clonePlaces({ host: "ghe.example", owner: "o", repo: "r" });
+  for (const each of [usual, separate]) makeBareSlot(each);
+  const id = idOf(dir);
+  assert.equal(new Set([id, idOf(usual), idOf(separate)]).size, 3);
+
+  // What git and purr do to a clone in use.
+  mkdirSync(join(dir, "objects", "pack"), { recursive: true });
+  writeFileSync(join(dir, "objects", "pack", "pack-1.pack"), "x");
+  writeFileSync(join(dir, "FETCH_HEAD"), "cafe\n");
+  writeFileSync(join(dir, "config.new"), "[core]\n\tbare = true\n");
+  renameSync(join(dir, "config.new"), join(dir, "config"));
+  utimesSync(dir, daysAgo(1), daysAgo(1));
+  assert.equal(idOf(dir), id);
+  // In another repository's place it is that one's.
+  const moved = join(cache, "repos", "o", "moved");
+  renameSync(dir, moved);
+  assert.notEqual(idOf(moved), id);
+});
+
+void test("a clone's id says nothing of where it is, and fits in a path as it is", (t) => {
+  const { cache } = useTempDirs(t);
+  const id = idOf(makeClone(cache, "some-owner", "some-repo", daysAgo(5)));
+  assert.match(id, /^[\w-]{43}$/);
+  assert.equal(encodeURIComponent(id), id);
+  const read = Buffer.from(id, "base64url").toString("latin1");
+  for (const part of ["some-owner", "some-repo", cache]) {
+    assert.ok(!id.includes(part) && !read.includes(part), part);
+  }
+});
+
+void test("cloneById finds a clone as it is on disk now, and drops the listing it isn't in", async (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeClone(cache, "o", "r", daysAgo(5));
+  const janitor = createStorageJanitorScoped();
+  assert.equal((await janitor.payload()).repos.length, 1);
+  const later = makeClone(cache, "o", "later", daysAgo(5));
+  assert.deepEqual(janitor.cloneById(idOf(later)), {
+    dir: later,
+    clone: { host: "github.com", owner: "o", repo: "later" },
+  });
+  assert.equal((await janitor.payload()).repos.length, 1, "still the listing of a moment ago");
+
+  const id = idOf(dir);
+  rmSync(dir, { recursive: true });
+  assert.equal(janitor.cloneById(id), null);
+  assert.deepEqual(reposOf((await janitor.payload()).repos), ["o/later"]);
+  for (const other of ["", ".", "o/r", dir, later]) assert.equal(janitor.cloneById(other), null);
+  // Neither the reader's own clone nor what is left of a removal is one.
+  const own = tmpDir(t, "purr-own-");
+  symlinkSync(own, dir);
+  const leftover = makeEvictingLeftover(cache, "o", "gone");
+  assert.deepEqual(
+    scanCache().repos.map((each) => each.dir),
+    [later],
+  );
+  assert.ok(existsSync(leftover));
+});
+
+void test("a cleanup asks what is in use before it removes anything, and again for each clone", async (t) => {
+  const { cache } = useTempDirs(t);
+  const dirs = ["a", "b"].map((repo) => makeClone(cache, "o", repo, daysAgo(90)));
+  const leftover = makeEvictingLeftover(cache, "o", "gone");
+  const ids = dirs.map(idOf);
+  const janitor = createStorageJanitorScoped();
+  let fails = true;
+  janitor.addUser({
+    host: "github.com",
+    protectedDirs: () => {
+      if (fails) throw new Error("not known");
+      return new Set([dirs[0]!]);
+    },
+  });
+  await assert.rejects(janitor.cleanUp({ dryRun: false, ids }), /not known/);
+  assert.ok([...dirs, leftover].every((dir) => existsSync(dir)));
+  fails = false;
+  const result = await janitor.cleanUp({ dryRun: false, ids });
+  assert.deepEqual([reposOf(result.evicted), reposOf(result.kept)], [["o/b"], ["o/a"]]);
+  assert.deepEqual(
+    [...dirs, leftover].map((dir) => existsSync(dir)),
+    [true, false, false],
+  );
+});
+
+void test("a cleanup looks through the cache no more often for many ids than for one", async (t) => {
+  const { cache } = useTempDirs(t);
+  const dirs = ["a", "b", "c"].map((repo) => makeClone(cache, "o", repo, daysAgo(90)));
+  const janitor = createStorageJanitorScoped();
+  const stale = Array.from({ length: 50 }, (_, n) => `stale-${n}`);
+
+  // node:test can't replace a module namespace's binding; Bun's spy can, and the named imports
+  // of the modules under test see it.
+  const spies = [spyOn(fs, "readdirSync"), spyOn(fs, "lstatSync")];
+  t.after(() => {
+    for (const spy of spies) spy.mockRestore();
+  });
+  const costOf = async (ids: string[]): Promise<number[]> => {
+    for (const spy of spies) spy.mockClear();
+    const result = await janitor.cleanUp({ dryRun: false, ids });
+    assert.deepEqual(result.evicted, []);
+    return spies.map((spy) => spy.mock.calls.length);
+  };
+  const forOne = await costOf(stale.slice(0, 1));
+  assert.ok(
+    forOne.every((count) => count > 0),
+    "the calls are counted",
+  );
+  assert.deepEqual(await costOf(stale), forOne);
+  assert.ok(dirs.every((dir) => existsSync(dir)));
 });
 
 /* ------------------------------------------------- the precious-file test */
@@ -747,8 +904,8 @@ void test("applyPlan continues past one failing item, evicting the rest and reco
 
   const plan: Plan = {
     evict: [
-      { dir: vanished, repo: "o/vanished", bytes: 50, reason: "idle" },
-      { dir: good, repo: "o/good", bytes: 100, reason: "idle" },
+      { id: "vanished", dir: vanished, repo: "o/vanished", bytes: 50, reason: "idle" },
+      { id: idOf(good), dir: good, repo: "o/good", bytes: 100, reason: "idle" },
     ],
     keep: [],
   };
@@ -792,6 +949,7 @@ void test("applyPlan's rename-then-rm is two phase: a failing rm still leaves th
     },
     now: Date.now,
     assertEvictable,
+    isSameClone: () => true,
     saveLastRun,
     saveLastSweepAt,
   };
@@ -1511,7 +1669,7 @@ void test("a clone that contains another is never deleted; the inner one can be"
   // Even a plan that names it is refused, right before the rename.
   assert.throws(() => assertEvictable(outer, new Set()), /may contain another clone/);
   const named: Plan = {
-    evict: [{ dir: outer, repo: "corp/tools", bytes: 0, reason: "all" }],
+    evict: [{ id: idOf(outer), dir: outer, repo: "corp/tools", bytes: 0, reason: "all" }],
     keep: [],
   };
   assert.deepEqual(reposOf(applyPlan(named, new Set()).failed), ["corp/tools"]);
@@ -1971,7 +2129,7 @@ void test("parseSize parses --max-size's human units", () => {
 });
 
 void test("formatGcReport reads the same whether dry-run or applied, differing only in tense", () => {
-  const evicted = [{ repo: "o/idle", bytes: 100, reason: "idle" }];
+  const evicted = [{ id: "idle", repo: "o/idle", bytes: 100, reason: "idle" }];
   const dry = formatGcReport({ dryRun: true, evicted, kept: [], failed: [], freedBytes: 100 });
   assert.match(dry, /would remove o\/idle/);
   assert.match(dry, /Would free/);
@@ -1987,7 +2145,7 @@ void test("formatGcReport reads the same whether dry-run or applied, differing o
 void test("formatGcReport reports a partial outcome: some evicted, some failed", () => {
   const result = {
     dryRun: false,
-    evicted: [{ repo: "o/idle", bytes: 100, reason: "idle" }],
+    evicted: [{ id: "idle", repo: "o/idle", bytes: 100, reason: "idle" }],
     kept: [],
     failed: [{ repo: "o/busy", error: "EBUSY: resource busy", reason: "apply" as const }],
     freedBytes: 100,

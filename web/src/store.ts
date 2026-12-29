@@ -113,7 +113,8 @@ import { EMPTY_ASK, type AskState } from "./lib/askDrafts.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import type { SideRevs } from "./lib/rowRevs.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
-import { applyBranchRules, makeContiguous } from "./lib/branchGroups.ts";
+import { applyBranchRules, makeContiguous, type ServerOf } from "./lib/branchGroups.ts";
+import { severalHosts } from "./lib/hostRevisions.ts";
 import { applyTitleRules } from "./lib/titleGroups.ts";
 import {
   activatePanel,
@@ -741,7 +742,7 @@ export interface UiState extends PrSnapshot {
   /**
    * Whether the top-level route is final. False only during boot, and only when
    * an active tab was RESTORED from the saved session: `purr <pr>` outranks it,
-   * and that answer arrives asynchronously from `GET /api/boot`. Until then `pr`
+   * and that answer arrives asynchronously from `GET /api/launch`. Until then `pr`
    * is provisional, so no PR-scoped query may fire against it — see
    * `useRoutedPr` in queries.ts.
    */
@@ -749,7 +750,7 @@ export interface UiState extends PrSnapshot {
   /**
    * The boot location hash whose legacy `owner/repo/number` link the server is reading
    * (`routeToHash` in App.tsx), null when none is: until it is answered, nothing else routes
-   * (the boot answer, a restored tab, the hash's own sync).
+   * (the launch, a restored tab, the hash's own sync).
    */
   pendingLink: string | null;
   /** Inactive tabs' UI state, keyed by locator. */
@@ -1176,7 +1177,7 @@ const snapshotForNewTab = (key: string): PrSnapshot => {
  * legacy `owner/repo/number` link is the one the server reads first
  * (`unresolvedLinkedPr`), opened once it answers; otherwise the saved active
  * tab is restored. `purr <pr>`'s pre-opened PR is NOT known
- * yet (it arrives from `GET /api/boot`) — see `restoredActiveTab` below.
+ * yet (it arrives from `GET /api/launch`) — see `restoredActiveTab` below.
  */
 
 // The strip is THIS instance's own (see `SessionUiState`), so two purr windows
@@ -1291,7 +1292,7 @@ export const useUi = create<UiState>(() => ({
   commitBlobPanelId: null,
   commitActiveSurface: "diff",
   lastReviewRef: initialPr,
-  // A restored active tab is PROVISIONAL until `GET /api/boot` says whether
+  // A restored active tab is PROVISIONAL until `GET /api/launch` says whether
   // `purr <pr>` named a different PR (see `usePrRoute`). Every PR-scoped query
   // waits for this, or the restored tab's session — and its cold clone, a
   // synchronous git call on the server — would start for a PR the CLI is about
@@ -1431,6 +1432,13 @@ const stashActive = (state: UiState): Record<string, PrSnapshot> =>
   state.pr ? { ...state.stash, [state.pr.locator]: snapshotOf(state) } : { ...state.stash };
 
 /**
+ * The server each tab is on, for the rules that group tabs: with one, all are on it. A change that
+ * needs no account is on none (""); any other tab that names none doesn't say.
+ */
+const serverOfTab = (): ServerOf =>
+  severalHosts() ? (tab) => tab?.host ?? (tab?.needsAccount === false ? "" : null) : () => "";
+
+/**
  * Opens (or re-activates) a PR tab. An already open PR is deduplicated: its
  * tab is activated and its stashed state — scope, file, panels, filter — is
  * restored exactly as it was left. A new PR appends a tab with fresh state.
@@ -1456,6 +1464,7 @@ const runAutoGroupRules = (state: {
   autoGroupByTitle: boolean;
 }): { tabs: readonly PrTab[]; tabGroups: readonly TabGroupRecord[] } => {
   let { tabs, tabGroups } = state;
+  const serverOf = serverOfTab();
   if (state.autoGroupByBranch) {
     const branchRes = applyBranchRules({
       tabs,
@@ -1463,6 +1472,7 @@ const runAutoGroupRules = (state: {
       tabGroups,
       dismissedBranches: state.dismissedBranches,
       autoGroupByBranch: true,
+      serverOf,
     });
     tabs = branchRes.tabs;
     tabGroups = branchRes.tabGroups;
@@ -1474,6 +1484,7 @@ const runAutoGroupRules = (state: {
       tabGroups,
       dismissedTitles: state.dismissedTitles,
       autoGroupByTitle: true,
+      serverOf,
     });
     tabs = titleRes.tabs;
     tabGroups = titleRes.tabGroups;
@@ -2413,6 +2424,7 @@ const needsRefUpdate = (tab: PrTab | null, ref: PrTab): boolean =>
       tab.repoName !== ref.repoName ||
       tab.repoOwner !== ref.repoOwner ||
       tab.number !== ref.number)) ||
+    (ref.host !== undefined && tab.host !== ref.host) ||
     (ref.needsAccount !== undefined && tab.needsAccount !== ref.needsAccount) ||
     (ref.subjectsKey !== undefined && tab.subjectsKey !== ref.subjectsKey) ||
     (ref.webLinks !== undefined && tab.webLinks !== ref.webLinks) ||
@@ -2426,12 +2438,14 @@ const needsRefUpdate = (tab: PrTab | null, ref: PrTab): boolean =>
 const mergeRefFields = (tab: PrTab, ref: PrTab): PrTab => {
   if (!needsRefUpdate(tab, ref)) return tab;
   const details = hasDetails(ref) ? ref : hasDetails(tab) ? tab : null;
+  const host = ref.host ?? tab.host;
   const needsAccount = ref.needsAccount ?? tab.needsAccount;
   const subjectsKey = ref.subjectsKey ?? tab.subjectsKey;
   const webLinks = ref.webLinks ?? tab.webLinks;
   const capabilities = ref.capabilities ?? tab.capabilities;
   const providerName = ref.providerName ?? tab.providerName;
   return {
+    ...(host === undefined ? {} : { host }),
     locator: ref.locator,
     ...(details
       ? {
@@ -3556,15 +3570,17 @@ export interface ConfirmIdentity {
 
 /** The shared answer to "keep this credential source?": true for Keep, false otherwise. */
 export interface PendingConfirmation {
-  /** Whose source the question is about; null for the active identity. */
+  /** Whose source the question is about; null for the active identity of `host`. */
   readonly identity: ConfirmIdentity | null;
+  /** The server the write was refused by; null while none is known. */
+  readonly host: string | null;
   readonly promise: Promise<boolean>;
   readonly settle: (confirmed: boolean) => void;
 }
 
 /**
  * Opens the source confirmation dialog (spec §13) about `identity` (a PR
- * tab's identity, or null for the active one) and resolves with the user's
+ * tab's identity, or null for the active one) of `host` and resolves with the user's
  * answer: true once Keep has confirmed the source on the server, false for
  * Choose another, a close, or an account change. Concurrent writes about the
  * same identity share the one pending promise, so one dialog answers them
@@ -3580,19 +3596,22 @@ export interface PendingConfirmation {
  * their own `onError` would duplicate the same dialog wiring in each.
  */
 export const awaitIdentityConfirmation = async (
-  identity: ConfirmIdentity | null = null,
+  identity: ConfirmIdentity | null,
+  host: string | null,
 ): Promise<boolean> => {
   const pending = useUi.getState().pendingConfirmation;
   if (pending !== null) {
-    if (pending.identity?.identityKey === identity?.identityKey) return pending.promise;
+    if (pending.host === host && pending.identity?.identityKey === identity?.identityKey) {
+      return pending.promise;
+    }
     await pending.promise;
-    return awaitIdentityConfirmation(identity);
+    return awaitIdentityConfirmation(identity, host);
   }
   let settle!: (confirmed: boolean) => void;
   const promise = new Promise<boolean>((resolve) => {
     settle = resolve;
   });
-  useUi.setState({ pendingConfirmation: { identity, promise, settle } });
+  useUi.setState({ pendingConfirmation: { identity, host, promise, settle } });
   return promise;
 };
 

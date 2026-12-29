@@ -30,6 +30,8 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   ...overrides,
 });
 
+const yours = (you: string[]) => [{ host: "github.com", you }];
+
 describe("sortRows", () => {
   it("sorts by updatedAt, ascending or descending", () => {
     const rows = [
@@ -117,11 +119,15 @@ describe("sortRows", () => {
     // Row 2 ranks first (yours) under the default desc. Rows 1 and 3 tie on
     // side ("author") and break by updatedAt most-recent-first: row 3
     // (08-05) before row 1 (08-01).
-    expect(sortRows(rows, "court", "desc", ["viewer"]).map((r) => r.number)).toEqual([2, 3, 1]);
+    expect(sortRows(rows, "court", "desc", yours(["viewer"])).map((r) => r.number)).toEqual([
+      2, 3, 1,
+    ]);
     // asc is the mirror image: nobody's-then-reviewers'-then-author's court
     // leads, "yours" sorts LAST — never above nobody's just because it's
     // "asc". Ties break oldest-first instead.
-    expect(sortRows(rows, "court", "asc", ["viewer"]).map((r) => r.number)).toEqual([1, 3, 2]);
+    expect(sortRows(rows, "court", "asc", yours(["viewer"])).map((r) => r.number)).toEqual([
+      1, 3, 2,
+    ]);
   });
 
   it("court: a request to the second identity ranks with yours", () => {
@@ -139,8 +145,10 @@ describe("sortRows", () => {
         updatedAt: "2026-08-01T00:00:00Z",
       }),
     ];
-    expect(sortRows(rows, "court", "desc", ["octo", "hubot"]).map((r) => r.number)).toEqual([2, 1]);
-    expect(sortRows(rows, "court", "desc", ["octo"]).map((r) => r.number)).toEqual([1, 2]);
+    expect(sortRows(rows, "court", "desc", yours(["octo", "hubot"])).map((r) => r.number)).toEqual([
+      2, 1,
+    ]);
+    expect(sortRows(rows, "court", "desc", yours(["octo"])).map((r) => r.number)).toEqual([1, 2]);
   });
 
   it("court ties break by updatedAt, most-recent-first under desc, oldest-first under asc", () => {
@@ -150,8 +158,8 @@ describe("sortRows", () => {
     ];
     // Both land on the same side ("author", R11 — no reviewers requested) for
     // this viewer, so this is purely the tie-break, exercised both ways.
-    expect(sortRows(rows, "court", "asc", ["nobody"]).map((r) => r.number)).toEqual([1, 2]);
-    expect(sortRows(rows, "court", "desc", ["nobody"]).map((r) => r.number)).toEqual([2, 1]);
+    expect(sortRows(rows, "court", "asc", yours(["nobody"])).map((r) => r.number)).toEqual([1, 2]);
+    expect(sortRows(rows, "court", "desc", yours(["nobody"])).map((r) => r.number)).toEqual([2, 1]);
   });
   it("size sorts largest-first under desc, smallest-first under asc, and keeps unknown last in both", () => {
     const rows = [

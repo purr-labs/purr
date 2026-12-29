@@ -11,7 +11,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import type { AuthPayload, SessionPayload } from "@purr/api-types";
+import type { AuthPayload, HistoryPolicy, LaunchPayload, SessionPayload } from "@purr/api-types";
 import { LucideProvider } from "lucide-react";
 import { css } from "styled-system/css";
 import { Button, Text } from "@/ui";
@@ -42,7 +42,6 @@ import {
   isTransientError,
   DiscardedResponseError,
   isSnapshotChangedError,
-  onAccountRevisionChange,
 } from "./api.ts";
 import { queryClient } from "./queryClient.ts";
 import {
@@ -79,9 +78,12 @@ import { ActivePrActingContext } from "./queries/acting.ts";
 import {
   servedByAnotherIdentity,
   useSignedOutRequirement,
+  useSignInAuth,
   useSignInScreen,
 } from "./queries/auth.ts";
-import { useAccountRevision } from "./queries/account.ts";
+import { onAccountRevisionChange } from "./lib/hostRevisions.ts";
+import { useHostRevision } from "./queries/account.ts";
+import { AccountsContext } from "./queries/hosts.ts";
 import { IdentityWriteQuestion } from "./components/IdentityWriteQuestion.tsx";
 import { OpenAsChoices, offersOpenAs, TabIdentityNotice } from "./components/TabIdentityNotice.tsx";
 import {
@@ -133,8 +135,8 @@ import {
   cachedSession,
   closeTab as closeTabCache,
   prKey,
-  useAuth,
-  useBoot as useBootQuery,
+  LAUNCH_TIMEOUT_MS,
+  useLaunch,
   useClone,
   useReview,
   handleAccountRevisionChange,
@@ -232,7 +234,7 @@ const openLinkedPr = (ref: PrTab, link: HashLocation): void => {
  * (the tab loads like any whose session builds, and takes the PR's details from it).
  *
  * A legacy `owner/repo/number` link is the one thing only the server can name. At boot it is
- * read behind the splash, as the boot answer is: the route is unsettled until it answers, and
+ * read behind the splash, as the launch is: the route is unsettled until it answers, and
  * the reader has nothing to act on meanwhile. Later it is read with the screen left as it is,
  * and its answer applies only while the location still holds the link as asked: a navigation
  * meanwhile rewrites the location (`useHashSync`), or fires a newer route, and drops it. One that
@@ -335,16 +337,15 @@ const useHashRoute = (): void => {
  * lane, and the view below already offers Try again. The retry set is keyed per
  * PR, so a different tab hitting the same download still gets its own.
  */
-const useCloneBusyRetry = (): void => {
+export const useCloneBusyRetry = (): void => {
   const pr = useUi((state) => state.pr);
   const session = useSession();
   const busy = session.data === undefined && isCloneBusyError(session.error);
-  // A tab known by its locator alone learns its repo from the refusal itself.
-  const busyRepo =
-    session.error instanceof ApiError && typeof session.error.payload.repo === "string"
-      ? session.error.payload.repo
-      : null;
-  const clone = useClone(pr?.repoPath ?? busyRepo, busy);
+  // A tab known by its locator alone learns its repo, and whose it is, from the refusal itself.
+  const refused = session.error instanceof ApiError ? session.error.payload : {};
+  const busyRepo = typeof refused.repo === "string" ? refused.repo : null;
+  const busyHost = typeof refused.host === "string" ? refused.host : undefined;
+  const clone = useClone(pr?.host ?? busyHost, pr?.repoPath ?? busyRepo, busy);
   const done =
     clone.data !== undefined && !(clone.data.state === "deepening" && clone.data.finishing);
   const retried = useRef(new Set<string>());
@@ -443,100 +444,106 @@ export const useSessionErrorEscape = (): void => {
 };
 
 /**
- * Resolves the top-level route when the URL carries no `pr`: asks the server
- * which PR it pre-opened at launch (the no-arg fast path). Applied once, so
- * navigating back to the landing later never re-opens it. Returns true once
- * the route is settled (a PR is open, or the landing should show).
+ * Whether an answer leaves open what the window shows: what purr was started on, or, with nothing
+ * to open, whether to ask for a sign-in, which no server says before it has started.
+ */
+const isUndecided = ({ launch, hosts }: LaunchPayload): boolean =>
+  launch.kind === "pending" ||
+  (launch.kind !== "open" && hosts.every(({ state }) => state.phase === "loading"));
+
+/** What the route takes of the launch. */
+const routeOf = (answer: LaunchPayload) => ({
+  launch: answer.launch,
+  undecided: isUndecided(answer),
+});
+
+const historyPolicyOf = ({ historyPolicy }: LaunchPayload): HistoryPolicy => historyPolicy;
+
+/**
+ * Resolves the top-level route when the URL carries no `pr`: the server says what purr was started
+ * on (`LaunchPayload.launch`), at once or as it learns it. Applied once, so navigating back to the
+ * landing later never re-opens it. Returns true once the route is settled (a PR is open, or the
+ * landing should show).
  *
  * A RESTORED active tab (see `restoredActiveTab`) does not settle this: `purr
  * <pr>` naming a PR on the command line is a fresh, explicit instruction and
- * outranks where the last session left off, so the boot query still runs and
- * that PR still becomes active — with every other restored tab left open
- * beside it. An explicit `#pr=` in the URL is different: that IS the user's
- * destination, and it settles the route outright without a boot query.
+ * outranks where the last session left off, so that PR still becomes active — with every other
+ * restored tab left open beside it. An explicit `#pr=` in the URL is different: that IS the user's
+ * destination, and it settles the route outright, whatever purr was started on.
  */
 const usePrRoute = (): boolean => {
   const pr = useUi((state) => state.pr);
   // A boot link the server is reading (`routeToHash`) is the route's one owner while it is:
-  // nothing here applies the boot answer, a restored tab or the landing until it is answered.
+  // nothing here applies the launch, a restored tab or the landing until it is answered.
   const linkPending = useUi((state) => state.pendingLink !== null);
-  // A boot link is an explicit destination, like any `#pr=`: the boot query is never asked.
+  // Every answer goes on saying what purr was started on, so what came of it is applied once. A
+  // boot link is an explicit destination, like any `#pr=`: the launch is never applied.
   const applied = useRef(unresolvedLinkedPr !== null);
-  // The fast path is only for the initial route. Once a PR is (or has been)
+  // The launch is only for the initial route. Once a PR is (or has been)
   // open — a deep link, or any tab — the question is answered: closing the
-  // last tab must land on the landing, not re-trigger the boot query and
-  // reopen the pre-opened PR. A tab restored from the saved session is the one
-  // exception, until the boot answer arrives below.
+  // last tab must land on the landing, not reopen the PR purr was started on.
+  // A tab restored from the saved session is the one exception, until it is
+  // known below what purr was started on.
   if (pr !== null && !restoredActiveTab) applied.current = true;
-  const boot = useBootQuery(!applied.current && !linkPending);
-  const initialPr = boot.data?.initialPr ?? null;
-  const isSignedIn = boot.data?.state === "signed-in";
-  const launchError = boot.data?.launchError ?? null;
-  const launchErrorHandled = useRef(false);
+  const { data, isError } = useLaunch(routeOf);
+  const launch = data?.launch;
+  const [timedOut, setTimedOut] = useState(false);
+  const waiting = data === undefined ? !isError : data.undecided;
+  // Nobody will say it in time: there was no answer, or the server it is on could not start.
+  const unanswered = waiting ? timedOut : launch === undefined || launch.kind === "host-failed";
 
+  // The splash waits no longer than this, however far the server is.
   useEffect(() => {
-    if (launchError && !launchErrorHandled.current && !linkPending) {
-      launchErrorHandled.current = true;
-      if (!applied.current) {
-        toast(`Could not open ${launchError.target}: ${launchError.message}`);
-      }
-    }
-  }, [launchError, linkPending]);
+    if (!waiting || linkPending || applied.current) return undefined;
+    const timer = setTimeout(() => setTimedOut(true), LAUNCH_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [waiting, linkPending]);
 
-  // A boot link still being read is not settled, whatever the boot query holds: the hash
+  // A boot link still being read is not settled, whatever the launch says: the hash
   // keeps naming the link (its `commit=` included) until the PR it names opens. Once settled,
-  // the route stays settled: a later link is read with the view in place. A boot answer naming
+  // the route stays settled: a later link is read with the view in place. A launch on
   // the PR already active settles it at once: applying it (the effect below) can leave every
-  // value this hook reads unchanged, so no later render need come to see `applied`. An answer
-  // naming another PR, signed in or out, waits for the render `openPr` brings by changing `pr`,
+  // value this hook reads unchanged, so no later render need come to see `applied`. One on
+  // another PR, signed in or out, waits for the render `openPr` brings by changing `pr`,
   // keeping the splash until then: settling sooner would mount the landing or the sign-in screen
-  // (no PR yet) for a commit, and a signed-out answer can name a local change, which needs no
+  // (no PR yet) for a commit, and a launch can open a local change, which needs no
   // account.
   const everSettled = useRef(false);
   if (
     !linkPending &&
     (applied.current ||
-      boot.isError ||
-      (boot.data !== undefined &&
-        (initialPr === null || launchError !== null || initialPr.locator === pr?.locator)))
+      unanswered ||
+      (!waiting && (launch?.kind !== "open" || launch.ref.locator === pr?.locator)))
   ) {
     everSettled.current = true;
   }
   const settled = everSettled.current;
   useEffect(() => {
-    if (applied.current || linkPending || boot.data === undefined) return;
-    if (initialPr) {
-      applied.current = true;
-      openPr(initialPr);
-    } else if (launchError) {
-      applied.current = true;
-    } else if (isSignedIn) {
-      applied.current = true;
-    }
-  }, [boot.data, initialPr, isSignedIn, launchError, linkPending]);
-  // A boot that fails or times out (see `BOOT_TIMEOUT_MS`) must not wedge the
-  // app: the route settles as "no CLI PR" and whatever was restored stands. Said
-  // out loud, because silently ignoring the launch argument would otherwise look
-  // like purr had forgotten it.
-  useEffect(() => {
-    if (applied.current || linkPending || !boot.isError) return;
+    if (applied.current || linkPending || (waiting && !unanswered)) return;
+    // Not applied yet: once an account can act, the same launch goes on to open its PR.
+    if (launch?.kind === "sign-in") return;
     applied.current = true;
-    toast("Could not ask purr which PR it opened — showing your saved tabs.");
-  }, [boot.isError, linkPending]);
+    if (unanswered) {
+      // Said out loud, because silently ignoring the launch argument would otherwise look
+      // like purr had forgotten it. Whatever was restored stands.
+      toast("Could not ask purr which PR it opened — showing your saved tabs.");
+    } else if (launch?.kind === "open") {
+      openPr(launch.ref);
+    } else if (launch?.kind === "failed") {
+      toast(`Could not open ${launch.target}: ${launch.message}`);
+    }
+    // `none`, and `add-server`, which no launch comes to yet: there is nothing to open.
+  }, [launch, waiting, unanswered, linkPending]);
   // Publishing it to the store is what actually gates the PR-scoped queries
-  // (`useRoutedPr` in queries.ts). A restored tab is provisional until the boot
-  // answer lands, and until then its session — a synchronous git clone on the
-  // server, for a repo `purr <pr>` may be about to override — must not be
-  // requested.
+  // (`useRoutedPr` in queries.ts). A restored tab is provisional until it is
+  // known what purr was started on, and until then its session — a synchronous
+  // git clone on the server, for a repo `purr <pr>` may be about to override —
+  // must not be requested.
   useEffect(() => {
     if (settled) useUi.setState({ routeSettled: true });
   }, [settled]);
-  // Settled once the route was answered (a deep link, the boot answer applied,
-  // or a closed last tab landing here), the boot answer is in and names no PR or
-  // the one already active, or the boot call failed and whatever is restored is
-  // all there is to show.
-  // While the boot query is still deciding, nothing renders — so neither the
-  // landing nor a restored tab flashes before the fast path gets its say.
+  // While it isn't known yet, nothing renders — so neither the landing nor a
+  // restored tab flashes before the fast path gets its say.
   //
   // Deliberately NOT `|| pr !== null`: that reported a restored tab as settled
   // immediately, which is exactly the premature-session bug above.
@@ -1447,7 +1454,7 @@ export const SessionLoadingView = ({ pr }: { pr: PrTab }): ReactNode => {
   // feature (or one with no background downloads wired in) reports no policy at
   // all, and it really does clone the whole repository here — promising it
   // "fetches only this PR's commits" would be describing a different program.
-  const policy = useBootQuery(true).data?.historyPolicy;
+  const policy = useLaunch(historyPolicyOf).data;
   const shallowFirst = policy !== undefined && policy !== "eager";
   return (
     <main data-pr-loading="" className={prLoadingClass} aria-busy="true">
@@ -1472,13 +1479,17 @@ export const SessionLoadingView = ({ pr }: { pr: PrTab }): ReactNode => {
 const DefaultSignInNotice = ({ auth }: { auth: AuthPayload }): ReactNode => {
   const login = auth.identities?.find((identity) => identity.status === "needs-sign-in")?.login;
   const acting = useContext(ActivePrActingContext)?.acting;
-  const serving = servedByAnotherIdentity(acting, useAccountRevision()) ? acting?.login : null;
+  const serving = servedByAnotherIdentity(acting, useHostRevision(auth.host))
+    ? acting?.login
+    : null;
+  const several = (useContext(AccountsContext)?.hosts.length ?? 0) > 1;
+  const on = several ? ` on ${auth.host}` : "";
   return (
     <div role="status" className={identityBannerClass} data-default-sign-in="">
       <Text as="span" size="caption">
         {login === undefined
-          ? "purr's default account is signed out."
-          : `purr's default account @${login} is signed out.`}
+          ? `purr's default account${on} is signed out.`
+          : `purr's default account @${login}${on} is signed out.`}
         {serving == null ? "" : ` This tab keeps working as @${serving}.`}
       </Text>
       <div className={identityBannerActionsClass}>
@@ -1512,7 +1523,7 @@ export const App = (): ReactNode => (
 
 const AppView = (): ReactNode => {
   useEffect(() => {
-    const offAccount = onAccountRevisionChange(() => handleAccountRevisionChange());
+    const offAccount = onAccountRevisionChange((host) => handleAccountRevisionChange(host));
     const offTabClose = onTabClose((closedPr) => closeTabCache(prKey(closedPr)));
     return () => {
       offAccount();
@@ -1534,12 +1545,12 @@ const AppView = (): ReactNode => {
   useEffect(() => {
     if (sessionRef) adoptPrDetails(sessionRef);
   }, [sessionRef]);
-  const authQuery = useAuth();
+  const auth = useSignInAuth();
   // The default account's sign-out replaces the view only when no other identity serves it.
-  const signInScreen = useSignInScreen(authQuery.data, session.error);
+  const signInScreen = useSignInScreen(auth, session.error);
   // The notice stands on the screen's own requirement: no sign-in asked of a change that needs
   // none, nor of one still opening.
-  const signedOutRequirement = useSignedOutRequirement(authQuery.data);
+  const signedOutRequirement = useSignedOutRequirement(auth);
   const sidebarRef = useRef<HTMLElement | null>(null);
   const viewport = useViewportWidth();
   // Budgeted before the pane so the two can't chase each other: the sidebar
@@ -1618,7 +1629,7 @@ const AppView = (): ReactNode => {
   }, [pr]);
 
   // Unsettled with no PR is the one true "nothing to show yet" state (the
-  // boot query racing a restored tab, see `usePrRoute`'s own doc) — every
+  // launch racing a restored tab, see `usePrRoute`'s own doc) — every
   // OTHER combination renders one of the four branches below, always
   // wrapped in the SAME shared chrome (`Toolbar`, `SessionTelemetry`, `Toast`, `BusyAnnouncer`,
   // `Help`, `SettingsModal`, the finder dialog) so none of the four can
@@ -1638,7 +1649,7 @@ const AppView = (): ReactNode => {
   const openAsShown = errorView && offersOpenAs(session.error);
 
   const content: ReactNode = signInScreen ? (
-    <SignIn />
+    <SignIn host={auth?.host} />
   ) : activeCommit !== null ? (
     <CommitViewer
       key={`${activeCommit.tab}:${activeCommit.repoPath}@${activeCommit.oid}^${activeCommit.parent ?? ""}`}
@@ -1764,8 +1775,8 @@ const AppView = (): ReactNode => {
       <Toolbar />
       <IdentityConfirmBanner />
       {!signInScreen &&
-        authQuery.data?.state === "signed-out" &&
-        signedOutRequirement === "needs-account" && <DefaultSignInNotice auth={authQuery.data} />}
+        auth?.state === "signed-out" &&
+        signedOutRequirement === "needs-account" && <DefaultSignInNotice auth={auth} />}
       <TabIdentityNotice openAsShown={openAsShown} />
       {!signInScreen && <DemoTour />}
       <SessionTelemetry />

@@ -6,7 +6,7 @@ import { ArtifactsUnavailableError } from "./artifacts/errors.ts";
 import { ARTIFACT_PAGE_SIZE } from "./artifacts/load.ts";
 import { createConnectivity, type Connectivity } from "./connectivity.ts";
 import { createGitHubBudget, type RateLimitReport } from "./githubBudget.ts";
-import { createCache, createDisposerScope, type DisposerScope } from "./cache.ts";
+import { createCache, createDisposerScope, DisposedError, type DisposerScope } from "./cache.ts";
 import {
   createAccount,
   AccountChangedError,
@@ -102,7 +102,7 @@ import {
   resolveBrowseStackReadiness,
   type StackLayerMergeFacts,
 } from "./readyToMerge.ts";
-import { defaultGitRunner } from "./git.ts";
+import { defaultGitRunner, gitOrNullUntil } from "./git.ts";
 import { legacyKey, legacyKeyAsGiven, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
 import { rebaseGitHubStack } from "./providers/github/stackRebase.ts";
 import { narrowProviderData } from "./providers/narrow.ts";
@@ -114,6 +114,7 @@ import {
   findPullRequest,
   resolveQualifiedHeadRef,
   defaultSshHostOf,
+  sshHostOfUntil,
 } from "./repoResolve.ts";
 import {
   PR_QUERY,
@@ -2049,6 +2050,8 @@ export type ConditionalResult<T> =
 
 /** The longest answer about another pull request, or a page of its files, that is read. */
 const MAX_PULL_READ_BYTES = 10 * 1024 * 1024;
+/** How long the git and ssh that read the remotes of purr's directory may take together. */
+export const REMOTES_LIMIT_MS = 10_000;
 
 export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   const connectivity = clientOptions.connectivity;
@@ -2078,6 +2081,57 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     { account, scope: clientOptions.scope },
     () => "",
   );
+  const baseRepoCache = createCache<string, { owner: string; repo: string } | null>(
+    {
+      name: "baseRepoHere",
+      invalidation: { on: "never", why: "the remotes of the directory purr was started in" },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1,
+    },
+    { scope: clientOptions.scope },
+    () => "",
+  );
+  /** The repository the last read of the remotes that did not fail found. */
+  let lastRemoteRepo: string | null = null;
+  /** Ends the children that read the remotes, with the client. */
+  const ending = new AbortController();
+  clientOptions.scope.add(() => ending.abort(new DisposedError()));
+  /**
+   * The base repository of the directory purr runs in, as its remotes spell it, on this host.
+   * Whoever asks shares one read, and what it found, until GitHub says it knows no such repository
+   * (`forgetBaseRepo`); one that found none, or failed, is repeated.
+   */
+  const baseRepoHere = async (): Promise<{ owner: string; repo: string } | null> => {
+    const { value } = await baseRepoCache.get("", async () => {
+      const late = new AbortController();
+      const timer = setTimeout(
+        () => late.abort(new Error("reading this directory's git remotes took too long")),
+        REMOTES_LIMIT_MS,
+      );
+      const signal = AbortSignal.any([ending.signal, late.signal]);
+      try {
+        const found = await resolveBaseRepo(
+          {
+            git: { tryRun: (args) => gitOrNullUntil(signal, args) },
+            env: process.env,
+            host: account.host().host,
+            sshHostOf: sshHostOfUntil(signal),
+          },
+          process.cwd(),
+        );
+        lastRemoteRepo = found === null ? null : `${found.owner}/${found.repo}`;
+        return { kind: found === null ? "failure" : "ok", value: found };
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    return value;
+  };
+  /** Has the remotes read again when next asked for: `read` is a repository GitHub doesn't know. */
+  const forgetBaseRepo = (read: { owner: string; repo: string }): void => {
+    if (baseRepoCache.peek("")?.value === read) baseRepoCache.delete("");
+  };
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight search deduplication
   const inflightSearches = new WeakMap<
     ProviderCapabilities,
@@ -2494,31 +2548,31 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         if (!account.isCurrent(curLease)) {
           throw new AccountChangedError();
         }
-        const resolved = await resolveBaseRepo(
-          {
-            git: defaultGitRunner,
-            env: process.env,
-            host: account.host().host,
-            sshHostOf: defaultSshHostOf,
-          },
-          process.cwd(),
-        );
+        const resolved = await baseRepoHere();
         if (!resolved) {
           throw new Error("unable to determine current repository");
         }
-        const res = await graphql<{ repository?: { nameWithOwner?: string } | null }>(
-          curLease,
-          CANONICAL_REPO_QUERY,
-          { owner: resolved.owner, name: resolved.repo },
-        );
-        if (!account.isCurrent(curLease)) {
-          throw new AccountChangedError();
+        try {
+          const res = await graphql<{ repository?: { nameWithOwner?: string } | null }>(
+            curLease,
+            CANONICAL_REPO_QUERY,
+            { owner: resolved.owner, name: resolved.repo },
+          );
+          if (!account.isCurrent(curLease)) {
+            throw new AccountChangedError();
+          }
+          const nameWithOwner = res.data?.repository?.nameWithOwner;
+          if (!nameWithOwner) {
+            throw new SubjectNotFoundError(
+              `Repository ${resolved.owner}/${resolved.repo} not found`,
+            );
+          }
+          return { kind: "ok", value: nameWithOwner };
+        } catch (error) {
+          // The clone's remotes may be corrected meanwhile.
+          if (isNotFoundOrInaccessible(error)) forgetBaseRepo(resolved);
+          throw error;
         }
-        const nameWithOwner = res.data?.repository?.nameWithOwner;
-        if (!nameWithOwner) {
-          throw new Error(`Repository ${resolved.owner}/${resolved.repo} not found`);
-        }
-        return { kind: "ok", value: nameWithOwner };
       });
       return ans.value;
     };
@@ -2530,6 +2584,25 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
     const currentRepoOrNull = async (): Promise<string | null> => {
       return currentRepo().catch(() => null);
+    };
+
+    /** Reads the clone's remotes, for `remoteRepo`: rejects when they can't be read. */
+    const readRemoteRepo = async (): Promise<string | null> => {
+      await baseRepoHere();
+      return lastRemoteRepo;
+    };
+
+    /**
+     * `currentRepoOrNull` from the clone's remotes alone, as they were last read, asking nothing:
+     * a repository renamed since has its former name here, and one GitHub doesn't know is named
+     * all the same. Null until they are read, and when they name none.
+     */
+    const remoteRepo = (): string | null => lastRemoteRepo;
+
+    /** What `currentRepo` answered, or null when it hasn't: it is not asked. */
+    const knownRepo = (): string | null => {
+      const answer = repoCache.peek("");
+      return answer?.kind === "ok" ? answer.value : null;
     };
 
     /**
@@ -7208,6 +7281,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         resolvePrLocation(lease, pullRequestId),
       currentRepo,
       currentRepoOrNull,
+      readRemoteRepo,
+      remoteRepo,
+      knownRepo,
       getViewerLogin,
       routingRead,
       repoPermission,

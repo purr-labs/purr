@@ -24,7 +24,7 @@ const execFileAsync = promisify(execFile);
 export type SshRunner = (
   file: string,
   args: string[],
-  options?: { maxBuffer?: number },
+  options?: { maxBuffer?: number; signal?: AbortSignal },
 ) => Promise<{ stdout: string; stderr: string }>;
 
 export interface RepoResolver {
@@ -110,6 +110,23 @@ export const defaultSshHostOf = async (alias: string): Promise<string> => {
     return alias;
   }
 };
+
+/**
+ * `defaultSshHostOf`, its ssh ended when `signal` aborts: it then rejects with the signal's
+ * reason, so that no alias is taken for a server's name.
+ */
+export const sshHostOfUntil =
+  (signal: AbortSignal) =>
+  async (alias: string): Promise<string> => {
+    try {
+      return await resolveSshAlias(alias, (file, args, options) =>
+        execFileAsync(file, args, { ...options, signal }),
+      );
+    } catch {
+      signal.throwIfAborted();
+      return alias;
+    }
+  };
 
 /** The schemes git itself fetches with. What a remote helper makes of any other is not known. */
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: git's own URL schemes
@@ -259,7 +276,7 @@ export class ForeignHostError extends Error {
 }
 
 export interface ResolveBaseRepoDeps {
-  git: GitRunner;
+  git: Pick<GitRunner, "tryRun">;
   env: NodeJS.ProcessEnv;
   host: string;
   sshHostOf: (alias: string) => Promise<string>;

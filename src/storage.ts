@@ -20,7 +20,7 @@ import {
   existsSync,
 } from "node:fs";
 import type { Dirent } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join, dirname, basename, relative } from "node:path";
 
 import type {
@@ -243,13 +243,43 @@ export const saveLastSweepAt = (lastSweepAt: string): void => {
 
 /* ------------------------------------------------------------- inventory */
 
+/** What tells a file or directory from another that had, or gets, its name. Null: there is none. */
+const markOf = (path: string): string | null => {
+  try {
+    const { ino, birthtimeNs } = lstatSync(path, { bigint: true });
+    return `${ino}:${birthtimeNs}`;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The id of the clone in `dir`, by which a reader's choice of it is known again. It stays the same
+ * for as long as that clone is there, and another clone put in its place has another: a removed
+ * directory's inode is given out again, so its time of creation counts too, and `objects`, which
+ * git makes once, tells a clone made anew in the same directory. It is a digest, so it can't be
+ * read as a path, and it must never be made into one: it is only looked for among the clones that
+ * are on disk now. Null when nothing is there.
+ */
+const folderId = (dir: string): string | null => {
+  const own = markOf(dir);
+  if (own === null) return null;
+  return createHash("sha256")
+    .update(JSON.stringify([relative(cacheDir(), dir), own, markOf(join(dir, "objects"))]))
+    .digest("base64url");
+};
+
 /** One bare clone in the cache. */
 export interface RepoEntry {
+  /** `folderId`. Two clones can have one name; no two have one id. */
+  id: string;
   owner: string;
   repo: string;
   /** The server it is a clone of; absent for github.com. */
   host?: string;
   dir: string;
+  /** `StorageRepoStatus.place`: there exactly when another clone here has the same name. */
+  place?: string;
   /** Without the bytes of a clone nested in it, which are that clone's own. */
   bytes: number;
   /** Another clone may be inside it (`containsOtherClone`), so it cannot be evicted. */
@@ -377,6 +407,22 @@ const isLeftover = ({ dir, id }: ClonePlace): boolean =>
 /** A directory inside such a leftover, which goes with it. */
 const isInsideLeftover = ({ id }: ClonePlace): boolean => EVICTING_LEFTOVER_PATTERN.test(id.owner);
 
+const isListedClone = (place: ClonePlace): boolean =>
+  !isLeftover(place) && !isInsideLeftover(place) && isCloneSlot(place);
+
+/** `repos`, with the `place` of each whose name another one has too. */
+const withPlaces = (repos: RepoEntry[]): RepoEntry[] => {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const name of repos.map(repoNameOf)) {
+    if (seen.has(name)) shared.add(name);
+    seen.add(name);
+  }
+  return repos.map((entry) =>
+    shared.has(repoNameOf(entry)) ? { ...entry, place: relative(cacheDir(), entry.dir) } : entry,
+  );
+};
+
 /**
  * Every clone in the cache (`cloneLayout.ts` says which directory is one, and whose). Skips
  * symlinked slots (owned by the user's own clone, never purr's to reclaim) and `.evicting-*`
@@ -389,28 +435,45 @@ export const scanCache = (deps: ScanDeps = defaultScanDeps): Inventory => {
   const interactions = lastInteractionByDir(deps.listSessions());
   const places = placesOnDisk();
   const leftovers = places.filter(isLeftover);
-  const slots = places.filter(
-    (place) => !isLeftover(place) && !isInsideLeftover(place) && isCloneSlot(place),
-  );
+  const slots = places.filter(isListedClone);
   // Each of these is measured by itself, so one that is inside another is not counted twice.
   const measured = new Set([...leftovers, ...slots].map(({ real }) => real));
-  const repos = slots.map(({ dir, id, real }): RepoEntry => {
+  const repos = slots.flatMap(({ dir, id: names, real }): RepoEntry[] => {
+    // Read first: what is measured below is then of this clone, or of a later one its id is not of.
+    const id = folderId(dir);
+    if (id === null) return [];
     const signals = [
       deps.statMtimeMs(join(dir, "FETCH_HEAD")),
       interactions.get(real) ?? null,
     ].filter((v): v is number => v !== null);
-    return {
-      ...entryNames(id),
-      dir,
-      bytes: deps.sizeOfDir(real, measured),
-      ...(containsOtherClone(dir) ? { holdsClone: true } : {}),
-      lastUsedAt: signals.length > 0 ? Math.max(...signals) : (deps.statMtimeMs(dir) ?? Date.now()),
-    };
+    return [
+      {
+        id,
+        ...entryNames(names),
+        dir,
+        bytes: deps.sizeOfDir(real, measured),
+        ...(containsOtherClone(dir) ? { holdsClone: true } : {}),
+        lastUsedAt:
+          signals.length > 0 ? Math.max(...signals) : (deps.statMtimeMs(dir) ?? Date.now()),
+      },
+    ];
   });
   const totalBytes =
     repos.reduce((sum, entry) => sum + entry.bytes, 0) +
     leftovers.reduce((sum, { real }) => sum + deps.sizeOfDir(real, measured), 0);
-  return { repos, totalBytes };
+  return { repos: withPlaces(repos), totalBytes };
+};
+
+/**
+ * The first clone on disk now whose id is one of `ids`. Null when no clone has one: they are made
+ * up, or of clones that are gone or replaced. Measures nothing, and looks through the cache once.
+ */
+const cloneAmong = (ids: ReadonlySet<string>): { dir: string; clone: CloneId } | null => {
+  const place = placesOnDisk().find((each) => {
+    const id = isListedClone(each) ? folderId(each.dir) : null;
+    return id !== null && ids.has(id);
+  });
+  return place ? { dir: place.dir, clone: place.id } : null;
 };
 
 /* ------------------------------------------------------------------ plan */
@@ -442,17 +505,21 @@ const protectionBy = (protectedDirs: ReadonlySet<string>): Protection => {
   return (path) => names.size > 0 && namesOf(path).some((name) => names.has(name));
 };
 
-export interface EvictionItem {
+interface PlannedClone {
+  /** `RepoEntry.id`. */
+  id: string;
   dir: string;
   repo: string;
+  /** `RepoEntry.place`. */
+  place?: string;
   bytes: number;
+}
+
+export interface EvictionItem extends PlannedClone {
   reason: EvictReason;
 }
 
-export interface KeepItem {
-  dir: string;
-  repo: string;
-  bytes: number;
+export interface KeepItem extends PlannedClone {
   reason: KeepReason;
 }
 
@@ -463,6 +530,18 @@ export interface Plan {
 
 const repoNameOf = (entry: Pick<RepoEntry, "host" | "owner" | "repo">): string =>
   entry.host ? `${entry.host}/${entry.owner}/${entry.repo}` : `${entry.owner}/${entry.repo}`;
+
+/** The `place` of a clone that has one, and no such field for any other. */
+const placeOf = ({ place }: { place?: string }): { place?: string } =>
+  place === undefined ? {} : { place };
+
+const plannedClone = (entry: RepoEntry): PlannedClone => ({
+  id: entry.id,
+  dir: entry.dir,
+  repo: repoNameOf(entry),
+  ...placeOf(entry),
+  bytes: entry.bytes,
+});
 
 /**
  * Applies grace floor → idle TTL → size cap, in that order (§2.2). A
@@ -501,7 +580,7 @@ export const planEviction = (
   const stillEligible: RepoEntry[] = [];
   for (const entry of eligible) {
     if (now - entry.lastUsedAt > idleMs) {
-      evict.push({ dir: entry.dir, repo: repoNameOf(entry), bytes: entry.bytes, reason: "idle" });
+      evict.push({ ...plannedClone(entry), reason: "idle" });
     } else {
       stillEligible.push(entry);
     }
@@ -524,7 +603,7 @@ export const planEviction = (
   const capEvicted = new Set<string>();
   for (const entry of stillEligible.toSorted((a, b) => a.lastUsedAt - b.lastUsedAt)) {
     if (totalBytes <= maxBytes) break;
-    evict.push({ dir: entry.dir, repo: repoNameOf(entry), bytes: entry.bytes, reason: "over-cap" });
+    evict.push({ ...plannedClone(entry), reason: "over-cap" });
     capEvicted.add(entry.dir);
     totalBytes -= entry.bytes;
   }
@@ -532,12 +611,7 @@ export const planEviction = (
   const keep: KeepItem[] = [];
   for (const entry of inventory.repos) {
     if (evictedDirs.has(entry.dir) || capEvicted.has(entry.dir)) continue;
-    keep.push({
-      dir: entry.dir,
-      repo: repoNameOf(entry),
-      bytes: entry.bytes,
-      reason: decided.get(entry.dir) ?? "under-cap",
-    });
+    keep.push({ ...plannedClone(entry), reason: decided.get(entry.dir) ?? "under-cap" });
   }
 
   return { evict, keep };
@@ -556,13 +630,12 @@ export const planEvictionAll = (inventory: Inventory, protectedDirs: ReadonlySet
   const evict: EvictionItem[] = [];
   const keep: KeepItem[] = [];
   for (const entry of inventory.repos) {
-    const repo = repoNameOf(entry);
     if (isProtected(entry.dir)) {
-      keep.push({ dir: entry.dir, repo, bytes: entry.bytes, reason: "protected" });
+      keep.push({ ...plannedClone(entry), reason: "protected" });
     } else if (entry.holdsClone) {
-      keep.push({ dir: entry.dir, repo, bytes: entry.bytes, reason: "holds-clone" });
+      keep.push({ ...plannedClone(entry), reason: "holds-clone" });
     } else {
-      evict.push({ dir: entry.dir, repo, bytes: entry.bytes, reason: "all" });
+      evict.push({ ...plannedClone(entry), reason: "all" });
     }
   }
   return { evict, keep };
@@ -573,7 +646,7 @@ export const planEvictionAll = (inventory: Inventory, protectedDirs: ReadonlySet
 /** Thrown by `assertEvictable` — the one reason ANY deletion in this module is refused. */
 export class NotEvictableError extends Error {}
 
-/** The three storage routes 503 with this when no janitor was wired in (see `StartServerOptions.storage`). */
+/** The storage routes 503 with this when no janitor was wired in (see `StartServerOptions.storage`). */
 export class StorageDisabledError extends Error {
   constructor() {
     super("storage lifecycle management is disabled for this server");
@@ -712,6 +785,8 @@ export interface ApplyDeps {
   rm: (dir: string) => void;
   now: () => number;
   assertEvictable: (path: string, isProtected: Protection) => void;
+  /** Whether the clone in `item.dir` is still the one that was planned. */
+  isSameClone: (item: EvictionItem) => boolean;
   saveLastRun: (run: LastRun) => void;
   saveLastSweepAt: (at: string) => void;
 }
@@ -725,6 +800,7 @@ const defaultApplyDeps: ApplyDeps = {
   rm: rmRecursive,
   now: Date.now,
   assertEvictable,
+  isSameClone: (item) => folderId(item.dir) === item.id,
   saveLastRun,
   saveLastSweepAt,
 };
@@ -744,10 +820,10 @@ const errorMessage = (error: unknown): string =>
  * Applies `plan.evict`, one item at a time, each fully isolated from the
  * others: a failing `assertEvictable` (a hand-built plan containing a
  * state-dir path, or a protected/vanished dir — the throw happens BEFORE
- * any rename) or a failing rename (permissions, a busy handle) lands that
- * ONE item in `failed` and moves on — it does not abort the rest of the
- * plan, strand `lastRun` unwritten, or propagate out of this function. A
- * failing `rm` AFTER a successful rename is different: the item still
+ * any rename), another clone in the planned one's place, or a failing rename
+ * (permissions, a busy handle) lands that ONE item in `failed` and moves on
+ * — it does not abort the rest of the plan, strand `lastRun` unwritten, or
+ * propagate out of this function. A failing `rm` AFTER a successful rename is different: the item still
  * counts as evicted (its bytes are freed from purr's own accounting and
  * the directory is already gone from its old, live name — the `.evicting-*`
  * leftover is exactly the crash-recovery case `reapEvicting` exists for, not
@@ -785,6 +861,9 @@ export const applyPlan = (
   for (const item of plan.evict) {
     try {
       deps.assertEvictable(item.dir, isProtected);
+      if (!deps.isSameClone(item)) {
+        throw new NotEvictableError(`not evictable — another clone is there now: ${item.dir}`);
+      }
       const staging = join(
         dirname(item.dir),
         `${EVICTING_PREFIX}${basename(item.dir)}-${randomUUID()}`,
@@ -800,7 +879,12 @@ export const applyPlan = (
         // Left for `reapEvicting` — not a reportable failure.
       }
     } catch (error) {
-      failed.push({ repo: item.repo, error: errorMessage(error), reason: "apply" });
+      failed.push({
+        id: item.id,
+        repo: item.repo,
+        error: errorMessage(error),
+        reason: "apply",
+      });
     }
   }
   deps.saveLastSweepAt(new Date(deps.now()).toISOString());
@@ -1003,12 +1087,20 @@ export interface GcOptions {
    * `repos` at all, and every repo the fresh plan finds evictable is
    * evicted — there is no confirmation step for any of those callers, by
    * design (§3: "no separate confirm step outside the UI").
+   *
+   * Two clones can have one name. A name doesn't say which of them was confirmed, so neither
+   * goes; `cleanUp` takes ids.
    */
   repos?: string[];
 }
 
-const toPlanItem = (item: { repo: string; bytes: number; reason: string }): GcPlanItem => ({
+/** A cleanup by the policy. One that removes says which clones may go. */
+export type CleanUpOptions = { dryRun: true; ids?: string[] } | { dryRun: false; ids: string[] };
+
+const toPlanItem = (item: PlannedClone & { reason: string }): GcPlanItem => ({
+  id: item.id,
   repo: item.repo,
+  ...placeOf(item),
   bytes: item.bytes,
   reason: item.reason,
 });
@@ -1033,19 +1125,28 @@ const toGcResult = (
  * instead of silently dropping it — Settings' "N repos, M kept" reporting
  * (and a human re-reading the response) should be able to account for
  * every repo the fresh plan itself found evictable, confirmed or not.
- * `repos` is never used to ADD anything: an item the fresh plan does not
- * list is never evicted no matter what's in the confirmed set.
+ * `isConfirmed` is never used to ADD anything: an item the fresh plan does not
+ * list is never evicted no matter what was confirmed.
  */
-const restrictToConfirmed = (plan: Plan, repos: string[] | undefined): Plan => {
-  if (!repos) return plan;
-  const confirmed = new Set(repos);
+const restrictTo = (plan: Plan, isConfirmed: (item: EvictionItem) => boolean): Plan => {
   const evict: EvictionItem[] = [];
   const keep: KeepItem[] = [...plan.keep];
   for (const item of plan.evict) {
-    if (confirmed.has(item.repo)) evict.push(item);
-    else keep.push({ dir: item.dir, repo: item.repo, bytes: item.bytes, reason: "under-cap" });
+    if (isConfirmed(item)) evict.push(item);
+    else keep.push({ ...item, reason: "under-cap" });
   }
   return { evict, keep };
+};
+
+/** `restrictTo` the clones named in `repos`, without one whose name another clone has too. */
+const restrictToNames = (plan: Plan, repos: string[]): Plan => {
+  const confirmed = new Set(repos);
+  return restrictTo(plan, ({ repo, place }) => place === undefined && confirmed.has(repo));
+};
+
+/** `StoragePayload`, without what only the top layer knows: which servers purr serves. */
+export type StoredClones = Omit<StoragePayload, "repos"> & {
+  repos: Omit<StorageRepoStatus, "canDownload">[];
 };
 
 /**
@@ -1087,7 +1188,7 @@ export interface StorageUser {
 export interface StorageJanitor {
   /** Adds someone whose clones must be left alone; the answer removes that user again. */
   addUser: (user: StorageUser) => () => void;
-  payload: () => Promise<StoragePayload>;
+  payload: () => Promise<StoredClones>;
   /**
    * Drops the cached inventory, so the next `payload()` re-walks the tree. The
    * `Deepener`'s `onTransition` hook: a completed download has just landed
@@ -1097,6 +1198,16 @@ export interface StorageJanitor {
   invalidatePayload: () => void;
   setPolicy: (policy: StoragePolicy) => StoragePolicy;
   gc: (options?: GcOptions) => Promise<GcResult>;
+  /**
+   * Settings' "Clean up now": `gc` by the policy alone, of the clones with these ids. An id no
+   * clone has removes nothing, and costs the others nothing.
+   */
+  cleanUp: (options: CleanUpOptions) => Promise<GcResult>;
+  /**
+   * Where the clone with this id is and whose it is, by a look at the disk now. The answer is about
+   * this moment: act on it before anything is awaited. Null when no clone has it.
+   */
+  cloneById: (id: string) => { dir: string; clone: CloneId } | null;
   /** Fired by `resolveRepoDir`'s clone branch (design §3) — cap-only, fire-and-forget from the caller's perspective. */
   onCloneComplete: (dir: string) => Promise<void>;
   /** The full idle+cap sweep, for the deferred at-start `setTimeout` and a bare `purr gc`. */
@@ -1134,8 +1245,8 @@ interface CachedPayload {
   base: Omit<StoragePayload, "repos">;
   rows: {
     dir: string;
-    id: CloneId;
-    row: Omit<StorageRepoStatus, "history" | "deepenPercent">;
+    clone: CloneId;
+    row: Omit<StorageRepoStatus, "history" | "deepenPercent" | "canDownload">;
   }[];
 }
 
@@ -1216,17 +1327,23 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
     const plan = planEviction(inventory, policy, inUse, now());
     const evictReason = new Map(plan.evict.map((item) => [item.dir, item.reason]));
     const keepReason = new Map(plan.keep.map((item) => [item.dir, item.reason]));
-    const rows: CachedPayload["rows"] = inventory.repos.map((entry) => ({
-      dir: entry.dir,
-      id: { host: entry.host ?? "github.com", owner: entry.owner, repo: entry.repo },
-      row: {
-        repo: repoNameOf(entry),
-        bytes: entry.bytes,
-        lastUsedAt: new Date(entry.lastUsedAt).toISOString(),
-        protected: keepReason.get(entry.dir) === "protected",
-        evictable: evictReason.get(entry.dir) ?? "no",
-      },
-    }));
+    const rows = inventory.repos.map((entry): CachedPayload["rows"][number] => {
+      const host = entry.host ?? "github.com";
+      return {
+        dir: entry.dir,
+        clone: { host, owner: entry.owner, repo: entry.repo },
+        row: {
+          id: entry.id,
+          host,
+          repo: repoNameOf(entry),
+          ...placeOf(entry),
+          bytes: entry.bytes,
+          lastUsedAt: new Date(entry.lastUsedAt).toISOString(),
+          protected: keepReason.get(entry.dir) === "protected",
+          evictable: evictReason.get(entry.dir) ?? "no",
+        },
+      };
+    });
     const value: CachedPayload = {
       base: {
         cacheDir: cacheDir(),
@@ -1255,14 +1372,14 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
    * not one per request. The tree walk stays on the cached side. A clone no user
    * answers for has no download, and its row says what a look at it does (`historyLooksLike`).
    */
-  const withCloneState = async ({ base, rows }: CachedPayload): Promise<StoragePayload> => {
-    const repos: StoragePayload["repos"] = [];
-    for (const { dir, id, row } of rows) {
-      const clone = await cloneStateOf(dir, id);
+  const withCloneState = async ({ base, rows }: CachedPayload): Promise<StoredClones> => {
+    const repos: StoredClones["repos"] = [];
+    for (const { dir, clone, row } of rows) {
+      const state = await cloneStateOf(dir, clone);
       repos.push({
         ...row,
-        history: clone?.state ?? historyLooksLike(dir),
-        deepenPercent: clone?.progress?.percent ?? null,
+        history: state?.state ?? historyLooksLike(dir),
+        deepenPercent: state?.progress?.percent ?? null,
       });
     }
     return { ...base, repos };
@@ -1272,7 +1389,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
     cache.clear();
   };
 
-  const payload = async (): Promise<StoragePayload> => {
+  const payload = async (): Promise<StoredClones> => {
     const answer = await cache.get("", async () => buildPayload());
     return withCloneState(answer.value);
   };
@@ -1292,34 +1409,54 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
     return toGcResult(result.evicted, plan.keep, result.failed, result.freedBytes, dryRun);
   };
 
-  const gc = async (gcOptions: GcOptions = {}): Promise<GcResult> => {
+  /** One run: `planOf` says what could go, by the inventory of this run. */
+  const run = async (
+    { dryRun, leavesLeftovers }: { dryRun: boolean; leavesLeftovers: boolean },
+    planOf: (inventory: Inventory, protectedDirs: ReadonlySet<string>) => Plan,
+  ): Promise<GcResult> => {
     // Asked first, so that a user that cannot answer now stops the run before it deletes anything.
     // One that answers here and throws below still saves every clone, but the leftovers of earlier
     // evictions, and Viewed records with no review state, may be gone by then.
     const inUse = getProtectedDirs();
     // Crash debris from a previous run, cleaned up before anything else so
     // a stray leftover never lingers just because nobody happened to call
-    // this directly; a dry run leaves it. `reapEvicting` isolates each leftover itself (N1) —
-    // an unreapable one (permissions, still busy) is reported in `failed`
+    // this directly; a run that removes nothing leaves it. `reapEvicting`
+    // isolates each leftover itself (N1) — an unreapable one (permissions, still busy) is reported in `failed`
     // below, not thrown, so it can never block planning/evicting every
     // OTHER repo in the cache.
-    const reapFailed = gcOptions.dryRun ? [] : reapEvicting(inUse);
-    if (!gcOptions.dryRun) await sweepOrphanViewedRecords();
+    const reapFailed = leavesLeftovers ? [] : reapEvicting(inUse);
+    if (!leavesLeftovers) await sweepOrphanViewedRecords();
     const inventory = scanCache();
-    const protectedDirs = getProtectedDirs();
-    const plan = gcOptions.all
-      ? planEvictionAll(inventory, protectedDirs)
-      : planEviction(
-          inventory,
-          {
-            idleDays: gcOptions.idleDays ?? loadPolicy().idleDays,
-            maxBytes: gcOptions.maxBytes ?? loadPolicy().maxBytes,
-          },
-          protectedDirs,
-          now(),
-        );
-    const result = runPlan(restrictToConfirmed(plan, gcOptions.repos), gcOptions.dryRun ?? false);
+    const result = runPlan(planOf(inventory, getProtectedDirs()), dryRun);
     return { ...result, failed: [...reapFailed, ...result.failed] };
+  };
+
+  const gc = (gcOptions: GcOptions = {}): Promise<GcResult> => {
+    const dryRun = gcOptions.dryRun ?? false;
+    return run({ dryRun, leavesLeftovers: dryRun }, (inventory, protectedDirs) => {
+      const plan = gcOptions.all
+        ? planEvictionAll(inventory, protectedDirs)
+        : planEviction(
+            inventory,
+            {
+              idleDays: gcOptions.idleDays ?? loadPolicy().idleDays,
+              maxBytes: gcOptions.maxBytes ?? loadPolicy().maxBytes,
+            },
+            protectedDirs,
+            now(),
+          );
+      return gcOptions.repos ? restrictToNames(plan, gcOptions.repos) : plan;
+    });
+  };
+
+  const cleanUp = async ({ dryRun, ids }: CleanUpOptions): Promise<GcResult> => {
+    // A selection that is no clone's removes nothing at all, so no leftovers either.
+    const confirmed = ids && new Set(ids);
+    const leavesLeftovers = dryRun || !confirmed || cloneAmong(confirmed) === null;
+    return await run({ dryRun, leavesLeftovers }, (inventory, protectedDirs) => {
+      const plan = planEviction(inventory, loadPolicy(), protectedDirs, now());
+      return confirmed ? restrictTo(plan, ({ id }) => confirmed.has(id)) : plan;
+    });
   };
 
   /**
@@ -1355,6 +1492,13 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
       return policy;
     },
     gc,
+    cleanUp,
+    cloneById: (id) => {
+      const found = cloneAmong(new Set([id]));
+      // A listed row that is no longer there: the next listing must not show it again.
+      if (!found) invalidate();
+      return found;
+    },
     onCloneComplete: async () => {
       // Cap-only (design §3): idleDays: 0 disables the idle-TTL rule
       // outright, so only `maxBytes` — the one thing a NEW clone landing

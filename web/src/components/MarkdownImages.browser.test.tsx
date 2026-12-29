@@ -16,9 +16,10 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { AssetUrlDisposition } from "@purr/api-types";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { ReadScopeProvider } from "../lib/readScope.tsx";
-import { authKey } from "../queries/keys.ts";
+
 import { fixtureRef, makeAuth, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { CommentBody } from "./DiffPane.tsx";
+import { seedAuth } from "../test/hosts.ts";
 
 const HELD = "http://tracker.example/p.gif";
 const BODY = `Above the image.\n\n![tracking pixel](${HELD})\n\nBelow the image.`;
@@ -83,7 +84,7 @@ describe("held images in a real browser", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(authKey(), makeAuth());
+    seedAuth(makeAuth());
     renderWithData(
       <ReadScopeProvider scope={GLOBAL_READ_SCOPE}>
         <CommentBody source="published" text={BODY} incarnation={null} />

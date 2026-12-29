@@ -20,6 +20,7 @@ describe("applyTitleRules", () => {
       tabGroups: [],
       dismissedTitles: [],
       autoGroupByTitle: false,
+      serverOf: () => "",
     });
     expect(result.tabGroups).toEqual([]);
     expect(result.tabs).toEqual(tabs);
@@ -38,6 +39,7 @@ describe("applyTitleRules", () => {
       tabGroups: [],
       dismissedTitles: [],
       autoGroupByTitle: true,
+      serverOf: () => "",
     });
     expect(result.tabGroups.length).toBe(1);
     expect(result.tabGroups[0]?.title).toBe("Refactor auth middleware");
@@ -58,6 +60,7 @@ describe("applyTitleRules", () => {
       tabGroups: [],
       dismissedTitles: [],
       autoGroupByTitle: true,
+      serverOf: () => "",
     });
     expect(result.tabGroups).toEqual([]);
   });
@@ -74,6 +77,7 @@ describe("applyTitleRules", () => {
       tabGroups: [],
       dismissedTitles: ["Fix header crash"],
       autoGroupByTitle: true,
+      serverOf: () => "",
     });
     expect(result.tabGroups).toEqual([]);
   });

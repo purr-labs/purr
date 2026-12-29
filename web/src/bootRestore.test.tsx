@@ -6,7 +6,7 @@
 // hash, which is the only way to exercise that path faithfully. The three-way
 // precedence being pinned down is:
 //
-//   #pr= deep link  >  `purr <pr>` (GET /api/boot)  >  the restored active tab
+//   #pr= deep link  >  `purr <pr>` (GET /api/launch)  >  the restored active tab
 //
 // and in all three cases the OTHER saved tabs stay open.
 
@@ -14,7 +14,8 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { BootPayload, PrRefPayload, UiStatePayload } from "@purr/api-types";
+import type { PrRefPayload, UiStatePayload } from "@purr/api-types";
+import { hostsAnswer, isHostsUrl, readyHost, launchAnswer, opens } from "./test/hosts.ts";
 
 const prA: PrRefPayload = {
   locator: "L7",
@@ -63,7 +64,7 @@ let uninstallPrScope: (() => void) | null = null;
  */
 const BOOT_APP_TIMEOUT_MS = 60_000;
 
-/** Room for the real `BOOT_TIMEOUT_MS` abort to fire before `waitFor` gives up. */
+/** Room for the real `LAUNCH_TIMEOUT_MS` to pass before `waitFor` gives up. */
 const BOOT_SETTLE_TIMEOUT_MS = 15_000;
 
 type Store = typeof import("./store.ts");
@@ -97,7 +98,7 @@ const bootStore = async (served: Partial<UiStatePayload>, hash = ""): Promise<St
 
 /**
  * Boots the store as above AND renders the app against it, with `initialPr`
- * standing in for whatever `purr <pr>` pre-opened (the `GET /api/boot` answer).
+ * standing in for whatever `purr <pr>` pre-opened (the `GET /api/launch` answer).
  */
 const bootApp = async (
   served: Partial<UiStatePayload>,
@@ -112,8 +113,6 @@ const bootApp = async (
     linkedRef?: PrRefPayload;
     /** Answer `linkedRef` from `POST /api/prs/resolve` after mount, not from the cache. */
     linkedOverWire?: boolean;
-    /** The cached boot answer says the account is signed in. */
-    signedIn?: boolean;
     /** The first reading of the link is discarded (the account settled while it was asked). */
     discardFirstReading?: boolean;
     /** The server finds no PR the link names (with `linkedOverWire`). */
@@ -133,18 +132,14 @@ const bootApp = async (
     uninstallPrScope = installPrScope();
   }
   const { emptyReview, makeSession } = await import("./test/fixtures.tsx");
-  const { bootKey, recentPrsKey, reviewKey, sessionKey } = await import("./queries.ts");
+  const { launchKey, recentPrsKey, reviewKey, sessionKey } = await import("./queries.ts");
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(bootKey(), {
-    initialPr: options.initialPr ?? null,
-    currentRepo: null,
-    viewer: null,
-    historyPolicy: "eager",
-    localChanges: [],
-    ...(options.signedIn ? { state: "signed-in" as const } : {}),
-  } satisfies BootPayload);
+  client.setQueryData(
+    launchKey,
+    launchAnswer(options.initialPr ? { launch: opens(options.initialPr) } : {}),
+  );
   client.setQueryData(recentPrsKey(), { prs: [] });
   if (options.linkedRef && options.linkedOverWire) {
     const answer = JSON.stringify(
@@ -152,7 +147,7 @@ const bootApp = async (
         ? { ref: null, refusal: "unresolved", reason: "no such PR" }
         : { ref: options.linkedRef },
     );
-    const { setAccountRevision } = await import("./api.ts");
+    const { setAccountRevision } = await import("./test/hosts.ts");
     let readings = 0;
     const passThrough = globalThis.fetch;
     vi.stubGlobal(
@@ -516,12 +511,12 @@ describe("what wins the active tab", () => {
 
   /**
    * `purr <pr>` naming the tab that is ALREADY the restored active one changes nothing in the
-   * store when it is applied. When `/api/boot` is the last answer to arrive (a cold server), no
+   * store when it is applied. When `/api/launch` is the last answer to arrive (a cold server), no
    * later render came to read that it had been applied, and the tab sat on "Opening…" with its
    * session never asked for.
    */
   it(
-    "`purr <pr>` naming the restored active tab settles the route even when boot answers last",
+    "`purr <pr>` naming the restored active tab settles the route even when the launch answers last",
     async () => {
       const requested: string[] = [];
       const store = await bootStore(savedTwoTabs);
@@ -534,31 +529,23 @@ describe("what wins the active tab", () => {
       });
       client.setQueryData(recentPrsKey(), { prs: [] });
       for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
-      let answerBoot: () => void = () => undefined;
-      const bootAnswered = new Promise<void>((resolve) => {
-        answerBoot = resolve;
+      let answerLaunch: () => void = () => undefined;
+      const launchAnswered = new Promise<void>((resolve) => {
+        answerLaunch = resolve;
       });
       vi.stubGlobal(
         "fetch",
         vi.fn((path: string) => {
           requested.push(path);
-          if (path === "/api/boot") {
-            return bootAnswered.then(
-              () =>
-                new Response(
-                  JSON.stringify({
-                    initialPr: prB,
-                    currentRepo: null,
-                    viewer: null,
-                    historyPolicy: "eager",
-                    localChanges: [],
-                    state: "signed-in",
-                  } satisfies BootPayload),
-                ),
+          if (path === "/api/launch") {
+            return launchAnswered.then(
+              () => new Response(JSON.stringify(launchAnswer({ launch: opens(prB) }))),
             );
           }
-          if (path === "/api/auth")
-            return Promise.resolve(new Response(JSON.stringify(makeAuth())));
+          if (isHostsUrl(path))
+            return Promise.resolve(
+              new Response(JSON.stringify(hostsAnswer(readyHost(makeAuth())))),
+            );
           if (path.includes("/session")) {
             return Promise.resolve(
               new Response(JSON.stringify(makeSession({ repo: prB.repoPath, ref: prB }))),
@@ -572,10 +559,19 @@ describe("what wins the active tab", () => {
           <App />
         </QueryClientProvider>,
       );
-      await waitFor(() => expect(requested).toContain("/api/boot"));
-      // Everything else answers first: boot is the last word.
-      await waitFor(() => expect(client.isFetching()).toBe(1));
-      answerBoot();
+      await waitFor(() => expect(requested).toContain("/api/launch"));
+      // Everything else answers first: the launch is the last word.
+      await waitFor(() =>
+        expect(
+          client
+            .getQueryCache()
+            .findAll({ fetchStatus: "fetching" })
+            .filter(({ queryKey }) => queryKey[1] !== "launch"),
+        ).toEqual([]),
+      );
+      // The accounts are known by now, which asks for nothing again.
+      expect(requested.filter((path) => path === "/api/launch")).toHaveLength(1);
+      answerLaunch();
 
       await waitFor(() => expect(store.useUi.getState().routeSettled).toBe(true));
       await waitFor(() =>
@@ -589,12 +585,12 @@ describe("what wins the active tab", () => {
 
   /**
    * `purr <pr>` with no tab to restore: the splash holds until the CLI's PR is open. Settling
-   * the route on the boot answer's own render would mount the landing first, for one commit,
+   * the route on the launch's own render would mount the landing first, for one commit,
    * and its browser asks for its lists before the PR replaces it.
    */
   // Signed out too: a local change (`purr <local change>`) needs no account, and the signed-out
-  // boot answer must hold the splash for it just the same.
-  // A restored GitHub tab is no destination until the boot answer lands: signed out, it must not
+  // launch must hold the splash for it just the same.
+  // A restored GitHub tab is no destination until the launch is known: signed out, it must not
   // ask for a sign-in the change `purr` was launched with may not need.
   it.each([
     { state: "signed-in", restored: "nothing", tabs: [], opened: prC },
@@ -611,44 +607,35 @@ describe("what wins the active tab", () => {
       expect(store.restoredActiveTab).toBe(tabs.length > 0);
       const { App } = await import("./App.tsx");
       const { emptyReview, makeAuth, makeSession } = await import("./test/fixtures.tsx");
-      const { authKey, reviewKey } = await import("./queries.ts");
+      const { reviewKey } = await import("./queries.ts");
+      const { heldAuth } = await import("./test/hosts.ts");
+      const host = readyHost(
+        state === "signed-in"
+          ? makeAuth()
+          : makeAuth({ state: "signed-out", anyCanAct: undefined }),
+      );
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
       client.setQueryData(reviewKey(opened), emptyReview);
-      let answerBoot = (): void => {};
-      const bootAnswered = new Promise<void>((resolve) => {
-        answerBoot = resolve;
+      let answerLaunch = (): void => {};
+      const launchAnswered = new Promise<void>((resolve) => {
+        answerLaunch = resolve;
       });
       vi.stubGlobal(
         "fetch",
         vi.fn((path: string) => {
           requested.push(path);
-          if (path === "/api/boot") {
-            return bootAnswered.then(
+          if (path === "/api/launch") {
+            return launchAnswered.then(
               () =>
                 new Response(
-                  JSON.stringify({
-                    initialPr: opened,
-                    currentRepo: null,
-                    viewer: null,
-                    historyPolicy: "eager",
-                    localChanges: [],
-                    state,
-                  } satisfies BootPayload),
+                  JSON.stringify(launchAnswer({ ...hostsAnswer(host), launch: opens(opened) })),
                 ),
             );
           }
-          if (path === "/api/auth")
-            return Promise.resolve(
-              new Response(
-                JSON.stringify(
-                  state === "signed-in"
-                    ? makeAuth()
-                    : makeAuth({ state: "signed-out", anyCanAct: undefined }),
-                ),
-              ),
-            );
+          if (isHostsUrl(path))
+            return Promise.resolve(new Response(JSON.stringify(hostsAnswer(host))));
           if (path.includes("/session")) {
             return Promise.resolve(
               new Response(JSON.stringify(makeSession({ repo: opened.repoPath, ref: opened }))),
@@ -679,11 +666,11 @@ describe("what wins the active tab", () => {
         </QueryClientProvider>,
       );
 
-      // The account is known before the boot answer is, the order that leaves most room for a
+      // The account is known before the launch is, the order that leaves most room for a
       // wrong screen.
-      await waitFor(() => expect(client.getQueryData(authKey())).toBeDefined());
+      await waitFor(() => expect(heldAuth()).not.toBeNull());
       await new Promise((resolve) => setTimeout(resolve, 0));
-      answerBoot();
+      answerLaunch();
       await waitFor(() =>
         expect(
           requested.some((path) =>
@@ -705,12 +692,13 @@ describe("what wins the active tab", () => {
     { known: "in full", tab: prA },
     { known: "by its locator alone", tab: { locator: prA.locator } },
   ])(
-    "signed out, a restored GitHub tab known $known asks for a sign-in once the boot names no other change",
+    "signed out, a restored GitHub tab known $known asks for a sign-in once the launch names no other change",
     async ({ tab }) => {
       const { makeAuth } = await import("./test/fixtures.tsx");
-      let answerBoot = (): void => {};
-      const bootAnswered = new Promise<void>((resolve) => {
-        answerBoot = resolve;
+      const signedOut = readyHost(makeAuth({ state: "signed-out", anyCanAct: undefined }));
+      let answerLaunch = (): void => {};
+      const launchAnswered = new Promise<void>((resolve) => {
+        answerLaunch = resolve;
       });
       const store = await bootStore({
         global: {},
@@ -719,32 +707,20 @@ describe("what wins the active tab", () => {
       const { App } = await import("./App.tsx");
       const { installPrScope } = await import("./queries/acting.ts");
       uninstallPrScope = installPrScope();
-      const { authKey } = await import("./queries.ts");
+      const { heldAuth } = await import("./test/hosts.ts");
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
       vi.stubGlobal(
         "fetch",
         vi.fn((path: string) => {
-          if (path === "/api/boot") {
-            return bootAnswered.then(
-              () =>
-                new Response(
-                  JSON.stringify({
-                    initialPr: null,
-                    currentRepo: null,
-                    viewer: null,
-                    historyPolicy: "eager",
-                    localChanges: [],
-                    state: "signed-out",
-                  } satisfies BootPayload),
-                ),
+          if (path === "/api/launch") {
+            return launchAnswered.then(
+              () => new Response(JSON.stringify(launchAnswer(hostsAnswer(signedOut)))),
             );
           }
-          if (path === "/api/auth")
-            return Promise.resolve(
-              new Response(JSON.stringify(makeAuth({ state: "signed-out", anyCanAct: undefined }))),
-            );
+          if (isHostsUrl(path))
+            return Promise.resolve(new Response(JSON.stringify(hostsAnswer(signedOut))));
           if (path === "/api/prs/resolve")
             return Promise.resolve(new Response(JSON.stringify({ ref: prA })));
           if (path.includes("/session"))
@@ -761,11 +737,11 @@ describe("what wins the active tab", () => {
           <App />
         </QueryClientProvider>,
       );
-      await waitFor(() => expect(client.getQueryData(authKey())).toBeDefined());
-      // Everything but the boot has answered, the tab's own description included.
+      await waitFor(() => expect(heldAuth()).not.toBeNull());
+      // Everything but the launch has answered, the tab's own description included.
       await waitFor(() => expect(store.useUi.getState().pr?.needsAccount).toBe(true));
       expect(document.querySelector("[data-signin]")).toBeNull();
-      answerBoot();
+      answerLaunch();
       await waitFor(() => expect(document.querySelector("[data-signin]")).not.toBeNull());
       expect(store.useUi.getState().pr?.locator).toBe(prA.locator);
     },
@@ -773,14 +749,12 @@ describe("what wins the active tab", () => {
   );
 
   /**
-   * A boot that fails, or accepts the connection and then never answers, must not
-   * wedge the app. `usePrRoute` waits for `boot.isError || boot.data`, so before
-   * `BOOT_TIMEOUT_MS` a stalled boot left `routeSettled` false and the restored tab
-   * on "Opening…" forever — no error, no Try again, nothing to click.
+   * A launch that fails, or accepts the connection and then never answers, must not
+   * wedge the app: without `LAUNCH_TIMEOUT_MS` a stalled one leaves `routeSettled` false
+   * and the restored tab on "Opening…" forever — no error, no Try again, nothing to click.
    */
   it.each([
-    // A stall that honours the abort signal, exactly as `fetch` does — the
-    // request only ends because the time-box aborts it.
+    // A stall that honours the abort signal, exactly as `fetch` does.
     [
       "hangs",
       (signal?: AbortSignal | null) =>
@@ -790,8 +764,8 @@ describe("what wins the active tab", () => {
     ],
     ["500s", () => Promise.resolve(new Response("{}", { status: 500 }))],
   ])(
-    "settles the route on its saved tabs when /api/boot %s",
-    async (_label, bootAnswer) => {
+    "settles the route on its saved tabs when /api/launch %s",
+    async (_label, answer) => {
       const store = await bootStore(savedTwoTabs);
       expect(store.useUi.getState().routeSettled).toBe(false);
 
@@ -803,15 +777,19 @@ describe("what wins the active tab", () => {
       });
       client.setQueryData(recentPrsKey(), { prs: [] });
       for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
-      // `/api/auth` gets a real auth payload: the identity banner reads its
+      // `/api/hosts` gets a real auth payload: the identity banner reads its
       // `identities` list, which a session body does not have.
       vi.stubGlobal(
         "fetch",
         vi.fn((path: string, options?: RequestInit) =>
-          path === "/api/boot"
-            ? bootAnswer(options?.signal)
+          path === "/api/launch"
+            ? answer(options?.signal)
             : Promise.resolve(
-                new Response(JSON.stringify(path === "/api/auth" ? makeAuth() : makeSession())),
+                new Response(
+                  JSON.stringify(
+                    isHostsUrl(path) ? hostsAnswer(readyHost(makeAuth())) : makeSession(),
+                  ),
+                ),
               ),
         ),
       );
@@ -832,47 +810,14 @@ describe("what wins the active tab", () => {
     BOOT_APP_TIMEOUT_MS,
   );
 
-  it(
-    "passes an abort signal to /api/boot, so a stall cannot outlast the time-box",
-    async () => {
-      const { BOOT_TIMEOUT_MS } = await import("./queries.ts");
-      expect(BOOT_TIMEOUT_MS).toBeGreaterThan(0);
-      const signals: (AbortSignal | null | undefined)[] = [];
-      await bootStore(savedTwoTabs);
-      const { App } = await import("./App.tsx");
-      const { emptyReview } = await import("./test/fixtures.tsx");
-      const { recentPrsKey, reviewKey } = await import("./queries.ts");
-      const client = new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-      });
-      client.setQueryData(recentPrsKey(), { prs: [] });
-      for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
-      vi.stubGlobal(
-        "fetch",
-        vi.fn((path: string, options?: RequestInit) => {
-          if (path === "/api/boot") signals.push(options?.signal);
-          return Promise.resolve(new Response(JSON.stringify({ initialPr: null })));
-        }),
-      );
-      render(
-        <QueryClientProvider client={client}>
-          <App />
-        </QueryClientProvider>,
-      );
-      await waitFor(() => expect(signals.length).toBeGreaterThan(0));
-      expect(signals[0]).toBeInstanceOf(AbortSignal);
-    },
-    BOOT_APP_TIMEOUT_MS,
-  );
-
   /**
-   * The restored tab is PROVISIONAL until `GET /api/boot` says whether the CLI
+   * The restored tab is PROVISIONAL until `GET /api/launch` says whether the CLI
    * named a different PR. Requesting its session first is not merely wasted work:
    * every PR-scoped route builds a session, and a cold build shells out to git
    * synchronously — so purr would block its own event loop cloning a repository
    * it is about to abandon.
    */
-  it("requests no PR-scoped data for a restored tab until /api/boot has answered", async () => {
+  it("requests no PR-scoped data for a restored tab until /api/launch has answered", async () => {
     const requested: string[] = [];
     const store = await bootStore(savedTwoTabs);
     expect(store.restoredActiveTab).toBe(true);
@@ -883,8 +828,8 @@ describe("what wins the active tab", () => {
     const { recentPrsKey, reviewKey } = await import("./queries.ts");
     const { emptyReview } = await import("./test/fixtures.tsx");
 
-    // The boot query is answered manually, so the gap between "restored" and
-    // "boot answered" can be observed instead of raced.
+    // The launch is answered manually, so the gap between "restored" and
+    // "launch answered" can be observed instead of raced.
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
@@ -894,13 +839,15 @@ describe("what wins the active tab", () => {
       "fetch",
       vi.fn((path: string) => {
         requested.push(path);
-        if (path === "/api/boot") {
+        if (path === "/api/launch") {
           return Promise.resolve(
-            new Response(JSON.stringify({ initialPr: prC, currentRepo: null })),
+            new Response(JSON.stringify(launchAnswer({ launch: opens(prC) }))),
           );
         }
         return Promise.resolve(
-          new Response(JSON.stringify(path === "/api/auth" ? makeAuth() : makeSession())),
+          new Response(
+            JSON.stringify(isHostsUrl(path) ? hostsAnswer(readyHost(makeAuth())) : makeSession()),
+          ),
         );
       }),
     );
@@ -910,7 +857,7 @@ describe("what wins the active tab", () => {
       </QueryClientProvider>,
     );
 
-    // Before anything settles, /api/boot is the ONLY thing asked for — no
+    // Before anything settles, /api/launch is the ONLY thing asked for — no
     // session for the restored tab prB.
     expect(requested.filter((path) => path.includes("/api/pr/"))).toEqual([]);
 
@@ -1011,7 +958,7 @@ describe("restoring the navigation model's state", () => {
   });
 
   /**
-   * The finder chip is a working-set choice that OUTRANKS the boot repo, so
+   * The finder chip is a working-set choice that OUTRANKS the started-in repo, so
    * sharing it let the window open on repo A decide where the window open on repo
    * B started. It belongs in the per-instance session bucket, beside the tab strip.
    */
@@ -1177,14 +1124,13 @@ describe("a legacy conversation-scope link at boot", () => {
   );
 
   it(
-    "a signed-in boot answer already cached does not drop a link the server is reading",
+    "a launch answer already cached does not drop a link the server is reading",
     async () => {
       const { useUi } = await bootApp(
         { session: { tabs: [], activeTab: null } },
         {
           hash: "#pr=octo%2Fpurr%2F7",
           initialPr: null,
-          signedIn: true,
           linkedRef: prA,
           linkedOverWire: true,
         },
@@ -1196,7 +1142,7 @@ describe("a legacy conversation-scope link at boot", () => {
   );
 
   it(
-    "a boot answer naming another PR waits for the link, which is the route",
+    "a launch naming another PR waits for the link, which is the route",
     async () => {
       const { useUi } = await bootApp(
         { session: { tabs: [], activeTab: null } },

@@ -262,14 +262,14 @@ it("on-demand terminal failures do not poll but retain focus refetch", async () 
   hook.unmount();
 });
 
-it("boot transient errors retain its configured quick retry delays", async () => {
-  const { bootQuery } = await import("./boot.ts");
+it("the launch's transient errors retain its configured quick retry delays", async () => {
+  const { launchQuery } = await import("./launch.ts");
   let calls = 0;
-  h.network.respond("/api/boot", () => {
+  h.network.respond("/api/launch", () => {
     calls++;
     throw new ApiError("temporary", 500);
   });
-  const hook = renderHook(() => useQuery(bootQuery()), { wrapper: h.wrapper });
+  const hook = renderHook(() => useQuery(launchQuery()), { wrapper: h.wrapper });
   await h.advance(1_751);
   expect(calls).toBe(4);
   expect(hook.result.current.isError).toBe(true);

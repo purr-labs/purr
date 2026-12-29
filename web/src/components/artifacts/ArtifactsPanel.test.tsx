@@ -25,16 +25,11 @@ import {
 } from "../../test/fixtures.tsx";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { queryClient } from "../../queryClient.ts";
-import {
-  artifactContentKey,
-  artifactsKey,
-  authKey,
-  diffKey,
-  sessionKey,
-} from "../../queries/keys.ts";
+import { artifactContentKey, artifactsKey, diffKey, sessionKey } from "../../queries/keys.ts";
 import { OfflineError } from "../../api.ts";
 import { openArtifact, setActivePanelPath, useUi } from "../../store.ts";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
+import { seedAuth } from "../../test/hosts.ts";
 
 const C = "c1f7f3f".padEnd(40, "0");
 const HEAD = "aaaaaaa".padEnd(40, "0");
@@ -63,7 +58,7 @@ let client: QueryClient;
  * the tab's session holds `commits` (its default one commit when omitted).
  */
 const renderPanel = (head?: ArtifactsPayload, commits?: readonly string[]) => {
-  client.setQueryData(authKey(), makeAuth());
+  seedAuth(makeAuth());
   return renderWithData(<ArtifactsPanel />, {
     client,
     ...(commits
@@ -861,7 +856,7 @@ describe("ArtifactsPanel", () => {
       head: ArtifactsPayload,
       { newest, fingerprint = "f2" }: { newest?: ArtifactsPayload; fingerprint?: string } = {},
     ): void => {
-      client.setQueryData(authKey(), makeAuth());
+      seedAuth(makeAuth());
       renderWithData(<ArtifactsPanel />, {
         client,
         artifacts: {

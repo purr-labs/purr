@@ -22,8 +22,8 @@ import {
   captureWriteBinding,
   incarnationOfPr,
   post,
-  resetAccountRevisionForTests,
 } from "./api.ts";
+import { resetAccountRevisionForTests } from "./test/hosts.ts";
 import { queryClient } from "./queryClient.ts";
 import {
   actingKey,

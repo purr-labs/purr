@@ -9,20 +9,13 @@ import type {
 } from "@purr/api-types";
 import type { ReactNode } from "react";
 
-import { resetAccountRevisionForTests } from "./api.ts";
+import { resetAccountRevisionForTests, seedAuth, seedConnectivity } from "./test/hosts.ts";
 import { PrRevisionProvider, OpenTabRevisionsProvider } from "./components/PrRevisionProvider.tsx";
 import { SessionLedger } from "./components/SessionLedger.tsx";
 import { SessionTelemetry } from "./components/SessionTelemetry.tsx";
 import { Toolbar } from "./components/Toolbar.tsx";
 import { LucideProvider } from "lucide-react";
-import {
-  activityKey,
-  authKey,
-  checksKey,
-  connectivityKey,
-  identityQueryKey,
-  reviewKey,
-} from "./queries/keys.ts";
+import { activityKey, checksKey, identityQueryKey, reviewKey } from "./queries/keys.ts";
 import { identityRequestParam } from "./queries/identity.ts";
 import { useUi } from "./store.ts";
 import {
@@ -99,13 +92,13 @@ const makeClient = (auth: AuthPayload): QueryClient => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(connectivityKey, {
+  seedConnectivity({
     online: true,
-    since: null,
+    since: "2026-01-01T00:00:00Z",
     outboxCount: 0,
     lastSync: null,
   });
-  client.setQueryData(authKey(), auth);
+  seedAuth(auth);
   return client;
 };
 

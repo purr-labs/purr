@@ -78,7 +78,8 @@ import { relativeTime } from "../lib/time.ts";
 import { useListDrag } from "../lib/useListDrag.ts";
 import { useStripViewerLogin } from "../queries.ts";
 import { tabActingIdentityKey } from "../queries/acting.ts";
-import { useCachedAuth } from "../queries/auth.ts";
+import { accountsOn, severalCanAct } from "../lib/accounts.ts";
+import { useAccounts } from "../queries/hosts.ts";
 import { subjectsFor } from "../lib/you.ts";
 import { getMultiIdentityLazy, IdentityUiBoundary } from "./multiIdentityLazy.tsx";
 import { activityQuery } from "../queries/activity.ts";
@@ -1535,11 +1536,11 @@ interface SessionLedgerRowProps {
   mark: LastSeenMark | undefined;
   /** The strip's login: the tab card's review pill. */
   viewerLogin: string | null | undefined;
-  /** The strip's set (`useYou`): the dot, the "since" line and the tab card's court. */
+  /** Who counts as you on the tab's server (`subjectsFor`): the dot, the "since" line and the tab card's court. */
   you: readonly string[];
   /**
-   * The identity the tab acts as; passed only while the auth answer carries `you` (two or more
-   * identities can act): null is an empty slot, absent is no slot.
+   * The identity the tab acts as; passed only while two or more identities can act
+   * (`severalCanAct`): null is an empty slot, absent is no slot.
    */
   actingIdentityKey?: string | null;
   /** That identity's login: named in the row tip, the tab card and the accessible name. */
@@ -1908,10 +1909,17 @@ export const SessionLedger = ({
   const collapsedStackKeys = useUi((state) => state.collapsedStackKeys);
   const lastSeen = useUi((state) => state.lastSeen);
   const viewerLogin = useStripViewerLogin(tabs, pr ? pr.locator : null);
-  const auth = useCachedAuth();
+  const accounts = useAccounts();
+  // Of several servers' tabs, the strip's login is only that of some.
+  const viewerLoginOf = (tab: PrTab): string | null =>
+    accounts !== null && accounts.hosts.length > 1
+      ? (accountsOn(accounts, tab.host)?.login ?? null)
+      : viewerLogin;
+  const youIn = (tab: PrTab): readonly string[] =>
+    subjectsFor(accountsOn(accounts, tab.host), tab, viewerLoginOf(tab));
   const tabActing = useUi((state) => state.tabActing);
-  const multiIdentity = auth?.you !== undefined;
-  const storedIdentities = auth?.identities;
+  const multiIdentity = severalCanAct(accounts);
+  const storedIdentities = accounts?.identities;
   // Read-only view of the activity poll the window already runs for every open tab.
   const activityQueryOpts = useMemo(() => ({ ...activityQuery(tabs), enabled: false }), [tabs]);
   const activity = useQuery(activityQueryOpts).data;
@@ -2264,11 +2272,7 @@ export const SessionLedger = ({
           ? group.tabs.reduce(
               (acc, tab) =>
                 acc +
-                tabActivity(
-                  activity?.[tab.locator],
-                  lastSeen[tab.locator],
-                  subjectsFor(auth, tab, viewerLogin),
-                ).unseenCount,
+                tabActivity(activity?.[tab.locator], lastSeen[tab.locator], youIn(tab)).unseenCount,
               0,
             )
           : 0;
@@ -2455,7 +2459,7 @@ export const SessionLedger = ({
                   actingIdentityKey == null
                     ? undefined
                     : storedIdentities?.find((i) => i.identityKey === actingIdentityKey);
-                const actingLogin = actingStored?.login ?? null;
+                const actingLogin = actingStored?.shownLogin ?? null;
                 const actingLabel = actingStored?.label ?? null;
                 return (
                   <SessionLedgerRow
@@ -2469,8 +2473,8 @@ export const SessionLedger = ({
                     payload={activity?.[key]}
                     tabChecks={checksMap[key]}
                     mark={lastSeen[key]}
-                    viewerLogin={viewerLogin}
-                    you={subjectsFor(auth, tab, viewerLogin)}
+                    viewerLogin={viewerLoginOf(tab)}
+                    you={youIn(tab)}
                     actingIdentityKey={actingIdentityKey}
                     actingLogin={actingLogin}
                     actingLabel={actingLabel}

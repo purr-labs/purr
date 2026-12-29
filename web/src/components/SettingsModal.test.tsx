@@ -19,6 +19,7 @@ import { setIntralineStylePref, useIntralineStyle } from "../intralineStyle.ts";
 import { setThemePref } from "../theme.ts";
 import { queryClient } from "../queryClient.ts";
 import { closeActiveModal, openExclusiveModal, useUi } from "../store.ts";
+import { resetAccountRevisionForTests } from "../test/hosts.ts";
 import { SettingsModal } from "./SettingsModal.tsx";
 
 /** Same shape DiffPane.test.tsx's own `FakeFetch` uses, so `vi.fn<FakeFetch>()` keeps every call typed without `as`. */
@@ -33,6 +34,9 @@ const FIXTURE_PAYLOAD: StoragePayload = {
   stateDir: "/home/user/.local/state/purr",
   repos: [
     {
+      id: "id of cli/cli",
+      host: "github.com",
+      canDownload: true,
       repo: "cli/cli",
       bytes: 84 * 1024 * 1024,
       lastUsedAt: null,
@@ -42,6 +46,9 @@ const FIXTURE_PAYLOAD: StoragePayload = {
       deepenPercent: null,
     },
     {
+      id: "id of octo/purr",
+      host: "github.com",
+      canDownload: true,
       repo: "octo/purr",
       bytes: 2 * 1024 * 1024,
       lastUsedAt: null,
@@ -98,6 +105,7 @@ describe("SettingsModal", () => {
       dismissedHints: [],
     });
     queryClient.clear();
+    resetAccountRevisionForTests();
     fetchSpy = vi.fn<FakeFetch>((url) =>
       Promise.resolve(jsonResponse(url.endsWith("/api/storage") ? FIXTURE_PAYLOAD : {})),
     );
@@ -370,13 +378,15 @@ describe("SettingsModal", () => {
     it("Clean up now issues a dry-run first, confirms, then applies", async () => {
       const dryRunResult: GcResult = {
         dryRun: true,
-        evicted: [{ repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" }],
+        evicted: [
+          { id: "id of cli/cli", repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" },
+        ],
         kept: [],
         failed: [],
         freedBytes: 84 * 1024 * 1024,
       };
       const gcFetchSpy = vi.fn<FakeFetch>((url, init) => {
-        if (url.endsWith("/api/storage/gc")) {
+        if (url.endsWith("/api/storage/cleanup")) {
           const dryRun = isDryRunRequest(jsonBody(init));
           return Promise.resolve(
             jsonResponse(dryRun ? dryRunResult : { ...dryRunResult, dryRun: false }),
@@ -396,7 +406,7 @@ describe("SettingsModal", () => {
       fireEvent.click(cleanUpButton);
 
       const gcCalls = (): FetchCall[] =>
-        gcFetchSpy.mock.calls.filter(([url]) => url.endsWith("/api/storage/gc"));
+        gcFetchSpy.mock.calls.filter(([url]) => url.endsWith("/api/storage/cleanup"));
       await waitFor(() => expect(gcCalls()).toHaveLength(2));
       const [, firstInit] = gcCalls()[0]!;
       const [, secondInit] = gcCalls()[1]!;
@@ -405,7 +415,7 @@ describe("SettingsModal", () => {
       // missing body would be a silent real apply server-side) and passes
       // back exactly the confirmed repos from the FIRST call's own result,
       // never re-deriving them from a fresh plan the user never saw.
-      expect(jsonBody(secondInit)).toEqual({ dryRun: false, repos: ["cli/cli"] });
+      expect(jsonBody(secondInit)).toEqual({ dryRun: false, ids: ["id of cli/cli"] });
       expect(confirm).toHaveBeenCalledWith(expect.stringContaining("cli/cli"));
     });
 
@@ -413,8 +423,8 @@ describe("SettingsModal", () => {
       const dryRunResult: GcResult = {
         dryRun: true,
         evicted: [
-          { repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" },
-          { repo: "octo/busy", bytes: 1024, reason: "idle" },
+          { id: "id of cli/cli", repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" },
+          { id: "id of octo/busy", repo: "octo/busy", bytes: 1024, reason: "idle" },
         ],
         kept: [],
         failed: [],
@@ -422,13 +432,15 @@ describe("SettingsModal", () => {
       };
       const appliedResult: GcResult = {
         dryRun: false,
-        evicted: [{ repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" }],
+        evicted: [
+          { id: "id of cli/cli", repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" },
+        ],
         kept: [],
         failed: [{ repo: "octo/busy", error: "EBUSY: resource busy", reason: "apply" }],
         freedBytes: 84 * 1024 * 1024,
       };
       const gcFetchSpy = vi.fn<FakeFetch>((url, init) => {
-        if (url.endsWith("/api/storage/gc")) {
+        if (url.endsWith("/api/storage/cleanup")) {
           const dryRun = isDryRunRequest(jsonBody(init));
           return Promise.resolve(jsonResponse(dryRun ? dryRunResult : appliedResult));
         }
@@ -454,7 +466,9 @@ describe("SettingsModal", () => {
     it("Clean up now never applies when the dry-run plan is declined", async () => {
       const dryRunResult: GcResult = {
         dryRun: true,
-        evicted: [{ repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" }],
+        evicted: [
+          { id: "id of cli/cli", repo: "cli/cli", bytes: 84 * 1024 * 1024, reason: "idle" },
+        ],
         kept: [],
         failed: [],
         freedBytes: 84 * 1024 * 1024,
@@ -462,7 +476,7 @@ describe("SettingsModal", () => {
       const gcFetchSpy = vi.fn<FakeFetch>((url) =>
         Promise.resolve(
           jsonResponse(
-            url.endsWith("/api/storage/gc")
+            url.endsWith("/api/storage/cleanup")
               ? dryRunResult
               : url.endsWith("/api/storage")
                 ? FIXTURE_PAYLOAD
@@ -482,7 +496,7 @@ describe("SettingsModal", () => {
       fireEvent.click(cleanUpButton);
 
       await waitFor(() => expect(confirm).toHaveBeenCalled());
-      const gcCalls = gcFetchSpy.mock.calls.filter(([url]) => url.endsWith("/api/storage/gc"));
+      const gcCalls = gcFetchSpy.mock.calls.filter(([url]) => url.endsWith("/api/storage/cleanup"));
       expect(gcCalls).toHaveLength(1); // declining the plan must never fire the real gc
     });
   });
@@ -492,6 +506,9 @@ describe("SettingsModal", () => {
       ...FIXTURE_PAYLOAD,
       repos: [
         {
+          id: "id of acme/legacy",
+          host: "github.com",
+          canDownload: true,
           repo: "acme/legacy",
           bytes: 15 * 1024 * 1024,
           lastUsedAt: null,
@@ -572,7 +589,8 @@ describe("SettingsModal", () => {
         expect(
           fetchSpy.mock.calls.filter(
             ([url, init]) =>
-              url === "/api/storage/clone/acme/legacy/deepen" && init?.method === "POST",
+              url === "/api/hosts/github.com/storage/clones/id%20of%20acme%2Flegacy/deepen" &&
+              init?.method === "POST",
           ).length,
         ).toBe(1),
       );
@@ -597,7 +615,10 @@ describe("SettingsModal", () => {
       fireEvent.click(button);
       await waitFor(() =>
         expect(
-          fetchSpy.mock.calls.some(([url]) => url === "/api/storage/clone/acme/legacy/deepen"),
+          fetchSpy.mock.calls.some(
+            ([url]) =>
+              url === "/api/hosts/github.com/storage/clones/id%20of%20acme%2Flegacy/deepen",
+          ),
         ).toBe(true),
       );
     });
@@ -672,16 +693,22 @@ describe("SettingsModal", () => {
       serve({
         ...FIXTURE_PAYLOAD,
         repos: [
-          { ...shallowPayload().repos[0]!, repo: "repo/shallow", history: "shallow" },
-          { ...shallowPayload().repos[0]!, repo: "repo/full", history: "full" },
           {
             ...shallowPayload().repos[0]!,
+            id: "shallow",
+            repo: "repo/shallow",
+            history: "shallow",
+          },
+          { ...shallowPayload().repos[0]!, id: "full", repo: "repo/full", history: "full" },
+          {
+            ...shallowPayload().repos[0]!,
+            id: "deepening",
             repo: "repo/deepening",
             history: "deepening",
             deepenPercent: 43,
           },
-          { ...shallowPayload().repos[0]!, repo: "repo/failed", history: "failed" },
-          { ...shallowPayload().repos[0]!, repo: "repo/large", history: "large" },
+          { ...shallowPayload().repos[0]!, id: "failed", repo: "repo/failed", history: "failed" },
+          { ...shallowPayload().repos[0]!, id: "large", repo: "repo/large", history: "large" },
         ],
       });
       useUi.setState({ activeModal: "settings" });
@@ -717,7 +744,10 @@ describe("SettingsModal", () => {
       fireEvent.click(stopBtn);
       await waitFor(() =>
         expect(
-          fetchSpy.mock.calls.some(([url]) => url === "/api/storage/clone/acme/legacy/cancel"),
+          fetchSpy.mock.calls.some(
+            ([url]) =>
+              url === "/api/hosts/github.com/storage/clones/id%20of%20acme%2Flegacy/cancel",
+          ),
         ).toBe(true),
       );
     });

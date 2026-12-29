@@ -1,11 +1,8 @@
 import { afterEach, expect, it } from "vitest";
 import { QueryObserver } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
-import {
-  onAccountRevisionChange,
-  resetAccountRevisionForTests,
-  setAccountRevision,
-} from "../api.ts";
+import { onAccountRevisionChange } from "../lib/hostRevisions.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
 import { queryClient } from "../queryClient.ts";
 import { fixtureRef, makeReview, makeSession, resetUi } from "../test/fixtures.tsx";
 import { checksQuery } from "./checks.ts";

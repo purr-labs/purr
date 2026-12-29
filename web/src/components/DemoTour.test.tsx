@@ -34,6 +34,7 @@ import { PYTHON_TOUR, TOUR, tourSession, VIEWER } from "../test/demoTourFixtures
 import { useTourFollow } from "../tourChange.ts";
 import { setReviewed } from "../actions.ts";
 import { DemoTour } from "./DemoTour.tsx";
+import { launchAnswer } from "../test/hosts.ts";
 
 // The fix's reviewed write, observed rather than sent: the tour's own button makes it.
 vi.mock("../actions.ts", async (actual) => ({
@@ -987,13 +988,13 @@ describe("DemoTour", () => {
   });
 
   /**
-   * A demo tab whose operation `name` answers through `answer`, the landing data through `boot`
+   * A demo tab whose operation `name` answers through `answer`, the landing data through `landing`
    * (unreachable by default), every other read failing; its tour's progress is `steps`.
    */
   const demoOperation = (
     name: string,
     answer: (url: string) => Promise<unknown>,
-    boot: () => Promise<unknown> = () => Promise.reject(new TypeError("Failed to fetch")),
+    landing: () => Promise<unknown> = () => Promise.reject(new TypeError("Failed to fetch")),
     {
       steps = ["generated"],
       tour = TOUR,
@@ -1006,8 +1007,8 @@ describe("DemoTour", () => {
     const fetch = vi.fn((url: string, _init?: RequestInit) =>
       url.includes(`/demo/${name}`) || url.includes("/review/ops/")
         ? answer(url)
-        : url.endsWith("/api/boot")
-          ? boot()
+        : url.endsWith("/api/launch")
+          ? landing()
           : Promise.reject(new TypeError("not in this test")),
     );
     vi.stubGlobal("fetch", fetch);
@@ -1015,8 +1016,8 @@ describe("DemoTour", () => {
   };
   /** A reset's answer: the change it made in the demo's place. */
   const resetAnswer = () => ({ ok: true, replacedBy: MADE_BY_RESET.ref });
-  const bootCalls = (fetch: ReturnType<typeof demoOperation>): number =>
-    fetch.mock.calls.filter(([url]) => url.endsWith("/api/boot")).length;
+  const landingReads = (fetch: ReturnType<typeof demoOperation>): number =>
+    fetch.mock.calls.filter(([url]) => url.endsWith("/api/launch")).length;
   const okJson = (body: unknown) =>
     Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
   const RESET_TOAST = "The demo and its tour start over";
@@ -1124,7 +1125,7 @@ describe("DemoTour", () => {
     expect(recordedSteps()).toEqual({ other: OTHER_PROGRESS });
     expect(readGlobal().tourSteps).toEqual({ other: OTHER_PROGRESS });
     // Offline but for the reset itself: its answer named the change, so nothing else was asked.
-    expect(bootCalls(fetch)).toBe(0);
+    expect(landingReads(fetch)).toBe(0);
   });
 
   it("a reset whose answer is lost is looked up, and the tour follows the change its receipt names", async () => {
@@ -1147,7 +1148,7 @@ describe("DemoTour", () => {
     const fetch = demoOperation(
       "reset",
       () => okJson({ ok: true }),
-      () => okJson({ localChanges: [MADE_BY_RESET, PYTHON_RESET] }),
+      () => okJson(launchAnswer({ localChanges: [MADE_BY_RESET, PYTHON_RESET] })),
       { tour: PYTHON_TOUR },
     );
     renderTour();
@@ -1155,24 +1156,24 @@ describe("DemoTour", () => {
       fireEvent.click(document.querySelector("[data-demo-reset]")!);
     });
     await waitFor(() => expect(useUi.getState().pr?.locator).toBe(PYTHON_RESET.ref.locator));
-    expect(bootCalls(fetch)).toBe(1);
+    expect(landingReads(fetch)).toBe(1);
     expect(useUi.getState().tabs.map((tab) => tab.locator)).not.toContain(
       MADE_BY_RESET.ref.locator,
     );
   });
 
   it("a reset whose answer names no change asks the landing data, and decides where it opens once that answers", async () => {
-    let answerBoot!: () => void;
+    let answerLanding!: () => void;
     const fetch = demoOperation(
       "reset",
       () => okJson({ ok: true }),
       () =>
         new Promise((resolve) => {
-          answerBoot = () =>
+          answerLanding = () =>
             resolve({
               ok: true,
               status: 200,
-              json: () => Promise.resolve({ localChanges: [MADE_BY_RESET] }),
+              json: () => Promise.resolve(launchAnswer({ localChanges: [MADE_BY_RESET] })),
             });
         }),
     );
@@ -1180,14 +1181,14 @@ describe("DemoTour", () => {
     await act(async () => {
       fireEvent.click(document.querySelector("[data-demo-reset]")!);
     });
-    await waitFor(() => expect(bootCalls(fetch)).toBe(1));
+    await waitFor(() => expect(landingReads(fetch)).toBe(1));
     // The user moves to a GitHub PR's tab while the landing data is read.
     const other = { ...fixtureRef, locator: "github:octo/widgets#3", number: 3 };
     act(() => {
       useUi.setState((state) => ({ pr: other, tabs: [...state.tabs, other] }));
     });
     await act(async () => {
-      answerBoot();
+      answerLanding();
     });
     await waitFor(() =>
       expect(useUi.getState().tabs.map((tab) => tab.locator)).toContain(MADE_BY_RESET.ref.locator),
@@ -1241,7 +1242,7 @@ describe("DemoTour", () => {
     const fetch = demoOperation(
       "reset",
       () => okJson(resetAnswer()),
-      () => okJson({ localChanges: [MADE_BY_NEWER_RESET] }),
+      () => okJson(launchAnswer({ localChanges: [MADE_BY_NEWER_RESET] })),
     );
     const answerReset = fetch.getMockImplementation()!;
     // The opened tab's session answers once the test has seen that tab shown.

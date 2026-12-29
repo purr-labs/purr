@@ -21,13 +21,14 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 import { CircleDashed, TriangleAlert, X } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { partialMatchKey, useQueryClient } from "@tanstack/react-query";
 import { css, cva } from "styled-system/css";
 import type { ClonePayload, SessionClonePayload } from "@purr/api-types";
 
 import { cancelCloneDeepen, cloneKey, startCloneDeepen, useClone, useSession } from "../queries.ts";
+import { globalReadHost, hostReadScope } from "../lib/prRef.ts";
 import { formatBytes } from "../lib/storageFormat.ts";
-import { keyPr, prKey, repoKeyOf } from "../queries/keys.ts";
+import { keyPr, prKey, repoKeyPrefix } from "../queries/keys.ts";
 import { useUi } from "../store.ts";
 import { Tooltip } from "@/ui";
 import { Spinner } from "./Spinner.tsx";
@@ -166,6 +167,8 @@ export const useCloneHistory = (
   poll: boolean,
 ): {
   clone: SessionClonePayload | undefined;
+  /** The server the open PR's repo is on, as its session names it. */
+  host: string | undefined;
   repo: string | null;
   state: ClonePayload["state"];
   data: ClonePayload | undefined;
@@ -176,22 +179,24 @@ export const useCloneHistory = (
   const sessionQuery = useSession();
   const session = sessionQuery.data;
   const clone: SessionClonePayload | undefined = session?.clone;
+  const host = session?.ref.host;
   const repo = session?.repo ?? null;
   // Zero requests for a complete clone. An UNMANAGED shallow clone is not
   // polled either: there is no job to watch and no route that would report one.
-  const query = useClone(repo, clone?.managed === true && clone.history === "shallow", poll);
+  const query = useClone(host, repo, clone?.managed === true && clone.history === "shallow", poll);
   return {
     clone,
+    host,
     repo,
     // The session's snapshot is from BUILD time; the clone route is live.
     state: query.data?.state ?? clone?.history ?? "full",
     data: query.data,
     updatedAt: sessionQuery.dataUpdatedAt,
     download: () => {
-      if (repo) void startCloneDeepen(repo);
+      if (repo) void startCloneDeepen(hostReadScope(host), repo);
     },
     cancel: () => {
-      if (repo) void cancelCloneDeepen(repo);
+      if (repo) void cancelCloneDeepen(hostReadScope(host), repo);
     },
   };
 };
@@ -209,6 +214,7 @@ export const HistoryIndicator = (): ReactNode => {
   // the same data can be.
   const {
     clone,
+    host,
     repo,
     state,
     data,
@@ -231,8 +237,8 @@ export const HistoryIndicator = (): ReactNode => {
   // "a session payload arrived" is both necessary and sufficient.
   useEffect(() => {
     if (repo === null || clone?.managed !== true || clone.history !== "shallow") return;
-    void client.invalidateQueries({ queryKey: cloneKey(repo) });
-  }, [sessionUpdatedAt, repo, clone?.managed, clone?.history, client]);
+    void client.invalidateQueries({ queryKey: cloneKey(hostReadScope(host), repo) });
+  }, [sessionUpdatedAt, host, repo, clone?.managed, clone?.history, client]);
 
   // Repaint annotated blame/history the moment the download finishes.
   const previous = useRef<string | null>(null);
@@ -245,8 +251,10 @@ export const HistoryIndicator = (): ReactNode => {
           query.meta?.historyDependent === true &&
           (keyPr(query.queryKey) === prKey(pr) ||
             (pr.repoPath !== undefined &&
-              query.queryKey[0] === "repo" &&
-              query.queryKey[1] === repoKeyOf(pr.repoPath))),
+              partialMatchKey(
+                query.queryKey,
+                repoKeyPrefix(globalReadHost(hostReadScope(pr.host)), pr.repoPath),
+              ))),
       });
     }
   }, [state, pr, client]);

@@ -29,6 +29,7 @@ import {
   fixtureRef,
   makeChecksPayload,
   makeMergeBox,
+  makeConnectivity,
   makeMergeOperation,
   mergeRead,
   makeSession,
@@ -37,7 +38,9 @@ import {
   renderWithData,
   resetUi,
   restingMergeUi,
+  seedSession,
 } from "../test/fixtures.tsx";
+import { authOn, OTHER_HOST, readyHost, seedHosts, TEST_HOST } from "../test/hosts.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   checksKey,
@@ -529,6 +532,27 @@ describe("offline (§3.5)", () => {
     fireEvent.click(start);
     expect(confirmButton()).toBeNull();
     expect(mergeCalls()).toHaveLength(0);
+  });
+});
+
+describe("offline with several servers", () => {
+  it.each([
+    [TEST_HOST, true],
+    [OTHER_HOST, false],
+  ])("a PR on %s goes by its own server", (host, disabled) => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    renderBox(makeMergeBox(), { client });
+    act(() => {
+      useUi.setState({ pr: { ...fixtureRef, host } });
+      seedHosts(
+        readyHost(authOn(TEST_HOST, "octocat"), makeConnectivity({ online: false })),
+        readyHost(authOn(OTHER_HOST, "mona")),
+      );
+      // Its answers, now read as the account of one of two servers.
+      seedSession(client, fixtureRef, makeSession());
+      client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(makeMergeBox()));
+    });
+    expect(startButton()).toHaveProperty("disabled", disabled);
   });
 });
 

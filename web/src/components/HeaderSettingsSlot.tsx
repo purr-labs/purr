@@ -5,7 +5,7 @@ import { css, cva } from "styled-system/css";
 import { Tooltip } from "@/ui";
 import { hasUnseenReleases, shouldShowGuidePill } from "../lib/discovery.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
-import { useAuth } from "../queries.ts";
+import { useSignedOutHost } from "../queries/hosts.ts";
 import { openExclusiveModal, openHelpTab, useUi } from "../store.ts";
 
 const slotClass = css({
@@ -85,8 +85,7 @@ export const HeaderSettingsSlot = (): ReactNode => {
   const guideSeen = useUi((state) => state.guideSeen);
   const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
   const seenReleaseIds = useUi((state) => state.seenReleaseIds);
-  const auth = useAuth().data;
-  const signedOut = auth?.state === "signed-out";
+  const signedOut = useSignedOutHost() !== null;
 
   const showGuidePill = !signedOut && shouldShowGuidePill(guideSeen, showDiscoveryHints);
   const showUnseenDot = !signedOut && !showGuidePill && hasUnseenReleases(seenReleaseIds);

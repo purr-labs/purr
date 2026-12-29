@@ -11,6 +11,7 @@ import { parseModule, pathTo, programOf, reachedFrom, takenBy } from "./helpers/
 /** The modules above every engine: the server, what starts it, and what it serves beside a host. */
 const TOP = [
   "desktopMain.ts",
+  "hostRoutes.ts",
   "hostSlots.ts",
   "hostSource.ts",
   "installRoutes.ts",

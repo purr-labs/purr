@@ -66,12 +66,19 @@ const defaultDeps = (): SettleDeps => ({
   ack: acknowledgeMergeOperation,
 });
 
+/**
+ * What this window keeps of an operation is kept per PR: one record that names no server is shown
+ * on the PR of each server it may be of, and each has to hear of it.
+ */
+const noticeOf = (op: MergeOperationView): string => JSON.stringify([op.locator, op.opId]);
+
 interface MergeBookkeeping {
   submitted: Set<string>;
+  // The rest by `noticeOf`.
   lastRevision: Map<string, string>;
   toasted: Set<string>;
-  ackInFlight: Map<string, string>; // opId → revision being acknowledged
-  ackSentFor: Map<string, string>; // opId → last revision the server accepted an ack for
+  ackInFlight: Map<string, string>; // the revision being acknowledged
+  ackSentFor: Map<string, string>; // the last revision the server accepted an ack for
   newerWhileAcking: Map<string, MergeOperationView>;
 }
 
@@ -104,9 +111,9 @@ export const settleMergeOperation = (
   if (op.serverUnknown) {
     // It says nothing about this PR, so nothing is asked of the PR's server because it is
     // there. A change to one already seen is its dismissal: the box may offer a merge again.
-    const seen = b.lastRevision.get(op.opId);
+    const seen = b.lastRevision.get(noticeOf(op));
     if (seen === op.revision) return;
-    b.lastRevision.set(op.opId, op.revision);
+    b.lastRevision.set(noticeOf(op), op.revision);
     if (seen === undefined) deps.invalidateOperations(op.locator);
     else deps.invalidateBox(op.locator);
     return;
@@ -115,17 +122,17 @@ export const settleMergeOperation = (
     deps.invalidateBox(op.locator);
     return;
   }
-  if (b.lastRevision.get(op.opId) !== op.revision) {
-    b.lastRevision.set(op.opId, op.revision);
+  if (b.lastRevision.get(noticeOf(op)) !== op.revision) {
+    b.lastRevision.set(noticeOf(op), op.revision);
     deps.invalidate(op.locator);
   }
   if (
     DEFINITIVE.has(op.state) &&
     op.origin === "ours" &&
     b.submitted.has(op.clientToken) &&
-    !b.toasted.has(op.opId)
+    !b.toasted.has(noticeOf(op))
   ) {
-    b.toasted.add(op.opId);
+    b.toasted.add(noticeOf(op));
     deps.toast(op);
   }
   // Confirmation is the server's own `acked` flag, never an HTTP success: a stale
@@ -135,25 +142,25 @@ export const settleMergeOperation = (
 };
 
 const requestAck = (op: MergeOperationView, deps: SettleDeps): void => {
-  const inFlight = b.ackInFlight.get(op.opId);
+  const inFlight = b.ackInFlight.get(noticeOf(op));
   if (inFlight !== undefined) {
-    if (inFlight !== op.revision) b.newerWhileAcking.set(op.opId, op);
+    if (inFlight !== op.revision) b.newerWhileAcking.set(noticeOf(op), op);
     return;
   }
-  if (b.ackSentFor.get(op.opId) === op.revision) return;
-  b.ackInFlight.set(op.opId, op.revision);
+  if (b.ackSentFor.get(noticeOf(op)) === op.revision) return;
+  b.ackInFlight.set(noticeOf(op), op.revision);
   deps
     .ack(op)
     .then(
       () => {
-        b.ackSentFor.set(op.opId, op.revision);
+        b.ackSentFor.set(noticeOf(op), op.revision);
       },
       () => {},
     )
     .finally(() => {
-      b.ackInFlight.delete(op.opId);
-      const next = b.newerWhileAcking.get(op.opId);
-      b.newerWhileAcking.delete(op.opId);
+      b.ackInFlight.delete(noticeOf(op));
+      const next = b.newerWhileAcking.get(noticeOf(op));
+      b.newerWhileAcking.delete(noticeOf(op));
       if (next !== undefined && next.revision !== op.revision) requestAck(next, deps);
     });
 };

@@ -1990,7 +1990,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
         vi.fn((url: string | URL | Request) => {
           const href = urlOf(url);
           urls.push(href);
-          if (href.startsWith("/api/repos/octo/lib/definition?")) {
+          if (href.startsWith("/api/hosts/github.com/repos/octo/lib/definition?")) {
             return Promise.resolve(jsonResponse(backoffCandidate("modified", "src/b.ts")));
           }
           return Promise.resolve(new Response("not found", { status: 404 }));
@@ -2019,7 +2019,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
         urls.find((u) => u.includes("/definition?"))!,
         "http://localhost",
       );
-      expect(asked.pathname).toBe("/api/repos/octo/lib/definition");
+      expect(asked.pathname).toBe("/api/hosts/github.com/repos/octo/lib/definition");
       expect(Object.fromEntries(asked.searchParams)).toEqual({
         rev: "c0ffee",
         side: "RIGHT",
@@ -2053,7 +2053,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
         vi.fn((url: string | URL | Request) => {
           const href = urlOf(url);
           urls.push(href);
-          if (href.startsWith("/api/repos/octo/lib/definition?")) {
+          if (href.startsWith("/api/hosts/github.com/repos/octo/lib/definition?")) {
             return Promise.resolve(
               jsonResponse({
                 ...backoffCandidate("none", "src/legacy.ts"),
@@ -2070,7 +2070,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
               }),
             );
           }
-          if (href.startsWith("/api/repos/octo/lib/blob?")) {
+          if (href.startsWith("/api/hosts/github.com/repos/octo/lib/blob?")) {
             return Promise.resolve(
               jsonResponse({ lines: Array.from({ length: 12 }, (_, i) => `line ${i + 1}`) }),
             );
@@ -2096,7 +2096,9 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       // The snippet's plain lines come from the commit's repository at the parent.
       await vi.waitFor(() =>
         expect(
-          urls.some((u) => u.startsWith("/api/repos/octo/lib/blob?path=src%2Flegacy.ts&rev=p2")),
+          urls.some((u) =>
+            u.startsWith("/api/hosts/github.com/repos/octo/lib/blob?path=src%2Flegacy.ts&rev=p2"),
+          ),
         ).toBe(true),
       );
 

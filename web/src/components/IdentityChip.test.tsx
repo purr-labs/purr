@@ -10,10 +10,11 @@ import {
   updateBranch,
   uploadAttachment,
 } from "../actions.ts";
-import { OfflineError, resetAccountRevisionForTests } from "../api.ts";
+import { OfflineError } from "../api.ts";
+import { resetAccountRevisionForTests, seedAuth } from "../test/hosts.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { actingKey, installPrScope } from "../queries/acting.ts";
-import { authKey, prKey } from "../queries/keys.ts";
+import { prKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { setIdentityMenuOpenFor, useUi } from "../store.ts";
 import { makeAuth, resetUi, testRef } from "../test/fixtures.tsx";
@@ -93,11 +94,10 @@ const identity = (identityKey: string, login: string) => ({
 
 describe("IdentityChip", () => {
   it("shows the tone dot between the mark and the login; the tone follows the auth answer's order", async () => {
-    seedActing(twoIdentities);
-    queryClient.setQueryData(
-      authKey(),
+    seedAuth(
       makeAuth({ identities: [identity("u-octo", "octocat"), identity("u-hubot", "hubot")] }),
     );
+    seedActing(twoIdentities);
     const { container, unmount } = renderChip();
     const trigger = await findChip();
     const parts = [
@@ -119,8 +119,7 @@ describe("IdentityChip", () => {
     );
     unmount();
 
-    queryClient.setQueryData(
-      authKey(),
+    seedAuth(
       makeAuth({ identities: [identity("u-hubot", "hubot"), identity("u-octo", "octocat")] }),
     );
     const second = renderChip();
@@ -205,11 +204,10 @@ describe("IdentityChip", () => {
   });
 
   it("each switcher item shows its identity's tone dot, in the auth answer's order", async () => {
-    seedActing(twoIdentities);
-    queryClient.setQueryData(
-      authKey(),
+    seedAuth(
       makeAuth({ identities: [identity("u-octo", "octocat"), identity("u-hubot", "hubot")] }),
     );
+    seedActing(twoIdentities);
     renderChip();
     fireEvent.click(await findChip());
     const menu = await screen.findByRole("menu");

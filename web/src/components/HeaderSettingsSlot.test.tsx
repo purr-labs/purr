@@ -4,11 +4,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { AuthPayload } from "@purr/api-types";
 
 import { RELEASES } from "../lib/discovery.ts";
-import { authKey } from "../queries.ts";
+
 import { useUi } from "../store.ts";
 import { renderWithData, resetUi, GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
 import { Help } from "./Help.tsx";
+import { seedAuth } from "../test/hosts.ts";
 
 const signedOutAuth: AuthPayload = {
   revision: "rev-1",
@@ -99,7 +100,7 @@ describe("HeaderSettingsSlot", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(authKey(), signedOutAuth);
+    seedAuth(signedOutAuth);
 
     renderWithData(<HeaderSettingsSlot />, { client });
 

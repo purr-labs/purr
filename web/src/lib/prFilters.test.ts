@@ -36,9 +36,10 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   ...overrides,
 });
 
+const yours = (you: string[]) => [{ host: "github.com", you }];
 const NOW = Date.parse("2026-09-02T00:00:00Z");
 const ctx = (overrides: Partial<RefinementContext> = {}): RefinementContext => ({
-  you: ["octo"],
+  you: yours(["octo"]),
   now: NOW,
   staleDays: 7,
   ...overrides,
@@ -86,15 +87,17 @@ describe("matchesRefinements", () => {
         { author: "alice", state: "CHANGES_REQUESTED", submittedAt: "2026-08-01T00:00:00Z" },
       ],
     });
-    expect(matchesRefinements(pr, new Set(["waitingOnYou"]), ctx({ you: ["octo"] }))).toBe(true);
+    expect(matchesRefinements(pr, new Set(["waitingOnYou"]), ctx({ you: yours(["octo"]) }))).toBe(
+      true,
+    );
     expect(matchesRefinements(pr, new Set(["waitingOnYou"]), ctx({ you: [] }))).toBe(false);
   });
 
   it("waitingOnYou is on when only the second identity is requested", () => {
     const pr = row({ author: "carol", reviewRequests: [{ login: "hubot", asCodeOwner: false }] });
     const waiting = new Set(["waitingOnYou"] as const);
-    expect(matchesRefinements(pr, waiting, ctx({ you: ["octo", "hubot"] }))).toBe(true);
-    expect(matchesRefinements(pr, waiting, ctx({ you: ["octo"] }))).toBe(false);
+    expect(matchesRefinements(pr, waiting, ctx({ you: yours(["octo", "hubot"]) }))).toBe(true);
+    expect(matchesRefinements(pr, waiting, ctx({ you: yours(["octo"]) }))).toBe(false);
   });
 
   it("stale compares updatedAt against now - staleDays", () => {

@@ -10,7 +10,8 @@ import {
   makeChecksPayload,
   makeConversationComment,
 } from "../test/fixtures.tsx";
-import { resetAccountRevisionForTests, ApiError } from "../api.ts";
+import { ApiError } from "../api.ts";
+import { resetAccountRevisionForTests } from "../test/hosts.ts";
 import { useUi } from "../store.ts";
 import { useReview, reviewQuery } from "./review.ts";
 import { notesQuery } from "./notes.ts";
@@ -18,7 +19,7 @@ import { sessionQuery } from "./session.ts";
 import { checksQuery } from "./checks.ts";
 import { diffQuery } from "./diff.ts";
 import { movesQuery } from "./moves.ts";
-import { bootQuery } from "./boot.ts";
+import { launchQuery } from "./launch.ts";
 import { recentPrsQuery } from "./recentPrs.ts";
 import { checkAnnotationsQuery } from "./checkAnnotations.ts";
 let h: ProductionHarness;
@@ -120,7 +121,7 @@ it("diff and moves domain exceptions remain narrow", () => {
   }
 });
 it("the four definitions have the inventory staleTime policies", async () => {
-  for (const def of [bootQuery(), recentPrsQuery(), checkAnnotationsQuery(fixtureRef, "A")]) {
+  for (const def of [launchQuery(), recentPrsQuery(), checkAnnotationsQuery(fixtureRef, "A")]) {
     expect(def.staleTime).toBe(Infinity);
   }
   expect(reviewQuery(fixtureRef).staleTime).toBe(0);

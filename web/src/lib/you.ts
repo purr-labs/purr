@@ -1,9 +1,9 @@
-// "You" (spec §4): every login that counts as the user's own on this host.
+// "You" (spec §4): every login that counts as the user's own on one server.
 // The server decides the set (`AuthPayload.you`, present only while two or
 // more stored identities can act); with one identity it is the one login the
 // surface already names, so court, roles, Waiting on you and the activity dot
 // read exactly as before. Pure, so the activity dot (imported by the store)
-// can read it; the hook over the auth answer is `useYou` (`queries/auth.ts`).
+// can read it.
 
 import type { AuthPayload, PrRefPayload } from "@purr/api-types";
 import { sameLogin } from "./author.ts";
@@ -31,6 +31,16 @@ export const youOf = (auth: AuthPayload | undefined, viewer: string | null): rea
   }
   return one;
 };
+
+/** Who counts as you on each server, for a list with PRs of several (`Accounts.you`). */
+export type YouByHost = readonly { readonly host: string; readonly you: readonly string[] }[];
+
+/** Who counts as you on the server `on` names, or on the only one if none: stable, as `youOf`'s. */
+export const youOn = (byHost: YouByHost, on: { readonly host?: string }): readonly string[] =>
+  (on.host === undefined && byHost.length === 1
+    ? byHost[0]
+    : byHost.find(({ host }) => host === on.host)
+  )?.you ?? NO_ONE;
 
 /**
  * Who counts as "you" for `ref`: when `auth.subjects` and `ref.subjectsKey` are both present,

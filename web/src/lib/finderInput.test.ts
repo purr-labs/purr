@@ -4,7 +4,10 @@ import { classifyFinderInput, isUrlInput, searchable } from "./finderInput.ts";
 
 const GITHUB = "https://github.com";
 const ENTERPRISE = "https://ghe.example:8443";
-const on = (origin: string | undefined, repo: string | null = "o/r") => ({ origin, repo });
+const on = (origin: string | undefined, repo: string | null = "o/r") => ({
+  origins: [origin],
+  repo,
+});
 
 describe("classifyFinderInput", () => {
   it("reads PR references: an origin URL (any scheme case), owner/repo#N, and #N or N against the repo", () => {
@@ -93,6 +96,32 @@ describe("classifyFinderInput", () => {
       kind: "held",
     });
     expect(classifyFinderInput("https://example.com", on(undefined))).toEqual({ kind: "held" });
+  });
+
+  describe("with several servers", () => {
+    const several = (...origins: (string | undefined)[]) => ({ origins, repo: "o/r" });
+    const pasted = `${ENTERPRISE}/a/b/pull/3`;
+
+    it("sends a PR link of any of them as it is, for the server to say whose it is", () => {
+      expect(classifyFinderInput(` ${pasted} `, several(GITHUB, ENTERPRISE))).toEqual({
+        kind: "pr",
+        text: pasted,
+        label: "a/b#3",
+        fromUrl: true,
+      });
+      expect(classifyFinderInput(pasted, several(undefined, ENTERPRISE))).toMatchObject({
+        kind: "pr",
+        text: pasted,
+      });
+    });
+
+    it("holds a link that may be on one whose origin isn't known", () => {
+      expect(classifyFinderInput(pasted, several(GITHUB, undefined))).toEqual({ kind: "held" });
+      expect(classifyFinderInput(pasted, several(GITHUB, "https://other.example"))).toEqual({
+        kind: "external",
+        url: pasted,
+      });
+    });
   });
 
   it("leaves ordinary text, search qualifiers and owner:branch as search text", () => {

@@ -12,8 +12,10 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
   AiChangedEvent,
+  AuthChangedEvent,
   CheckAnnotationsUpdatedEvent,
   FormattingUpdatedEvent,
+  HostsChangedEvent,
   MoveIndexUpdatedEvent,
   PurrEventName,
   ReviewChangedEvent,
@@ -47,9 +49,9 @@ export type PurrEventPayloadMap = {
   /** With the host its `prKey` is on, for its locator: the wire names the locator alone. */
   "merge-operation": MergeOperationRead & { host: string };
   /** Number 0: a commit's index, which belongs to the repo rather than a PR. */
-  "move-index-updated": Omit<MoveIndexUpdatedEvent, "locator" | "repoPath"> & PrKeyRef;
+  "move-index-updated": Omit<MoveIndexUpdatedEvent, "host" | "locator" | "repoPath"> & PrKeyRef;
   /** Number 0: a commit's scope, which belongs to the repo rather than a PR. */
-  "formatting-updated": Omit<FormattingUpdatedEvent, "locator" | "repoPath"> & PrKeyRef;
+  "formatting-updated": Omit<FormattingUpdatedEvent, "host" | "locator" | "repoPath"> & PrKeyRef;
   "check-annotations-updated": PrEventOf<CheckAnnotationsUpdatedEvent>;
   "review-records-updated": PrEventOf<ReviewRecordsUpdatedEvent>;
   "scope-baseline-changed": PrEventOf<ScopeBaselineChangedEvent>;
@@ -62,8 +64,8 @@ export type PurrEventPayloadMap = {
   "pr-acting": PrEventOf<PrActingEvent>;
   /** Names its change by its locator already, as the files of its conversations do. */
   "ai-changed": AiChangedEvent;
-  /** The auth answer (identities, the "you" set) changed server-side; no payload. */
-  "auth-changed": Record<string, never>;
+  "auth-changed": AuthChangedEvent;
+  "hosts-changed": HostsChangedEvent;
 };
 
 /** Every event as the wire carries it (`@purr/api-types`). */
@@ -82,7 +84,8 @@ type WireEventPayloadMap = {
   "snapshot-changed": SnapshotChangedEvent;
   "pr-acting": PrActingEvent;
   "ai-changed": AiChangedEvent;
-  "auth-changed": Record<string, never>;
+  "auth-changed": AuthChangedEvent;
+  "hosts-changed": HostsChangedEvent;
 };
 
 /** The events about one change: each names it by its locator (`changeNaming`). */
@@ -113,14 +116,14 @@ export const changeDisplay = (change: ChangeRef): { owner: string; repo: string;
 
 /**
  * How the wire names `change` in event `name`: its locator (a local change's own, never
- * re-located as GitHub's), and for a move index or formatting its `repoPath` beside it. A GitHub
- * number 0 is a commit's scope, which belongs to the repo: no locator. Undefined for a change no
- * locator names, whose event is not sent.
+ * re-located as GitHub's), and for a move index or formatting its `repoPath` and its server beside
+ * it. A GitHub number 0 is a commit's scope, which belongs to the repo: no locator. Undefined for
+ * a change no locator names, whose event is not sent.
  */
 const changeNaming = (
   name: ChangeEventName,
   change: ChangeRef,
-): { locator: string | null; repoPath?: string } | undefined => {
+): { host?: string; locator: string | null; repoPath?: string } | undefined => {
   const { owner, repo, number } = changeDisplay(change);
   const located =
     change.kind === "local"
@@ -130,7 +133,11 @@ const changeNaming = (
         : locator(change.host, change.ref);
   if (located === undefined) return undefined;
   if (name === "move-index-updated" || name === "formatting-updated") {
-    return { locator: located, repoPath: `${owner.toLowerCase()}/${repo.toLowerCase()}` };
+    return {
+      ...(change.kind === "github" ? { host: change.host } : {}),
+      locator: located,
+      repoPath: `${owner.toLowerCase()}/${repo.toLowerCase()}`,
+    };
   }
   return located === null ? undefined : { locator: located };
 };
@@ -367,8 +374,12 @@ export class EventBroker {
     this.broadcast("ai-changed", event);
   }
 
-  publishAuthChanged(): void {
-    this.broadcast("auth-changed", {});
+  publishAuthChanged(host: string): void {
+    this.broadcast("auth-changed", { host });
+  }
+
+  publishHostsChanged(): void {
+    this.broadcast("hosts-changed", {});
   }
 
   close(): void {

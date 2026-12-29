@@ -47,6 +47,7 @@ const LOCAL_REF = {
   providerName: TEST_PROVIDER,
 };
 const GITHUB_REF = {
+  host: "github.com",
   locator: GITHUB_KEY,
   repoPath: "octo/smoke",
   repoName: "smoke",

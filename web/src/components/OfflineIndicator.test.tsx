@@ -1,14 +1,14 @@
+import { queryClient } from "../queryClient.ts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApiError } from "../api.ts";
 import { enqueue, RECOVERING_TEXT } from "../lib/reviewQueue.ts";
-import type { ConnectivityPayload } from "@purr/api-types";
+import type { ConnectivityPayload, HostEntry } from "@purr/api-types";
 import type { ReactElement, ReactNode } from "react";
 
 import { makeConnectivity, resetUi, fixtureRef } from "../test/fixtures.tsx";
 import {
-  connectivityKey,
   reviewQuery,
   notesQuery,
   statusQuery,
@@ -24,6 +24,15 @@ import {
 } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
+import {
+  hostsAnswer,
+  loadingHost,
+  makeAuth,
+  readyHost,
+  seedAuth,
+  seedConnectivity,
+} from "../test/hosts.ts";
+import { adoptHosts } from "../lib/hostRevisions.ts";
 
 /** Renders the indicator with a seeded connectivity payload; returns a setter
  * that updates it in place (what a later poll observing a change does). */
@@ -35,7 +44,7 @@ const renderIndicator = (
   }),
   servedWithoutConnection = false,
 ): { setConnectivity: (payload: ConnectivityPayload) => Promise<void> } => {
-  client.setQueryData(connectivityKey, initial);
+  seedAuth(makeAuth(), initial);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -48,7 +57,7 @@ const renderIndicator = (
     // macrotask flush inside act.
     setConnectivity: (payload) =>
       act(async () => {
-        client.setQueryData(connectivityKey, payload);
+        seedConnectivity(payload);
         await new Promise((resolve) => setTimeout(resolve, 0));
       }),
   };
@@ -165,10 +174,9 @@ describe("OfflineIndicator reconnect refresh", () => {
   beforeEach(() => resetUi());
 
   it("invalidates every connectivity-dependent family when purr comes back", async () => {
-    const client = new QueryClient();
     let capturedPredicate: ((q: any) => boolean) | undefined;
     const spy = vi
-      .spyOn(client, "invalidateQueries")
+      .spyOn(queryClient, "invalidateQueries")
       // oxlint-disable-next-line typescript/no-explicit-any
       .mockImplementation((filters?: any) => {
         if (filters?.predicate) capturedPredicate = filters.predicate;
@@ -176,62 +184,68 @@ describe("OfflineIndicator reconnect refresh", () => {
       });
     try {
       // Offline first: the refresh fires on the TRANSITION, not the first reading.
-      const { setConnectivity } = renderIndicator(
-        makeConnectivity({ online: false }),
-        "pr",
-        client,
-      );
+      const { setConnectivity } = renderIndicator(makeConnectivity({ online: false }));
       capturedPredicate = undefined;
       await setConnectivity(makeConnectivity({ online: true }));
 
       expect(capturedPredicate).toBeDefined();
-      expect(capturedPredicate!({ meta: reviewQuery(fixtureRef).meta })).toBe(true);
-      expect(capturedPredicate!({ meta: notesQuery(fixtureRef, "snap").meta })).toBe(true);
-      expect(capturedPredicate!({ meta: statusQuery(fixtureRef).meta })).toBe(true);
-      expect(capturedPredicate!({ meta: checksQuery(fixtureRef).meta })).toBe(true);
-      expect(capturedPredicate!({ meta: checkAnnotationsQuery(fixtureRef, "snap").meta })).toBe(
-        true,
-      );
-      expect(capturedPredicate!({ meta: activityQuery([fixtureRef]).meta })).toBe(true);
-      expect(capturedPredicate!({ meta: prSearchQuery("scope", "q").meta })).toBe(true);
+      expect(capturedPredicate!(reviewQuery(fixtureRef))).toBe(true);
+      expect(capturedPredicate!(notesQuery(fixtureRef, "snap"))).toBe(true);
+      expect(capturedPredicate!(statusQuery(fixtureRef))).toBe(true);
+      expect(capturedPredicate!(checksQuery(fixtureRef))).toBe(true);
+      expect(capturedPredicate!(checkAnnotationsQuery(fixtureRef, "snap"))).toBe(true);
+      expect(capturedPredicate!(activityQuery([fixtureRef]))).toBe(true);
+      expect(capturedPredicate!(prSearchQuery("scope", "q"))).toBe(true);
       expect(
-        capturedPredicate!({
-          meta: browsePrsQuery({
+        capturedPredicate!(
+          browsePrsQuery({
             scope: "s",
             filter: "involves",
             state: "open",
             sort: "updated-desc",
             recentlyClosed: false,
             unresolvedThreads: false,
-          }).meta,
-        }),
+          }),
+        ),
       ).toBe(true);
-      expect(capturedPredicate!({ meta: recentPrsQuery().meta })).toBe(true);
+      expect(capturedPredicate!(recentPrsQuery())).toBe(true);
 
       // Non-connectivity queries are spared
-      expect(capturedPredicate!({ meta: sessionQuery(fixtureRef).meta })).toBe(false);
-      expect(
-        capturedPredicate!({
-          meta: diffQuery(fixtureRef, "snap", "scope", "path.ts", 3, false).meta,
-        }),
-      ).toBe(false);
-      expect(
-        capturedPredicate!({ meta: rangeViewQuery(fixtureRef, "snap", "head", "shown").meta }),
-      ).toBe(false);
+      expect(capturedPredicate!(sessionQuery(fixtureRef))).toBe(false);
+      expect(capturedPredicate!(diffQuery(fixtureRef, "snap", "scope", "path.ts", 3, false))).toBe(
+        false,
+      );
+      expect(capturedPredicate!(rangeViewQuery(fixtureRef, "snap", "head", "shown"))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("re-asks nothing while the server that was out of reach loads again, until it is reached", async () => {
+    const spy = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
+    try {
+      renderIndicator(makeConnectivity({ online: false }));
+      spy.mockClear();
+      const adopt = (entry: HostEntry): Promise<void> =>
+        act(async () => {
+          await adoptHosts(hostsAnswer(entry));
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      await adopt(loadingHost());
+      expect(screen.getByRole("status").textContent).toContain("Offline");
+      expect(spy).not.toHaveBeenCalled();
+      await adopt(readyHost(makeAuth(), makeConnectivity({ online: true })));
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(spy).toHaveBeenCalledTimes(1);
     } finally {
       spy.mockRestore();
     }
   });
 
   it("re-asks nothing while it stays offline", async () => {
-    const client = new QueryClient();
-    const spy = vi.spyOn(client, "invalidateQueries").mockResolvedValue(undefined);
+    const spy = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
     try {
-      const { setConnectivity } = renderIndicator(
-        makeConnectivity({ online: false }),
-        "pr",
-        client,
-      );
+      const { setConnectivity } = renderIndicator(makeConnectivity({ online: false }));
       spy.mockClear();
       await setConnectivity(makeConnectivity({ online: false, outboxCount: 2 }));
       expect(spy).not.toHaveBeenCalled();

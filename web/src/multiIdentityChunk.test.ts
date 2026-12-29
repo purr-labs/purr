@@ -9,7 +9,8 @@ import { build } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prApiPath, type AuthPayload, type PrActingPayload } from "@purr/api-types";
 
-import { ApiError, DiscardedResponseError, post, resetAccountRevisionForTests } from "./api.ts";
+import { ApiError, DiscardedResponseError, post } from "./api.ts";
+import { resetAccountRevisionForTests, seedAuth, launchAnswer } from "./test/hosts.ts";
 import { IdentityChip } from "./components/IdentityChip.tsx";
 import { IdentityWriteQuestion } from "./components/IdentityWriteQuestion.tsx";
 import {
@@ -23,10 +24,10 @@ import { SettingsIdentities } from "./components/SettingsIdentities.tsx";
 import { OpenAsChoices, offersOpenAs, TabIdentityNotice } from "./components/TabIdentityNotice.tsx";
 import { resetDismissStackForTests } from "./lib/dismissStack.ts";
 import { actingKey, adoptActing, installPrScope } from "./queries/acting.ts";
-import { authKey, prKey } from "./queries/keys.ts";
+import { prKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { setIdentityMenuOpenFor, settleIdentityAnswer, useUi } from "./store.ts";
-import { bootKey, recentPrsKey } from "./queries.ts";
+import { launchKey, recentPrsKey } from "./queries.ts";
 import { GITHUB_CAPABILITIES, makeAuth, resetUi, stubResizeObserver } from "./test/fixtures.tsx";
 
 // A PR route is scoped only when its segment names a provider (holds a `:`), so this
@@ -271,19 +272,7 @@ describe("multi-identity UI lazy chunk isolation", () => {
     const importer = vi.fn(() => import("./components/multiIdentityUi.tsx"));
     setMultiIdentityImporterForTests(importer);
 
-    // One identity: the server omits `needsAuthorising` from both answers.
-    queryClient.setQueryData(
-      actingKey(testPr),
-      adoptActing(testPr, {
-        identityKey: "u-octo",
-        login: "octocat",
-        revision: "rev-octo",
-        notice: null,
-        choices: [],
-        scopes,
-      }),
-    );
-    queryClient.setQueryData(authKey(), {
+    seedAuth({
       revision: "rev-octo",
       capabilities: GITHUB_CAPABILITIES,
       state: "signed-in",
@@ -306,6 +295,18 @@ describe("multi-identity UI lazy chunk isolation", () => {
       ],
       confirmed: true,
     } satisfies AuthPayload);
+    // One identity: the server omits `needsAuthorising` from both answers.
+    queryClient.setQueryData(
+      actingKey(testPr),
+      adoptActing(testPr, {
+        identityKey: "u-octo",
+        login: "octocat",
+        revision: "rev-octo",
+        notice: null,
+        choices: [],
+        scopes,
+      }),
+    );
 
     render(
       createElement(QueryClientProvider, {
@@ -395,9 +396,9 @@ describe("multi-identity UI lazy chunk isolation", () => {
         ),
       ),
     );
-    queryClient.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    seedAuth(makeAuth());
+    queryClient.setQueryData(launchKey, launchAnswer());
     queryClient.setQueryData(recentPrsKey(), { prs: [] });
-    queryClient.setQueryData(authKey(), makeAuth());
     const { unmount } = render(
       createElement(
         QueryClientProvider,
@@ -419,7 +420,7 @@ describe("multi-identity UI lazy chunk isolation", () => {
       { identityKey: "u-hubot", status: "ok" },
     ];
     queryClient.clear();
-    queryClient.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    queryClient.setQueryData(launchKey, launchAnswer());
     queryClient.setQueryData(recentPrsKey(), { prs: [] });
     render(
       createElement(

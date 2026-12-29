@@ -1,5 +1,4 @@
 import type {
-  BootPayload,
   DiffResponse,
   HighlightPayload,
   MarksPayload,
@@ -8,7 +7,7 @@ import type {
 
 import {
   blobKey,
-  bootKey,
+  launchKey,
   diffKey,
   highlightKey,
   marksKey,
@@ -27,6 +26,7 @@ import {
   makeMarks,
   makeSession,
 } from "./fixtures.tsx";
+import { launchAnswer } from "./hosts.ts";
 
 /** A trace of `synced`: a changed root, an untouched callee (`message`) and a producer. */
 export const BASE_SEED: RabbitHoleSeed = {
@@ -437,14 +437,7 @@ export const seedQueryData = (marks?: MarksPayload): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), session);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
   queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
-  queryClient.setQueryData<BootPayload>(bootKey(), {
-    initialPr: null,
-    currentRepo: "octo/purr",
-    viewer: "reviewer",
-    historyPolicy: "eager",
-    localChanges: [],
-    host: "github.com",
-  });
+  queryClient.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/purr" }));
 
   const defaultMarks =
     marks ??

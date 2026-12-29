@@ -46,6 +46,7 @@ describe("applyBranchRules", () => {
       tabGroups: [],
       dismissedBranches: [],
       autoGroupByBranch: false,
+      serverOf: () => "",
     });
     expect(result.tabGroups).toEqual([]);
     expect(result.tabs).toEqual([prA, prB]);
@@ -63,6 +64,7 @@ describe("applyBranchRules", () => {
       tabGroups: [],
       dismissedBranches: [],
       autoGroupByBranch: true,
+      serverOf: () => "",
     });
     expect(result.tabGroups).toHaveLength(1);
     expect(result.tabGroups[0]).toMatchObject({
@@ -84,6 +86,7 @@ describe("applyBranchRules", () => {
       tabGroups: [],
       dismissedBranches: [],
       autoGroupByBranch: true,
+      serverOf: () => "",
     });
     expect(result.tabGroups).toHaveLength(0);
     expect(result.tabs).toEqual([prA]);
@@ -101,6 +104,7 @@ describe("applyBranchRules", () => {
         tabGroups: [],
         dismissedBranches: [],
         autoGroupByBranch: true,
+        serverOf: () => "",
       });
       expect(result.tabGroups).toHaveLength(0);
     }
@@ -117,6 +121,7 @@ describe("applyBranchRules", () => {
       tabGroups: [],
       dismissedBranches: ["feat/auth"],
       autoGroupByBranch: true,
+      serverOf: () => "",
     });
     expect(result.tabGroups).toHaveLength(0);
   });
@@ -139,6 +144,7 @@ describe("applyBranchRules", () => {
       tabGroups: [existingGroup],
       dismissedBranches: [],
       autoGroupByBranch: true,
+      serverOf: () => "",
     });
     // prB does not rejoin!
     expect(result.tabGroups[0]?.keys).toEqual(["L1"]);
@@ -161,6 +167,7 @@ describe("applyBranchRules", () => {
       tabGroups: [manualGroup],
       dismissedBranches: [],
       autoGroupByBranch: true,
+      serverOf: () => "",
     });
     // Manual group is untouched; prB and prC form a branch group
     expect(result.tabGroups).toHaveLength(2);
@@ -186,6 +193,7 @@ describe("applyBranchRules", () => {
       tabGroups: [existingGroup],
       dismissedBranches: [],
       autoGroupByBranch: true,
+      serverOf: () => "",
     });
     expect(result.tabGroups).toHaveLength(1);
     expect(result.tabGroups[0]?.keys).toEqual(["L1", "L2", "L3"]);

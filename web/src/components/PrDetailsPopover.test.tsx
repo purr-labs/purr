@@ -25,10 +25,11 @@ import {
 } from "../test/fixtures.tsx";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { mergeKey, runExclusive } from "../lib/inflight.ts";
-import { connectivityKey, mentionableKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
+import { mentionableKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { HOVER_GAP } from "./Hovercard.tsx";
 import { PrDetailsPopover, type PrDetailsPopoverProps } from "./PrDetailsPopover.tsx";
 import { iconText } from "../test/iconText.ts";
+import { seedConnectivity } from "../test/hosts.ts";
 
 const defaultProps = (): PrDetailsPopoverProps => {
   const session = makeSession({
@@ -68,7 +69,7 @@ const renderDetails = (
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
   if (!clientOverride) {
-    client.setQueryData(connectivityKey, onlineConnectivity);
+    seedConnectivity(onlineConnectivity);
   }
   client.setQueryData(sessionKey(fixtureRef), finalProps.session ?? makeSession());
   client.setQueryData(reviewKey(fixtureRef), finalProps.review ?? emptyReview);
@@ -928,7 +929,7 @@ describe("PrDetailsPopover", () => {
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity } },
       });
-      client.setQueryData(connectivityKey, {
+      seedConnectivity({
         online: false,
         since: "2026-09-01T00:00:00Z",
         outboxCount: 2,
@@ -942,7 +943,7 @@ describe("PrDetailsPopover", () => {
       const errClient = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity } },
       });
-      errClient.setQueryData(connectivityKey, {
+      seedConnectivity({
         online: true,
         since: "2026-09-01T00:00:00Z",
         outboxCount: 0,

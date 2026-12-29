@@ -237,7 +237,9 @@ describe("SearchCodePreview", () => {
       await pass(0);
       expect(linesRequests()).toHaveLength(1);
       expect(lastLines()).toMatchObject({
-        route: withPr ? `${PR_ROUTE}/repo/octo/lib/lines` : "/api/repos/octo/lib/lines",
+        route: withPr
+          ? `${PR_ROUTE}/repo/octo/lib/lines`
+          : "/api/hosts/github.com/repos/octo/lib/lines",
         rev,
         path,
       });

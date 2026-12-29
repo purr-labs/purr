@@ -23,7 +23,7 @@ import { openDiscussionResult } from "../../actions.ts";
 import { artifactFind } from "../../lib/artifactFind.ts";
 import { ARTIFACT_MARKDOWN_PREVIEW_CHARS } from "../../lib/artifacts.ts";
 import { cancelNav } from "../../navTransaction.ts";
-import { artifactContentKey, artifactsKey, authKey } from "../../queries/keys.ts";
+import { artifactContentKey, artifactsKey } from "../../queries/keys.ts";
 import { queryClient } from "../../queryClient.ts";
 import { openArtifact, useUi } from "../../store.ts";
 import {
@@ -36,6 +36,7 @@ import {
   resetUi,
 } from "../../test/fixtures.tsx";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
+import { seedAuth } from "../../test/hosts.ts";
 
 /** One artifact per body, each with the version `f:<key>`. */
 let bodies: Record<string, string>;
@@ -74,7 +75,7 @@ const arrive = (key: string): void =>
 /** The panel over `held`, whose content is there but for that of `late`. */
 const show = (held: Record<string, string>, late: readonly string[] = []): void => {
   bodies = held;
-  client.setQueryData(authKey(), makeAuth());
+  seedAuth(makeAuth());
   const keys = Object.keys(held);
   ({ unmount } = renderWithData(<ArtifactsPanel />, {
     client,

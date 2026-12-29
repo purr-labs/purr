@@ -14,12 +14,35 @@ export const TRUNK_BRANCHES: ReadonlySet<string> = new Set([
   "trunk",
 ]);
 
+/**
+ * Which server a tab is on, as `serverOfTab` says: only tabs of one server are grouped by a rule.
+ * Null is not known, and is grouped with none.
+ */
+export type ServerOf = (tab: PrTab | undefined) => string | null;
+
+/** What a rule's groups and candidates are found by: the branch or title, on one server. */
+export const ruleKey = (server: string, value: string): string => JSON.stringify([server, value]);
+
+/** The server a rule's group is of: that of its tabs. */
+export const serverOfGroup = (
+  group: TabGroupRecord,
+  tabs: readonly PrTab[],
+  serverOf: ServerOf,
+): string | null => {
+  for (const key of group.keys) {
+    const server = serverOf(tabs.find((tab) => tab.locator === key));
+    if (server !== null) return server;
+  }
+  return null;
+};
+
 export interface BranchRulesState {
   tabs: readonly PrTab[];
   identities: Readonly<Record<string, PrIdentity>>;
   tabGroups: readonly TabGroupRecord[];
   dismissedBranches: readonly string[];
   autoGroupByBranch: boolean;
+  serverOf: ServerOf;
 }
 
 export interface BranchRulesResult {
@@ -45,7 +68,7 @@ export const makeContiguous = (
 };
 
 export const applyBranchRules = (state: BranchRulesState): BranchRulesResult => {
-  const { tabs, identities, tabGroups, dismissedBranches, autoGroupByBranch } = state;
+  const { tabs, identities, tabGroups, dismissedBranches, autoGroupByBranch, serverOf } = state;
 
   if (!autoGroupByBranch) {
     return { tabGroups, tabs };
@@ -56,16 +79,17 @@ export const applyBranchRules = (state: BranchRulesState): BranchRulesResult => 
   // 1. Any tab already in a custom group must NOT be touched
   const customGroupKeys = new Set(tabGroups.flatMap((g) => g.keys));
 
-  // 2. Track existing branch groups (by branch name)
+  // 2. Track existing branch groups (by server and branch name)
   const branchGroupMap = new Map<string, TabGroupRecord>();
   for (const bg of tabGroups) {
-    if (bg.branch) {
-      branchGroupMap.set(bg.branch, bg);
+    const server = bg.branch ? serverOfGroup(bg, tabs, serverOf) : null;
+    if (bg.branch && server !== null) {
+      branchGroupMap.set(ruleKey(server, bg.branch), bg);
     }
   }
 
-  // 3. For eligible tabs not in any custom group, gather candidates by headRefName
-  const branchCandidates = new Map<string, string[]>(); // branch -> locators
+  // 3. For eligible tabs not in any custom group, gather candidates by server and headRefName
+  const branchCandidates = new Map<string, { branch: string; keys: string[] }>();
 
   for (const tab of tabs) {
     const key = tab.locator;
@@ -79,18 +103,14 @@ export const applyBranchRules = (state: BranchRulesState): BranchRulesResult => 
     if (TRUNK_BRANCHES.has(branchLower)) continue;
     if (dismissedSet.has(branch)) continue;
 
-    const existingGroup = branchGroupMap.get(branch);
-    if (existingGroup) {
-      // If already has an existing branch group, check if excluded
-      if (existingGroup.excluded?.includes(key)) continue;
-      const list = branchCandidates.get(branch) ?? [];
-      list.push(key);
-      branchCandidates.set(branch, list);
-    } else {
-      const list = branchCandidates.get(branch) ?? [];
-      list.push(key);
-      branchCandidates.set(branch, list);
-    }
+    const server = serverOf(tab);
+    if (server === null) continue;
+    const rule = ruleKey(server, branch);
+    // If already has an existing branch group, check if excluded
+    if (branchGroupMap.get(rule)?.excluded?.includes(key)) continue;
+    const current = branchCandidates.get(rule) ?? { branch, keys: [] };
+    current.keys.push(key);
+    branchCandidates.set(rule, current);
   }
 
   let nextTabGroups = [...tabGroups];
@@ -98,8 +118,8 @@ export const applyBranchRules = (state: BranchRulesState): BranchRulesResult => 
   let changed = false;
 
   // 4. Update existing branch groups or create new branch groups
-  for (const [branch, candidateKeys] of branchCandidates) {
-    const existingGroup = branchGroupMap.get(branch);
+  for (const [rule, { branch, keys: candidateKeys }] of branchCandidates) {
+    const existingGroup = branchGroupMap.get(rule);
     if (existingGroup) {
       // Add any candidate keys not already in existingGroup.keys
       const newKeys = candidateKeys.filter((k) => !existingGroup.keys.includes(k));

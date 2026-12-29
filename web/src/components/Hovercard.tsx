@@ -444,7 +444,7 @@ export const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode
   // `null` (never the bot's login) keeps `useUserProfile`'s own `enabled`
   // gate off for a confirmed bot — the hook is still CALLED (React's rules
   // require that), but its query never fires, so hovering a bot's byline or
-  // mention never hits `/api/user/`.
+  // mention never hits the profile route.
   const { data, isLoading, isError } = useUserProfile(isBot ? null : subject.login);
   if (isBot) return <BotHovercardBody subject={subject} />;
   const login = subject.login;
