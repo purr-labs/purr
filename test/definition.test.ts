@@ -4242,3 +4242,32 @@ void test("an import's file is looked for one path at a time when they cannot be
     [["src/h/index.ts", 1, "import"]],
   );
 });
+
+void test("a path the file view cannot show takes none of the files a lookup may parse", async () => {
+  // A barrel re-exporting as many modules as fit beside it; the last one has the function.
+  const modules = Array.from({ length: MAX_DEFINITION_FILES - 1 }, (_, i) => `m${i}`);
+  const text: Record<string, string> = {
+    "src/a.ts": 'import { helper } from "./barrel";\nhelper();\n',
+    "src/barrel/index.ts": modules.map((m) => `export * from "./${m}";\n`).join(""),
+    ...Object.fromEntries(modules.map((m) => [`src/barrel/${m}.ts`, `export const ${m} = 1;\n`])),
+  };
+  text[`src/barrel/${modules.at(-1)}.ts`] = "export function helper() {}\n";
+  const res = await findDefinitions(
+    { commit: "c", path: "src/a.ts", line: 2, column: 0 },
+    {
+      fileText: (_c, p) => Promise.resolve(text[p] ?? null),
+      filesExist: (_c, paths) =>
+        Promise.resolve(paths.map((p) => p in text || p === "src/barrel.ts")),
+      outlineFor: async (_c, p) => {
+        const source = text[p];
+        const symbols =
+          source === undefined ? null : await sharedTestEngine.extractOutline(source, "typescript");
+        return symbols && makeOutline(symbols);
+      },
+    },
+  );
+  assert.deepEqual(
+    res.candidates.map((c) => [c.path, c.match]),
+    [[`src/barrel/${modules.at(-1)}.ts`, "import"]],
+  );
+});

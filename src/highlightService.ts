@@ -892,6 +892,8 @@ export class HighlightService {
     const idx = this.backgroundQueue.indexOf(queued);
     if (idx !== -1) {
       this.backgroundQueue.splice(idx, 1);
+      // Its wait so far was a background job's: here it queues with those a reader waits for.
+      queued.skipCount = 0;
       this.queue.push(queued);
       this.backgroundReady = false;
       this.cancelBackgroundTimer();

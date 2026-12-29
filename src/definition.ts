@@ -1597,6 +1597,12 @@ export const findDefinitions = async (
     return outlineByPath.get(filePath) ?? null;
   };
 
+  /** Whether `filePath` has an outline, asked for outside the lookup's `MAX_DEFINITION_FILES`. */
+  const hasOutline = async (filePath: string): Promise<boolean> => {
+    const [answer] = await outlinesOf([filePath]);
+    return answer?.status === "fulfilled" && answer.value !== null;
+  };
+
   /**
    * The first of `filePaths` the file view can show: one that is binary or too
    * large is passed over. An outline proves a file is neither, and is what is
@@ -1606,7 +1612,7 @@ export const findDefinitions = async (
     const present = await deps.filesExist?.(req.commit, filePaths).catch(() => undefined);
     for (const [i, filePath] of filePaths.entries()) {
       if (present && !present[i]) continue;
-      if (present && (await getCrossOutline(filePath)) !== null) return filePath;
+      if (present && (await hasOutline(filePath))) return filePath;
       if ((await getFileText(filePath)) !== null) return filePath;
     }
     return null;

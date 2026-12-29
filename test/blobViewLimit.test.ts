@@ -355,3 +355,14 @@ void test("highlighting and outlines size a blob past MAX_BLOB_VIEW_BYTES and ne
   const [small] = await sides.highlight(dir, [{ rev: head, path: "small.ts" }]);
   assert.deepEqual(small?.lines, ["export const a = 1;", ""]);
 });
+
+void test("blobs read together stop at 16 MB in all, leaving the rest to be read alone", async (t) => {
+  const dir = tmpDir(t, "purr-blob-batch-");
+  git(dir, "init", "-q");
+  const oids = ["a", "b", "c", "d", "e"].map((name) => {
+    writeFileSync(join(dir, name), name.repeat(4 * 1024 * 1024));
+    return git(dir, "hash-object", "-w", name);
+  });
+  const contents = await viewableBlobContents(oids, dir);
+  assert.deepEqual([...contents.keys()], oids.slice(0, 4));
+});

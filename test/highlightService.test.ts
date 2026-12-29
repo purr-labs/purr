@@ -1702,3 +1702,34 @@ void test("priority: a foreground outline runs within a bounded number of the hi
     assert.equal(steps, 4, `three highlights go ahead, then the outline (pool of ${poolSize})`);
   }
 });
+
+void test("priority: outlines a click brings forward wait their turn afresh", async (t) => {
+  const harness = fakeWorkerHarness();
+  harness.hold();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-promoted-outlines-"),
+    poolSize: 1,
+    maxBackgroundSkips: 2,
+    createWorker: harness.createWorker,
+  });
+  t.after(() => service.stop());
+  const highlight = (source: string): Promise<void> =>
+    queued((load) => service.highlight(source, "typescript", load), source);
+  await highlight("running");
+  for (const o of ["o1", "o2", "o3"]) {
+    await queued((load) => service.outline(o, "typescript", load, "background"), o);
+  }
+  // One background outline runs in between; the others have waited as long as it had.
+  await highlight("first");
+  await highlight("second");
+  harness.step();
+  harness.step();
+  for (const o of ["o1", "o2", "o3"]) {
+    service.outline(o, "typescript", () => Promise.resolve(o), "foreground").catch(() => undefined);
+  }
+  await highlight("shown");
+  harness.step();
+  harness.step();
+  const order = harness.dispatched.map((job) => job.text);
+  assert.ok(order.indexOf("shown") !== -1 && order.indexOf("shown") <= 4, order.join(", "));
+});
