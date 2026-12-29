@@ -17,7 +17,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { BrowsePayload, BrowsePrRow } from "@purr/api-types";
+import type { BrowsePrRow } from "@purr/api-types";
 import { launchKey, recentPrsKey } from "../queries.ts";
 
 import { makeAuth, resetUi, stubResizeObserver } from "../test/fixtures.tsx";
@@ -29,6 +29,8 @@ import {
 } from "../lib/browseColumns.ts";
 import { PrBrowser, colWidthRecipe } from "./PrBrowser.tsx";
 import { seedAuth, launchAnswer } from "../test/hosts.ts";
+import { scoped } from "../test/scopes.ts";
+import { listsFetch, heldRecents, type FoundRows } from "../test/lists.ts";
 
 /**
  * Stubs `matchMedia` so every `(min-width: Npx)`/`(max-width: Npx)` query the
@@ -56,63 +58,67 @@ const stubViewportWidth = (width: number): void => {
   );
 };
 
-const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
-  locator: `L${overrides.number ?? 1}`,
-  repoPath: "octo/purr",
-  repoName: "purr",
-  repoOwner: "octo",
-  number: 1,
-  source: "search",
-  title: "Fix the bug",
-  createdAt: "2026-08-01T00:00:00Z",
-  updatedAt: "2026-08-30T00:00:00Z",
-  isDraft: false,
-  headRefName: "fix-bug",
-  reviewDecision: null,
-  checks: null,
-  mergeable: "UNKNOWN",
-  state: "OPEN",
-  closedAt: null,
-  mergedAt: null,
-  baseRefName: "main",
-  commentsCount: 0,
-  labels: [],
-  reviewRequests: [],
-  latestReviews: [],
-  lastCommitAt: null,
-  ...overrides,
-});
+const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow =>
+  scoped({
+    locator: `L${overrides.number ?? 1}`,
+    repoPath: "octo/purr",
+    repoName: "purr",
+    repoOwner: "octo",
+    number: 1,
+    source: "search",
+    title: "Fix the bug",
+    createdAt: "2026-08-01T00:00:00Z",
+    updatedAt: "2026-08-30T00:00:00Z",
+    isDraft: false,
+    headRefName: "fix-bug",
+    reviewDecision: null,
+    checks: null,
+    mergeable: "UNKNOWN",
+    state: "OPEN",
+    closedAt: null,
+    mergedAt: null,
+    baseRefName: "main",
+    commentsCount: 0,
+    labels: [],
+    reviewRequests: [],
+    latestReviews: [],
+    lastCommitAt: null,
+    ...overrides,
+  });
 
-const okPayload = (rows: BrowsePrRow[]): BrowsePayload => ({
+const okPayload = (rows: BrowsePrRow[]): FoundRows => ({
   rows,
   total: rows.length,
-  viewer: "octo",
   remote: { status: "ok" },
 });
 
 /** Answers each involvement filter with its own payload, so clicking a filter
  * is a refetch whose ROWS differ — the only way to model "a refetch changed
  * this row's title" from outside the component. */
-const stubFetchByFilter = (byFilter: Record<string, BrowsePayload>): void => {
+const stubFetchByFilter = (byFilter: Record<string, FoundRows>): void => {
   vi.stubGlobal(
     "fetch",
-    vi.fn((path: string) => {
-      const url = new URL(path, "http://localhost");
-      if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-      const filter = url.searchParams.get("filter") ?? "involves";
-      return Promise.resolve(new Response(JSON.stringify(byFilter[filter] ?? byFilter.involves)));
-    }),
+    vi.fn(
+      listsFetch((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+        const filter = url.searchParams.get("filter") ?? "involves";
+        return Promise.resolve(new Response(JSON.stringify(byFilter[filter] ?? byFilter.involves)));
+      }),
+    ),
   );
 };
 
-const stubFetch = (payload: BrowsePayload): void => {
+const stubFetch = (payload: FoundRows): void => {
   vi.stubGlobal(
     "fetch",
-    vi.fn((path: string) => {
-      const url = new URL(path, "http://localhost");
-      if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-      return Promise.resolve(new Response(JSON.stringify(payload)));
-    }),
+    vi.fn(
+      listsFetch((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+        return Promise.resolve(new Response(JSON.stringify(payload)));
+      }),
+    ),
   );
 };
 
@@ -127,8 +133,9 @@ const renderBrowser = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
+  seedAuth(makeAuth());
   client.setQueryData(launchKey, launchAnswer({ currentRepo }));
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   const { container, unmount } = render(
     <QueryClientProvider client={client}>
       <PrBrowser />
@@ -351,7 +358,7 @@ describe("PrBrowser column model", () => {
     });
     seedAuth(makeAuth({ you: ["octocat", "hubot", "carol"], identities }));
     client.setQueryData(launchKey, launchAnswer());
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     const { container } = render(
       <QueryClientProvider client={client}>
         <PrBrowser />
@@ -406,7 +413,7 @@ describe("PrBrowser column model", () => {
     });
     seedAuth(makeAuth({ you: ["octocat", "hubot", "carol"], identities }));
     client.setQueryData(launchKey, launchAnswer());
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     render(
       <QueryClientProvider client={client}>
         <PrBrowser />
@@ -419,7 +426,7 @@ describe("PrBrowser column model", () => {
   });
 
   it("one identity: no As column, no tags", async () => {
-    const { container } = renderBrowser([row({ as: ["u-octo"] })]);
+    const { container } = renderBrowser([row({ as: ["1"] })]);
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
     expect(screen.queryByRole("columnheader", { name: "As" })).toBeNull();
     expect(container.querySelector("[data-identity-tag]")).toBeNull();
@@ -927,16 +934,17 @@ describe("PrBrowser row labels", () => {
     const short = row({ labels: labels(5), title: "Short" });
     const long = row({ labels: labels(5), title: "A".repeat(133) });
     stubFetchByFilter({
-      involves: { rows: [long], total: 1, viewer: "octo", remote: { status: "ok" } },
-      author: { rows: [short], total: 1, viewer: "octo", remote: { status: "ok" } },
+      involves: { rows: [long], total: 1, remote: { status: "ok" } },
+      author: { rows: [short], total: 1, remote: { status: "ok" } },
     });
     const geometry = { chip: 100, spare: -50 };
     const counter = stubChipGeometry(geometry);
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
+    seedAuth(makeAuth());
     client.setQueryData(launchKey, launchAnswer());
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     const { container } = render(
       <QueryClientProvider client={client}>
         <PrBrowser />

@@ -87,7 +87,7 @@ const keysLeft = (controllers: ReturnType<typeof hooksOf>["controllers"], ref: P
 const signIn = async (s: SingleIdentity, token: string, login: string): Promise<void> => {
   s.nextSignIn(token, { id: `U_${login}`, login });
   const origin = new URL(s.pr).origin;
-  const started = await fetch(`${origin}/api/auth/device`, {
+  const started = await fetch(`${origin}/api/hosts/github.com/auth/device`, {
     method: "POST",
     headers: { "x-purr-account": s.gh.account.revision() },
   });
@@ -100,7 +100,7 @@ const signIn = async (s: SingleIdentity, token: string, login: string): Promise<
 };
 
 const signOut = async (s: SingleIdentity): Promise<void> => {
-  const res = await fetch(`${new URL(s.pr).origin}/api/auth/sign-out`, {
+  const res = await fetch(`${new URL(s.pr).origin}/api/hosts/github.com/auth/sign-out`, {
     method: "POST",
     headers: { "x-purr-account": s.gh.account.revision() },
   });

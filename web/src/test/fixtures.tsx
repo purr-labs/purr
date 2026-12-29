@@ -86,6 +86,7 @@ import {
   seedAuth,
   seedConnectivity,
 } from "./hosts.ts";
+import { scoped } from "./scopes.ts";
 import { artifactContentKey, artifactsKey, artifactsNewestKey } from "../queries/keys.ts";
 import { useUi, type UiState } from "../store.ts";
 import type { PrTab } from "../lib/prRef.ts";
@@ -758,7 +759,7 @@ export const mergePrContext = { locator: "L1", repoPath: "octo/purr", number: 7,
  * The ref matching `makeSession()`'s repo and PR number. Its locator is an arbitrary token: the
  * client never reads anything out of a locator, so tests never spell a real one.
  */
-export const fixtureRef: PrRefPayload = {
+export const fixtureRef: PrRefPayload = scoped({
   locator: "L1",
   repoPath: "octo/purr",
   repoName: "purr",
@@ -767,22 +768,23 @@ export const fixtureRef: PrRefPayload = {
   needsAccount: true,
   subjectsKey: "github",
   webLinks: true,
-};
+});
 
 /** A ref for tests: locator `L<number>` unless given, in `octo/purr` unless given. */
 export const testRef = (
   number: number,
   { repoPath = "octo/purr", locator = `L${number}` }: { repoPath?: string; locator?: string } = {},
-): PrRefPayload => ({
-  locator,
-  repoPath,
-  repoName: repoPath.slice(repoPath.indexOf("/") + 1),
-  repoOwner: repoPath.slice(0, repoPath.indexOf("/")),
-  number,
-  needsAccount: true,
-  subjectsKey: "github",
-  webLinks: true,
-});
+): PrRefPayload =>
+  scoped({
+    locator,
+    repoPath,
+    repoName: repoPath.slice(repoPath.indexOf("/") + 1),
+    repoOwner: repoPath.slice(0, repoPath.indexOf("/")),
+    number,
+    needsAccount: true,
+    subjectsKey: "github",
+    webLinks: true,
+  });
 
 const initialUi = (): Partial<UiState> => ({
   pr: fixtureRef,

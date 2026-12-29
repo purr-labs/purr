@@ -13,6 +13,7 @@ import {
   isHostsUrl,
   resetAccountRevisionForTests,
   setAccountRevision,
+  TEST_HOST,
 } from "../test/hosts.ts";
 import { queryClient } from "../queryClient.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
@@ -38,7 +39,7 @@ import {
   useSwitchActing,
 } from "./acting.ts";
 import { handleEventsOpen } from "../lib/events.ts";
-import { getClientEpoch } from "./clientEpoch.ts";
+import { getClientEpoch, getHostEpoch } from "./clientEpoch.ts";
 import { highlightBulkQuery } from "./highlight.ts";
 import { highlightKey, prKey, resolvePrKey } from "./keys.ts";
 import { reviewKey, sessionKey, statusKey } from "./keys.ts";
@@ -247,7 +248,7 @@ describe("the acting query", () => {
     await ensureActing(other);
     reads.length = 0;
     await setAccountRevision("rev-2");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
     await vi.waitFor(() => expect(reads).toContain(`${PR}/acting`));
     expect(reads).not.toContain(`${prApiPath(other)}/acting`);
   });
@@ -279,7 +280,7 @@ describe("the acting query", () => {
     reads.length = 0;
     // Two quick changes: the first handler is overtaken while it waits.
     await setAccountRevision("rev-2");
-    const first = handleAccountRevisionChange();
+    const first = handleAccountRevisionChange(TEST_HOST);
     await setAccountRevision("rev-3");
     await first;
     await vi.waitFor(() => expect(reads).toContain(`${PR}/acting`));
@@ -380,7 +381,7 @@ describe("the acting query", () => {
   it("a default-served PR's mismatch re-reads its identity once, though the account handler follows", async () => {
     resetUi({ pr: null, tabs: [] });
     await setAccountRevision("rev-1");
-    const off = onAccountRevisionChange(() => handleAccountRevisionChange());
+    const off = onAccountRevisionChange(() => handleAccountRevisionChange(TEST_HOST));
     try {
       let reread: PromiseWithResolvers<Response> | null = null;
       const reads: string[] = [];
@@ -656,7 +657,7 @@ describe("a background tab's acting answer, when told to re-read", () => {
         : acting({ identityKey: "u-home", revision: "rev-home" }),
     );
     await setAccountRevision("rev-2");
-    await act(() => handleAccountRevisionChange());
+    await act(() => handleAccountRevisionChange(TEST_HOST));
     await vi.waitFor(() => expect(reads).toEqual([`${PR}/acting`]));
   });
 
@@ -703,7 +704,7 @@ describe("a background tab's acting answer, when told to re-read", () => {
     await setAccountRevision("rev-1");
     const reads = await backgroundTabs(() => acting({ revision: "rev-1" }), [testPr]);
     await setAccountRevision("rev-2");
-    await act(() => handleAccountRevisionChange());
+    await act(() => handleAccountRevisionChange(TEST_HOST));
     await vi.waitFor(() => expect(reads).toContain(`${PR}/acting`));
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(reads).toEqual([`${PR}/acting`]);
@@ -1370,10 +1371,10 @@ describe("a PR's own account reset", () => {
     await ensureActing(otherRef);
     const served = getClientEpoch("test:L7");
     const elsewhere = getClientEpoch("test:L8");
-    const global = getClientEpoch();
+    const global = getHostEpoch(TEST_HOST);
     await setAccountRevision("rev-2");
-    await handleAccountRevisionChange();
-    expect(getClientEpoch()).toBe(global + 1);
+    await handleAccountRevisionChange(TEST_HOST);
+    expect(getHostEpoch(TEST_HOST)).toBe(global + 1);
     expect(getClientEpoch("test:L7")).toBeGreaterThan(served);
     expect(getClientEpoch("test:L8")).toBe(elsewhere);
   });
@@ -1429,7 +1430,7 @@ describe("PR-scoped answers across a global change", () => {
     const read = queryClient.fetchQuery(highlightBulkQuery(otherRef, [side]));
     await flush();
     await setAccountRevision("rev-2");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
     batch.resolve(json({ sides: [{ blob: "b1", language: "ts", lines: ["x"] }] }, "rev-x"));
     await expect(read).resolves.toEqual(["head:a.ts"]);
     expect(queryClient.getQueryData(highlightKey(otherRef, "b1", "head", "a.ts"))).toMatchObject({

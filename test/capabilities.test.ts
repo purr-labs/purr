@@ -6,7 +6,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   PROVIDER_CAPABILITY_NAMES,
-  type AuthPayload,
   type ProviderCapabilities,
   type SessionPayload,
 } from "@purr/api-types";
@@ -16,6 +15,7 @@ import {
   type CapabilitySource,
 } from "../src/providers/capabilities.ts";
 import { startWith } from "./helpers/multiAccountServer.ts";
+import { authOf } from "./helpers/serverReads.ts";
 
 void test("every provider column declares every capability, true or false, and nothing else", () => {
   for (const [provider, column] of Object.entries(PROVIDER_COLUMNS)) {
@@ -58,9 +58,7 @@ void test("the session and auth payloads carry the host's column", async (t) => 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON
   const session = (await opened.json()) as SessionPayload;
   assert.deepEqual(session.capabilities, column);
-  const auth = await fetch(new URL("/api/auth", s.pr));
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON
-  const authPayload = (await auth.json()) as AuthPayload;
-  assert.deepEqual(authPayload.capabilities, column);
+  const auth = await authOf(new URL(s.pr).origin);
+  assert.deepEqual(auth.capabilities, column);
   assert.deepEqual(new Set(asked), new Set(["github.com"]));
 });

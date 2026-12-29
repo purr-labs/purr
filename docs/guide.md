@@ -307,9 +307,9 @@ with the merge box at the foot of it.
   state, so relaunching paints the whole strip's titles on the first frame,
   offline as well as on. What that snapshot cannot cover — a first launch after
   upgrading, a tab opened in another window — is filled by ONE batched GitHub
-  call at boot (`GET /api/prs/identity`, an alias per tab in a single GraphQL
-  query, one point for a whole strip, measured), never a per-tab request and
-  never a session build. A tracked tab's title also follows a rename, merge or
+  call at boot (`POST /api/lists/identity`, an alias per tab in a single
+  GraphQL query, one point for a whole strip, measured), never a per-tab request
+  and never a session build. A tracked tab's title also follows a rename, merge or
   close within one poll interval, off the poll purr already makes.
 - PR tabs grow a dot when something happened on that PR since you last looked
   at it — new commits, a review, a review request, checks flipping, a merge —

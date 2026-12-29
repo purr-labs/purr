@@ -36,6 +36,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fetchWithoutClient } from "./helpers/currentClient.ts";
 import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { launchOf } from "./helpers/serverReads.ts";
 
 const TYPESCRIPT = join(demoScenariosDir(), "typescript");
 
@@ -243,9 +244,9 @@ interface Answer {
  * scenario id. Taken from the offers, never spelled here: the name carries the history's version.
  */
 const offeredChanges = async (base: string): Promise<{ TS: string; SECOND: string }> => {
-  const boot = await answer(await fetch(`${base}/api/boot`));
+  const boot = await launchOf(base);
   const of = (id: string): string => {
-    const locator = boot.localChanges?.find((offer) => offer.scenario?.id === id)?.ref.locator;
+    const locator = boot.localChanges.find((offer) => offer.scenario?.id === id)?.ref.locator;
     assert.ok(locator, `no offer for ${id}`);
     return locator.replace(/#\d+$/, "");
   };
@@ -332,9 +333,9 @@ const epochOf = (session: Answer): number => {
 void test("each scenario is offered under its own ref and scenario, TypeScript first", async (t) => {
   const { base } = await serveTwo(t, twoLanguages(t));
   const { TS, SECOND } = await offeredChanges(base);
-  const boot = await answer(await fetch(`${base}/api/boot`));
+  const boot = await launchOf(base);
   assert.deepEqual(
-    boot.localChanges?.map(({ ref, scenario }) => [ref.locator, scenario]),
+    boot.localChanges.map(({ ref, scenario }) => [ref.locator, scenario]),
     [
       [`${TS}#1`, { id: "typescript", language: "TypeScript" }],
       [`${SECOND}#1`, { id: "second", language: "Second" }],
@@ -382,9 +383,9 @@ void test("a reset in one language replaces only its own change: the other keeps
   const reset = await answer(await write(base, `${TS}#1`, "/demo/reset", epochOf(ts), {}, op));
   assert.equal(reset.replacedBy?.locator, `${TS}#2`);
 
-  const boot = await answer(await fetch(`${base}/api/boot`));
+  const boot = await launchOf(base);
   assert.deepEqual(
-    boot.localChanges?.map(({ ref }) => ref.locator),
+    boot.localChanges.map(({ ref }) => ref.locator),
     [`${TS}#2`, `${SECOND}#1`],
   );
   // A write window A queued for the replaced change: refused, as for a change not served.
@@ -415,9 +416,9 @@ void test("after a restart each language serves its own active change, with what
   await first.close();
 
   const { base } = await serveTwo(t, root);
-  const boot = await answer(await fetch(`${base}/api/boot`));
+  const boot = await launchOf(base);
   assert.deepEqual(
-    boot.localChanges?.map(({ ref }) => ref.locator),
+    boot.localChanges.map(({ ref }) => ref.locator),
     [`${TS}#2`, `${SECOND}#1`],
   );
   assert.equal((await get(base, `${TS}#2`, "/session")).provider?.demo?.pushed, false);
@@ -543,8 +544,8 @@ const serveOne = async (
   root: string,
 ): Promise<{ base: string; locator: string; close: () => Promise<void> }> => {
   const served = await serveTwo(t, root);
-  const boot = await answer(await fetch(`${served.base}/api/boot`));
-  const locator = boot.localChanges?.[0]?.ref.locator;
+  const boot = await launchOf(served.base);
+  const locator = boot.localChanges[0]?.ref.locator;
   assert.ok(locator);
   return { ...served, locator };
 };

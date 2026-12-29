@@ -10,7 +10,6 @@ import type { AuthPayload, IdentityPayload, SignInPayload } from "@purr/api-type
 import { SettingsIdentities } from "./SettingsIdentities.tsx";
 
 import { browsePrefix } from "../queries/keys.ts";
-import { getAccountRevision } from "../lib/hostRevisions.ts";
 import {
   heldAuth,
   hostsAnswer,
@@ -18,6 +17,7 @@ import {
   readyHost,
   seedAuth,
   setAccountRevision,
+  accountRevision,
 } from "../test/hosts.ts";
 import { useUi } from "../store.ts";
 import { ensureActing, installPrScope } from "../queries/acting.ts";
@@ -180,7 +180,7 @@ describe("SettingsIdentities", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Use @mona" }));
 
-    await waitFor(() => expect(getAccountRevision()).toBe("rev.2"));
+    await waitFor(() => expect(accountRevision()).toBe("rev.2"));
     expect(JSON.parse(body)).toEqual({ identityKey: "2" });
     // Adopted, not discarded: a discard would surface as an error on the row.
     expect(screen.queryByRole("alert")).toBeNull();
@@ -216,9 +216,9 @@ describe("SettingsIdentities", () => {
         return Promise.resolve(json(authPayload(), "rev.1"));
       return Promise.resolve(new Response("not found", { status: 404 }));
     });
-    const listKey = [...browsePrefix, "repo:octo/purr", "involves"];
-    client.setQueryData(listKey, { rows: [] });
     renderSection(authPayload());
+    const listKey = [...browsePrefix(), "repo:octo/purr", "involves"];
+    client.setQueryData(listKey, { rows: [] });
     fireEvent.click(screen.getByRole("button", { name: "Disconnect @octocat" }));
     await waitFor(() => expect(client.getQueryState(listKey)?.isInvalidated).toBe(true));
   });

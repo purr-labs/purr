@@ -147,7 +147,7 @@ void test("the file view refuses a file past MAX_BLOB_VIEW_BYTES: GET blob and b
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
   const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "bigfile", number: 1 }) })}`;
-  const repo = `${base}/api/repos/octo/bigfile`;
+  const repo = `${base}/api/hosts/github.com/repos/octo/bigfile`;
   gh.respond(prJson(headOid));
   assert.equal((await fetch(`${pr}/session`)).status, 200);
 

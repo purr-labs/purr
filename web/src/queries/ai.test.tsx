@@ -8,7 +8,7 @@ import { handleAccountRevisionChange } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { fixtureRef } from "../test/fixtures.tsx";
 import { CLAUDE, fakeAiServer, makeConversation, openedByPurr } from "../test/aiFixtures.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
+import { resetAccountRevisionForTests, setAccountRevision, TEST_HOST } from "../test/hosts.ts";
 import { handleAiChanged, handleEventsOpen } from "../lib/events.ts";
 import {
   aiPlacesQuery,
@@ -80,7 +80,7 @@ it("a change of the settings that waits its turn is made, whatever the account b
   await waitFor(() => expect(server.of("PUT", "settings")).toHaveLength(1));
   await act(async () => {
     await setAccountRevision("account-2");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
   });
   expect(server.of("DELETE", "key")).toEqual([]);
   await act(async () => first.resolve(Response.json(server.settings)));

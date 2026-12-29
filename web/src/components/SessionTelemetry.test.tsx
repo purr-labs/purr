@@ -2,12 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type {
-  PrActivityPayload,
-  PrIdentitiesPayload,
-  PrIdentity,
-  PrRefPayload,
-} from "@purr/api-types";
+import type { PrActivityPayload, PrIdentity, PrRefPayload } from "@purr/api-types";
 
 import { makeSession, resetUi, testRef } from "../test/fixtures.tsx";
 import {
@@ -20,6 +15,7 @@ import {
 import { setUiStateTransport } from "../lib/uiState.ts";
 import { closeTab, openTab, openTabBackground, useUi } from "../store.ts";
 import { SessionTelemetry } from "./SessionTelemetry.tsx";
+import { heldActivity, heldIdentities, listsFetch, type KnownPrs } from "../test/lists.ts";
 
 const prA: PrRefPayload = testRef(7);
 const prB: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
@@ -45,7 +41,7 @@ const identity = (title: string, overrides: Partial<PrIdentity> = {}): PrIdentit
 const identityRequests = (fetchMock: { mock: { calls: unknown[][] } }): string[] =>
   fetchMock.mock.calls
     .map((call) => (typeof call[0] === "string" ? call[0] : ""))
-    .filter((url) => url.startsWith("/api/prs/identity"));
+    .filter((url) => url.startsWith("/api/lists/identity"));
 
 const renderTelemetry = (
   tabs: readonly PrRefPayload[],
@@ -57,15 +53,10 @@ const renderTelemetry = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(activityKey(tabs), activity);
+  client.setQueryData(activityKey(tabs), heldActivity(activity));
   if (seedIdentityQuery) {
-    client.setQueryData(
-      identityQueryKey("prs", identityRequestParam(tabs.map((ref) => ref.locator))),
-      {
-        identities: {},
-        remote: { status: "ok" },
-      } satisfies PrIdentitiesPayload,
-    );
+    const asked = identityRequestParam(tabs.map((ref) => ref.locator));
+    client.setQueryData(identityQueryKey(asked), heldIdentities());
   }
   const active = useUi.getState().pr;
   if (active) client.setQueryData(sessionKey(active), makeSession({ viewerLogin }));
@@ -95,7 +86,7 @@ describe("SessionTelemetry — the batched identity call", () => {
       patches.push({ path, ...(JSON.parse(body) as Record<string, unknown>) });
       return Promise.resolve(new Response("{}"));
     });
-    const answer: PrIdentitiesPayload = {
+    const answer: KnownPrs = {
       identities: {
         L7: identity("Add widgets to the settings modal", {
           asOf: new Date().toISOString(),
@@ -107,11 +98,11 @@ describe("SessionTelemetry — the batched identity call", () => {
       remote: { status: "ok" },
     };
     const fetchMock = vi.fn((url: string) =>
-      url.startsWith("/api/prs/identity")
+      url.startsWith("/api/lists/identity")
         ? Promise.resolve(new Response(JSON.stringify(answer)))
         : Promise.reject(new Error(`unexpected fetch: ${url}`)),
     );
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", listsFetch(fetchMock));
 
     const { rerender } = renderTelemetry(
       [prA, prB],
@@ -126,7 +117,7 @@ describe("SessionTelemetry — the batched identity call", () => {
       expect(useUi.getState().identities["L3"]?.title).toBe("Rework the gadget rail");
     });
     expect(identityRequests(fetchMock)).toEqual([
-      `/api/prs/identity?prs=${encodeURIComponent("L3,L7")}`,
+      `/api/lists/identity?prs=${encodeURIComponent("L3,L7")}`,
     ]);
     expect(useUi.getState().identities["L7"]?.title).toBe("Add widgets to the settings modal");
 
@@ -149,13 +140,13 @@ describe("SessionTelemetry — the batched identity call", () => {
 
   it("a tab that joins requests identity for the updated open tab set", async () => {
     const fetchMock = vi.fn((url: string) =>
-      url.startsWith("/api/prs/identity")
+      url.startsWith("/api/lists/identity")
         ? Promise.resolve(
             new Response(JSON.stringify({ identities: {}, remote: { status: "ok" } })),
           )
         : Promise.reject(new Error(`unexpected fetch: ${url}`)),
     );
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", listsFetch(fetchMock));
     renderTelemetry([prA, prB], { L7: emptyPayload() }, null, undefined, {
       seedIdentityQuery: false,
     });
@@ -168,7 +159,7 @@ describe("SessionTelemetry — the batched identity call", () => {
     });
     await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
     expect(identityRequests(fetchMock)[1]).toBe(
-      `/api/prs/identity?prs=${encodeURIComponent("L3,L7,L9")}`,
+      `/api/lists/identity?prs=${encodeURIComponent("L3,L7,L9")}`,
     );
   });
 
@@ -196,7 +187,9 @@ describe("SessionTelemetry — the batched identity call", () => {
     expect(Object.keys(useUi.getState().identities)).toEqual(["L7"]);
     const last = patches.filter((patch) => patch.path === "/api/ui-state/session").at(-1);
     expect(Object.keys(last?.tabIdentities ?? {})).toEqual(["L7"]);
-    expect(last?.tabs).toEqual([prA]);
+    // A tab is saved without its scopes: the server adds them to every read.
+    const { scopes: _added, ...saved } = prA;
+    expect(last?.tabs).toEqual([saved]);
   });
 });
 
@@ -214,7 +207,7 @@ describe("SessionTelemetry — the identity call's bounds", () => {
 
   const answeringFetch = (remote: { status: string } = { status: "ok" }) =>
     vi.fn((url: string) => {
-      if (!url.startsWith("/api/prs/identity")) {
+      if (!url.startsWith("/api/lists/identity")) {
         return Promise.reject(new Error(`unexpected fetch: ${url}`));
       }
       const asked = decodeURIComponent(url.split("prs=")[1] ?? "")
@@ -230,7 +223,7 @@ describe("SessionTelemetry — the identity call's bounds", () => {
     const many = Array.from({ length: 70 }, (_, index) => testRef(index + 1));
     resetUi({ pr: many[0], tabs: many });
     const fetchMock = answeringFetch();
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", listsFetch(fetchMock));
     renderTelemetry(many, {}, null, undefined, { seedIdentityQuery: false });
 
     await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
@@ -313,9 +306,12 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
     };
 
     act(() => {
-      client.setQueryData(activityKey([prA, prB]), {
-        L7: updatedPayload,
-      });
+      client.setQueryData(
+        activityKey([prA, prB]),
+        heldActivity({
+          L7: updatedPayload,
+        }),
+      );
     });
 
     await waitFor(() => expect(useUi.getState().toast).not.toBeNull());
@@ -340,18 +336,21 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
     });
 
     act(() => {
-      client.setQueryData(activityKey([prA, prB]), {
-        L7: {
-          updatedAt: t1,
-          headOid: "bbb",
-          checksOverall: "none",
-          events: [
-            { type: "retarget", at: t1, from: "main", to: "next" },
-            { type: "commits", at: t1, from: "aaa", to: "bbb" },
-            { type: "commits", at: t0, from: "000", to: "aaa" },
-          ],
-        },
-      });
+      client.setQueryData(
+        activityKey([prA, prB]),
+        heldActivity({
+          L7: {
+            updatedAt: t1,
+            headOid: "bbb",
+            checksOverall: "none",
+            events: [
+              { type: "retarget", at: t1, from: "main", to: "next" },
+              { type: "commits", at: t1, from: "aaa", to: "bbb" },
+              { type: "commits", at: t0, from: "000", to: "aaa" },
+            ],
+          },
+        }),
+      );
     });
 
     // Let the effect run, then check the drift toast is still the one showing.

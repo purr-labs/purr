@@ -11,12 +11,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
-import type {
-  BrowsePayload,
-  BrowsePrRow,
-  BrowseSource,
-  PrRefPayload,
-  ProviderCapabilities,
+import {
+  ALL_SCOPE,
+  type AuthPayload,
+  type BrowsePrRow,
+  type BrowseSource,
+  type PrRefPayload,
+  type ProviderCapabilities,
 } from "@purr/api-types";
 
 import {
@@ -41,8 +42,10 @@ import {
   seedAuth,
   setAccountRevision,
   launchAnswer,
+  accountRevision,
 } from "../test/hosts.ts";
-import { persistGlobal, readGlobal } from "../lib/uiState.ts";
+import { ownerScope, repoScope, scoped } from "../test/scopes.ts";
+import { persistGlobal, persistSession, readGlobal } from "../lib/uiState.ts";
 import { setLandingScope } from "../lib/landingScope.ts";
 import {
   launchKey,
@@ -55,11 +58,12 @@ import {
 import { activityQuery } from "../queries/activity.ts";
 import { WebOriginContext } from "../queries/auth.ts";
 import { rereadHost } from "../queries/hosts.ts";
-import { getAccountRevision } from "../lib/hostRevisions.ts";
 import { sortRows } from "../lib/prSort.ts";
+import { queryClient } from "../queryClient.ts";
 import { dismissToast, useUi } from "../store.ts";
 import { PrBrowser, labelChipClass, labelsClusterClass, labelsMoreClass } from "./PrBrowser.tsx";
 import { OpenTabRevisionsProvider } from "./PrRevisionProvider.tsx";
+import { listsFetch, heldActivity, heldRecents, type FoundRows } from "../test/lists.ts";
 
 // The court sort, observed so a test can tell whether its memo re-ran.
 vi.mock("../lib/prSort.ts", async (importOriginal) => {
@@ -76,7 +80,7 @@ const source = readFileSync(join(dirname(__filename), "PrBrowser.tsx"), "utf-8")
 const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => {
   const repoPath = overrides.repoPath ?? "octo/purr";
   const number = overrides.number ?? 1;
-  return {
+  return scoped({
     locator: repoPath === "octo/purr" ? `L${number}` : `L:${repoPath}#${number}`,
     repoPath,
     repoName: repoPath.slice(repoPath.indexOf("/") + 1),
@@ -104,46 +108,47 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => {
     latestReviews: [],
     lastCommitAt: null,
     ...overrides,
-  };
+  });
 };
 
-const okPayload = (rows: BrowsePrRow[], total = rows.length): BrowsePayload => ({
+const okPayload = (rows: BrowsePrRow[], total = rows.length): FoundRows => ({
   rows,
   total,
-  viewer: "octo",
   remote: { status: "ok" },
 });
 
 /**
- * Stubs `fetch` for `/api/prs/browse` (the only path this component's own
+ * Stubs `fetch` for `/api/lists/browse` (the only path this component's own
  * hooks ever call once `launch`/`recent-prs` are pre-seeded): `answerFor` maps
  * the request URL's `filter=` value to a payload. Returns `calls` — every
- * `/api/prs/browse` URL requested, in order — rather than a bare spy, so a
+ * `/api/lists/browse` URL requested, in order — rather than a bare spy, so a
  * test's "does this refetch" question is answered by BROWSE traffic
  * specifically: an incidental call to another path (a debounced `uiState`
  * flush left over from a `persistGlobal` this same click triggers, say)
  * must not read as a second browse fetch.
  */
-const stubBrowseFetch = (answerFor: (filter: string) => BrowsePayload): { calls: string[] } => {
+const stubBrowseFetch = (answerFor: (filter: string) => FoundRows): { calls: string[] } => {
   const calls: string[] = [];
   vi.stubGlobal(
     "fetch",
-    vi.fn((path: string) => {
-      const url = new URL(path, "http://localhost");
-      if (url.pathname === "/api/prs/recent") {
-        return Promise.resolve(new Response(JSON.stringify({ prs: [] })));
-      }
-      if (url.pathname !== "/api/prs/browse") {
-        // Anything else (a `uiState` PUT, say) is answered harmlessly rather
-        // than rejected: this component's own click handlers legitimately
-        // persist prefs alongside refetching, and that write is not what
-        // these tests are about.
-        return Promise.resolve(new Response("{}"));
-      }
-      calls.push(path);
-      const filter = url.searchParams.get("filter") ?? "involves";
-      return Promise.resolve(new Response(JSON.stringify(answerFor(filter))));
-    }),
+    vi.fn(
+      listsFetch((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname === "/api/lists/recent") {
+          return Promise.resolve(new Response(JSON.stringify({ prs: [] })));
+        }
+        if (url.pathname !== "/api/lists/browse") {
+          // Anything else (a `uiState` PUT, say) is answered harmlessly rather
+          // than rejected: this component's own click handlers legitimately
+          // persist prefs alongside refetching, and that write is not what
+          // these tests are about.
+          return Promise.resolve(new Response("{}"));
+        }
+        calls.push(path);
+        const filter = url.searchParams.get("filter") ?? "involves";
+        return Promise.resolve(new Response(JSON.stringify(answerFor(filter))));
+      }),
+    ),
   );
   return { calls };
 };
@@ -157,14 +162,18 @@ const searchTextCalls = (calls: string[]): string[] => calls.filter((url) => url
 const renderBrowser = (
   viewer: string | null = "octo",
   capabilities: ProviderCapabilities = GITHUB_CAPABILITIES,
-): { client: QueryClient; container: HTMLElement } => {
-  const client = new QueryClient({
+  auth: AuthPayload | null = viewer === null ? null : makeAuth({ login: viewer, capabilities }),
+  revisions?: Readonly<Record<string, string | null>>,
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-  });
+  }),
+): { client: QueryClient; container: HTMLElement } => {
   // The signed-in account's host, which author avatars load from.
-  if (viewer !== null) seedAuth(makeAuth({ login: viewer, capabilities }));
+  // Without a viewer the page knows of the account only that there is one.
+  if (auth === null) void setAccountRevision("rev.1");
+  else seedAuth(auth, undefined, revisions);
   client.setQueryData(launchKey, launchAnswer());
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   const { container } = render(
     <QueryClientProvider client={client}>
       <OpenTabRevisionsProvider>
@@ -249,7 +258,7 @@ describe("PrBrowser", () => {
   });
 
   it("copies and opens the row's link on the Enterprise origin, by button and by shortcut", async () => {
-    stubBrowseFetch(() => okPayload([row()]));
+    stubBrowseFetch(() => okPayload([row({ host: "ghe.example:8443" })]));
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
@@ -257,7 +266,7 @@ describe("PrBrowser", () => {
       makeAuth({ login: "octo", host: "ghe.example:8443", webOrigin: "https://ghe.example:8443" }),
     );
     client.setQueryData(launchKey, launchAnswer());
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     const { container } = render(
       <QueryClientProvider client={client}>
         <WebOriginContext.Provider value="https://ghe.example:8443">
@@ -417,8 +426,9 @@ describe("PrBrowser", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
+    seedAuth(makeAuth());
     client.setQueryData(launchKey, launchAnswer());
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     render(
       <QueryClientProvider client={client}>
         <AppLike />
@@ -456,7 +466,7 @@ describe("PrBrowser", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     render(
       <QueryClientProvider client={client}>
         <PrBrowser />
@@ -536,7 +546,7 @@ describe("PrBrowser", () => {
     // click) degrades — this is the legitimate case the last good page exists
     // for: purr already knows this row, show it rather than blank the
     // table on a transient failure.
-    await act(() => client.refetchQueries({ queryKey: browsePrefix }));
+    await act(() => client.refetchQueries({ queryKey: browsePrefix() }));
     await waitFor(() => expect(screen.getByRole("status")).toBeDefined());
     expect(calls).toHaveLength(2);
     expect(screen.getByText("Still here")).toBeDefined();
@@ -585,7 +595,7 @@ describe("PrBrowser", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     const { container } = render(
       <QueryClientProvider client={client}>
         <PrBrowser />
@@ -604,7 +614,7 @@ describe("PrBrowser", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     render(
       <QueryClientProvider client={client}>
         <PrBrowser />
@@ -884,30 +894,30 @@ describe("PrBrowser", () => {
 
   it("load more fetches the next page with the cursor and appends its rows", async () => {
     // Both the initial fetch AND the imperative "load more" fetch land on
-    // `/api/prs/browse` — distinguished here by `after=`, since `answerFor`
+    // `/api/lists/browse` — distinguished here by `after=`, since `answerFor`
     // only sees `filter=`.
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        const after = url.searchParams.get("after");
-        const payload: BrowsePayload =
-          after === "CURSOR2"
-            ? {
-                rows: [row({ number: 2, title: "Page two" })],
-                total: 2,
-                viewer: "octo",
-                remote: { status: "ok" },
-              }
-            : {
-                rows: [row({ number: 1, title: "Page one" })],
-                total: 2,
-                cursor: "CURSOR2",
-                viewer: "octo",
-                remote: { status: "ok" },
-              };
-        return Promise.resolve(new Response(JSON.stringify(payload)));
-      }),
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          const after = url.searchParams.get("after");
+          const payload: FoundRows =
+            after === "CURSOR2"
+              ? {
+                  rows: [row({ number: 2, title: "Page two" })],
+                  total: 2,
+                  remote: { status: "ok" },
+                }
+              : {
+                  rows: [row({ number: 1, title: "Page one" })],
+                  total: 2,
+                  cursor: "CURSOR2",
+                  remote: { status: "ok" },
+                };
+          return Promise.resolve(new Response(JSON.stringify(payload)));
+        }),
+      ),
     );
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Page one")).toBeDefined());
@@ -990,15 +1000,17 @@ describe("PrBrowser toolbar refresh icon", () => {
     let calls = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        calls += 1;
-        if (calls === 1) return Promise.resolve(new Response(JSON.stringify(okPayload([row()]))));
-        return new Promise<Response>((resolve) => {
-          resolveBackground = resolve;
-        });
-      }),
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          calls += 1;
+          if (calls === 1) return Promise.resolve(new Response(JSON.stringify(okPayload([row()]))));
+          return new Promise<Response>((resolve) => {
+            resolveBackground = resolve;
+          });
+        }),
+      ),
     );
     const { client } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
@@ -1009,7 +1021,7 @@ describe("PrBrowser toolbar refresh icon", () => {
     // exactly what the design's poll does every N seconds — it must not
     // animate chrome the user never asked to move, including WHILE its own
     // fetch is genuinely in flight, not just once it has already settled.
-    const backgroundRefetch = client.refetchQueries({ queryKey: browsePrefix });
+    const backgroundRefetch = client.refetchQueries({ queryKey: browsePrefix() });
     await waitFor(() => expect(calls).toBe(2)); // the poll's fetch actually dispatched, and hanging
     expect(refreshButton().hasAttribute("data-spinning")).toBe(false);
     expect(refreshButton().getAttribute("aria-label")).toBe("Refresh");
@@ -1040,15 +1052,17 @@ describe("PrBrowser toolbar refresh icon", () => {
     let calls = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        calls += 1;
-        if (calls === 1) return Promise.resolve(new Response(JSON.stringify(okPayload([row()]))));
-        return new Promise<Response>((resolve) => {
-          resolveSecond = resolve;
-        });
-      }),
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          calls += 1;
+          if (calls === 1) return Promise.resolve(new Response(JSON.stringify(okPayload([row()]))));
+          return new Promise<Response>((resolve) => {
+            resolveSecond = resolve;
+          });
+        }),
+      ),
     );
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
@@ -1065,15 +1079,17 @@ describe("PrBrowser toolbar refresh icon", () => {
     let calls = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        calls += 1;
-        if (calls === 1) return Promise.resolve(new Response(JSON.stringify(okPayload([row()]))));
-        return new Promise<Response>((resolve) => {
-          resolveFiltered = resolve;
-        });
-      }),
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          calls += 1;
+          if (calls === 1) return Promise.resolve(new Response(JSON.stringify(okPayload([row()]))));
+          return new Promise<Response>((resolve) => {
+            resolveFiltered = resolve;
+          });
+        }),
+      ),
     );
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
@@ -1430,7 +1446,7 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
 
   it("All button is disabled at global scope with tooltip and enabled under repo scope", async () => {
     stubBrowseFetch(() => okPayload([row()]));
-    setLandingScope({ kind: "global" });
+    setLandingScope(ALL_SCOPE);
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
@@ -1438,7 +1454,7 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
     expect(allBtn).toHaveProperty("disabled", true);
 
     // Switch to repo scope
-    act(() => setLandingScope({ kind: "repo", owner: "octo", repo: "purr" }));
+    act(() => setLandingScope(repoScope("octo/purr")));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "All" })).toHaveProperty("disabled", false);
     });
@@ -1452,7 +1468,7 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
       remote: { status: "skipped", code: "needs-scope" },
     }));
     persistGlobal({ browseFilter: "all" });
-    setLandingScope({ kind: "global" });
+    setLandingScope(ALL_SCOPE);
     renderBrowser();
 
     await waitFor(() =>
@@ -1530,7 +1546,7 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
 
   it("renders capped-results notice under refine row with correct wording for sort, state, and scope", async () => {
     stubBrowseFetch(() => okPayload([row()], 5));
-    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    setLandingScope(repoScope("octo/purr"));
     renderBrowser();
 
     await waitFor(() => {
@@ -1630,7 +1646,7 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
 
   it("clicking involvement buttons picks Reviewed by me, and All enables only when a scope is chosen", async () => {
     const { calls } = stubBrowseFetch(() => okPayload([row()]));
-    setLandingScope({ kind: "global" });
+    setLandingScope(ALL_SCOPE);
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
@@ -1648,7 +1664,7 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
     expect(allButton.getAttribute("aria-pressed")).toBe("false");
     expect(calls.length).toBe(fetchesBefore);
 
-    act(() => setLandingScope({ kind: "repo", owner: "octo", repo: "purr" }));
+    act(() => setLandingScope(repoScope("octo/purr")));
     expect(screen.getByRole("button", { name: "All" })).toHaveProperty("disabled", false);
     fireEvent.click(screen.getByRole("button", { name: "All" }));
     await waitFor(() =>
@@ -1659,7 +1675,7 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
   it("an empty All list says which pull requests are missing", async () => {
     stubBrowseFetch(() => okPayload([]));
     persistGlobal({ browseFilter: "all" });
-    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    setLandingScope(repoScope("octo/purr"));
     renderBrowser();
     await waitFor(() =>
       expect(screen.getByText("No open pull requests in octo/purr.")).toBeDefined(),
@@ -1698,21 +1714,23 @@ describe("PrBrowser author filter and remote typed search", () => {
     const calls: string[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        calls.push(path);
-        const authorsParam = url.searchParams.get("authors");
-        const selected = authorsParam ? authorsParam.split(",") : [];
-        const matching =
-          selected.length === 0
-            ? allRows
-            : allRows.filter((r) => r.author && selected.includes(r.author));
-        return Promise.resolve(new Response(JSON.stringify(okPayload(matching))));
-      }),
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          calls.push(path);
+          const authorsParam = url.searchParams.get("authors");
+          const selected = authorsParam ? authorsParam.split(",") : [];
+          const matching =
+            selected.length === 0
+              ? allRows
+              : allRows.filter((r) => r.author && selected.includes(r.author));
+          return Promise.resolve(new Response(JSON.stringify(okPayload(matching))));
+        }),
+      ),
     );
 
-    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    setLandingScope(repoScope("octo/purr"));
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Alice one")).toBeDefined());
 
@@ -1817,7 +1835,7 @@ describe("PrBrowser author filter and remote typed search", () => {
   it("keeps the scope the user chose when the repo purr was started in is known late", async () => {
     const { calls } = stubBrowseFetch(() => okPayload([]));
     const { client } = renderBrowser();
-    act(() => setLandingScope({ kind: "owner", owner: "octo" }));
+    act(() => setLandingScope(ownerScope("octo")));
     await waitFor(() => expect(calls.at(-1)).toContain("octo"));
     act(() => void client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" })));
     await act(async () => {
@@ -1827,12 +1845,128 @@ describe("PrBrowser author filter and remote typed search", () => {
     expect(screen.getByLabelText("Scope: octo. Change scope")).toBeDefined();
   });
 
+  it("asks for no list while the server reads the saved scope, and keeps the author saved with it", async () => {
+    persistGlobal({ browseAuthors: ["alice"] });
+    persistSession({ finderScope: { inline: "repo:octo/purr" } });
+    const { calls } = stubBrowseFetch(() => okPayload([]));
+    const others = globalThis.fetch;
+    const read = Promise.withResolvers<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, init?: RequestInit) =>
+        path === "/api/scopes/resolve" ? read.promise : others(path, init),
+      ),
+    );
+    renderBrowser();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(calls).toEqual([]);
+    expect(screen.queryByText(/No open pull requests/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Refresh" })).toHaveProperty("disabled", true);
+    read.resolve(Response.json(repoScope("octo/purr")));
+    await screen.findByLabelText("Scope: octo/purr. Change scope");
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toContain("scope=repo%3Agithub.com%2Focto%2Fpurr");
+    expect(calls[0]).toContain("authors=alice");
+  });
+
+  it("a saved scope whose read failed is said, and is read again or left for another", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    persistSession({ finderScope: { inline: "repo:octo/purr" } });
+    const { calls } = stubBrowseFetch(() => okPayload([]));
+    const others = globalThis.fetch;
+    let failing = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string, init?: RequestInit) => {
+        if (path !== "/api/scopes/resolve") return await others(path, init);
+        return failing
+          ? Response.json({ error: "the disk is full" }, { status: 500 })
+          : Response.json(repoScope("octo/purr"));
+      }),
+    );
+    const failed = async (): Promise<void> => {
+      // Past the retries a failed read gets by itself.
+      await act(async () => await vi.advanceTimersByTimeAsync(10_000));
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Could not read the saved scope: the disk is full",
+      );
+    };
+    renderBrowser();
+    await failed();
+    expect(calls).toEqual([]);
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(screen.queryByText(/No open pull requests/)).toBeNull();
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByLabelText("Scope: octo/purr. Change scope");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(calls).toHaveLength(1));
+    cleanup();
+
+    failing = true;
+    renderBrowser();
+    await failed();
+    fireEvent.click(screen.getByRole("button", { name: "Search in a repo or owner" }));
+    fireEvent.click(screen.getByRole("button", { name: "Everywhere" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(calls.at(-1)).toContain("scope=all"));
+  });
+
+  it("the list has the focus after Try again on a saved scope", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    persistSession({ finderScope: { inline: "repo:octo/purr" } });
+    stubBrowseFetch(() => okPayload([row()]));
+    const others = globalThis.fetch;
+    let failing = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string, init?: RequestInit) => {
+        if (path !== "/api/scopes/resolve") return await others(path, init);
+        return failing
+          ? Response.json({ error: "the disk is full" }, { status: 500 })
+          : Response.json(repoScope("octo/purr"));
+      }),
+    );
+    const { container } = renderBrowser();
+    await act(async () => await vi.advanceTimersByTimeAsync(10_000));
+    failing = false;
+    const again = screen.getByRole("button", { name: "Try again" });
+    again.focus();
+    fireEvent.click(again);
+    await screen.findByText("Fix the bug");
+    expect(document.activeElement).toBe(container.querySelector("[data-pr-browser]"));
+  });
+
+  it("the chip of a server purr no longer has stays, and says so", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        listsFetch(async (path: string) =>
+          path.startsWith("/api/lists/browse")
+            ? Response.json(
+                { error: "purr serves no server gone.example.com", code: "unserved-host" },
+                { status: 404 },
+              )
+            : Response.json({ prs: [] }),
+        ),
+      ),
+    );
+    setLandingScope(repoScope("octo/purr", { host: "gone.example.com", several: true }));
+    renderBrowser();
+    expect(await screen.findByText(/purr serves no server gone\.example\.com/)).toBeDefined();
+    expect(
+      screen.getByLabelText("Scope: octo/purr · gone.example.com. Change scope"),
+    ).toBeDefined();
+  });
+
   it("disables the Author control under 'Created' with a tooltip, omits authors from the request, and restores them when switching back", async () => {
     const { calls } = stubBrowseFetch(() =>
       okPayload([row({ number: 1, author: "alice", title: "Alice one" })]),
     );
     persistGlobal({ browseAuthors: ["alice"] });
-    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    setLandingScope(repoScope("octo/purr"));
     renderBrowser();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: alice"),
@@ -1870,7 +2004,7 @@ describe("PrBrowser author filter and remote typed search", () => {
         row({ number: 2, author: "alice", title: "Human PR" }),
       ]),
     );
-    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    setLandingScope(repoScope("octo/purr"));
     renderBrowser();
     await screen.findByText("Bump vite");
     // The PR table itself displays `<slug>[bot]` for bot authors:
@@ -1918,36 +2052,38 @@ describe("PrBrowser author filter and remote typed search", () => {
 
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        calls.push(path);
-        const filter = url.searchParams.get("filter");
-        const q = url.searchParams.get("q");
-        if (filter === "assignee" && !q) {
-          return new Promise<Response>((resolve) => {
-            resolveAssignedPage = resolve;
-          });
-        }
-        if (filter === "mentions" && !q) {
-          return new Promise<Response>((resolve) => {
-            resolveMentionsPage = resolve;
-          });
-        }
-        return Promise.resolve(
-          new Response(
-            JSON.stringify(
-              okPayload(
-                [row({ number: 1, title: "Cache item" })],
-                250, // incomplete on initial "involves" filter
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          calls.push(path);
+          const filter = url.searchParams.get("filter");
+          const q = url.searchParams.get("q");
+          if (filter === "assignee" && !q) {
+            return new Promise<Response>((resolve) => {
+              resolveAssignedPage = resolve;
+            });
+          }
+          if (filter === "mentions" && !q) {
+            return new Promise<Response>((resolve) => {
+              resolveMentionsPage = resolve;
+            });
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(
+                okPayload(
+                  [row({ number: 1, title: "Cache item" })],
+                  250, // incomplete on initial "involves" filter
+                ),
               ),
             ),
-          ),
-        );
-      }),
+          );
+        }),
+      ),
     );
 
-    setLandingScope({ kind: "owner", owner: "octo" });
+    setLandingScope(ownerScope("octo"));
     const { client } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Cache item")).toBeDefined());
 
@@ -1967,7 +2103,7 @@ describe("PrBrowser author filter and remote typed search", () => {
     // because `browsePrsQuery` sets `refetchOnWindowFocus: false` and omits
     // `recoverOnReconnect` when `q` is present, window focus never refetches `q`:
     const qDef = browsePrsQuery({
-      scope: "user:octo",
+      scope: "owner:github.com/octo",
       filter: "involves",
       state: "open",
       sort: "updated-desc",
@@ -2017,26 +2153,28 @@ describe("PrBrowser author filter and remote typed search", () => {
     const calls: string[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        calls.push(path);
-        // A real poll takes a while; a page that answers in the same tick
-        // would never render the "first page is refetching" state at all.
-        return new Promise<Response>((resolve) => {
-          setTimeout(
-            () =>
-              resolve(
-                new Response(
-                  JSON.stringify(okPayload([row({ number: 1, title: "Cache item" })], 250)),
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          calls.push(path);
+          // A real poll takes a while; a page that answers in the same tick
+          // would never render the "first page is refetching" state at all.
+          return new Promise<Response>((resolve) => {
+            setTimeout(
+              () =>
+                resolve(
+                  new Response(
+                    JSON.stringify(okPayload([row({ number: 1, title: "Cache item" })], 250)),
+                  ),
                 ),
-              ),
-            30,
-          );
-        });
-      }),
+              30,
+            );
+          });
+        }),
+      ),
     );
-    setLandingScope({ kind: "owner", owner: "octo" });
+    setLandingScope(ownerScope("octo"));
     const { client } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Cache item")).toBeDefined());
     fireEvent.change(screen.getByLabelText("Filter visible pull requests"), {
@@ -2048,7 +2186,7 @@ describe("PrBrowser author filter and remote typed search", () => {
     // The text answer goes stale, then the once-a-minute poll refetches the
     // first page: only the first page may go out again.
     const params = {
-      scope: "user:octo",
+      scope: "owner:github.com/octo",
       filter: "involves" as const,
       state: "open" as const,
       sort: "updated-desc" as const,
@@ -2215,7 +2353,7 @@ describe("PrBrowser author filter and remote typed search", () => {
       vi.stubGlobal(
         "fetch",
         vi.fn((path: string, init?: RequestInit) => {
-          if (path !== "/api/pr/open") return browse(path);
+          if (path !== "/api/pr/open") return browse(path, init);
           if (typeof init?.body === "string") openBodies.push(JSON.parse(init.body));
           return Promise.resolve(
             new Response(JSON.stringify({ ref: opened }), {
@@ -2237,7 +2375,7 @@ describe("PrBrowser author filter and remote typed search", () => {
     const { calls } = stubBrowseFetch(() =>
       okPayload([row({ number: 1, title: "Cache layer" })], 1),
     );
-    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    setLandingScope(repoScope("octo/purr"));
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Cache layer")).toBeDefined());
 
@@ -2256,52 +2394,54 @@ describe("PrBrowser author filter and remote typed search", () => {
 
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        calls.push(path);
-        const q = url.searchParams.get("q");
-        if (q === "session cache") {
-          return new Promise<Response>((resolve) => {
-            resolveSearch = resolve;
-          });
-        }
-        if (q === "rate-me" && searchDegraded) {
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          calls.push(path);
+          const q = url.searchParams.get("q");
+          if (q === "session cache") {
+            return new Promise<Response>((resolve) => {
+              resolveSearch = resolve;
+            });
+          }
+          if (q === "rate-me" && searchDegraded) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  rows: [],
+                  total: 0,
+                  viewer: "octo",
+                  remote: {
+                    status: "rate-limited",
+                    resetAt: new Date(Date.now() + 45_000).toISOString(),
+                  },
+                }),
+              ),
+            );
+          }
           return Promise.resolve(
             new Response(
-              JSON.stringify({
-                rows: [],
-                total: 0,
-                viewer: "octo",
-                remote: {
-                  status: "rate-limited",
-                  resetAt: new Date(Date.now() + 45_000).toISOString(),
-                },
-              }),
-            ),
-          );
-        }
-        return Promise.resolve(
-          new Response(
-            JSON.stringify(
-              okPayload(
-                [
-                  row({
-                    number: 10,
-                    title: "Fix session cache invalidation",
-                    updatedAt: "2026-08-29T00:00:00Z",
-                    isDraft: false,
-                  }),
-                ],
-                250, // total > rows.length (incomplete scope!)
+              JSON.stringify(
+                okPayload(
+                  [
+                    row({
+                      number: 10,
+                      title: "Fix session cache invalidation",
+                      updatedAt: "2026-08-29T00:00:00Z",
+                      isDraft: false,
+                    }),
+                  ],
+                  250, // total > rows.length (incomplete scope!)
+                ),
               ),
             ),
-          ),
-        );
-      }),
+          );
+        }),
+      ),
     );
 
-    setLandingScope({ kind: "owner", owner: "octo" });
+    setLandingScope(ownerScope("octo"));
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix session cache invalidation")).toBeDefined());
 
@@ -2518,19 +2658,22 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     );
     const { client } = renderBrowser();
     act(() => {
-      client.setQueryData(activityQuery([openRef]).queryKey, {
-        L1: {
-          headOid: "new-head",
-          updatedAt: "2099-01-01T00:00:00Z",
-          prState: "OPEN",
-          isDraft: false,
-          checksOverall: "success",
-          readyToMerge: true,
-          events: [
-            { type: "commits", at: "2099-01-01T00:00:00Z", from: "old-head", to: "new-head" },
-          ],
-        },
-      });
+      client.setQueryData(
+        activityQuery([openRef]).queryKey,
+        heldActivity({
+          L1: {
+            headOid: "new-head",
+            updatedAt: "2099-01-01T00:00:00Z",
+            prState: "OPEN",
+            isDraft: false,
+            checksOverall: "success",
+            readyToMerge: true,
+            events: [
+              { type: "commits", at: "2099-01-01T00:00:00Z", from: "old-head", to: "new-head" },
+            ],
+          },
+        }),
+      );
     });
 
     await waitFor(() => expect(screen.getByText("Tracked PR")).toBeDefined());
@@ -2715,17 +2858,20 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     );
     const { client } = renderBrowser();
     act(() => {
-      client.setQueryData(activityQuery([openRef]).queryKey, {
-        L1: {
-          headOid: "new-head",
-          updatedAt: "2099-01-01T00:00:00Z",
-          prState: "OPEN",
-          isDraft: false,
-          checksOverall: "success",
-          readyToMerge: true,
-          events: [],
-        },
-      });
+      client.setQueryData(
+        activityQuery([openRef]).queryKey,
+        heldActivity({
+          L1: {
+            headOid: "new-head",
+            updatedAt: "2099-01-01T00:00:00Z",
+            prState: "OPEN",
+            isDraft: false,
+            checksOverall: "success",
+            readyToMerge: true,
+            events: [],
+          },
+        }),
+      );
     });
 
     await waitFor(() => expect(screen.getByText("Freshly Ready PR")).toBeDefined());
@@ -2828,77 +2974,93 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     resetUi({ pr: null, tabs: [], tabGroups: [] });
   });
   afterEach(() => vi.unstubAllGlobals());
+  /** The two accounts the rows were read as. */
+  const homeAndWork = (): AuthPayload =>
+    makeAuth({
+      login: "octo",
+      identities: ["u-work", "u-home"].map((identityKey, n) => ({
+        identityKey,
+        login: identityKey,
+        source: "gh" as const,
+        status: n === 0 ? ("active" as const) : ("available" as const),
+        confirmed: true,
+      })),
+    });
+  const renderHomeAndWork = () => renderBrowser("octo", undefined, homeAndWork());
 
   it("a tab opened from a row asks with via and binds to it without a notice", async () => {
     const { ensureActing, installPrScope } = await import("../queries/acting.ts");
-    const { queryClient } = await import("../queryClient.ts");
     const { openPr, openPrFromText } = await import("../actions.ts");
     const { readSession } = await import("../lib/uiState.ts");
     const uninstall = installPrScope();
     const actingCalls: string[] = [];
+    const asked: string[] = [];
     try {
       vi.stubGlobal(
         "fetch",
-        vi.fn((path: string) => {
-          const url = new URL(path, "http://localhost");
-          if (url.pathname === "/api/prs/browse") {
-            const filter = url.searchParams.get("filter") ?? "involves";
-            // A complete row carries its `via` (the server decided); an incomplete one, and
-            // every row of the All page, carries none.
-            const decided = (identityKeys: string[]): Partial<BrowsePrRow> =>
-              filter === "all" ? {} : { as: identityKeys, via: identityKeys };
-            const payload = {
-              ...okPayload([
-                row({ number: 1, title: "Row one", ...decided(["u-work"]) }),
-                row({ number: 2, title: "Row two", ...decided(["u-work", "u-home"]) }),
-                row({
-                  number: 3,
-                  title: "Row three",
-                  ...(filter === "all" ? {} : { as: ["u-work"] }),
+        vi.fn(
+          listsFetch((path: string) => {
+            const url = new URL(path, "http://localhost");
+            if (url.pathname === "/api/lists/browse") {
+              const filter = url.searchParams.get("filter") ?? "involves";
+              asked.push(filter);
+              // A complete row carries its `via` (the server decided); an incomplete one, and
+              // every row of the All page, carries none.
+              const decided = (identityKeys: string[]): Partial<BrowsePrRow> =>
+                filter === "all" ? {} : { as: identityKeys, via: identityKeys };
+              const payload = {
+                ...okPayload([
+                  row({ number: 1, title: "Row one", ...decided(["u-work"]) }),
+                  row({ number: 2, title: "Row two", ...decided(["u-work", "u-home"]) }),
+                  row({
+                    number: 3,
+                    title: "Row three",
+                    ...(filter === "all" ? {} : { as: ["u-work"] }),
+                  }),
+                ]),
+                sources: [
+                  { identityKey: "u-work", status: "ok" as const },
+                  { identityKey: "u-home", status: "ok" as const },
+                ],
+              };
+              return Promise.resolve(new Response(JSON.stringify(payload)));
+            }
+            if (url.pathname.endsWith("/acting")) {
+              actingCalls.push(url.pathname + url.search);
+              const via = url.searchParams.get("via");
+              const payload = {
+                identityKey: via ?? "u-work",
+                login: "work",
+                revision: "rev-work",
+                notice: via ? null : { reason: "default", from: null },
+                choices: [{ identityKey: "u-home", login: "home" }],
+                remembered: null,
+              };
+              return Promise.resolve(
+                new Response(JSON.stringify(payload), {
+                  status: 200,
+                  headers: {
+                    "content-type": "application/json",
+                    "x-purr-account": "rev-work",
+                  },
                 }),
-              ]),
-              sources: [
-                { identityKey: "u-work", status: "ok" as const },
-                { identityKey: "u-home", status: "ok" as const },
-              ],
-            };
-            return Promise.resolve(new Response(JSON.stringify(payload)));
-          }
-          if (url.pathname.endsWith("/acting")) {
-            actingCalls.push(url.pathname + url.search);
-            const via = url.searchParams.get("via");
-            const payload = {
-              identityKey: via ?? "u-work",
-              login: "work",
-              revision: "rev-work",
-              notice: via ? null : { reason: "default", from: null },
-              choices: [{ identityKey: "u-home", login: "home" }],
-              remembered: null,
-            };
-            return Promise.resolve(
-              new Response(JSON.stringify(payload), {
-                status: 200,
-                headers: {
-                  "content-type": "application/json",
-                  "x-purr-account": "rev-work",
-                },
-              }),
-            );
-          }
-          if (url.pathname === "/api/pr/open") {
-            return Promise.resolve(
-              new Response(JSON.stringify({ ref: testRef(9) }), {
-                status: 200,
-                headers: { "content-type": "application/json" },
-              }),
-            );
-          }
-          return Promise.resolve(new Response("{}"));
-        }),
+              );
+            }
+            if (url.pathname === "/api/pr/open") {
+              return Promise.resolve(
+                new Response(JSON.stringify({ ref: testRef(9) }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            return Promise.resolve(new Response("{}"));
+          }),
+        ),
       );
 
-      setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
-      renderBrowser();
+      setLandingScope(repoScope("octo/purr"));
+      renderHomeAndWork();
       await waitFor(() => expect(screen.getByText("Row one")).toBeDefined());
 
       // ⌘-click opens in background and records the row's `via` in memory (never persisted),
@@ -2935,6 +3097,7 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
 
       // The All page, finder hits (`openPr`), and typed URLs (`openPrFromText`) send no `via`.
       queryClient.clear();
+      seedAuth(homeAndWork());
       resetUi({ pr: null, tabs: [] });
       fireEvent.click(screen.getByRole("button", { name: "All" }));
       await waitFor(() =>
@@ -2942,13 +3105,7 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
           "true",
         ),
       );
-      await waitFor(() =>
-        expect(
-          vi
-            .mocked(fetch)
-            .mock.calls.some(([p]) => typeof p === "string" && p.includes("filter=all")),
-        ).toBe(true),
-      );
+      await waitFor(() => expect(asked).toContain("all"));
       await act(async () => {});
       fireEvent.click(screen.getByText("Row one").closest("tr")!);
       openPr(testRef(8));
@@ -2968,38 +3125,40 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
   it("Load more turns a first-page row's single chip into two and drops its via; a row only the first page has keeps it; a Load-more row has none (R2)", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        const after = url.searchParams.get("after");
-        const payload =
-          after === "CURSOR2"
-            ? {
-                rows: [
-                  row({ number: 1, title: "Shared row", as: ["u-home"] }),
-                  row({ number: 2, title: "Second-only row", as: ["u-home"] }),
-                ],
-                total: 3,
-                viewer: "octo",
-                remote: { status: "ok" as const },
-                sources: sourcesOf("u-work", "u-home"),
-              }
-            : {
-                rows: [
-                  row({ number: 1, title: "Shared row", as: ["u-work"], via: ["u-work"] }),
-                  row({ number: 3, title: "First-only row", as: ["u-work"], via: ["u-work"] }),
-                ],
-                total: 3,
-                cursor: "CURSOR2",
-                viewer: "octo",
-                remote: { status: "ok" as const },
-                sources: sourcesOf("u-work", "u-home"),
-              };
-        return Promise.resolve(new Response(JSON.stringify(payload)));
-      }),
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          const after = url.searchParams.get("after");
+          const payload =
+            after === "CURSOR2"
+              ? {
+                  rows: [
+                    row({ number: 1, title: "Shared row", as: ["u-home"] }),
+                    row({ number: 2, title: "Second-only row", as: ["u-home"] }),
+                  ],
+                  total: 3,
+                  viewer: "octo",
+                  remote: { status: "ok" as const },
+                  sources: sourcesOf("u-work", "u-home"),
+                }
+              : {
+                  rows: [
+                    row({ number: 1, title: "Shared row", as: ["u-work"], via: ["u-work"] }),
+                    row({ number: 3, title: "First-only row", as: ["u-work"], via: ["u-work"] }),
+                  ],
+                  total: 3,
+                  cursor: "CURSOR2",
+                  viewer: "octo",
+                  remote: { status: "ok" as const },
+                  sources: sourcesOf("u-work", "u-home"),
+                };
+          return Promise.resolve(new Response(JSON.stringify(payload)));
+        }),
+      ),
     );
 
-    renderBrowser();
+    renderHomeAndWork();
     await waitFor(() => expect(screen.getByText("Shared row")).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "load more" }));
     await waitFor(() => expect(screen.getByText("Second-only row")).toBeDefined());
@@ -3021,7 +3180,7 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
       sources: sourcesOf("u-work", "u-home"),
     });
     stubBrowseFetch(() => merged());
-    const first = renderBrowser();
+    const first = renderHomeAndWork();
     await waitFor(() => expect(screen.getByText("Only row")).toBeDefined());
     expect(screen.queryByRole("button", { name: "load more" })).toBeNull();
     expect(screen.queryByText(/Showing the 1/)).toBeNull();
@@ -3029,12 +3188,12 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     cleanup();
 
     stubBrowseFetch(() => merged("CURSOR2"));
-    renderBrowser();
+    renderHomeAndWork();
     await waitFor(() => expect(screen.getByRole("button", { name: "load more" })).toBeDefined());
     cleanup();
 
     stubBrowseFetch(() => okPayload([row({ number: 1, title: "Only row" })], 5));
-    renderBrowser();
+    renderHomeAndWork();
     await waitFor(() => expect(screen.getByText(/Showing the 1/)).toBeDefined());
   });
 
@@ -3042,55 +3201,57 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     let refreshed = false;
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        const after = url.searchParams.get("after");
-        const payload =
-          after === "CURSOR2"
-            ? {
-                rows: [row({ number: 2, title: "Gap row", as: ["u-home"] })],
-                total: 2,
-                viewer: "octo",
-                remote: { status: "ok" as const },
-                sources: sourcesOf("u-work", "u-home"),
-              }
-            : refreshed
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          const after = url.searchParams.get("after");
+          const payload =
+            after === "CURSOR2"
               ? {
-                  // The server recomputed the first page with hubot degraded: no via anywhere.
-                  rows: [row({ number: 1, title: "Shared row", as: ["u-work"] })],
+                  rows: [row({ number: 2, title: "Gap row", as: ["u-home"] })],
                   total: 2,
-                  cursor: "CURSOR2",
-                  viewer: "octo",
-                  remote: { status: "ok" as const },
-                  sources: [
-                    { identityKey: "u-work", status: "ok" as const },
-                    { identityKey: "u-home", status: "rate-limited" as const },
-                  ],
-                }
-              : {
-                  rows: [
-                    row({ number: 1, title: "Shared row", as: ["u-work"], via: ["u-work"] }),
-                    row({ number: 2, title: "Gap row", as: ["u-work"], via: ["u-work"] }),
-                  ],
-                  total: 2,
-                  cursor: "CURSOR2",
                   viewer: "octo",
                   remote: { status: "ok" as const },
                   sources: sourcesOf("u-work", "u-home"),
-                };
-        return Promise.resolve(new Response(JSON.stringify(payload)));
-      }),
+                }
+              : refreshed
+                ? {
+                    // The server recomputed the first page with hubot degraded: no via anywhere.
+                    rows: [row({ number: 1, title: "Shared row", as: ["u-work"] })],
+                    total: 2,
+                    cursor: "CURSOR2",
+                    viewer: "octo",
+                    remote: { status: "ok" as const },
+                    sources: [
+                      { identityKey: "u-work", status: "ok" as const },
+                      { identityKey: "u-home", status: "rate-limited" as const },
+                    ],
+                  }
+                : {
+                    rows: [
+                      row({ number: 1, title: "Shared row", as: ["u-work"], via: ["u-work"] }),
+                      row({ number: 2, title: "Gap row", as: ["u-work"], via: ["u-work"] }),
+                    ],
+                    total: 2,
+                    cursor: "CURSOR2",
+                    viewer: "octo",
+                    remote: { status: "ok" as const },
+                    sources: sourcesOf("u-work", "u-home"),
+                  };
+          return Promise.resolve(new Response(JSON.stringify(payload)));
+        }),
+      ),
     );
 
-    const { client } = renderBrowser();
+    const { client } = renderHomeAndWork();
     await waitFor(() => expect(screen.getByText("Shared row")).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "load more" }));
     await waitFor(() => expect(screen.getAllByText("Gap row").length).toBeGreaterThan(0));
 
     refreshed = true;
     await act(async () => {
-      await client.invalidateQueries({ queryKey: browsePrefix });
+      await client.invalidateQueries({ queryKey: browsePrefix() });
     });
     await waitFor(() =>
       expect(
@@ -3109,36 +3270,38 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     let degraded = false;
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        const payload = degraded
-          ? {
-              rows: [row({ number: 1, title: "Shared row", as: ["u-work"] })],
-              total: 1,
-              viewer: "octo",
-              remote: { status: "rate-limited" as const },
-              sources: [
-                { identityKey: "u-work", status: "rate-limited" as const },
-                { identityKey: "u-home", status: "rate-limited" as const },
-              ],
-            }
-          : {
-              rows: [row({ number: 1, title: "Shared row", as: ["u-work"], via: ["u-work"] })],
-              total: 1,
-              viewer: "octo",
-              remote: { status: "ok" as const },
-              sources: sourcesOf("u-work", "u-home"),
-            };
-        return Promise.resolve(new Response(JSON.stringify(payload)));
-      }),
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          const payload = degraded
+            ? {
+                rows: [row({ number: 1, title: "Shared row", as: ["u-work"] })],
+                total: 1,
+                viewer: "octo",
+                remote: { status: "rate-limited" as const },
+                sources: [
+                  { identityKey: "u-work", status: "rate-limited" as const },
+                  { identityKey: "u-home", status: "rate-limited" as const },
+                ],
+              }
+            : {
+                rows: [row({ number: 1, title: "Shared row", as: ["u-work"], via: ["u-work"] })],
+                total: 1,
+                viewer: "octo",
+                remote: { status: "ok" as const },
+                sources: sourcesOf("u-work", "u-home"),
+              };
+          return Promise.resolve(new Response(JSON.stringify(payload)));
+        }),
+      ),
     );
 
-    const { client } = renderBrowser();
+    const { client } = renderHomeAndWork();
     await waitFor(() => expect(screen.getByText("Shared row")).toBeDefined());
     degraded = true;
     await act(async () => {
-      await client.invalidateQueries({ queryKey: browsePrefix });
+      await client.invalidateQueries({ queryKey: browsePrefix() });
     });
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(1));
     await act(async () => {});
@@ -3151,43 +3314,47 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     let degraded = false;
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        const after = url.searchParams.get("after");
-        const payload =
-          after === "CURSOR2"
-            ? {
-                rows: [row({ number: 1, title: "Shared row", as: ["u-home"] })],
-                total: 1,
-                viewer: "octo",
-                remote: { status: "ok" as const },
-                sources: sourcesOf("u-work", "u-home"),
-              }
-            : degraded
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          const after = url.searchParams.get("after");
+          const payload =
+            after === "CURSOR2"
               ? {
-                  rows: [row({ number: 1, title: "Shared row", as: ["u-work"] })],
+                  rows: [row({ number: 1, title: "Shared row", as: ["u-home"] })],
                   total: 1,
-                  viewer: "octo",
-                  remote: { status: "rate-limited" as const },
-                  sources: [
-                    { identityKey: "u-work", status: "rate-limited" as const },
-                    { identityKey: "u-home", status: "rate-limited" as const },
-                  ],
-                }
-              : {
-                  rows: [row({ number: 1, title: "Shared row", as: ["u-work"], via: ["u-work"] })],
-                  total: 1,
-                  cursor: "CURSOR2",
                   viewer: "octo",
                   remote: { status: "ok" as const },
                   sources: sourcesOf("u-work", "u-home"),
-                };
-        return Promise.resolve(new Response(JSON.stringify(payload)));
-      }),
+                }
+              : degraded
+                ? {
+                    rows: [row({ number: 1, title: "Shared row", as: ["u-work"] })],
+                    total: 1,
+                    viewer: "octo",
+                    remote: { status: "rate-limited" as const },
+                    sources: [
+                      { identityKey: "u-work", status: "rate-limited" as const },
+                      { identityKey: "u-home", status: "rate-limited" as const },
+                    ],
+                  }
+                : {
+                    rows: [
+                      row({ number: 1, title: "Shared row", as: ["u-work"], via: ["u-work"] }),
+                    ],
+                    total: 1,
+                    cursor: "CURSOR2",
+                    viewer: "octo",
+                    remote: { status: "ok" as const },
+                    sources: sourcesOf("u-work", "u-home"),
+                  };
+          return Promise.resolve(new Response(JSON.stringify(payload)));
+        }),
+      ),
     );
 
-    const { client } = renderBrowser();
+    const { client } = renderHomeAndWork();
     await waitFor(() => expect(screen.getByText("Shared row")).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "load more" }));
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(1));
@@ -3195,7 +3362,7 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
 
     degraded = true;
     await act(async () => {
-      await client.invalidateQueries({ queryKey: browsePrefix });
+      await client.invalidateQueries({ queryKey: browsePrefix() });
     });
     await act(async () => {});
     expect(screen.getByText("Shared row")).toBeDefined();
@@ -3212,60 +3379,62 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     });
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        const q = url.searchParams.get("q");
-        const payload = q
-          ? {
-              rows: [row({ number: 5, title: "Remote hit", searchRank: 0 })],
-              total: 1,
-              viewer: "octo",
-              remote: { status: "ok" as const },
-            }
-          : {
-              rows: [
-                row({
-                  number: 1,
-                  title: "First row",
-                  updatedAt: "2026-09-04T00:00:00Z",
-                  as: ["u-work"],
-                  via: ["u-work"],
-                  stack: { key: "S9", number: 9, size: 2, position: 2, baseRefName: "main" },
-                }),
-                row({
-                  number: 2,
-                  title: "Second row",
-                  updatedAt: "2026-09-03T00:00:00Z",
-                  as: ["u-work"],
-                  via: ["u-work"],
-                  stack: { key: "S9", number: 9, size: 2, position: 1, baseRefName: "main" },
-                }),
-                row({
-                  number: 3,
-                  title: "Third row",
-                  updatedAt: "2026-09-02T00:00:00Z",
-                  as: ["u-work"],
-                  via: ["u-work"],
-                }),
-                row({
-                  number: 4,
-                  title: "Fourth row",
-                  updatedAt: "2026-09-01T00:00:00Z",
-                  as: ["u-work"],
-                  via: ["u-work"],
-                }),
-              ],
-              total: 50,
-              viewer: "octo",
-              remote: { status: "ok" as const },
-            };
-        return Promise.resolve(new Response(JSON.stringify(payload)));
-      }),
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          const q = url.searchParams.get("q");
+          const payload = q
+            ? {
+                rows: [row({ number: 5, title: "Remote hit", searchRank: 0 })],
+                total: 1,
+                viewer: "octo",
+                remote: { status: "ok" as const },
+              }
+            : {
+                rows: [
+                  row({
+                    number: 1,
+                    title: "First row",
+                    updatedAt: "2026-09-04T00:00:00Z",
+                    as: ["u-work"],
+                    via: ["u-work"],
+                    stack: { key: "S9", number: 9, size: 2, position: 2, baseRefName: "main" },
+                  }),
+                  row({
+                    number: 2,
+                    title: "Second row",
+                    updatedAt: "2026-09-03T00:00:00Z",
+                    as: ["u-work"],
+                    via: ["u-work"],
+                    stack: { key: "S9", number: 9, size: 2, position: 1, baseRefName: "main" },
+                  }),
+                  row({
+                    number: 3,
+                    title: "Third row",
+                    updatedAt: "2026-09-02T00:00:00Z",
+                    as: ["u-work"],
+                    via: ["u-work"],
+                  }),
+                  row({
+                    number: 4,
+                    title: "Fourth row",
+                    updatedAt: "2026-09-01T00:00:00Z",
+                    as: ["u-work"],
+                    via: ["u-work"],
+                  }),
+                ],
+                total: 50,
+                viewer: "octo",
+                remote: { status: "ok" as const },
+              };
+          return Promise.resolve(new Response(JSON.stringify(payload)));
+        }),
+      ),
     );
 
-    setLandingScope({ kind: "owner", owner: "octo" });
-    const { container } = renderBrowser();
+    setLandingScope(ownerScope("octo"));
+    const { container } = renderHomeAndWork();
     await waitFor(() => expect(screen.getByText("First row")).toBeDefined());
 
     // 1. Stack header "Open all as group" forwards `via` for #1 and #2.
@@ -3352,7 +3521,7 @@ describe("PrBrowser: you as every identity (spec §4)", () => {
     });
     seedAuth(makeAuth({ login: "octo", you: ["octo", "hubot"] }));
     client.setQueryData(launchKey, launchAnswer());
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     const { container } = render(
       <QueryClientProvider client={client}>
         <OpenTabRevisionsProvider>
@@ -3367,25 +3536,17 @@ describe("PrBrowser: you as every identity (spec §4)", () => {
     expect(courtDotOf("Asks hubot")?.hasAttribute("data-yours")).toBe(true);
     expect(courtDotOf("Asks dave")?.hasAttribute("data-yours")).toBe(false);
 
-    // An unrelated re-render hands the sort the same set: a new auth answer
-    // with the same `you` re-renders the dashboard, and structural sharing
-    // keeps the set's array, so no memo keyed on it re-runs because of it.
-    // (The sort itself still re-runs on any re-render today: its rows input,
-    // `mergeBrowsePages(...)` and `initialScope(...)` upstream, is rebuilt each
-    // render, which predates the set.)
+    // An unrelated re-render hands the sort the same set: a new auth answer with the same `you`
+    // re-renders the dashboard, and structural sharing keeps the set's array, so nothing the sort
+    // reads is another than before and it doesn't run again.
     const sorted = vi.mocked(sortRows).mock.calls.length;
     act(() => {
       seedAuth(makeAuth({ login: "octo", warning: "unrelated", you: ["octo", "hubot"] }));
     });
-    await waitFor(() => expect(vi.mocked(sortRows).mock.calls.length).toBeGreaterThan(sorted));
-    const sets = new Set(
-      vi
-        .mocked(sortRows)
-        .mock.calls.slice(sorted - 1)
-        .map((call) => call[3]),
-    );
-    expect(sets.size).toBe(1);
-    expect([...sets][0]).toEqual([{ host: "github.com", you: ["octo", "hubot"] }]);
+    expect(vi.mocked(sortRows).mock.calls.length).toBe(sorted);
+    expect(vi.mocked(sortRows).mock.lastCall?.[3]).toEqual([
+      { host: "github.com", you: ["octo", "hubot"] },
+    ]);
 
     fireEvent.click(screen.getByRole("button", { name: "Waiting on you" }));
     await waitFor(() => expect(screen.queryByText("Asks dave")).toBeNull());
@@ -3453,12 +3614,12 @@ const src = (identityKey: string, rest: Partial<BrowseSource> = {}): BrowseSourc
 const merged = (
   rows: BrowsePrRow[],
   sources: BrowseSource[],
-  rest: Partial<BrowsePayload> = {},
-): BrowsePayload => ({ ...okPayload(rows), sources, ...rest });
+  rest: Partial<FoundRows> = {},
+): FoundRows => ({ ...okPayload(rows), sources, ...rest });
 
 /** Records browse URLs and POST bodies; answers browse with `answer(url, n)`. */
 const stubMerged = (
-  answer: (url: URL, n: number) => BrowsePayload,
+  answer: (url: URL, n: number) => FoundRows,
   post: (path: string, body: unknown) => unknown = () => ({}),
   gate?: Promise<unknown>,
 ): { calls: string[]; posts: Array<{ path: string; body: unknown }> } => {
@@ -3466,22 +3627,24 @@ const stubMerged = (
   const posts: Array<{ path: string; body: unknown }> = [];
   vi.stubGlobal(
     "fetch",
-    vi.fn((path: string, init?: RequestInit) => {
-      const url = new URL(path, "http://localhost");
-      if (url.pathname === "/api/prs/browse") {
-        calls.push(path);
-        return Promise.resolve(new Response(JSON.stringify(answer(url, calls.length))));
-      }
-      if (init?.method === "POST") {
-        const body: unknown = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
-        posts.push({ path: url.pathname, body });
-        const result = post(url.pathname, body);
-        return (gate ?? Promise.resolve()).then(() =>
-          result instanceof Response ? result : new Response(JSON.stringify(result)),
-        );
-      }
-      return Promise.resolve(new Response("{}"));
-    }),
+    vi.fn(
+      listsFetch((path: string, init?: RequestInit) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname === "/api/lists/browse") {
+          calls.push(path);
+          return Promise.resolve(new Response(JSON.stringify(answer(url, calls.length))));
+        }
+        if (init?.method === "POST") {
+          const body: unknown = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
+          posts.push({ path: url.pathname, body });
+          const result = post(url.pathname, body);
+          return (gate ?? Promise.resolve()).then(() =>
+            result instanceof Response ? result : new Response(JSON.stringify(result)),
+          );
+        }
+        return Promise.resolve(new Response("{}"));
+      }),
+    ),
   );
   return { calls, posts };
 };
@@ -3501,13 +3664,15 @@ const hubotToggle = () =>
   identityRow()!.querySelector<HTMLElement>('[data-identity-user="u-hubot"]')!;
 
 describe("PrBrowser identity list (merged answers)", () => {
-  const renderMerged = (auth = twoAuth()) => {
-    const out = renderBrowser("octo");
-    act(() => {
-      seedAuth(auth);
-    });
-    return out;
-  };
+  const renderMerged = (
+    auth = twoAuth(),
+    revisions?: Readonly<Record<string, string | null>>,
+    client?: QueryClient,
+  ) => renderBrowser("octo", undefined, auth, revisions, client);
+  /** The time of the row `n`th from the newest. */
+  const at = (n: number): string => new Date(Date.UTC(2026, 7, 30) - n * 60_000).toISOString();
+  const shownTitles = (): (string | null)[] =>
+    [...document.querySelectorAll('[data-browse-part="title-text"]')].map((el) => el.textContent);
   beforeEach(() => {
     persistGlobal({
       browseFilter: "involves",
@@ -3517,7 +3682,7 @@ describe("PrBrowser identity list (merged answers)", () => {
       browseIdentities: [],
     });
     resetUi({ pr: null, tabs: [], tabGroups: [] });
-    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    setLandingScope(repoScope("octo/purr"));
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -3622,7 +3787,7 @@ describe("PrBrowser identity list (merged answers)", () => {
         return answered(path, init);
       }),
     );
-    const shown = getAccountRevision();
+    const shown = accountRevision();
     const reread = rereadHost("github.com");
     fireEvent.click(load);
     await act(async () => {
@@ -3632,7 +3797,7 @@ describe("PrBrowser identity list (merged answers)", () => {
       await reread;
     });
     await waitFor(() => expect(loads).toEqual([shown]));
-    expect(getAccountRevision()).toBe("rev-other");
+    expect(accountRevision()).toBe("rev-other");
   });
 
   it("a signed-out source with three stored identities offers Try again after a keychain refusal, else Settings; two stored offer neither", async () => {
@@ -3771,37 +3936,64 @@ describe("PrBrowser identity list (merged answers)", () => {
     await waitFor(() => expect(screen.getByText("Page two")).toBeDefined());
   });
 
+  it("one identity: a list opened again falls back only to what was read since", async () => {
+    let offline = false;
+    stubMerged(() =>
+      offline
+        ? { ...okPayload([]), remote: { status: "offline" } }
+        : okPayload([row({ number: 1, title: "Held row" })]),
+    );
+    const { client } = renderBrowser("octo");
+    await screen.findByText("Held row");
+    const reread = () => act(() => client.refetchQueries({ queryKey: browsePrefix() }));
+    offline = true;
+    await reread();
+    await screen.findByText(/^Offline/);
+    expect(shownTitles(), "read while it was open").toEqual(["Held row"]);
+    cleanup();
+    offline = false;
+    await client.refetchQueries({ queryKey: browsePrefix(), type: "all" });
+    renderBrowser("octo", undefined, undefined, undefined, client);
+    await screen.findByText("Held row");
+    offline = true;
+    await reread();
+    await screen.findByText(/^Offline/);
+    expect(shownTitles(), "held from before").toEqual([]);
+  });
+
   it("one identity: a Load more that lands after a filter switch changes nothing", async () => {
     let release: ((response: Response) => void) | undefined;
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) => {
-        const url = new URL(path, "http://localhost");
-        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-        if (url.searchParams.get("after") !== null) {
-          return new Promise<Response>((resolve) => {
-            release = resolve;
-          });
-        }
-        const created = url.searchParams.get("filter") !== "involves";
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              ...okPayload(
-                [
-                  row({
-                    number: created ? 5 : 1,
-                    title: created ? "Created one" : "Involved one",
-                    author: "octo",
-                  }),
-                ],
-                9,
-              ),
-              cursor: created ? "cc" : "ci",
-            }),
-          ),
-        );
-      }),
+      vi.fn(
+        listsFetch((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+          if (url.searchParams.get("after") !== null) {
+            return new Promise<Response>((resolve) => {
+              release = resolve;
+            });
+          }
+          const created = url.searchParams.get("filter") !== "involves";
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ...okPayload(
+                  [
+                    row({
+                      number: created ? 5 : 1,
+                      title: created ? "Created one" : "Involved one",
+                      author: "octo",
+                    }),
+                  ],
+                  9,
+                ),
+                cursor: created ? "cc" : "ci",
+              }),
+            ),
+          );
+        }),
+      ),
     );
     renderBrowser("octo");
     fireEvent.click(await screen.findByRole("button", { name: "load more" }));
@@ -3860,6 +4052,125 @@ describe("PrBrowser identity list (merged answers)", () => {
     await waitFor(() => expect(calls.some((call) => call.includes("q=billing"))).toBe(true), {
       timeout: 3000,
     });
+  });
+
+  it("an account that is late on a poll, then back, leaves the loaded pages as they are", async () => {
+    let late = false;
+    let newer = false;
+    stubMerged((url) => {
+      const hubotSource = src("u-hubot", late ? { status: "loading", retryAfterMs: 60_000 } : {});
+      if (url.searchParams.get("after") !== null) {
+        return merged(
+          [
+            row({ number: 3, title: "Octo 3", as: ["u-octo"], updatedAt: at(3) }),
+            row({ number: 4, title: "Hubot 4", as: ["u-hubot"], updatedAt: at(4) }),
+          ],
+          [src("u-octo"), hubotSource],
+        );
+      }
+      const hubots = newer
+        ? row({ number: 9, title: "Hubot new", as: ["u-hubot"], updatedAt: at(0) })
+        : row({ number: 2, title: "Hubot 2", as: ["u-hubot"], updatedAt: at(2) });
+      return merged(
+        [row({ number: 1, title: "Octo 1", as: ["u-octo"], updatedAt: at(1) }), hubots],
+        [src("u-octo"), hubotSource],
+        { total: 99, cursor: "c1", totalExact: false },
+      );
+    });
+    const { client } = renderMerged();
+    fireEvent.click(await screen.findByRole("button", { name: "load more" }));
+    await screen.findByText("Hubot 4");
+    const loaded = ["Octo 1", "Hubot 2", "Octo 3", "Hubot 4"];
+    expect(shownTitles()).toEqual(loaded);
+    late = true;
+    await act(() => client.refetchQueries({ queryKey: browsePrefix() }));
+    await waitFor(() => expect(hubotToggle().getAttribute("data-status")).toBe("loading"));
+    expect(shownTitles()).toEqual(loaded);
+    late = false;
+    newer = true;
+    await act(() => client.refetchQueries({ queryKey: browsePrefix() }));
+    await screen.findByText("Hubot new");
+    // The first page is what the accounts say now, and the loaded one stays.
+    expect(shownTitles()).toEqual(["Hubot new", "Octo 1", "Octo 3", "Hubot 4"]);
+  });
+
+  it("an account that can't be read any more takes its loaded pages with it", async () => {
+    let left = false;
+    stubMerged((url) =>
+      url.searchParams.get("after") !== null
+        ? merged(
+            [row({ number: 2, title: "Hubot 2", as: ["u-hubot"], updatedAt: at(2) })],
+            [src("u-octo"), src("u-hubot")],
+          )
+        : merged(
+            [row({ number: 1, title: "Octo 1", as: ["u-octo"], updatedAt: at(1) })],
+            [src("u-octo"), src("u-hubot", { status: left ? "signed-out" : "ok" })],
+            { total: 99, cursor: "c1", totalExact: false },
+          ),
+    );
+    const { client } = renderMerged();
+    fireEvent.click(await screen.findByRole("button", { name: "load more" }));
+    await screen.findByText("Hubot 2");
+    // The list says so before the page has heard it of the account itself.
+    left = true;
+    await act(() => client.refetchQueries({ queryKey: browsePrefix() }));
+    await waitFor(() => expect(shownTitles()).toEqual(["Octo 1"]));
+  });
+
+  it("what typed words found stays while the second account loads, at no more searches", async () => {
+    let live = false;
+    const { calls } = stubMerged(
+      (url) => {
+        const sources = [src("u-octo"), src("u-hubot", { status: live ? "ok" : "not-live" })];
+        return url.searchParams.get("q") === null
+          ? merged([row({ number: 1, title: "Octo row", as: ["u-octo"] })], sources, {
+              total: 99,
+              cursor: "c1",
+              totalExact: false,
+            })
+          : merged([row({ number: 7, title: "billing found", as: ["u-octo"] })], sources);
+      },
+      () => {
+        live = true;
+        return twoAuth();
+      },
+    );
+    const lists = globalThis.fetch;
+    vi.stubGlobal("fetch", (path: string, init?: RequestInit) =>
+      isHostsUrl(path)
+        ? Promise.resolve(
+            Response.json(
+              hostsAnswer(readyHost(twoAuth(), undefined, { "u-hubot": live ? "hubot.1" : null })),
+            ),
+          )
+        : lists(path, init),
+    );
+    // The page's own client: what a list was last read as is looked for in it.
+    renderMerged(twoAuth(), { "u-hubot": null }, queryClient);
+    await screen.findByText("Octo row");
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter visible pull requests" }), {
+      target: { value: "billing" },
+    });
+    await screen.findByText("billing found", undefined, { timeout: 3000 });
+    const before = calls.length;
+    const seen: boolean[] = [];
+    const watch = new MutationObserver(() => {
+      seen.push(screen.queryByText("billing found") !== null);
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Load @hubot" }));
+    await waitFor(() => expect(hubotToggle().getAttribute("data-status")).toBe("ok"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    watch.disconnect();
+    expect(seen).not.toContain(false);
+    const asked = calls.slice(before);
+    expect(asked.filter((call) => call.includes("q=billing"))).toHaveLength(1);
+    expect(asked.filter((call) => !call.includes("q=billing"))).toHaveLength(1);
+    // Nobody asked for them: they leave the last requests to what is asked for.
+    for (const call of asked) expect(call).toContain("background=1");
+    queryClient.clear();
   });
 
   it("a text search with a loading source asks again and shows the late identity's matches", async () => {
@@ -4308,7 +4619,7 @@ describe("PrBrowser identity list (merged answers)", () => {
     act(() => {
       seedAuth(makeAuth({ login: "octo", identities: [octo] }));
     });
-    await act(() => client.invalidateQueries({ queryKey: browsePrefix }));
+    await act(() => client.invalidateQueries({ queryKey: browsePrefix() }));
     await waitFor(() => expect(screen.queryByText("Hubot private extra row")).toBeNull());
     expect(screen.getByText("Octo row")).toBeDefined();
   });
@@ -4358,7 +4669,7 @@ describe("PrBrowser identity list (merged answers)", () => {
     const { client } = renderMerged();
     await screen.findByText("Cached row");
     paused = true;
-    await act(() => client.invalidateQueries({ queryKey: browsePrefix }));
+    await act(() => client.invalidateQueries({ queryKey: browsePrefix() }));
     expect(calls.at(-1)).toContain("background=1");
     await screen.findByText(/GitHub rate-limited/);
     const refresh = screen.getByRole<HTMLButtonElement>("button", { name: "Refresh" });
@@ -4371,7 +4682,7 @@ describe("PrBrowser identity list (merged answers)", () => {
   });
 
   it("switching the identity filter resets Load-more pages, the cursor and the last good page", async () => {
-    const answerFor = (url: URL): BrowsePayload => {
+    const answerFor = (url: URL): FoundRows => {
       const only = url.searchParams.get("identities");
       const after = url.searchParams.get("after");
       if (after !== null) {
@@ -4424,7 +4735,7 @@ describe("PrBrowser identity list (merged answers)", () => {
     const { client } = renderMerged();
     await waitFor(() => expect(hubotToggle().getAttribute("data-status")).toBe("ok"));
     await act(async () => {
-      await client.refetchQueries({ queryKey: browsePrefix });
+      await client.refetchQueries({ queryKey: browsePrefix() });
     });
     await waitFor(() => expect(screen.getByText(/rate-limited|rate limit/i)).toBeDefined());
     expect(screen.getByText("Octo row")).toBeDefined();
@@ -4448,7 +4759,7 @@ describe("PrBrowser identity list (merged answers)", () => {
     const { client } = renderMerged();
     await waitFor(() => expect(hubotToggle().getAttribute("data-status")).toBe("ok"));
     await act(async () => {
-      await client.refetchQueries({ queryKey: browsePrefix });
+      await client.refetchQueries({ queryKey: browsePrefix() });
     });
     await waitFor(() => expect(hubotToggle().getAttribute("data-status")).toBe("rate-limited"));
     expect(screen.getByText("Octo row")).toBeDefined();

@@ -5,6 +5,7 @@ import { EMPTY_FILE_FILTER, fileFilter } from "./lib/files.ts";
 import { EMPTY_VISITS } from "./lib/visitList.ts";
 
 import { resetUi } from "./test/fixtures.tsx";
+import { scoped } from "./test/scopes.ts";
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
 import {
   flushUiState,
@@ -17,6 +18,7 @@ import {
   type GlobalUiState,
 } from "./lib/uiState.ts";
 import {
+  adoptPrDetails,
   beginLineSelection,
   closeActiveModal,
   closeFileComposer,
@@ -82,6 +84,18 @@ const bootWith = async (patch: Partial<GlobalUiState>): Promise<UiState> => {
   const fresh = await import("./store.ts");
   return fresh.useUi.getState();
 };
+
+describe("a tab's scopes", () => {
+  it("are taken from the first answer that has them, and outlive one that has none", () => {
+    resetUi({ pr: prA, tabs: [prA], booted: true });
+    const { scopes } = scoped(prA);
+    adoptPrDetails({ ...prA, scopes });
+    expect(useUi.getState().tabs[0]?.scopes).toEqual(scopes);
+    expect(useUi.getState().pr?.scopes).toEqual(scopes);
+    adoptPrDetails({ ...prA, webLinks: true });
+    expect(useUi.getState().tabs[0]?.scopes).toEqual(scopes);
+  });
+});
 
 describe("PR tabs", () => {
   // The ui-state cache these tests read and seed is reset by src/test/setup.ts.

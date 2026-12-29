@@ -424,7 +424,10 @@ const serverWithDiskMoves = async (t: TestContext): Promise<{ base: string; head
 // change it names.
 for (const [route, symbolsAt] of [
   ["a PR's", () => `${prRoute("octo", "symsmoke", 1)}/symbols`],
-  ["a commit's", (oid: string) => `/api/repos/octo/symsmoke/commits/${oid}/symbols`],
+  [
+    "a commit's",
+    (oid: string) => `/api/hosts/github.com/repos/octo/symsmoke/commits/${oid}/symbols`,
+  ],
 ] as const) {
   void test(`${route} symbols read the moves an earlier run left on disk`, async (t) => {
     const { base, headOid } = await serverWithDiskMoves(t);

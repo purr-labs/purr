@@ -1,6 +1,5 @@
 // A server of two hosts: a request reaches the engine of the host it names and no other, whatever
-// the engines' order, and one that names none is refused rather than given to one of them. Both
-// hosts have an `octo/smoke#1`.
+// the engines' order. Both hosts have an `octo/smoke#1`.
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -9,7 +8,7 @@ import {
   CLIENT_OUTDATED,
   prApiPath,
   PROVIDER_UNREACHABLE_CODE,
-  type PrActivityPayload,
+  type ListsActivityPayload,
 } from "@purr/api-types";
 
 import { createDisposerScope } from "../src/cache.ts";
@@ -40,6 +39,7 @@ import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./helpers/fakeGitHub.ts";
 import { eventually } from "./helpers/multiAccountServer.ts";
 import { LOCAL_TEST_COLUMN } from "./helpers/localProvider.ts";
+import { askActivity } from "./helpers/serverReads.ts";
 import { allReady } from "./helpers/twoEngines.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -191,103 +191,37 @@ void test("a locator for a host without an engine is refused as unserved-host, a
   assert.deepEqual([alone.opened, alone.asked()], [[], []]);
 });
 
-/** Requests one host answers and that name none, of each kind: by route and by a path's pattern. */
-const OF_ONE_HOST: readonly (readonly [method: string, path: string, body?: unknown])[] = [
-  ["GET", "/api/boot"],
-  ["GET", "/api/auth"],
-  ["GET", "/api/connectivity"],
-  ["GET", "/api/prs/recent"],
-  ["GET", "/api/prs/browse"],
-  ["POST", "/api/auth/token", { token: "ghp_of_no_host" }],
-  ["POST", "/api/auth/sign-out"],
-  ["GET", "/api/user/octocat"],
-  ["GET", "/api/storage/clone/octo/smoke"],
-  ["POST", "/api/storage/clone/octo/smoke/deepen"],
-  ["GET", "/api/repos/octo/smoke/clone"],
-  ["POST", "/api/repos/octo/smoke/clone/deepen"],
-  ["GET", "/api/repos/octo/smoke/file"],
-];
-
-void test("a hostRoutes request with several engines is refused, not sent to one of them", async (t) => {
-  const { base, asked, ghOf } = await startOn(t);
-  const signedIn = [DOTCOM, GHE] as const;
-  const before = signedIn.map((host) => ghOf(host).account.revision());
-  const repoReads = signedIn.map(
-    (host) => t.mock.method(ghOf(host).github, "currentRepoOrNull").mock,
-  );
-  for (const [method, path, body] of OF_ONE_HOST) {
-    const res = await fetch(`${base}${path}`, {
-      method,
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    assert.equal(res.status, 501, `${method} ${path}`);
-    assert.equal((await bodyOf(res)).code, "several-hosts", path);
-    assert.equal(res.headers.get(ACCOUNT), null, path);
-  }
-  assert.deepEqual(asked(), []);
-  assert.deepEqual(
-    repoReads.map((read) => read.callCount()),
-    [0, 0],
-  );
-  assert.deepEqual(
-    signedIn.map((host) => ghOf(host).account.revision()),
-    before,
-    "no account was signed out or changed",
-  );
-
-  // What is refused whoever would serve it still is, first, and a method no pattern has is a miss.
-  const foreign = await fetch(`${base}/api/auth/sign-out`, {
-    method: "POST",
-    headers: { origin: "https://evil.example" },
-  });
-  assert.equal(foreign.status, 403);
-  assert.equal((await fetch(`${base}/api/user/octocat`, { method: "POST" })).status, 404);
-  assert.equal(
-    (await fetch(`${base}/api/storage/clone/octo/smoke`, { method: "POST" })).status,
-    404,
-  );
-  assert.equal((await fetch(`${base}/api/nowhere`)).status, 404);
-});
-
-void test("a clone's path is judged alike by one engine and for several", async (t) => {
-  const alone = await startOn(t, { order: [DOTCOM] });
-  const both = await startOn(t);
-  const refused: readonly (readonly [method: string, path: string, alone: number])[] = [
+void test("a clone's path is judged alike with one server and with several", async (t) => {
+  const paths: readonly (readonly [method: string, clone: string, status: number])[] = [
     // A name no repository has is refused as that first, also where the method has no route.
-    ["GET", "/api/storage/clone/-a/b/deepen", 400],
-    ["POST", "/api/storage/clone/-a/b", 400],
-    ["PUT", "/api/storage/clone/-a/b", 404],
-    ["GET", "/api/storage/clone/octo/smoke/deepen", 404],
-    ["POST", "/api/storage/clone/octo/smoke", 404],
+    ["GET", "-a/b/clone/deepen", 400],
+    ["POST", "-a/b/clone", 400],
+    ["PUT", "-a/b/clone", 404],
+    ["GET", "octo/smoke/clone/deepen", 404],
+    ["POST", "octo/smoke/clone", 404],
   ];
-  // By its older path and by the one of its repository.
-  const paths = refused.flatMap(([method, path, status]) => [
-    [method, path, status] as const,
-    [
-      method,
-      path.replace(/^\/api\/storage\/clone\/(-a\/b|octo\/smoke)/, "/api/repos/$1/clone"),
-      status,
-    ] as const,
-  ]);
-  for (const [method, path, status] of paths) {
-    assert.equal((await fetch(`${alone.base}${path}`, { method })).status, status, path);
-    const several = status === 404 ? 404 : 501;
-    assert.equal((await fetch(`${both.base}${path}`, { method })).status, several, path);
+  for (const { base } of [await startOn(t, { order: [DOTCOM] }), await startOn(t)]) {
+    for (const [method, clone, status] of paths) {
+      const res = await fetch(`${base}/api/hosts/${DOTCOM}/repos/${clone}`, { method });
+      assert.equal(res.status, status, `${method} ${clone}`);
+    }
   }
 });
 
 void test("an answer of the install's own names no account when several hosts are served", async (t) => {
   const { base, ghOf } = await startOn(t);
-  const both = encodeURIComponent(`${smokeOn(DOTCOM)},${smokeOn(GHE)}`);
-  const activity = await fetch(`${base}/api/activity?prs=${both}`);
+  const activity = await askActivity(base, [smokeOn(DOTCOM), smokeOn(GHE)]);
   assert.equal(activity.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON
-  const observed = (await activity.json()) as Record<string, PrActivityPayload>;
-  assert.deepEqual(Object.keys(observed), [smokeOn(DOTCOM), smokeOn(GHE)]);
+  const { activity: observed } = (await activity.json()) as ListsActivityPayload;
+  assert.deepEqual(
+    observed.map(({ locator }) => locator),
+    [smokeOn(DOTCOM), smokeOn(GHE)],
+  );
   const answers = [
     activity,
     await fetch(`${base}/api/ui-state`),
-    await fetch(`${base}/api/activity?prs=${encodeURIComponent(smokeOn(GHE))}`),
+    await askActivity(base, [smokeOn(GHE)]),
     // Refused before its route: a failure is answered as no account's either.
     await fetch(`${base}/api/pr/open`, { method: "POST", body: "{" }),
   ];

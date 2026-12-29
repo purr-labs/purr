@@ -37,7 +37,7 @@ const defaultDeps = (): SettleDeps => ({
     void queryClient.invalidateQueries({ queryKey: mergeOperationsKey(ref) });
     void queryClient.invalidateQueries({ queryKey: checksKey(ref) });
     void queryClient.invalidateQueries({ queryKey: reviewKey(ref) });
-    void queryClient.invalidateQueries({ queryKey: browsePrefix });
+    void queryClient.invalidateQueries({ queryKey: browsePrefix() });
   },
   invalidateBox: (ref) => {
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(ref) });

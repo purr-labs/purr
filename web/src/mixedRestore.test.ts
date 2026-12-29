@@ -13,7 +13,7 @@ import {
   type PrRefPayload,
   type UiStatePayload,
 } from "@purr/api-types";
-import { hostsAnswer, isHostsUrl, readyHost } from "./test/hosts.ts";
+import { hostsAnswer, isHostsUrl, readyHost, TEST_HOST } from "./test/hosts.ts";
 
 const githubRef: PrRefPayload = {
   locator: "github:github.com:acme/api#10",
@@ -283,7 +283,7 @@ describe("a strip with a GitHub PR and a local change, relaunched", () => {
     // The GitHub account changes: what the PRs it served read as the old account goes; the
     // local change was served by none, so its answers, its draft and its tab stay.
     await w.hosts.setAccountRevision("rev-b");
-    await w.queries.handleAccountRevisionChange();
+    await w.queries.handleAccountRevisionChange(TEST_HOST);
 
     expect(w.queryClient.getQueryData(local.queryKey)).toBeDefined();
     expect(w.queryClient.getQueryData(github.queryKey)).toBeUndefined();
@@ -315,7 +315,7 @@ const localServer =
     if (method === "POST" && path.startsWith(`${LOCAL}/review/conversation`) && post) {
       return post(json(fixtures().emptyReview));
     }
-    if (path.startsWith("/api/activity")) return json({});
+    if (path.startsWith("/api/lists/activity")) return json({});
     return undefined;
   };
 

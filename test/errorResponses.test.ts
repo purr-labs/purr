@@ -150,7 +150,7 @@ void test("git process failure (missing object) maps to fixed description and su
     console.error = originalConsoleError;
   });
 
-  const res = await fetch(`${base}/api/repos/octo/sec/commits/${headOid}`);
+  const res = await fetch(`${base}/api/hosts/github.com/repos/octo/sec/commits/${headOid}`);
   assert.equal(res.status, 500);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await res.json()) as { error?: string; detail?: string };
@@ -177,7 +177,7 @@ void test("git process failure (authentication) maps to fixed description and su
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/repos/octo/sec/commits/${headOid}`);
+  const res = await fetch(`${base}/api/hosts/github.com/repos/octo/sec/commits/${headOid}`);
   assert.equal(res.status, 500);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await res.json()) as { error?: string; detail?: string };
@@ -200,7 +200,7 @@ void test("git process failure (missing repository) maps to fixed description an
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/repos/octo/sec/commits/${headOid}`);
+  const res = await fetch(`${base}/api/hosts/github.com/repos/octo/sec/commits/${headOid}`);
   assert.equal(res.status, 500);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await res.json()) as { error?: string; detail?: string };
@@ -232,7 +232,7 @@ void test("git process failure fallback returns command failed without leaking p
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/repos/octo/sec/commits/${headOid}`);
+  const res = await fetch(`${base}/api/hosts/github.com/repos/octo/sec/commits/${headOid}`);
   assert.equal(res.status, 500);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await res.json()) as { error?: string; detail?: string };
@@ -311,7 +311,7 @@ void test("missing git binary (spawn ENOENT) reads git not found", async (t) => 
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/repos/octo/sec/commits/${headOid}`);
+  const res = await fetch(`${base}/api/hosts/github.com/repos/octo/sec/commits/${headOid}`);
   assert.equal(res.status, 500);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await res.json()) as { error?: string; detail?: string };
@@ -379,7 +379,7 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
   // Evict the scratch clone so the live session's repo directory is gone
   rmSync(repoDir, { recursive: true, force: true });
 
-  const res = await fetch(`${base}/api/repos/octo/sec/commits/${headOid}`);
+  const res = await fetch(`${base}/api/hosts/github.com/repos/octo/sec/commits/${headOid}`);
   assert.equal(res.status, 503);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await res.json()) as { error?: string; code?: string };
@@ -595,7 +595,7 @@ void test("git process failure with string error code (spawn EACCES) reads git e
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/repos/octo/sec/commits/${headOid}`);
+  const res = await fetch(`${base}/api/hosts/github.com/repos/octo/sec/commits/${headOid}`);
   assert.equal(res.status, 500);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await res.json()) as { error?: string; detail?: string };

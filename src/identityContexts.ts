@@ -443,7 +443,7 @@ const actingAmong = (
  *   against it), so it counts as acting;
  * - `needs-sign-in`: its live context is signed out (rejected, revoked, a dead refresh, none);
  * - `keychain-refused`: its live context is signed out because the keychain refused its entry,
- *   which Try again (`POST /api/auth/keychain-retry`) can recover.
+ *   which Try again (`POST …/auth/keychain-retry`) can recover.
  */
 export type IdentityHealth = "acting" | "not-loaded" | "needs-sign-in" | "keychain-refused";
 

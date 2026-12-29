@@ -9,7 +9,7 @@ import { responseError } from "../src/responseErrors.ts";
 import { GitHubApiError } from "../src/githubErrors.ts";
 import type { GhAccountsPayload, SignInPayload } from "@purr/api-types";
 
-void test("POST /api/auth/gh selects gh source", async (t) => {
+void test("POST /api/hosts/<host>/auth/gh selects gh source", async (t) => {
   const gh = fakeGitHub(t);
   const server = await startServer({
     initial: null,
@@ -22,7 +22,7 @@ void test("POST /api/auth/gh selects gh source", async (t) => {
   assert.ok(addr && typeof addr !== "string");
   const base = `http://127.0.0.1:${addr.port}`;
 
-  const res = await fetch(`${base}/api/auth/gh`, {
+  const res = await fetch(`${base}/api/hosts/github.com/auth/gh`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ghAccount: "octocat" }),
@@ -53,7 +53,7 @@ const startAuthServer = async (t: TestContext, gh: ReturnType<typeof fakeGitHub>
 };
 
 const postGh = (base: string, body: unknown) =>
-  fetch(`${base}/api/auth/gh`, {
+  fetch(`${base}/api/hosts/github.com/auth/gh`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -62,14 +62,14 @@ const postGh = (base: string, body: unknown) =>
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
-void test("POST /api/auth/gh pins a listed account and rejects an unlisted name", async (t) => {
+void test("POST /api/hosts/<host>/auth/gh pins a listed account and rejects an unlisted name", async (t) => {
   const gh = fakeGitHub(t);
   // gh holds B too, but octocat is gh's active account: only the pin can reach B.
   gh.account.switchTo("token_B", { id: "U_B", login: "B" });
   gh.account.switchTo("token_octocat", { id: "U_octocat", login: "octocat" });
   const base = await startAuthServer(t, gh);
 
-  const listed = await fetch(`${base}/api/auth/gh-accounts`);
+  const listed = await fetch(`${base}/api/hosts/github.com/auth/gh-accounts`);
   assert.equal(listed.status, 200);
   assert.deepEqual(await json<GhAccountsPayload>(listed), {
     supported: true,
@@ -101,34 +101,40 @@ void test("POST /api/auth/gh pins a listed account and rejects an unlisted name"
   assert.equal(gh.account.identities().find((i) => i.userId === "U_B")?.ghAccount, "B");
 });
 
-void test("POST /api/auth/gh without an account uses gh's active account when gh cannot list", async (t) => {
+void test("POST /api/hosts/<host>/auth/gh without an account uses gh's active account when gh cannot list", async (t) => {
   const gh = fakeGitHub(t, { ghListingSupported: false });
   const base = await startAuthServer(t, gh);
 
-  assert.deepEqual(await json<GhAccountsPayload>(await fetch(`${base}/api/auth/gh-accounts`)), {
-    supported: false,
-    installed: true,
-    accounts: [],
-  });
-  const res = await fetch(`${base}/api/auth/gh`, { method: "POST" });
+  assert.deepEqual(
+    await json<GhAccountsPayload>(await fetch(`${base}/api/hosts/github.com/auth/gh-accounts`)),
+    {
+      supported: false,
+      installed: true,
+      accounts: [],
+    },
+  );
+  const res = await fetch(`${base}/api/hosts/github.com/auth/gh`, { method: "POST" });
   assert.equal(res.status, 200);
   assert.equal((await json<SignInPayload>(res)).login, "octocat");
 
   gh.account.ghLogout("octocat");
-  const none = await fetch(`${base}/api/auth/gh`, { method: "POST" });
+  const none = await fetch(`${base}/api/hosts/github.com/auth/gh`, { method: "POST" });
   assert.equal(none.status, 400);
   assert.equal((await json<{ code?: string }>(none)).code, "gh-unavailable");
 });
 
-void test("GET /api/auth/gh-accounts says when gh is not installed, and POST /api/auth/gh says so too", async (t) => {
+void test("GET /api/hosts/<host>/auth/gh-accounts says when gh is not installed, and POST /api/hosts/<host>/auth/gh says so too", async (t) => {
   const gh = fakeGitHub(t, { ghInstalled: false });
   const base = await startAuthServer(t, gh);
 
-  assert.deepEqual(await json<GhAccountsPayload>(await fetch(`${base}/api/auth/gh-accounts`)), {
-    supported: true,
-    installed: false,
-    accounts: [],
-  });
+  assert.deepEqual(
+    await json<GhAccountsPayload>(await fetch(`${base}/api/hosts/github.com/auth/gh-accounts`)),
+    {
+      supported: true,
+      installed: false,
+      accounts: [],
+    },
+  );
   const res = await postGh(base, {});
   assert.equal(res.status, 400);
   const body = await json<{ code?: string; error?: string }>(res);
@@ -136,7 +142,7 @@ void test("GET /api/auth/gh-accounts says when gh is not installed, and POST /ap
   assert.equal(body.error, "GitHub CLI is not installed");
 });
 
-void test("POST /api/auth/token activates personal access token and never echoes it", async (t) => {
+void test("POST /api/hosts/<host>/auth/token activates personal access token and never echoes it", async (t) => {
   const secretToken = "ghp_SECRET_TOKEN_DO_NOT_ECHO_12345";
   const capturedLogs: string[] = [];
   const origLog = console.log;
@@ -166,8 +172,8 @@ void test("POST /api/auth/token activates personal access token and never echoes
   assert.ok(addr && typeof addr !== "string");
   const base = `http://127.0.0.1:${addr.port}`;
 
-  // Call POST /api/auth/token
-  const res = await fetch(`${base}/api/auth/token`, {
+  // Call POST /api/hosts/<host>/auth/token
+  const res = await fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: secretToken }),
@@ -189,7 +195,7 @@ void test("POST /api/auth/token activates personal access token and never echoes
   assert.deepEqual(gh.account.settings.get().mode, { source: "token" });
 });
 
-void test("POST /api/auth/token returns 400 GitHub didn't accept that token on 401", async (t) => {
+void test("POST /api/hosts/<host>/auth/token returns 400 GitHub didn't accept that token on 401", async (t) => {
   const secretToken = "ghp_INVALID_TOKEN_401";
   const gh = fakeGitHub(t, {
     fetchViewer: async (lease) => {
@@ -216,7 +222,7 @@ void test("POST /api/auth/token returns 400 GitHub didn't accept that token on 4
   assert.ok(addr && typeof addr !== "string");
   const base = `http://127.0.0.1:${addr.port}`;
 
-  const res = await fetch(`${base}/api/auth/token`, {
+  const res = await fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: secretToken }),
@@ -229,7 +235,7 @@ void test("POST /api/auth/token returns 400 GitHub didn't accept that token on 4
   assert.ok(!JSON.stringify(body).includes(secretToken));
 });
 
-void test("POST /api/auth/token returns 400 on SecretStoreError without secret", async (t) => {
+void test("POST /api/hosts/<host>/auth/token returns 400 on SecretStoreError without secret", async (t) => {
   const secretToken = "ghp_SECRET_KEYCHAIN_FAIL";
   let lockChain: Promise<void> = Promise.resolve();
   const failingSecrets: SecretStore = {
@@ -265,7 +271,7 @@ void test("POST /api/auth/token returns 400 on SecretStoreError without secret",
   assert.ok(addr && typeof addr !== "string");
   const base = `http://127.0.0.1:${addr.port}`;
 
-  const res = await fetch(`${base}/api/auth/token`, {
+  const res = await fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: secretToken }),
@@ -278,7 +284,7 @@ void test("POST /api/auth/token returns 400 on SecretStoreError without secret",
   assert.ok(!JSON.stringify(body).includes(secretToken));
 });
 
-void test("POST /api/auth/sign-out calls signOut() and sets signed-out mode", async (t) => {
+void test("POST /api/hosts/<host>/auth/sign-out calls signOut() and sets signed-out mode", async (t) => {
   const gh = fakeGitHub(t);
   const server = await startServer({
     initial: null,
@@ -291,7 +297,7 @@ void test("POST /api/auth/sign-out calls signOut() and sets signed-out mode", as
   assert.ok(addr && typeof addr !== "string");
   const base = `http://127.0.0.1:${addr.port}`;
 
-  const res = await fetch(`${base}/api/auth/sign-out`, { method: "POST" });
+  const res = await fetch(`${base}/api/hosts/github.com/auth/sign-out`, { method: "POST" });
   assert.equal(res.status, 200);
   const headerRev = res.headers.get("x-purr-account");
   assert.ok(headerRev && headerRev.length > 0);
@@ -303,7 +309,7 @@ void test("POST /api/auth/sign-out calls signOut() and sets signed-out mode", as
   assert.equal(gh.account.settings.get().mode, "signed-out");
 });
 
-void test("POST /api/auth/token returns 409 account-changed when account changed during activation", async (t) => {
+void test("POST /api/hosts/<host>/auth/token returns 409 account-changed when account changed during activation", async (t) => {
   const secretToken = "ghp_RACED_TOKEN";
   const gh = fakeGitHub(t, {
     fetchViewer: async () => {
@@ -324,7 +330,7 @@ void test("POST /api/auth/token returns 409 account-changed when account changed
   assert.ok(addr && typeof addr !== "string");
   const base = `http://127.0.0.1:${addr.port}`;
 
-  const res = await fetch(`${base}/api/auth/token`, {
+  const res = await fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: secretToken }),

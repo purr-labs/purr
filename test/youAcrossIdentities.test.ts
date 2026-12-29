@@ -1,6 +1,6 @@
 // "You" means all your identities (PR 5a, Task A3; spec §4). With two stored identities that
 // can act:
-//   - `GET /api/auth` answers `you`, every stored identity's login in stored order;
+//   - `GET /api/hosts/<host>` answers `you`, every stored identity's login in stored order;
 //   - "since your last review" anchors on the newest review by any of your logins, read from
 //     the one reviews query (its nodes name their author), and `lastReview.by` names the login
 //     when it is not the tab's own; every rebuild keeps `by`;
@@ -43,6 +43,7 @@ import {
   startWith,
 } from "./helpers/multiAccountServer.ts";
 import { openEvents } from "./helpers/sseClient.ts";
+import { authOf } from "./helpers/serverReads.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 
@@ -143,14 +144,14 @@ const servedPr2 = (s: Started): GitHubSession => {
 
 // ---- the "you" set on the auth answer ----------------------------------------------------
 
-void test("GET /api/auth keeps you [octocat, hubot] while two identities are stored even when hubot signs out, and drops you when hubot is removed", async (t) => {
+void test("GET /api/hosts/<host> keeps you [octocat, hubot] while two identities are stored even when hubot signs out, and drops you when hubot is removed", async (t) => {
   const s = await startTwoIdentities(t, "purr-you-auth-");
   const origin = new URL(s.pr1).origin;
-  const both = await bodyOf(await fetch(`${origin}/api/auth`));
+  const both = await authOf(origin);
   assert.deepEqual(both.you, [octocat.login, hubot.login]);
 
   await moveHubot(s);
-  const signedOutPeer = await bodyOf(await fetch(`${origin}/api/auth`));
+  const signedOutPeer = await authOf(origin);
   assert.deepEqual(
     signedOutPeer.you,
     [octocat.login, hubot.login],
@@ -158,30 +159,30 @@ void test("GET /api/auth keeps you [octocat, hubot] while two identities are sto
   );
 
   await s.identities.default.account.removeIdentity(hubot.userId);
-  const alone = await bodyOf(await fetch(`${origin}/api/auth`));
+  const alone = await authOf(origin);
   assert.ok(!("you" in alone), "a single stored identity has no you set");
 });
 
-void test("GET /api/auth answers anyCanAct only with two stored identities: true while one can act, false once none can", async (t) => {
+void test("GET /api/hosts/<host> answers anyCanAct only with two stored identities: true while one can act, false once none can", async (t) => {
   const s = await startTwoIdentities(t, "purr-any-can-act-");
   const origin = new URL(s.pr1).origin;
-  assert.equal((await bodyOf(await fetch(`${origin}/api/auth`))).anyCanAct, true);
+  assert.equal((await authOf(origin)).anyCanAct, true);
 
   const lease = await s.gh.account.lease();
   await s.gh.account.reportUnauthorized(lease, fingerprint("token_octocat"));
-  const defaultOut = await bodyOf(await fetch(`${origin}/api/auth`));
+  const defaultOut = await authOf(origin);
   assert.equal(defaultOut.state, "signed-out");
   assert.equal(defaultOut.anyCanAct, true, "hubot can still act");
 
   await moveHubot(s);
-  assert.equal((await bodyOf(await fetch(`${origin}/api/auth`))).anyCanAct, false);
+  assert.equal((await authOf(origin)).anyCanAct, false);
 
   await s.identities.default.account.removeIdentity(hubot.userId);
-  const alone = await bodyOf(await fetch(`${origin}/api/auth`));
+  const alone = await authOf(origin);
   assert.ok(!("anyCanAct" in alone), "a single stored identity's answer is unchanged");
 });
 
-void test("GET /api/auth appends team:<org>/<slug> entries from persisted reach to you without feeding them into review author lookups", async (t) => {
+void test("GET /api/hosts/<host> appends team:<org>/<slug> entries from persisted reach to you without feeding them into review author lookups", async (t) => {
   const s = await startTwoIdentities(t, "purr-you-teams-");
   const origin = new URL(s.pr1).origin;
   const storedHubot = s.identities.default.account
@@ -204,7 +205,7 @@ void test("GET /api/auth appends team:<org>/<slug> entries from persisted reach 
     now,
   );
 
-  const auth = await bodyOf(await fetch(`${origin}/api/auth`));
+  const auth = await authOf(origin);
   assert.deepEqual(auth.you, [octocat.login, hubot.login, "team:acme/backend"]);
 });
 
@@ -548,7 +549,7 @@ void test("removing the identity whose review was the baseline re-reads every op
   const origin = new URL(s.pr).origin;
   const events = await openEvents(origin);
   t.after(() => events.close());
-  const removed = await fetch(`${origin}/api/auth/identities/remove`, {
+  const removed = await fetch(`${origin}/api/hosts/github.com/auth/identities/remove`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
     body: JSON.stringify({ identityKey: builtIdentityKey("github.com", hubot.userId) }),
@@ -592,7 +593,7 @@ void test("removing an identity while a baseline re-read with the old set is in 
 
   const origin = new URL(s.pr).origin;
   const remove = async (userId: string): Promise<void> => {
-    const res = await fetch(`${origin}/api/auth/identities/remove`, {
+    const res = await fetch(`${origin}/api/hosts/github.com/auth/identities/remove`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
       body: JSON.stringify({ identityKey: builtIdentityKey("github.com", userId) }),

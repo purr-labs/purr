@@ -561,8 +561,12 @@ const main = async () => {
     for (const r of requests) {
       const p = pathOf(r.url);
       if (p.includes("/api/asset-proxy")) fail(`legacy proxy requested: ${p}`);
-      if (p.startsWith("/api/repos/")) fail(`global repository route requested: ${p}`);
-      if (p.startsWith("/api/user/")) fail(`global profile route requested: ${p}`);
+      if (/^\/api\/hosts\/[^/]+\/repos\//.test(p)) {
+        fail(`repository route outside the pull request requested: ${p}`);
+      }
+      if (/^\/api\/hosts\/[^/]+\/user\//.test(p)) {
+        fail(`profile route outside the pull request requested: ${p}`);
+      }
       if (r.url.startsWith("https://github.com/user-attachments/")) {
         fail(`attachment loaded as written: ${r.url}`);
       }

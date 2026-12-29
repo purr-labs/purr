@@ -131,7 +131,7 @@ import { handleCheckAnnotationsUpdated, COALESCE_WINDOW_MS } from "../lib/events
 import { useCheckAnnotations } from "./checkAnnotations.ts";
 it("recent PR hook consumes invalidation made while unmounted", async () => {
   let calls = 0;
-  h.network.respond("/api/prs/recent", () => {
+  h.network.respond("/api/lists/recent", () => {
     calls++;
     return { sessions: [], open: [] };
   });

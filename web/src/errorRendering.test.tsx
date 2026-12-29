@@ -27,6 +27,7 @@ import {
   opens,
   TEST_HOST,
 } from "./test/hosts.ts";
+import { listsFetch, heldRecents } from "./test/lists.ts";
 
 const prRef = {
   locator: "L1",
@@ -81,7 +82,7 @@ describe("Error rendering on web error surfaces", () => {
         if (url.includes("/api/launch")) {
           return Promise.resolve(jsonResponse(200, launchAnswer({ currentRepo: "octo/sec" })));
         }
-        if (url.includes("/api/prs/recent")) {
+        if (url.includes("/api/lists/recent")) {
           return Promise.resolve(jsonResponse(200, { prs: [] }));
         }
         // The landing, shown once a refused tab closes, reads the accounts.
@@ -99,7 +100,7 @@ describe("Error rendering on web error surfaces", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     seedConnectivity(onlineConnectivity);
     client.setQueryData(reviewKey(prRef), emptyReview);
     client.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);
@@ -536,7 +537,7 @@ describe("Error rendering on web error surfaces", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     seedConnectivity(onlineConnectivity);
     client.setQueryData(reviewKey(prRef), emptyReview);
     client.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);
@@ -566,29 +567,33 @@ describe("Error rendering on web error surfaces", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
 
     vi.stubGlobal(
       "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        const url = toUrlString(input);
-        if (url.includes("/api/prs/browse")) {
+      vi.fn(
+        listsFetch((input: RequestInfo | URL) => {
+          const url = toUrlString(input);
+          if (url.includes("/api/lists/browse")) {
+            return Promise.resolve(
+              jsonResponse(200, {
+                rows: [],
+                total: 0,
+                remote: {
+                  status: "error",
+                  code: "sso-required",
+                  url: "https://github.com/orgs/my-org/sso?x=1",
+                  org: "my-org",
+                  message: "Authorize purr for my-org's single sign-on.",
+                },
+              }),
+            );
+          }
           return Promise.resolve(
-            jsonResponse(200, {
-              rows: [],
-              total: 0,
-              remote: {
-                status: "error",
-                code: "sso-required",
-                url: "https://github.com/orgs/my-org/sso?x=1",
-                org: "my-org",
-                message: "Authorize purr for my-org's single sign-on.",
-              },
-            }),
+            jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }),
           );
-        }
-        return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
-      }),
+        }),
+      ),
     );
 
     render(
@@ -611,28 +616,32 @@ describe("Error rendering on web error surfaces", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
 
     vi.stubGlobal(
       "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        const url = toUrlString(input);
-        if (url.includes("/api/prs/browse")) {
+      vi.fn(
+        listsFetch((input: RequestInfo | URL) => {
+          const url = toUrlString(input);
+          if (url.includes("/api/lists/browse")) {
+            return Promise.resolve(
+              jsonResponse(200, {
+                rows: [],
+                total: 0,
+                remote: {
+                  status: "error",
+                  code: "forbidden",
+                  url: "https://github.com/orgs/my-org/sso?x=1",
+                  message: "GitHub refused this request",
+                },
+              }),
+            );
+          }
           return Promise.resolve(
-            jsonResponse(200, {
-              rows: [],
-              total: 0,
-              remote: {
-                status: "error",
-                code: "forbidden",
-                url: "https://github.com/orgs/my-org/sso?x=1",
-                message: "GitHub refused this request",
-              },
-            }),
+            jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }),
           );
-        }
-        return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
-      }),
+        }),
+      ),
     );
 
     render(
@@ -652,25 +661,29 @@ describe("Error rendering on web error surfaces", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
 
     vi.stubGlobal(
       "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        const url = toUrlString(input);
-        if (url.includes("/api/prs/browse")) {
+      vi.fn(
+        listsFetch((input: RequestInfo | URL) => {
+          const url = toUrlString(input);
+          if (url.includes("/api/lists/browse")) {
+            return Promise.resolve(
+              jsonResponse(200, {
+                rows: [],
+                total: 0,
+                remote: {
+                  status: "error",
+                },
+              }),
+            );
+          }
           return Promise.resolve(
-            jsonResponse(200, {
-              rows: [],
-              total: 0,
-              remote: {
-                status: "error",
-              },
-            }),
+            jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }),
           );
-        }
-        return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
-      }),
+        }),
+      ),
     );
 
     render(
@@ -691,31 +704,35 @@ describe("Error rendering on web error surfaces", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
 
     const copy =
       "my-org only allows apps its owners have approved. Ask an owner to approve purr, or use the GitHub CLI or a token instead.";
 
     vi.stubGlobal(
       "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        const url = toUrlString(input);
-        if (url.includes("/api/prs/browse")) {
+      vi.fn(
+        listsFetch((input: RequestInfo | URL) => {
+          const url = toUrlString(input);
+          if (url.includes("/api/lists/browse")) {
+            return Promise.resolve(
+              jsonResponse(200, {
+                rows: [],
+                total: 0,
+                remote: {
+                  status: "error",
+                  code: "org-restricted",
+                  org: "my-org",
+                  message: copy,
+                },
+              }),
+            );
+          }
           return Promise.resolve(
-            jsonResponse(200, {
-              rows: [],
-              total: 0,
-              remote: {
-                status: "error",
-                code: "org-restricted",
-                org: "my-org",
-                message: copy,
-              },
-            }),
+            jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }),
           );
-        }
-        return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
-      }),
+        }),
+      ),
     );
 
     render(
@@ -771,28 +788,32 @@ describe("Error rendering on web error surfaces", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
 
     vi.stubGlobal(
       "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        const url = toUrlString(input);
-        if (url.includes("/api/prs/browse")) {
+      vi.fn(
+        listsFetch((input: RequestInfo | URL) => {
+          const url = toUrlString(input);
+          if (url.includes("/api/lists/browse")) {
+            return Promise.resolve(
+              jsonResponse(200, {
+                rows: [],
+                total: 0,
+                remote: {
+                  status: "error",
+                  code: "forbidden",
+                  hint: "contents read",
+                  message: "Search failed",
+                },
+              }),
+            );
+          }
           return Promise.resolve(
-            jsonResponse(200, {
-              rows: [],
-              total: 0,
-              remote: {
-                status: "error",
-                code: "forbidden",
-                hint: "contents read",
-                message: "Search failed",
-              },
-            }),
+            jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }),
           );
-        }
-        return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
-      }),
+        }),
+      ),
     );
 
     render(
@@ -827,7 +848,7 @@ describe("Error rendering on web error surfaces", () => {
             jsonResponse(200, launchAnswer({ launch: opens(prRef), currentRepo: "octo/sec" })),
           );
         }
-        if (url.includes("/api/prs/recent") || url.includes("/api/recent-prs")) {
+        if (url.includes("/api/lists/recent") || url.includes("/api/recent-prs")) {
           return Promise.resolve(jsonResponse(200, { prs: [] }));
         }
         if (isHostsUrl(url)) {
@@ -846,7 +867,7 @@ describe("Error rendering on web error surfaces", () => {
       }),
     );
 
-    queryClient.setQueryData(recentPrsKey(), { prs: [] });
+    queryClient.setQueryData(recentPrsKey(), heldRecents());
     seedConnectivity(onlineConnectivity);
     resetUi({ pr: null, tabs: [], booted: true });
 
@@ -891,7 +912,7 @@ describe("Error rendering on web error surfaces", () => {
             ),
           );
         }
-        if (url.includes("/api/prs/recent") || url.includes("/api/recent-prs")) {
+        if (url.includes("/api/lists/recent") || url.includes("/api/recent-prs")) {
           return Promise.resolve(jsonResponse(200, { prs: [] }));
         }
         if (isHostsUrl(url)) {
@@ -909,7 +930,7 @@ describe("Error rendering on web error surfaces", () => {
       }),
     );
 
-    queryClient.setQueryData(recentPrsKey(), { prs: [] });
+    queryClient.setQueryData(recentPrsKey(), heldRecents());
     seedConnectivity(onlineConnectivity);
     resetUi({ pr: null, tabs: [], booted: false });
 
@@ -932,7 +953,7 @@ describe("Error rendering on web error surfaces", () => {
         currentRepo: "octo/sec",
       }),
     );
-    queryClient.setQueryData(recentPrsKey(), { prs: [] });
+    queryClient.setQueryData(recentPrsKey(), heldRecents());
     seedConnectivity(onlineConnectivity);
     queryClient.setQueryData(reviewKey(prRef), emptyReview);
     queryClient.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);
@@ -1003,7 +1024,7 @@ describe("Error rendering on web error surfaces", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     seedConnectivity(onlineConnectivity);
     client.setQueryData(reviewKey(prRef), emptyReview);
     client.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);

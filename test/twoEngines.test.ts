@@ -17,8 +17,6 @@ import {
   type AssetUrlsPayload,
   type MarkBatchResponse,
   type MergeOperationView,
-  type PrActivityPayload,
-  type PrIdentitiesPayload,
   type ReviewPayload,
   type SessionPayload,
   type UndoResult,
@@ -45,6 +43,7 @@ import { claim } from "./helpers/mergeOpFixtures.ts";
 import { eventually, pullRequest, queryOf } from "./helpers/multiAccountServer.ts";
 import type { FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { sandboxProviders } from "./helpers/localProvider.ts";
+import { activityOf, identitiesOf, remoteOf } from "./helpers/serverReads.ts";
 import {
   HOSTS,
   namesHost,
@@ -519,23 +518,6 @@ for (const host of HOSTS) {
   });
 }
 
-inBothOrders("a one-host route is refused while both hosts have a PR open", async (two) => {
-  await two.open();
-  const before = await Promise.all(HOSTS.map((host) => two.record(host)));
-  for (const [method, path] of [
-    ["GET", "/api/boot"],
-    ["GET", "/api/auth"],
-    ["POST", "/api/auth/sign-out"],
-    ["GET", "/api/prs/recent"],
-    ["GET", "/api/repos/octo/smoke/file"],
-  ] as const) {
-    const res = await fetch(`${two.base}${path}`, { method });
-    assert.equal((await jsonOf<{ code: string }>(res, 501)).code, "several-hosts", path);
-  }
-  for (const host of HOSTS) assert.equal(two.gh[host].account.state().kind, "signed-in");
-  for (const each of before) await two.untouched(each);
-});
-
 // Events and polling ---------------------------------------------------------------------------
 
 inBothOrders("every event names its own host's locator", async (two) => {
@@ -565,12 +547,6 @@ inBothOrders("every event names its own host's locator", async (two) => {
     assert.ok(seen().includes("review-published"), String(seen()));
   }
 });
-
-/** What the tab strip is told of both PRs, asked for together. */
-const identitiesOn = (two: TwoEngines): Promise<PrIdentitiesPayload> => {
-  const prs = HOSTS.map((host) => two.locator(host)).join(",");
-  return jsonOf(fetch(`${two.base}/api/prs/identity?prs=${encodeURIComponent(prs)}`));
-};
 
 /** How many status reads of a PR `gh` was sent. */
 const pollsOf = (gh: FakeGitHub): number =>
@@ -609,10 +585,14 @@ for (const host of HOSTS) {
       );
       const polled = pollsOf(two.gh[other]);
       await eventually(() => pollsOf(two.gh[other]) > polled + 5, `${other} to be polled on`);
-      const tabs = await identitiesOn(two);
-      assert.equal(tabs.remote.status, "rate-limited");
+      const tabs = await identitiesOf(
+        two.base,
+        HOSTS.map((name) => two.locator(name)),
+      );
+      assert.equal(remoteOf(tabs, host).status, "rate-limited");
+      assert.equal(remoteOf(tabs, other).status, "ok");
       // Read from the other host, not only the title saved with its review.
-      assert.equal(tabs.identities[two.locator(other)]?.changedFiles, 2);
+      assert.equal(tabs.titles[two.locator(other)]?.changedFiles, 2);
       assert.equal(two.gh[other].github.budget.snapshot("graphql").exhaustedUntil, null);
     },
     { pollIntervalMs: 20 },
@@ -655,13 +635,8 @@ inBothOrders("changing the whitespace mode reaches open PRs on both", async (two
 
 // What the process has once -----------------------------------------------------------------------
 
-const cleanUp = (two: TwoEngines): Promise<unknown> =>
-  jsonOf(
-    fetch(`${two.base}/api/storage/gc`, {
-      method: "POST",
-      body: JSON.stringify({ dryRun: false, all: true }),
-    }),
-  );
+/** Removes every clone nobody has in use, however lately it was used. */
+const cleanUp = (two: TwoEngines): Promise<unknown> => two.storage.gc({ dryRun: false, all: true });
 
 inBothOrders("cleanup keeps the clones both hosts have open", async (two) => {
   await two.open();
@@ -773,9 +748,8 @@ for (const host of HOSTS) {
     await two.open();
     const logged = t.mock.method(console, "error", () => {});
     const prs = HOSTS.map((each) => two.locator(each));
-    const asked = encodeURIComponent(prs.join(","));
-    const activity = (): Promise<Record<string, PrActivityPayload>> =>
-      jsonOf(fetch(`${two.base}/api/activity?prs=${asked}&active=${asked.split("%2C")[0]}`));
+    const activity = () => activityOf(two.base, prs, prs[0]);
+    const titles = () => identitiesOf(two.base, prs);
     const show = (seq: number, shown: readonly string[]): Promise<unknown> =>
       jsonOf(
         fetch(`${two.base}/api/presence`, {
@@ -788,7 +762,7 @@ for (const host of HOSTS) {
     await show(1, prs);
     assert.deepEqual(leased(), [true, true]);
     assert.deepEqual(Object.keys(await activity()), prs);
-    assert.deepEqual(Object.keys((await identitiesOn(two)).identities).toSorted(), prs.toSorted());
+    assert.deepEqual(Object.keys((await titles()).titles), prs);
     assert.deepEqual(logged.mock.calls.length, 0);
 
     const poller = pollerOf(two.server, host);
@@ -804,10 +778,12 @@ for (const host of HOSTS) {
     const observed = await activity();
     assert.deepEqual(Object.keys(observed), [two.locator(other)]);
     assert.equal(observed[two.locator(other)]?.headOid, two.head);
-    const tabs = await identitiesOn(two);
-    assert.deepEqual(Object.keys(tabs.identities), [two.locator(other)]);
-    assert.equal(tabs.remote.status, "error");
-    assert.ok(tabs.nextAttemptAt, "the client asks again for the ones left out");
+    const tabs = await titles();
+    assert.deepEqual(Object.keys(tabs.titles), [two.locator(other)]);
+    assert.equal(remoteOf(tabs, other).status, "ok");
+    assert.equal(remoteOf(tabs, host).status, "error");
+    const left = tabs.hosts.find((said) => said.host === host);
+    assert.ok(left?.retryAfterMs, "the client asks again for the ones left out");
     // A window that shows the other's PR alone lets go of this one's, broken or not.
     await show(2, [two.locator(other)]);
     assert.deepEqual(
@@ -859,10 +835,7 @@ inBothOrders(
     }
     assert.deepEqual(await reviewed(), ["a.ts"]);
     const prs = [LOCAL, ...HOSTS.map((host) => two.locator(host))];
-    const tabs = await jsonOf<Record<string, PrActivityPayload>>(
-      fetch(`${two.base}/api/activity?prs=${encodeURIComponent(prs.join(","))}`),
-    );
-    assert.deepEqual(Object.keys(tabs), prs);
+    assert.deepEqual(Object.keys(await activityOf(two.base, prs)), prs);
   },
   {
     top: () => ({

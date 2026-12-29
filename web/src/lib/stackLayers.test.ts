@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PrRefPayload, PrStack, PrStackLayer } from "@purr/api-types";
 
+import { scoped } from "../test/scopes.ts";
 import { layerIdentity, layerRef, stackChipLabel } from "./stackLayers.ts";
 
 const ref: PrRefPayload = {
@@ -46,6 +47,13 @@ describe("layerRef", () => {
       repoOwner: "octo",
       number: 129,
     });
+  });
+});
+
+describe("layerRef's scopes", () => {
+  it("are the open PR's own: a stack is in one repository", () => {
+    const { scopes } = scoped(ref);
+    expect(layerRef({ ...ref, scopes }, layer({ number: 129 })).scopes).toEqual(scopes);
   });
 });
 

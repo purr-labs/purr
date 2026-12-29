@@ -18,33 +18,33 @@ void test("Sec-Fetch-Site rejects cross-site API fetches and allows same-origin 
   const base = `http://127.0.0.1:${String(address.port)}`;
 
   // 1. Sec-Fetch-Site: cross-site -> 403
-  const crossSite = await fetch(`${base}/api/connectivity`, {
+  const crossSite = await fetch(`${base}/api/hosts/github.com`, {
     headers: { "Sec-Fetch-Site": "cross-site" },
   });
   assert.equal(crossSite.status, 403);
   assert.deepEqual(await crossSite.json(), { error: "cross-origin request rejected" });
 
   // 2. Sec-Fetch-Site: same-site -> 403
-  const sameSite = await fetch(`${base}/api/connectivity`, {
+  const sameSite = await fetch(`${base}/api/hosts/github.com`, {
     headers: { "Sec-Fetch-Site": "same-site" },
   });
   assert.equal(sameSite.status, 403);
   assert.deepEqual(await sameSite.json(), { error: "cross-origin request rejected" });
 
   // 3. Sec-Fetch-Site: same-origin -> 200
-  const sameOrigin = await fetch(`${base}/api/connectivity`, {
+  const sameOrigin = await fetch(`${base}/api/hosts/github.com`, {
     headers: { "Sec-Fetch-Site": "same-origin" },
   });
   assert.equal(sameOrigin.status, 200);
 
   // 4. Sec-Fetch-Site: none -> 200
-  const none = await fetch(`${base}/api/connectivity`, {
+  const none = await fetch(`${base}/api/hosts/github.com`, {
     headers: { "Sec-Fetch-Site": "none" },
   });
   assert.equal(none.status, 200);
 
   // 5. No Sec-Fetch-Site header -> 200
-  const noHeader = await fetch(`${base}/api/connectivity`);
+  const noHeader = await fetch(`${base}/api/hosts/github.com`);
   assert.equal(noHeader.status, 200);
 
   // 6. Non-api path (static assets) with cross-site is not blocked by api guard
@@ -88,6 +88,6 @@ void test("malformed request line returns 400 bad request url and keeps server a
   assert.match(response, /"bad request url"/);
 
   // Server keeps serving following requests
-  const following = await fetch(`http://127.0.0.1:${String(address.port)}/api/connectivity`);
+  const following = await fetch(`http://127.0.0.1:${String(address.port)}/api/hosts/github.com`);
   assert.equal(following.status, 200);
 });

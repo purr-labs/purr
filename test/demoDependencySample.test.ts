@@ -34,6 +34,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { sandboxProviders } from "./helpers/localProvider.ts";
 import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { launchOf } from "./helpers/serverReads.ts";
 
 /**
  * Every request `fetch` is asked for that leaves the machine, refused: replaced before anything
@@ -57,18 +58,12 @@ const watchOutbound = (t: TestContext): string[] => {
   return outbound;
 };
 
-/** The demo changes `base` offers on its boot data, one per scenario, by the locator it gives. */
+/** The demo changes `base` offers a page that opens, one per scenario, by the locator it gives. */
 const demoOffers = async (
   base: string,
 ): Promise<{ locator: string; scenario: string; language: string }[]> => {
-  const res = await fetch(`${base}/api/boot`);
-  const text = await res.text();
-  assert.equal(res.status, 200, text);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own boot answer
-  const boot = JSON.parse(text) as {
-    localChanges?: { ref: { locator: string }; scenario?: { id: string; language: string } }[];
-  };
-  return (boot.localChanges ?? []).flatMap(({ ref, scenario }) =>
+  const { localChanges } = await launchOf(base);
+  return localChanges.flatMap(({ ref, scenario }) =>
     scenario ? [{ locator: ref.locator, scenario: scenario.id, language: scenario.language }] : [],
   );
 };

@@ -77,7 +77,7 @@ export const defaultRevisionOf = (host: string): string | null => heldHost(host)
 export const previousDefaultRevisionOf = (host: string): string | null =>
   heldHost(host)?.previousRevision ?? null;
 
-/** The revision of one of `host`'s accounts; null when it isn't known, isn't loaded or is gone. */
+/** The revision of one of `host`'s accounts; null when it isn't known, was never read as or is gone. */
 export const revisionOf = (host: string, identityKey: string): string | null =>
   heldHost(host)?.auth?.identities.find((identity) => identity.identityKey === identityKey)
     ?.revision ?? null;
@@ -89,6 +89,10 @@ export const soleHost = (held: HeldHosts | undefined = heldHosts()): HeldHost | 
 /** Whether there are several servers listed, ready or not, so that what names none is of any. */
 export const severalHosts = (held: HeldHosts | undefined = heldHosts()): boolean =>
   (held?.hosts.length ?? 0) > 1;
+
+/** Whether some server has two or more stored accounts, so that a PR has a choice of them. */
+export const severalAccounts = (held: HeldHosts | undefined = heldHosts()): boolean =>
+  held?.hosts.some(({ auth }) => (auth?.identities.length ?? 0) > 1) === true;
 
 /**
  * The server of something that names `host`: the one it names, or the only one when it names none.
@@ -102,31 +106,30 @@ export const hostNamed = (
     ? soleHost(held)
     : (held?.hosts.find(({ entry }) => entry.host === host) ?? null);
 
-/** The only server; null while none is known. Throws with several: the caller has to name one. */
-export const onlyHost = (held: HeldHosts | undefined = heldHosts()): HeldHost | null => {
-  if (held !== undefined && held.hosts.length > 1) {
-    throw new Error("purr has several servers, and this names none of them");
-  }
-  return soleHost(held);
-};
-
-/** The only server's name, "" while none is known: no route has it. */
-export const onlyHostName = (): string => onlyHost()?.entry.host ?? "";
-
-/** The only server's default account, for what doesn't say which server it is of (`onlyHost`). */
-export const getAccountRevision = (): string | null => onlyHost()?.revision ?? null;
-
 /**
- * What the answers over several servers are found by: every server's name and phase, and every
- * account's revision. A cache-key part, not a check: `currentParts` is the check.
+ * What the answers over several servers are found by: every server's name, phase and default
+ * account. A cache-key part, not a check: `currentParts` is the check. Another account's change
+ * leaves it as it is, and `dropMovedParts` has what was read as that account read again.
  */
 export const hostsFingerprint = (held: HeldHosts | undefined = heldHosts()): string =>
+  JSON.stringify(
+    (held?.hosts ?? []).map(({ entry, revision }) => [entry.host, entry.state.phase, revision]),
+  );
+
+/**
+ * `hostsFingerprint` for a list read as every account: it goes by all of their revisions, each
+ * from when its account has loaded, for only then has it rows to give.
+ */
+export const accountsFingerprint = (held: HeldHosts | undefined = heldHosts()): string =>
   JSON.stringify(
     (held?.hosts ?? []).map(({ entry, revision, auth }) => [
       entry.host,
       entry.state.phase,
       revision,
-      ...(auth?.identities ?? []).map((identity) => [identity.identityKey, identity.revision]),
+      (auth?.identities ?? []).map((identity) => [
+        identity.identityKey,
+        identity.loading === true ? null : identity.revision,
+      ]),
     ]),
   );
 
@@ -170,6 +173,14 @@ interface Part {
 }
 
 /**
+ * Whether a stamp is still its account's. A server's default account may not be listed among its
+ * accounts yet, or have no key, so its own revision counts too: a revision is one account's alone.
+ */
+const holdsStamp = ({ host, identityKey, revision }: AnswerStamp): boolean =>
+  (identityKey !== null && revisionOf(host, identityKey) === revision) ||
+  defaultRevisionOf(host) === revision;
+
+/**
  * The rows whose accounts are all the ones they were read as, and the servers to ask again: those
  * an account has moved of, or a row was dropped for. A row merged from several accounts is dropped
  * with any one of them, for the merge kept one account's fields. A row that names no account goes
@@ -180,11 +191,12 @@ export const currentParts = <R extends Part>(
   stamps: readonly AnswerStamp[],
 ): { rows: R[]; stale: string[] } => {
   const stale = new Set<string>();
-  const current = new Map<string, Map<string, boolean>>();
-  for (const { host, identityKey, revision } of stamps) {
-    const holds = revisionOf(host, identityKey) === revision;
+  const current = new Map<string, Map<string | null, boolean>>();
+  for (const stamp of stamps) {
+    const { host, identityKey } = stamp;
+    const holds = holdsStamp(stamp);
     if (!holds) stale.add(host);
-    const accounts = current.get(host) ?? new Map<string, boolean>();
+    const accounts = current.get(host) ?? new Map<string | null, boolean>();
     current.set(host, accounts.set(identityKey, holds));
   }
   const kept = rows.filter(({ host, as }) => {
@@ -212,15 +224,29 @@ export const keptParts = <P extends StampedPage<Part>>(page: P): P => {
   return rows.length === page.rows.length ? page : { ...page, rows };
 };
 
-/** Drops the rows of accounts that moved from every page the cache holds, shown or not. */
+/** Whether an account moved that `page` was read as, so that its rows, or its cursors, are no more. */
+export const hasMovedPart = ({ rows, stamps }: StampedPage<Part>): boolean =>
+  currentParts(rows, stamps).stale.length > 0;
+
+/**
+ * Drops the rows of accounts that moved from every page the cache holds, shown or not, and has
+ * each page that lost some read again: at once where it is shown, else as it next is. One whose
+ * key moved too is shown no more, for its view asks for the new key's.
+ */
 const dropMovedParts = (): void => {
+  const fingerprint = hostsFingerprint();
   for (const query of queryClient.getQueryCache().findAll({ queryKey: ["hosts"] })) {
     const page = query.state.data;
     if (!isStampedPage(page)) continue;
     const kept = keptParts(page);
-    if (kept !== page) {
-      queryClient.setQueryData(query.queryKey, kept, { updatedAt: query.state.dataUpdatedAt });
-    }
+    if (kept === page) continue;
+    queryClient.setQueryData(query.queryKey, kept, { updatedAt: query.state.dataUpdatedAt });
+    const refetchType = query.queryKey[1] === fingerprint ? "active" : "none";
+    // A read under way is checked as it arrives, and may be the one that told of the change.
+    void queryClient.invalidateQueries(
+      { queryKey: query.queryKey, exact: true, refetchType },
+      { cancelRefetch: false },
+    );
   }
 };
 
@@ -233,13 +259,12 @@ export const holdHosts = async (next: Omit<HeldHosts, "version">): Promise<void>
   const hosts = replaceEqualDeep(held.hosts, next.hosts);
   const sameList = hosts === held.hosts && next.seq === held.seq && next.process === held.process;
   if (sameList && held !== NONE_HELD) return;
-  const before = hostsFingerprint(held);
   queryClient.setQueryData<HeldHosts>(heldHostsKey, {
     ...next,
     hosts,
     version: held.version + 1,
   });
-  if (hostsFingerprint() !== before) dropMovedParts();
+  dropMovedParts();
   const moved = held.hosts.filter(
     ({ entry, revision }) => revision !== null && defaultRevisionOf(entry.host) !== revision,
   );

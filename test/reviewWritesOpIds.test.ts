@@ -271,7 +271,7 @@ void test("account-unconfirmed refusal records nothing under op id and confirmat
   assert.equal((await parseJson(first)).code, "account-unconfirmed");
 
   // Confirm the account and retry with the EXACT SAME op id.
-  const confirmed = await fetch(`${new URL(server.pr).origin}/api/auth/confirm`, {
+  const confirmed = await fetch(`${new URL(server.pr).origin}/api/hosts/github.com/auth/confirm`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": account.revision() },
     body: JSON.stringify({ identityKey: builtIdentityKey("github.com", "U_octocat") }),

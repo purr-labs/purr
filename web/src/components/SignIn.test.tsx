@@ -5,7 +5,6 @@ import type { AuthPayload, DeviceCodeResponsePayload } from "@purr/api-types";
 import { SignIn } from "./SignIn.tsx";
 
 import { useUi } from "../store.ts";
-import { getAccountRevision } from "../lib/hostRevisions.ts";
 import {
   hostsAnswer,
   isHostsUrl,
@@ -13,6 +12,7 @@ import {
   seedAuth,
   setAccountRevision,
   launchAnswer,
+  accountRevision,
 } from "../test/hosts.ts";
 import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 
@@ -344,7 +344,7 @@ describe("SignIn", () => {
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
-      expect(getAccountRevision()).toBe(newRevision);
+      expect(accountRevision()).toBe(newRevision);
       expect(screen.queryByRole("alert")).toBeNull();
     });
   });

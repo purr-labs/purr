@@ -9,8 +9,9 @@
 // so a route that signs out or writes a preference cannot show in another's answer. They run
 // one after another: the directories are named by the environment, which the process shares.
 //
-// The server lists no routes, so the fixture's list is checked against the route keys written
-// anywhere under src/ (`routesInSources`).
+// A route of one server is asked of github.com. The server lists no other route, so the
+// fixture's list is checked against the route keys written anywhere under src/
+// (`routesInSources`) and `HOST_ROUTES`.
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -21,6 +22,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { createDeviceFlow } from "../src/account/deviceFlow.ts";
 import { createDisposerScope } from "../src/cache.ts";
+import { HOST_ROUTES } from "../src/hostRouteTable.ts";
 import { storageRoot } from "../src/hostStorage.ts";
 import { startServer } from "../src/server.ts";
 import { createStorageJanitor } from "../src/storage.ts";
@@ -129,25 +131,22 @@ const asksOf = (state: AccountState): Record<string, Ask[]> => {
   const unopened: Ask[] = [{ name: "from no page of purr's" }];
 
   return {
-    "GET /api/boot": get,
     "GET /api/launch": get,
     "GET /api/hosts": get,
-    "GET /api/auth": get,
-    "POST /api/auth/keychain-retry": write(),
-    "POST /api/auth/device": write(),
-    "DELETE /api/auth/device": write(),
-    "GET /api/auth/gh-accounts": get,
-    "POST /api/auth/gh": write({ ghAccount: "octocat" }),
-    "POST /api/auth/token": write({ token: "token_octocat" }),
-    "POST /api/auth/identities/activate": write({ identityKey }),
-    "POST /api/auth/identities/remove": write({ identityKey }),
-    "POST /api/auth/identities/reach-refresh": write({ identityKey }),
-    "POST /api/auth/identities/load": write({ identityKey }),
-    "POST /api/auth/identities/profile": write({ identityKey }),
-    "POST /api/auth/confirm": write({ identityKey }),
-    "POST /api/auth/sign-out": write(),
+    "POST /api/hosts/github.com/auth/keychain-retry": write(),
+    "POST /api/hosts/github.com/auth/device": write(),
+    "DELETE /api/hosts/github.com/auth/device": write(),
+    "GET /api/hosts/github.com/auth/gh-accounts": get,
+    "POST /api/hosts/github.com/auth/gh": write({ ghAccount: "octocat" }),
+    "POST /api/hosts/github.com/auth/token": write({ token: "token_octocat" }),
+    "POST /api/hosts/github.com/auth/identities/activate": write({ identityKey }),
+    "POST /api/hosts/github.com/auth/identities/remove": write({ identityKey }),
+    "POST /api/hosts/github.com/auth/identities/reach-refresh": write({ identityKey }),
+    "POST /api/hosts/github.com/auth/identities/load": write({ identityKey }),
+    "POST /api/hosts/github.com/auth/identities/profile": write({ identityKey }),
+    "POST /api/hosts/github.com/auth/confirm": write({ identityKey }),
+    "POST /api/hosts/github.com/auth/sign-out": write(),
     "GET /api/mermaid-frame": [{ name: "built" }, { name: "not built" }],
-    "GET /api/connectivity": get,
     "GET /api/events": get,
     "PUT /api/presence": [
       ...write({ window: "w1", seq: 1, prs: [] }),
@@ -158,20 +157,28 @@ const asksOf = (state: AccountState): Record<string, Ask[]> => {
     "PUT /api/whitespace-mode": write({ mode: "hidden" }),
     "PUT /api/ui-state/global": write({ theme: "dark" }),
     "PUT /api/ui-state/session": write({ activeTab: null }),
-    "GET /api/prs/recent": get,
-    "GET /api/prs/search": [...get, { name: "a term", query: query({ q: "widgets" }) }],
-    "GET /api/prs/browse": get,
-    "GET /api/activity": [...get, { name: "one PR", query: query({ prs: pr, active: pr }) }],
-    "GET /api/prs/identity": [
-      ...get,
-      { name: "one PR and a reference", query: query({ prs: pr, refs: "octo/smoke#2" }) },
-    ],
+    "POST /api/lists/browse": write({
+      scope: "all",
+      filter: "involves",
+      state: "open",
+      sort: "updated-desc",
+    }),
+    "POST /api/lists/search": write({ q: "widgets", scope: "all" }),
+    "GET /api/lists/recent": get,
+    "GET /api/lists/activity": [...get, { name: "one PR", query: query({ prs: pr, active: pr }) }],
+    "POST /api/lists/identity": write({
+      prs: [pr],
+      refs: [{ host, texts: ["octo/smoke#2"] }],
+    }),
     "POST /api/pr/open": write({ ref: "octo/smoke#1" }),
     "POST /api/prs/resolve": write({ text: "octo/smoke#1" }),
+    "POST /api/scopes/resolve": [
+      { name: "a scope saved without a server", body: { saved: "user:octo" } },
+      empty,
+    ],
     "GET /api/storage": get,
     "PUT /api/storage/policy": write({ idleDays: 0, maxBytes: 0 }),
     "POST /api/storage/cleanup": write({ dryRun: true }),
-    "POST /api/storage/gc": write({ dryRun: true }),
     "GET /api/usage": get,
     "PUT /api/usage": write({ optOut: true }),
     "POST /api/usage/notice": write(),
@@ -189,14 +196,17 @@ const asksOf = (state: AccountState): Record<string, Ask[]> => {
 /** The routes also asked with an account other than the one signed in or out on github.com. */
 const EXTRA_STATES: Partial<Record<AccountState, readonly string[]>> = {
   "two identities": [
-    "GET /api/auth",
-    "POST /api/auth/identities/activate",
-    "POST /api/auth/identities/remove",
-    "POST /api/auth/identities/reach-refresh",
-    "POST /api/auth/identities/load",
-    "POST /api/auth/identities/profile",
-    "POST /api/auth/confirm",
-    "GET /api/prs/browse",
+    "GET /api/hosts",
+    "POST /api/hosts/github.com/auth/identities/activate",
+    "POST /api/hosts/github.com/auth/identities/remove",
+    "POST /api/hosts/github.com/auth/identities/reach-refresh",
+    "POST /api/hosts/github.com/auth/identities/load",
+    "POST /api/hosts/github.com/auth/identities/profile",
+    "POST /api/hosts/github.com/auth/confirm",
+    "POST /api/lists/browse",
+    "POST /api/lists/search",
+    "GET /api/lists/activity",
+    "POST /api/lists/identity",
   ],
   "signed in on Enterprise": ["GET /api/storage"],
 };
@@ -330,7 +340,9 @@ const startOwnServer = async (t: TestContext, route: string, state: AccountState
   });
   answerReads(gh);
   // "Check again" reads nothing with reach off, so its one real case has it on.
-  const reach = route === "POST /api/auth/identities/reach-refresh" && state === "two identities";
+  const reach =
+    route === "POST /api/hosts/github.com/auth/identities/reach-refresh" &&
+    state === "two identities";
   if (reach) answerHubotReach(gh);
   await gh.account.ready;
   if (state === "signed out") await gh.account.signOut();
@@ -468,8 +480,9 @@ const recordHostlessRoutes = async (t: TestContext): Promise<Answers> => {
 };
 
 /**
- * The route keys (`"GET /api/…":`) written in any source file, so a route may move file. A key
- * holding `:` or `*` is a pattern, naming a change in its path: not one of these routes.
+ * The route keys (`"GET /api/…":`) written in any source file, so a route may move file, and
+ * those of one host. A key holding `:` or `*` is a pattern, naming a change in its path: not one
+ * of these routes.
  */
 const routesInSources = (): string[] => {
   const keys = readdirSync(SOURCES, { recursive: true, encoding: "utf8" })
@@ -481,7 +494,8 @@ const routesInSources = (): string[] => {
     ])
     .map((match) => match[1]!)
     .filter((key) => !/[:*]/.test(key));
-  return [...new Set(keys)].toSorted();
+  const ofOneHost = HOST_ROUTES.map((key) => key.replace(" ", " /api/hosts/github.com/"));
+  return [...new Set([...keys, ...ofOneHost])].toSorted();
 };
 
 /** An answer as one entry per field, body path and recorded path. */

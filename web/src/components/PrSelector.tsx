@@ -39,33 +39,23 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useShallow } from "zustand/react/shallow";
 import {
   DEGRADED_REMOTE_STATUSES,
+  isSearchComplete,
   isRemoteSearchable,
   mergeSearchPrs,
-  type FinderScope,
+  ALL_SCOPE,
   type PrIdentity,
   type RemoteSearchState,
+  type ScopePayload,
   type SearchResultPr,
 } from "@purr/api-types";
 import { css, cva } from "styled-system/css";
-import { Box, Chip, Kbd, Menu } from "@/ui";
+import { Box, Button, Chip, Kbd, Menu } from "@/ui";
 
 import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
 import { useResolvedPr } from "../queries/resolve.ts";
 import { filterPaletteCommands, type PaletteCommand } from "../lib/commandPalette.ts";
 import { hasDetails, refOf } from "../lib/prRef.ts";
-import {
-  initialScope,
-  inScope,
-  loadRememberedScope,
-  rememberScope,
-  repoScopeOf,
-  repoScopeOfRef,
-  scopeLabel,
-  scopeMenuChoices,
-  scopeParam,
-  scopeRepo,
-  widen,
-} from "../lib/finderScope.ts";
+import { initialScope, scopeLabel, scopeMenuChoices, widen } from "../lib/finderScope.ts";
 import { rankPrs } from "../lib/fuzzy.ts";
 import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
 import { classifyFinderInput, searchable, type FinderInput } from "../lib/finderInput.ts";
@@ -85,8 +75,9 @@ import {
   useRecentPrs,
   useSession,
 } from "../queries.ts";
+import { keepScope, useRememberedScope } from "../queries/scopes.ts";
 import { originsOf } from "../lib/accounts.ts";
-import { useAccounts, useSignedOutHost } from "../queries/hosts.ts";
+import { useAccounts, useSeveralFingerprint, useSignedOutHost } from "../queries/hosts.ts";
 import {
   addTabsToGroup,
   buildShortcutGateSnapshot,
@@ -98,7 +89,7 @@ import {
   useUi,
 } from "../store.ts";
 import { AddToGroupMenuSection } from "./SessionMenuItems.tsx";
-import { RemoteSearchStatus } from "./RemoteSearchStatus.tsx";
+import { HostSearchStatus, RemoteSearchStatus } from "./RemoteSearchStatus.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
 
@@ -546,7 +537,7 @@ const open = (pr: SearchResultPr): void => {
   openPr(refOf(pr), identityFromSearchHit(pr, Date.now()));
 };
 
-const Row = ({ pr, scope }: { pr: SearchResultPr; scope: FinderScope }): ReactNode => (
+const Row = ({ pr, scope }: { pr: SearchResultPr; scope: ScopePayload }): ReactNode => (
   <>
     {/* Under a repo chip every row is in that repo: repeating it 20 times is
         noise, and the chip already says it. */}
@@ -609,7 +600,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         : selectorInitialQuery,
     );
     setActiveKey(null);
-    setOpenError(null);
+    setFailure(null);
     setMenuOpen(false);
     inputRef.current?.focus();
   }, [variant, selectorInitialQuery, selectorCommandMode]);
@@ -619,7 +610,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // user arrowed to instead of jumping when the list grows.
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
-  const [openError, setOpenError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const tabGroups = useUi((state) => state.tabGroups);
   // null means "not chosen yet" — the scope stays DERIVED from the launch/recents
@@ -632,7 +623,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // tab strip's +, or the landing toolbar's search button) is a different
   // surface with a different intent — "jump into a PR", not "browse" — and
   // keeps its own local scope regardless of which surface it overlays.
-  const [localChosenScope, setLocalChosenScope] = useState<FinderScope | null>(null);
+  const [localChosenScope, setLocalChosenScope] = useState<ScopePayload | null>(null);
   const sharedChosenScope = useLandingScope();
   const chosenScope = variant === "inline" ? sharedChosenScope : localChosenScope;
   const setChosenScope = variant === "inline" ? setLandingScope : setLocalChosenScope;
@@ -652,23 +643,28 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // the default scope and what a typed bare `#42` falls back to.
   const currentRepo = useStartedInRepo();
 
-  const remembered = useMemo(() => loadRememberedScope(variant), [variant]);
-  const scope =
+  const remembered = useRememberedScope(variant);
+  // Null until the server has read the remembered chip: nothing is asked for meanwhile, for a
+  // scope guessed here would send the search to another repository.
+  const knownScope =
     chosenScope ??
     initialScope({
       // "The current one": the repo of the PR this dialog opened over.
       currentPr: variant === "dialog" ? currentPr : null,
-      remembered,
-      startedInRepo: currentRepo,
+      remembered: remembered.scope,
+      startedIn: currentRepo?.scope,
       // "The last active one": recents are server-side MRU.
-      recent: recents.data?.prs?.[0] ?? null,
+      recent: recents.data?.rows[0] ?? null,
     });
+  const scope = knownScope ?? ALL_SCOPE;
 
+  const client = useQueryClient();
   /** An EXPLICIT scope change: remembered, and it clears the stale selection. */
-  const chooseScope = (next: FinderScope, { clearQuery = false } = {}): void => {
+  const chooseScope = (next: ScopePayload, { clearQuery = false } = {}): void => {
     setChosenScope(next);
-    rememberScope(variant, next);
+    keepScope(client, variant, next);
     setActiveKey(null);
+    setFailure(null);
     setMenuOpen(false);
     if (clearQuery) setQuery("");
     inputRef.current?.focus();
@@ -680,7 +676,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     setSelectorCommandMode(true);
     setQuery("");
     setActiveKey(null);
-    setOpenError(null);
+    setFailure(null);
     setMenuOpen(false);
     inputRef.current?.focus();
   };
@@ -689,12 +685,11 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     prevStoreModeRef.current = { initialQuery: selectorInitialQuery, commandMode: false };
     setSelectorCommandMode(false);
     setActiveKey(null);
-    setOpenError(null);
+    setFailure(null);
     inputRef.current?.focus();
   };
 
-  const client = useQueryClient();
-  const currentScopeParam = scopeParam(scope);
+  const currentScopeParam = knownScope?.scope ?? "";
 
   // A new search selects its top row, so the list starts at the top with it.
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -708,7 +703,8 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // (the chip is the more specific statement of intent), falling back to gh's resolved base
   // repo; a full `owner/repo#N` or URL ignores the chip — it is explicit. A pasted URL opens
   // here only when it is on a server's web origin.
-  const bareNumberRepo = scopeRepo(scope) ?? currentRepo;
+  const bareNumberRepo =
+    knownScope === null ? null : (scope.repoPath ?? currentRepo?.nameWithOwner ?? null);
   const origins = useMemo(() => originsOf(accounts), [accounts]);
   const classify = (text: string): FinderInput =>
     classifyFinderInput(text, { origins, repo: bareNumberRepo });
@@ -720,19 +716,18 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // The debounced value is classified again: what is sent is what was typed AND is search text.
   const searchQuery = searchable(classify(debouncedQuery)) ? debouncedQuery : "";
   const search = usePrSearch(isCommandMode ? "" : searchQuery, currentScopeParam, {
-    passive: isCommandMode,
+    passive: isCommandMode || knownScope === null,
   });
   // The scope's blank-query answer (fetched on every open) says whether the
   // server holds the whole scope; subscribing keeps that reactive while a
   // typed query's own answer is still a placeholder.
   const blankScopeSearch = usePrSearch("", currentScopeParam, { passive: true });
-  const currentScopeRemote = !search.isPlaceholderData ? search.data?.remote : undefined;
-  const blankScopeRemote = !blankScopeSearch.isPlaceholderData
-    ? blankScopeSearch.data?.remote
-    : undefined;
   const scopeComplete =
-    scope.kind !== "global" &&
-    (currentScopeRemote?.complete === true || blankScopeRemote?.complete === true);
+    scope.kind !== "all" &&
+    [search, blankScopeSearch].some(
+      ({ data, isPlaceholderData }) =>
+        !isPlaceholderData && data !== undefined && isSearchComplete(data.remotes),
+    );
 
   // Recents are server-side MRU (state-file mtime), but this query would
   // otherwise be fetched once per page load (staleTime Infinity): a PR
@@ -745,10 +740,10 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
 
   const openFreeText = (text: string): void => {
     setOpening(true);
-    setOpenError(null);
+    setFailure(null);
     openPrFromText(text)
       .catch((error: unknown) => {
-        setOpenError(error instanceof Error ? error.message : String(error));
+        setFailure(`Could not open: ${error instanceof Error ? error.message : String(error)}`);
       })
       .finally(() => setOpening(false));
   };
@@ -789,18 +784,23 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
 
   const candidates = useMemo(() => {
     const tabCandidates = tabs.map((tab): SearchResultPr => ({ ...tab, source: "open" }));
-    const rawRemotePrs = remoteData?.prs ?? [];
+    const rawRemotePrs = remoteData?.rows ?? [];
     const remotePrs = staleRemoteQuery
       ? rawRemotePrs.map(({ searchRank: _dropped, ...rest }) => rest)
       : rawRemotePrs;
     return {
       tabKeys: new Set(tabCandidates.map(keyOf)),
-      merged: mergeSearchPrs((pr) => pr.locator, tabCandidates, recents.data?.prs ?? [], remotePrs),
+      merged: mergeSearchPrs(
+        (pr) => pr.locator,
+        tabCandidates,
+        recents.data?.rows ?? [],
+        remotePrs,
+      ),
     };
   }, [tabs, recents.data, remoteData, staleRemoteQuery]);
 
   const results = useMemo(() => {
-    if (isCommandMode) return [];
+    if (isCommandMode || knownScope === null) return [];
     const tierOf = (pr: SearchResultPr): number => {
       if (candidates.tabKeys.has(keyOf(pr))) return TIER_TAB;
       if (pr.source === "search") return TIER_SEARCH;
@@ -809,35 +809,37 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     };
     // Always deduped against the pasted row — a bare `#42` resolves to a full
     // ref now, so a recents row for the same PR can't render a second time.
-    return rankPrs(query, candidates.merged, tierOf, { scope })
+    return rankPrs(query, candidates.merged, tierOf, { scope: knownScope })
       .filter((pr) => pr.locator !== pastedLocator)
       .slice(0, MAX_RESULTS);
-  }, [isCommandMode, candidates, query, pastedLocator, scope]);
+  }, [isCommandMode, candidates, query, pastedLocator, knownScope]);
 
   /**
    * "Search in owner/name": the replacement for the old speculative `repo:`
-   * call. A fully-valid `owner/name` first token that some candidate actually
-   * lives in becomes an offer to set the chip — no guessing at GitHub's
-   * expense, because the chip IS the repo.
+   * call. A first token that names the repository some candidate actually
+   * lives in becomes an offer to set the chip to that candidate's own scope —
+   * no guessing at GitHub's expense, because the chip IS the repo. Two
+   * servers' repositories of one name are two offers.
    */
-  const scopeRow = useMemo((): ActionRow | null => {
-    if (isCommandMode) return null;
-    const first = query.trim().split(/\s+/)[0] ?? "";
-    const typed = repoScopeOf(first);
-    if (!typed || typed.kind !== "repo") return null;
-    // Under a repo chip, only ANOTHER repo is worth offering — naming the
-    // current one is a no-op, and `withoutRedundantRepo` has already folded
-    // that fragment into the query.
-    if (scope.kind === "repo" && scopeParam(typed) === scopeParam(scope)) return null;
-    if (!candidates.merged.some((pr) => inScope(typed, pr))) return null;
-    const label = `${typed.owner}/${typed.repo}`;
-    return {
-      key: `scope:${label}`,
-      label: `Search in ${label}`,
-      run: () => chooseScope(typed, { clearQuery: true }),
+  const scopeRows = useMemo((): ActionRow[] => {
+    if (isCommandMode || knownScope === null) return [];
+    const named = (query.trim().split(/\s+/)[0] ?? "").toLowerCase();
+    const offered = new Map<string, ScopePayload>();
+    for (const { scopes } of candidates.merged) {
+      // Under a repo chip, only ANOTHER repo is worth offering — naming the
+      // current one is a no-op, and `withoutRedundantRepo` has already folded
+      // that fragment into the query.
+      if (scopes?.repo.repoPath === named && scopes.repo.scope !== knownScope.scope) {
+        offered.set(scopes.repo.scope, scopes.repo);
+      }
+    }
+    return [...offered.values()].map((repo) => ({
+      key: `scope:${repo.scope}`,
+      label: `Search in ${repo.label}`,
+      run: () => chooseScope(repo, { clearQuery: true }),
       kind: "scope",
-    };
-  }, [isCommandMode, scope, query, candidates.merged]);
+    }));
+  }, [isCommandMode, knownScope, query, candidates.merged]);
 
   const prReady = Boolean(currentPr && session.data !== undefined);
   const gate = useUi(
@@ -863,9 +865,8 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   };
 
   const actionRows = useMemo(
-    () =>
-      isCommandMode ? [] : [...(pastedRow ? [pastedRow] : []), ...(scopeRow ? [scopeRow] : [])],
-    [isCommandMode, pastedRow, scopeRow],
+    () => (isCommandMode ? [] : [...(pastedRow ? [pastedRow] : []), ...scopeRows]),
+    [isCommandMode, pastedRow, scopeRows],
   );
 
   // The rows the keyboard walks: the synthetic action rows on top, then the
@@ -975,14 +976,14 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       exitCommandMode();
       return;
     }
-    // Backspace on an EMPTY input widens the chip: repo → owner → global.
+    // Backspace on an EMPTY input widens the chip: repo → owner → everything.
     // Nothing else changes the scope on Backspace — the chip reads as one
     // character left of the caret, so this is where the key already points.
     if (
       !isCommandMode &&
       matchesShortcut(event, "finder.widenScope") &&
       !query &&
-      scope.kind !== "global"
+      scope.kind !== "all"
     ) {
       event.preventDefault();
       chooseScope(widen(scope));
@@ -1001,7 +1002,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       found !== -1
     ) {
       const selected = results[activeIndex - resultOffset];
-      const narrowed = selected ? repoScopeOfRef(selected) : null;
+      const narrowed = selected?.scopes?.repo;
       if (narrowed) {
         event.preventDefault();
         chooseScope(narrowed, { clearQuery: true });
@@ -1036,23 +1037,41 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         action.run();
         return;
       }
+      // Anything else typed may be read on the chip's repository, which isn't known yet.
+      if (knownScope === null) return;
       const selected = results[activeIndex - resultOffset];
       if (selected) open(selected);
       else if (query.trim() && classified?.kind !== "external") openFreeText(query.trim());
     }
   };
 
+  const several = useSeveralFingerprint() !== null;
+  const remotes = remoteData?.remotes ?? [];
+  // One of several servers that has not answered yet, and is asked again.
+  const hostLoading = remotes.some((said) => said.remote.status === "loading");
   const searching =
     !isCommandMode &&
     classified !== null &&
     searchable(classified) &&
     isRemoteSearchable(trimmedQuery) &&
     !scopeComplete &&
-    (trimmedQuery !== debouncedQuery || search.isFetching);
-  const remote: RemoteSearchState =
-    search.isError && !justCleared
-      ? { status: "error", message: search.error.message }
-      : (remoteData?.remote ?? { status: "skipped" });
+    (trimmedQuery !== debouncedQuery || search.isFetching || hostLoading);
+  const failed = search.isError && !justCleared;
+  // The whole search's own state: with several servers each says its own (`hostFailures`).
+  const remote: RemoteSearchState = failed
+    ? { status: "error", message: search.error.message }
+    : ((several ? undefined : remotes[0]?.remote) ?? { status: "skipped" });
+  const degraded = failed
+    ? []
+    : remotes.filter((said) => DEGRADED_REMOTE_STATUSES.has(said.remote.status));
+  const hostFailures = [
+    ...degraded,
+    ...(recents.data?.hosts ?? []).flatMap(({ host, status: said, remote: why }) =>
+      said === "failed" && why !== undefined && !degraded.some((named) => named.host === host)
+        ? [{ host, remote: why }]
+        : [],
+    ),
+  ];
   const chipLabel = scopeLabel(scope);
 
   // The countdown promises a retry; this delivers it. Without it the status line
@@ -1060,18 +1079,26 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // there is no interval — so the only way out of degraded mode was to type.
   // The small grace period keeps the refetch on the far side of the server's own
   // view of `resetAt`, whose clock is not this one.
-  const retryAt =
-    !isCommandMode && DEGRADED_REMOTE_STATUSES.has(remote.status) ? remote.resetAt : undefined;
+  // Each server's countdown has its own retry, for the one that ended may be named a while yet; a
+  // countdown that is over already is retried only when no other is still ahead.
+  const resets = isCommandMode
+    ? ""
+    : [...new Set(degraded.flatMap((said) => said.remote.resetAt ?? []))].toSorted().join(",");
   useEffect(() => {
-    if (retryAt === undefined) return undefined;
-    const at = Date.parse(retryAt);
-    if (Number.isNaN(at)) return undefined;
-    const timer = setTimeout(
-      () => void client.invalidateQueries({ queryKey: prSearchPrefix }),
-      Math.max(at - Date.now(), 0) + RETRY_GRACE_MS,
+    const now = Date.now();
+    const ends = resets
+      .split(",")
+      .map((at) => Date.parse(at))
+      .filter((at) => !Number.isNaN(at));
+    const ahead = ends.filter((at) => at > now);
+    const timers = (ahead.length > 0 ? ahead : ends.slice(0, 1)).map((at) =>
+      setTimeout(
+        () => void client.invalidateQueries({ queryKey: prSearchPrefix() }),
+        Math.max(at - now, 0) + RETRY_GRACE_MS,
+      ),
     );
-    return () => clearTimeout(timer);
-  }, [retryAt, client]);
+    return () => timers.forEach(clearTimeout);
+  }, [resets, client]);
 
   const status = ((): ReactNode => {
     if (isCommandMode) {
@@ -1086,10 +1113,34 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     }
     if (opening)
       return <LoadingLine text={`Opening ${query.trim()}…`} size="sm" inline inset="md" />;
-    if (openError)
+    if (failure)
       return (
         <div className={statusErrorClass} role="alert">
-          Could not open: {openError}
+          {failure}
+        </div>
+      );
+    if (knownScope === null && remembered.error !== null)
+      return (
+        <div className={statusErrorClass} role="alert">
+          Could not read the saved scope: {remembered.error.message}{" "}
+          <Button
+            size="sm"
+            onClick={() => {
+              // The button goes as it is used.
+              inputRef.current?.focus();
+              remembered.retry();
+            }}
+          >
+            Try again
+          </Button>{" "}
+          <Button
+            size="sm"
+            data-scope-menu-part="trigger"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen(!menuOpen)}
+          >
+            Search in owner/repo…
+          </Button>
         </div>
       );
     if (DEGRADED_REMOTE_STATUSES.has(remote.status)) return <RemoteSearchStatus remote={remote} />;
@@ -1100,7 +1151,13 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         </div>
       );
     if (!rowCount) {
-      if (searching || recents.isPending || (search.isFetching && search.data === undefined))
+      if (
+        knownScope === null ||
+        searching ||
+        recents.isPending ||
+        hostLoading ||
+        (search.isFetching && search.data === undefined)
+      )
         return <LoadingLine text="Searching…" size="sm" inline inset="md" />;
       if (query.trim())
         return (
@@ -1144,7 +1201,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
    * same reason).
    */
   const menuChoices = useMemo(
-    () => scopeMenuChoices(scope, tabs, recents.data?.prs ?? [], chooseScope),
+    () => scopeMenuChoices(scope, tabs, recents.data?.rows ?? [], chooseScope),
     // `chooseScope` is stable enough for this: it closes over setState setters
     // and refs only.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
@@ -1224,9 +1281,11 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
           placeholder={
             isCommandMode
               ? "Type a command or action…"
-              : chipLabel === null
-                ? "Search all of GitHub — repo/title, #number, branch, URL…"
-                : `Search ${chipLabel} — title, #number, branch…`
+              : knownScope === null
+                ? undefined
+                : chipLabel === null
+                  ? "Search all of GitHub — repo/title, #number, branch, URL…"
+                  : `Search ${chipLabel} — title, #number, branch…`
           }
           value={query}
           onChange={(event) => {
@@ -1236,13 +1295,13 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
               setSelectorCommandMode(true);
               setQuery(nextValue.replace(/^\s*>\s?/, ""));
               setActiveKey(null);
-              setOpenError(null);
+              setFailure(null);
               setMenuOpen(false);
               return;
             }
             setQuery(nextValue);
             setActiveKey(null);
-            setOpenError(null);
+            setFailure(null);
           }}
           onKeyDown={onKeyDown}
         />
@@ -1258,6 +1317,15 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
           }}
         />
       )}
+      {several &&
+        !isCommandMode &&
+        hostFailures.map((said) => (
+          <HostSearchStatus
+            key={said.host}
+            {...said}
+            hasOthers={remotes.length > 1 && !remoteData?.rows.some((pr) => pr.host === said.host)}
+          />
+        ))}
       {status}
       <div
         ref={listRef}

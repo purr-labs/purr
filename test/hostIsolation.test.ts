@@ -263,7 +263,7 @@ void test("on an Enterprise server, a repository read uses the working directory
   // Another repository than the served PR's: only the working directory can answer.
   const read = async (host: string): Promise<number> => {
     builderGit("remote", "set-url", "origin", `https://${host}/octo/elsewhere.git`);
-    return (await fetch(`${s.base}/api/repos/octo/elsewhere/commits/${oid}`)).status;
+    return (await fetch(`${s.base}/api/hosts/${GHE}/repos/octo/elsewhere/commits/${oid}`)).status;
   };
   assert.equal(await read(GHE), 200);
   assert.notEqual(await read(DOTCOM), 200);

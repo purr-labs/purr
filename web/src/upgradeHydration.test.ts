@@ -8,20 +8,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload } from "@purr/api-types";
 
+import { scoped } from "./test/scopes.ts";
 import f0 from "../../test/fixtures/installs/F0/migrated.json";
 import f1 from "../../test/fixtures/installs/F1/migrated.json";
 import f2 from "../../test/fixtures/installs/F2/migrated.json";
 
 /** The server's own locator for a smoke PR, as the recorded answers carry it. */
 const key = (number: number): string => `github:github.com:octo/smoke#${number}`;
-const pr = (number: number): PrRefPayload => ({
-  host: "github.com",
-  locator: key(number),
-  repoPath: "octo/smoke",
-  repoName: "smoke",
-  repoOwner: "octo",
-  number,
-});
+const pr = (number: number): PrRefPayload =>
+  scoped({
+    host: "github.com",
+    locator: key(number),
+    repoPath: "octo/smoke",
+    repoName: "smoke",
+    repoOwner: "octo",
+    number,
+  });
 /** The server's identity key for a recorded user id. */
 const identityKey = (userId: string): string => `github:github.com:${userId}`;
 /** The PR a request path names, by its (encoded) locator segment. */

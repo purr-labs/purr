@@ -161,7 +161,7 @@ void test("GET .../highlight and POST .../highlight/bulk: any-rev validation, re
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
   const pr = `${base}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "mapsmoke", number: 1 }) })}`;
-  const repoUrl = `${base}/api/repos/octo/mapsmoke`;
+  const repoUrl = `${base}/api/hosts/github.com/repos/octo/mapsmoke`;
 
   gh.respond(prJson(headOid));
   const opened = await fetch(`${pr}/session`);
@@ -229,7 +229,7 @@ void test("GET .../highlight and POST .../highlight/bulk: any-rev validation, re
     400,
   );
 
-  // 5. Repo-scoped twins: GET /api/repos/:owner/:repo/highlight and POST .../highlight/bulk.
+  // 5. Repo-scoped twins: GET /api/hosts/<host>/repos/:owner/:repo/highlight and POST .../highlight/bulk.
   const repoGet = await fetch(`${repoUrl}/highlight?rev=${headOid}&path=src%2Fapp.ts`);
   assert.equal(repoGet.status, 200, await repoGet.clone().text());
   assert.deepEqual(await json<HighlightPayload>(repoGet), payload);
@@ -242,8 +242,11 @@ void test("GET .../highlight and POST .../highlight/bulk: any-rev validation, re
   assert.equal((await fetch(`${repoUrl}/highlight?rev=${headOid}&path=..%2Fsecret`)).status, 400);
   assert.equal((await fetch(`${repoUrl}/highlight?rev=${headOid}&path=missing.ts`)).status, 404);
   assert.equal(
-    (await fetch(`${base}/api/repos/octo/unknown-repo/highlight?rev=${headOid}&path=src%2Fapp.ts`))
-      .status,
+    (
+      await fetch(
+        `${base}/api/hosts/github.com/repos/octo/unknown-repo/highlight?rev=${headOid}&path=src%2Fapp.ts`,
+      )
+    ).status,
     404,
   );
 
@@ -405,7 +408,7 @@ void test("POST .../highlight/snippets: aborting the HTTP request drops still-qu
   const base = `http://127.0.0.1:${address.port}`;
 
   const controller = new AbortController();
-  const reqPromise = fetch(`${base}/api/repos/octo/mapsmoke/highlight/snippets`, {
+  const reqPromise = fetch(`${base}/api/hosts/github.com/repos/octo/mapsmoke/highlight/snippets`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({

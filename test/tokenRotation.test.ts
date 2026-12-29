@@ -61,6 +61,7 @@ import {
 } from "./helpers/refreshChild.ts";
 import { prApiPath } from "@purr/api-types";
 import { builtLocator } from "./helpers/builtKeys.ts";
+import { authOf } from "./helpers/serverReads.ts";
 
 /** A PR's route prefix on github.com, named by its locator as the client names it. */
 const prRoute = (owner: string, repo: string, number: number): string =>
@@ -1518,13 +1519,7 @@ void test("boot storage failure allows the server to start signed in with warnin
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const response = await fetch(`${base}/api/auth`);
-  assert.equal(response.status, 200);
-  const auth: unknown = await response.json();
-  assert.ok(
-    auth && typeof auth === "object" && "state" in auth && "warning" in auth && "revision" in auth,
-  );
-  assert.ok(typeof auth.revision === "string");
+  const auth = await authOf(base);
   assert.equal(auth.state, "signed-in");
   assert.equal(
     auth.warning,
@@ -1532,7 +1527,7 @@ void test("boot storage failure allows the server to start signed in with warnin
   );
   assert.equal("error" in auth, false);
   assert.ok(!JSON.stringify(auth).includes("locked"));
-  const switchResponse = await fetch(`${base}/api/auth/gh`, {
+  const switchResponse = await fetch(`${base}/api/hosts/github.com/auth/gh`, {
     method: "POST",
     headers: { "X-Purr-Account": auth.revision },
   });
@@ -2530,7 +2525,7 @@ void test("activation while another purr holds the lock reports lock-busy copy",
   assert.ok(addr && typeof addr !== "string");
   const base = `http://127.0.0.1:${addr.port}`;
 
-  const res = await fetch(`${base}/api/auth/token`, {
+  const res = await fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: "ghp_valid_token" }),

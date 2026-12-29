@@ -1,7 +1,7 @@
 import { configure as configureTestingLibrary } from "@testing-library/react";
 import { useSession } from "../queries/session.ts";
 import { windowId } from "./presence.ts";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
 import * as actions from "../actions.ts";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -22,15 +22,27 @@ import {
   sessionKey,
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
-import { ensureActing, installPrScope } from "../queries/acting.ts";
+import { actingOf, ensureActing, installPrScope } from "../queries/acting.ts";
+import { referencesQuery, useTabIdentities } from "../queries/identity.ts";
+import { launchQuery } from "../queries/launch.ts";
 import { hostsQuery } from "../queries/hosts.ts";
-import { hostsAnswerAs, setAccountRevision, launchAnswer } from "../test/hosts.ts";
+import {
+  hostsAnswerAs,
+  setAccountRevision,
+  launchAnswer,
+  loadingHost,
+  makeAuth,
+  readyHost,
+  seedHosts,
+} from "../test/hosts.ts";
+import { identityAnswer } from "../test/lists.ts";
 import {
   aiPlacesKey,
   artifactContentKey,
   artifactsKey,
   artifactsNewestKey,
   launchKey,
+  identityPrefix,
   identityQueryKey,
   statusKey,
   symbolsKey,
@@ -51,7 +63,7 @@ import {
   seedRangeView,
   seedSession,
 } from "../test/fixtures.tsx";
-import type { RangeViewPayload, SessionPayload } from "@purr/api-types";
+import type { AuthPayload, PrIdentity, RangeViewPayload, SessionPayload } from "@purr/api-types";
 import { plainQuery } from "@purr/search-query";
 import {
   usePurrEvents,
@@ -1033,7 +1045,7 @@ describe("handlePrActing", () => {
       number: fixtureRef.number + 2,
     };
     useUi.setState({ pr: fixtureRef, tabs: [fixtureRef, restored] });
-    const strip = identityQueryKey("prs", `${fixtureRef.locator},${restored.locator}`);
+    const strip = identityQueryKey(`${fixtureRef.locator},${restored.locator}`);
     const seedStrip = (): void => {
       queryClient.setQueryData(strip, { identities: {}, nextAttemptAt: null });
     };
@@ -1059,6 +1071,227 @@ describe("handlePrActing", () => {
     } finally {
       uninstall();
     }
+  });
+});
+
+describe("a pr-acting the page could miss", () => {
+  const second = { ...fixtureRef, locator: `L${fixtureRef.number + 1}` };
+  const TITLES = "/api/lists/identity";
+  const ACTING = `/api/pr/${fixtureRef.locator}/acting`;
+  const HUBOT = "2";
+  const twoAccounts = makeAuth({
+    identities: [
+      ...makeAuth().identities,
+      { identityKey: HUBOT, login: "hubot", source: "gh", status: "available", confirmed: true },
+    ],
+  });
+
+  /**
+   * The page of `auth` with two tabs restored, the first in view. Purr reads both as octocat until
+   * `purr.as` says otherwise; `hold` keeps the answers to a path from arriving until released.
+   * `known` is the server as the page's first launch answer had it.
+   */
+  const pageOf = (auth: AuthPayload, known = readyHost(auth)) => {
+    resetUi({ booted: true });
+    useUi.setState({ pr: fixtureRef, tabs: [fixtureRef, second], identities: {} });
+    queryClient.clear();
+    seedHosts(known);
+    queryClient.setQueryData(launchKey, launchAnswer({ hosts: [known] }));
+    const asked: string[] = [];
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const purr = { as: "octocat", launchFails: false };
+    const held = new Map<string, Promise<void>>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string, init?: RequestInit) => {
+        asked.push(path);
+        if (path === TITLES) signals.push(init?.signal);
+        const { as, launchFails } = purr;
+        if (path === "/api/launch" && launchFails) {
+          return Response.json({ error: "no" }, { status: 400 });
+        }
+        await held.get(path);
+        const identity: PrIdentity = {
+          title: `read as ${as}`,
+          state: "OPEN",
+          asOf: new Date().toISOString(),
+        };
+        const answer =
+          path === TITLES
+            ? identityAnswer({ identities: { [second.locator]: identity } })
+            : path === ACTING
+              ? { identityKey: as, login: as, revision: "rev.1", notice: null, choices: [] }
+              : launchAnswer({ hosts: [readyHost(auth)] });
+        return Response.json(answer);
+      }),
+    );
+    const hold = (path: string): (() => void) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      held.set(path, promise);
+      return () => {
+        held.delete(path);
+        resolve();
+      };
+    };
+    const uninstall = installPrScope();
+    const stops = [uninstall];
+    onTestFinished(() => {
+      for (const stop of stops) stop();
+      queryClient.clear();
+      vi.unstubAllGlobals();
+    });
+    return {
+      asked,
+      signals,
+      purr,
+      hold,
+      /** As the app does, which is why the launch is read again at all. */
+      showLaunch: () =>
+        void stops.push(new QueryObserver(queryClient, launchQuery()).subscribe(() => {})),
+      showStrip: () => {
+        const { tabs } = useUi.getState();
+        const strip = renderHook(() => useTabIdentities(tabs), { wrapper: queryWrapper });
+        stops.push(strip.unmount);
+      },
+      title: () => useUi.getState().identities[second.locator]?.title,
+      timesAsked: (path: string) => asked.filter((each) => each === path).length,
+    };
+  };
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+  it("the titles read before it are read again, once, and so is the acting answer", async () => {
+    const page = pageOf(twoAccounts);
+    page.showStrip();
+    await waitFor(() => expect(page.title()).toBe("read as octocat"));
+    await ensureActing(fixtureRef);
+    page.purr.as = "hubot";
+    handleEventsOpen(false);
+    await waitFor(() => expect(page.title()).toBe("read as hubot"));
+    await waitFor(() => expect(actingOf(fixtureRef)?.login).toBe("hubot"));
+    await settled();
+    expect([page.timesAsked(TITLES), page.timesAsked(ACTING)]).toEqual([2, 2]);
+  });
+
+  it("a titles read still in flight is not taken for an answer from after it", async () => {
+    const page = pageOf(twoAccounts);
+    const release = page.hold(TITLES);
+    page.showStrip();
+    await waitFor(() => expect(page.timesAsked(TITLES)).toBe(1));
+    page.purr.as = "hubot";
+    handleEventsOpen(false);
+    release();
+    await waitFor(() => expect(page.title()).toBe("read as hubot"));
+    await settled();
+    expect([page.title(), page.timesAsked(TITLES)]).toEqual(["read as hubot", 2]);
+  });
+
+  it("an acting read still in flight is let land, and read again", async () => {
+    const page = pageOf(twoAccounts);
+    const release = page.hold(ACTING);
+    const first = ensureActing(fixtureRef);
+    await waitFor(() => expect(page.timesAsked(ACTING)).toBe(1));
+    page.purr.as = "hubot";
+    handleEventsOpen(false);
+    await settled();
+    expect(page.timesAsked(ACTING)).toBe(1);
+    release();
+    expect((await first)?.login).toBe("octocat");
+    await waitFor(() => expect(actingOf(fixtureRef)?.login).toBe("hubot"));
+    expect(page.timesAsked(ACTING)).toBe(2);
+  });
+
+  it("accounts learned only as the stream opens count: a server was still loading", async () => {
+    const page = pageOf(twoAccounts, loadingHost());
+    page.showStrip();
+    await waitFor(() => expect(page.title()).toBe("read as octocat"));
+    await ensureActing(fixtureRef);
+    page.showLaunch();
+    page.purr.as = "hubot";
+    handleEventsOpen(false);
+    await waitFor(() => expect(actingOf(fixtureRef)?.login).toBe("hubot"));
+    await waitFor(() => expect(page.title()).toBe("read as hubot"));
+    await settled();
+    expect([page.timesAsked(TITLES), page.timesAsked(ACTING)]).toEqual([2, 2]);
+  });
+
+  it("when the launch can't be read, the accounts held count", async () => {
+    const page = pageOf(twoAccounts);
+    await ensureActing(fixtureRef);
+    page.showLaunch();
+    page.purr.as = "hubot";
+    page.purr.launchFails = true;
+    handleEventsOpen(false);
+    await waitFor(() => expect(actingOf(fixtureRef)?.login).toBe("hubot"));
+  });
+
+  it("a pr-acting that comes while the acting answer is read has it read again", async () => {
+    const page = pageOf(twoAccounts);
+    const release = page.hold(ACTING);
+    const first = ensureActing(fixtureRef);
+    await waitFor(() => expect(page.timesAsked(ACTING)).toBe(1));
+    page.purr.as = "hubot";
+    handlePrActing(JSON.stringify(fixtureRef));
+    release();
+    expect((await first)?.login).toBe("octocat");
+    await waitFor(() => expect(actingOf(fixtureRef)?.login).toBe("hubot"));
+    expect(page.timesAsked(ACTING)).toBe(2);
+  });
+
+  it("of a burst of pr-acting only the last titles read goes on", async () => {
+    const page = pageOf(twoAccounts);
+    const release = page.hold(TITLES);
+    page.showStrip();
+    await waitFor(() => expect(page.timesAsked(TITLES)).toBe(1));
+    for (let i = 2; i < 5; i++) {
+      handlePrActing(JSON.stringify(second));
+      // oxlint-disable-next-line no-await-in-loop -- one event after the other
+      await waitFor(() => expect(page.timesAsked(TITLES)).toBe(i));
+    }
+    expect(page.signals.map((signal) => signal?.aborted)).toEqual([true, true, true, false]);
+    release();
+    await waitFor(() => expect(page.title()).toBe("read as octocat"));
+  });
+
+  it("a references read that is given up is ended too", async () => {
+    const page = pageOf(twoAccounts);
+    page.hold(TITLES);
+    const refs = new QueryObserver(queryClient, referencesQuery("github.com", "octo/purr#1"));
+    onTestFinished(refs.subscribe(() => {}));
+    await waitFor(() => expect(page.timesAsked(TITLES)).toBe(1));
+    await queryClient.cancelQueries({ queryKey: identityPrefix() });
+    expect(page.signals.map((signal) => signal?.aborted)).toEqual([true]);
+  });
+
+  it("with an acting answer for every open tab the titles stand", async () => {
+    const page = pageOf(twoAccounts);
+    useUi.setState({ tabs: [fixtureRef] });
+    page.showStrip();
+    await waitFor(() => expect(page.timesAsked(TITLES)).toBe(1));
+    await ensureActing(fixtureRef);
+    handleEventsOpen(false);
+    await settled();
+    expect([page.timesAsked(TITLES), page.timesAsked(ACTING)]).toEqual([1, 2]);
+  });
+
+  it("with one account nothing is asked again", async () => {
+    const page = pageOf(makeAuth());
+    page.showStrip();
+    await waitFor(() => expect(page.title()).toBe("read as octocat"));
+    await ensureActing(fixtureRef);
+    page.asked.length = 0;
+    handleEventsOpen(false);
+    await settled();
+    expect(page.asked.filter((path) => path !== "/api/launch")).toEqual([]);
+  });
+
+  it("a reconnect asks for neither", async () => {
+    const page = pageOf(twoAccounts);
+    page.showStrip();
+    await waitFor(() => expect(page.title()).toBe("read as octocat"));
+    await ensureActing(fixtureRef);
+    handleEventsOpen(true);
+    await settled();
+    expect([page.timesAsked(TITLES), page.timesAsked(ACTING)]).toEqual([1, 1]);
   });
 });
 

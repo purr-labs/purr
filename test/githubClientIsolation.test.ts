@@ -17,10 +17,11 @@ import {
   reconcilePendingComments,
 } from "../src/engine.ts";
 import { addEntry, replayAllOutboxes, resetReplayForTests } from "../src/outbox.ts";
-import type { ConnectivityPayload, OutboxSyncResult, ReviewPayload } from "@purr/api-types";
+import type { OutboxSyncResult, ReviewPayload } from "@purr/api-types";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { viewedTarget } from "./helpers/viewedTarget.ts";
 import { githubKey } from "./helpers/changeKeys.ts";
+import { connectivityOf, launchOf } from "./helpers/serverReads.ts";
 
 void test("isolation: repository-id cache and eviction are scoped to each client", async (t) => {
   const fakeA = fakeGitHub(t);
@@ -482,6 +483,14 @@ void test("isolation: one server shutdown leaves the other server running", asyn
   }
   const portA = addressA.port;
   const portB = addressB.port;
+  /** What GitHub said the folder's repository is named, which the launch asks for in passing. */
+  const repositoryNamed = async (port: number, name: string): Promise<void> => {
+    let read: string | undefined;
+    for (let i = 0; i < 200 && read !== name; i++) {
+      read = (await launchOf(`http://127.0.0.1:${port}`)).currentRepo?.nameWithOwner;
+    }
+    assert.equal(read, name);
+  };
 
   // Each server queries its own injected GitHub client
   fakeA.respondAlways(
@@ -495,15 +504,8 @@ void test("isolation: one server shutdown leaves the other server running", asyn
   );
   fakeB.respondAlways("version", "gh version 2.50.0 (2026-01-01)");
 
-  const bootResA = await fetch(`http://127.0.0.1:${portA}/api/boot`);
-  const bootResB = await fetch(`http://127.0.0.1:${portB}/api/boot`);
-  assert.equal(bootResA.status, 200);
-  assert.equal(bootResB.status, 200);
-
-  const textA = await bootResA.text();
-  const textB = await bootResB.text();
-  assert.ok(textA.includes('"currentRepo":"org/repo-a"'));
-  assert.ok(textB.includes('"currentRepo":"org/repo-b"'));
+  await repositoryNamed(portA, "org/repo-a");
+  await repositoryNamed(portB, "org/repo-b");
 
   // Close Server A
   await new Promise<void>((resolve) =>
@@ -515,14 +517,11 @@ void test("isolation: one server shutdown leaves the other server running", asyn
 
   // Server A is closed
   await assert.rejects(async () => {
-    await fetch(`http://127.0.0.1:${portA}/api/boot`);
+    await fetch(`http://127.0.0.1:${portA}/api/launch`);
   });
 
   // Server B continues serving through its own client
-  const bootResB2 = await fetch(`http://127.0.0.1:${portB}/api/boot`);
-  assert.equal(bootResB2.status, 200);
-  const textB2 = await bootResB2.text();
-  assert.ok(textB2.includes('"currentRepo":"org/repo-b"'));
+  await repositoryNamed(portB, "org/repo-b");
 
   // Close Server B and await shutdown
   await new Promise<void>((resolve) =>
@@ -549,7 +548,7 @@ void test("isolation: one server shutdown leaves the other server running", asyn
   );
 });
 
-void test("isolation: server /api/connectivity uses app dispatch lastSync without global fallback bleed", async (t) => {
+void test("isolation: the connection of a server uses app dispatch lastSync without global fallback bleed", async (t) => {
   const prevEnvState = process.env.PURR_STATE_DIR;
   const prevEnvCache = process.env.PURR_CACHE_DIR;
   const tempState = tmpDir(t, "purr-state-lastsync-");
@@ -611,10 +610,7 @@ void test("isolation: server /api/connectivity uses app dispatch lastSync withou
   const addressA = serverA.address();
   if (!addressA || typeof addressA === "string") throw new Error("bad address");
 
-  const resA = await fetch(`http://127.0.0.1:${addressA.port}/api/connectivity`);
-  assert.equal(resA.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const connA = (await resA.json()) as ConnectivityPayload;
+  const connA = await connectivityOf(`http://127.0.0.1:${addressA.port}`);
 
   // Server A has not replayed any outbox for its app, so its lastSync is null.
   assert.equal(connA.lastSync, null);

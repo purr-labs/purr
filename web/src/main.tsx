@@ -11,6 +11,7 @@ import { KrakenSplash } from "./components/KrakenLoader.tsx";
 import { takePageSecret } from "./lib/pageSecret.ts";
 import { installUiStateFlush, loadUiState, setUiStateErrorReporter } from "./lib/uiState.ts";
 import { launchQuery } from "./queries/launch.ts";
+import { prefetchRememberedScopes } from "./queries/scopes.ts";
 import { queryClient } from "./queryClient.ts";
 
 const container = document.getElementById("root");
@@ -65,6 +66,8 @@ const start = async (): Promise<void> => {
   void queryClient.prefetchQuery(launchQuery());
   await loadUiState();
   installUiStateFlush();
+  // Beside the app's own code, so that its first list doesn't wait for the chip it is narrowed to.
+  prefetchRememberedScopes(queryClient);
   const [
     { App },
     { initTheme },

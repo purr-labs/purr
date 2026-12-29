@@ -461,7 +461,7 @@ void test("a PR's raw bytes are never stored, so a reuse after its binding ended
   }
   // The global route's bytes, read for no PR, keep their long-lived cache.
   const global = await fetch(
-    `${new URL(s.pr).origin}/api/repos/octo/smoke/raw?path=file.txt&rev=${s.head.oid}`,
+    `${new URL(s.pr).origin}/api/hosts/github.com/repos/octo/smoke/raw?path=file.txt&rev=${s.head.oid}`,
   );
   assert.equal(global.status, 200, await global.clone().text());
   assert.equal(global.headers.get("cache-control"), "private, immutable, max-age=31536000");

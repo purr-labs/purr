@@ -2,14 +2,14 @@
 // (`feat/identity-followups-poller`, `c52c37ca`) before the "you" set and the merged browse
 // exist, and run unchanged by every later task. With one identity, or a second that needs
 // sign-in:
-//   - `GET /api/auth` carries today's keys, with no `you`;
+//   - `GET /api/hosts/<host>` carries today's keys, with no `you`;
 //   - the since-review baseline is the viewer's own review even when the newest review is
 //     another login's, and one query reads it (no per-login query);
 //   - a blocked self-review submit re-checks the viewer once and keeps `session.viewerLogin`;
-//   - `GET /api/prs/browse` answers today's keys with no `as`, `via`, `sources` or
-//     `totalExact`, sends one search as the default, and ignores `?identities=`;
+//   - `POST /api/lists/browse` answers today's keys with no `as` or `via`, empty `sources` and no
+//     `totalExact`, sends one search as the default, and ignores the accounts named;
 //   - `GET …/acting?via=a&via=b` sends no routing read and binds the default;
-//   - `POST /api/auth/identities/load` does not exist (404) with one identity, and reads no
+//   - `POST /api/hosts/<host>/auth/identities/load` does not exist (404) with one identity, and reads no
 //     credential.
 
 import { test } from "node:test";
@@ -24,8 +24,10 @@ import {
 import { sessionsOf } from "../src/server.ts";
 import type { SingleIdentity } from "./helpers/multiAccountServer.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
+import { authOf, browseOf, remoteOf } from "./helpers/serverReads.ts";
 
 /** hubot as the wire names it: by its identity key. */
+const OCTOCAT_KEY = "github:github.com:U_octocat";
 const HUBOT_KEY = "github:github.com:U_hubot";
 
 /** Stores hubot through purr's app with no keychain entry, and loads it: it needs sign-in. */
@@ -101,8 +103,7 @@ const searchAnswer = JSON.stringify({
 
 const authKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): Promise<void> => {
   await addSecond?.();
-  const auth = await getJson(`${originOf(s)}/api/auth`);
-  assert.equal(auth.status, 200);
+  const auth = await authOf(originOf(s));
   const expectedKeys = [
     ...(addSecond ? ["anyCanAct"] : []),
     "appAvailable",
@@ -120,16 +121,16 @@ const authKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): Pro
     "webOrigin",
     ...(addSecond ? ["subjects", "you"] : []),
   ].toSorted();
-  assert.deepEqual(Object.keys(auth.body).toSorted(), expectedKeys);
+  assert.deepEqual(Object.keys(auth).toSorted(), expectedKeys);
   if (addSecond) {
-    assert.equal(auth.body.anyCanAct, true);
-    assert.deepEqual(auth.body.you, ["octocat", "hubot"]);
+    assert.equal(auth.anyCanAct, true);
+    assert.deepEqual(auth.you, ["octocat", "hubot"]);
   } else {
-    assert.ok(!("anyCanAct" in auth.body), "one stored identity carries no anyCanAct");
-    assert.ok(!("you" in auth.body), "one stored identity carries no you set");
+    assert.ok(!("anyCanAct" in auth), "one stored identity carries no anyCanAct");
+    assert.ok(!("you" in auth), "one stored identity carries no you set");
   }
-  assert.equal(auth.body.login, "octocat");
-  const identities = Array.isArray(auth.body.identities) ? auth.body.identities : [];
+  assert.equal(auth.login, "octocat");
+  const { identities } = auth;
   assert.equal(identities.length, addSecond ? 2 : 1);
   for (const identity of identities) {
     assert.deepEqual(Object.keys(asRecord(identity)).toSorted(), [
@@ -138,6 +139,7 @@ const authKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): Pro
       "identityKey",
       "label",
       "login",
+      "revision",
       "source",
       "status",
     ]);
@@ -254,18 +256,15 @@ const blockedSubmitCase = async (s: SingleIdentity, addSecond: AddSecond | null)
 const browseKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): Promise<void> => {
   await addSecond?.();
   s.gh.respondAlways("search(query:$q", searchAnswer);
-  const page = await getJson(`${originOf(s)}/api/prs/browse?filter=involves`);
-  assert.equal(page.status, 200);
+  const page = await browseOf(originOf(s));
+  assert.deepEqual(Object.keys(page).toSorted(), ["hosts", "rows", "sources", "stamps", "total"]);
+  assert.deepEqual(remoteOf(page).status, "ok");
   // Several stored identities: the answer lists every one of them in `sources`.
   assert.deepEqual(
-    Object.keys(page.body).toSorted(),
-    addSecond
-      ? ["remote", "rows", "sources", "total", "viewer"]
-      : ["remote", "rows", "total", "viewer"],
+    page.sources.map(({ identityKey }) => identityKey),
+    addSecond ? [OCTOCAT_KEY, HUBOT_KEY] : [],
   );
-  assert.ok(!("as" in page.body));
-  assert.equal("sources" in page.body, addSecond !== null);
-  const rows = Array.isArray(page.body.rows) ? page.body.rows : [];
+  const { rows } = page;
   assert.equal(rows.length, 1);
   for (const row of rows) {
     // With several stored identities each row names the one that read it.
@@ -281,30 +280,28 @@ const browseKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): P
       '"hasNextPage":true,"endCursor":"CURSOR_1"',
     ),
   );
-  const more = await getJson(`${originOf(s)}/api/prs/browse?filter=author`);
+  const more = await browseOf(originOf(s), { filter: "author" });
   assert.deepEqual(
-    Object.keys(more.body).toSorted(),
+    Object.keys(more).toSorted(),
     addSecond
-      ? ["cursor", "remote", "rows", "sources", "total", "totalExact", "viewer"]
-      : ["cursor", "remote", "rows", "total", "viewer"],
+      ? ["hosts", "next", "rows", "sources", "stamps", "total", "totalExact"]
+      : ["hosts", "next", "rows", "sources", "stamps", "total"],
   );
 };
 
 const browseSearchCase = async (s: SingleIdentity, addSecond: AddSecond | null): Promise<void> => {
   await addSecond?.();
   s.gh.respondAlways("search(query:$q", searchAnswer);
-  const plain = await getJson(`${originOf(s)}/api/prs/browse?filter=involves`);
+  const plain = await browseOf(originOf(s));
   await s.gh.idle();
   const searches = searchRequests(s);
   assert.equal(searches.length, 1, "one load sends one search");
   assert.equal(searches[0]?.login, "octocat");
   const reads = totalSecretReads(s);
-  const named = await getJson(
-    `${originOf(s)}/api/prs/browse?filter=involves&identities=${encodeURIComponent(HUBOT_KEY)}`,
-  );
+  const named = await browseOf(originOf(s), { identities: [HUBOT_KEY] });
   await s.gh.idle();
-  assert.deepEqual(named.body, plain.body, "?identities= changed the answer");
-  assert.equal(totalSecretReads(s), reads, "?identities= read a credential");
+  assert.deepEqual(named, plain, "naming an account changed the answer");
+  assert.equal(totalSecretReads(s), reads, "naming an account read a credential");
   assert.ok(
     searchRequests(s).every((request) => request.login === "octocat"),
     "a search was sent as another identity",
@@ -345,7 +342,7 @@ const loadCase = async (s: SingleIdentity, addSecond: AddSecond | null): Promise
   const reads = totalSecretReads(s);
   // With a second stored identity Load exists (it may be the only one to load); hubot is
   // already loaded, so loading it again reads nothing.
-  const res = await fetch(`${originOf(s)}/api/auth/identities/load`, {
+  const res = await fetch(`${originOf(s)}/api/hosts/github.com/auth/identities/load`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
     body: JSON.stringify(addSecond ? { identityKey: HUBOT_KEY } : {}),
@@ -365,7 +362,7 @@ const CASES: [string, (s: SingleIdentity, addSecond: AddSecond | null) => Promis
   ["load", loadCase],
 ];
 
-void test("one identity: GET /api/auth has exactly today's keys (no you)", async (t) => {
+void test("one identity: GET /api/hosts/<host> has exactly today's keys (no you)", async (t) => {
   await authKeysCase(await startSingleIdentity(t, "purr-lists-single-auth-"), null);
 });
 
@@ -377,11 +374,11 @@ void test("one identity: a blocked self-review submit sends today's request log 
   await blockedSubmitCase(await startSingleIdentity(t, "purr-lists-single-submit-"), null);
 });
 
-void test("one identity: GET /api/prs/browse answers exactly rows, total, viewer, remote (and cursor when GitHub has more); no row has as or via; no sources or totalExact", async (t) => {
+void test("one identity: POST /api/lists/browse answers exactly rows, total, stamps, hosts and empty sources (and next when GitHub has more); no row has as or via; no totalExact", async (t) => {
   await browseKeysCase(await startSingleIdentity(t, "purr-lists-single-keys-"), null);
 });
 
-void test("one identity: one browse load sends exactly one GraphQL search as octocat; ?identities=hubot changes nothing", async (t) => {
+void test("one identity: one browse load sends exactly one GraphQL search as octocat; naming hubot changes nothing", async (t) => {
   await browseSearchCase(await startSingleIdentity(t, "purr-lists-single-search-"), null);
 });
 
@@ -389,7 +386,7 @@ void test("one identity: GET acting?via=a&via=b sends no routing read and binds 
   await routingCase(await startSingleIdentity(t, "purr-lists-single-routing-"), null);
 });
 
-void test("one identity: POST /api/auth/identities/load answers 404 and reads no credential", async (t) => {
+void test("one identity: POST /api/hosts/<host>/auth/identities/load answers 404 and reads no credential", async (t) => {
   await loadCase(await startSingleIdentity(t, "purr-lists-single-load-"), null);
 });
 

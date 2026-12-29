@@ -26,15 +26,12 @@ import { AccountChangedError, type Account } from "../src/account/account.ts";
 import type { DetailedIdentitiesResult } from "../src/github.ts";
 import { createGitHubBudget } from "../src/githubBudget.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
-import type { PrIdentitiesPayload } from "@purr/api-types";
 import type { PrRef } from "../src/sessions.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
+import { identitiesOf as stripOf, remoteOf } from "./helpers/serverReads.ts";
 
 const ref1: PrRef = { owner: "octo", repo: "smoke", number: 1 };
 const LATER = "2026-09-02T00:00:00Z";
-
-// oxlint-disable-next-line no-unnecessary-type-parameters, typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
-const jsonOf = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
 const isIdentityRead = (request: FakeRecordedRequest): boolean =>
   queryOf(request).includes("PrIdentityFields");
@@ -74,12 +71,8 @@ const identitiesAnswer = (numbers: number[], headOid: string): string =>
 const smokeLocator = (number: number): string =>
   builtLocator("github.com", { owner: "octo", repo: "smoke", number });
 
-const identityBatch = (s: { pr1: string }, numbers: number[]): Promise<Response> =>
-  fetch(
-    `${new URL(s.pr1).origin}/api/prs/identity?prs=${encodeURIComponent(
-      numbers.map((n) => smokeLocator(n)).join(","),
-    )}`,
-  );
+const identityBatch = (s: { pr1: string }, numbers: number[]) =>
+  stripOf(new URL(s.pr1).origin, numbers.map(smokeLocator));
 
 /** Signs the default identity out: GitHub rejects its token. */
 const signOutDefault = async (gh: FakeGitHub): Promise<void> => {
@@ -361,7 +354,7 @@ void test("a forgotten one-PR batch waiting for its turn still settles when the 
   assert.notEqual(outcome, "pending", "the joined ensure never settled");
 });
 
-void test("GET /api/prs/identity in flight while the active tab's first bind forgets one of its PRs answers 200", async (t) => {
+void test("POST /api/lists/identity in flight while the active tab's first bind forgets one of its PRs answers 200", async (t) => {
   const s = await start(t, "purr-ppic-strip-forget-");
   const poller = pollerOf(s.server);
   assert.ok(poller);
@@ -376,10 +369,8 @@ void test("GET /api/prs/identity in flight while the active tab's first bind for
   // The bind moves PR 1 to hubot and forgets its poller state (as a first bind does from B3).
   await s.hook.rebind(ref1, asHubot);
   gate.release();
-  const res = await strip;
-  assert.equal(res.status, 200, await res.clone().text());
-  const body = await jsonOf<PrIdentitiesPayload>(res);
-  assert.equal(body.identities[smokeLocator(2)]?.title, "PR 2");
+  const body = await strip;
+  assert.equal(body.titles[smokeLocator(2)]?.title, "PR 2");
   assert.equal(poller.identityRecord(ref1), null, "what octocat read for PR 1 was dropped");
 });
 
@@ -430,16 +421,14 @@ void test("a pinned generation move during onPoll drops that PR's commit through
 
 // The tab strip -------------------------------------------------------------------------------
 
-void test("with the default signed out, GET /api/prs/identity reads PRs bound to a signed-in hubot", async (t) => {
+void test("with the default signed out, POST /api/lists/identity reads PRs bound to a signed-in hubot", async (t) => {
   const s = await start(t, "purr-ppic-strip-signed-out-");
   s.gh.respondAlways("PrIdentityFields", identitiesAnswer([2], s.head.oid), { as: hubot.login });
   await signOutDefault(s.gh);
   const before = s.gh.requests().length;
-  const res = await identityBatch(s, [1, 2]);
-  assert.equal(res.status, 200, await res.clone().text());
-  const body = await jsonOf<PrIdentitiesPayload>(res);
-  assert.equal(body.identities[smokeLocator(2)]?.title, "PR 2", "hubot's PR was read");
-  assert.equal(body.remote.status, "ok");
+  const body = await identityBatch(s, [1, 2]);
+  assert.equal(body.titles[smokeLocator(2)]?.title, "PR 2", "hubot's PR was read");
+  assert.equal(remoteOf(body).status, "ok");
   assert.deepEqual(
     s.gh
       .requests()

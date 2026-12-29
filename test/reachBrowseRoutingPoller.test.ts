@@ -24,6 +24,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { builtIdentityKey } from "./helpers/builtKeys.ts";
 import type { GitHubSession } from "../src/review.ts";
 import type { PullRequest } from "../src/github.ts";
+import { browseOf } from "./helpers/serverReads.ts";
 
 /* -------------------------------------------------------------------- 2d */
 
@@ -113,7 +114,7 @@ void test("2d: ssoOrgFromError parses validated X-GitHub-SSO org and routing att
 
 /* -------------------------------------------------------------------- 2e */
 
-void test("2e: GET /api/prs/browse with filter=all and a single selected identity reads as that live identity", async (t) => {
+void test("2e: POST /api/lists/browse with filter=all and a single selected identity reads as that live identity", async (t) => {
   const { gh, pr, identities } = await startWith(t, "browse-all-2e-", { others: [hubot] });
   await identities.contextFor(asHubot).account.ready;
   const origin = new URL(pr).origin;
@@ -130,10 +131,11 @@ void test("2e: GET /api/prs/browse with filter=all and a single selected identit
     }),
   );
 
-  const res = await fetch(
-    `${origin}/api/prs/browse?filter=all&scope=repo:octo/smoke&identities=${encodeURIComponent(builtIdentityKey("github.com", hubot.userId))}`,
-  );
-  assert.equal(res.status, 200, await res.text());
+  await browseOf(origin, {
+    filter: "all",
+    scope: "repo:github.com/octo/smoke",
+    identities: [builtIdentityKey("github.com", hubot.userId)],
+  });
   await gh.idle();
 
   const hubotSearches = gh

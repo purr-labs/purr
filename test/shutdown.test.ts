@@ -206,7 +206,7 @@ const startPurr = async (t: TestContext, label: string): Promise<PurrProcess> =>
   assert.ok(port, stdout);
   const address = `http://127.0.0.1:${port}`;
   const started = await fetch(
-    `${address}/api/storage/clone/${fixture.owner}/${fixture.repo}/deepen`,
+    `${address}/api/hosts/github.com/repos/${fixture.owner}/${fixture.repo}/clone/deepen`,
     {
       method: "POST",
       headers: { origin: address },

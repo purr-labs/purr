@@ -1,15 +1,14 @@
-// The `GET /api/prs/identity` view over the poller's identity records and identity tier.
+// The `POST /api/lists/identity` view over the poller's identity records and identity tier.
 //
 // Answers from atomic identity records kept by the poller, asking the identity tier
 // for never-observed open PRs that have none (batched up to 50 refs per call).
-// Per PR it returns the identity, observedAt, and inaccessible: true where applicable;
-// for the batch it returns nextAttemptAt (ISO time, the earliest next attempt among
-// requested PRs; null while every requested PR is skipped or when every deadline is null).
+// Per PR it returns the identity and observedAt; for the batch, the remote call's state, whose
+// nextAttemptAt (ISO time) is the earliest next attempt among the requested PRs. It has none
+// while every requested PR is skipped or when every deadline is null.
 // Saved titles remain the floor for PRs never observed.
 
 import type { PrRef } from "@purr/github-refs";
 import type {
-  PrIdentitiesPayload,
   PrIdentity,
   PrStackRead,
   RemoteSearchState,
@@ -27,7 +26,25 @@ export interface PrIdentityDeps {
   skips: (ref: PrRef) => boolean;
 }
 
-export type PrIdentityProvider = (refs: PrRef[]) => Promise<PrIdentitiesPayload<PrStackRead>>;
+/** What is known of each of some PRs at a glance. */
+export interface PrIdentities<Stack> {
+  /**
+   * Keyed as whoever asked named each PR. A PR GitHub could not answer (a deleted one, or one of a
+   * repo the viewer cannot see) is simply ABSENT — the client keeps whatever it already had.
+   */
+  identities: Record<string, PrIdentity<Stack>>;
+  /**
+   * The remote call's outcome, same vocabulary as search/browse. `ok` even
+   * when some keys are absent; `offline`/`rate-limited`/`budget`/`error`
+   * when no remote answer was obtained at all (saved-title fallbacks may
+   * still be present in `identities`). `complete`/`scopeTotal` are never set
+   * here — the type is reused for its status vocabulary, `remaining` and
+   * `nextAttemptAt`, not widened.
+   */
+  remote: RemoteSearchState;
+}
+
+export type PrIdentityProvider = (refs: PrRef[]) => Promise<PrIdentities<PrStackRead>>;
 
 /** Deduplicates `refs` preserving request order. */
 const dedupe = (refs: readonly PrRef[]): PrRef[] => {
@@ -39,7 +56,7 @@ const dedupe = (refs: readonly PrRef[]): PrRef[] => {
 /**
  * True when the status tier observed a newer stack header than the cached
  * identity record (e.g. an open PR was added to or removed from a stack, or
- * its layer position/size changed). Used so `GET /api/prs/identity` fetches a
+ * its layer position/size changed). Used so `POST /api/lists/identity` fetches a
  * fresh full `PrStack` (including `layers`) instead of serving the stale record.
  */
 const statusStackDiverged = (poller: Poller, ref: PrRef): boolean => {
@@ -71,7 +88,7 @@ export const createPrIdentityProvider = ({
     return identities;
   };
 
-  return async (refs: PrRef[]): Promise<PrIdentitiesPayload<PrStackRead>> => {
+  return async (refs: PrRef[]): Promise<PrIdentities<PrStackRead>> => {
     const requested = dedupe(refs);
     if (requested.length === 0) {
       return { identities: {}, remote: { status: "ok", remaining: null } };
@@ -83,7 +100,6 @@ export const createPrIdentityProvider = ({
       return {
         identities: savedFallbacks(requested),
         remote: { status: "error", remaining: null },
-        nextAttemptAt: null,
       };
     }
 
@@ -106,21 +122,17 @@ export const createPrIdentityProvider = ({
 
     // Step 2: projection per requested ref
     const identities: Record<string, PrIdentity<PrStackRead>> = {};
-    const inaccessible: string[] = [];
 
     for (const ref of requested) {
       const key = legacyKey(ref);
       const rec = poller.identityRecord(ref);
       if (rec !== null) {
-        if ("inaccessible" in rec.value) {
-          inaccessible.push(key);
-        } else {
-          const { selfReady: _selfReady, stackLayers: _stackLayers, ...identityFields } = rec.value;
-          identities[key] = {
-            ...identityFields,
-            observedAt: new Date(rec.observedAt).toISOString(),
-          };
-        }
+        if ("inaccessible" in rec.value) continue;
+        const { selfReady: _selfReady, stackLayers: _stackLayers, ...identityFields } = rec.value;
+        identities[key] = {
+          ...identityFields,
+          observedAt: new Date(rec.observedAt).toISOString(),
+        };
       } else {
         const fallback = saved(ref);
         if (fallback) {
@@ -178,11 +190,6 @@ export const createPrIdentityProvider = ({
       remaining: latestAttempt?.remaining ?? null,
     };
 
-    return {
-      identities,
-      remote,
-      ...(inaccessible.length > 0 ? { inaccessible } : {}),
-      nextAttemptAt: nextAttemptAtIso,
-    };
+    return { identities, remote };
   };
 };

@@ -17,6 +17,7 @@ import { BadRequest } from "../src/scope.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { ghIdentity, identityHarness } from "./helpers/accountFakes.ts";
+import { authOf } from "./helpers/serverReads.ts";
 
 function createInMemoryFingerprintStore(): FingerprintStore {
   const store = new Map<string, Principal>();
@@ -241,8 +242,8 @@ void test("deviceFlow: device_code and access_token never appear in responses, l
   assert.ok(addr && typeof addr !== "string");
   const base = `http://127.0.0.1:${addr.port}`;
 
-  // 1. POST /api/auth/device
-  const postRes = await fetch(`${base}/api/auth/device`, { method: "POST" });
+  // 1. POST /api/hosts/<host>/auth/device
+  const postRes = await fetch(`${base}/api/hosts/github.com/auth/device`, { method: "POST" });
   assert.equal(postRes.status, 200);
   const postBody = await postRes.text();
   assert.ok(!postBody.includes(secretDeviceCode), "POST response body must not leak device_code");
@@ -251,12 +252,16 @@ void test("deviceFlow: device_code and access_token never appear in responses, l
   // Advance time to trigger poll
   await timer.advance(5_000);
 
-  // 2. GET /api/auth
-  const authRes = await fetch(`${base}/api/auth`);
-  assert.equal(authRes.status, 200);
-  const authBody = await authRes.text();
-  assert.ok(!authBody.includes(secretDeviceCode), "GET /api/auth body must not leak device_code");
-  assert.ok(!authBody.includes(secretAccessToken), "GET /api/auth body must not leak access_token");
+  // 2. GET /api/hosts/<host>
+  const authBody = JSON.stringify(await authOf(base));
+  assert.ok(
+    !authBody.includes(secretDeviceCode),
+    "GET /api/hosts/<host> body must not leak device_code",
+  );
+  assert.ok(
+    !authBody.includes(secretAccessToken),
+    "GET /api/hosts/<host> body must not leak access_token",
+  );
 
   // 3. Scan all console/log output
   const fullLogText = capturedLogs.join("\n");
@@ -632,7 +637,7 @@ void test("deviceFlow: completion after signOut() is discarded and never calls a
   df.dispose();
 });
 
-void test("deviceFlow: DELETE /api/auth/device cancels active flow", async (t) => {
+void test("deviceFlow: DELETE /api/hosts/<host>/auth/device cancels active flow", async (t) => {
   const timer = createFakeTimerController();
   const gh = fakeGitHub(t);
   const df = createDeviceFlow({
@@ -669,12 +674,12 @@ void test("deviceFlow: DELETE /api/auth/device cancels active flow", async (t) =
   const base = `http://127.0.0.1:${addr.port}`;
 
   // Start flow
-  const startRes = await fetch(`${base}/api/auth/device`, { method: "POST" });
+  const startRes = await fetch(`${base}/api/hosts/github.com/auth/device`, { method: "POST" });
   assert.equal(startRes.status, 200);
   assert.equal(df.snapshot()?.state, "pending");
 
   // Cancel flow
-  const delRes = await fetch(`${base}/api/auth/device`, { method: "DELETE" });
+  const delRes = await fetch(`${base}/api/hosts/github.com/auth/device`, { method: "DELETE" });
   assert.equal(delRes.status, 200);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const delBody = (await delRes.json()) as Record<string, unknown>;
@@ -685,7 +690,7 @@ void test("deviceFlow: DELETE /api/auth/device cancels active flow", async (t) =
 });
 
 void test("deviceFlow: appAvailable false when clientId empty or host not github.com", async (t) => {
-  // 1. Client ID empty -> appAvailable false, POST /api/auth/device returns 400
+  // 1. Client ID empty -> appAvailable false, POST /api/hosts/<host>/auth/device returns 400
   const gh1 = fakeGitHub(t);
   const df1 = createDeviceFlow({
     account: gh1.account,
@@ -707,13 +712,15 @@ void test("deviceFlow: appAvailable false when clientId empty or host not github
   const addr1 = server1.address();
   assert.ok(addr1 && typeof addr1 !== "string");
 
-  const res1 = await fetch(`http://127.0.0.1:${addr1.port}/api/auth/device`, { method: "POST" });
+  const res1 = await fetch(`http://127.0.0.1:${addr1.port}/api/hosts/github.com/auth/device`, {
+    method: "POST",
+  });
   assert.equal(res1.status, 400);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const err1 = (await res1.json()) as Record<string, unknown>;
   assert.equal(err1.code, "app-unavailable");
 
-  // 2. Non-github.com host -> appAvailable false, POST /api/auth/device returns 400
+  // 2. Non-github.com host -> appAvailable false, POST /api/hosts/<host>/auth/device returns 400
   const gh2 = fakeGitHub(t, { host: "ghe.mycorp.com" });
   const df2 = createDeviceFlow({
     account: gh2.account,
@@ -735,7 +742,9 @@ void test("deviceFlow: appAvailable false when clientId empty or host not github
   const addr2 = server2.address();
   assert.ok(addr2 && typeof addr2 !== "string");
 
-  const res2 = await fetch(`http://127.0.0.1:${addr2.port}/api/auth/device`, { method: "POST" });
+  const res2 = await fetch(`http://127.0.0.1:${addr2.port}/api/hosts/ghe.mycorp.com/auth/device`, {
+    method: "POST",
+  });
   assert.equal(res2.status, 400);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const err2 = (await res2.json()) as Record<string, unknown>;
@@ -884,7 +893,7 @@ void test("deviceFlow: if activate throws AccountChangedError, flow state is not
   df.dispose();
 });
 
-void test("deviceFlow: X-Purr-Account mutation checks on POST and DELETE /api/auth/device", async (t) => {
+void test("deviceFlow: X-Purr-Account mutation checks on POST and DELETE /api/hosts/<host>/auth/device", async (t) => {
   const gh = fakeGitHub(t);
   const df = createDeviceFlow({
     account: gh.account,
@@ -918,28 +927,28 @@ void test("deviceFlow: X-Purr-Account mutation checks on POST and DELETE /api/au
   const base = `http://127.0.0.1:${addr.port}`;
 
   // 1. POST with mismatched X-Purr-Account -> 409 AccountChangedError
-  const badPost = await fetch(`${base}/api/auth/device`, {
+  const badPost = await fetch(`${base}/api/hosts/github.com/auth/device`, {
     method: "POST",
     headers: { "X-Purr-Account": "stale.revision.999" },
   });
   assert.equal(badPost.status, 409);
 
   // 2. POST with matching X-Purr-Account -> 200 OK
-  const goodPost = await fetch(`${base}/api/auth/device`, {
+  const goodPost = await fetch(`${base}/api/hosts/github.com/auth/device`, {
     method: "POST",
     headers: { "X-Purr-Account": gh.account.revision() },
   });
   assert.equal(goodPost.status, 200);
 
   // 3. DELETE with mismatched X-Purr-Account -> 409 AccountChangedError
-  const badDel = await fetch(`${base}/api/auth/device`, {
+  const badDel = await fetch(`${base}/api/hosts/github.com/auth/device`, {
     method: "DELETE",
     headers: { "X-Purr-Account": "stale.revision.999" },
   });
   assert.equal(badDel.status, 409);
 
   // 4. DELETE with matching X-Purr-Account -> 200 OK
-  const goodDel = await fetch(`${base}/api/auth/device`, {
+  const goodDel = await fetch(`${base}/api/hosts/github.com/auth/device`, {
     method: "DELETE",
     headers: { "X-Purr-Account": gh.account.revision() },
   });

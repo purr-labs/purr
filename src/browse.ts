@@ -1,4 +1,4 @@
-// The GET /api/prs/browse backend — one filtered, sorted page of the PR
+// One server account's own list — one filtered, sorted page of the PR
 // dashboard (design §3, feedback #18).
 //
 // Simpler than the finder's search.ts (createPrSearcher): the dashboard has
@@ -37,7 +37,7 @@ import type { GitHubBudget } from "./githubBudget.ts";
 import type { GitHub } from "./github.ts";
 import { createLatestWins } from "./latestWins.ts";
 import { responseError } from "./responseErrors.ts";
-import { formatScopeParam } from "./search.ts";
+import { formatScopeParam } from "./scopes.ts";
 import {
   classifyRemoteError,
   classifyReservationDenial,

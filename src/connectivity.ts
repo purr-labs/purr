@@ -28,7 +28,7 @@ export const classifyGitHubError = (error: unknown): GitHubFailureKind => {
 
 export const isNetworkError = (error: unknown): boolean => classifyGitHubError(error) === "network";
 
-/** The GET /api/connectivity core: the current verdict and when it flipped. */
+/** A connection as its server's entry shows it: the current verdict and when it flipped. */
 export interface ConnectivitySnapshot {
   online: boolean;
   /** ISO timestamp of the last offline↔online transition (server start when none yet). */

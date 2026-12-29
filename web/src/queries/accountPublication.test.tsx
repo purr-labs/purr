@@ -3,7 +3,7 @@ import { runDescriptionMutation, runSessionRefresh } from "./sessionMutations.ts
 import { it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";
 import { ApiError } from "../api.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
+import { resetAccountRevisionForTests, setAccountRevision, TEST_HOST } from "../test/hosts.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
 import { checksQuery } from "./checks.ts";
 import { runChecksMutation } from "./checksMutations.ts";
@@ -31,7 +31,7 @@ const seed = (d: any, v: any) => {
 };
 const change = async () => {
   await setAccountRevision("B");
-  await handleAccountRevisionChange();
+  await handleAccountRevisionChange(TEST_HOST);
   // The PR re-reads its acting answer and moves to B with the default account.
   await h.advance(0);
 };

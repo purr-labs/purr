@@ -2425,6 +2425,9 @@ const needsRefUpdate = (tab: PrTab | null, ref: PrTab): boolean =>
       tab.repoOwner !== ref.repoOwner ||
       tab.number !== ref.number)) ||
     (ref.host !== undefined && tab.host !== ref.host) ||
+    (ref.scopes !== undefined &&
+      (tab.scopes?.repo.scope !== ref.scopes.repo.scope ||
+        tab.scopes.repo.label !== ref.scopes.repo.label)) ||
     (ref.needsAccount !== undefined && tab.needsAccount !== ref.needsAccount) ||
     (ref.subjectsKey !== undefined && tab.subjectsKey !== ref.subjectsKey) ||
     (ref.webLinks !== undefined && tab.webLinks !== ref.webLinks) ||
@@ -2439,6 +2442,7 @@ const mergeRefFields = (tab: PrTab, ref: PrTab): PrTab => {
   if (!needsRefUpdate(tab, ref)) return tab;
   const details = hasDetails(ref) ? ref : hasDetails(tab) ? tab : null;
   const host = ref.host ?? tab.host;
+  const scopes = ref.scopes ?? tab.scopes;
   const needsAccount = ref.needsAccount ?? tab.needsAccount;
   const subjectsKey = ref.subjectsKey ?? tab.subjectsKey;
   const webLinks = ref.webLinks ?? tab.webLinks;
@@ -2447,6 +2451,7 @@ const mergeRefFields = (tab: PrTab, ref: PrTab): PrTab => {
   return {
     ...(host === undefined ? {} : { host }),
     locator: ref.locator,
+    ...(scopes === undefined ? {} : { scopes }),
     ...(details
       ? {
           repoPath: details.repoPath,

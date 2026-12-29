@@ -1,12 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
-import type {
-  AuthPayload,
-  PrActivityPayload,
-  PrIdentitiesPayload,
-  PrRefPayload,
-} from "@purr/api-types";
+import type { AuthPayload, PrActivityPayload, PrRefPayload } from "@purr/api-types";
 import type { ReactNode } from "react";
 
 import { resetAccountRevisionForTests, seedAuth, seedConnectivity } from "./test/hosts.ts";
@@ -28,6 +23,7 @@ import {
   resetUi,
 } from "./test/fixtures.tsx";
 import { renderWithData } from "./test/fixtures.tsx";
+import { heldActivity, heldIdentities, listsFetch, type KnownPrs } from "./test/lists.ts";
 
 const githubRef: PrRefPayload = {
   locator: "github:github.com:acme/api#10",
@@ -183,7 +179,7 @@ describe("subjects classification per provider", () => {
         events: [{ type: "review_requested", at: "2026-09-02T00:00:00Z", login: "octocat" }],
       },
     };
-    client.setQueryData(activityKey(tabs), activity);
+    client.setQueryData(activityKey(tabs), heldActivity(activity));
     client.setQueryData(reviewKey(githubRef), emptyReview);
     client.setQueryData(reviewKey(localHubotRef), emptyReview);
     client.setQueryData(
@@ -340,35 +336,37 @@ describe("subjects classification per provider", () => {
         ref: localHubotRef,
       },
     };
-    const identityAnswer: PrIdentitiesPayload = {
+    const identityAnswer: KnownPrs = {
       identities: {},
       remote: { status: "ok", remaining: null },
     };
     vi.stubGlobal(
       "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        const url =
-          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (url.startsWith("/api/activity")) {
+      listsFetch(
+        vi.fn((input: RequestInfo | URL) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.startsWith("/api/lists/activity")) {
+            return Promise.resolve(
+              new Response(JSON.stringify(activityAnswer), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }
+          if (url.startsWith("/api/lists/identity")) {
+            return Promise.resolve(
+              new Response(JSON.stringify(identityAnswer), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }
           return Promise.resolve(
-            new Response(JSON.stringify(activityAnswer), {
-              status: 200,
-              headers: { "content-type": "application/json" },
-            }),
+            new Response(JSON.stringify({ capabilities: GITHUB_CAPABILITIES }), { status: 200 }),
           );
-        }
-        if (url.startsWith("/api/prs/identity")) {
-          return Promise.resolve(
-            new Response(JSON.stringify(identityAnswer), {
-              status: 200,
-              headers: { "content-type": "application/json" },
-            }),
-          );
-        }
-        return Promise.resolve(
-          new Response(JSON.stringify({ capabilities: GITHUB_CAPABILITIES }), { status: 200 }),
-        );
-      }),
+        }),
+      ),
     );
 
     const client = makeClient(auth);
@@ -385,8 +383,8 @@ describe("subjects classification per provider", () => {
     });
     // Seed identity query so it doesn't stay pending
     client.setQueryData(
-      identityQueryKey("prs", identityRequestParam([localHubotRef.locator])),
-      identityAnswer,
+      identityQueryKey(identityRequestParam([localHubotRef.locator])),
+      heldIdentities(identityAnswer),
     );
 
     render(

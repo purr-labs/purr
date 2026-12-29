@@ -36,10 +36,10 @@ import { BadRequest } from "../src/scope.ts";
 import { NO_CAPABILITIES } from "../src/providers/capabilities.ts";
 import type { LocalProviders } from "../src/providers/dispatch.ts";
 import { TEST_PROVIDER } from "./helpers/localProvider.ts";
-import type { PrIdentitiesPayload } from "@purr/api-types";
 import type { PrRef } from "../src/sessions.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
 import { githubKey } from "./helpers/changeKeys.ts";
+import { askIdentities, identitiesOf } from "./helpers/serverReads.ts";
 
 const ref3: PrRef = { owner: "octo", repo: "smoke", number: 3 };
 /** PR 3's key inside the server (hints, leases), and the PRs and identities as requests name them. */
@@ -49,9 +49,6 @@ const locOf = (number: number): string =>
 const LOC3 = locOf(3);
 const HUBOT = builtIdentityKey("github.com", hubot.userId);
 const OCTOCAT = builtIdentityKey("github.com", "U_octocat");
-
-// oxlint-disable-next-line no-unnecessary-type-parameters, typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
-const jsonOf = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
 const isIdentityRead = (request: FakeRecordedRequest): boolean =>
   queryOf(request).includes("PrIdentityFields");
@@ -110,9 +107,7 @@ const originOf = (s: Started): string => new URL(s.pr).origin;
 /** The tab strip's batch for PR `number`: its title as the server answers it. */
 const stripTitle = async (s: Started, number: number): Promise<string | undefined> => {
   const key = locOf(number);
-  const res = await fetch(`${originOf(s)}/api/prs/identity?prs=${encodeURIComponent(key)}`);
-  assert.equal(res.status, 200, await res.clone().text());
-  return (await jsonOf<PrIdentitiesPayload>(res)).identities[key]?.title;
+  return (await identitiesOf(originOf(s), [key])).titles[key]?.title;
 };
 
 const putPresence = async (s: Started, body: unknown): Promise<void> => {
@@ -258,7 +253,7 @@ void test("a PR bound to hubot while the default's strip read of it is in flight
   );
   t.after(() => gate.release());
   const before = s.gh.requests().length;
-  const strip = fetch(`${originOf(s)}/api/prs/identity?prs=${encodeURIComponent(LOC3)}`);
+  const strip = askIdentities(originOf(s), [LOC3]);
   await gate.reached();
 
   // The active tab's first request binds PR 3 to hubot before GitHub answers the default.
@@ -654,7 +649,7 @@ void test("two identities, hubot's keychain refused after the hint: Try again wi
 
   // Try again succeeds before the window's next presence.
   keychain.refusing = false;
-  const res = await fetch(`${originOf(s)}/api/auth/keychain-retry`, {
+  const res = await fetch(`${originOf(s)}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": s.gh.account.revision() },
   });

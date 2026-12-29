@@ -9,12 +9,12 @@ import { act, renderHook } from "@testing-library/react";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { prApiPath, type PrActingPayload } from "@purr/api-types";
 import { ApiError, DiscardedResponseError, api, apiBytes, apiNdjson, post } from "./api.ts";
-import { getAccountRevision } from "./lib/hostRevisions.ts";
 import {
   hostsAnswerAs,
   isHostsUrl,
   resetAccountRevisionForTests,
   setAccountRevision,
+  accountRevision,
 } from "./test/hosts.ts";
 import { enqueue } from "./lib/reviewQueue.ts";
 import { queryClient } from "./queryClient.ts";
@@ -217,7 +217,7 @@ describe("PR-scoped requests", () => {
     );
     await post(`${PR}/reviewed`, { path: "a" });
     expect(net.to("reviewed")[0]!.headers["X-Purr-Account"]).toBe("rev-work");
-    expect(getAccountRevision()).toBe("rev-global");
+    expect(accountRevision()).toBe("rev-global");
   });
 
   it("a request to a PR with no acting answer fetches it first, once", async () => {
@@ -385,7 +385,7 @@ describe("PR-scoped requests", () => {
     revision = "rev-2";
     await expect(api(`${PR}/session`)).rejects.toBeInstanceOf(DiscardedResponseError);
     expect(net.calls.filter((c) => isHostsUrl(c.path))).toHaveLength(1);
-    expect(getAccountRevision()).toBe("rev-2");
+    expect(accountRevision()).toBe("rev-2");
   });
 
   describe("an identity-changed answer re-reads the PR's identity", () => {
@@ -475,7 +475,7 @@ describe("PR-scoped requests", () => {
       answer = acting({ identityKey: "u-new", revision: "rev-2" });
       await expect(send()).rejects.toBeInstanceOf(Error);
       expect(net.calls.filter((c) => isHostsUrl(c.path))).toHaveLength(1);
-      expect(getAccountRevision()).toBe("rev-2");
+      expect(accountRevision()).toBe("rev-2");
     });
 
     it("another identity's PR does not resync the account", async () => {
@@ -517,7 +517,7 @@ describe("PR-scoped requests", () => {
   it("an acting answer whose header and payload disagree is discarded", async () => {
     server(() => json(acting({ revision: "rev-work" }), 200, "rev-other"));
     await expect(api(`${PR}/acting`)).rejects.toBeInstanceOf(DiscardedResponseError);
-    expect(getAccountRevision()).toBeNull();
+    expect(accountRevision()).toBeNull();
   });
 
   it("a PR response never moves the global revision", async () => {
@@ -529,7 +529,7 @@ describe("PR-scoped requests", () => {
     );
     await api(`${PR}/session`);
     await expect(api(`${PR}/acting`)).resolves.toMatchObject({ revision: "rev-work" });
-    expect(getAccountRevision()).toBe("rev-global");
+    expect(accountRevision()).toBe("rev-global");
     expect(net.calls.some((c) => isHostsUrl(c.path))).toBe(false);
   });
 
@@ -539,15 +539,15 @@ describe("PR-scoped requests", () => {
         ? json(acting({ revision: "rev-work" }), 200, "rev-work")
         : json({}, 200, "rev-work"),
     );
-    expect(getAccountRevision()).toBeNull();
+    expect(accountRevision()).toBeNull();
     await api(`${PR}/session`);
-    expect(getAccountRevision()).toBeNull();
+    expect(accountRevision()).toBeNull();
   });
 
-  it("a global response still adopts globally", async () => {
+  it("a server's own response still adopts for the server", async () => {
     const net = server(() => json({}, 200, "rev-global"));
-    await api("/api/usage");
-    expect(getAccountRevision()).toBe("rev-global");
+    await api("/api/hosts/github.com/user/octo");
+    expect(accountRevision()).toBe("rev-global");
     expect(net.calls[0]!.headers["X-Purr-Identity"]).toBeUndefined();
     expect(net.actingReads()).toHaveLength(0);
   });

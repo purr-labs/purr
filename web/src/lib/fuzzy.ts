@@ -22,9 +22,9 @@
 //   repo    the repo is already decided, so repo fields score NOTHING and a
 //           slash is a literal branch character (`feat/foo`)
 //   owner   the owner is decided; the repo NAME still discriminates
-//   global  every field, plus the dual scoped/plain slash parse
+//   all     every field, plus the dual scoped/plain slash parse
 
-import type { FinderScope } from "@purr/api-types";
+import { ALL_SCOPE, type PrRefPayload, type ScopePayload } from "@purr/api-types";
 
 import { inScope } from "./finderScope.ts";
 
@@ -37,6 +37,7 @@ export interface FuzzyPr {
   branch?: string;
   author?: string;
   searchRank?: number;
+  scopes?: PrRefPayload["scopes"];
 }
 
 /** True when every character of `needle` appears in `hay` in order. Shared with
@@ -149,7 +150,7 @@ const contentScore = (token: string, pr: Candidate, quality: QualityFn = matchQu
 const tokenScore = (
   token: string,
   pr: Candidate,
-  scope: FinderScope["kind"],
+  scope: ScopePayload["kind"],
   quality: QualityFn = matchQuality,
 ): number => {
   if (scope === "repo") return contentScore(token, pr, quality);
@@ -170,7 +171,7 @@ const tokenScore = (
 const plainScore = (
   query: string,
   candidate: Candidate,
-  scope: FinderScope["kind"] = "global",
+  scope: ScopePayload["kind"] = "all",
   quality: QualityFn = matchQuality,
 ): number => {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -189,11 +190,8 @@ const plainScore = (
  * field (AND), each contributing its best field score. 0 means no match; a
  * blank query matches everything equally at 1.
  */
-export const scorePr = (
-  query: string,
-  pr: FuzzyPr,
-  scope: FinderScope["kind"] = "global",
-): number => plainScore(query, toCandidate(pr), scope);
+export const scorePr = (query: string, pr: FuzzyPr, scope: ScopePayload["kind"] = "all"): number =>
+  plainScore(query, toCandidate(pr), scope);
 
 /**
  * The scoped parse: the text before the query's FIRST slash fuzzy-matches the
@@ -233,18 +231,15 @@ export const scorePrScoped = (query: string, pr: FuzzyPr): number =>
  */
 const SCOPED_BONUS = 100000;
 
-/** The default: no chip, every field informative. */
-const GLOBAL_SCOPE: FinderScope = { kind: "global" };
-
 const dualScore = (query: string, candidate: Candidate): number => {
-  const plain = plainScore(query, candidate, "global", matchQuality);
+  const plain = plainScore(query, candidate, "all", matchQuality);
   const scoped = scopedScoreWith(query, candidate, matchQuality);
   return scoped > 0 ? SCOPED_BONUS + scoped + plain : plain;
 };
 
-const isStrongMatch = (query: string, candidate: Candidate, scope: FinderScope["kind"]): boolean =>
-  scope === "global"
-    ? plainScore(query, candidate, "global", strongQuality) > 0 ||
+const isStrongMatch = (query: string, candidate: Candidate, scope: ScopePayload["kind"]): boolean =>
+  scope === "all"
+    ? plainScore(query, candidate, "all", strongQuality) > 0 ||
       scopedScoreWith(query, candidate, strongQuality) > 0
     : plainScore(query, candidate, scope, strongQuality) > 0;
 
@@ -259,13 +254,20 @@ const isStrongMatch = (query: string, candidate: Candidate, scope: FinderScope["
  * is simply dropped and the remainder is the query; when it names something
  * else it is left alone (so `feat/foo` still matches a branch literally, and a
  * genuinely different repo still gets the "Search in owner/name" row).
+ *
+ * The chip's repo is named as any PR in it names its own; with none there is
+ * nothing to rank either.
  */
-export const withoutRedundantRepo = (query: string, scope: FinderScope): string => {
-  if (scope.kind !== "repo") return query;
+const withoutRedundantRepo = (
+  query: string,
+  { repoOwner, repoName }: Pick<FuzzyPr, "repoOwner" | "repoName">,
+): string => {
   const trimmed = query.trim();
   const lower = trimmed.toLowerCase();
-  const full = `${scope.owner}/${scope.repo}`;
-  // The full pair, exactly as the global scope would have parsed it.
+  const owner = repoOwner.toLowerCase();
+  const repo = repoName.toLowerCase();
+  const full = `${owner}/${repo}`;
+  // The full pair, exactly as it is parsed under no chip.
   if (lower === full) return "";
   if (lower.startsWith(`${full} `)) return trimmed.slice(full.length + 1);
   // A fragment before the first slash: it must name THIS repo (by name or by
@@ -273,7 +275,7 @@ export const withoutRedundantRepo = (query: string, scope: FinderScope): string 
   const slash = lower.indexOf("/");
   if (slash <= 0) return query;
   const head = lower.slice(0, slash);
-  const names = scope.repo.startsWith(head) || scope.owner.startsWith(head);
+  const names = repo.startsWith(head) || owner.startsWith(head);
   return names ? trimmed.slice(slash + 1) : query;
 };
 
@@ -311,10 +313,11 @@ export const rankPrs = <T extends FuzzyPr>(
   query: string,
   prs: T[],
   tierOf: (pr: T) => number = () => 0,
-  { scope = GLOBAL_SCOPE }: { scope?: FinderScope } = {},
+  { scope = ALL_SCOPE }: { scope?: ScopePayload } = {},
 ): T[] => {
-  const effective = withoutRedundantRepo(query, scope);
   const inScopePrs = prs.filter((pr) => inScope(scope, pr));
+  const [inRepo] = scope.kind === "repo" ? inScopePrs : [];
+  const effective = inRepo === undefined ? query : withoutRedundantRepo(query, inRepo);
   if (!effective.trim()) {
     return inScopePrs
       .map((pr, index) => ({ pr, tier: tierOf(pr), index }))
@@ -326,7 +329,7 @@ export const rankPrs = <T extends FuzzyPr>(
     const pr = inScopePrs[index]!;
     const candidate = toCandidate(pr);
     const score =
-      scope.kind === "global"
+      scope.kind === "all"
         ? dualScore(effective, candidate)
         : plainScore(effective, candidate, scope.kind, matchQuality);
     if (score > 0 && isStrongMatch(effective, candidate, scope.kind)) {

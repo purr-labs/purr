@@ -1,5 +1,5 @@
 // End-to-end coverage for the storage routes (GET /api/storage, PUT /api/storage/policy, POST
-// /api/storage/cleanup, POST /api/storage/gc and a row's downloads) against the REAL server
+// /api/storage/cleanup and a row's downloads) against the REAL server
 // (startServer), same scratch-origin shape as checksRoute.test.ts's smoke
 // test — except the PR's clone lives AT its cache path
 // (`cloneLayout.ts#cloneDirFor`), so opening the session protects it for
@@ -273,19 +273,13 @@ void test("PUT /api/storage/policy round-trips and a subsequent GET reflects it"
   assert.deepEqual(payload.policy, policy);
 });
 
-void test("POST /api/storage/gc with dryRun removes nothing", async (t) => {
+void test("a cleanup asked for as a dry run removes nothing", async (t) => {
   const { cacheDir } = useTempEnv(t);
   const idleDir = makeIdleClone(cacheDir, "idleowner", "idlerepo");
   const { storage, base } = await startTestServer(t, { withStorage: true });
   assert.ok(storage);
 
-  const response = await fetch(`${base}/api/storage/gc`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ dryRun: true }),
-  });
-  assert.equal(response.status, 200);
-  const result = await json<GcResult>(response);
+  const result = await cleanUp(base, { dryRun: true });
   assert.deepEqual(
     result.evicted.map((e) => e.repo),
     ["idleowner/idlerepo"],
@@ -294,7 +288,7 @@ void test("POST /api/storage/gc with dryRun removes nothing", async (t) => {
   assert.ok(existsSync(idleDir), "dry-run touches nothing on disk");
 });
 
-void test("POST /api/storage/gc removes the idle clone and never the one held by an open session", async (t) => {
+void test("a cleanup removes the idle clone and never the one held by an open session", async (t) => {
   const { cacheDir } = useTempEnv(t);
   const idleDir = makeIdleClone(cacheDir, "idleowner", "idlerepo");
   const { cloneDir, headOid } = makeSessionClone(cacheDir, "octo", "smoke");
@@ -303,13 +297,10 @@ void test("POST /api/storage/gc removes the idle clone and never the one held by
 
   await openSession(base, gh, headOid);
 
-  const response = await fetch(`${base}/api/storage/gc`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ dryRun: false }),
-  });
-  assert.equal(response.status, 200);
-  const result = await json<GcResult>(response);
+  // Both named, so that it is the open session that keeps one of them.
+  const { repos } = await json<StoragePayload>(await fetch(`${base}/api/storage`));
+  assert.deepEqual(namesOf(repos).toSorted(), ["idleowner/idlerepo", "octo/smoke"]);
+  const result = await cleanUp(base, { dryRun: false, ids: repos.map(({ id }) => id) });
   assert.deepEqual(
     result.evicted.map((e) => e.repo),
     ["idleowner/idlerepo"],
@@ -329,13 +320,13 @@ void test("startServer without storage performs no fs access under the cache —
   const { base } = await startTestServer(t, { withStorage: false });
 
   // Ordinary, storage-unrelated routes still work fine.
-  assert.equal((await fetch(`${base}/api/boot`)).status, 200);
+  assert.equal((await fetch(`${base}/api/launch`)).status, 200);
   assert.equal((await fetch(`${base}/api/ui-state`)).status, 200);
 
   const storageResponse = await fetch(`${base}/api/storage`);
   assert.equal(storageResponse.status, 503);
-  const gcResponse = await fetch(`${base}/api/storage/gc`, { method: "POST" });
-  assert.equal(gcResponse.status, 503);
+  const cleanupResponse = await fetch(`${base}/api/storage/cleanup`, { method: "POST" });
+  assert.equal(cleanupResponse.status, 503);
   const putResponse = await fetch(`${base}/api/storage/policy`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
@@ -401,7 +392,7 @@ void test("a DNS-rebinding-shaped request — real loopback TCP, a non-loopback 
   // but agree on an attacker-controlled name, not anything actually local.
   const evilHost = `evil.test:${port}`;
   const response = await rawRequest(port, {
-    path: "/api/storage/gc",
+    path: "/api/storage/cleanup",
     method: "POST",
     host: evilHost,
     origin: `http://${evilHost}`,
@@ -413,7 +404,7 @@ void test("a DNS-rebinding-shaped request — real loopback TCP, a non-loopback 
   // A real loopback Host (what every legitimate request — the app's own
   // fetch, curl, the CLI — actually sends) still works.
   const legit = await rawRequest(port, {
-    path: "/api/boot",
+    path: "/api/launch",
     method: "GET",
     host: `127.0.0.1:${port}`,
   });
@@ -426,23 +417,23 @@ void test("a non-loopback Host is rejected even with NO Origin header at all", a
   const port = Number(new URL(base).port);
 
   const response = await rawRequest(port, {
-    path: "/api/boot",
+    path: "/api/launch",
     method: "GET",
     host: `evil.test:${port}`,
   });
   assert.equal(response.status, 403);
 });
 
-void test("POST /api/storage/gc requires an explicit dryRun boolean — a missing body is a 400, never a silent real apply", async (t) => {
+void test("a cleanup requires an explicit dryRun boolean — a missing body is a 400, never a silent real apply", async (t) => {
   const { cacheDir } = useTempEnv(t);
   const idleDir = makeIdleClone(cacheDir, "idleowner", "idlerepo");
   const { base } = await startTestServer(t, { withStorage: true });
 
-  const noBody = await fetch(`${base}/api/storage/gc`, { method: "POST" });
+  const noBody = await fetch(`${base}/api/storage/cleanup`, { method: "POST" });
   assert.equal(noBody.status, 400);
   assert.ok(existsSync(idleDir), "a missing dryRun must never fall back to a real apply");
 
-  const emptyObject = await fetch(`${base}/api/storage/gc`, {
+  const emptyObject = await fetch(`${base}/api/storage/cleanup`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({}),
@@ -819,35 +810,16 @@ void test("a made-up or outdated id removes nothing", async (t) => {
   assert.deepEqual([existsSync(dir), existsSync(leftover)], [false, false]);
 });
 
-void test("of two folders that could go, only the confirmed one does, by the old path and by the new", async (t) => {
+void test("of two folders that could go, only the confirmed one does", async (t) => {
   const { cacheDir } = useTempEnv(t);
   const [a, b] = ["a", "b"].map((repo) => makeIdleClone(cacheDir, "octo", repo));
   assert.ok(a && b);
   const base = await startServing(t, [DOTCOM]);
-  const old = async (body: unknown): Promise<GcResult> =>
-    await json<GcResult>(await post(`${base}/api/storage/gc`, body));
-
-  const byName = await old({ dryRun: false, repos: ["octo/a"] });
-  assert.deepEqual([namesOf(byName.evicted), namesOf(byName.kept)], [["octo/a"], ["octo/b"]]);
-  assert.deepEqual([existsSync(a), existsSync(b)], [false, true]);
-  makeIdleClone(cacheDir, "octo", "a");
   const { id } = (await cleanUp(base, { dryRun: true })).evicted.find(
     ({ repo }) => repo === "octo/b",
   )!;
   await cleanUp(base, { dryRun: false, ids: [id] });
   assert.deepEqual([existsSync(a), existsSync(b)], [true, false]);
-
-  // Two of one name: the old path can't tell which was meant, and removes neither.
-  const { usual, separate } = clonePlaces(smokeOn(DOTCOM));
-  for (const dir of [usual, separate]) makeIdleAt(dir);
-  const unclear = await old({ dryRun: false, repos: ["octo/smoke", "octo/a"] });
-  assert.deepEqual(namesOf(unclear.evicted), ["octo/a"]);
-  assert.deepEqual(namesOf(unclear.kept), ["octo/smoke", "octo/smoke"]);
-  assert.deepEqual([existsSync(usual), existsSync(separate)], [true, true]);
-  // Nor where one of them stays anyway: which of the two was shown is not known.
-  utimesSync(join(usual, "FETCH_HEAD"), new Date(), new Date());
-  assert.deepEqual((await old({ dryRun: false, repos: ["octo/smoke"] })).evicted, []);
-  assert.deepEqual([existsSync(usual), existsSync(separate)], [true, true]);
 });
 
 void test("a cleanup without a selection of ids is refused", async (t) => {

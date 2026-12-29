@@ -37,7 +37,7 @@ export const refInCwdRepo = async (number: number, github: GitHub): Promise<PrRe
   const repo = await github.currentRepo();
   const [owner, name] = repo.split("/");
   if (!owner || !name) throw new Error(`unexpected repo name: ${repo}`);
-  // Canonical lowercase, like every parsed ref — this feeds /api/boot and the URL hash.
+  // Canonical lowercase, like every parsed ref — this feeds /api/launch and the URL hash.
   return { owner: owner.toLowerCase(), repo: name.toLowerCase(), number };
 };
 

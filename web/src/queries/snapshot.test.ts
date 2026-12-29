@@ -17,6 +17,7 @@ import {
   onSnapshotConflict,
   pinned,
 } from "./snapshot.ts";
+import { TEST_HOST } from "../test/hosts.ts";
 
 describe("snapshot store and C2 invariants", () => {
   const pr: PrRefPayload = {
@@ -29,7 +30,7 @@ describe("snapshot store and C2 invariants", () => {
   const pKey = prKey(pr);
 
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.clear();
     nextEpochSnapshot();
   });

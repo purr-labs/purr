@@ -48,6 +48,7 @@ import {
   type LocalChangeSeed,
 } from "./helpers/localProvider.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { launchOf, openedBy } from "./helpers/serverReads.ts";
 
 const VIEWER = "octocat";
 /** Who acts in the local provider: no GitHub login, and never reported as one. */
@@ -110,16 +111,29 @@ interface Json {
   status?: string;
   error?: string;
   ref?: unknown;
-  initialPr?: unknown;
   head?: string;
   commits?: { oid: string }[];
   capabilities?: unknown;
-  identities?: Record<string, Entry>;
+  pending?: unknown;
+  threads?: unknown;
+  offline?: unknown;
+  /** A batch's entries: the tabs' activity, or their titles. */
+  activity?: { locator: string; activity: Entry }[];
+  identities?: { locator: string; identity: Entry }[];
+  /** The accounts a batch was read as. */
+  stamps?: unknown[];
 }
-/** A JSON answer: its own fields, or a batch's entries by key. */
-type Answer = Json & Record<string, Entry>;
+type Answer = Json;
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
 const parsed = (text: string): Answer => JSON.parse(text) as Answer;
+/** What a batch `answer` says of each tab, by its locator. */
+const entriesOf = ({ activity, identities }: Answer): Record<string, Entry> =>
+  Object.fromEntries([
+    ...(activity ?? []).map((entry) => [entry.locator, entry.activity] as const),
+    ...(identities ?? []).map((entry) => [entry.locator, entry.identity] as const),
+  ]);
+/** The request for the titles of the tabs `prs`. */
+const titles = (...prs: string[]): RequestInit => json("POST", { prs, refs: [] });
 
 /** Every request form that names the local change, the answer each must get, and its check. */
 const REQUESTS: {
@@ -156,22 +170,25 @@ const REQUESTS: {
     check: (body) => assert.deepEqual(body.ref, LOCAL_REF),
   },
   {
-    path: `/api/activity?prs=${ENCODED}&active=${ENCODED}`,
+    path: `/api/lists/activity?prs=${ENCODED}&active=${ENCODED}`,
     status: 200,
     check: (body) => {
-      assert.deepEqual(Object.keys(body), [LOCATOR]);
-      assert.equal(body[LOCATOR]?.title, "Change a");
-      assert.deepEqual(body[LOCATOR]?.ref, LOCAL_REF);
+      const entries = entriesOf(body);
+      assert.deepEqual(Object.keys(entries), [LOCATOR]);
+      assert.equal(entries[LOCATOR]?.title, "Change a");
+      assert.deepEqual(entries[LOCATOR]?.ref, LOCAL_REF);
     },
   },
   {
-    path: `/api/prs/identity?prs=${ENCODED}`,
+    path: "/api/lists/identity",
+    init: titles(LOCATOR),
     status: 200,
     check: (body) => {
-      assert.deepEqual(Object.keys(body.identities ?? {}), [LOCATOR]);
-      assert.equal(body.identities?.[LOCATOR]?.title, "Change a");
-      assert.equal(body.identities?.[LOCATOR]?.state, "OPEN");
-      assert.deepEqual(body.identities?.[LOCATOR]?.ref, LOCAL_REF);
+      const entries = entriesOf(body);
+      assert.deepEqual(Object.keys(entries), [LOCATOR]);
+      assert.equal(entries[LOCATOR]?.title, "Change a");
+      assert.equal(entries[LOCATOR]?.state, "OPEN");
+      assert.deepEqual(entries[LOCATOR]?.ref, LOCAL_REF);
     },
   },
   {
@@ -598,12 +615,9 @@ for (const signedOut of [false, true]) {
     const w = await world(t, { launchTarget: LOCATOR }, signedOut);
     // The launch built it, once, before the server listened.
     assert.equal(w.builds(), 1);
-    const boot = await fetch(`${w.base}/api/boot`);
-    const text = await boot.text();
-    assert.equal(boot.status, 200, text);
-    // The boot names the change by its own locator, never as a GitHub PR.
-    assert.deepEqual(parsed(text).initialPr, LOCAL_REF);
-    // The boot's own reads (the working directory's repository, the viewer) name no PR.
+    // The launch names the change by its own locator, never as a GitHub PR.
+    assert.deepEqual(openedBy(await launchOf(w.base)), LOCAL_REF);
+    // The launch's own read (the working directory's repository) names no PR.
     await w.mark();
     await assertSession(w);
     assert.equal(w.builds(), 1);
@@ -803,9 +817,9 @@ void test("each global route answering only local changes reads no account", asy
   await assertSession(w);
   const requests: [string, RequestInit | undefined][] = [
     ["/api/pr/open", json("POST", { ref: LOCATOR })],
-    [`/api/activity?prs=${ENCODED}`, undefined],
-    [`/api/activity?prs=${ENCODED}&active=${ENCODED}`, undefined],
-    [`/api/prs/identity?prs=${ENCODED}`, undefined],
+    [`/api/lists/activity?prs=${ENCODED}`, undefined],
+    [`/api/lists/activity?prs=${ENCODED}&active=${ENCODED}`, undefined],
+    ["/api/lists/identity", titles(LOCATOR)],
     ["/api/prs/resolve", json("POST", { text: LOCATOR })],
     // Its UI state's bucket is the instance's, never an account's.
     [`/api/ui-state/pr/${ENCODED}`, json("PUT", { lastSeen: 1_700_000_000_000 })],
@@ -922,21 +936,24 @@ void test("the terminal's commands as the CLI calls them, with no local provider
 /** A GitHub PR the fake GitHub serves no data for: its answers still read the account. */
 const GITHUB_KEY = "github:github.com:octo/smoke#1";
 
-void test("an answer naming GitHub's PR, or no change at all, carries the account revision", async (t) => {
+void test("a batch says it was read as the account only where it names GitHub's PR", async (t) => {
   const w = await world(t);
   await assertSession(w);
   const github = encodeURIComponent(GITHUB_KEY);
-  for (const path of [
-    `/api/activity?active=${github}`,
-    "/api/activity",
-    "/api/prs/identity",
-    `/api/activity?prs=${ENCODED},${github}&active=${ENCODED}`,
-    `/api/prs/identity?prs=${github},${ENCODED}`,
-  ]) {
-    const res = await fetch(`${w.base}${path}`);
+  const batches: [string, RequestInit | undefined, number][] = [
+    ["/api/lists/activity", undefined, 0],
+    [`/api/lists/activity?prs=${ENCODED}&active=${github}`, undefined, 0],
+    [`/api/lists/activity?prs=${ENCODED},${github}&active=${ENCODED}`, undefined, 1],
+    ["/api/lists/identity", titles(LOCATOR), 0],
+    ["/api/lists/identity", titles(GITHUB_KEY, LOCATOR), 1],
+  ];
+  for (const [path, init, stamps] of batches) {
+    const res = await fetch(`${w.base}${path}`, init);
     const text = await res.text();
     assert.equal(res.status, 200, `${path}: ${text}`);
-    assert.notEqual(res.headers.get("x-purr-account"), null, path);
+    assert.equal(parsed(text).stamps?.length, stamps, `${path}: ${text}`);
+    // Never in the header, which would name one account for all of it.
+    assert.equal(res.headers.get("x-purr-account"), null, path);
   }
 });
 
@@ -984,26 +1001,26 @@ void test("the retired asset proxy refuses every form before any account is read
       },
     }),
   );
-  const profile = await fetch(`${w.base}/api/user/octocat`);
+  const profile = await fetch(`${w.base}/api/hosts/github.com/user/octocat`);
   assert.equal(profile.status, 200, await profile.clone().text());
   assert.notEqual(profile.headers.get("x-purr-account"), null);
 });
 
 void test("a failure answering only local changes reads no account", async (t) => {
   const w = await world(t);
-  const BROKEN = encodeURIComponent("testlocal:local:broken#1");
+  const BROKEN = "testlocal:local:broken#1";
   // The tab batch leaves the broken tab out and answers the rest (`batchPart`).
   const requests: [string, RequestInit | undefined, number, string[]?][] = [
-    ["/api/pr/open", json("POST", { ref: "testlocal:local:broken#1" }), 500],
-    [`/api/prs/identity?prs=${BROKEN}`, undefined, 200, []],
-    [`/api/prs/identity?prs=${ENCODED},${BROKEN}`, undefined, 200, [LOCATOR]],
+    ["/api/pr/open", json("POST", { ref: BROKEN }), 500],
+    ["/api/lists/identity", titles(BROKEN), 200, []],
+    ["/api/lists/identity", titles(LOCATOR, BROKEN), 200, [LOCATOR]],
   ];
   for (const [path, init, status, answered] of requests) {
     await w.mark();
     const res = await fetch(`${w.base}${path}`, init);
     const text = await res.text();
     assert.equal(res.status, status, `${path}: ${text}`);
-    if (answered) assert.deepEqual(Object.keys(parsed(text).identities ?? {}), answered, path);
+    if (answered) assert.deepEqual(Object.keys(entriesOf(parsed(text))), answered, path);
     assert.equal(res.headers.get("x-purr-account"), null, path);
     await w.assertUntouched();
   }
@@ -1012,7 +1029,7 @@ void test("a failure answering only local changes reads no account", async (t) =
 void test("a stray local change on a route that reads none keeps the account revision", async (t) => {
   const w = await world(t);
   await assertSession(w);
-  for (const path of [`/api/auth?pr=${ENCODED}`, `/api/ui-state?pr=${ENCODED}`]) {
+  for (const path of [`/api/usage?pr=${ENCODED}`, `/api/ui-state?pr=${ENCODED}`]) {
     const res = await fetch(`${w.base}${path}`);
     const text = await res.text();
     assert.equal(res.status, 200, `${path}: ${text}`);
@@ -1099,7 +1116,7 @@ void test("a presence naming no identity for a local tab reads no account", asyn
 });
 
 /**
- * The tab batches (`/api/activity`, `/api/prs/identity`) naming GitHub's PR and the local change
+ * The tab batches (`/api/lists/activity`, `/api/lists/identity`) naming GitHub's PR and the local change
  * `locator`: each answers 200 with GitHub's PR and leaves the local tab out, so one tab that can't
  * be read now never costs the others theirs.
  */
@@ -1127,16 +1144,16 @@ const assertLeftOut = async (w: World, locator: string): Promise<void> => {
       },
     }),
   );
-  const activity = `/api/activity?prs=${github},${local}&active=${local}`;
-  const identity = `/api/prs/identity?prs=${github},${local}`;
-  for (const [path, entries] of [
-    [activity, (answer: Answer) => answer],
-    [identity, (answer: Answer) => answer.identities ?? {}],
+  const activity = `/api/lists/activity?prs=${github},${local}&active=${local}`;
+  const identity = "/api/lists/identity";
+  for (const [path, init] of [
+    [activity, undefined],
+    [identity, titles(GITHUB_KEY, locator)],
   ] as const) {
-    const res = await fetch(`${w.base}${path}`);
+    const res = await fetch(`${w.base}${path}`, init);
     const text = await res.text();
     assert.equal(res.status, 200, `${path}: ${text}`);
-    const answered = entries(parsed(text));
+    const answered = entriesOf(parsed(text));
     assert.equal(answered[locator], undefined, `${path}: the local tab was answered`);
     assert.ok(answered[GITHUB_KEY], `${path}: GitHub's PR was left out`);
     if (path === identity) assert.equal(answered[GITHUB_KEY]?.title, "GitHub's tab");
@@ -1188,7 +1205,7 @@ void test("GitHub's own network failure from git still marks GitHub offline", as
   const dir = cloneDirFor({ host: "github.com", owner: "octo", repo: "smoke" });
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", dir]);
-  const res = await fetch(`${new URL(s.pr).origin}/api/storage/clone/octo/smoke`);
+  const res = await fetch(`${new URL(s.pr).origin}/api/hosts/github.com/repos/octo/smoke/clone`);
   const answer = parsed(await res.text());
   assert.equal(res.status, 503, JSON.stringify(answer));
   assert.equal(answer.offline, true);

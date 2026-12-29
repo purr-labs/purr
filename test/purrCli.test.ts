@@ -17,6 +17,8 @@ import {
   ownDirectories,
 } from "./helpers/launchedWeb.ts";
 import { eventually } from "./helpers/multiAccountServer.ts";
+import { scopesOf } from "./helpers/wireKeys.ts";
+import { authIn, failureOf, launchOf, openedBy } from "./helpers/serverReads.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { PAGE_SECRET_PARAM } from "@purr/api-types";
 import { githubServer, type SourceContext } from "../src/hostSource.ts";
@@ -212,15 +214,12 @@ void test("signed-out start with target 123 -> after activate, boot/initialPr yi
   const base = `http://127.0.0.1:${addr.port}`;
 
   // 1. Initial boot while signed out: initialPr is null, state is signed-out
-  const bootRes1 = await fetch(`${base}/api/boot`);
-  assert.equal(bootRes1.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const boot1 = (await bootRes1.json()) as Record<string, unknown>;
-  assert.equal(boot1.state, "signed-out");
-  assert.equal(boot1.initialPr, null);
+  const boot1 = await launchOf(base);
+  assert.equal(authIn(boot1).state, "signed-out");
+  assert.equal(openedBy(boot1), null);
 
   // 2. Activate with token
-  const activateRes = await fetch(`${base}/api/auth/token`, {
+  const activateRes = await fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: "ghp_valid_test_token" }),
@@ -229,14 +228,10 @@ void test("signed-out start with target 123 -> after activate, boot/initialPr yi
   assert.equal(gh.account.state().kind, "signed-in");
 
   // 3. Second boot after activate: initialPr is resolved to PR 123!
-  const bootRes2 = await fetch(`${base}/api/boot`);
-  assert.equal(bootRes2.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const boot2 = (await bootRes2.json()) as Record<string, unknown>;
-  assert.equal(boot2.state, "signed-in");
-  assert.ok(boot2.initialPr !== null && typeof boot2.initialPr === "object");
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const initialPr = boot2.initialPr as Record<string, unknown>;
+  const boot2 = await launchOf(base);
+  assert.equal(authIn(boot2).state, "signed-in");
+  const initialPr = openedBy(boot2);
+  assert.ok(initialPr);
   assert.equal(initialPr.number, 123);
   assert.equal(initialPr.repoPath, "octo/smoke");
   assert.equal(
@@ -263,14 +258,12 @@ void test("signed-out start with PR URL target -> after useGh, boot/initialPr yi
   const base = `http://127.0.0.1:${addr.port}`;
 
   // 1. Initial boot while signed out: initialPr is null
-  const bootRes1 = await fetch(`${base}/api/boot`);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const boot1 = (await bootRes1.json()) as Record<string, unknown>;
-  assert.equal(boot1.state, "signed-out");
-  assert.equal(boot1.initialPr, null);
+  const boot1 = await launchOf(base);
+  assert.equal(authIn(boot1).state, "signed-out");
+  assert.equal(openedBy(boot1), null);
 
   // 2. Sign in with gh
-  const ghAuthRes = await fetch(`${base}/api/auth/gh`, {
+  const ghAuthRes = await fetch(`${base}/api/hosts/github.com/auth/gh`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ghAccount: "octocat" }),
@@ -278,13 +271,10 @@ void test("signed-out start with PR URL target -> after useGh, boot/initialPr yi
   assert.equal(ghAuthRes.status, 200);
 
   // 3. Second boot: initialPr is resolved to PR 42
-  const bootRes2 = await fetch(`${base}/api/boot`);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const boot2 = (await bootRes2.json()) as Record<string, unknown>;
-  assert.equal(boot2.state, "signed-in");
-  assert.ok(boot2.initialPr !== null && typeof boot2.initialPr === "object");
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const initialPr = boot2.initialPr as Record<string, unknown>;
+  const boot2 = await launchOf(base);
+  assert.equal(authIn(boot2).state, "signed-in");
+  const initialPr = openedBy(boot2);
+  assert.ok(initialPr);
   assert.equal(initialPr.number, 42);
   assert.equal(initialPr.repoPath, "octo/smoke");
   assert.equal(
@@ -308,11 +298,8 @@ void test("a launch target no locator names boots with no initial PR, as a link 
   const addr = server.address();
   assert.ok(addr && typeof addr !== "string");
 
-  const res = await fetch(`http://127.0.0.1:${addr.port}/api/boot`);
-  assert.equal(res.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const boot = (await res.json()) as Record<string, unknown>;
-  assert.equal(boot.initialPr, null);
+  const boot = await launchOf(`http://127.0.0.1:${addr.port}`);
+  assert.equal(openedBy(boot), null);
 });
 
 void test("purr list when unverified does NOT print the signed-out copy", (t) => {
@@ -423,33 +410,30 @@ void test("once-only target resolution across onChange, boot, and auth routes", 
   const base = `http://127.0.0.1:${addr.port}`;
 
   // 1. Initial boot while signed out: 0 resolution calls
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const b1 = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.equal(b1.initialPr, null);
+  const b1 = await launchOf(base);
+  assert.equal(openedBy(b1), null);
   assert.equal(prCalls, 0);
 
   // 2. Activate via token -> onChange fires and starts resolution promise
-  await fetch(`${base}/api/auth/token`, {
+  await fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: "ghp_valid_token" }),
   });
 
   // 3. Boot call awaits the same pending resolution promise
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const b2 = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.ok(b2.initialPr !== null);
+  const b2 = await launchOf(base);
+  assert.ok(openedBy(b2) !== null);
 
   // 4. Repeated boot call does not trigger new resolution
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const b3 = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.ok(b3.initialPr !== null);
+  const b3 = await launchOf(base);
+  assert.ok(openedBy(b3) !== null);
 
   // Resolved exactly once across onChange + boot + auth routes
   assert.equal(prCalls, 1);
 });
 
-void test("failed pending target resolution surfaces launchError in boot payload", async (t) => {
+void test("failed pending target resolution is what the page is told of the launch", async (t) => {
   const gh = fakeGitHub(t);
   await gh.account.signOut();
 
@@ -468,26 +452,24 @@ void test("failed pending target resolution surfaces launchError in boot payload
   const base = `http://127.0.0.1:${addr.port}`;
 
   // Activate account
-  await fetch(`${base}/api/auth/token`, {
+  await fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: "ghp_valid_token" }),
   });
 
-  // Boot should report launchError
+  const boot = await launchOf(base);
+  assert.equal(openedBy(boot), null);
+  assert.ok(failureOf(boot) !== null && typeof failureOf(boot) === "object");
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const boot = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.equal(boot.initialPr, null);
-  assert.ok(boot.launchError !== null && typeof boot.launchError === "object");
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const err = boot.launchError as Record<string, unknown>;
+  const err = failureOf(boot) as Record<string, unknown>;
   assert.equal(err.target, "999");
   assert.ok(
     String(err.message).includes("cannot resolve") || String(err.message).includes("not found"),
   );
 });
 
-void test("launchError is cleared on the server once delivered in a boot response", async (t) => {
+void test("a launch that failed is said to every page that asks, not to the first alone", async (t) => {
   const gh = fakeGitHub(t);
   await gh.account.signOut();
 
@@ -504,24 +486,21 @@ void test("launchError is cleared on the server once delivered in a boot respons
   assert.ok(addr && typeof addr !== "string");
   const base = `http://127.0.0.1:${addr.port}`;
 
-  await fetch(`${base}/api/auth/token`, {
+  await fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: "ghp_valid_token" }),
   });
 
-  // First boot delivers launchError
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const b1 = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.ok(b1.launchError !== null);
+  const b1 = await launchOf(base);
+  assert.ok(failureOf(b1) !== null);
 
-  // Second boot delivers null (one-shot, cleared on delivery)
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const b2 = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.equal(b2.launchError, null, "launchError must be cleared on server once delivered");
+  // The page read again, or a second window.
+  const b2 = await launchOf(base);
+  assert.deepEqual(failureOf(b2), failureOf(b1));
 });
 
-void test("sign-out during slow target lookup keeps pending target, produces no launchError, and resolves on next sign-in", async (t) => {
+void test("sign-out during slow target lookup keeps pending target, fails no launch, and resolves on next sign-in", async (t) => {
   const origGhRepo = process.env.GH_REPO;
   process.env.GH_REPO = "octo/smoke";
   t.after(() => {
@@ -581,11 +560,10 @@ void test("sign-out during slow target lookup keeps pending target, produces no 
   assert.ok(addr && typeof addr !== "string");
   const base = `http://127.0.0.1:${addr.port}`;
 
-  // 1. Initial boot while signed out: initialPr is null, launchError is null
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const b1 = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.equal(b1.initialPr, null);
-  assert.equal(b1.launchError, null);
+  // 1. Initial boot while signed out: nothing is opened, nothing has failed
+  const b1 = await launchOf(base);
+  assert.equal(openedBy(b1), null);
+  assert.equal(failureOf(b1), null);
 
   // 2. Set up gate for slow pullRequest lookup
   pullRequestGate = new Promise((resolve) => {
@@ -593,7 +571,7 @@ void test("sign-out during slow target lookup keeps pending target, produces no 
   });
 
   // 3. Trigger sign in with slow lookup
-  const tokenFetch = fetch(`${base}/api/auth/token`, {
+  const tokenFetch = fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: "ghp_first_token" }),
@@ -609,30 +587,27 @@ void test("sign-out during slow target lookup keeps pending target, produces no 
   (releaseGate as (() => void) | null)?.();
   await tokenFetch.catch(() => null);
 
-  // 5. Check boot while signed out: launchError MUST NOT be set!
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const b2 = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.equal(b2.state, "signed-out");
-  assert.equal(b2.initialPr, null);
-  assert.equal(b2.launchError, null, "sign-out during lookup must not produce a launchError");
+  // 5. Check boot while signed out: the launch has not failed
+  const b2 = await launchOf(base);
+  assert.equal(authIn(b2).state, "signed-out");
+  assert.equal(openedBy(b2), null);
+  assert.equal(failureOf(b2), null, "sign-out during lookup must not fail the launch");
 
   // 6. Sign in again with a new token
   pullRequestGate = null;
-  await fetch(`${base}/api/auth/token`, {
+  await fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: "ghp_second_token" }),
   });
 
   // 7. Resolves and opens PR 123!
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const b3 = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.equal(b3.state, "signed-in");
-  assert.ok(b3.initialPr !== null && typeof b3.initialPr === "object");
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const initialPr = b3.initialPr as Record<string, unknown>;
+  const b3 = await launchOf(base);
+  assert.equal(authIn(b3).state, "signed-in");
+  const initialPr = openedBy(b3);
+  assert.ok(initialPr);
   assert.equal(initialPr.number, 123);
-  assert.equal(b3.launchError, null);
+  assert.equal(failureOf(b3), null);
 });
 
 void test("clearing pending target: target is cleared after resolution and does not re-apply on subsequent account changes", async (t) => {
@@ -695,7 +670,7 @@ void test("clearing pending target: target is cleared after resolution and does 
   const base = `http://127.0.0.1:${addr.port}`;
 
   // 1. First activation resolves target 123
-  await fetch(`${base}/api/auth/token`, {
+  await fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: "ghp_first_token" }),
@@ -703,10 +678,10 @@ void test("clearing pending target: target is cleared after resolution and does 
   assert.equal(prCalls, 1);
 
   // 2. Sign out
-  await fetch(`${base}/api/auth/sign-out`, { method: "POST" });
+  await fetch(`${base}/api/hosts/github.com/auth/sign-out`, { method: "POST" });
 
   // 3. Second activation with another token
-  await fetch(`${base}/api/auth/token`, {
+  await fetch(`${base}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: "ghp_second_token" }),
@@ -772,12 +747,10 @@ void test("device-flow/external sign in: boot awaits pending target resolution",
   await gh.account.useGh(null);
 
   // Boot must await the resolution and return the PR
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const boot = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.equal(boot.state, "signed-in");
-  assert.ok(boot.initialPr !== null && typeof boot.initialPr === "object");
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const initialPr = boot.initialPr as Record<string, unknown>;
+  const boot = await launchOf(base);
+  assert.equal(authIn(boot).state, "signed-in");
+  const initialPr = openedBy(boot);
+  assert.ok(initialPr);
   assert.equal(initialPr.number, 42);
 });
 
@@ -838,13 +811,13 @@ const startEnterpriseServer = async (t: TestContext, launchTarget: string | null
 
 void test("an Enterprise PR URL on :8443 opens through the deferred launch, outside a clone", async (t) => {
   const { base } = await startEnterpriseServer(t, ENTERPRISE_PR_URL);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const boot = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.deepEqual(boot.initialPr, {
+  const boot = await launchOf(base);
+  assert.deepEqual(openedBy(boot), {
     host: "ghe.example:8443",
     repoPath: "o/r",
     repoName: "r",
     repoOwner: "o",
+    scopes: scopesOf("o", "r", "ghe.example:8443"),
     number: 1,
     locator: "github:ghe.example:8443:o/r#1",
     needsAccount: true,
@@ -853,7 +826,7 @@ void test("an Enterprise PR URL on :8443 opens through the deferred launch, outs
     capabilities: PROVIDER_COLUMNS.github,
     providerName: "GitHub",
   });
-  assert.equal(boot.launchError ?? null, null);
+  assert.equal(failureOf(boot) ?? null, null);
 });
 
 void test("POST /api/pr/open opens an Enterprise PR URL on :8443 and refuses another host's", async (t) => {
@@ -872,6 +845,7 @@ void test("POST /api/pr/open opens an Enterprise PR URL on :8443 and refuses ano
       repoPath: "o/r",
       repoName: "r",
       repoOwner: "o",
+      scopes: scopesOf("o", "r", "ghe.example:8443"),
       number: 1,
       locator: "github:ghe.example:8443:o/r#1",
       needsAccount: true,
@@ -952,17 +926,15 @@ void test("the CLI reads the host of an upper-case HTTPS:// positional: a GH_HOS
   assert.match(stderr, /ghe\.example/);
 });
 
-void test("the deferred launch never echoes a refused target's credentials in /api/boot", async (t) => {
+void test("the deferred launch never echoes a refused target's credentials in /api/launch", async (t) => {
   const { base } = await startEnterpriseServer(
     t,
     "https://alice@example.test:secret@host.test/o/r",
   );
-  const text = await (await fetch(`${base}/api/boot`)).text();
-  assert.doesNotMatch(text, /secret/);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const boot = JSON.parse(text) as { launchError?: { target: string; message: string } | null };
-  assert.equal(boot.launchError?.target, "the PR URL given");
-  assert.match(boot.launchError?.message ?? "", /is not a pull request on/);
+  const boot = await launchOf(base);
+  assert.doesNotMatch(JSON.stringify(boot), /secret/);
+  assert.equal(failureOf(boot)?.target, "the PR URL given");
+  assert.match(failureOf(boot)?.message ?? "", /is not a pull request on/);
 });
 
 for (const command of ["status", "sync"]) {
@@ -1025,21 +997,6 @@ const GHE = "ghe.example.com";
 const PR_1 = { owner: "octo", repo: "smoke", number: 1 };
 const PR_1_PATH = `/api/pr/${encodeURIComponent(builtLocator(DOTCOM, PR_1))}/session`;
 
-const bootOf = async (address: string): Promise<Record<string, unknown>> => {
-  const res = await fetch(`${address}/api/boot`);
-  assert.equal(res.status, 200);
-  const boot: unknown = await res.json();
-  assert.ok(typeof boot === "object" && boot !== null);
-  return { ...boot };
-};
-
-const locatorIn = (boot: Record<string, unknown>): unknown => {
-  const { initialPr } = boot;
-  return typeof initialPr === "object" && initialPr !== null && "locator" in initialPr
-    ? initialPr.locator
-    : null;
-};
-
 /** The server `host`, whose tries `make` the contexts of. */
 const serverOn = (host: string, make: () => SourceContext) => githubServer(host, make);
 
@@ -1073,13 +1030,13 @@ void test("a signed-out launch opens the window, and the pull request after sign
     asked: { target: "octo/smoke#42" },
   });
   assert.deepEqual(await opened, { kind: "sign-in", host: DOTCOM });
-  assert.equal(locatorIn(await bootOf(address)), null);
+  assert.equal(openedBy(await launchOf(address)), null);
   assert.deepEqual(gh.requests(), []);
 
   await gh.account.useGh(null);
-  const boot = await bootOf(address);
-  assert.equal(boot.state, "signed-in");
-  assert.equal(locatorIn(boot), builtLocator(DOTCOM, { ...PR_1, number: 42 }));
+  const boot = await launchOf(address);
+  assert.equal(authIn(boot).state, "signed-in");
+  assert.equal(openedBy(boot)?.locator, builtLocator(DOTCOM, { ...PR_1, number: 42 }));
 });
 
 void test("a launch whose account GitHub can't confirm keeps its target as well", async (t) => {

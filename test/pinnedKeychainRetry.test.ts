@@ -29,6 +29,7 @@ import {
   startWith,
 } from "./helpers/multiAccountServer.ts";
 import { openEvents } from "./helpers/sseClient.ts";
+import { authOf } from "./helpers/serverReads.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const hubotKey = `github.com:${hubot.userId}`;
@@ -63,7 +64,7 @@ const getActing = (prUrl: string, userId?: string): Promise<Response> =>
   );
 
 const retryKeychain = (origin: string, revision: string): Promise<Response> =>
-  fetch(`${origin}/api/auth/keychain-retry`, {
+  fetch(`${origin}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": revision },
   });
@@ -250,7 +251,7 @@ void test("a second refusal answers keychainRefusalWarning's again variant namin
   assert.notEqual(after.keychainRefused, keychainRefusalCopy(process.platform, { again: true }));
 });
 
-void test("a pinned unsaved rotation is still retried by POST /api/auth/keychain-retry and still warned in GET /api/auth", async (t) => {
+void test("a pinned unsaved rotation is still retried by POST /api/hosts/<host>/auth/keychain-retry and still warned in GET /api/hosts/<host>", async (t) => {
   // Characterization (I2): Settings and the retry loop keep `keychainRetry`, which also covers
   // a signed-in pinned account holding a rotated credential the keychain would not save.
   const secrets = createInMemorySecretStore();
@@ -316,7 +317,7 @@ void test("a pinned unsaved rotation is still retried by POST /api/auth/keychain
   assert.equal(unsaved.kind, "signed-in");
   assert.equal("keychainRetry" in unsaved ? unsaved.keychainRetry : undefined, true);
 
-  const auth = await bodyOf<AuthPayload>(await fetch(`${origin}/api/auth`));
+  const auth = await authOf(origin);
   assert.equal(auth.keychainRetry, true);
   assert.match(auth.warning ?? "", /@hubot/);
   // Not a refusal of the tab's identity: its acting answer names none.
@@ -375,7 +376,7 @@ void test("the default's own keychain refusal keeps today's global answers; no t
   const state = s.gh.account.state();
   assert.equal(state.kind === "signed-out" ? state.reason : state.kind, "keychain");
 
-  const auth = asRecord(await (await fetch(`${new URL(s.pr).origin}/api/auth`)).text());
+  const auth = await authOf(new URL(s.pr).origin);
   assert.equal(auth.state, "signed-out");
   assert.equal(auth.reason, "keychain");
   assert.equal(auth.error, keychainRefusalCopy(process.platform));
@@ -421,14 +422,14 @@ void test("reviving a refused pinned identity while the default is signed out te
   assert.equal(acting.status, 200);
   const lease = await s.gh.account.lease();
   await s.gh.account.reportUnauthorized(lease, fingerprint("token_octocat"));
-  const before = await bodyOf<AuthPayload>(await fetch(`${origin}/api/auth`));
+  const before = await authOf(origin);
   assert.equal(before.anyCanAct, false);
 
   const events = await openEvents(origin);
   t.after(() => events.close());
   // A label change moves the identity list (every bound tab re-reads its acting answer) and the
   // auth answer every window shows.
-  const profile = await fetch(`${origin}/api/auth/identities/profile`, {
+  const profile = await fetch(`${origin}/api/hosts/github.com/auth/identities/profile`, {
     method: "POST",
     headers: { "x-purr-account": s.gh.account.revision(), "content-type": "application/json" },
     body: JSON.stringify({ identityKey: keyOf(hubot.userId), label: "Work" }),
@@ -443,7 +444,7 @@ void test("reviving a refused pinned identity while the default is signed out te
   const afterLabel = authEvents();
 
   refusing = false;
-  const retry = await fetch(`${origin}/api/auth/keychain-retry`, {
+  const retry = await fetch(`${origin}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": s.gh.account.revision() },
   });
@@ -452,14 +453,14 @@ void test("reviving a refused pinned identity while the default is signed out te
   await eventually(() => authEvents() > afterLabel, "auth-changed once hubot can act");
 });
 
-void test("with the default rejected, a pinned identity the keychain refused is still named in GET /api/auth with keychainRetry, and Try again revives it", async (t) => {
+void test("with the default rejected, a pinned identity the keychain refused is still named in GET /api/hosts/<host> with keychainRetry, and Try again revives it", async (t) => {
   const s = await startRefused(t, "purr-pinned-keychain-default-rejected-");
   const hubotCtx = s.identities.contextFor(asHubot);
   await hubotCtx.account.ready;
   const lease = await s.gh.account.lease();
   await s.gh.account.reportUnauthorized(lease, fingerprint("token_octocat"));
 
-  const auth = await bodyOf<AuthPayload>(await fetch(`${s.origin}/api/auth`));
+  const auth = await authOf(s.origin);
   assert.equal(auth.state, "signed-out");
   assert.equal(auth.reason, "rejected");
   assert.equal(auth.anyCanAct, false);

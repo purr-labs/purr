@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -10,7 +9,6 @@ import {
 } from "react";
 import { ArchiveX, ChevronDown, ChevronsUpDown, Layers, LayoutList, Search } from "lucide-react";
 import type { PrIdentity } from "@purr/api-types";
-import { useQuery } from "@tanstack/react-query";
 import { css, cva } from "styled-system/css";
 import { visuallyHidden } from "styled-system/patterns";
 import { Kbd, Menu, Popover } from "@/ui";
@@ -20,7 +18,7 @@ import { useDismissible } from "../lib/dismissStack.ts";
 import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { prLabel } from "../lib/prRef.ts";
 import { unseenSessionCount } from "../lib/sessionRow.ts";
-import { activityQuery } from "../queries/activity.ts";
+import { useHeldActivity } from "../queries/activity.ts";
 import {
   autoGroupNow,
   closeMergedAndClosed,
@@ -272,8 +270,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
   const activeCommit = useUi((state) => state.activeCommit);
   const lastSeen = useUi((state) => state.lastSeen);
 
-  const activityQueryOpts = useMemo(() => ({ ...activityQuery(tabs), enabled: false }), [tabs]);
-  const activity = useQuery(activityQueryOpts).data;
+  const activity = useHeldActivity(tabs);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);

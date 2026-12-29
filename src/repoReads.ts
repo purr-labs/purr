@@ -59,9 +59,10 @@ export const createRepoReads = ({
   highlightSides,
 }: Pick<ChangeSymbolsDeps, "moves" | "highlightSides"> & { repoRead: RepoReadServices }) => {
   /**
-   * A repo read in the clone `read.select` answers, of `owner/repo`: `/api/repos/:owner/:repo/<tail>`,
-   * or a PR's scoped `…/repo/:owner/:repo/<tail>`. `change` keys its move and formatting caches,
-   * and `producer` answers the session its line history is read for.
+   * A repo read in the clone `read.select` answers, of `owner/repo`:
+   * `/api/hosts/:host/repos/:owner/:repo/<tail>`, or a PR's scoped `…/repo/:owner/:repo/<tail>`.
+   * `change` keys its move and formatting caches, and `producer` answers the session its line
+   * history is read for.
    */
   const serveRepoRead = async (
     res: ServerResponse,

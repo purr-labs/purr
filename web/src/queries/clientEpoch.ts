@@ -12,7 +12,7 @@
 // a value a read already captured.
 import { revisionOfPr } from "../api.ts";
 import { globalReadHost, type ReadScope } from "../lib/prRef.ts";
-import { defaultRevisionOf, onlyHostName } from "../lib/hostRevisions.ts";
+import { defaultRevisionOf } from "../lib/hostRevisions.ts";
 
 const hostEpochs = new Map<string, number>();
 const prEpochs = new Map<string, number>();
@@ -26,14 +26,11 @@ export const bumpHostEpoch = (host: string): number => {
   return next;
 };
 
-/** With a PR: that PR's own counter. Without: the only server's (`getHostEpoch`). */
-export const getClientEpoch = (pr?: string): number =>
-  pr === undefined ? getHostEpoch(onlyHostName()) : (prEpochs.get(pr) ?? 0);
+/** One PR's own counter. */
+export const getClientEpoch = (pr: string): number => prEpochs.get(pr) ?? 0;
 
-/** With a PR: bumps that PR's counter only. Without: bumps the only server's. */
-export const bumpClientEpoch = (pr?: string): number => {
-  if (pr === undefined) return bumpHostEpoch(onlyHostName());
-  const next = (prEpochs.get(pr) ?? 0) + 1;
+export const bumpClientEpoch = (pr: string): number => {
+  const next = getClientEpoch(pr) + 1;
   prEpochs.set(pr, next);
   return next;
 };
@@ -67,6 +64,3 @@ export const captureScopeFence = (scope: ReadScope): (() => boolean) => {
     () => defaultRevisionOf(host),
   );
 };
-
-export const getEpoch = getClientEpoch;
-export const bumpEpoch = bumpClientEpoch;

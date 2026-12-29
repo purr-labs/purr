@@ -159,13 +159,25 @@ export interface ChangeDescription {
   readonly capabilities: ProviderCapabilities;
   /** The change's provider as the user reads it ("GitHub", "Demo"). */
   readonly providerName: string;
+  /**
+   * Whether purr has several servers, so that a PR's scopes say which one it is on. Absent for a
+   * local change, which is on none and in no scope.
+   */
+  readonly several?: boolean;
 }
 
-/** How a GitHub server that offers `capabilities` serves each of its PRs, ready or not. */
-export const describePr = (capabilities: ProviderCapabilities): ChangeDescription => ({
+/**
+ * How a GitHub server that offers `capabilities` serves each of its PRs, ready or not, being one
+ * of `several` or the only one.
+ */
+export const describePr = (
+  capabilities: ProviderCapabilities,
+  { several }: { several: boolean },
+): ChangeDescription => ({
   needsAccount: kindNeedsAccount("github"),
   capabilities,
   providerName: GITHUB_PROVIDER_NAME,
+  several,
 });
 
 /**
@@ -202,7 +214,7 @@ export const wireRefOrNull = (id: ChangeId, served: ChangeDescription): WireRef 
       providerName: served.providerName,
     };
   }
-  const wired = githubWireName(id.host, id.ref);
+  const wired = githubWireName(id.host, id.ref, { several: served.several === true });
   return wired === undefined
     ? null
     : {

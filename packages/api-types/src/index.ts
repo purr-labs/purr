@@ -1240,7 +1240,7 @@ export type LineHistoryRecord =
   | { kind: "end"; reason: LineHistoryEndReason; nextIndex: number; message?: string };
 
 /**
- * GET /api/repos/:owner/:repo/line-before: where a line of commit `rev` was in
+ * GET /api/hosts/:host/repos/:owner/:repo/line-before: where a line of commit `rev` was in
  * that commit's parent ("Blame before this change", design 2026-10-03 Part 4).
  * Always about the immediate parent: no move search, no further steps.
  */
@@ -2242,9 +2242,14 @@ export interface PrRefPayload {
   repoName: string;
   /**
    * The repo's owner as the provider spells it (`owner` of `owner/repo`): with `repoName`, what
-   * the finder narrows its search to, so the client never splits `repoPath`.
+   * the finder matches typed words with, so the client never splits `repoPath`.
    */
   repoOwner: string;
+  /**
+   * The finder's scopes the PR is in: a chip keeps it when it is everything or has the `scope` of
+   * one of these. Absent for a change a local provider serves, which only everything keeps.
+   */
+  scopes?: PrScopesPayload;
   /** The PR's number, for display (`#n`). */
   number: number;
   /**
@@ -2272,7 +2277,7 @@ export interface PrRefPayload {
    * What the change's provider offers on it: the same answer its session carries
    * (`SessionPayload.capabilities`), so a tab whose session is still loading, or failed, asks
    * only what it is served. Set on a ref the server sends for one change (an open, a resolve, a
-   * session, boot's); a list row leaves it out, and a tab holding such a ref learns it by
+   * session, the launch's); a list row leaves it out, and a tab holding such a ref learns it by
    * resolving its locator (`POST /api/prs/resolve`), as it learns `needsAccount`.
    */
   capabilities?: ProviderCapabilities;
@@ -2299,10 +2304,16 @@ export const CLIENT_PROTOCOL_HEADER = "X-Purr-Client";
 export const PAGE_SECRET_HEADER = "X-Purr-Page";
 export const PAGE_SECRET_PARAM = "purr-page";
 
-/** The protocol this build's client speaks: PRs named by locator, identities by identity key. */
-export const CLIENT_PROTOCOL = "2";
+/**
+ * The protocol this build's client speaks: PRs named by locator, identities by identity key, and
+ * each request the server it is of, or all of them.
+ */
+export const CLIENT_PROTOCOL = "3";
 
-/** The error code of a write refused because the page speaks an older protocol (reload it). */
+/**
+ * The error code of a write refused because the page speaks an older protocol (reload it), and of
+ * any request on a path only an older page asks.
+ */
 export const CLIENT_OUTDATED = "client-outdated";
 
 /**
@@ -2360,7 +2371,7 @@ export const parsePrApiPath = (path: string): { locator: string; tail: string } 
  */
 export type PrSource = "open" | "session" | "yours" | "scope" | "search";
 
-/** One entry of GET /api/prs/recent: a saved session or an open PR of the cwd repo. */
+/** One entry of GET /api/lists/recent: a saved session or an open PR of the cwd repo. */
 /** A recents entry's fields beside its ref (`RecentPr`). */
 export interface RecentPrFields {
   title?: string;
@@ -2370,15 +2381,10 @@ export interface RecentPrFields {
 }
 
 /**
- * One entry of GET /api/prs/recent. `R` is the ref: the wire's `PrRefPayload`, or the server's
+ * One entry of GET /api/lists/recent. `R` is the ref: the wire's `PrRefPayload`, or the server's
  * own owner/repo ref before its answer is put on the wire.
  */
 export type RecentPr<R = PrRefPayload> = R & RecentPrFields;
-
-/** The GET /api/prs/recent response. */
-export interface RecentPrsPayload<R = PrRefPayload> {
-  prs: RecentPr<R>[];
-}
 
 /**
  * One PR-selector candidate: a recent (saved session / cwd-repo open PR), the
@@ -2415,7 +2421,7 @@ export type SearchResultPr<R = PrRefPayload> = R & SearchResultFields;
  */
 export const mergeSearchPrs = <T extends SearchResultFields>(
   keyOf: (pr: T) => string,
-  ...lists: T[][]
+  ...lists: (readonly T[])[]
 ): T[] => {
   const byKey = new Map<string, T>();
   for (const pr of lists.flat()) {
@@ -2577,14 +2583,51 @@ export const isRemoteSearchable = (text: string): boolean => {
 };
 
 /**
- * The finder's scope chip, GitHub's command-palette model: a repo, its owner
- * (`user:` matches orgs too), or everything. Scope is a HARD filter on every
- * tier and the one qualifier that shapes the remote query.
+ * A scope as one server's own search reads it, once that server is chosen: a repo, its owner
+ * (`user:` matches orgs too), or everything. Scope is a HARD filter on every tier and the one
+ * qualifier that shapes the remote query. The page holds a `ScopePayload` instead.
  */
 export type FinderScope =
   | { kind: "repo"; owner: string; repo: string }
   | { kind: "owner"; owner: string }
   | { kind: "global" };
+
+/**
+ * The finder's scope chip, GitHub's command-palette model: a repository, its owner or everything,
+ * the first two on one server. The server makes it; the client compares `scope` with `===`, sends
+ * it back and shows `label`. `kind` is all it may tell scopes apart by.
+ */
+export interface ScopePayload {
+  /** The scope's opaque name: a list's `scope=`, and what is remembered of a choice. */
+  scope: string;
+  kind: "all" | "repo" | "owner";
+  /** What the chip says, with its server when purr has several. */
+  label: string;
+  /** What Backspace widens it to. Absent for everything. */
+  wider?: ScopePayload;
+  /**
+   * A repository's `owner/repo`, in lower case: what a bare `#42` typed under it is read on, as
+   * text, and what a typed name is compared with to offer it.
+   */
+  repoPath?: string;
+}
+
+/** The scopes a PR is in beside everything: its repository's and that one's owner's. */
+export interface PrScopesPayload {
+  repo: ScopePayload;
+  owner: ScopePayload;
+}
+
+/** Everything, on every server: the one scope the client has without being given it. */
+export const ALL_SCOPE: ScopePayload = { scope: "all", kind: "all", label: "Everywhere" };
+
+/** `POST /api/scopes/resolve`'s body: a scope as it was remembered, by any version of purr. */
+export interface ScopeResolveBody {
+  saved: string;
+}
+
+/** Its answer: the scope, or that it no longer says which server it is on. */
+export type ScopeResolveResult = ScopePayload | { dropped: true };
 
 /**
  * Which GitHub involvement qualifier a fetch asks for. The finder uses
@@ -2625,6 +2668,7 @@ export const isPrInvolvement = (value: string): value is PrInvolvement =>
  *   `resetAt`, since that is when the window reopens.
  * - `offline` — gh could not reach GitHub at all.
  * - `error` — any other gh failure; `message` carries its stderr.
+ * - `loading` — one server of several has not answered yet; `retryAfterMs` says when to ask again.
  */
 export type RemoteSearchStatus =
   | "ok"
@@ -2634,7 +2678,8 @@ export type RemoteSearchStatus =
   | "rate-limited"
   | "budget"
   | "offline"
-  | "error";
+  | "error"
+  | "loading";
 
 /**
  * Remote search/browse statuses that represent a degraded remote outcome
@@ -2655,6 +2700,8 @@ export interface RemoteSearchState {
   resetAt?: string;
   /** ISO 8601 timestamp for when the next attempt will be made or can be made. */
   nextAttemptAt?: string;
+  /** When to ask again for a server's part of a list over several that is missing now. */
+  retryAfterMs?: number;
   /** gh's stderr, for `error`. */
   message?: string;
   /** True when the scope's complete open-PR set answered locally. */
@@ -2681,16 +2728,38 @@ export interface RemoteSearchState {
   hint?: string;
 }
 
+/** What the pull requests of every server the scope is on are searched with, for the finder. */
+export interface ListsSearchBody {
+  /** The typed words; empty for what is offered before any. */
+  q: string;
+  /** A `ScopePayload.scope`, as the server made it. */
+  scope: string;
+}
+
 /**
- * The GET /api/prs/search response. `prs` is recents ∪ yours ∪ remote,
- * deduplicated with recents first; `remote` explains the remote tier's state
- * (including "we spent nothing" — the good case). `remoteError` is kept as a
- * mirror of `remote.message` so an older client still degrades gracefully.
+ * The `POST /api/lists/search` response: what each server's default account found, server by
+ * server in their order, for the client to rank. A `searchRank` is GitHub's order within one
+ * server.
  */
-export interface SearchPrsPayload<R = PrRefPayload> {
-  prs: SearchResultPr<R>[];
-  remote: RemoteSearchState;
-  remoteError?: string;
+export interface ListsSearchPayload {
+  prs: SearchResultPr[];
+  /** Each server asked, with its own state: one that is late or failed says so here. */
+  remotes: { host: string; remote: RemoteSearchState }[];
+  stamps: AnswerStamp[];
+}
+
+/** Whether every server asked holds its whole scope, so that no typed words find more there. */
+export const isSearchComplete = (remotes: ListsSearchPayload["remotes"]): boolean =>
+  remotes.length > 0 && remotes.every(({ remote }) => remote.complete === true);
+
+/**
+ * The `GET /api/lists/recent` response: the open pull requests of the folder purr was started in,
+ * then the saved ones of every server, the last used first.
+ */
+export interface ListsRecentPayload {
+  prs: RecentPr[];
+  hosts: ListHost[];
+  stamps: AnswerStamp[];
 }
 
 /** One layer of a GitHub stacked-PR stack, as GitHub itself orders it —
@@ -2753,7 +2822,7 @@ export interface PrStackRead extends PrStackSummaryRead {
 
 /**
  * The at-a-glance identity of one PR — what a tab needs to be worth looking
- * at before its session exists (`GET /api/prs/identity`, the persisted
+ * at before its session exists (`POST /api/lists/identity`, the persisted
  * `SessionUiState.tabIdentities` snapshots, and the tab card's T1/T2 tiers).
  * Every field but `title`/`asOf` is optional because the CHEAPEST source that
  * knows a PR wins: a saved review-state file knows the title and nothing
@@ -2800,26 +2869,40 @@ export interface PrIdentity<Stack = PrStack> {
   ref?: PrRefPayload;
 }
 
-/** The GET /api/prs/identity response. */
-export interface PrIdentitiesPayload<Stack = PrStack> {
-  /** Keyed as the request named each PR: its locator (`?prs=`), or a text
-   * reference as sent (`?refs=`, `owner/repo#number` read from a PR body). A key
-   * GitHub could not answer (a deleted PR, a repo the viewer cannot see) is
-   * simply ABSENT — the client keeps whatever snapshot it already had. */
-  identities: Record<string, PrIdentity<Stack>>;
+/**
+ * One change's part of an answer about the tabs of every server: whose it is, and the accounts it
+ * was read as. A local change's names neither: no account reads it.
+ */
+export interface ListedChange {
+  /** The locator the request named it by. */
+  locator: string;
+  host?: string;
+  /** Absent while the account's key isn't known: then it is its server's. */
+  as?: string[];
+}
+
+/** What a tab strip's titles, and the pull requests its texts refer to, are asked with. */
+export interface ListsIdentityBody {
+  /** The tabs' locators. */
+  prs: readonly string[];
   /**
-   * The remote call's outcome, same vocabulary as search/browse. `ok` even
-   * when some keys are absent; `offline`/`rate-limited`/`budget`/`error`
-   * when no remote answer was obtained at all (saved-title fallbacks may
-   * still be present in `identities`). `complete`/`scopeTotal` are never set
-   * here — the type is reused for its status vocabulary and `remaining`, not
-   * widened.
+   * References read from a pull request's text (`owner/repo#n`), under the server of that pull
+   * request: the same words name another one elsewhere.
    */
-  remote: RemoteSearchState;
-  /** Keys of requested PRs recorded inaccessible (GraphQL NOT_FOUND). */
-  inaccessible?: string[];
-  /** Earliest nextAttemptAt among the requested PRs; null while signed out or when every deadline is null. */
-  nextAttemptAt?: string | null;
+  refs: readonly { host: string; texts: readonly string[] }[];
+}
+
+/**
+ * The `POST /api/lists/identity` response. What no server can answer (a deleted PR, a repo the
+ * account cannot see, a server purr doesn't have) is simply absent.
+ */
+export interface ListsIdentityPayload {
+  identities: (ListedChange & { identity: PrIdentity })[];
+  /** The references that name a pull request, as they were sent, each with its server. */
+  refs: { host: string; text: string; as?: string[] }[];
+  /** The servers asked. `remote.nextAttemptAt` is when one's missing titles may be there. */
+  hosts: ListHost[];
+  stamps: AnswerStamp[];
 }
 
 /**
@@ -2905,7 +2988,7 @@ export interface BrowseRowFields<Summary = PrStackSummary> extends SearchResultF
 }
 
 /**
- * One identity's part in a merged browse answer (`BrowsePayload.sources`). Every stored
+ * One identity's part in a merged browse answer (`ListsBrowsePayload.sources`). Every stored
  * identity is listed, in stored order.
  * - "ok": answered live for this request.
  * - "unselected": not selected by the identity filter; not ok for completeness.
@@ -3145,9 +3228,9 @@ export interface PrActingPayload {
    * The PR is served by a pinned context (never the default) that the system keychain refused
    * (signed out, reason "keychain"): the server's tab copy naming the login
    * (`keychainRefusalWarning`, its again variant after a refused retry), shown beside Try again
-   * (`POST /api/auth/keychain-retry`). Usually that identity is not the default's; it can be, when
-   * the default moved to it after the refusal (the PR's session routes then answer 401). Absent
-   * otherwise; never present with one stored identity.
+   * (`POST /api/hosts/<host>/auth/keychain-retry`). Usually that identity is not the default's; it
+   * can be, when the default moved to it after the refusal (the PR's session routes then answer
+   * 401). Absent otherwise; never present with one stored identity.
    */
   keychainRefused?: string;
 }
@@ -3171,16 +3254,7 @@ export interface PrActingBody {
   remember?: RememberScope;
 }
 
-/**
- * The GET /api/boot response: the PR the server pre-opened at launch, if
- * any, plus gh's resolved base repo for the server's cwd (null outside a
- * clone) — what a bare PR number scopes to, so the selector can render
- * "Open owner/repo#N" for a typed `#42` (and render no such row when there
- * is no repo to scope it to, matching the server's own `parsePrRef`).
- * `viewer` is the authenticated login (null when gh is unauthenticated or
- * unreachable) — resolved once, process-cached, and handed to the client so
- * `courtOf` (the "whose turn" heuristic) never needs its own round trip.
- */
+/** A server's accounts, as each of its sign-in routes (`/api/hosts/<host>/auth/…`) answers. */
 export interface AuthPayload {
   revision: string;
   state: "signed-out" | "unverified" | "signed-in";
@@ -3238,7 +3312,7 @@ export interface AuthPayload {
 }
 
 /**
- * A sign-in route's answer (`POST /api/auth/gh`, `POST /api/auth/token`):
+ * A sign-in route's answer (`POST …/auth/gh`, `POST …/auth/token`):
  * `replaced` names the source of the stored identity the sign-in took the
  * place of (the same user, signed in through another source), else null.
  */
@@ -3246,7 +3320,7 @@ export interface SignInPayload extends AuthPayload {
   replaced?: { source: "gh" | "app" | "token" } | null;
 }
 
-/** The GET /api/auth/gh-accounts response: gh's own accounts for the host. */
+/** The GET …/auth/gh-accounts response: gh's own accounts for the host. */
 export interface GhAccountsPayload {
   /** false: this gh cannot list its accounts, so only its active account can be used. */
   supported: boolean;
@@ -3333,28 +3407,13 @@ export interface DemoTourPayload {
   names: Readonly<Record<string, string>>;
 }
 
-export interface BootPayload extends Partial<AuthPayload> {
-  initialPr: PrRefPayload | null;
-  /** The changes the server's local providers offer to open, in registration order. */
-  localChanges: LocalChangeOfferPayload[];
-  launchError?: { target: string; message: string } | null;
-  currentRepo: string | null;
-  viewer: string | null;
-  /**
-   * The history policy in force for this run (`PURR_HISTORY`/`--history` over
-   * `storage.json`) — what the opening view needs to know to say "fetching
-   * this PR's commits" instead of "cloning the repo". `eager` under a server
-   * with no background downloads wired in at all.
-   */
-  historyPolicy: HistoryPolicy;
-}
-
 /**
- * A server's accounts, as its entry has them: what `GET /api/auth` answers, with each identity's
- * account revision, null while that account isn't loaded.
+ * A server's accounts, as its entry has them, with each identity's account revision: null while
+ * nothing has been read as that account. It may be read as before its first load has settled, which
+ * is `loading`: its answers have that revision already.
  */
 export type HostAuthPayload = Omit<AuthPayload, "identities"> & {
-  identities: (IdentityPayload & { revision: string | null })[];
+  identities: (IdentityPayload & { revision: string | null; loading?: true })[];
 };
 
 /** A server purr is configured with. What is beside `state` is known before it is ready. */
@@ -3415,47 +3474,89 @@ export interface LaunchPayload {
    * its server is ready and the clone's remotes are read, outside a clone, and when two of the
    * servers have it. As the remotes spell it until GitHub has said its present name, which this
    * answer has it asked for without waiting (`hosts-changed` tells of each); null too when GitHub
-   * knows none.
+   * knows none. `scope` is the finder's for it, null for a name no scope can have.
    */
-  currentRepo: { host: string; nameWithOwner: string } | null;
-  /** As `BootPayload.localChanges`. */
+  currentRepo: { host: string; nameWithOwner: string; scope: ScopePayload | null } | null;
+  /** The changes the server's local providers offer to open, in registration order. */
   localChanges: LocalChangeOfferPayload[];
-  /** As `BootPayload.historyPolicy`. */
+  /**
+   * The history policy in force for this run (`PURR_HISTORY`/`--history` over
+   * `storage.json`) — what the opening view needs to know to say "fetching
+   * this PR's commits" instead of "cloning the repo". `eager` under a server
+   * with no background downloads wired in at all.
+   */
   historyPolicy: HistoryPolicy;
 }
 
 /**
- * The account a part of an answer was read as, and its revision then. Always by its key, also for
- * the default account.
+ * The account a part of an answer was read as, and its revision then. By its key, also for the
+ * default account; null for a default account whose key isn't known yet (GitHub hasn't said who it
+ * is), which its revision alone names.
  */
 export interface AnswerStamp {
   host: string;
-  identityKey: string;
+  identityKey: string | null;
   revision: string;
 }
 
+/** 409: no account a list's `next` names can go on from its place, so it is read from the start. */
+export const LIST_CHANGED_CODE = "list-changed";
+
+/** What the pull requests of every server are asked with, one page at a time. */
+export interface ListsBrowseBody {
+  /** A `ScopePayload.scope`, as the server made it. */
+  scope: string;
+  filter: PrInvolvement;
+  state: "open" | "closed";
+  sort: "updated-desc" | "created-desc";
+  /** Author logins (ORed). */
+  authors?: readonly string[];
+  /** The accounts to ask, by their keys. Absent or empty: every one. */
+  identities?: readonly string[];
+  /** Typed words: an answer to them has no further pages. */
+  q?: string;
+  /** Only meaningful with `state: "closed"`. */
+  recentlyClosed?: boolean;
+  /** Only meaningful with `filter: "author"`. */
+  unresolvedThreads?: boolean;
+  /** Asked by itself, not by the user: held back where requests run low. */
+  background?: boolean;
+  /** `ListsBrowsePayload.next` of the page before, as it came: "Load more". */
+  next?: Readonly<Record<string, string>>;
+}
+
+/** One server's part of an answer over several. */
+export interface ListHost {
+  host: string;
+  /** `ok`: it was asked, and `remote` or its accounts' `sources` say what became of it. */
+  status: "ok" | "loading" | "failed";
+  /** When to ask again for what is missing now. */
+  retryAfterMs?: number;
+  /** The state of what its accounts were asked, as one of them would say it. */
+  remote?: RemoteSearchState;
+}
+
 /**
- * The GET /api/prs/browse response: one page of a filtered, sorted PR search
- * — the dashboard's data source. `rows` mirrors `SearchPrsPayload.prs`'
- * remote tier but is never merged with recents/tabs (the dashboard's table is
- * its own surface, not the finder's); `total` is GitHub's full match count
- * (`issueCount`), `cursor` is present only when another page exists, and
- * `viewer` rides along so the client's `courtOf` never needs a separate
- * lookup.
+ * The `POST /api/lists/browse` response: one page of the pull requests of every server the scope is
+ * on, newest first. `total` is what they count together. A request whose `next` names no account
+ * that can go on is refused with 409 `LIST_CHANGED_CODE`.
  */
-export interface BrowsePayload<R = PrRefPayload, Summary = PrStackSummary> {
-  rows: BrowsePrRow<R, Summary>[];
+export interface ListsBrowsePayload {
+  rows: BrowsePrRow[];
   total: number;
-  cursor?: string;
-  viewer: string | null;
-  remote: RemoteSearchState;
-  /**
-   * One per stored identity, in stored order, whenever two or more are stored (even when only
-   * one can act); absent with one stored identity.
-   */
-  sources?: BrowseSource[];
-  /** On a merged answer while some identity has more pages: `total` is an upper bound. */
+  /** While an account of several has more pages: `total` is an upper bound. */
   totalExact?: false;
+  /** The accounts the rows were read as. */
+  stamps: AnswerStamp[];
+  /**
+   * One per stored account, server by server, once purr has two or more over all servers; empty
+   * with one, whose rows name no account.
+   */
+  sources: BrowseSource[];
+  /** Each server's own cursor. Absent: nothing more anywhere. The client sends it back as it came. */
+  next?: Record<string, string>;
+  /** The servers asked, in their order. */
+  hosts: ListHost[];
 }
 
 /**
@@ -3637,7 +3738,7 @@ export interface MentionablePayload {
 }
 
 /**
- * The GET /api/user/:login response: a GitHub-hovercard-ish profile — just
+ * The GET /api/hosts/:host/user/:login response: a GitHub-hovercard-ish profile — just
  * the fields `user(login:)` exposes with no extra OAuth scopes (name, bio,
  * company, location, avatarUrl). All optional fields are best-effort: GitHub
  * itself allows any of them to be unset on a profile.
@@ -3800,7 +3901,7 @@ export type PrActivityEvent =
   | { type: "activity"; at: string };
 
 /**
- * The `GET /api/activity` response's per-PR entry: the poller's current
+ * The `GET /api/lists/activity` response's per-PR entry: the poller's current
  * snapshot plus its bounded event ring (newest first, capped and
  * time-boxed — see `MAX_ACTIVITY_EVENTS`/`ACTIVITY_EVENT_TTL_MS` in
  * `src/poller.ts`). Absent-for-untracked reads the same as `PrChecksPayload`
@@ -3834,6 +3935,14 @@ export interface PrActivityPayload<Summary = PrStackSummary, Stack = PrStack> {
   ref?: PrRefPayload;
 }
 
+/** The `GET /api/lists/activity` response: what was last observed on the tabs of every server. */
+export interface ListsActivityPayload {
+  activity: (ListedChange & { activity: PrActivityPayload })[];
+  /** The servers asked. */
+  hosts: ListHost[];
+  stamps: AnswerStamp[];
+}
+
 /** The result of the most recent completed outbox replay, for the "Synced N" snackbar. */
 export interface OutboxSyncResult {
   /** Entries that landed on GitHub via their normal mutation. */
@@ -3845,7 +3954,7 @@ export interface OutboxSyncResult {
 }
 
 /**
- * The GET /api/connectivity response: whether `gh` can currently reach
+ * A server's connection, as its entry has it (`HostEntry`): whether `gh` can currently reach
  * GitHub (`since` is the last offline↔online transition), how many comments
  * sit in the offline outbox across all PRs, and the last replay's outcome.
  * The purr server itself is local — this is GITHUB's reachability only.
@@ -4104,7 +4213,7 @@ export interface GcFailure {
 }
 
 /**
- * The response to `POST /api/storage/cleanup` and `/gc`, and what `purr gc` prints. A
+ * The response to `POST /api/storage/cleanup`, and what `purr gc` prints. A
  * partial outcome — some repos evicted, others failed — is still a 200:
  * `failed` is how the caller learns which ones, rather than the whole
  * request 500ing and losing the repos that DID succeed.

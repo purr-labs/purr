@@ -1,12 +1,17 @@
 // Two servers in use at once, in the views that also read a list over every server: the dashboard,
-// the finder and the app itself. Those lists still go by one account, which only their reads need
-// here, so this file alone answers for it.
+// the finder and the app itself.
 
 import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BrowsePayload, BrowsePrRow, HostEntry, PrRefPayload } from "@purr/api-types";
+import type {
+  BrowsePrRow,
+  HostEntry,
+  ListsBrowsePayload,
+  PrActivityPayload,
+  PrRefPayload,
+} from "@purr/api-types";
 
 import { App } from "./App.tsx";
 import { PrBrowser } from "./components/PrBrowser.tsx";
@@ -30,13 +35,7 @@ import {
   signedOutOn,
   TEST_HOST as DOTCOM,
 } from "./test/hosts.ts";
-
-// The setup file has these modules loaded already, which a mock doesn't reach.
-vi.hoisted(() => vi.resetModules());
-vi.mock("./lib/hostRevisions.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./lib/hostRevisions.ts")>()),
-  getAccountRevision: () => null,
-}));
+import { stampsNow, heldRecents, heldActivity } from "./test/lists.ts";
 
 const smokeOn = (host: string): PrRefPayload => ({
   ...testRef(1, { repoPath: "octo/smoke", locator: `${host}/smoke/1` }),
@@ -73,13 +72,16 @@ const stub = (hosts: HostEntry[], rows: BrowsePrRow[] = []): void => {
   seedHosts(...hosts);
   const { seq } = hostsAnswer();
   queryClient.setQueryData(launchKey, { ...launchAnswer(), seq, hosts });
-  queryClient.setQueryData(recentPrsKey(), { prs: [] });
-  const browse: BrowsePayload = {
+  queryClient.setQueryData(recentPrsKey(), heldRecents());
+  const browse = (): ListsBrowsePayload => ({
     rows,
     total: rows.length,
-    viewer: "octocat",
-    remote: { status: "ok" },
-  };
+    stamps: stampsNow(),
+    sources: stampsNow().flatMap(({ identityKey }) =>
+      identityKey === null ? [] : [{ identityKey, status: "ok" }],
+    ),
+    hosts: hosts.map(({ host }) => ({ host, status: "ok", remote: { status: "ok" } })),
+  });
   const json = (body: unknown): Promise<Response> =>
     Promise.resolve(
       new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }),
@@ -89,7 +91,7 @@ const stub = (hosts: HostEntry[], rows: BrowsePrRow[] = []): void => {
     vi.fn((path: string, init?: RequestInit) => {
       sent.push({ path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
       if (isHostsUrl(path)) return json(hostsAnswer(...hosts));
-      if (path.startsWith("/api/prs/browse")) return json(browse);
+      if (path === "/api/lists/browse") return json(browse());
       if (path.includes("/acting") || path.includes("/session")) return new Promise(() => {});
       return json({});
     }),
@@ -190,7 +192,7 @@ it.each([undefined, ["mona", "hubot"]])(
       tabs,
       lastSeen: Object.fromEntries(tabs.map(({ locator }) => [locator, seen])),
     });
-    const asked = {
+    const asked: PrActivityPayload = {
       updatedAt: "2026-09-01T00:00:00Z",
       headOid: "a",
       checksOverall: "none",
@@ -198,7 +200,7 @@ it.each([undefined, ["mona", "hubot"]])(
     };
     queryClient.setQueryData(
       activityKey(tabs),
-      Object.fromEntries(tabs.map(({ locator }) => [locator, asked])),
+      heldActivity(Object.fromEntries(tabs.map(({ locator }) => [locator, asked]))),
     );
     const container = show(
       <PrRevisionProvider>

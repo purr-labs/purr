@@ -34,19 +34,8 @@ import { youOn, type YouByHost } from "./lib/you.ts";
 import { closeTabReviewOwners } from "./lib/reviewOwners.ts";
 import { dropViewReactionTab } from "./lib/viewReaction.ts";
 import { queryClient } from "./queryClient.ts";
-import {
-  bumpClientEpoch,
-  bumpEpoch,
-  bumpHostEpoch,
-  getClientEpoch,
-  getEpoch,
-} from "./queries/clientEpoch.ts";
-import {
-  defaultRevisionOf,
-  onlyHost,
-  previousDefaultRevisionOf,
-  soleHost,
-} from "./lib/hostRevisions.ts";
+import { bumpClientEpoch, bumpHostEpoch, getClientEpoch } from "./queries/clientEpoch.ts";
+import { defaultRevisionOf, previousDefaultRevisionOf, soleHost } from "./lib/hostRevisions.ts";
 import { advanceReviewDemandOnAccountChange, closeTabReviewDemand } from "./lib/reviewDemand.ts";
 import { dropQueuedIntents } from "./lib/reviewQueue.ts";
 import { upsertTabIdentity, useUi } from "./store.ts";
@@ -315,7 +304,7 @@ import { keyArea, keyPr, prKey } from "./queries/keys.ts";
 export * from "./queries/keys.ts";
 export * from "./queries/merge.ts";
 export * from "./queries/snapshot.ts";
-export { bumpClientEpoch, bumpEpoch, getClientEpoch, getEpoch, cachedFresh, lacksHighlight };
+export { bumpClientEpoch, getClientEpoch, cachedFresh, lacksHighlight };
 export * from "./queries/dependencies.ts";
 export * from "./queries/checkAnnotations.ts";
 export * from "./queries/search.ts";
@@ -391,7 +380,7 @@ export const useCommentLinkContext = (): CommentLinkContext => {
   const commits = session.data?.commits;
   const base = session.data?.base;
   const headFiles = session.data?.headFiles;
-  const confirmedPulls = useConfirmedPulls(repo);
+  const confirmedPulls = useConfirmedPulls(pr);
   return useMemo(
     () => ({
       origin,
@@ -535,12 +524,8 @@ export const useMentionUrlResolver = (): ((login: string) => string | undefined)
  * default) with their snapshot notices. A PR's acting query and switch are never touched
  * (`isActingKey`).
  */
-export const nextEpoch = (
-  owns: (pr: string) => boolean = () => true,
-  host: string | undefined = onlyHost()?.entry.host,
-): void => {
-  if (host === undefined) bumpClientEpoch();
-  else bumpHostEpoch(host);
+export const nextEpoch = (host: string, owns: (pr: string) => boolean = () => true): void => {
+  bumpHostEpoch(host);
   const prs = new Set<string>();
   for (const query of queryClient.getQueryCache().getAll()) {
     const pr = keyPr(query.queryKey);
@@ -569,8 +554,8 @@ export const nextEpoch = (
  * when it lands on another revision. One that still answers B is corrected
  * by its first response stamped with C, whose mismatch re-reads the answer.
  */
-const servedByDefault = (host: string | undefined): ((pr: string) => boolean) => {
-  const previousRevision = host === undefined ? null : previousDefaultRevisionOf(host);
+const servedByDefault = (host: string): ((pr: string) => boolean) => {
+  const previousRevision = previousDefaultRevisionOf(host);
   const only = soleHost()?.entry.host === host;
   const served = new Set<string>();
   const elsewhere = new Set<string>();
@@ -614,16 +599,13 @@ export const closeTab = (pr: string): void => {
 };
 
 /**
- * A change of `host`'s default account (the only server's, when none is named): resets what was
- * read of the server outside any PR, and the PRs the account served (`servedByDefault`). Nothing
- * of another server is touched. A PR served by another identity keeps its queries, mutations,
- * intents, review demand and epoch; its own reset is `resetPr`, which `adoptActing` starts when a
- * re-read moves its revision.
+ * A change of `host`'s default account: resets what was read of the server outside any PR, and the
+ * PRs the account served (`servedByDefault`). Nothing of another server is touched. A PR served by
+ * another identity keeps its queries, mutations, intents, review demand and epoch; its own reset is
+ * `resetPr`, which `adoptActing` starts when a re-read moves its revision.
  */
-export const handleAccountRevisionChange = async (
-  host: string | undefined = onlyHost()?.entry.host,
-): Promise<void> => {
-  const revisionNow = (): string | null => (host === undefined ? null : defaultRevisionOf(host));
+export const handleAccountRevisionChange = async (host: string): Promise<void> => {
+  const revisionNow = (): string | null => defaultRevisionOf(host);
   const revision = revisionNow();
   const owns = servedByDefault(host);
   const ownsKey = (key: readonly unknown[]): boolean => {
@@ -632,7 +614,7 @@ export const handleAccountRevisionChange = async (
   };
   advanceReviewDemandOnAccountChange(owns);
   // Advance the client epoch and release claims before account reset hooks.
-  nextEpoch(owns, host);
+  nextEpoch(host, owns);
   // Phase 3: clean up account-specific queries via the shared reset helper.
   // The PRs the default account served follow it: their acting answers are
   // read again before any wait, so a second quick change cannot skip it; a

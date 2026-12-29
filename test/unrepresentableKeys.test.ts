@@ -10,6 +10,7 @@ import { isRecord } from "../src/moveService.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { authOf } from "./helpers/serverReads.ts";
 
 /** A stored user id holding a lone surrogate: `encodeURIComponent` throws on it. */
 const LONE_SURROGATE = "\ud800";
@@ -59,9 +60,9 @@ void test("POST /api/pr/open refuses a ref no locator can name", async (t) => {
   }
 });
 
-void test("GET /api/auth leaves out a stored identity no key can name", async (t) => {
+void test("GET /api/hosts/<host> leaves out a stored identity no key can name", async (t) => {
   const { base } = await startOutside(t);
-  const body = await jsonOf(await fetch(`${base}/api/auth`));
+  const body = await authOf(base);
   const identities = body.identities;
   assert.ok(Array.isArray(identities));
   const listed = identities.filter(isRecord);

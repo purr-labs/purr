@@ -1,4 +1,4 @@
-// GET /api/prs/identity, exercised at the HTTP level against the REAL server —
+// POST /api/lists/identity, exercised at the HTTP level against the REAL server —
 // the tab strip's boot batch (design 2026-09-03-tab-identity-design.md §3 and
 // §9's cases 22-27). Same lightweight pattern as browseRoute.test.ts: no PR
 // session, no git scratch repo, a default-deny recording fake `gh`.
@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import type { PrActivityPayload, PrIdentitiesPayload } from "@purr/api-types";
+import type { PrIdentity, RemoteSearchState } from "@purr/api-types";
 
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { createPoller } from "../src/poller.ts";
@@ -31,9 +31,7 @@ import { writeStateFile } from "./helpers/stateFile.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { signedInAccount } from "./helpers/signedInAccount.ts";
-
-// oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
-const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+import { activityOf, askIdentities, identitiesOf, remoteOf } from "./helpers/serverReads.ts";
 
 const HEALTHY = { remaining: 4998, resetAt: "2099-01-01T01:00:00Z" };
 
@@ -127,9 +125,24 @@ const queryOf = (req: FakeRecordedRequest | undefined): string => {
 /** A tab's locator for `owner/repo#n` on `host`, as the strip sends and the answer keys it. */
 const loc = (key: string, host = "github.com"): string => `github:${host}:${key}`;
 
-/** The identity route asked for `keys` (each `owner/repo#n`) by their locators on `host`. */
-const url = (base: string, keys: string[], host?: string): string =>
-  `${base}/api/prs/identity?prs=${encodeURIComponent(keys.map((key) => loc(key, host)).join(","))}`;
+/** The tabs `keys` (each `owner/repo#n`) by their locators on `host`, as the strip asks for them. */
+const ask = (base: string, keys: string[], host?: string): Promise<Response> =>
+  askIdentities(
+    base,
+    keys.map((key) => loc(key, host)),
+  );
+/** The titles that answers with, by locator, and what became of asking GitHub. */
+const strip = async (
+  base: string,
+  keys: string[],
+  host?: string,
+): Promise<{ identities: Record<string, PrIdentity>; remote: RemoteSearchState }> => {
+  const answer = await identitiesOf(
+    base,
+    keys.map((key) => loc(key, host)),
+  );
+  return { identities: answer.titles, remote: remoteOf(answer, host) };
+};
 
 /* --------------------------------------------------------- 22: one call, N refs */
 
@@ -160,9 +173,7 @@ void test("one gh call answers two refs, with the exact aliased document", async
 
   const base = await startTestServer(t, gh);
   const before = Date.now();
-  const response = await fetch(url(base, ["octo/purr#7", "octo/widgets#3"]));
-  assert.equal(response.status, 200);
-  const payload = await json<PrIdentitiesPayload>(response);
+  const payload = await strip(base, ["octo/purr#7", "octo/widgets#3"]);
   const after = Date.now();
 
   const reqs = identityRequests(gh);
@@ -233,7 +244,7 @@ void test("the call reserves ONE point whatever N is, and a second identical req
 
   const base = await startTestServer(t, gh);
   const keys = ["octo/purr#7", "octo/purr#8", "octo/widgets#3"];
-  const first = await json<PrIdentitiesPayload>(await fetch(url(base, keys)));
+  const first = await strip(base, keys);
   assert.equal(first.remote.status, "ok");
   assert.equal(Object.keys(first.identities).length, 3);
   assert.equal(
@@ -244,7 +255,7 @@ void test("the call reserves ONE point whatever N is, and a second identical req
 
   // The same key set again inside the 30s TTL: served from the single-flight
   // cache, so no second spend for a StrictMode double mount or a reload.
-  const second = await json<PrIdentitiesPayload>(await fetch(url(base, keys)));
+  const second = await strip(base, keys);
   assert.deepEqual(second.identities, first.identities);
   assert.equal(identityRequests(gh).length, 1, "the repeat must not spawn another call");
 });
@@ -261,9 +272,7 @@ void test("a refused reservation answers 'budget', spawns nothing, and still ser
   // No canned response at all: a spawn here is a bug, not an unlucky race.
 
   const base = await startTestServer(t, gh);
-  const payload = await json<PrIdentitiesPayload>(
-    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
-  );
+  const payload = await strip(base, ["octo/purr#7", "octo/widgets#3"]);
   assert.ok(payload.remote.nextAttemptAt);
   delete payload.remote.nextAttemptAt;
   assert.deepEqual(payload.remote, {
@@ -310,9 +319,7 @@ void test("a per-alias NOT_FOUND drops that key only — the rest of the strip s
   );
 
   const base = await startTestServer(t, gh);
-  const payload = await json<PrIdentitiesPayload>(
-    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
-  );
+  const payload = await strip(base, ["octo/purr#7", "octo/widgets#3"]);
   assert.equal(payload.remote.status, "ok", "one dead tab is not a failed call");
   assert.deepEqual(Object.keys(payload.identities), [loc("octo/purr#7")]);
   assert.equal(payload.identities[loc("octo/purr#7")]?.title, "Add widgets to the settings modal");
@@ -332,9 +339,7 @@ void test("offline answers 'offline' with the saved titles of every previously-o
   gh.respondWhen("PrIdentityFields", { reject: "network" });
 
   const base = await startTestServer(t, gh);
-  const payload = await json<PrIdentitiesPayload>(
-    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
-  );
+  const payload = await strip(base, ["octo/purr#7", "octo/widgets#3"]);
   assert.equal(payload.remote.status, "offline");
   const saved = payload.identities[loc("octo/purr#7")];
   assert.equal(saved?.title, "Add widgets to the settings modal");
@@ -370,7 +375,7 @@ void test("an Enterprise tab never shows the saved title of github.com's PR of t
   gh.respondWhen("PrIdentityFields", { reject: "network" });
   const base = await startTestServer(t, gh);
   const savedTitle = async (): Promise<string | undefined> => {
-    const payload = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/smoke#1"], host)));
+    const payload = await strip(base, ["octo/smoke#1"], host);
     assert.equal(payload.remote.status, "offline");
     return payload.identities[loc("octo/smoke#1", host)]?.title;
   };
@@ -400,7 +405,7 @@ void test("a rate limit answers 'rate-limited', closes the bucket, and the next 
   });
 
   const base = await startTestServer(t, gh);
-  const payload = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  const payload = await strip(base, ["octo/purr#7"]);
   assert.equal(payload.remote.status, "rate-limited");
   assert.notEqual(
     gh.github.budget.snapshot("graphql").exhaustedUntil,
@@ -410,7 +415,7 @@ void test("a rate limit answers 'rate-limited', closes the bucket, and the next 
 
   // A DIFFERENT key set, so the single-flight cache cannot be what saves it:
   // the closed bucket must refuse before spawning.
-  const after = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/widgets#3"])));
+  const after = await strip(base, ["octo/widgets#3"]);
   assert.equal(after.remote.status, "rate-limited");
   assert.equal(
     identityRequests(gh).length,
@@ -453,9 +458,7 @@ void test("a RATE_LIMITED body that still carries `data` is a failure, not a par
   );
 
   const base = await startTestServer(t, gh);
-  const payload = await json<PrIdentitiesPayload>(
-    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
-  );
+  const payload = await strip(base, ["octo/purr#7", "octo/widgets#3"]);
   assert.equal(payload.remote.status, "rate-limited");
   assert.deepEqual(payload.identities, {});
   const snapshot = gh.github.budget.snapshot("graphql");
@@ -483,9 +486,7 @@ void test("a body whose every alias failed is a failure, even with no RATE_LIMIT
   );
 
   const base = await startTestServer(t, gh);
-  const payload = await json<PrIdentitiesPayload>(
-    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
-  );
+  const payload = await strip(base, ["octo/purr#7", "octo/widgets#3"]);
   assert.equal(
     payload.remote.status,
     "error",
@@ -508,9 +509,7 @@ void test("offline due requests are skipped without dispatching to GitHub", asyn
   withHealthyBudget(t, gh);
 
   const base = await startTestServer(t, gh);
-  const payload = await json<PrIdentitiesPayload>(
-    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
-  );
+  const payload = await strip(base, ["octo/purr#7", "octo/widgets#3"]);
   assert.equal(payload.remote.status, "offline");
   assert.equal(identityRequests(gh).length, 0, "offline due request must not dispatch to GitHub");
 });
@@ -525,7 +524,7 @@ void test("a malformed key is a 400", async (t) => {
   });
   withHealthyBudget(t, gh);
   const base = await startTestServer(t, gh);
-  const response = await fetch(`${base}/api/prs/identity?prs=not-a-valid-key`);
+  const response = await askIdentities(base, ["not-a-valid-key"]);
   assert.equal(response.status, 400);
 });
 
@@ -540,7 +539,7 @@ void test("70 keys are capped at 64 aliases, and duplicates collapse", async (t)
 
   const base = await startTestServer(t, gh);
   const keys = Array.from({ length: 70 }, (_, i) => `octo/purr#${i + 1}`);
-  assert.equal((await fetch(url(base, keys))).status, 200);
+  assert.equal((await ask(base, keys)).status, 200);
   const reqs = identityRequests(gh);
   assert.equal(reqs.length, 2, "64 capped keys split into two batches of <= 50");
   const sizes = reqs.map((r) => (queryOf(r).match(/\bp\d+: repository\(/g) ?? []).length);
@@ -553,7 +552,7 @@ void test("70 keys are capped at 64 aliases, and duplicates collapse", async (t)
   assert.ok(!queryOf(reqs[1]).includes("pullRequest(number:65)"), "keys past the cap are dropped");
 
   const repeated = Array.from({ length: 5 }, () => "octo/gadgets#9");
-  assert.equal((await fetch(url(base, repeated))).status, 200);
+  assert.equal((await ask(base, repeated)).status, 200);
   const dedupedReqs = identityRequests(gh);
   assert.equal(dedupedReqs.length, 3);
   const deduped = queryOf(dedupedReqs[2]);
@@ -566,22 +565,24 @@ void test("70 keys are capped at 64 aliases, and duplicates collapse", async (t)
 
 /* ------------------------------------------------------------- same-origin */
 
-void test("GET /api/prs/identity rejects a cross-origin request", async (t) => {
+void test("POST /api/lists/identity rejects a cross-origin request", async (t) => {
   useTempStateDir(t);
   const gh = fakeGitHub(t, {
     defaultDeny: true,
     connectivity: connectivity.defaultConnectivity,
   });
   const base = await startTestServer(t, gh);
-  const response = await fetch(url(base, ["octo/purr#7"]), {
-    headers: { origin: "https://evil.example" },
+  const response = await fetch(`${base}/api/lists/identity`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: "https://evil.example" },
+    body: JSON.stringify({ prs: [loc("octo/purr#7")], refs: [] }),
   });
   assert.equal(response.status, 403);
 });
 
 /* ----------------------------------------------- the route opens no session */
 
-void test("no prs param answers an empty payload without spawning anything", async (t) => {
+void test("no PR named answers an empty payload without spawning anything", async (t) => {
   useTempStateDir(t);
   const gh = fakeGitHub(t, {
     defaultDeny: true,
@@ -589,9 +590,8 @@ void test("no prs param answers an empty payload without spawning anything", asy
   });
   withHealthyBudget(t, gh);
   const base = await startTestServer(t, gh);
-  const payload = await json<PrIdentitiesPayload>(await fetch(`${base}/api/prs/identity`));
-  assert.deepEqual(payload.identities, {});
-  assert.equal(payload.remote.status, "ok");
+  const answer = await identitiesOf(base, []);
+  assert.deepEqual(answer, { titles: {}, refs: [], hosts: [], stamps: [] });
   assert.equal(gh.requests().length, 0);
 });
 
@@ -635,7 +635,7 @@ void test("stack round-trips through the identity route; the offline floor never
   );
 
   const onlineBase = await startTestServer(t, gh);
-  const online = await json<PrIdentitiesPayload>(await fetch(url(onlineBase, ["octo/purr#7"])));
+  const online = await strip(onlineBase, ["octo/purr#7"]);
   assert.equal(online.identities[loc("octo/purr#7")]?.stack?.number, 131);
   assert.equal(online.identities[loc("octo/purr#7")]?.stack?.layers[0]?.number, 7);
   // Each layer carries its locator, in the identity answer and in the activity answer.
@@ -643,9 +643,7 @@ void test("stack round-trips through the identity route; the offline floor never
     online.identities[loc("octo/purr#7")]?.stack?.layers[0]?.locator,
     "github:github.com:octo/purr#7",
   );
-  const activity = await json<Record<string, PrActivityPayload>>(
-    await fetch(`${onlineBase}/api/activity?prs=${encodeURIComponent(loc("octo/purr#7"))}`),
-  );
+  const activity = await activityOf(onlineBase, [loc("octo/purr#7")]);
   const activityStack = activity[loc("octo/purr#7")]?.stack;
   assert.ok(activityStack && "layers" in activityStack, JSON.stringify(activity));
   assert.equal(activityStack.layers[0]?.locator, "github:github.com:octo/purr#7");
@@ -657,7 +655,7 @@ void test("stack round-trips through the identity route; the offline floor never
   // above for the same key.
   gh.respondWhen("PrIdentityFields", { reject: "network" });
   const offlineBase = await startTestServer(t, gh);
-  const offline = await json<PrIdentitiesPayload>(await fetch(url(offlineBase, ["octo/purr#7"])));
+  const offline = await strip(offlineBase, ["octo/purr#7"]);
   assert.equal(offline.remote.status, "offline");
   assert.equal("stack" in (offline.identities[loc("octo/purr#7")] ?? {}), false);
 });
@@ -683,11 +681,11 @@ void test("signing back in re-asks GitHub instead of serving the signed-out answ
   const base = await startTestServer(t, gh);
 
   await gh.account.signOut();
-  const signedOut = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  const signedOut = await strip(base, ["octo/purr#7"]);
   assert.equal(signedOut.remote.status, "error");
 
   await gh.account.useGh(null);
-  const signedIn = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  const signedIn = await strip(base, ["octo/purr#7"]);
   assert.equal(signedIn.remote.status, "ok", "the signed-out answer must not outlive sign-in");
   assert.equal(signedIn.identities[loc("octo/purr#7")]?.stack?.number, 314);
 });
@@ -705,14 +703,14 @@ void test("a different user never gets the previous user's cached answer", async
   );
   const base = await startTestServer(t, gh);
 
-  await fetch(url(base, ["octo/purr#7"]));
+  await ask(base, ["octo/purr#7"]);
   assert.equal(identityRequests(gh).length, 1);
 
   await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
-  await fetch(url(base, ["octo/purr#7"]));
+  await ask(base, ["octo/purr#7"]);
   assert.equal(identityRequests(gh).length, 2, "a principal change must drop the identity cache");
 });
 
@@ -723,7 +721,7 @@ void test("identity: rate-limited reservation preserves resetAt and sets nextAtt
   gh.github.budget.markExhausted("graphql", resetAt);
 
   const base = await startTestServer(t, gh);
-  const payload = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  const payload = await strip(base, ["octo/purr#7"]);
   assert.equal(payload.remote.status, "rate-limited");
   assert.equal(payload.remote.resetAt, resetAt);
   assert.equal(payload.remote.nextAttemptAt, resetAt);
@@ -740,7 +738,7 @@ void test("two refs observed in two batches, one ok and one failed: remote.statu
   gh.respondWhen("PrIdentityFields", identityResponse({ p0: identityNode("PR 7") }));
 
   const base = await startTestServer(t, gh);
-  const first = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  const first = await strip(base, ["octo/purr#7"]);
   assert.equal(first.remote.status, "ok");
   assert.equal(first.identities[loc("octo/purr#7")]?.title, "PR 7");
 
@@ -753,23 +751,21 @@ void test("two refs observed in two batches, one ok and one failed: remote.statu
     })}`,
   );
 
-  const second = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/widgets#3"])));
+  const second = await strip(base, ["octo/widgets#3"]);
   assert.equal(second.remote.status, "error");
 
   // Now query both together: remote.status reflects the more recent attempt (error)
   // and nextAttemptAt is the min deadline
-  const combined = await json<PrIdentitiesPayload>(
-    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
-  );
+  const combined = await strip(base, ["octo/purr#7", "octo/widgets#3"]);
   assert.equal(
     combined.remote.status,
     "error",
     "remote.status reflects the most recent attempt among requested refs",
   );
-  assert.ok(combined.nextAttemptAt, "nextAttemptAt must be reported");
+  assert.ok(combined.remote.nextAttemptAt, "nextAttemptAt must be reported");
   assert.equal(
-    combined.nextAttemptAt,
-    second.nextAttemptAt ?? second.remote.nextAttemptAt,
+    combined.remote.nextAttemptAt,
+    second.remote.nextAttemptAt,
     "nextAttemptAt is the min deadline among requested refs",
   );
   assert.equal(combined.identities[loc("octo/purr#7")]?.title, "PR 7");
@@ -791,12 +787,12 @@ void test("repeated route calls inside a ref's failure backoff make no GitHub ca
   );
 
   const base = await startTestServer(t, gh);
-  const first = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  const first = await strip(base, ["octo/purr#7"]);
   assert.equal(first.remote.status, "error");
   assert.equal(identityRequests(gh).length, 1);
 
   // Second call inside failure backoff (within 30s)
-  const second = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  const second = await strip(base, ["octo/purr#7"]);
   assert.equal(identityRequests(gh).length, 1, "no second GitHub call inside failure backoff");
   assert.equal(second.remote.status, "error");
 });
@@ -818,7 +814,7 @@ void test("after an account change the backoff is cleared and the open lease kep
   );
 
   const base = await startTestServer(t, gh);
-  await fetch(url(base, ["octo/purr#7"]));
+  await ask(base, ["octo/purr#7"]);
   assert.equal(identityRequests(gh).length, 1);
 
   // Switch account to Account 2
@@ -829,7 +825,7 @@ void test("after an account change the backoff is cleared and the open lease kep
   // Succeed under Account 2
   gh.respondWhen("PrIdentityFields", identityResponse({ p0: identityNode("PR 7 for User 2") }));
 
-  const second = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  const second = await strip(base, ["octo/purr#7"]);
   assert.equal(
     identityRequests(gh).length,
     2,
@@ -849,12 +845,12 @@ void test("answers from records without a second GitHub call within the interval
   gh.respondWhen("PrIdentityFields", identityResponse({ p0: identityNode("Title 1") }));
 
   const base = await startTestServer(t, gh);
-  const first = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  const first = await strip(base, ["octo/purr#7"]);
   assert.equal(first.identities[loc("octo/purr#7")]?.title, "Title 1");
   assert.equal(identityRequests(gh).length, 1);
 
   // Repeated call within 5m interval
-  const second = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  const second = await strip(base, ["octo/purr#7"]);
   assert.equal(second.identities[loc("octo/purr#7")]?.title, "Title 1");
   assert.equal(identityRequests(gh).length, 1, "served from records without second call");
 });
@@ -872,12 +868,12 @@ void test("a never-observed PR is fetched once synchronously", async (t) => {
   );
 
   const base = await startTestServer(t, gh);
-  const res = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#99"])));
+  const res = await strip(base, ["octo/purr#99"]);
   assert.equal(res.identities[loc("octo/purr#99")]?.title, "Synchronous First Fetch");
   assert.equal(identityRequests(gh).length, 1);
 });
 
-void test("observedAt, inaccessible and nextAttemptAt are reported", async (t) => {
+void test("observedAt and nextAttemptAt are reported, and a PR GitHub has none of is left out", async (t) => {
   useTempStateDir(t);
   const gh = fakeGitHub(t, {
     defaultDeny: true,
@@ -903,26 +899,19 @@ void test("observedAt, inaccessible and nextAttemptAt are reported", async (t) =
   );
 
   const base = await startTestServer(t, gh);
-  const payload = await json<PrIdentitiesPayload>(
-    await fetch(url(base, ["octo/purr#1", "octo/purr#2"])),
-  );
+  const payload = await strip(base, ["octo/purr#1", "octo/purr#2"]);
   assert.equal(payload.identities[loc("octo/purr#1")]?.title, "Available PR");
   assert.ok(payload.identities[loc("octo/purr#1")]?.observedAt, "observedAt must be present");
   assert.ok(payload.identities[loc("octo/purr#1")]?.headRefOid, "headRefOid must be present");
-  assert.deepEqual(
-    payload.inaccessible,
-    [loc("octo/purr#2")],
-    "NOT_FOUND PR is listed in inaccessible",
-  );
   assert.equal(
     payload.identities[loc("octo/purr#2")],
     undefined,
     "inaccessible PR has no identities entry",
   );
-  assert.ok(payload.nextAttemptAt !== undefined, "nextAttemptAt must be present on payload");
+  assert.ok(payload.remote.nextAttemptAt, "nextAttemptAt must be present on payload");
 });
 
-void test("signed out → nextAttemptAt null and saved titles", async (t) => {
+void test("signed out → no nextAttemptAt and saved titles", async (t) => {
   const stateDir = useTempStateDir(t);
   writeSavedState(stateDir, "octo/purr", 7, "Saved Title For Signed Out");
   const gh = fakeGitHub(t, {
@@ -932,9 +921,10 @@ void test("signed out → nextAttemptAt null and saved titles", async (t) => {
   const base = await startTestServer(t, gh);
 
   await gh.account.signOut();
-  const payload = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  const payload = await strip(base, ["octo/purr#7"]);
   assert.equal(payload.identities[loc("octo/purr#7")]?.title, "Saved Title For Signed Out");
-  assert.equal(payload.nextAttemptAt, null, "signed out must report nextAttemptAt null");
+  assert.equal(payload.remote.status, "error");
+  assert.equal(payload.remote.nextAttemptAt, undefined, "signed out must not ask to be retried");
   assert.equal(identityRequests(gh).length, 0, "signed out makes no GitHub call");
 });
 
@@ -1269,7 +1259,7 @@ void test("rate-limited attempt reports its response remaining, not pre-dispatch
   assert.equal(answer.remote.remaining, 0);
 });
 
-void test("identityTier.invalidate forces GET /api/prs/identity to refetch stack membership within the 5-minute window", async (t) => {
+void test("identityTier.invalidate forces POST /api/lists/identity to refetch stack membership within the 5-minute window", async (t) => {
   let clock = 10_000;
   let calls = 0;
   let currentStack: {
@@ -1362,7 +1352,7 @@ void test("identityTier.invalidate forces GET /api/prs/identity to refetch stack
   assert.deepEqual(third.identities["o/r#1"]?.stack, currentStack);
 });
 
-void test("GET /api/prs/identity refetches when the status tier observes a newer stack membership", async (t) => {
+void test("POST /api/lists/identity refetches when the status tier observes a newer stack membership", async (t) => {
   let clock = 10_000;
   let identityCalls = 0;
   const newStack = {
@@ -1517,7 +1507,7 @@ void test("identityTier.invalidate arriving during an in-flight fetch is not swa
   assert.deepEqual(final.identities["o/r#1"]?.stack, freshStack);
 });
 
-void test("each requested spelling of a PR gets its identity and its inaccessible entry", async (t) => {
+void test("each requested spelling of a PR says whether there is one", async (t) => {
   useTempStateDir(t);
   const gh = fakeGitHub(t, {
     defaultDeny: true,
@@ -1537,13 +1527,16 @@ void test("each requested spelling of a PR gets its identity and its inaccessibl
   );
   const base = await startTestServer(t, gh);
   const locator = loc("octo/purr#1");
-  const missing = loc("octo/purr#2");
-  // PR #2 by its locator and by a text reference in another case: both are inaccessible.
-  const payload = await json<PrIdentitiesPayload>(
-    await fetch(
-      `${url(base, ["octo/purr#1", "octo/purr#2"])}&refs=${encodeURIComponent("Octo/Purr#2")}`,
-    ),
+  // Both by their locators and by text references in another case: only #1 is there.
+  const { titles, refs } = await identitiesOf(
+    base,
+    [locator, loc("octo/purr#2")],
+    [{ host: "github.com", texts: ["Octo/Purr#1", "Octo/Purr#2"] }],
   );
-  assert.equal(payload.identities[locator]?.title, "Available PR");
-  assert.deepEqual(payload.inaccessible, [missing, "Octo/Purr#2"]);
+  assert.deepEqual(Object.keys(titles), [locator]);
+  assert.equal(titles[locator]?.title, "Available PR");
+  assert.deepEqual(
+    refs.map(({ text }) => text),
+    ["Octo/Purr#1"],
+  );
 });

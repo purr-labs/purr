@@ -32,6 +32,7 @@ import {
 import { openEvents } from "./helpers/sseClient.ts";
 import type { FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
+import { authOf, browseOf } from "./helpers/serverReads.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const RENAMED_HUBOT = "hubot-renamed";
@@ -188,7 +189,7 @@ void test("a renamed pinned identity: its first session read answering viewer hu
   ]);
 });
 
-void test("a renamed default identity: GET /api/auth answers the new login and the stored entry follows", async (t) => {
+void test("a renamed default identity: GET /api/hosts/<host> answers the new login and the stored entry follows", async (t) => {
   const s = await startTwoIdentities(t, "purr-login-rename-default-");
   answerViewerAs(s.gh, octocat.login, RENAMED_OCTOCAT);
   answerViewerAs(s.gh, RENAMED_OCTOCAT, RENAMED_OCTOCAT);
@@ -200,9 +201,7 @@ void test("a renamed default identity: GET /api/auth answers the new login and t
     () => storedLogin(s.gh, octocat.userId) === RENAMED_OCTOCAT,
     "octocat's stored login follows the rename",
   );
-  const auth = await bodyOf<{ login: string | null; identities: { login: string }[] }>(
-    await fetch(`${new URL(s.pr1).origin}/api/auth`),
-  );
+  const auth = await authOf(new URL(s.pr1).origin);
   assert.equal(auth.login, RENAMED_OCTOCAT);
   assert.deepEqual(
     auth.identities.map((i) => i.login),
@@ -351,10 +350,7 @@ void test("getViewerLogin with a different viewer id is not a rename", async (t)
     JSON.stringify({ data: { viewer: { id: "U_someone", login: "someone" } } }),
     { as: octocat.login },
   );
-  const boot = await bodyOf<{ viewer: string | null }>(
-    await fetch(`${new URL(s.pr).origin}/api/boot`),
-  );
-  assert.equal(boot.viewer, "someone");
+  await browseOf(new URL(s.pr).origin);
   await s.gh.idle();
   const state = s.gh.account.state();
   assert.equal(state.kind === "signed-in" ? state.principal.login : state.kind, octocat.login);
@@ -368,10 +364,7 @@ void test("getViewerLogin answering the principal's id with a new login is a ren
     JSON.stringify({ data: { viewer: { id: octocat.userId, login: RENAMED_OCTOCAT } } }),
     { as: octocat.login },
   );
-  const boot = await bodyOf<{ viewer: string | null }>(
-    await fetch(`${new URL(s.pr).origin}/api/boot`),
-  );
-  assert.equal(boot.viewer, RENAMED_OCTOCAT);
+  await browseOf(new URL(s.pr).origin);
   await eventually(
     () => storedLogin(s.gh, octocat.userId) === RENAMED_OCTOCAT,
     "octocat's stored login follows the rename",
@@ -623,7 +616,7 @@ void test("a refused renamed identity revived by keychain Try again: the refresh
   assert.equal(hubotCtx.account.state().kind, "signed-out");
 
   s.keychain.refusing = false;
-  const res = await fetch(`${s.origin}/api/auth/keychain-retry`, {
+  const res = await fetch(`${s.origin}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": s.gh.account.revision() },
   });

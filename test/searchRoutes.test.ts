@@ -15,7 +15,7 @@ const routes = async (t: TestContext): Promise<[name: string, search: Search][]>
     { "README.md": "readme\n" },
     { "src/a.ts": "foo\nFoo\nfoobar\nf.o\n", "lib/b.ts": "foo\n" },
   ]);
-  const repo = `${new URL(s.pr).origin}/api/repos/octo/smoke`;
+  const repo = `${new URL(s.pr).origin}/api/hosts/github.com/repos/octo/smoke`;
   const rev = s.oids.at(-1)!;
   return [
     ["PR", (params) => fetch(`${s.pr}/search?${new URLSearchParams(params)}`)],

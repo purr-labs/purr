@@ -1207,7 +1207,7 @@ const fakeSession = (dir: string, gh?: FakeGitHub): GitHubSession => {
   };
 };
 
-void test("createStorageJanitor.gc re-checks protection FRESH at apply time — never trusts an earlier plan's snapshot", async (t) => {
+void test("createStorageJanitor.cleanUp re-checks protection FRESH at apply time — never trusts an earlier plan's snapshot", async (t) => {
   const gh = fakeGitHub(t);
   gh.respondAlways("viewerViewedState", "!error");
   const { cache } = useTempDirs(t);
@@ -1231,7 +1231,7 @@ void test("createStorageJanitor.gc re-checks protection FRESH at apply time — 
   // — exactly the window C7/this test exist to cover.
   await sessions.open({ owner: "o", repo: "r", number: 1 });
 
-  const applied = await storage.gc({ dryRun: false, repos: dry.evicted.map((e) => e.repo) });
+  const applied = await storage.cleanUp({ dryRun: false, ids: dry.evicted.map(({ id }) => id) });
   assert.deepEqual(
     applied.evicted,
     [],
@@ -1275,7 +1275,7 @@ void test("createStorageJanitor protects GHES mid-clone sessions via account hos
   await inFlightOpen;
 });
 
-void test("createStorageJanitor.gc restricts eviction to the confirmed repos list — a fresh-plan repo outside it is kept, not evicted", async (t) => {
+void test("createStorageJanitor.cleanUp restricts eviction to the confirmed ids — a fresh-plan repo outside it is kept, not evicted", async (t) => {
   const { cache } = useTempDirs(t);
   const idleA = makeClone(cache, "o", "a", daysAgo(40));
   const idleB = makeClone(cache, "o", "b", daysAgo(40));
@@ -1286,7 +1286,8 @@ void test("createStorageJanitor.gc restricts eviction to the confirmed repos lis
 
   // Only "o/a" was confirmed — "o/b" must survive even though the fresh
   // plan computed just now would otherwise evict it too.
-  const applied = await storage.gc({ dryRun: false, repos: ["o/a"] });
+  const confirmed = dry.evicted.filter(({ repo }) => repo === "o/a").map(({ id }) => id);
+  const applied = await storage.cleanUp({ dryRun: false, ids: confirmed });
   assert.deepEqual(
     applied.evicted.map((e) => e.repo),
     ["o/a"],

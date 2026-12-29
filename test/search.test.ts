@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   isRemoteSearchable,
+  isSearchComplete,
   mergeSearchPrs,
   type FinderScope,
   type SearchResultPr,
@@ -13,11 +14,10 @@ import { GitHubNetworkError } from "../src/githubErrors.ts";
 import {
   createPrSearcher,
   createRecentsProvider,
-  formatScopeParam,
-  parseScopeParam,
   type PrSearcherDeps,
   type RemoteSearchRequest,
 } from "../src/search.ts";
+import { formatScopeParam } from "../src/scopes.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeAccount, type FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope, type DisposerScope } from "../src/cache.ts";
@@ -107,32 +107,18 @@ void test("isRemoteSearchable rejects empty, 1-char, and digits-only queries and
   }
 });
 
-/* ------------------------------------------------------------ scope params */
-
-void test("scope params round-trip, and an unusable one degrades to global", () => {
-  assert.equal(formatScopeParam(PURR), "repo:faux-org/demo");
-  assert.equal(formatScopeParam({ kind: "owner", owner: "faux-org" }), "user:faux-org");
-  assert.equal(formatScopeParam(GLOBAL), "all");
-
-  assert.deepEqual(parseScopeParam("repo:faux-org/demo"), PURR);
-  assert.deepEqual(
-    parseScopeParam("repo:Faux-org/Demo"),
-    PURR,
-    "GitHub names are case-insensitive",
-  );
-  assert.deepEqual(parseScopeParam("user:faux-org"), { kind: "owner", owner: "faux-org" });
-  // gh spells the owner filter `--owner`; accept both spellings of the param.
-  assert.deepEqual(parseScopeParam("owner:faux-org"), { kind: "owner", owner: "faux-org" });
-  assert.deepEqual(parseScopeParam("all"), GLOBAL);
-  assert.deepEqual(parseScopeParam(null), GLOBAL);
-
-  // A scope purr would refuse anywhere else must not become a gh argument: a
-  // bad chip degrades the search rather than failing the request.
-  assert.deepEqual(parseScopeParam("repo:../x/y"), GLOBAL);
-  assert.deepEqual(parseScopeParam("repo:-flag/repo"), GLOBAL);
-  assert.deepEqual(parseScopeParam("repo:only-one-half"), GLOBAL);
-  assert.deepEqual(parseScopeParam("user:.."), GLOBAL);
-  assert.deepEqual(parseScopeParam("nonsense"), GLOBAL);
+void test("a search is complete only when every server's is", () => {
+  const held = {
+    host: "github.com",
+    remote: { status: "local-complete", complete: true },
+  } as const;
+  const open = { host: "ghe.example.com", remote: { status: "ok" } } as const;
+  const late = { host: "ghe.example.com", remote: { status: "loading" } } as const;
+  assert.equal(isSearchComplete([held]), true);
+  assert.equal(isSearchComplete([held, { ...held, host: "ghe.example.com" }]), true);
+  assert.equal(isSearchComplete([held, open]), false);
+  assert.equal(isSearchComplete([held, late]), false);
+  assert.equal(isSearchComplete([]), false, "nobody was asked");
 });
 
 /* --------------------------------------------------------- createPrSearcher */
@@ -919,7 +905,7 @@ void test("an offline gh failure is reported as offline, not as a broken search"
   });
   const payload = await search({ query: "theme", scope: GLOBAL });
   assert.equal(payload.remote.status, "offline");
-  assert.equal(payload.remoteError, undefined, "offline is not an error banner");
+  assert.equal(payload.remote.message, undefined, "offline is not an error banner");
 });
 
 void test("an ordinary gh failure surfaces its stderr and retries after a grace period", async (t) => {
@@ -940,7 +926,6 @@ void test("an ordinary gh failure surfaces its stderr and retries after a grace 
   const failed = await search({ query: "theme", scope: GLOBAL });
   assert.equal(failed.remote.status, "error");
   assert.equal(failed.remote.message, "HTTP 422: Validation Failed");
-  assert.equal(failed.remoteError, "HTTP 422: Validation Failed", "the client's alert still works");
 
   await search({ query: "theme", scope: GLOBAL });
   assert.equal(calls, 1, "not retried on the very next keystroke");

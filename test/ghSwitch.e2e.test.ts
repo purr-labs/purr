@@ -204,7 +204,9 @@ void test("an identity switch mid-session, seen by a normal web GET: switches to
   const authBeforeNormalGet = sentAuthHeaders.length;
   const address = server.server.address();
   if (!address || typeof address === "string") throw new Error("no server address");
-  const userCardRes = await fetch(`http://127.0.0.1:${String(address.port)}/api/user/alice`);
+  const userCardRes = await fetch(
+    `http://127.0.0.1:${String(address.port)}/api/hosts/github.com/user/alice`,
+  );
   assert.equal(userCardRes.status, 200);
 
   const revB = account.revision();

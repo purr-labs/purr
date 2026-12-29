@@ -20,6 +20,7 @@ import {
   createInMemoryFingerprintStore,
   createInMemorySecretStore,
 } from "./helpers/accountFakes.ts";
+import { authIn, authOf, launchOf } from "./helpers/serverReads.ts";
 
 const DARWIN_COPY = keychainRefusalCopy("darwin");
 const OTHER_COPY = keychainRefusalCopy("linux");
@@ -106,47 +107,41 @@ void test("boot read refused for source 'app' does not retry until manual retry"
     keychainRetry: true,
   });
 
-  const bootRes = await fetch(`${base}/api/boot`);
-  assert.equal(bootRes.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const bootPayload = (await bootRes.json()) as Record<string, unknown>;
+  const bootPayload = authIn(await launchOf(base));
   assert.equal(bootPayload.state, "signed-out");
   assert.equal(bootPayload.reason, "keychain");
   assert.equal(bootPayload.error, DARWIN_COPY);
   assert.equal(bootPayload.keychainRetry, true);
   assert.equal("retryAfterMs" in bootPayload, false);
-  const bootRevision = typeof bootPayload.revision === "string" ? bootPayload.revision : "";
+  const bootRevision = bootPayload.revision;
   assert.notEqual(bootRevision, "");
 
-  // GET /api/auth and account.lease() at +31 s, +62 s, +120 s do NOT read the store again (reads stays 1)
+  // GET /api/hosts/<host> and account.lease() at +31 s, +62 s, +120 s do NOT read the store again (reads stays 1)
   await timer.advance(31_000);
-  const res31 = await fetch(`${base}/api/auth`);
-  assert.equal(res31.status, 200);
+  await authOf(base);
   await assert.rejects(account.lease(), SignedOutError);
   assert.equal(reads, 1);
 
   await timer.advance(31_000);
-  const res62 = await fetch(`${base}/api/auth`);
-  assert.equal(res62.status, 200);
+  await authOf(base);
   await assert.rejects(account.lease(), SignedOutError);
   assert.equal(reads, 1);
 
   await timer.advance(58_000);
-  const res120 = await fetch(`${base}/api/auth`);
-  assert.equal(res120.status, 200);
+  await authOf(base);
   await assert.rejects(account.lease(), SignedOutError);
   assert.equal(reads, 1);
 
   // A stale revision is rejected with 409
-  const staleRes = await fetch(`${base}/api/auth/keychain-retry`, {
+  const staleRes = await fetch(`${base}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": "stale-revision" },
   });
   assert.equal(staleRes.status, 409);
   assert.equal(reads, 1);
 
-  // A retry that fails again stays reason keychain and does not read again on later GET /api/auth
-  const failRetryRes = await fetch(`${base}/api/auth/keychain-retry`, {
+  // A retry that fails again stays reason keychain and does not read again on later GET /api/hosts/<host>
+  const failRetryRes = await fetch(`${base}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": bootRevision },
   });
@@ -164,12 +159,12 @@ void test("boot read refused for source 'app' does not retry until manual retry"
   assert.equal(failRetryPayload.revision, bootRevision);
 
   await timer.advance(60_000);
-  await fetch(`${base}/api/auth`);
+  await authOf(base);
   assert.equal(reads, 2);
 
-  // POST /api/auth/keychain-retry with the current revision reads once and signs in when the store now works
+  // POST /api/hosts/<host>/auth/keychain-retry with the current revision reads once and signs in when the store now works
   failRead = false;
-  const okRetryRes = await fetch(`${base}/api/auth/keychain-retry`, {
+  const okRetryRes = await fetch(`${base}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": failRetryRevision },
   });
@@ -187,7 +182,7 @@ void test("boot read refused for source 'app' does not retry until manual retry"
 
   // Subsequent calls do not read the store again
   await timer.advance(60_000);
-  await fetch(`${base}/api/auth`);
+  await authOf(base);
   assert.equal(reads, 3);
 });
 
@@ -234,20 +229,14 @@ void test("no stored entry stays signed out with no error and no retries", async
   assert.equal(reads, 1);
   assert.deepEqual(account.state(), { kind: "signed-out", reason: "none" });
 
-  const res1 = await fetch(`${base}/api/auth`);
-  assert.equal(res1.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const auth1 = (await res1.json()) as Record<string, unknown>;
+  const auth1 = await authOf(base);
   assert.equal(auth1.state, "signed-out");
   assert.equal(auth1.reason, "none");
   assert.equal("error" in auth1, false);
   assert.equal("retryAfterMs" in auth1, false);
 
   await timer.advance(31_000);
-  const res2 = await fetch(`${base}/api/auth`);
-  assert.equal(res2.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const auth2 = (await res2.json()) as Record<string, unknown>;
+  const auth2 = await authOf(base);
   assert.equal(reads, 1);
   assert.equal(auth2.state, "signed-out");
   assert.equal("error" in auth2, false);
@@ -311,10 +300,7 @@ void test("same boot-refusal test for source 'token'", async (t) => {
     keychainRetry: true,
   });
 
-  const bootRes = await fetch(`${base}/api/boot`);
-  assert.equal(bootRes.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const bootPayload = (await bootRes.json()) as Record<string, unknown>;
+  const bootPayload = authIn(await launchOf(base));
   assert.equal(bootPayload.state, "signed-out");
   assert.equal(bootPayload.reason, "keychain");
   assert.equal(bootPayload.error, DARWIN_COPY);
@@ -322,19 +308,19 @@ void test("same boot-refusal test for source 'token'", async (t) => {
   assert.equal("retryAfterMs" in bootPayload, false);
 
   await timer.advance(31_000);
-  await fetch(`${base}/api/auth`);
+  await authOf(base);
   await assert.rejects(account.lease(), SignedOutError);
   assert.equal(reads, 1);
 
   await timer.advance(31_000);
-  await fetch(`${base}/api/auth`);
+  await authOf(base);
   await assert.rejects(account.lease(), SignedOutError);
   assert.equal(reads, 1);
 
   failRead = false;
-  const tokenBootRevision = typeof bootPayload.revision === "string" ? bootPayload.revision : "";
+  const tokenBootRevision = bootPayload.revision;
   assert.notEqual(tokenBootRevision, "");
-  const retryRes = await fetch(`${base}/api/auth/keychain-retry`, {
+  const retryRes = await fetch(`${base}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": tokenBootRevision },
   });
@@ -384,7 +370,7 @@ void test("non-darwin platform copy", async () => {
   );
 });
 
-void test("denied save during rotation latches and is resolved by POST /api/auth/keychain-retry", async (t) => {
+void test("denied save during rotation latches and is resolved by POST /api/hosts/<host>/auth/keychain-retry", async (t) => {
   const tmp = tmpDir(t, "purr-save-retry-");
 
   const timer = createFakeTimerController(1_000_000);
@@ -485,9 +471,7 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
   assert.equal(keyReads, bootKeyReads + 1);
 
   // State has warning and keychainRetry
-  const authRes1 = await fetch(`${base}/api/auth`);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const authPayload1 = (await authRes1.json()) as Record<string, unknown>;
+  const authPayload1 = await authOf(base);
   assert.equal(authPayload1.state, "signed-in");
   assert.equal(authPayload1.keychainRetry, true);
   assert.ok(typeof authPayload1.warning === "string");
@@ -501,7 +485,7 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
   // A Try again that the keychain refuses too says so, keeping the revision
   const retryRevision = typeof authPayload1.revision === "string" ? authPayload1.revision : "";
   assert.notEqual(retryRevision, "");
-  const refusedRes = await fetch(`${base}/api/auth/keychain-retry`, {
+  const refusedRes = await fetch(`${base}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": retryRevision },
   });
@@ -513,9 +497,9 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
   assert.equal(refusedPayload.warning, UNSAVED_REFUSED_AGAIN_WARNING);
   assert.equal(refusedPayload.keychainRetry, true);
 
-  // Now POST /api/auth/keychain-retry saves it
+  // Now POST /api/hosts/<host>/auth/keychain-retry saves it
   failKeyRead = false;
-  const retryRes = await fetch(`${base}/api/auth/keychain-retry`, {
+  const retryRes = await fetch(`${base}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": retryRevision },
   });

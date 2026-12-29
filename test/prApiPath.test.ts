@@ -35,7 +35,7 @@ void test("parsePrApiPath rejects a non-PR path", () => {
   assert.equal(parsePrApiPath("/api/pr/open"), null);
   assert.equal(parsePrApiPath("/api/session"), null);
   assert.equal(parsePrApiPath(`/api/ui-state/pr/${segment}`), null);
-  assert.equal(parsePrApiPath("/api/auth"), null);
+  assert.equal(parsePrApiPath("/api/hosts/github.com/auth/token"), null);
 });
 
 void test("canonicalPrRef validates and lowercases, for the server's routing and the client's scoping", () => {

@@ -6,7 +6,6 @@ import { App } from "../App.tsx";
 import { queryClient } from "../queryClient.ts";
 import { launchKey, mergeBoxKey, recentPrsKey, reviewKey, sessionKey } from "../queries.ts";
 import { useUi } from "../store.ts";
-import { getAccountRevision } from "../lib/hostRevisions.ts";
 import { actingKey, installPrScope, type ActingAnswer } from "../queries/acting.ts";
 import {
   emptyReview,
@@ -17,7 +16,8 @@ import {
   resetUi,
   setSeededReview,
 } from "./fixtures.tsx";
-import { launchAnswer, opens } from "./hosts.ts";
+import { launchAnswer, opens, accountRevision } from "./hosts.ts";
+import { heldRecents } from "./lists.ts";
 
 const defaultSession = () =>
   makeSession({
@@ -43,7 +43,7 @@ const installSingleIdentityScope = (clients: readonly QueryClient[]): void => {
   const answer = {
     identityKey: null,
     login: null,
-    revision: getAccountRevision(),
+    revision: accountRevision(),
     notice: null,
     choices: [],
     previousRevision: null,
@@ -64,7 +64,7 @@ export const renderApp = (
   });
   installSingleIdentityScope([client, queryClient]);
   client.setQueryData(launchKey, launchAnswer(said));
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
 
   const session = isReviewPayload(sessionOrReview) ? defaultSession() : sessionOrReview;
   const review = isReviewPayload(sessionOrReview) ? sessionOrReview : emptyReview;

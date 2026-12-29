@@ -262,9 +262,9 @@ describe("the question about an unconfirmed account", () => {
 describe("one server's accounts moving", () => {
   it("reads the open PRs' details again whichever server it is", () => {
     seedHosts(dotcom(), ghe());
-    const before = identityQueryKey("prs", "all");
+    const before = identityQueryKey("all");
     seedHosts(dotcom(), ghe({ revision: "moved" }));
-    expect(identityQueryKey("prs", "all")).not.toEqual(before);
+    expect(identityQueryKey("all")).not.toEqual(before);
   });
 
   it("discards what was being read of that server alone", () => {

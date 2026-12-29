@@ -25,6 +25,7 @@ import { rangeViewQuery } from "./range.ts";
 import { marksQuery, useMarks } from "./marks.ts";
 import { prKey } from "./keys.ts";
 import { closeTab, openTab, useUi } from "../store.ts";
+import { TEST_HOST } from "../test/hosts.ts";
 
 let h: ProductionHarness;
 beforeEach(async () => {
@@ -179,7 +180,7 @@ it("a fresh demand after account reset does not accept a previous counter's answ
   for (let i = 0; i < 3; i++) need(fixtureRef, { kind: "session" }, "fresh");
   await h.advance(1_000);
   expect(calls).toBe(1);
-  await handleAccountRevisionChange();
+  await handleAccountRevisionChange(TEST_HOST);
   expect(getReviewDemand(fixtureRef)?.generation).toBe(4);
   await h.advance(1_000);
   expect(calls).toBe(2);

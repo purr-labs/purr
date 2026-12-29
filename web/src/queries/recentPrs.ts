@@ -1,17 +1,29 @@
-import { previousGithubData, useAccountRevision } from "./account.ts";
-import {
-  useQueryClient,
-  useQuery,
-  type DefaultError,
-  type UseQueryResult,
-} from "@tanstack/react-query";
-import type { RecentPrsPayload } from "@purr/api-types";
+import { useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
+import type { ListHost, ListsRecentPayload, RecentPr } from "@purr/api-types";
 import { api } from "../api.ts";
+import { answeredRetryMs, hostsRetryMs } from "../lib/useBrowseRefresh.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
+import {
+  readKeepingParts,
+  useHostsFingerprint,
+  usePreviousParts,
+  type HeldPage,
+  type StampedPage,
+} from "./hosts.ts";
 import { recentPrsKey } from "./keys.ts";
 
+/** What was opened before on every server, as the client holds it. */
+export interface RecentsList extends StampedPage<RecentPr> {
+  readonly hosts: readonly ListHost[];
+}
+
+const askRecents = async (): Promise<RecentsList> => {
+  const { prs, ...said } = await api<ListsRecentPayload>("/api/lists/recent");
+  return { rows: prs, ...said };
+};
+
 export const recentPrsQuery = (): QueryDef<
-  RecentPrsPayload,
+  HeldPage<RecentsList>,
   DefaultError,
   ReturnType<typeof recentPrsKey>
 > =>
@@ -22,15 +34,13 @@ export const recentPrsQuery = (): QueryDef<
     queryKey: recentPrsKey(),
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
-    queryFn: () => api<RecentPrsPayload>("/api/prs/recent"),
+    refetchInterval: (query) => answeredRetryMs(query, ({ hosts }) => hostsRetryMs(hosts)) ?? false,
+    queryFn: ({ queryKey }) => readKeepingParts(queryKey, askRecents, ({ hosts }) => hosts),
   });
 
-export const useRecentPrs = (): UseQueryResult<RecentPrsPayload> => {
-  const client = useQueryClient();
-  useAccountRevision();
+export const useRecentPrs = (): UseQueryResult<RecentsList> => {
+  useHostsFingerprint();
+  const standIn = usePreviousParts();
   const def = recentPrsQuery();
-  return useQuery({
-    ...def,
-    placeholderData: () => previousGithubData<RecentPrsPayload>(client, def.queryKey),
-  });
+  return useQuery({ ...def, placeholderData: () => standIn<RecentsList>(def.queryKey) });
 };

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { onlineManager } from "@tanstack/react-query";
 import { MAX_DIFF_BULK_PATHS } from "@purr/api-types";
-import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
+import { resetAccountRevisionForTests, setAccountRevision, TEST_HOST } from "../test/hosts.ts";
 import { queryClient } from "../queryClient.ts";
 import { fixtureRef, makeSession } from "../test/fixtures.tsx";
 import { diffBulkQuery, diffQuery, prefetchDiffs } from "./diff.ts";
@@ -259,7 +259,7 @@ it("a highlight batch does not show the old answer under a new snapshot's key or
   const defB = highlightQuery(fixtureRef, sideB.blob, sideB.rev, sideB.path);
   const pending = prefetchHighlights(fixtureRef, [sideA]);
   await setAccountRevision("acct-2");
-  await handleAccountRevisionChange();
+  await handleAccountRevisionChange(TEST_HOST);
   response.resolve(
     new Response(JSON.stringify({ sides: [{ blob: sideA.blob, language: null, lines: ["old"] }] })),
   );
@@ -409,7 +409,7 @@ it("an old-epoch bulk seed cannot remove or overwrite replacement data", async (
   );
   const def = diffQuery(fixtureRef, "A", "head", "f", 3, false);
   const pending = prefetchDiffs(fixtureRef, "A", "head", ["f"], 3, false);
-  nextEpoch();
+  nextEpoch(TEST_HOST);
   const replacement = {
     files: [],
     revs: { left: "replacement", right: "r" },

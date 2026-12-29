@@ -123,13 +123,13 @@ void test("GET /api/storage/clone: 404 clone_missing for an unknown repo, and no
   });
   const base = await startTestServer(t, { deepen, gh });
 
-  const missing = await fetch(`${base}/api/storage/clone/octo/never-opened`);
+  const missing = await fetch(`${base}/api/hosts/github.com/repos/octo/never-opened/clone`);
   assert.equal(missing.status, 404);
   assert.equal((await json<{ code: string }>(missing)).code, "clone_missing");
 
   // POST is the same verdict — Download now on a repo with no clone is not a
   // reason to clone one.
-  const posted = await fetch(`${base}/api/storage/clone/octo/never-opened/deepen`, {
+  const posted = await fetch(`${base}/api/hosts/github.com/repos/octo/never-opened/clone/deepen`, {
     method: "POST",
   });
   assert.equal(posted.status, 404);
@@ -137,10 +137,10 @@ void test("GET /api/storage/clone: 404 clone_missing for an unknown repo, and no
   // A leading `-` segment matches the path regex but is refused before it can
   // reach a path join (or, in any other route, git/gh argv, where it would
   // parse as a flag) — 400, not a 404 that would look like a missing clone.
-  const flagShaped = await fetch(`${base}/api/storage/clone/octo/-rf`);
+  const flagShaped = await fetch(`${base}/api/hosts/github.com/repos/octo/-rf/clone`);
   assert.equal(flagShaped.status, 400);
   // `..` never even reaches the route: `new URL` normalises the path away.
-  const traversal = await fetch(`${base}/api/storage/clone/octo/..`);
+  const traversal = await fetch(`${base}/api/hosts/github.com/repos/octo/../clone`);
   assert.equal(traversal.status, 404);
 
   assert.deepEqual(gh.requests(), [], "a clone poll must never spawn gh");
@@ -151,10 +151,12 @@ void test("without a Deepener the clone routes 503 deepen_disabled", async (t) =
   const gh = fakeGitHub(t, { defaultDeny: true });
   const base = await startTestServer(t, { gh });
 
-  const read = await fetch(`${base}/api/storage/clone/octo/anything`);
+  const read = await fetch(`${base}/api/hosts/github.com/repos/octo/anything/clone`);
   assert.equal(read.status, 503);
   assert.equal((await json<{ code: string }>(read)).code, "deepen_disabled");
-  const write = await fetch(`${base}/api/storage/clone/octo/anything/deepen`, { method: "POST" });
+  const write = await fetch(`${base}/api/hosts/github.com/repos/octo/anything/clone/deepen`, {
+    method: "POST",
+  });
   assert.equal(write.status, 503);
   assert.equal((await json<{ code: string }>(write)).code, "deepen_disabled");
   assert.deepEqual(gh.requests(), []);
@@ -181,7 +183,7 @@ void test("GET /api/storage/clone reports a real shallow clone, and POST starts 
     github: gh.github,
   });
   const base = await startTestServer(t, { deepen, gh });
-  const path = `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`;
+  const path = `${base}/api/hosts/github.com/repos/${fixture.owner}/${fixture.repo}/clone`;
 
   const before = await json<ClonePayload>(await fetch(path));
   assert.equal(before.state, "shallow");
@@ -257,13 +259,17 @@ void test("GET /api/storage reflects a download the instant it starts, whatever 
   // The read that FILLS the cache, a full TTL before anything happens.
   assert.equal((await rowOf())?.history, "shallow");
 
-  const started = await fetch(`${base}/api/storage/clone/${repo}/deepen`, { method: "POST" });
+  const started = await fetch(`${base}/api/hosts/github.com/repos/${repo}/clone/deepen`, {
+    method: "POST",
+  });
   assert.equal(started.status, 200, await started.text());
   // Immediately after — well inside the inventory's 60 s TTL.
   assert.equal((await rowOf())?.history, "deepening", "the row must not lag the job");
 
   // And the same on the way back: a Stop is visible at once too.
-  const stopped = await fetch(`${base}/api/storage/clone/${repo}/cancel`, { method: "POST" });
+  const stopped = await fetch(`${base}/api/hosts/github.com/repos/${repo}/clone/cancel`, {
+    method: "POST",
+  });
   assert.equal(stopped.status, 200, await stopped.text());
   assert.equal((await rowOf())?.history, "shallow");
 });
@@ -312,7 +318,9 @@ void test("launchWeb's downloads describe their own server's clones; any other i
   );
 
   // Only the downloads know that one runs, or has failed since.
-  const started = await fetch(`${base}/api/storage/clone/octo/smoke/deepen`, { method: "POST" });
+  const started = await fetch(`${base}/api/hosts/github.com/repos/octo/smoke/clone/deepen`, {
+    method: "POST",
+  });
   assert.equal(started.status, 200, await started.text());
   // They remember what they read of a clone for a moment, and a look at it does not.
   rmSync(join(other, "shallow"));
@@ -357,7 +365,7 @@ const launchedOverSlowFetch = async (
     web.stopBackground();
     web.server.close();
   });
-  const route = `${web.address}/api/storage/clone/octo/smoke/deepen`;
+  const route = `${web.address}/api/hosts/github.com/repos/octo/smoke/clone/deepen`;
   assert.equal((await fetch(route, { method: "POST" })).status, 200);
   const child = await fetching.promise;
   t.after(() => child.kill("SIGKILL"));
@@ -564,7 +572,7 @@ void test("a symlinked cache slot is refused by both clone verbs — purr never 
     github: gh.github,
   });
   const base = await startTestServer(t, { deepen, gh });
-  const path = `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`;
+  const path = `${base}/api/hosts/github.com/repos/${fixture.owner}/${fixture.repo}/clone`;
 
   for (const [label, response] of [
     ["read", await fetch(path)],
@@ -624,7 +632,7 @@ void test("a cache slot that is a git WORKTREE of the user's repo is refused too
     github: gh.github,
   });
   const base = await startTestServer(t, { deepen, gh });
-  const path = `${base}/api/storage/clone/${owner}/${repo}`;
+  const path = `${base}/api/hosts/github.com/repos/${owner}/${repo}/clone`;
   for (const [label, response] of [
     ["read", await fetch(path)],
     ["deepen", await fetch(`${path}/deepen`, { method: "POST" })],
@@ -649,11 +657,11 @@ void test("a repository's routes look for its clone where an open makes it, not 
     github: gh.github,
   });
   const base = await startTestServer(t, { deepen, gh });
-  const clone = `${base}/api/storage/clone/corp/tools`;
+  const clone = `${base}/api/hosts/github.com/repos/corp/tools/clone`;
   const missing = await fetch(clone);
   assert.equal(missing.status, 404);
   assert.equal((await json<{ code: string }>(missing)).code, "clone_missing");
-  const read = `${base}/api/repos/corp/tools/definition`;
+  const read = `${base}/api/hosts/github.com/repos/corp/tools/definition`;
   const none = await fetch(read);
   assert.equal(none.status, 404);
   assert.match(await none.text(), /no clone found for corp\/tools/);
@@ -698,7 +706,7 @@ void test("POST …/cancel stops a running download and leaves it resumable", as
   });
   t.after(() => deepen.stopAll());
   const base = await startTestServer(t, { deepen, gh });
-  const path = `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`;
+  const path = `${base}/api/hosts/github.com/repos/${fixture.owner}/${fixture.repo}/clone`;
 
   const started = await json<ClonePayload>(await fetch(`${path}/deepen`, { method: "POST" }));
   assert.equal(started.state, "deepening");

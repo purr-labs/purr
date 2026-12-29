@@ -184,7 +184,7 @@ void test("a repository's reads are served from a clone whose origin has its oth
   const readAs = async (dir: string, origin: string | null): Promise<number> => {
     if (origin === null) execFileSync("git", ["-C", dir, "remote", "remove", "origin"]);
     else execFileSync("git", ["-C", dir, "config", "remote.origin.url", origin]);
-    return (await fetch(`${s.base}/api/repos/octo/before/commits/${oid}`)).status;
+    return (await fetch(`${s.base}/api/hosts/github.com/repos/octo/before/commits/${oid}`)).status;
   };
   const origins = ["https://github.com/octo/after.git", "git@github.com:octo/after.git", null];
 

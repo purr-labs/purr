@@ -27,6 +27,53 @@ const statusRecipe = cva({
   },
 });
 
+/** The time now, by the second while there is a `resetAt` to count down to. */
+const useCountdownNow = (resetAt: string | undefined): number => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (resetAt === undefined) return undefined;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [resetAt]);
+  return nowMs;
+};
+
+const isLimited = ({ status }: RemoteSearchState): boolean =>
+  status === "rate-limited" || status === "budget";
+
+/**
+ * What became of one server's part of the finder's lists, when purr has several. `hasOthers`:
+ * only the other servers' pull requests are shown.
+ */
+export const HostSearchStatus = ({
+  host,
+  remote,
+  hasOthers,
+}: {
+  host: string;
+  remote: RemoteSearchState;
+  hasOthers: boolean;
+}): ReactNode => {
+  const limited = isLimited(remote);
+  const nowMs = useCountdownNow(limited ? remote.resetAt : undefined);
+  const seconds = limited ? secondsUntil(remote.resetAt, nowMs) : null;
+  const what = limited
+    ? `: search ${remote.status === "budget" ? "paused to save rate budget" : "rate-limited"}`
+    : remote.status === "offline"
+      ? " could not be reached"
+      : remote.code === "signed-out"
+        ? " is signed out"
+        : `: ${remote.message ?? "could not search its pull requests"}`;
+  return (
+    <div className={statusRecipe({ tone: "warn" })} role="status">
+      {host}
+      {what}
+      {seconds === null ? "" : `, retry in ${seconds}s`} — showing{" "}
+      {hasOthers ? "the other servers' pull requests." : "what purr knows locally."}
+    </div>
+  );
+};
+
 /**
  * Shared degraded-mode status line for remote text searches in the PR finder
  * (`variant="finder"`) and the PR dashboard's filter box (`variant="browse"`),
@@ -39,13 +86,8 @@ export const RemoteSearchStatus = ({
   remote: RemoteSearchState;
   variant?: "finder" | "browse";
 }): ReactNode => {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const limited = remote.status === "rate-limited" || remote.status === "budget";
-  useEffect(() => {
-    if (!limited || remote.resetAt === undefined) return undefined;
-    const timer = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [limited, remote.resetAt]);
+  const limited = isLimited(remote);
+  const nowMs = useCountdownNow(limited ? remote.resetAt : undefined);
 
   if (variant === "browse") {
     const seconds = limited ? secondsUntil(remote.resetAt, nowMs) : null;

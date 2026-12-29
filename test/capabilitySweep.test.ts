@@ -26,6 +26,14 @@ import { openEvents } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import {
+  activityOf,
+  authOf,
+  browseOf,
+  identitiesOf,
+  recentsOf,
+  searchOf,
+} from "./helpers/serverReads.ts";
 
 /** The swept PR's locator, and its PR-scoped route. */
 const SMOKE_1 = builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 });
@@ -736,9 +744,8 @@ const sweep = async (
   const read = async (route: string, url: string, init?: RequestInit): Promise<void> => {
     answers[route] = await jsonOf(await fetch(url, init), route);
   };
-  const keys = encodeURIComponent(SMOKE_1);
 
-  await read("auth", `${origin}/api/auth`);
+  answers.auth = await authOf(origin);
   // The restored session, then its review read (served from the saved copy, then refreshed).
   await read("session (restored)", `${pr}/session`);
   await read("review", `${pr}/review`);
@@ -752,11 +759,11 @@ const sweep = async (
   await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
   await settle();
   await gh.idle();
-  await read("activity", `${origin}/api/activity?prs=${keys}`);
-  await read("identity", `${origin}/api/prs/identity?prs=${keys}`);
-  await read("browse", `${origin}/api/prs/browse`);
-  await read("search", `${origin}/api/prs/search?q=smoke`);
-  await read("recent", `${origin}/api/prs/recent`);
+  answers.activity = await activityOf(origin, [SMOKE_1]);
+  answers.identity = (await identitiesOf(origin, [SMOKE_1])).titles;
+  answers.browse = await browseOf(origin);
+  answers.search = await searchOf(origin, "smoke");
+  answers.recent = await recentsOf(origin);
   // Annotations: a route the provider may not have (404 there), so its answer is kept only
   // where it is served.
   const annotations = await fetch(`${pr}/annotations?scope=head`);
@@ -873,8 +880,8 @@ void test(
       { isDraft?: boolean; readyToMerge?: boolean }
     >;
     assert.deepEqual([activity[SMOKE_1]?.isDraft, activity[SMOKE_1]?.readyToMerge], [false, true]);
-    const identity = answers.identity as { identities: Record<string, { isDraft?: boolean }> };
-    assert.equal(identity.identities[SMOKE_1]?.isDraft, false);
+    const identity = answers.identity as Record<string, { isDraft?: boolean }>;
+    assert.equal(identity[SMOKE_1]?.isDraft, false);
   },
 );
 
@@ -894,11 +901,12 @@ void test(
     // layer's queue entry keeps the stack from being rebased.
     assert.deepEqual(box.stack?.blockedBy, []);
     assert.notEqual(box.stackRebase, null);
-    const identity = answers.identity as {
-      identities: Record<string, { stack?: { layers?: { isDraft?: boolean }[] } }>;
-    };
+    const identity = answers.identity as Record<
+      string,
+      { stack?: { layers?: { isDraft?: boolean }[] } }
+    >;
     assert.deepEqual(
-      identity.identities[SMOKE_1]?.stack?.layers?.map((layer) => layer.isDraft),
+      identity[SMOKE_1]?.stack?.layers?.map((layer) => layer.isDraft),
       [false, false, false, false],
     );
   },

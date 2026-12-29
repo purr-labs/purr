@@ -1,4 +1,4 @@
-// End-to-end coverage for `GET /api/activity`, the tab indicator's
+// End-to-end coverage for `GET /api/lists/activity`, the tab indicator's
 // aggregated feed — run against the REAL server (startServer) with a
 // recording fake `gh`, same pattern as checksRoute.test.ts: open two PRs
 // (each session-build tracks it, same as any PR-scoped route), poll one of
@@ -29,11 +29,11 @@ import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import type { PrActivityPayload } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { prApiPath } from "@purr/api-types";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import { MAX_PR_NUMBER } from "../src/providers/github/prKeys.ts";
+import { activityOf, askActivity } from "./helpers/serverReads.ts";
 
 /** A PR's API path, named by its locator on the fake GitHub's host. */
 const prRoute = (owner: string, repo: string, number: number): string =>
@@ -161,7 +161,7 @@ const withServer = async (
   await run(`http://127.0.0.1:${address.port}`, gh, headOids);
 };
 
-void test("GET /api/activity aggregates two tracked PRs and ignores a never-tracked key", async (t) => {
+void test("GET /api/lists/activity aggregates two tracked PRs and ignores a never-tracked key", async (t) => {
   await withServer(t, async (base, gh, headOids) => {
     const queueNext = makeQueueNext(gh);
     // Opening each PR's session is what starts tracking it — the same
@@ -182,11 +182,7 @@ void test("GET /api/activity aggregates two tracked PRs and ignores a never-trac
     queueNext(prJson(2, headOids[2]!, "2026-01-01T00:00:00Z"));
     assert.equal((await fetch(`${base}${prRoute("octo", "smoke", 2)}/session`)).status, 200);
 
-    const activity = await fetch(
-      `${base}/api/activity?prs=${encodeURIComponent([smoke(1), smoke(2), smoke(99)].join(","))}`,
-    );
-    assert.equal(activity.status, 200);
-    const body = await json<Record<string, PrActivityPayload>>(activity);
+    const body = await activityOf(base, [smoke(1), smoke(2), smoke(99)]);
     assert.equal(Object.keys(body).length, 3);
     assert.equal(body[smoke(1)]?.headOid, headOids[1]);
     assert.equal(body[smoke(2)]?.headOid, headOids[2]);
@@ -202,65 +198,59 @@ void test("GET /api/activity aggregates two tracked PRs and ignores a never-trac
   });
 });
 
-void test("GET /api/activity answers the largest locatable number with an empty entry, and 400s past it", async (t) => {
+void test("GET /api/lists/activity answers the largest locatable number with an empty entry, and 400s past it", async (t) => {
   // The route parser and the PR keys built from the ref afterwards (the poller's `noteOpen`, the
   // answer) agree on what a locator can name: the largest number answers, one past it is refused
   // by the parser rather than accepted and then dropped.
   await withServer(t, async (base) => {
     const key = smoke(MAX_PR_NUMBER);
-    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(key)}`);
-    assert.equal(activity.status, 200);
-    const body = await json<Record<string, PrActivityPayload>>(activity);
+    const body = await activityOf(base, [key]);
     assert.deepEqual(Object.keys(body), [key]);
     assert.equal(body[key]?.headOid, "");
 
     const past = `github:github.com:octo/smoke#${MAX_PR_NUMBER + 1}`;
-    const refused = await fetch(`${base}/api/activity?prs=${encodeURIComponent(past)}`);
+    const refused = await askActivity(base, [past]);
     assert.equal(refused.status, 400);
   });
 });
 
-void test("GET /api/activity 400s on a malformed key", async (t) => {
+void test("GET /api/lists/activity 400s on a malformed key", async (t) => {
   await withServer(t, async (base) => {
-    const activity = await fetch(
-      `${base}/api/activity?prs=${encodeURIComponent("not-a-valid-key")}`,
-    );
+    const activity = await askActivity(base, ["not-a-valid-key"]);
     assert.equal(activity.status, 400);
   });
 });
 
-void test("GET /api/activity 400s on a PR spelled as text: prs takes locators only", async (t) => {
+void test("GET /api/lists/activity 400s on a PR spelled as text: prs takes locators only", async (t) => {
   await withServer(t, async (base) => {
     for (const text of ["octo/smoke#1", "https://github.com/octo/smoke/pull/1"]) {
-      const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(text)}`);
+      const activity = await askActivity(base, [text]);
       assert.equal(activity.status, 400, text);
     }
   });
 });
 
-void test("GET /api/activity with no prs param returns an empty object", async (t) => {
+void test("GET /api/lists/activity with no prs param returns nothing", async (t) => {
   await withServer(t, async (base) => {
-    const activity = await fetch(`${base}/api/activity`);
+    const activity = await fetch(`${base}/api/lists/activity`);
     assert.equal(activity.status, 200);
-    assert.deepEqual(await json(activity), {});
+    assert.deepEqual(await json(activity), { activity: [], hosts: [], stamps: [] });
   });
 });
 
-void test("GET /api/activity rejects a cross-origin request", async (t) => {
+void test("GET /api/lists/activity rejects a cross-origin request", async (t) => {
   await withServer(t, async (base) => {
-    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(smoke(1))}`, {
+    const activity = await fetch(`${base}/api/lists/activity?prs=${encodeURIComponent(smoke(1))}`, {
       headers: { origin: "https://evil.example" },
     });
     assert.equal(activity.status, 403);
   });
 });
 
-void test("GET /api/activity handles 50 distinct (never-tracked) keys in one request", async (t) => {
+void test("GET /api/lists/activity handles 50 distinct (never-tracked) keys in one request", async (t) => {
   await withServer(t, async (base) => {
     const keys = Array.from({ length: 50 }, (_, i) => smoke(i + 100));
-    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(keys.join(","))}`);
-    assert.equal(activity.status, 200);
-    const body = await json<Record<string, PrActivityPayload>>(activity);
+    const body = await activityOf(base, keys);
     assert.equal(Object.keys(body).length, 50);
     for (const key of keys) {
       assert.deepEqual(body[key], {
@@ -274,31 +264,27 @@ void test("GET /api/activity handles 50 distinct (never-tracked) keys in one req
   });
 });
 
-void test("GET /api/activity caps at 64 distinct keys, silently dropping the rest", async (t) => {
+void test("GET /api/lists/activity caps at 64 distinct keys, silently dropping the rest", async (t) => {
   await withServer(t, async (base) => {
     const keys = Array.from({ length: 70 }, (_, i) => smoke(i + 200));
-    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(keys.join(","))}`);
-    assert.equal(activity.status, 200);
-    const body = await json<Record<string, PrActivityPayload>>(activity);
+    const body = await activityOf(base, keys);
     assert.equal(Object.keys(body).length, 64, "70 requested keys, capped to 64");
   });
 });
 
-void test("GET /api/activity dedupes a repeated key — one entry, and it counts once toward the cap", async (t) => {
+void test("GET /api/lists/activity dedupes a repeated key — one entry, and it counts once toward the cap", async (t) => {
   await withServer(t, async (base, gh, headOids) => {
     const queueNext = makeQueueNext(gh);
     queueNext(prJson(1, headOids[1]!, "2026-01-01T00:00:00Z"));
     assert.equal((await fetch(`${base}${prRoute("octo", "smoke", 1)}/session`)).status, 200);
 
     const repeated = Array.from({ length: 5 }, () => smoke(1)).join(",");
-    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(repeated)}`);
-    assert.equal(activity.status, 200);
-    const body = await json<Record<string, PrActivityPayload>>(activity);
+    const body = await activityOf(base, [repeated]);
     assert.deepEqual(Object.keys(body), [smoke(1)]);
   });
 });
 
-void test("GET /api/activity's touch reaches the SAME live poller a scheduled tick uses, end-to-end through HTTP", async (t) => {
+void test("GET /api/lists/activity's touch reaches the SAME live poller a scheduled tick uses, end-to-end through HTTP", async (t) => {
   const root = tmpDir(t, "purr-activity-hot-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
@@ -313,7 +299,7 @@ void test("GET /api/activity's touch reaches the SAME live poller a scheduled ti
   // level (poller.test.ts's "activity() for an already-tracked ref keeps it
   // hot"); this test's job is narrower and HTTP-specific: prove the ROUTE
   // actually reaches the SAME live poller a scheduled tick uses, and that
-  // GET /api/activity alone (no other PR-scoped route ever touches this PR
+  // GET /api/lists/activity alone (no other PR-scoped route ever touches this PR
   // again) doesn't disconnect it from that ticking.
   process.env.PURR_POLL_INTERVAL_MS = "80";
   resetConnectivity();
@@ -342,15 +328,13 @@ void test("GET /api/activity's touch reaches the SAME live poller a scheduled ti
   assert.equal((await fetch(`${base}${prRoute("octo", "smoke", 1)}/session`)).status, 200);
 
   // A run of canned responses all reporting a NEW head, so a landed tick is
-  // individually observable via GET /api/activity's own headOid.
+  // individually observable via GET /api/lists/activity's own headOid.
   const NEW_HEAD = "f".repeat(40);
   gh.respond(...Array.from({ length: 30 }, () => prJson(1, NEW_HEAD, "2026-01-01T00:05:00Z")));
 
   let sawNewHead = false;
   for (let i = 0; i < 25 && !sawNewHead; i++) {
-    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(smoke(1))}`);
-    assert.equal(activity.status, 200);
-    const body = await json<Record<string, PrActivityPayload>>(activity);
+    const body = await activityOf(base, [smoke(1)]);
     if (body[smoke(1)]?.headOid === NEW_HEAD) {
       sawNewHead = true;
     } else {
@@ -359,6 +343,6 @@ void test("GET /api/activity's touch reaches the SAME live poller a scheduled ti
   }
   assert.ok(
     sawNewHead,
-    "a scheduled poll tick landed a new head while GET /api/activity was the only thing ever touching this PR — the route's touch keeps the SAME live poller ticking, end to end",
+    "a scheduled poll tick landed a new head while GET /api/lists/activity was the only thing ever touching this PR — the route's touch keeps the SAME live poller ticking, end to end",
   );
 });

@@ -24,6 +24,7 @@ import { elsewhere, onSnapshotChanged } from "./snapshot.ts";
 import { cachedSession, nextEpoch } from "../queries.ts";
 import { scopeResolutionOf } from "../lib/scope.ts";
 import { createProductionHarness, singleIdentityActing } from "../test/productionHarness.tsx";
+import { TEST_HOST } from "../test/hosts.ts";
 
 const fixtureRef: PrRefPayload = testRef(42);
 
@@ -32,7 +33,7 @@ const wrapper = ({ children }: { children: ReactNode }) =>
 
 describe("session query definition and lifecycle adoption", () => {
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.clear();
     resetUi({ pr: fixtureRef, scope: "head" });
     vi.restoreAllMocks();
@@ -154,7 +155,7 @@ describe("session query definition and lifecycle adoption", () => {
     );
     try {
       await refreshPr(fixtureRef, false, { quiet: true });
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: identityPrefix });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: identityPrefix() });
     } finally {
       invalidateSpy.mockRestore();
     }

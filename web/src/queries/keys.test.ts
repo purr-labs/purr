@@ -21,7 +21,7 @@ import { checksQuery } from "./checks.ts";
 import { sessionQuery } from "./session.ts";
 import { diffBulkQuery, diffQuery, prefetchDiffs } from "./diff.ts";
 import { marksQuery } from "./marks.ts";
-import { hostsFingerprint } from "../lib/hostRevisions.ts";
+import { accountsFingerprint, hostsFingerprint } from "../lib/hostRevisions.ts";
 import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
 import { actingKey, adoptActing, installPrScope } from "./acting.ts";
 import { blobLinesQuery } from "./lines.ts";
@@ -30,7 +30,6 @@ import { refreshMovedScope } from "../lib/viewReaction.ts";
 import { MoveComparison } from "../components/MoveComparison.tsx";
 import {
   activityKey,
-  activityPrefix,
   blobKey,
   blobLinesKey,
   blobLinesPrefix,
@@ -83,6 +82,7 @@ import {
   historyPrefix,
   identityPrefix,
   identityQueryKey,
+  referencesKey,
   isArea,
   type KeyArea,
   keyActivityPrs,
@@ -383,10 +383,18 @@ describe("Contract 1 hierarchical query key shapes", () => {
     expect(rangeViewsKey(pr)).toEqual(["pr", "L42", "range"]);
     expect(rangePrefix(pr)).toEqual(["pr", "L42", "range"]);
     expect(rangePrefix(pr, "snap-1")).toEqual(["pr", "L42", "range", "snap-1"]);
-    expect(activityKey([pr])).toEqual(["global", "activity", "L42", "account"]);
-    expect(activityPrefix).toEqual(["global", "activity"]);
-    expect(identityQueryKey("prs", "L42")).toEqual(["global", "identity", "prs", "L42", "account"]);
-    expect(identityPrefix).toEqual(["global", "identity"]);
+    const fingerprint = hostsFingerprint();
+    expect(activityKey([pr])).toEqual(["hosts", fingerprint, "activity", "L42"]);
+    expect(identityQueryKey("L42")).toEqual(["hosts", fingerprint, "identity", "prs", "L42"]);
+    expect(referencesKey("github.com", "o/r#1")).toEqual([
+      "hosts",
+      fingerprint,
+      "identity",
+      "refs",
+      "github.com",
+      "o/r#1",
+    ]);
+    expect(identityPrefix()).toEqual(["hosts", fingerprint, "identity"]);
     expect(heldHostsKey).toEqual(["global", "hosts"]);
     expect(diffKey(pr, "snap-1", "head", "file.ts", 3, true)).toEqual([
       "pr",
@@ -668,15 +676,9 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "user-profile",
     ]);
     expect(hostsKey("recent-prs")).toEqual(["hosts", hostsFingerprint(), "recent-prs"]);
-    expect(recentPrsKey()).toEqual(["global", "recent-prs", "account"]);
-    expect(prSearchKey("head", "query")).toEqual([
-      "global",
-      "pr-search",
-      "head",
-      "query",
-      "account",
-    ]);
-    expect(prSearchPrefix).toEqual(["global", "pr-search"]);
+    expect(recentPrsKey()).toEqual(hostsKey("recent-prs"));
+    expect(prSearchKey("head", "query")).toEqual(hostsKey("pr-search", "head", "query"));
+    expect(prSearchPrefix()).toEqual(hostsKey("pr-search"));
     expect(
       searchKey(pr, "snap-1", {
         query: plainQuery("foo"),
@@ -832,7 +834,8 @@ describe("Contract 1 hierarchical query key shapes", () => {
         unresolvedThreads: false,
       }),
     ).toEqual([
-      "global",
+      "hosts",
+      accountsFingerprint(),
       "browse",
       "author",
       "author",
@@ -840,9 +843,8 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "updated-desc",
       true,
       false,
-      "account",
     ]);
-    expect(browsePrefix).toEqual(["global", "browse"]);
+    expect(browsePrefix()).toEqual(["hosts", accountsFingerprint(), "browse"]);
     expect(storageKey).toEqual(["global", "storage"]);
     expect(highlightKey(pr, "b1", "r1", "p1")).toEqual([
       "global",
@@ -939,7 +941,7 @@ describe("key matchers", () => {
     expect(keyArea(dependencyChangesKey(pr, "snap-1", "head"))).toBe("dependency-changes");
     expect(keyArea(rangeViewKey(pr, "snap-1", "head", "shown"))).toBe("range");
     expect(keyArea(activityKey([pr]))).toBe("activity");
-    expect(keyArea(identityQueryKey("prs", "L42"))).toBe("identity");
+    expect(keyArea(identityQueryKey("L42"))).toBe("identity");
     expect(keyArea(diffKey(pr, "snap-1", "head", "p.ts", 3, true))).toBe("diff");
     expect(keyArea(movesKey(pr, "snap-1", "head"))).toBe("moves");
     expect(keyWhitespace(movesKey(pr, "snap-1", "head", "hidden"))).toBe("hidden");
@@ -1283,22 +1285,15 @@ describe("matchers table test across all keys.ts exports", () => {
       expectedScope: null,
     },
     {
-      name: "activityPrefix",
-      key: activityPrefix,
-      expectedArea: "activity",
-      expectedPr: null,
-      expectedScope: null,
-    },
-    {
       name: "identityQueryKey",
-      key: identityQueryKey("prs", "1"),
+      key: identityQueryKey("1"),
       expectedArea: "identity",
       expectedPr: null,
       expectedScope: null,
     },
     {
       name: "identityPrefix",
-      key: identityPrefix,
+      key: identityPrefix(),
       expectedArea: "identity",
       expectedPr: null,
       expectedScope: null,
@@ -1710,7 +1705,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "prSearchPrefix",
-      key: prSearchPrefix,
+      key: prSearchPrefix(),
       expectedArea: "pr-search",
       expectedPr: null,
       expectedScope: null,
@@ -1731,7 +1726,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "browsePrefix",
-      key: browsePrefix,
+      key: browsePrefix(),
       expectedArea: "browse",
       expectedPr: null,
       expectedScope: null,
@@ -2375,24 +2370,8 @@ describe("every accessor output starts with its hierarchy root", () => {
   );
 
   const globalScopedKeys: readonly (readonly unknown[])[] = [
-    activityKey([pr]),
-    activityPrefix,
-    identityQueryKey("prs", "1"),
-    identityPrefix,
     heldHostsKey,
     launchKey,
-    recentPrsKey(),
-    prSearchKey("s", "q"),
-    prSearchPrefix,
-    browseKey({
-      scope: "a",
-      filter: "author",
-      state: "open",
-      sort: "updated-desc",
-      recentlyClosed: false,
-      unresolvedThreads: false,
-    }),
-    browsePrefix,
     storageKey,
     storagePrefix,
     highlightKey(pr, "b", "r", "p"),
@@ -2409,6 +2388,18 @@ describe("every accessor output starts with its hierarchy root", () => {
       expect(key[0]).toBe("global");
     },
   );
+
+  it("the keys of a list over every server start with 'hosts'", () => {
+    const list = browseKey({
+      scope: "a",
+      filter: "author",
+      state: "open",
+      sort: "updated-desc",
+      recentlyClosed: false,
+      unresolvedThreads: false,
+    });
+    expect([list[0], browsePrefix()[0]]).toEqual(["hosts", "hosts"]);
+  });
 });
 
 const checkRoundTrip = (
@@ -2891,7 +2882,7 @@ describe("every decoder round-trips every accessor output", () => {
     },
     {
       name: "identityQueryKey",
-      key: identityQueryKey("prs", "L42"),
+      key: identityQueryKey("L42"),
       expected: { family: "identity", prKey: null, scope: null, snapshotId: null },
     },
     {
@@ -3284,7 +3275,7 @@ describe("pr-prefix invalidation reaches all areas of the target PR and nothing 
       storageKey,
       recentPrsKey(),
       activityKey([pr1, pr2]),
-      identityQueryKey("prs", "L1"),
+      identityQueryKey("L1"),
       browseKey({
         scope: "head",
         filter: "author",
@@ -3803,13 +3794,13 @@ describe("account segments follow the PR's identity", () => {
     }
   });
 
-  it("global keys carry the global revision", async () => {
+  it("the lists over every server carry every account's revision", async () => {
     const uninstall = installPrScope();
     try {
       await setAccountRevision("rev-global");
       queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, work));
       for (const key of [usageKey(), recentPrsKey(), activityKey([fixtureRef])])
-        expect(key.at(-1)).toBe("account:rev-global");
+        expect(key.slice(0, 2)).toEqual(["hosts", expect.stringContaining("rev-global")]);
       // The "no PR" keys too.
       expect(sessionDisabledKey().at(-1)).toBe("account:rev-global");
     } finally {

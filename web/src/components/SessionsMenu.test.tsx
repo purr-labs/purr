@@ -23,6 +23,7 @@ import { markSeen, upsertTabIdentity, useUi } from "../store.ts";
 import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
 import { SessionsMenu } from "./SessionsMenu.tsx";
 import { iconText } from "../test/iconText.ts";
+import { heldActivity } from "../test/lists.ts";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const sessionsSrc = readFileSync(join(currentDir, "SessionsMenu.tsx"), "utf-8");
@@ -87,7 +88,7 @@ const renderMenu = (
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   }),
 ) => {
-  client.setQueryData(activityKey(tabs), activity);
+  client.setQueryData(activityKey(tabs), heldActivity(activity));
   const active = useUi.getState().pr;
   if (active) client.setQueryData(sessionKey(active), makeSession({ viewerLogin }));
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (

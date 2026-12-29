@@ -1,7 +1,7 @@
 // One identity sees no list or court change (PR 5, Task A1; spec §12). Recorded on the base
 // (`feat/identity-followups-poller`, `c52c37ca`) before the "you" set and the merged browse
 // exist, and run unchanged by every later task. With one identity the client reads only
-// server data (`BrowsePayload.sources`, `BrowsePrRow.as`/`via`, `AuthPayload.you`), so none of
+// server data (`ListsBrowsePayload.sources`, `BrowsePrRow.as`/`via`, `AuthPayload.you`), so none of
 // it is present and:
 //   - the browse table has today's columns, no identity group and no identity tag;
 //   - the browse query key and request are today's;
@@ -15,16 +15,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import {
-  mergeSearchPrs,
-  type BrowsePayload,
-  type BrowsePrRow,
-  type PrRefPayload,
-} from "@purr/api-types";
+import { mergeSearchPrs, type BrowsePrRow, type PrRefPayload } from "@purr/api-types";
 
 import { activityKey, launchKey, recentPrsKey } from "./queries.ts";
 import { browsePrsQuery } from "./queries/browsePrs.ts";
 import { browseKey } from "./queries/keys.ts";
+import { accountsFingerprint } from "./lib/hostRevisions.ts";
 import { dotKind } from "./lib/activity.ts";
 import { browseColumns } from "./lib/browseColumns.ts";
 import { deriveCourt } from "./lib/court.ts";
@@ -40,6 +36,7 @@ import {
   stubResizeObserver,
 } from "./test/fixtures.tsx";
 import { launchAnswer, makeAuth, seedAuth } from "./test/hosts.ts";
+import { listsFetch, heldRecents, heldActivity, type FoundRows } from "./test/lists.ts";
 
 const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   locator: `L${overrides.number ?? 1}`,
@@ -68,24 +65,25 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   ...overrides,
 });
 
-const okPayload = (rows: BrowsePrRow[], total = rows.length): BrowsePayload => ({
+const okPayload = (rows: BrowsePrRow[], total = rows.length): FoundRows => ({
   rows,
   total,
-  viewer: "octo",
   remote: { status: "ok" },
 });
 
 /** Answers every browse request (recording its URL) with `answer(url)`. */
-const stubBrowse = (answer: (url: URL) => BrowsePayload): { urls: string[] } => {
+const stubBrowse = (answer: (url: URL) => FoundRows): { urls: string[] } => {
   const urls: string[] = [];
   vi.stubGlobal(
     "fetch",
-    vi.fn((path: string) => {
-      const url = new URL(path, "http://localhost");
-      if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-      urls.push(path);
-      return Promise.resolve(new Response(JSON.stringify(answer(url))));
-    }),
+    vi.fn(
+      listsFetch((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+        urls.push(path);
+        return Promise.resolve(new Response(JSON.stringify(answer(url))));
+      }),
+    ),
   );
   return { urls };
 };
@@ -96,7 +94,7 @@ const renderBrowser = (viewer: string | null = "octo"): { container: HTMLElement
   });
   if (viewer !== null) seedAuth(makeAuth({ login: viewer }));
   client.setQueryData(launchKey, launchAnswer());
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   const { container } = render(
     <QueryClientProvider client={client}>
       <PrBrowser />
@@ -178,8 +176,9 @@ describe("one identity: the browse list", () => {
       unresolvedThreads: false,
     } as const;
     const key = browseKey(params);
-    expect(key.slice(0, 7)).toEqual([
-      "global",
+    expect(key.slice(0, 8)).toEqual([
+      "hosts",
+      accountsFingerprint(),
       "browse",
       "global",
       "involves",
@@ -187,12 +186,10 @@ describe("one identity: the browse list", () => {
       "updated-desc",
       false,
     ]);
-    // The recorded key: no identities segment, the account marker last.
-    expect(key).toHaveLength(9);
-    expect(key[7]).toBe(false);
-    expect(key[8]).toMatch(/^account/);
+    // No identities segment.
+    expect(key.slice(8)).toEqual([false]);
     expect(browsePrsQuery(params).queryKey).toEqual(key);
-    expect(browseKey({ ...params, authors: ["alice", "bob"], q: "pricing" }).slice(7, 10)).toEqual([
+    expect(browseKey({ ...params, authors: ["alice", "bob"], q: "pricing" }).slice(8)).toEqual([
       false,
       "alice,bob",
       "q:pricing",
@@ -282,7 +279,7 @@ describe("one identity: Open sessions", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(activityKey([prA, prB]), {});
+    client.setQueryData(activityKey([prA, prB]), heldActivity());
     const { container } = render(
       <QueryClientProvider client={client}>
         <SessionList />

@@ -52,7 +52,7 @@ import {
 } from "./highlight.ts";
 import { highlightSnippetQuery } from "./highlightSnippets.ts";
 import { historyQuery, repoHistoryQuery } from "./history.ts";
-import { identityQuery } from "./identity.ts";
+import { identityQuery, referencesQuery } from "./identity.ts";
 import { keyArea, prKey, type SearchParams } from "./keys.ts";
 import { lineBeforeQuery } from "./lineBefore.ts";
 import {
@@ -354,7 +354,8 @@ const entries: PolicyEntry[] = [
     def: artifactSearchQuery(fixtureRef, null, [], plainQuery("q")),
   },
   { name: "activityQuery", def: activityQuery(["L1"]) },
-  { name: "identityQuery", def: identityQuery("prs", "L1") },
+  { name: "identityQuery", def: identityQuery("L1") },
+  { name: "referencesQuery", def: referencesQuery("github.com", "octo/purr#7") },
   { name: "resolvePrQuery", def: resolvePrQuery("locator", "octo/purr#7") },
   { name: "hostsQuery", def: hostsQuery() },
   { name: "storageQuery", def: storageQuery() },

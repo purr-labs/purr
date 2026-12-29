@@ -38,7 +38,6 @@ import type {
   PrChecksPayload,
   PrIdentity,
 } from "@purr/api-types";
-import { useQuery } from "@tanstack/react-query";
 import { css, cva, cx } from "styled-system/css";
 import { visuallyHidden } from "styled-system/patterns";
 import { HStack, Spacer } from "@/ui";
@@ -82,7 +81,7 @@ import { accountsOn, severalCanAct } from "../lib/accounts.ts";
 import { useAccounts } from "../queries/hosts.ts";
 import { subjectsFor } from "../lib/you.ts";
 import { getMultiIdentityLazy, IdentityUiBoundary } from "./multiIdentityLazy.tsx";
-import { activityQuery } from "../queries/activity.ts";
+import { useHeldActivity } from "../queries/activity.ts";
 import {
   addTabsToGroup,
   closeTab,
@@ -1921,8 +1920,7 @@ export const SessionLedger = ({
   const multiIdentity = severalCanAct(accounts);
   const storedIdentities = accounts?.identities;
   // Read-only view of the activity poll the window already runs for every open tab.
-  const activityQueryOpts = useMemo(() => ({ ...activityQuery(tabs), enabled: false }), [tabs]);
-  const activity = useQuery(activityQueryOpts).data;
+  const activity = useHeldActivity(tabs);
   const checksMap = useGroupStatusChecks(tabs);
   const sessionsMap = useGroupStatusSessions(tabs);
 

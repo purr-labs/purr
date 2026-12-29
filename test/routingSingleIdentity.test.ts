@@ -12,7 +12,7 @@
 //   - secretReads: keychain reads in the step, per key;
 //   - answers: each purr route's status, and for `GET …/acting` its body without the
 //     revision (compared with `account.revision()` instead: `rev=current` / `rev=stale`),
-//     for the browse page its keys, rows and viewer.
+//     for the browse page its keys, rows and the account it is stamped with.
 // And every test checks the server's remembered-choices spy (`choicesCalls`, from
 // `startPrServer`): nothing opened, looked up, remembered or forgotten, so even a read whose
 // failure would not show is caught.
@@ -32,6 +32,7 @@ import {
   startWith,
   type SingleIdentity,
 } from "./helpers/multiAccountServer.ts";
+import { browseOf } from "./helpers/serverReads.ts";
 
 /** octocat's identity key, as a browse row names it in `?via=`. */
 const OCTOCAT_KEY = "github:github.com:U_octocat";
@@ -107,7 +108,7 @@ const recorder = (s: Started) => {
   let readsSeen = s.gh.account.secretReads();
   let answers: string[] = [];
 
-  /** `path`: under the PR (`/session`) or the whole app (`/api/prs/browse`). No identity named. */
+  /** `path`: under the PR (`/session`) or the whole app (`/api/ui-state`). No identity named. */
   const get = async (label: string, path: string): Promise<void> => {
     const res = await fetch(path.startsWith("/api/") ? `${origin}${path}` : `${s.pr}${path}`);
     const body = asRecord(await res.text());
@@ -118,20 +119,22 @@ const recorder = (s: Started) => {
       answers.push(
         `${label} → ${res.status} ${JSON.stringify(rest)} revision=${revisionIs} rev=${rev}`,
       );
-    } else if (label === "GET browse") {
-      const rows = Array.isArray(body.rows) ? body.rows : [];
-      const keys = Object.keys(body).toSorted().join(",");
-      const shown = rows.map((row: unknown) => {
-        const { repoPath, number } = asRecord(JSON.stringify(row));
-        return `${String(repoPath)}#${String(number)}`;
-      });
-      answers.push(
-        `${label} → ${res.status} keys=${keys} rows=${shown.join(",")} viewer=${String(body.viewer)} rev=${rev}`,
-      );
     } else {
       const code = typeof body.code === "string" ? ` ${body.code}` : "";
       answers.push(`${label} → ${res.status}${code} rev=${rev}`);
     }
+  };
+
+  /** One page of what involves the user, and the account it is stamped with. */
+  const browse = async (): Promise<void> => {
+    const { rows, sources, stamps, ...rest } = await browseOf(origin);
+    const as = stamps.map(({ revision }) =>
+      revision === s.gh.account.revision() ? "current" : "stale",
+    );
+    const shown = rows.map(({ repoPath, number }) => `${repoPath}#${number}`);
+    answers.push(
+      `POST browse → 200 keys=${Object.keys(rest).toSorted().join(",")} rows=${shown.join(",")} sources=${sources.length} rev=${as.join(",")}`,
+    );
   };
 
   const step = async (name: string): Promise<void> => {
@@ -154,7 +157,7 @@ const recorder = (s: Started) => {
     answers = [];
   };
 
-  return { log, get, step };
+  return { log, get, browse, step };
 };
 
 const searchAnswer = JSON.stringify({
@@ -191,13 +194,11 @@ const openNewTab = async (s: Started, { via }: { via?: string } = {}): Promise<S
   await rec.get("GET session", "/session");
   await rec.step("session");
   s.gh.respondWhen("search(query:$q", searchAnswer);
-  await rec.get("GET browse", "/api/prs/browse?filter=involves");
+  await rec.browse();
   await rec.step("browse");
   return rec.log;
 };
 
-// `viewer=author`: the fake's build answer to the viewer read, which the session build
-// leaves unused, answers the browse page's.
 const EXPECTED_NEW_TAB: StepLog[] = [
   {
     step: "acting",
@@ -224,9 +225,7 @@ const EXPECTED_NEW_TAB: StepLog[] = [
     step: "browse",
     github: ["query search as octocat", "query viewer as octocat"],
     secretReads: {},
-    answers: [
-      "GET browse → 200 keys=remote,rows,total,viewer rows=octo/smoke#1 viewer=author rev=current",
-    ],
+    answers: ["POST browse → 200 keys=hosts,total rows=octo/smoke#1 sources=0 rev=current"],
   },
 ];
 
@@ -238,9 +237,7 @@ const EXPECTED_NEW_TAB_TWO_STORED: StepLog[] = EXPECTED_NEW_TAB.map((step) =>
   step.step === "browse"
     ? {
         ...step,
-        answers: step.answers.map((answer) =>
-          answer.replace("keys=remote,rows,total,viewer", "keys=remote,rows,sources,total,viewer"),
-        ),
+        answers: step.answers.map((answer) => answer.replace("sources=0", "sources=2")),
       }
     : step,
 );
@@ -400,9 +397,7 @@ const EXPECTED_LEGACY: StepLog[] = [
     step: "browse",
     github: ["query search as unverified"],
     secretReads: {},
-    answers: [
-      "GET browse → 200 keys=remote,rows,total,viewer rows=octo/smoke#1 viewer=null rev=current",
-    ],
+    answers: ["POST browse → 200 keys=hosts,total rows=octo/smoke#1 sources=0 rev=current"],
   },
 ];
 

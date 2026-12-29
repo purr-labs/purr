@@ -1,4 +1,3 @@
-import { previousGithubData, useAccountRevision } from "./account.ts";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
   useQuery,
@@ -7,25 +6,62 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { PrActivityPayload } from "@purr/api-types";
+import type { ListHost, ListsActivityPayload, PrActivityPayload } from "@purr/api-types";
 import { api } from "../api.ts";
 import { isTrackedActivity } from "../lib/tabCard.ts";
+import { answeredRetryMs, hostsRetryMs } from "../lib/useBrowseRefresh.ts";
 import { useUi } from "../store.ts";
 import { useActivePrRevision } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
+import {
+  keptParts,
+  readKeepingParts,
+  useHostsFingerprint,
+  usePreviousParts,
+  type HeldPage,
+  type StampedPage,
+} from "./hosts.ts";
 import { activityDisabledKey, activityKey, keyActivityPrs, prKey } from "./keys.ts";
 import { STATUS_POLL_INTERVAL_MS, statusDisabledQueryOptions, statusQuery } from "./status.ts";
 
 import type { PrTab } from "../lib/prRef.ts";
+
+/** What was last observed on the tabs of every server, as the client holds it. */
+export interface ActivityList extends StampedPage<ListsActivityPayload["activity"][number]> {
+  readonly hosts: readonly ListHost[];
+}
+/** The activity of the tabs that have some, by locator. */
+export type ActivityByTab = Record<string, PrActivityPayload>;
+
+const byTab = ({ rows }: ActivityList): ActivityByTab =>
+  Object.fromEntries(rows.map(({ locator, activity }) => [locator, activity]));
+
+const askActivity = async (params: string, signal?: AbortSignal): Promise<ActivityList> => {
+  const { activity, ...said } = await api<ListsActivityPayload>(`/api/lists/activity?${params}`, {
+    signal,
+  });
+  return { rows: activity, ...said };
+};
+
+/** What was last observed on one PR, read now and held by no query. */
+export const readActivityOf = async (locator: string): Promise<PrActivityPayload | undefined> => {
+  const read = await askActivity(`prs=${encodeURIComponent(locator)}`);
+  return byTab(keptParts(read))[locator];
+};
+
 export const activityQuery = (
   tabs: readonly (PrTab | string)[],
-): QueryDef<Record<string, PrActivityPayload>, DefaultError, ReturnType<typeof activityKey>> =>
+): QueryDef<HeldPage<ActivityList>, DefaultError, ReturnType<typeof activityKey>> =>
   defineQuery({
     class: "live",
     account: "github",
     recoverOnReconnect: true,
     queryKey: activityKey(tabs),
-    refetchInterval: STATUS_POLL_INTERVAL_MS,
+    refetchInterval: (query) =>
+      Math.min(
+        answeredRetryMs(query, ({ hosts }) => hostsRetryMs(hosts)) ?? Infinity,
+        STATUS_POLL_INTERVAL_MS,
+      ),
     staleTime: 0,
     refetchOnWindowFocus: true,
     queryFn: ({ queryKey, signal }) => {
@@ -38,9 +74,10 @@ export const activityQuery = (
       const activeParam = isVisible
         ? `&active=${activeRef ? encodeURIComponent(prKey(activeRef)) : ""}`
         : "";
-      return api<Record<string, PrActivityPayload>>(
-        `/api/activity?prs=${encodeURIComponent(requestedPrs)}${activeParam}`,
-        { signal },
+      return readKeepingParts(
+        queryKey,
+        () => askActivity(`prs=${encodeURIComponent(requestedPrs)}${activeParam}`, signal),
+        ({ hosts }) => hosts,
       );
     },
   });
@@ -49,8 +86,30 @@ const activityDisabledQueryOptions = {
   queryKey: activityDisabledKey(),
   enabled: false,
   staleTime: 0,
-  queryFn: (): Promise<Record<string, PrActivityPayload>> =>
-    Promise.reject(new Error("no tabs open")),
+  queryFn: (): Promise<ActivityList> => Promise.reject(new Error("no tabs open")),
+};
+
+/** The options of an observer of `tabs`' activity, which every view of it shares. */
+const useActivityOptions = (tabs: readonly PrTab[]) => {
+  const fingerprint = useHostsFingerprint();
+  const standIn = usePreviousParts();
+  return useMemo(() => {
+    if (tabs.length === 0) return { ...activityDisabledQueryOptions, select: byTab };
+    const query = activityQuery(tabs);
+    return {
+      ...query,
+      select: byTab,
+      placeholderData: () => standIn<ActivityList>(query.queryKey),
+    };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the key reads the fingerprint itself
+  }, [tabs, fingerprint, standIn]);
+};
+
+/** Reactive: `tabs`' activity as `useActivity` holds it, asking for nothing. */
+export const useHeldActivity = (tabs: readonly PrTab[]): ActivityByTab | undefined => {
+  const options = { ...useActivityOptions(tabs), enabled: false };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return useQuery(options as UseQueryOptions<ActivityList, DefaultError, ActivityByTab>).data;
 };
 
 const subscribeVisibility = (onStoreChange: () => void): (() => void) => {
@@ -62,25 +121,13 @@ const subscribeVisibility = (onStoreChange: () => void): (() => void) => {
 const getVisibility = (): boolean =>
   typeof document === "undefined" || document.visibilityState === "visible";
 
-export const useActivity = (
-  tabs: readonly PrTab[],
-): UseQueryResult<Record<string, PrActivityPayload>> => {
+export const useActivity = (tabs: readonly PrTab[]): UseQueryResult<ActivityByTab> => {
   const hasTabs = tabs.length > 0;
   const client = useQueryClient();
-  const account = useAccountRevision();
-  const options = useMemo(() => {
-    if (!hasTabs) return activityDisabledQueryOptions;
-    const query = activityQuery(tabs);
-    return {
-      ...query,
-      enabled: hasTabs,
-      placeholderData: () =>
-        previousGithubData<Record<string, PrActivityPayload>>(client, query.queryKey),
-    };
-  }, [hasTabs, tabs, client, account]);
+  const options = useActivityOptions(tabs);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const query = useQuery(options as UseQueryOptions<Record<string, PrActivityPayload>>);
+  const query = useQuery(options as UseQueryOptions<ActivityList, DefaultError, ActivityByTab>);
 
   // The request names the active PR and whether the window is visible, which
   // the server uses to pick what to poll hot. A change to either asks again at
@@ -122,10 +169,8 @@ export const useActivity = (
     seenStatus.current = { activeKey, statusAt };
     if (before.activeKey !== activeKey || before.statusAt === statusAt) return;
     if (statusAt === 0 || activeKey === null || !hasTabs) return;
-    const known = client.getQueryData<Record<string, PrActivityPayload>>(
-      activityQuery(tabs).queryKey,
-    );
-    if (isTrackedActivity(known?.[activeKey])) return;
+    const known = client.getQueryData<ActivityList>(activityQuery(tabs).queryKey);
+    if (known !== undefined && isTrackedActivity(byTab(known)[activeKey])) return;
     void refetch({ cancelRefetch: false });
   }, [statusAt, activeKey, hasTabs, client, tabs, refetch]);
 

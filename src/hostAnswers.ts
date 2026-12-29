@@ -2,11 +2,25 @@
 // or changes of several hosts, is answered above them (`installRoutes.ts`): each host answers for
 // its own part, through this one interface, and never sees another's.
 
-import type { PrActivityPayload, PrIdentitiesPayload, WhitespaceMode } from "@purr/api-types";
+import type {
+  AnswerStamp,
+  BrowsePrRow,
+  BrowseSource,
+  FinderScope,
+  PrActivityPayload,
+  PrStack,
+  RecentPr,
+  RemoteSearchState,
+  SearchResultPr,
+  WhitespaceMode,
+} from "@purr/api-types";
 import type { PrRef } from "@purr/github-refs";
 import type { UsageIdentity } from "@purr/usage-wire";
 import { isSameServer, normalizeHost } from "./account/hostProfile.ts";
+import type { PrBrowseRequest } from "./browse.ts";
+import type { Grace } from "./grace.ts";
 import type { HostSlots } from "./hostSlots.ts";
+import type { PrIdentities } from "./prIdentity.ts";
 import type { PrTextHost } from "./prResolve.ts";
 import { describePr, type ChangeDescription, type ChangeId } from "./providers/dispatch.ts";
 import type { LocalChanges } from "./localChanges.ts";
@@ -16,6 +30,56 @@ import type { AskedPr } from "./providers/github/wireKeys.ts";
 export interface TabHint {
   readonly ref: PrRef;
   readonly identityKey: string;
+}
+
+/** What a list over the hosts asks each of its pull requests with, in the host's own spelling. */
+export interface HostBrowseRequest extends Omit<PrBrowseRequest, "after"> {
+  /**
+   * The accounts of this host to ask, by their keys, each of which can act: everyone without it,
+   * and nobody when it is empty, for a filter whose accounts that can act are other hosts'.
+   */
+  readonly identities?: readonly string[];
+}
+
+/** One host's part of such a list. */
+export interface HostBrowse {
+  /** As they go out, each with its host. */
+  readonly rows: BrowsePrRow[];
+  /** One per stored account; empty while the only one need not be named. */
+  readonly sources: BrowseSource[];
+  /** Whom the rows were read as, taken before each was asked: every row's accounts are here. */
+  readonly stamps: AnswerStamp[];
+  readonly total: number;
+  readonly totalExact?: false;
+  /** Where each account goes on, whatever their number. Absent: nothing more. */
+  readonly cursor?: string;
+  /** The host's state, as one account's: absent when none was to be asked. */
+  readonly remote?: RemoteSearchState;
+}
+
+/** One host's part of a search: what its default account found, as it goes out. */
+export interface HostSearch {
+  readonly prs: readonly SearchResultPr[];
+  readonly remote: RemoteSearchState;
+  /** Empty when the host was late: nothing of it is here. */
+  readonly stamps: readonly AnswerStamp[];
+}
+
+/** One host's part of the pull requests opened before, as they go out. */
+export interface HostRecents {
+  /** The open ones of the folder purr was started in, where that is this host's. */
+  readonly cwd: readonly RecentPr[];
+  /** Those saved on disk, the last used first. */
+  readonly saved: readonly { readonly pr: RecentPr; readonly lastInteractionAt: string }[];
+  readonly stamps: readonly AnswerStamp[];
+}
+
+/** Whom a host reads each of some PRs as. */
+export interface HostReaders {
+  /** By the locator each was asked by; without one whose account's key isn't known. */
+  readonly as: Readonly<Record<string, string>>;
+  /** Each of those accounts once. */
+  readonly stamps: readonly AnswerStamp[];
 }
 
 /** One host, as far as the routes of the install ask it: only of its own PRs and accounts. */
@@ -39,7 +103,24 @@ export interface HostAnswers extends PrTextHost {
    * The tab identities of the PRs `asked`, keyed as each was asked for. A tab strip asks, so they
    * are noted as open too (`noteOpen`).
    */
-  identity(asked: readonly AskedPr[]): Promise<PrIdentitiesPayload>;
+  identity(asked: readonly AskedPr[]): Promise<PrIdentities<PrStack>>;
+  /**
+   * Whom the PRs `asked` are read as now, each by the account its tab is served by. Asked before
+   * `activity` or `identity`, whose answer is stamped with it.
+   */
+  readAs(asked: readonly AskedPr[]): HostReaders;
+  /**
+   * What the default account finds for `query` in `scope`, or, where nothing is typed, what is
+   * offered before. Ends with the request's `grace` at the latest, as `loading`, or as signed out
+   * where nobody is signed in. A newer `query` of the same scope, or `signal`, takes its turn.
+   */
+  search(
+    query: string,
+    scope: FinderScope,
+    opts: { readonly grace: Grace; readonly signal: AbortSignal },
+  ): Promise<HostSearch>;
+  /** The host's pull requests opened before. */
+  recents(): Promise<HostRecents>;
   /**
    * After a presence update of `window`: its tabs' identities on this host become `hints` (one
    * that names no identity here counts for nothing), or stay as they are when `hints` is null.
@@ -48,6 +129,20 @@ export interface HostAnswers extends PrTextHost {
   presence(window: string, hints: readonly TabHint[] | null): void;
   /** The whitespace mode went from `before` to `after`: the host's open PRs follow. */
   whitespaceModeChanged(before: WhitespaceMode, after: WhitespaceMode): void;
+  /**
+   * One page of the host's pull requests: its first, which ends with the request's `grace` at the
+   * latest, or the one `after` a cursor it gave, which waits for every account that has more.
+   * Rejects with `ListChangedError` for a cursor none of its accounts can go on from. `tagged`
+   * names the account also when the host has only one.
+   */
+  browse(
+    request: HostBrowseRequest,
+    opts: { readonly grace: Grace; readonly after?: string; readonly tagged: boolean },
+  ): Promise<HostBrowse>;
+  /** How many accounts the host has, whether they can act or not. */
+  accountCount(): number;
+  /** Whether the account of this key is one of the host's that can act now. */
+  canAct(identityKey: string): boolean;
   /** The host's accounts, as the usage report names them. */
   usageAccounts(): UsageIdentity[];
 }
@@ -121,9 +216,12 @@ export const describeChangeOn = (
   {
     hosts,
     localChanges,
-  }: { hosts: Pick<HostSlots, "descriptor">; localChanges: Pick<LocalChanges, "describe"> },
+  }: {
+    hosts: Pick<HostSlots, "descriptor" | "only">;
+    localChanges: Pick<LocalChanges, "describe">;
+  },
   id: ChangeId,
 ): ChangeDescription =>
   id.kind === "local"
     ? localChanges.describe(id)
-    : describePr(hosts.descriptor(id.host).capabilities);
+    : describePr(hosts.descriptor(id.host).capabilities, { several: hosts.only() === undefined });

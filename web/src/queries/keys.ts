@@ -1,9 +1,8 @@
 import { hostOfPr, revisionOfPr } from "../api.ts";
 import {
+  accountsFingerprint,
   defaultRevisionOf,
-  getAccountRevision,
   hostsFingerprint,
-  severalHosts,
   soleHost,
 } from "../lib/hostRevisions.ts";
 // Key accessors and matchers for TanStack Query keys.
@@ -552,7 +551,7 @@ export const canonicalScope = (raw: string | null | undefined): string => {
 };
 
 export type AccountKeySegment = "account" | `account:${string}`;
-export const accountSegment = (rev: string | null = getAccountRevision()): AccountKeySegment =>
+export const accountSegment = (rev: string | null): AccountKeySegment =>
   rev === null ? "account" : `account:${rev}`;
 
 /** The PR a `["pr", pr, …]` key names; null for a global, repo or no-PR (`"none"`) key. */
@@ -560,27 +559,17 @@ export const prOfKey = (key: readonly unknown[]): string | null =>
   key[0] === "pr" && typeof key[1] === "string" && key[1] !== "none" ? key[1] : null;
 
 /**
- * Who an answer about PRs of every server is read as: the only server's default account, or with
- * several every account there is (`hostsFingerprint`).
- */
-export const everyRevision = (): string | null =>
-  severalHosts() ? hostsFingerprint() : (soleHost()?.revision ?? null);
-
-/**
- * The revision a key's account segment names: the PR's own for a PR-scoped
- * key (its tab may act as another identity than the active one), the
- * server's default account's for one server's key, `everyRevision` for the
- * tabs' identities, the only server's otherwise. With one identity they are
- * the same string.
+ * The revision a key's account segment names: the PR's own for a PR-scoped key (its tab may act as
+ * another identity than its server's default), the server's default account's for one server's key.
+ * Null for any other: it names no account, or several (`hostsKey`).
  */
 export const revisionOfKey = (key: readonly unknown[]): string | null => {
   const pr = prOfKey(key);
   if (pr !== null) return revisionOfPr(pr);
   // Nothing is read under the key of no PR, which is built with several servers too.
   if (key[0] === "pr") return soleHost()?.revision ?? null;
-  if (keyArea(key) === "identity") return everyRevision();
   const host = hostOfKey(key);
-  return host === null ? getAccountRevision() : defaultRevisionOf(host);
+  return host === null ? null : defaultRevisionOf(host);
 };
 
 /**
@@ -590,11 +579,15 @@ export const revisionOfKey = (key: readonly unknown[]): string | null => {
  */
 type KnownRevision = string | null | undefined;
 
-/** Keep account identity in every viewer or GitHub query key. */
-const accountKey = <T extends readonly unknown[]>(key: T, revision?: KnownRevision) =>
-  [...key, accountSegment(revision === undefined ? revisionOfKey(key) : revision)] as const;
+/** Keep account identity in every viewer or GitHub query key of a PR or of one server's repo. */
+const accountKey = <T extends readonly ["pr" | "repo", string, ...unknown[]]>(
+  key: T,
+  revision?: KnownRevision,
+) => [...key, accountSegment(revision === undefined ? revisionOfKey(key) : revision)] as const;
 export const accountOfKey = (key: readonly unknown[]): string | null | undefined => {
   if (key[0] === "host") return typeof key[2] === "string" ? key[2] : null;
+  // Of several accounts, and what follows is what was asked.
+  if (key[0] === "hosts") return undefined;
   const marker = key.at(-1);
   if (marker === "account") return null;
   if (typeof marker === "string" && marker.startsWith("account:")) return marker.slice(8);
@@ -611,6 +604,10 @@ export const hostKey = <T extends readonly unknown[]>(host: string, ...area: T) 
  */
 export const hostsKey = <T extends readonly unknown[]>(...area: T) =>
   ["hosts", hostsFingerprint(), ...area] as const;
+
+/** `hostsKey` for a list read as every account, and not each part as its server's own choice. */
+const accountsKey = <T extends readonly unknown[]>(...area: T) =>
+  ["hosts", accountsFingerprint(), ...area] as const;
 
 // Hierarchical key accessors returning Contract 1 shapes:
 // PR-scoped: ["pr", prKey, area, ...]
@@ -749,12 +746,10 @@ export const commitChecksPrefix = (ref: PrLocated | string, snapshotId?: string)
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "commit-checks", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "commit-checks"] as const);
 
+/** The tabs an `activityKey` names, as one parameter; null for any other key. */
 export const keyActivityPrs = (queryKey: readonly unknown[]): string | null => {
-  if (keyArea(queryKey) === "activity") {
-    const candidate = queryKey[0] === "global" ? queryKey[2] : queryKey[1];
-    if (typeof candidate === "string") return candidate;
-  }
-  return null;
+  const candidate = keyArea(queryKey) === "activity" ? queryKey[3] : undefined;
+  return typeof candidate === "string" ? candidate : null;
 };
 
 export const mergeBoxKey = (ref: PrLocated | string) =>
@@ -905,19 +900,21 @@ export const rangeViewsKey = (ref: PrLocated | string, snapshotId?: string) =>
 export const rangePrefix = rangeViewsKey;
 
 export const activityKey = (tabs: readonly (PrLocated | string)[]) =>
-  accountKey([
-    "global",
+  hostsKey(
     "activity",
     tabs
       .map((t) => (typeof t === "string" ? t : prKey(t)))
       .toSorted()
       .join(","),
-  ] as const);
-export const activityPrefix = ["global", "activity"] as const;
+  );
 
-export const identityQueryKey = (by: "prs" | "refs", requested: string) =>
-  accountKey(["global", "identity", by, requested] as const);
-export const identityPrefix = ["global", "identity"] as const;
+/** The titles of the PRs `requested` names (`identityRequestParam`). */
+export const identityQueryKey = (requested: string) => hostsKey("identity", "prs", requested);
+/** Which of the references `requested` names are PRs of `host`, whose text they are from. */
+export const referencesKey = (host: string, requested: string) =>
+  hostsKey("identity", "refs", host, requested);
+/** Every title and reference, as the accounts are now. */
+export const identityPrefix = () => hostsKey("identity");
 
 /** Every server and its accounts, as `lib/hostRevisions.ts` holds them. */
 export const heldHostsKey = ["global", "hosts"] as const;
@@ -1736,19 +1733,20 @@ export type Resolution = "locator" | "pasted";
  */
 export const resolvePrKey = (as: Resolution, text: string) =>
   ["global", "resolve-pr", as, text] as const;
+/** The scope a remembered chip stands for (`POST /api/scopes/resolve`), by what was stored. */
+export const savedScopeKey = (saved: string) => ["global", "saved-scope", saved] as const;
 export const launchKey = ["global", "launch"] as const;
 
 export const ghAccountsKey = (host: string) => hostKey(host, "gh-accounts");
 
-export const recentPrsKey = () => accountKey(["global", "recent-prs"] as const);
+export const recentPrsKey = () => hostsKey("recent-prs");
 
-export const prSearchKey = (scope: string, query: string) =>
-  accountKey(["global", "pr-search", scope, query] as const);
-export const prSearchPrefix = ["global", "pr-search"] as const;
+export const prSearchKey = (scope: string, query: string) => hostsKey("pr-search", scope, query);
+/** Every search of the finder, as the accounts are now. */
+export const prSearchPrefix = () => hostsKey("pr-search");
 
 export const browseKey = (params: BrowseParams) =>
-  accountKey([
-    "global",
+  accountsKey(
     "browse",
     params.scope,
     params.filter,
@@ -1759,8 +1757,9 @@ export const browseKey = (params: BrowseParams) =>
     ...(params.authors?.length ? [params.authors.join(",")] : []),
     ...(params.identities?.length ? [`identities:${params.identities.join(",")}`] : []),
     ...(params.q !== undefined && params.q !== "" ? [`q:${params.q}`] : []),
-  ] as const);
-export const browsePrefix = ["global", "browse"] as const;
+  );
+/** Every list of pull requests, as the accounts are now. */
+export const browsePrefix = () => accountsKey("browse");
 
 /** Who answers AI questions, and the settings that say so: this machine's, whatever the account. */
 export const aiProviderKey = () => ["global", "ai", "provider"] as const;
@@ -1814,10 +1813,11 @@ export const aiReplyKey = (ref: PrLocated, incarnation: string | null, id: strin
   accountKey([...aiPrefix(ref, incarnation), "conversation", id, "reply"] as const);
 
 export const storageKey = ["global", "storage"] as const;
-/** Per account: the prospective payload carries the signed-in username. */
-export const usageKey = () => accountKey(["global", "usage"] as const);
-/** Every account's usage answer (`usageKey`). */
-export const usagePrefix = ["global", "usage"] as const;
+/**
+ * One report for purr, which carries the signed-in usernames of every server. It goes by the default
+ * accounts; a write of any account reads it again (`useAuthMutation`).
+ */
+export const usageKey = () => hostsKey("usage");
 export const storagePrefix = ["global", "storage"] as const;
 
 export const highlightKey = (pr: PrLocated | string, blob: string, rev: string, path: string) =>
@@ -1829,16 +1829,14 @@ export const highlightBulkKey = (
   sides: readonly { rev: string; path: string }[],
 ) => {
   const host = hostOfPr(prKey(pr));
-  return accountKey(
-    [
-      "global",
-      "highlight",
-      prKey(pr),
-      "bulk",
-      sides.map((side) => `${side.rev}:${side.path}`),
-    ] as const,
-    host === null ? null : defaultRevisionOf(host),
-  );
+  return [
+    "global",
+    "highlight",
+    prKey(pr),
+    "bulk",
+    sides.map((side) => `${side.rev}:${side.path}`),
+    accountSegment(host === null ? null : defaultRevisionOf(host)),
+  ] as const;
 };
 export const repoHighlightKey = (
   scope: ReadScope,

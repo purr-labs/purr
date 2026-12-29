@@ -1,4 +1,4 @@
-// The GET /api/user/:login backend: validates the login against GitHub's own
+// The GET /api/hosts/:host/user/:login backend: validates the login against GitHub's own
 // username charset, then serves a cached hovercard-shaped profile fetched
 // from `github.getUserProfile`. Reuses `mentions.ts`'s single-flight TTL
 // cache — a hovercard hover fires the fetch on intent-delay, and the same

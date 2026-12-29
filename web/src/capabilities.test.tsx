@@ -46,6 +46,7 @@ import {
   resetUi,
 } from "./test/fixtures.tsx";
 import { seedAuth, launchAnswer } from "./test/hosts.ts";
+import { heldRecents } from "./test/lists.ts";
 
 /**
  * What every annotation surface (the diff's rows, the file summary's jump, the checks list)
@@ -247,7 +248,7 @@ const ROWS: Row[] = [
       );
       seedAuth(makeAuth({ login: "octo", capabilities }));
       queryClient.setQueryData(launchKey, launchAnswer());
-      queryClient.setQueryData(recentPrsKey(), { prs: [] });
+      queryClient.setQueryData(recentPrsKey(), heldRecents());
       render(
         <QueryClientProvider client={queryClient}>
           <OpenTabRevisionsProvider>

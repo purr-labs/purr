@@ -16,7 +16,7 @@ import {
 import http from "node:http";
 import { delimiter, join } from "node:path";
 
-import type { BootPayload, HostEntry, HostsPayload, LaunchPayload } from "@purr/api-types";
+import type { HostEntry, HostsPayload, LaunchPayload } from "@purr/api-types";
 
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { EventBroker } from "../src/events.ts";
@@ -28,6 +28,7 @@ import { addEntry } from "../src/outbox.ts";
 import type { LocalProviders } from "../src/providers/dispatch.ts";
 import { slotsOf, startServer, type PurrServer } from "../src/server.ts";
 import { instanceKey } from "../src/uiState.ts";
+import { prScopes } from "../src/scopes.ts";
 import { createInMemorySecretStore } from "./helpers/accountFakes.ts";
 import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
 import { withEnv } from "./helpers/env.ts";
@@ -36,6 +37,7 @@ import { hostWithPr1, launched, ownDirectories } from "./helpers/launchedWeb.ts"
 import { sandboxProviders } from "./helpers/localProvider.ts";
 import { eventually, hubot, queryOf } from "./helpers/multiAccountServer.ts";
 import { openEvents, type SseClient } from "./helpers/sseClient.ts";
+import { askActivity, askIdentities } from "./helpers/serverReads.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   HOSTS,
@@ -45,6 +47,7 @@ import {
   type Host,
   type TwoEngines,
 } from "./helpers/twoEngines.ts";
+import { scopesOf } from "./helpers/wireKeys.ts";
 
 const [DOTCOM, GHE] = HOSTS;
 const SMOKE = { owner: "octo", repo: "smoke", number: 1 };
@@ -537,7 +540,16 @@ void test("Try again over HTTP starts a failed server, and is refused for a read
 void test("a snapshot's seq grows with everything it shows, and with nothing else", async (t) => {
   ownDirectories(t);
   outsideClones(t);
-  const gh = fakeGitHub(t, { others: [hubot] });
+  // hubot's credential is in the keychain, whose prompt waits until released.
+  const secrets = createInMemorySecretStore();
+  const gh = fakeGitHub(t, { secrets, others: [{ ...hubot, source: "app" }] });
+  const prompt = Promise.withResolvers<void>();
+  t.after(() => prompt.resolve());
+  const read = secrets.get.bind(secrets);
+  secrets.get = async (name) => {
+    if (name === `github.com:${hubot.userId}`) await prompt.promise;
+    return await read(name);
+  };
   const { base } = await startAlone(t, gh);
   await launchIs(base, "none");
   let last = await hostsOf(base);
@@ -565,13 +577,19 @@ void test("a snapshot's seq grows with everything it shows, and with nothing els
   await grew("a label");
 
   // An account that isn't the default is read for the first time, then signed out.
-  const revisionOfHubot = (answer: HostsPayload): string | null | undefined =>
-    readyState(answer.hosts[0]).auth.identities.find(({ login }) => login === hubot.login)
-      ?.revision;
-  assert.equal(revisionOfHubot(last), null, "not loaded: no revision");
+  const hubotIn = (answer: HostsPayload) => {
+    const { identities } = readyState(answer.hosts[0]).auth;
+    const said = identities.find(({ login }) => login === hubot.login);
+    assert.ok(said);
+    return { revision: said.revision, loading: said.loading };
+  };
+  assert.deepEqual(hubotIn(last), { revision: null, loading: undefined }, "never read as");
   const pinned = gh.identities.contextFor({ userId: hubot.userId });
+  const revision = pinned.account.revision();
+  assert.deepEqual(hubotIn(await grew("loading")), { revision, loading: true });
+  prompt.resolve();
   await pinned.account.ready;
-  assert.equal(revisionOfHubot(await grew("loaded")), pinned.account.revision());
+  assert.deepEqual(hubotIn(await grew("loaded")), { revision, loading: undefined });
   await gh.account.signOut();
   await grew("the default account signed out");
 });
@@ -619,22 +637,25 @@ void test("an answer held up by a local provider carries the seq of what it says
 
 // What came of the launch --------------------------------------------------------------------
 
-void test("the page is told by the launch answer what the boot tells it", async (t) => {
+void test("the page is told by the launch answer what came of the launch, each time it asks", async (t) => {
   ownDirectories(t);
   const gh = hostWithPr1(t, "github.com");
   const local = { name: "sandbox", viewer: "me", display: { owner: "local", repo: "sandbox" } };
   const providers = sandboxProviders(local);
   const sandbox = "testlocal:local:sandbox#1";
-  const cases: [target: string | undefined, launch: string][] = [
-    ["octo/smoke#1", "open"],
-    [builtLocator("github.com", SMOKE), "open"],
-    [sandbox, "open"],
-    ["nobody:local:sandbox#1", "failed"],
-    [undefined, "none"],
+  const unknown = "nobody:local:sandbox#1";
+  const message = "invalid PR locator";
+  // What it is, then the change it opens.
+  const cases: [target: string | undefined, launch: object, locator?: string][] = [
+    ["octo/smoke#1", { kind: "open" }, builtLocator("github.com", SMOKE)],
+    [builtLocator("github.com", SMOKE), { kind: "open" }, builtLocator("github.com", SMOKE)],
+    [sandbox, { kind: "open" }, sandbox],
+    [unknown, { kind: "failed", target: unknown, message }],
+    [undefined, { kind: "none" }],
   ];
   // So that no target is no pull request.
   outsideClones(t);
-  for (const [target, kind] of cases) {
+  for (const [target, came, locator] of cases) {
     // oxlint-disable-next-line no-await-in-loop -- one launch at a time
     const { address, opened, close } = await launched(t, {
       servers: [slotOf({ ...ofFake(gh), reachRefresh: false })],
@@ -645,16 +666,11 @@ void test("the page is told by the launch answer what the boot tells it", async 
     await opened;
     // oxlint-disable-next-line no-await-in-loop -- one launch at a time
     const { launch, historyPolicy, localChanges } = await launchOf(address);
-    // oxlint-disable-next-line no-await-in-loop -- one launch at a time
-    const boot = await jsonOf<BootPayload>(await fetch(`${address}/api/boot`));
-    assert.equal(launch.kind, kind, target);
-    assert.deepEqual(launch.kind === "open" ? launch.ref : null, boot.initialPr);
-    assert.deepEqual(
-      launch.kind === "failed" ? { target: launch.target, message: launch.message } : null,
-      boot.launchError,
-    );
-    assert.deepEqual([historyPolicy, localChanges], [boot.historyPolicy, boot.localChanges]);
-    // The boot delivers it once; a snapshot changes nothing by being read.
+    const { ref, ...said } = { ref: undefined, ...launch };
+    assert.deepEqual([said, ref?.locator], [came, locator], target);
+    assert.equal(historyPolicy, "after-open");
+    assert.deepEqual(localChanges, []);
+    // Not said once and forgotten: a snapshot changes nothing by being read.
     // oxlint-disable-next-line no-await-in-loop -- one launch at a time
     assert.deepEqual((await launchOf(address)).launch, launch);
     // oxlint-disable-next-line no-await-in-loop -- one launch at a time
@@ -798,7 +814,10 @@ void test("the repository purr was started in is there with its server, and a re
   // Two pages at once, neither of which waits for GitHub: one request.
   const answers = await Promise.all([launchOf(two.base), launchOf(two.base)]);
   for (const { currentRepo, seq } of answers) {
-    assert.deepEqual(currentRepo, { host: DOTCOM, nameWithOwner: "octo/smoke" });
+    const { scope, ...repo } = currentRepo ?? {};
+    assert.deepEqual(repo, { host: DOTCOM, nameWithOwner: "octo/smoke" });
+    assert.equal(scope?.scope, "repo:github.com/octo/smoke");
+    assert.equal(scope.label, "octo/smoke · github.com", "one of two servers");
     assert.equal(seq, before.seq);
   }
   await lookup.reached();
@@ -811,6 +830,7 @@ void test("the repository purr was started in is there with its server, and a re
     // oxlint-disable-next-line no-await-in-loop -- read again and again, as a page would
     const then = await launchOf(two.base);
     assert.equal(then.currentRepo?.nameWithOwner, "Octo/Renamed");
+    assert.equal(then.currentRepo.scope?.scope, "repo:github.com/octo/renamed");
     assert.ok(then.seq > before.seq);
   }
   assert.equal(lookupsOf(gh), 1);
@@ -1005,20 +1025,21 @@ const startedInSshClone = (t: TestContext): void => {
   withEnv(t, { GH_HOST: undefined, GH_REPO: undefined });
 };
 
-void test("the clone's remotes are read once, for the launch answer and the boot together", async (t) => {
+void test("the clone's remotes are read once, whether a page asks before they are read or after", async (t) => {
   ownDirectories(t);
   startedInSshClone(t);
-  for (const bootFirst of [true, false]) {
+  for (const asksFirst of [true, false]) {
     const children = notedChildren(t);
     const gh = fakeGitHub(t, {});
     gh.respondWhen(NAME_LOOKUP, calledNow("Octo/Smoke"));
     // oxlint-disable-next-line no-await-in-loop -- one server at a time
     const { server, base } = await startAlone(t, gh);
     // oxlint-disable-next-line no-await-in-loop -- one server at a time
-    if (!bootFirst) await remotesRead(server);
+    if (!asksFirst) await remotesRead(server);
     // oxlint-disable-next-line no-await-in-loop -- one server at a time
-    const boot = await jsonOf<BootPayload>(await fetch(`${base}/api/boot`));
-    assert.equal(boot.currentRepo, "Octo/Smoke");
+    await launchOf(base);
+    // oxlint-disable-next-line no-await-in-loop -- one server at a time
+    await eventually(() => gh.github.knownRepo() !== null, "GitHub's name");
     // oxlint-disable-next-line no-await-in-loop -- one server at a time
     assert.equal(await repoOf(base), "Octo/Smoke");
     assert.deepEqual(children.calls(), [
@@ -1084,28 +1105,6 @@ const knowsRight = (gh: FakeGitHub): void =>
     JSON.stringify(request.body).includes('"right"') ? calledNow("Octo/Right") : UNKNOWN_REPOSITORY,
   );
 
-void test("a remote corrected after GitHub didn't know its repository is read by the next boot", async (t) => {
-  ownDirectories(t);
-  startedInSshClone(t);
-  const children = notedChildren(t);
-  const gh = fakeGitHub(t, {});
-  knowsRight(gh);
-  const { base } = await startAlone(t, gh);
-  const booted = async (): Promise<string | null> =>
-    (await jsonOf<BootPayload>(await fetch(`${base}/api/boot`))).currentRepo;
-  assert.equal(await booted(), null);
-  pointedAt("octo/right");
-  // Two at once share the new read, and what it found is kept.
-  assert.deepEqual(await Promise.all([booted(), booted()]), ["Octo/Right", "Octo/Right"]);
-  assert.equal(await booted(), "Octo/Right");
-  assert.equal(await repoOf(base), "Octo/Right");
-  assert.equal(children.calls().length, 8, "two reads of four commands each");
-  assert.equal(lookupsOf(gh), 2);
-  // Signed out, the remotes' name is shown: the new one.
-  await gh.account.signOut();
-  assert.equal(await repoOf(base), "octo/right");
-});
-
 void test("a remote corrected after GitHub didn't know its repository is read by a page's launch, a minute on", async (t) => {
   ownDirectories(t);
   startedInSshClone(t);
@@ -1148,6 +1147,9 @@ void test("a remote corrected after GitHub didn't know its repository is read by
   await eventually(() => told() > 1, "told of it");
   assert.equal(await repoOf(base), "Octo/Right");
   assert.deepEqual([children.calls().length, lookupsOf(gh)], [12, 3]);
+  // Signed out, the remotes' name is shown: the new one.
+  await gh.account.signOut();
+  assert.equal(await repoOf(base), "octo/right");
 });
 
 void test("remotes that took too long to read are read again by a page's launch, a minute on", async (t) => {
@@ -1298,7 +1300,7 @@ void test("a launch looked up again says it is pending, then that it is not", as
   t.after(() => gate.resolve(null));
   answer.of = () => gate.promise;
   // An auth route has it looked up, and ends as before.
-  const retried = awaitedLater(post(`${base}/api/auth/keychain-retry`));
+  const retried = awaitedLater(post(`${base}/api/hosts/${DOTCOM}/auth/keychain-retry`));
   await eventually(() => lookUps.callCount() === 2, "looked up again");
   await eventually(() => told() === 1, "told that it is pending");
   assert.equal((await launchOf(base)).launch.kind, "pending");
@@ -1398,15 +1400,6 @@ void test("a server whose queued comments can't be counted keeps no answer from 
   await two.close();
 });
 
-void test("the connectivity route still fails when the queued comments can't be counted", async (t) => {
-  const directory = ownDirectories(t);
-  const { base } = await startAlone(t, fakeGitHub(t, {}));
-  mkdirSync(directory, { recursive: true });
-  await whileUnlisted(directory, async () => {
-    assert.equal((await fetch(`${base}/api/connectivity`)).status, 500);
-  });
-});
-
 // Events -------------------------------------------------------------------------------------
 
 /** Two servers, the Enterprise one with hubot stored beside its default account. */
@@ -1480,11 +1473,11 @@ void test("a server's only account says so once when it changes, and reading it 
   const { base } = await startAlone(t, gh);
   const events = await openEvents(base);
   t.after(() => events.close());
-  await jsonOf(await post(`${base}/api/auth/sign-out`));
+  await jsonOf(await post(`${base}/api/hosts/${DOTCOM}/auth/sign-out`));
   await eventually(() => eventsOf(events, "auth-changed").length > 0, "auth-changed");
   for (let read = 0; read < 3; read += 1) {
     // oxlint-disable-next-line no-await-in-loop -- read again and again, as a page would
-    await jsonOf(await fetch(`${base}/api/auth`));
+    await hostsOf(base);
   }
   await gh.account.useGh(null);
   await eventually(() => eventsOf(events, "auth-changed").length > 1, "signed in again");
@@ -1513,42 +1506,41 @@ const markedBroker = (t: TestContext) => {
   return { broker, changesBefore };
 };
 
-void test("auth-changed comes after the answer of the sign-in or sign-out it is of, on either path", async (t) => {
-  for (const at of ["/api/auth", `/api/hosts/${DOTCOM}/auth`]) {
-    for (const route of ["gh", "sign-out"]) {
-      // oxlint-disable-next-line no-await-in-loop -- one server at a time
-      await t.test(`${at}/${route}`, async (st) => {
-        ownDirectories(st);
-        const secrets = createInMemorySecretStore();
-        const gh = fakeGitHub(st, { secrets });
-        const { broker, changesBefore } = markedBroker(st);
-        const { base } = await startAlone(st, gh, { eventBroker: broker });
-        await jsonOf(await post(`${base}${at}/token`, { token: "token_octocat" }));
-        const events = await openEvents(base);
-        st.after(() => events.close());
-        // The keychain is slow to forget the credential the account no longer uses.
-        const forgetting = Promise.withResolvers<void>();
-        const forgotten = Promise.withResolvers<void>();
-        st.after(() => forgotten.resolve());
-        st.mock.method(secrets, "delete", async () => {
-          forgetting.resolve();
-          await forgotten.promise;
-        });
-        const before = gh.account.revision();
-        const [listed] = (await gh.account.ghAccounts()).accounts;
-        const body = route === "gh" ? { ghAccount: listed?.name } : {};
-        const answer = awaitedLater(post(`${base}${at}/${route}`, body));
-        await forgetting.promise;
-        assert.notEqual(gh.account.revision(), before, "the account has moved");
-        assert.deepEqual(await changesBefore(events), []);
-        forgotten.resolve();
-        const answered = await answer;
-        assert.equal(answered.headers.get(ACCOUNT), gh.account.revision());
-        await jsonOf(answered);
-        await eventually(() => eventsOf(events, "auth-changed").length > 1, "auth-changed");
-        assert.deepEqual(await changesBefore(events), [DOTCOM], "once");
+void test("auth-changed comes after the answer of the sign-in or sign-out it is of", async (t) => {
+  const at = `/api/hosts/${DOTCOM}/auth`;
+  for (const route of ["gh", "sign-out"]) {
+    // oxlint-disable-next-line no-await-in-loop -- one server at a time
+    await t.test(route, async (st) => {
+      ownDirectories(st);
+      const secrets = createInMemorySecretStore();
+      const gh = fakeGitHub(st, { secrets });
+      const { broker, changesBefore } = markedBroker(st);
+      const { base } = await startAlone(st, gh, { eventBroker: broker });
+      await jsonOf(await post(`${base}${at}/token`, { token: "token_octocat" }));
+      const events = await openEvents(base);
+      st.after(() => events.close());
+      // The keychain is slow to forget the credential the account no longer uses.
+      const forgetting = Promise.withResolvers<void>();
+      const forgotten = Promise.withResolvers<void>();
+      st.after(() => forgotten.resolve());
+      st.mock.method(secrets, "delete", async () => {
+        forgetting.resolve();
+        await forgotten.promise;
       });
-    }
+      const before = gh.account.revision();
+      const [listed] = (await gh.account.ghAccounts()).accounts;
+      const body = route === "gh" ? { ghAccount: listed?.name } : {};
+      const answer = awaitedLater(post(`${base}${at}/${route}`, body));
+      await forgetting.promise;
+      assert.notEqual(gh.account.revision(), before, "the account has moved");
+      assert.deepEqual(await changesBefore(events), []);
+      forgotten.resolve();
+      const answered = await answer;
+      assert.equal(answered.headers.get(ACCOUNT), gh.account.revision());
+      await jsonOf(answered);
+      await eventually(() => eventsOf(events, "auth-changed").length > 1, "auth-changed");
+      assert.deepEqual(await changesBefore(events), [DOTCOM], "once");
+    });
   }
 });
 
@@ -1593,7 +1585,7 @@ void test("auth-changed waits only for that server's routes, and for none that f
 
 // Saved tabs ---------------------------------------------------------------------------------
 
-void test("saved tabs from before are answered with their server", async (t) => {
+void test("saved tabs from before are answered with their server and scopes", async (t) => {
   const stateDirectory = ownDirectories(t);
   const onGhe = "ghe.example.com:8443";
   const [dotcom, ghe] = [builtLocator("github.com", SMOKE), builtLocator(onGhe, SMOKE)];
@@ -1624,6 +1616,9 @@ void test("saved tabs from before are answered with their server", async (t) => 
   });
   writeFileSync(file, saved);
   const { base } = await startAlone(t, fakeGitHub(t, {}));
+  // A tab of a server purr doesn't have says which that is.
+  const elsewhere = prScopes(onGhe, SMOKE, { several: true });
+  assert.equal(elsewhere?.repo.label, `octo/smoke · ${onGhe}`);
   const read = async () =>
     await jsonOf<{ global: unknown; prs: unknown; session: Record<string, unknown> }>(
       await fetch(`${base}/api/ui-state`),
@@ -1631,9 +1626,9 @@ void test("saved tabs from before are answered with their server", async (t) => 
   const answer = await read();
   assert.deepEqual(answer.session, {
     tabs: [
-      { ...first, host: "github.com" },
-      { locator: ghe, host: onGhe },
-      { locator: dotcom, host: "github.com" },
+      { ...first, host: "github.com", scopes: scopesOf("octo", "smoke") },
+      { locator: ghe, host: onGhe, scopes: elsewhere },
+      { locator: dotcom, host: "github.com", scopes: scopesOf("octo", "smoke") },
       ...tabs.slice(3),
     ],
     activeTab: ghe,
@@ -1654,12 +1649,11 @@ void test("a ref names its server, on every answer that carries one", async (t) 
   for (const host of HOSTS) {
     const locator = two.locator(host);
     const url = `https://${host}/octo/smoke/pull/1`;
-    const at = encodeURIComponent(locator);
     const answers = [
       await post(`${two.base}/api/pr/open`, { ref: locator }),
       await post(`${two.base}/api/prs/resolve`, { text: url }),
-      await fetch(`${two.base}/api/prs/identity?prs=${at}`),
-      await fetch(`${two.base}/api/activity?prs=${at}`),
+      await askIdentities(two.base, [locator]),
+      await askActivity(two.base, [locator]),
       await fetch(`${two.pr[host]}/session`),
     ];
     for (const res of answers) {

@@ -10,13 +10,12 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import type {
   AuthPayload,
   ClonePayload,
   PrActivityPayload,
   PrChecksPayload,
-  PrIdentitiesPayload,
   PrRefPayload,
 } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
@@ -54,7 +53,7 @@ import { checksQuery } from "./checks.ts";
 import { projectChecks } from "./checksMutations.ts";
 import { commitChecksQuery, useCommitChecks } from "./commitChecks.ts";
 import { activityQuery } from "./activity.ts";
-import { computeIdentityInterval, identityQuery, useTabIdentities } from "./identity.ts";
+import { identityQuery, useTabIdentities } from "./identity.ts";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { cloneQuery, fetchCloneState, useClone } from "./clone.ts";
 import { storageQuery } from "./storage.ts";
@@ -63,6 +62,7 @@ import { sessionQuery } from "./session.ts";
 import { diffQuery } from "./diff.ts";
 import { commitChecksKey, identityPrefix, prKey } from "./keys.ts";
 import { useUi } from "../store.ts";
+import { heldActivity, heldIdentities, listsFetch, type KnownPrs } from "../test/lists.ts";
 
 const prB: PrRefPayload = {
   locator: "L128",
@@ -71,9 +71,8 @@ const prB: PrRefPayload = {
   repoOwner: "octo",
   number: 128,
 };
-const fixedNow = () => Date.parse("2026-10-24T12:00:00.000Z");
 
-const makeAccountIdentityPayload = (title: string): PrIdentitiesPayload => ({
+const makeAccountIdentityPayload = (title: string): KnownPrs => ({
   identities: {
     [prKey(pr)]: {
       title,
@@ -133,7 +132,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
   let harness: ProductionHarness | undefined;
 
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.clear();
     resetActionLatches();
     resetAccountRevisionForTests();
@@ -441,11 +440,13 @@ describe("live indicators, authentication, checks, activity, and identity querie
     const urls: string[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input) => {
-        const url = String(input);
-        urls.push(url);
-        return new Response(JSON.stringify({}), { status: 200 });
-      }),
+      listsFetch(
+        vi.fn(async (input) => {
+          const url = String(input);
+          urls.push(url);
+          return new Response(JSON.stringify({}), { status: 200 });
+        }),
+      ),
     );
 
     // 1. Visible client with active tab sends active=<key>
@@ -481,7 +482,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
     harness = createProductionHarness();
     harness.setFocused(true);
     let calls = 0;
-    harness.network.respond("/prs/identity", () => {
+    harness.network.respond("/api/lists/identity", () => {
       calls++;
       return {
         ok: false,
@@ -491,7 +492,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
       };
     });
 
-    renderHook(() => useQuery(identityQuery("prs", "L1")), { wrapper: harness.wrapper });
+    renderHook(() => useQuery(identityQuery("L1")), { wrapper: harness.wrapper });
     await harness.advance(0);
     expect(calls).toBe(1);
     await harness.advance(30_001);
@@ -503,13 +504,13 @@ describe("live indicators, authentication, checks, activity, and identity querie
     harness.setFocused(true);
     let calls = 0;
     const deadline = Date.now() + 5000;
-    harness.network.respond("/prs/identity", () => ({
+    harness.network.respond("/api/lists/identity", () => ({
       identities: {},
       remote: { status: "ok" },
       nextAttemptAt: ++calls === 1 ? new Date(deadline).toISOString() : null,
     }));
 
-    renderHook(() => useQuery(identityQuery("prs", "L1")), { wrapper: harness.wrapper });
+    renderHook(() => useQuery(identityQuery("L1")), { wrapper: harness.wrapper });
     await harness.advance(0);
     expect(calls).toBe(1);
     await harness.advance(4999);
@@ -593,7 +594,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
       const targetClient = secondary
         ? new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
         : client;
-      const d = identityQuery("prs", prKey(pr));
+      const d = identityQuery(prKey(pr));
       const key = prKey(pr);
       const now = Date.now();
       const payload: PrActivityPayload = {
@@ -602,12 +603,8 @@ describe("live indicators, authentication, checks, activity, and identity querie
         checksOverall: "none",
         events: [{ type: "stack", at: new Date(now - 1000).toISOString(), from: null, to: null }],
       };
-      targetClient.setQueryData(d.queryKey, {
-        identities: {},
-        remote: { status: "ok" },
-        nextAttemptAt: null,
-      });
-      targetClient.setQueryData(activityQuery([pr]).queryKey, { [key]: payload });
+      targetClient.setQueryData(d.queryKey, heldIdentities());
+      targetClient.setQueryData(activityQuery([pr]).queryKey, heldActivity({ [key]: payload }));
       targetClient.setQueryData(sessionQuery(pr).queryKey, makeSession());
       vi.stubGlobal(
         "fetch",
@@ -625,15 +622,18 @@ describe("live indicators, authentication, checks, activity, and identity querie
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
       await act(async () => {
-        targetClient.setQueryData(activityQuery([pr]).queryKey, {
-          [key]: {
-            ...payload,
-            events: [
-              { type: "stack", at: new Date(now + 1000).toISOString(), from: null, to: null },
-              ...payload.events,
-            ],
-          },
-        });
+        targetClient.setQueryData(
+          activityQuery([pr]).queryKey,
+          heldActivity({
+            [key]: {
+              ...payload,
+              events: [
+                { type: "stack", at: new Date(now + 1000).toISOString(), from: null, to: null },
+                ...payload.events,
+              ],
+            },
+          }),
+        );
         await new Promise((resolve) => setTimeout(resolve, 10));
       });
       expect(targetClient.getQueryState(d.queryKey)?.isInvalidated).toBe(true);
@@ -642,7 +642,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
   );
 
   it("first stack event after an empty ring is not lost to client clock skew", async () => {
-    const d = identityQuery("prs", prKey(pr));
+    const d = identityQuery(prKey(pr));
     const key = prKey(pr);
     const now = Date.now();
     const payload: PrActivityPayload = {
@@ -651,12 +651,8 @@ describe("live indicators, authentication, checks, activity, and identity querie
       checksOverall: "none",
       events: [],
     };
-    client.setQueryData(d.queryKey, {
-      identities: {},
-      remote: { status: "ok" },
-      nextAttemptAt: null,
-    });
-    client.setQueryData(activityQuery([pr]).queryKey, { [key]: payload });
+    client.setQueryData(d.queryKey, heldIdentities());
+    client.setQueryData(activityQuery([pr]).queryKey, heldActivity({ [key]: payload }));
     client.setQueryData(sessionQuery(pr).queryKey, makeSession());
     vi.stubGlobal(
       "fetch",
@@ -668,12 +664,17 @@ describe("live indicators, authentication, checks, activity, and identity querie
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     await act(async () => {
-      client.setQueryData(activityQuery([pr]).queryKey, {
-        [key]: {
-          ...payload,
-          events: [{ type: "stack", at: new Date(now - 1000).toISOString(), from: null, to: null }],
-        },
-      });
+      client.setQueryData(
+        activityQuery([pr]).queryKey,
+        heldActivity({
+          [key]: {
+            ...payload,
+            events: [
+              { type: "stack", at: new Date(now - 1000).toISOString(), from: null, to: null },
+            ],
+          },
+        }),
+      );
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
     expect(client.getQueryState(d.queryKey)?.isInvalidated).toBe(true);
@@ -682,8 +683,8 @@ describe("live indicators, authentication, checks, activity, and identity querie
   it("tab identity adoption does not lose changed data in the same millisecond", async () => {
     const at = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(at);
-    const d = identityQuery("prs", prKey(pr));
-    const first: PrIdentitiesPayload = {
+    const d = identityQuery(prKey(pr));
+    const first: KnownPrs = {
       identities: {
         [prKey(pr)]: {
           title: "old title",
@@ -696,7 +697,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
       },
       remote: { status: "ok" as const },
     };
-    client.setQueryData(d.queryKey, first);
+    client.setQueryData(d.queryKey, heldIdentities(first));
     vi.stubGlobal(
       "fetch",
       vi.fn(() => new Promise(() => {})),
@@ -707,16 +708,19 @@ describe("live indicators, authentication, checks, activity, and identity querie
     renderHook(() => useTabIdentities([pr]), { wrapper });
     await waitFor(() => expect(useUi.getState().identities[prKey(pr)]?.title).toBe("old title"));
     await act(async () => {
-      client.setQueryData(d.queryKey, {
-        ...first,
-        identities: {
-          [prKey(pr)]: {
-            ...first.identities[prKey(pr)]!,
-            title: "new title",
-            asOf: new Date(at + 1).toISOString(),
+      client.setQueryData(
+        d.queryKey,
+        heldIdentities({
+          ...first,
+          identities: {
+            [prKey(pr)]: {
+              ...first.identities![prKey(pr)]!,
+              title: "new title",
+              asOf: new Date(at + 1).toISOString(),
+            },
           },
-        },
-      });
+        }),
+      );
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
     expect(useUi.getState().identities[prKey(pr)]?.title).toBe("new title");
@@ -885,7 +889,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
     harness.setFocused(true);
     let calls = 0;
     const deadline = Date.now() + 1000;
-    harness.network.respond("/prs/identity", () =>
+    harness.network.respond("/api/lists/identity", () =>
       ++calls === 1
         ? {
             identities: {},
@@ -899,7 +903,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
             json: async () => ({ error: "missing" }),
           },
     );
-    renderHook(() => useQuery(identityQuery("prs", "L1")), { wrapper: harness.wrapper });
+    renderHook(() => useQuery(identityQuery("L1")), { wrapper: harness.wrapper });
     await harness.advance(0);
     expect(calls).toBe(1);
     await harness.advance(1000);
@@ -909,14 +913,10 @@ describe("live indicators, authentication, checks, activity, and identity querie
   });
 
   it("telemetry remount seeds the existing ring without replaying old stack events", async () => {
-    const id = identityQuery("prs", prKey(pr));
+    const id = identityQuery(prKey(pr));
     const actQ = activityQuery([pr]);
     const now = new Date().toISOString();
-    client.setQueryData(id.queryKey, {
-      identities: {},
-      remote: { status: "ok" },
-      nextAttemptAt: null,
-    });
+    client.setQueryData(id.queryKey, heldIdentities());
     client.setQueryData(sessionQuery(pr).queryKey, makeSession());
     const actPayload: PrActivityPayload = {
       updatedAt: now,
@@ -924,9 +924,12 @@ describe("live indicators, authentication, checks, activity, and identity querie
       checksOverall: "none",
       events: [{ type: "stack", at: now, from: null, to: null }],
     };
-    client.setQueryData(actQ.queryKey, {
-      [prKey(pr)]: actPayload,
-    });
+    client.setQueryData(
+      actQ.queryKey,
+      heldActivity({
+        [prKey(pr)]: actPayload,
+      }),
+    );
     vi.stubGlobal(
       "fetch",
       vi.fn(() => new Promise(() => {})),
@@ -946,16 +949,14 @@ describe("live indicators, authentication, checks, activity, and identity querie
     expect(
       invalidateSpy.mock.calls.filter(
         ([filter]) =>
-          Array.isArray(filter?.queryKey) &&
-          filter.queryKey[0] === identityPrefix[0] &&
-          filter.queryKey[1] === identityPrefix[1],
+          Array.isArray(filter?.queryKey) && hashKey(filter.queryKey) === hashKey(identityPrefix()),
       ),
     ).toEqual([]);
   });
 
   it("identity adoption re-arms after removing and readding tabs", async () => {
-    const id = identityQuery("prs", prKey(pr));
-    const payload: PrIdentitiesPayload = {
+    const id = identityQuery(prKey(pr));
+    const payload: KnownPrs = {
       identities: {
         [prKey(pr)]: {
           title: "title",
@@ -968,7 +969,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
       },
       remote: { status: "ok" as const },
     };
-    client.setQueryData(id.queryKey, payload);
+    client.setQueryData(id.queryKey, heldIdentities(payload));
     vi.stubGlobal(
       "fetch",
       vi.fn(() => new Promise(() => {})),
@@ -990,8 +991,8 @@ describe("live indicators, authentication, checks, activity, and identity querie
   });
 
   it("identity adoption accepts the new payload after account cleanup with unchanged tabs", async () => {
-    const id = identityQuery("prs", prKey(pr));
-    client.setQueryData(id.queryKey, makeAccountIdentityPayload("old account"));
+    const id = identityQuery(prKey(pr));
+    client.setQueryData(id.queryKey, heldIdentities(makeAccountIdentityPayload("old account")));
     vi.stubGlobal(
       "fetch",
       vi.fn(() => new Promise(() => {})),
@@ -1001,11 +1002,11 @@ describe("live indicators, authentication, checks, activity, and identity querie
     const r = renderHook(() => useTabIdentities([pr]), { wrapper });
     await waitFor(() => expect(useUi.getState().identities[prKey(pr)]?.title).toBe("old account"));
     await act(async () => {
-      await handleAccountRevisionChange();
+      await handleAccountRevisionChange(TEST_HOST);
     });
     r.rerender();
     await act(async () => {
-      client.setQueryData(id.queryKey, makeAccountIdentityPayload("new account"));
+      client.setQueryData(id.queryKey, heldIdentities(makeAccountIdentityPayload("new account")));
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
     expect(useUi.getState().identities[prKey(pr)]?.title).toBe("new account");
@@ -1057,57 +1058,12 @@ describe("live indicators, authentication, checks, activity, and identity querie
     expect(urls.filter((u) => u.includes("commit-checks"))).toEqual([]);
   });
 
-  it("identity live refetchInterval derives from nextAttemptAt and pauses on null", () => {
-    // Dynamic from nextAttemptAt
-    const payloadWithTime: PrIdentitiesPayload = {
-      identities: {},
-      remote: { status: "ok" },
-      nextAttemptAt: "2026-10-24T12:05:00.000Z",
-    };
-    expect(computeIdentityInterval(payloadWithTime, undefined, fixedNow)).toBe(300_000);
-
-    // Clamped to at least 1s
-    const payloadImmediate: PrIdentitiesPayload = {
-      identities: {},
-      remote: { status: "ok" },
-      nextAttemptAt: "2026-10-24T12:00:00.100Z",
-    };
-    expect(computeIdentityInterval(payloadImmediate, undefined, fixedNow)).toBe(1_000);
-
-    // Paused when null (signed out)
-    const payloadSignedOut: PrIdentitiesPayload = {
-      identities: {},
-      remote: { status: "offline" },
-      nextAttemptAt: null,
-    };
-    expect(computeIdentityInterval(payloadSignedOut, undefined, fixedNow)).toBe(false);
-
-    // Errors are retried in the fetch, not by the interval.
-    const errorState1 = {
-      state: { errorUpdatedAt: 1, dataUpdateCount: 0, errorUpdateCount: 1, status: "error" },
-    };
-    expect(computeIdentityInterval(undefined, errorState1, fixedNow)).toBe(false);
-
-    const errorState2 = {
-      state: { errorUpdatedAt: 1, dataUpdateCount: 0, errorUpdateCount: 2, status: "error" },
-    };
-    expect(computeIdentityInterval(undefined, errorState2, fixedNow)).toBe(false);
-
-    const errorState3 = {
-      state: { errorUpdatedAt: 1, dataUpdateCount: 0, errorUpdateCount: 3, status: "error" },
-    };
-    expect(computeIdentityInterval(undefined, errorState3, fixedNow)).toBe(false);
-  });
-
   it("stack activity-ring event invalidates identity definition", async () => {
-    const identDef = identityQuery("prs", prKey(fixtureRef));
-    client.setQueryData(identDef.queryKey, {
-      identities: {},
-      remote: { status: "ok" },
-    });
+    const identDef = identityQuery(prKey(fixtureRef));
+    client.setQueryData(identDef.queryKey, heldIdentities());
     expect(client.getQueryState(identDef.queryKey)?.isInvalidated).toBe(false);
 
-    await client.invalidateQueries({ queryKey: identityPrefix });
+    await client.invalidateQueries({ queryKey: identityPrefix() });
     expect(client.getQueryState(identDef.queryKey)?.isInvalidated).toBe(true);
   });
 

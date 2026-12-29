@@ -29,7 +29,6 @@ import type {
   MergeResultPayload,
   MoveLocation,
   OpenPrResult,
-  PrActivityPayload,
   PrChecksPayload,
   PrIdentity,
   PrLocated,
@@ -205,6 +204,7 @@ import {
   invalidateMarks,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
+import { readActivityOf } from "./queries/activity.ts";
 import { fetchLineBefore, type LineBeforeAsk } from "./queries/lineBefore.ts";
 import { LINE_BEFORE_NONE_TEXT, retryText } from "./lib/lineHistory.ts";
 import { sessionQuery } from "./queries/session.ts";
@@ -6757,7 +6757,7 @@ export const refreshPr = async (
     checksRead,
     mountedReads,
     markRefreshSeen(pr),
-    client.invalidateQueries({ queryKey: identityPrefix }),
+    client.invalidateQueries({ queryKey: identityPrefix() }),
     client.resetQueries({
       queryKey: diffPrefix(pr, refreshed.snapshotId ?? "unbound"),
       predicate: (query) => query.state.status === "error",
@@ -6779,7 +6779,7 @@ export const refreshPr = async (
  * An explicit Refresh is "I've seen it" — advance the tab watermark too
  * (design §4.3). The server's own refresh route just reset the poller's
  * baseline (and cleared its event ring, see `Poller.track`'s doc) to this
- * exact rebuild, so a direct `GET .../activity` for just this PR is the
+ * exact rebuild, so its activity read alone is the
  * authoritative updatedAt/headOid to mark seen — reading it spends no `gh`
  * call (in-memory poller state) and avoids needing `updatedAt` threaded
  * through `SessionPayload` just for this one comparison. Best-effort: a
@@ -6788,10 +6788,7 @@ export const refreshPr = async (
 const markRefreshSeen = async (pr: PrLocated): Promise<void> => {
   try {
     const key = pr.locator;
-    const activity = await api<Record<string, PrActivityPayload>>(
-      `/api/activity?prs=${encodeURIComponent(key)}`,
-    );
-    const entry = activity[key];
+    const entry = await readActivityOf(key);
     // Wall-clock "now" is correct here (unlike PrTabs.tsx's cached-query
     // case): `entry` was JUST fetched by the dedicated call above, so there
     // is no staleness gap between what's shown and `seenAt`.

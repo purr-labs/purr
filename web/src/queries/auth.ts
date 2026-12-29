@@ -12,7 +12,7 @@ import { ActivePrActingContext, actingOf, rereadActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { useResolvedPr } from "./resolve.ts";
 import { AccountsContext, useAccountsHost, useAuth, useSignInHost } from "./hosts.ts";
-import { ghAccountsKey, prKey, usagePrefix } from "./keys.ts";
+import { ghAccountsKey, prKey, usageKey } from "./keys.ts";
 
 import { scopePr, type PrTab } from "../lib/prRef.ts";
 
@@ -254,7 +254,7 @@ export function useAuthMutation<T>(host: string | undefined, mutationFn: () => P
     },
     onSettled: () => {
       if (client.isMutating({ mutationKey: ["auth", "write"] }) === 1) {
-        void client.invalidateQueries({ queryKey: usagePrefix });
+        void client.invalidateQueries({ queryKey: usageKey() });
       }
     },
   });

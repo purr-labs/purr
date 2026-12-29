@@ -80,7 +80,7 @@ describe("hasUnseenActivity", () => {
 
   it("an empty headOid (the poller has never observed this PR) is 'no information', never a change", () => {
     // A fresh server restart, or a restored tab whose PR-scoped routes
-    // haven't fired since boot: `GET /api/activity` answers an untracked
+    // haven't fired since boot: `GET /api/lists/activity` answers an untracked
     // ref with headOid "" (see Poller.activity's empty shape). A mark left
     // over from before the restart carries a real, non-empty headOid — the
     // bug this guards: every such mark used to read as "changed" until the

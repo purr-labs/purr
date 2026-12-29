@@ -16,7 +16,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import type { MergeReadPayload, MergeResultPayload, PrActivityPayload } from "@purr/api-types";
+import type { MergeReadPayload, MergeResultPayload } from "@purr/api-types";
 import { http } from "./helpers/asyncMergeHttp.ts";
 import {
   boxJson,
@@ -39,6 +39,7 @@ import {
 } from "./helpers/mergeRouteFixture.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
+import { activityOf } from "./helpers/serverReads.ts";
 
 /* ------------------------------------------------------ step 6: the mutation */
 
@@ -602,11 +603,9 @@ void test("the merge's own OPEN→MERGED observation lands without logging a sta
   respondStatusRefetches(gh, headOid);
   assert.equal((await postJson(`${pr}/merge`, mergeBody(headOid))).status, 200);
   const base = pr.slice(0, pr.indexOf("/api/"));
-  const activity = await json<Record<string, PrActivityPayload>>(
-    await fetch(
-      `${base}/api/activity?prs=${encodeURIComponent(builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }))}`,
-    ),
-  );
+  const activity = await activityOf(base, [
+    builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }),
+  ]);
   const entries = Object.values(activity);
   assert.equal(entries.length, 1);
   // Non-vacuity: the observation DID land, so an empty ring below means the diff

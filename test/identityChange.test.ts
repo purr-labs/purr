@@ -62,6 +62,7 @@ import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { splitReviewPayload, type SharedReview, type ViewerReview } from "../src/prLayers.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
+import { askBrowse, browseOf, searchOf } from "./helpers/serverReads.ts";
 
 const fakePullRequest = (repo: string, number: number): PullRequest => ({
   id: "PR_kwDOtest",
@@ -1958,7 +1959,7 @@ void test("a late old-generation response does not populate viewerLogin memo", a
   };
 
   // Request 1 triggers viewerLogin under generation 1
-  const bootPromise1 = fetch(`http://127.0.0.1:${addr.port}/api/boot`);
+  const bootPromise1 = askBrowse(`http://127.0.0.1:${addr.port}`);
   await waitForCalls(1);
   assert.equal(viewerCalls, 1);
 
@@ -1969,7 +1970,7 @@ void test("a late old-generation response does not populate viewerLogin memo", a
   resolveViewer("octocat");
   await bootPromise1;
 
-  // Next boot request under generation 2 must trigger a fresh viewer lookup
+  // The next list under generation 2 must trigger a fresh viewer lookup
   let resolveViewer2!: (login: string | null) => void;
   gh.github.getViewerLogin = () => {
     viewerCalls++;
@@ -1977,7 +1978,7 @@ void test("a late old-generation response does not populate viewerLogin memo", a
       resolveViewer2 = resolve;
     });
   };
-  const bootPromise2 = fetch(`http://127.0.0.1:${addr.port}/api/boot`);
+  const bootPromise2 = askBrowse(`http://127.0.0.1:${addr.port}`);
   await waitForCalls(2);
   assert.equal(viewerCalls, 2, "late viewer lookup from old generation must not populate memo");
   resolveViewer2("octocat");
@@ -2300,20 +2301,19 @@ void test("M3: different-user switch through real server subscriber drops browse
   assert.ok(addr && typeof addr !== "string");
   const port = addr.port;
 
-  // 1. Populate browse cache
-  const bRes1 = await fetch(`http://127.0.0.1:${port}/api/prs/browse?scope=repo:octo/smoke`);
-  assert.equal(bRes1.status, 200);
+  const viewersAsked: string[] = [];
+  gh.github.getViewerLogin = async () => {
+    const state = gh.account.state();
+    const login = state.kind === "signed-in" ? state.principal.login : state.kind;
+    viewersAsked.push(login);
+    return login;
+  };
+
+  // 1. Populate browse cache, and who the viewer is
+  await browseOf(`http://127.0.0.1:${port}`, { scope: "repo:github.com/octo/smoke" });
 
   // 2. Populate search yours cache (via search route with empty query and global scope)
-  const sRes1 = await fetch(`http://127.0.0.1:${port}/api/prs/search?q=&scope=global`);
-  assert.equal(sRes1.status, 200);
-
-  // 3. Populate viewer memo
-  const bootRes1 = await fetch(`http://127.0.0.1:${port}/api/boot`);
-  assert.equal(bootRes1.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const bootData1 = (await bootRes1.json()) as { login?: string };
-  assert.equal(bootData1.login, "octocat");
+  await searchOf(`http://127.0.0.1:${port}`, "");
 
   const searchReqsCount = () =>
     gh.requests().filter((r) => JSON.stringify(r.body ?? "").includes("search(query:")).length;
@@ -2327,8 +2327,7 @@ void test("M3: different-user switch through real server subscriber drops browse
   assert.equal(gh.account.state().kind, "signed-in");
 
   // Verify browse cache dropped: second call fires a new search request to GitHub
-  const bRes2 = await fetch(`http://127.0.0.1:${port}/api/prs/browse?scope=repo:octo/smoke`);
-  assert.equal(bRes2.status, 200);
+  await browseOf(`http://127.0.0.1:${port}`, { scope: "repo:github.com/octo/smoke" });
   assert.ok(
     searchReqsCount() > countBeforeSwitch,
     "browse cache must be dropped on principal change",
@@ -2337,20 +2336,14 @@ void test("M3: different-user switch through real server subscriber drops browse
   const countAfterBrowse = searchReqsCount();
 
   // Verify search yoursCache dropped: second search fires a new search request to GitHub
-  const sRes2 = await fetch(`http://127.0.0.1:${port}/api/prs/search?q=&scope=global`);
-  assert.equal(sRes2.status, 200);
+  await searchOf(`http://127.0.0.1:${port}`, "");
   assert.ok(
     searchReqsCount() > countAfterBrowse,
     "search yoursCache must be dropped on principal change",
   );
 
-  // Verify viewer memo dropped: boot returns bob
-  gh.github.getViewerLogin = async () => "bob";
-  const bootRes2 = await fetch(`http://127.0.0.1:${port}/api/boot`);
-  assert.equal(bootRes2.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const bootData2 = (await bootRes2.json()) as { login?: string };
-  assert.equal(bootData2.login, "bob");
+  // Verify viewer memo dropped: the lists above asked who the viewer is, once as each of them
+  assert.deepEqual(viewersAsked, ["octocat", "bob"]);
 });
 
 void test("rotation keeps caches and session viewer state", async (t) => {
@@ -2419,13 +2412,9 @@ void test("rotation keeps caches and session viewer state", async (t) => {
 
   const addr = server.address();
   assert.ok(addr && typeof addr !== "string");
-  const browseRes1 = await fetch(
-    `http://127.0.0.1:${addr.port}/api/prs/browse?scope=repo:octo/smoke`,
-  );
-  assert.equal(browseRes1.status, 200);
+  await browseOf(`http://127.0.0.1:${addr.port}`, { scope: "repo:github.com/octo/smoke" });
 
-  const searchRes1 = await fetch(`http://127.0.0.1:${addr.port}/api/prs/search?q=&scope=global`);
-  assert.equal(searchRes1.status, 200);
+  await searchOf(`http://127.0.0.1:${addr.port}`, "");
 
   const requestsBeforeRotation = gh
     .requests()
@@ -2439,14 +2428,10 @@ void test("rotation keeps caches and session viewer state", async (t) => {
   assert.equal(lease.authorize("https://api.github.com/graphql"), "token_rotated");
 
   // Browse request under the rotated token is served from the same generation's caches
-  const browseRes2 = await fetch(
-    `http://127.0.0.1:${addr.port}/api/prs/browse?scope=repo:octo/smoke`,
-  );
-  assert.equal(browseRes2.status, 200);
+  await browseOf(`http://127.0.0.1:${addr.port}`, { scope: "repo:github.com/octo/smoke" });
 
   // Search yours request under rotated token re-queries under new generation
-  const searchRes2 = await fetch(`http://127.0.0.1:${addr.port}/api/prs/search?q=&scope=global`);
-  assert.equal(searchRes2.status, 200);
+  await searchOf(`http://127.0.0.1:${addr.port}`, "");
 
   const requestsAfterRotation = gh
     .requests()

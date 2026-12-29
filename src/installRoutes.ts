@@ -6,14 +6,21 @@
 
 import {
   type GcResult,
+  type ListedChange,
+  type ListsActivityPayload,
+  type ListsBrowsePayload,
+  type ListsIdentityBody,
+  type ListsIdentityPayload,
+  type ListsRecentPayload,
+  type ListsSearchPayload,
   type OpenPrResult,
   type PrActivityPayload,
-  type PrIdentitiesPayload,
   type PrIdentity,
   type PrResolveBody,
   type PrResolveResult,
   type PresenceBody,
-  type RemoteSearchState,
+  type ScopeResolveBody,
+  type ScopeResolveResult,
   type StoragePayload,
   type StoragePolicy,
   type ThemePref,
@@ -28,13 +35,24 @@ import {
 import { canonicalPrRef, isOnOrigin, isUrlShaped, parseGithubLink } from "@purr/github-refs";
 import { mermaidFrameHeaders } from "@purr/mermaid-frame";
 
+import { normalizeHost } from "./account/hostProfile.ts";
 import { PERMISSIONS_POLICY } from "./artifacts/frame.ts";
+import { BROWSE_FANOUT_GRACE_MS } from "./browseMerged.ts";
 import type { EventBroker } from "./events.ts";
-import { askEach, askGuarded, describeChangeOn, type TabHint } from "./hostAnswers.ts";
-import { HostFailedError, type HostSlots } from "./hostSlots.ts";
+import { createGrace } from "./grace.ts";
+import {
+  askEach,
+  askGuarded,
+  describeChangeOn,
+  type HostReaders,
+  type TabHint,
+} from "./hostAnswers.ts";
+import { readHostPart } from "./hostParts.ts";
+import type { HostSlots } from "./hostSlots.ts";
 import type { RouteHandler } from "./http.ts";
 import { NotOwnerError } from "./ledger.ts";
 import type { LocalChanges } from "./localChanges.ts";
+import { asListsBrowseBody, asListsSearchBody, createLists } from "./mergedLists.ts";
 import type { createMermaidFrameDocument } from "./mermaidFrameRoute.ts";
 import { OwnedElsewhereError, OwnerBudgetError, type PrOwners } from "./prOwners.ts";
 import {
@@ -70,13 +88,13 @@ import {
   requireStringArray,
 } from "./routeReads.ts";
 import { BadRequest } from "./scope.ts";
+import { resolveScope } from "./scopes.ts";
 import {
   HISTORY_POLICIES,
   isHistoryPolicy,
   loadPolicy,
   StorageDisabledError,
   type CleanUpOptions,
-  type GcOptions,
   type StorageJanitor,
 } from "./storage.ts";
 import * as uiStateStore from "./uiState.ts";
@@ -113,56 +131,55 @@ export const rejectedKeys = (
   return Object.keys(rejected).length === 0 ? {} : { rejected };
 };
 
-/** The most distinct keys ONE strip-wide `?prs=` request will serve —
- * `GET /api/activity` and `GET /api/prs/identity` share it, since they share
- * the parser and the same "the strip is user-driven, but nothing stops a
- * hand-edited query string" reasoning (see the activity route's own doc). The
+/** The most distinct keys ONE strip-wide request will serve — the tabs' activity
+ * and their titles share it, for the same "the strip is user-driven, but nothing
+ * stops a hand-edited query string" reasoning (see the activity route's own doc). The
  * client caps its restored strip at `MAX_RESTORED_TABS` (50), so a real strip
  * never reaches this. */
 export const MAX_PR_KEYS = 64;
 
 /**
- * The `?prs=<locator,locator,…>` convention both strip-wide routes take
- * (`GET /api/activity`, `GET /api/prs/identity`): each entry is a tab's locator, so a response
- * entry is keyed by the locator that was sent, with no parsing on the client.
+ * The `?prs=<locator,locator,…>` of `GET /api/lists/activity`: each entry is a tab's locator, so a
+ * response entry says the locator that was sent, with no parsing on the client.
  *
  * Deduplicated in request order and capped at `MAX_PR_KEYS`: entries past the cap are DROPPED
  * rather than 400'd (a hand-edited or buggy query string should still get an answer for the
  * strip's worth of tabs). Which change each locator names is the dispatcher's. A `,` never
  * appears in a locator, so it separates them.
  */
-export const splitPrKeys = (raw: string | null): string[] => {
-  if (!raw) return [];
-  const seen = new Set<string>();
-  for (const rawKey of raw.split(",")) {
-    const key = rawKey.trim();
-    if (!key || seen.has(key)) continue;
-    if (seen.size >= MAX_PR_KEYS) break;
-    seen.add(key);
-  }
-  return [...seen];
-};
+export const splitPrKeys = (raw: string | null): string[] => distinctKeys((raw ?? "").split(","));
+
+/** `keys` deduplicated and capped, as `splitPrKeys`. */
+const distinctKeys = (keys: readonly string[]): string[] =>
+  [...new Set(keys.map((key) => key.trim()).filter((key) => key !== ""))].slice(0, MAX_PR_KEYS);
 
 /**
- * `?refs=`: PR references as text names them (`owner/repo#n`, comma-separated), each a PR on the
- * only host served. Text from a PR body is the client's to find but the server's to read: the answer
- * is keyed by the reference as sent. One that names no PR is skipped.
+ * PR references as text names them (`owner/repo#n`), each a PR on the host whose text it is. Text
+ * from a PR body is the client's to find but the server's to read: the answer is keyed by the
+ * reference as sent. One that names no PR is skipped.
  */
-export const parseTextRefs = (raw: string | null): AskedPr[] => {
-  if (!raw) return [];
-  const parsed: AskedPr[] = [];
-  const seen = new Set<string>();
-  for (const rawRef of raw.split(",")) {
-    const value = rawRef.trim();
-    if (!value || seen.has(value)) continue;
-    seen.add(value);
-    if (seen.size > MAX_PR_KEYS) break;
-    const named = refFromLegacyKey(value);
+const prsOfTexts = (texts: readonly string[]): AskedPr[] =>
+  distinctKeys(texts).flatMap((locator) => {
+    const named = refFromLegacyKey(locator);
     // The PR as GitHub is asked for it: one canonical spelling, whatever case the text used.
     const ref = named && canonicalPrRef(named);
-    if (ref) parsed.push({ locator: value, ref });
-  }
-  return parsed;
+    return ref ? [{ locator, ref }] : [];
+  });
+
+/** `POST /api/lists/identity`'s body. */
+const asListsIdentityBody = (body: unknown): ListsIdentityBody => {
+  if (!isRecord(body)) throw new BadRequest("expected { prs, refs }");
+  if (!Array.isArray(body.refs)) throw new BadRequest("refs must be a list");
+  return {
+    prs: requireStringArray(body.prs, "prs"),
+    refs: body.refs.map((ref: unknown) => {
+      if (!isRecord(ref)) throw new BadRequest("refs must be a list of { host, texts }");
+      return {
+        host: requireString(ref.host, "refs.host"),
+        texts: requireStringArray(ref.texts, "refs.texts"),
+      };
+    }),
+  };
 };
 
 interface OpenBody {
@@ -216,6 +233,14 @@ const asResolveBody = (body: unknown): PrResolveBody => {
   return { text: body.text };
 };
 
+/** `POST /api/scopes/resolve`'s body: a text of at most 1024 characters. */
+const asScopeResolveBody = (body: unknown): ScopeResolveBody => {
+  if (!isRecord(body)) throw new BadRequest("expected { saved }");
+  const saved = requireString(body.saved, "saved");
+  if (saved.length > 1024) throw new BadRequest("saved must be at most 1024 characters");
+  return { saved };
+};
+
 /** `idleDays`/`maxBytes` of `0` are the deliberate "never"/"unlimited" sentinels — never negative. */
 const requireNonNegativeInteger = (value: unknown, field: string): number => {
   const number = requireNumber(value, field);
@@ -243,39 +268,10 @@ const asStoragePolicyBody = (body: unknown, current: StoragePolicy): StoragePoli
   };
 };
 
-interface GcBody {
-  dryRun: boolean;
-  idleDays?: number;
-  maxBytes?: number;
-  all?: boolean;
-  repos?: string[];
-}
-
 /**
- * `dryRun` is REQUIRED, not defaulted: a missing body (an empty POST) used
- * to fall back to `dryRun ?? false` — a bare `POST /api/storage/gc` with no
- * body silently ran a REAL apply. Forcing every caller to say which one
- * they meant makes that impossible; `SettingsStorage.tsx` and `purr gc`'s
- * HTTP-shaped calls (there are none today, but any future one) must send
- * `{ dryRun: true }` or `{ dryRun: false }` explicitly.
- */
-const asGcBody = (body: unknown): GcBody => {
-  if (!isRecord(body)) throw new BadRequest("expected an object body");
-  const result: GcBody = { dryRun: requireBoolean(body.dryRun, "dryRun") };
-  if (body.idleDays !== undefined) {
-    result.idleDays = requireNonNegativeInteger(body.idleDays, "idleDays");
-  }
-  if (body.maxBytes !== undefined) {
-    result.maxBytes = requireNonNegativeInteger(body.maxBytes, "maxBytes");
-  }
-  if (body.all !== undefined) result.all = requireBoolean(body.all, "all");
-  if (body.repos !== undefined) result.repos = requireStringArray(body.repos, "repos");
-  return result;
-};
-
-/**
- * As for `asGcBody`, `dryRun` is required. A cleanup that removes something also has to say which
- * clones: with no selection it is refused, for "none given" must never come to mean "all of them".
+ * `dryRun` is REQUIRED, not defaulted: an empty POST must not run a real cleanup, so every caller
+ * says which one it means. A cleanup that removes something also has to say which clones: with no
+ * selection it is refused, for "none given" must never come to mean "all of them".
  */
 const asCleanUpBody = (body: unknown): CleanUpOptions => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
@@ -306,27 +302,12 @@ interface ChangeInputs {
   texts: (url: URL, body: unknown) => string[];
 }
 
-/** `url`'s `param`, when present: one text. */
-const paramOf = (url: URL, param: string): string[] => {
-  const value = url.searchParams.get(param);
-  return value ? [value] : [];
-};
-
 /**
  * The global routes that name changes, and the inputs each reads. A PR route names its change
  * by its path; every other route names none, and is never answered without the account.
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: the change-naming inputs of each route
 export const CHANGE_INPUTS: Readonly<Record<string, ChangeInputs>> = {
-  "GET /api/activity": {
-    texts: (url) => [...splitPrKeys(url.searchParams.get("prs")), ...paramOf(url, "active")],
-  },
-  "GET /api/prs/identity": {
-    texts: (url) => [
-      ...splitPrKeys(url.searchParams.get("prs")),
-      ...splitPrKeys(url.searchParams.get("refs")),
-    ],
-  },
   "POST /api/pr/open": { body: true, texts: (_url, body) => [asOpenBody(body).ref] },
   "POST /api/prs/resolve": {
     body: true,
@@ -341,54 +322,6 @@ export const CHANGE_INPUTS: Readonly<Record<string, ChangeInputs>> = {
   },
 };
 
-/** Throws when a route is in both tables: a request is answered by the install or by one host. */
-export const joinRoutes = (
-  installRoutes: Readonly<Record<string, RouteHandler>>,
-  hostRoutes: Readonly<Record<string, RouteHandler>>,
-): ReadonlyMap<string, RouteHandler> => {
-  const joined = new Map(Object.entries(installRoutes));
-  for (const [key, handler] of Object.entries(hostRoutes)) {
-    if (joined.has(key)) throw new Error(`${key} is both an install route and a host route`);
-    joined.set(key, handler);
-  }
-  return joined;
-};
-
-/**
- * What several hosts say of their own PRs, as one answer. One host's is given as it is. `remote`
- * is one host's own: the first that isn't `ok`, in the order given; with all `ok`, the one with
- * the fewest requests left, so a client that slows down when few are left does so in time.
- */
-const joinIdentities = (answers: readonly PrIdentitiesPayload[]): PrIdentitiesPayload => {
-  const [first] = answers;
-  if (first !== undefined && answers.length === 1) return first;
-  const left = ({ remaining }: RemoteSearchState): number => remaining ?? Infinity;
-  const remotes = answers.map(({ remote }) => remote);
-  const remote =
-    remotes.find(({ status }) => status !== "ok") ??
-    remotes.reduce((least, next) => (left(next) < left(least) ? next : least));
-  const inaccessible = answers.flatMap((answer) => answer.inaccessible ?? []);
-  // The earliest any names; null only when every one said there is none.
-  const [earliest] = answers.flatMap(({ nextAttemptAt }) => nextAttemptAt ?? []).toSorted();
-  const settled = answers.every(({ nextAttemptAt }) => nextAttemptAt === null);
-  return {
-    identities: Object.assign({}, ...answers.map(({ identities }) => identities)),
-    remote,
-    ...(inaccessible.length > 0 ? { inaccessible } : {}),
-    ...(earliest !== undefined || settled ? { nextAttemptAt: earliest ?? null } : {}),
-  };
-};
-
-/**
- * How soon the tabs of a host that failed are asked for again. A client tries a failed request
- * again by itself, and an answer only when the answer says: one with a failed part must. As long
- * as a host waits after its own first failed read (`toTierAttemptRecord`), not a failed request's
- * few seconds, which would go on for as long as the host fails.
- */
-const FAILED_HOST_RETRY_MS = 30_000;
-/** As `FAILED_HOST_RETRY_MS`, for a host that is still loading: its tabs wait for it to be ready. */
-const LOADING_HOST_RETRY_MS = 2000;
-
 /**
  * What the install's routes are made with: what every host shares, the hosts as the routes may
  * ask them, and what the server was started with.
@@ -399,13 +332,14 @@ export interface InstallDeps {
   readonly localChanges: Pick<LocalChanges, "describe" | "activity" | "identity">;
   readonly owners: Pick<PrOwners, "connect" | "lease" | "windowLive">;
   readonly events: Pick<EventBroker, "isClosed" | "handleConnection">;
-  readonly storage: Pick<StorageJanitor, "payload" | "setPolicy" | "cleanUp" | "gc"> | undefined;
+  readonly storage: Pick<StorageJanitor, "payload" | "setPolicy" | "cleanUp"> | undefined;
   /** Told the tabs a window saves. */
   readonly openChanges: Pick<OpenChanges, "listed">;
   readonly mermaidFrame: ReturnType<typeof createMermaidFrameDocument>;
   readonly shell: "desktop" | undefined;
   readonly onThemeChange: ((theme: ThemePref) => void) | undefined;
-  readonly now: () => number;
+  /** How long an answer over several hosts waits for the others once one has answered well. */
+  readonly graceMs?: number;
 }
 
 export const createInstallRoutes = ({
@@ -419,7 +353,7 @@ export const createInstallRoutes = ({
   mermaidFrame,
   shell,
   onThemeChange,
-  now,
+  graceMs = BROWSE_FANOUT_GRACE_MS,
 }: InstallDeps): Readonly<Record<string, RouteHandler>> => {
   /** `id`'s ref as the server sends it, carrying how it is served (`describeChangeOn`). */
   const wire = (id: ChangeId): WireRef =>
@@ -428,7 +362,7 @@ export const createInstallRoutes = ({
   const wireOrNull = (id: ChangeId): WireRef | null =>
     wireRefOrNull(id, describeChangeOn({ hosts, localChanges }, id));
   /**
-   * A local tab's part of a tab batch (`GET /api/activity`, `GET /api/prs/identity`), or undefined
+   * A local tab's part of a tab batch (the tabs' activity and their titles), or undefined
    * when its change can't be read now: another purr owns it, its provider fails, or its session is
    * being let go or can't be rebuilt. The batch still answers every other tab. The tab keeps its
    * saved identity, but shows no activity dot until a later poll answers it; its own requests
@@ -453,15 +387,17 @@ export const createInstallRoutes = ({
     }
   };
   /**
-   * `?prs=` dispatched locator by locator, in request order: hosts' PRs and local changes. A
+   * The tabs a request names, dispatched locator by locator, in request order: hosts' PRs and local changes. A
    * locator that does not parse is a 400 (a client bug); one this server does not serve (another
    * host, a change its provider does not find) is left out, as an inaccessible PR is, and so is
    * one whose provider fails to look it up (`batchPart`).
    */
-  const dispatchedPrKeys = async (raw: string | null): Promise<{ key: string; id: ChangeId }[]> => {
-    // Classified key by key at once, as locators only (text spellings are `?refs=`'s); only local
+  const dispatchedPrKeys = async (
+    keys: readonly string[],
+  ): Promise<{ key: string; id: ChangeId }[]> => {
+    // Classified key by key at once, as locators only (text spellings are `refs`'); only local
     // providers' lookups are awaited, together.
-    const classified = splitPrKeys(raw).map((key) => ({
+    const classified = distinctKeys(keys).map((key) => ({
       key,
       named: dispatch.classifyLocator(key),
     }));
@@ -518,45 +454,6 @@ export const createInstallRoutes = ({
   const onlyReady = async (signal: AbortSignal): Promise<void> => {
     const only = hosts.only();
     if (only !== undefined) await hosts.whenReady(only, signal);
-  };
-  /** What a host that can't say its tab identities now answers in their place. */
-  const unanswered = (retryMs: number): PrIdentitiesPayload => ({
-    identities: {},
-    remote: { status: "error", remaining: null },
-    nextAttemptAt: new Date(now() + retryMs).toISOString(),
-  });
-  /**
-   * The tab identities of the PRs `asked` of each host, those of `prs` with their refs. One host
-   * that fails, or one of several that is still loading, is that host's own `remote`, to be asked
-   * again soon, and the others answer all the same; when every one fails, so does the request.
-   */
-  const identitiesOnHosts = async (
-    asked: ReadonlyMap<string, readonly AskedPr[]>,
-    prs: readonly { key: string; id: ChangeId }[],
-    signal: AbortSignal,
-  ): Promise<PrIdentitiesPayload> => {
-    await onlyReady(signal);
-    const names = [...asked.keys()];
-    const parts = await Promise.allSettled(
-      [...asked].map(async ([host, own]) => {
-        if (hosts.phaseOf(host).phase === "loading") return unanswered(LOADING_HOST_RETRY_MS);
-        const answer = await (await hosts.whenReady(host, signal)).identity(own);
-        const { identities } = answer;
-        return { ...answer, identities: { ...identities, ...withRefs(prs, identities) } };
-      }),
-    );
-    const failed = parts.filter((part) => part.status === "rejected");
-    if (failed.length === parts.length) throw failed[0]?.reason;
-    const answers = parts.map((part, at): PrIdentitiesPayload => {
-      if (part.status === "fulfilled") return part.value;
-      // That a host could not be started was logged as it failed, and a window that went away is
-      // no host's failure.
-      if (!signal.aborted && !(part.reason instanceof HostFailedError)) {
-        console.error("purr: %s answered no tab identities", names[at], part.reason);
-      }
-      return unanswered(FAILED_HOST_RETRY_MS);
-    });
-    return joinIdentities(answers);
   };
   /**
    * The host `text`, which holds no locator, is read on: the only one, or, with several, the one
@@ -634,6 +531,172 @@ export const createInstallRoutes = ({
       askGuarded(host, "follow what a window shows", () => state.engine.presence(window, hints));
     }
   });
+
+  const lists = createLists({ hosts, graceMs });
+
+  /**
+   * What was last observed on the tabs `url` names (`prs`), in the order it names them, and what
+   * each host said. Every host is told which of its PRs are open, also of none, and which one the
+   * reader looks at (`active`).
+   *
+   * One request for every open tab instead of one per tab. It keeps an already-tracked PR hot,
+   * exactly like any other PR-scoped request's `touch` would, but asks its host nothing and never
+   * seeds a PR that isn't tracked yet: one the poller has never observed answers with the same
+   * empty snapshot an untracked PR gets from `checks()`, as the tab's own session queries are what
+   * start tracking. The tab strip is user-driven, but nothing stops a hand-edited query string (or
+   * a client bug) from repeating a key or asking for far more than any real strip holds: a
+   * repeated key costs one `poller.activity()` call, and `MAX_PR_KEYS` bounds the request.
+   */
+  const tabActivity = async (url: URL, signal: AbortSignal): Promise<ListsActivityPayload> => {
+    // `prs` and `active` are dispatched apart: a host's poller watches only its own PRs, and
+    // a local change answers from its own session.
+    const prs = await dispatchedPrKeys(splitPrKeys(url.searchParams.get("prs")));
+    const asked = askedByHost(prs);
+    if (asked.size > 0) await onlyReady(signal);
+    askEach(hosts, "note its open tabs", (host) =>
+      host.noteOpen((asked.get(host.host) ?? []).map(({ ref }) => ref)),
+    );
+    const saysActive = url.searchParams.has("active");
+    let activePr: GitHubChangeId | null = null;
+    if (saysActive) {
+      const rawActive = url.searchParams.get("active")?.trim();
+      // A local change whose provider fails is no host's PR either.
+      const active = rawActive
+        ? ((await batchPart(rawActive, () => dispatch.resolveLocator(rawActive))) ?? null)
+        : null;
+      if (rawActive && active !== null && "refused" in active && active.refused.status === 400) {
+        throw new BadRequest("invalid active PR locator");
+      }
+      // A local change (or one not served here) is no PR a host's poller hurries.
+      if (active && "id" in active && active.id.kind === "github") activePr = active.id;
+    }
+    if (activePr !== null) await onlyReady(signal);
+    const parts = await Promise.all(
+      hosts.names().map(async (name) => {
+        const own = asked.get(name) ?? [];
+        const onHost = activePr?.host === name ? activePr.ref : null;
+        const part = await readHostPart(hosts, name, {
+          failure: "could not say what happened on its tabs",
+          signal,
+          ask: (host) => ({
+            readers: host.readAs(own),
+            said: withRefs(prs, host.activity(own, saysActive ? onHost : undefined)),
+          }),
+        });
+        return { ...part, isAsked: own.length > 0 };
+      }),
+    );
+    const observed: Record<string, PrActivityPayload> = Object.assign(
+      {},
+      ...parts.map(({ answer }) => answer?.said),
+    );
+    const readers = parts.flatMap(({ answer }) => answer?.readers ?? []);
+    const activity = await Promise.all(
+      prs.map(async ({ key, id }) => {
+        const entry =
+          id.kind === "github"
+            ? observed[key]
+            : await batchPart(key, () => localChanges.activity(id));
+        if (entry === undefined) return [];
+        return id.kind === "github"
+          ? [{ ...listed(key, id, readers), activity: entry }]
+          : [{ locator: key, activity: entry }];
+      }),
+    );
+    return {
+      activity: activity.flat(),
+      hosts: parts.flatMap(({ said, isAsked }) => (isAsked ? [said] : [])),
+      stamps: readers.flatMap(({ stamps }) => stamps),
+    };
+  };
+
+  /** A tab of a host in an answer over several: its server, and the account it was read as. */
+  const listed = (
+    locator: string,
+    { host }: GitHubChangeId,
+    readers: readonly HostReaders[],
+  ): ListedChange => {
+    const account = readers.flatMap(({ as }) => as[locator] ?? []);
+    return { locator, host, ...(account.length === 0 ? {} : { as: account }) };
+  };
+
+  /**
+   * The titles of the tabs `prs`, and which of `refs`, read from a PR's text, name a pull request:
+   * each host answers for its own in one batch, and a local change from its provider. A text names
+   * no server, so it is looked up on the one of the PR it stands in; one of a server purr doesn't
+   * have is not known.
+   */
+  const tabIdentities = async (
+    { prs: keys, refs }: ListsIdentityBody,
+    signal: AbortSignal,
+  ): Promise<ListsIdentityPayload> => {
+    const prs = await dispatchedPrKeys(keys);
+    const tabs = askedByHost(prs);
+    const texts = new Map(
+      hosts.names().map((name) => {
+        const own = refs.filter(({ host }) => normalizeHost(host) === name);
+        return [name, prsOfTexts(own.flatMap((ref) => ref.texts))] as const;
+      }),
+    );
+    const names = hosts
+      .names()
+      .filter((name) => tabs.has(name) || (texts.get(name) ?? []).length > 0);
+    const locals = Promise.all(
+      prs.map(async ({ key, id }) => {
+        if (id.kind !== "local") return [];
+        const identity = await batchPart(key, () => localChanges.identity(id));
+        return identity === undefined ? [] : [{ locator: key, identity }];
+      }),
+    );
+    if (names.length > 0) await onlyReady(signal);
+    const grace = createGrace(graceMs);
+    const parts = await Promise.all(
+      names.map((name) =>
+        readHostPart(hosts, name, {
+          failure: "answered no tab titles",
+          signal,
+          grace,
+          ask: async (host) => {
+            const asked = [...(tabs.get(name) ?? []), ...(texts.get(name) ?? [])];
+            const readers = host.readAs(asked);
+            const { identities, remote } = await host.identity(asked);
+            if (remote.status === "ok") grace.answered();
+            return { titled: withRefs(prs, identities), known: identities, remote, readers };
+          },
+        }),
+      ),
+    );
+    const answers = parts.flatMap(({ answer }) => answer ?? []);
+    const readers = answers.map((answer) => answer.readers);
+    const titled: Record<string, PrIdentity> = Object.assign(
+      {},
+      ...answers.map((answer) => answer.titled),
+    );
+    return {
+      identities: [
+        ...prs.flatMap(({ key, id }) => {
+          const identity = id.kind === "github" ? titled[key] : undefined;
+          return identity === undefined || id.kind !== "github"
+            ? []
+            : [{ ...listed(key, id, readers), identity }];
+        }),
+        ...(await locals).flat(),
+      ],
+      refs: parts.flatMap(({ said: { host }, answer }) => {
+        // A title purr saved itself names no pull request of a host that can't be asked.
+        if (answer?.remote.status !== "ok") return [];
+        return (texts.get(host) ?? []).flatMap(({ locator: text }) => {
+          const as = answer.readers.as[text];
+          if (answer.known[text] === undefined) return [];
+          return [{ host, text, ...(as === undefined ? {} : { as: [as] }) }];
+        });
+      }),
+      hosts: parts.map(({ said, answer }) =>
+        answer === undefined ? said : { ...said, remote: answer.remote },
+      ),
+      stamps: readers.flatMap(({ stamps }) => stamps),
+    };
+  };
 
   return {
     /** The Mermaid render frame's document, under its own policy (`@purr/mermaid-frame`). */
@@ -722,8 +785,42 @@ export const createInstallRoutes = ({
      */
     "GET /api/ui-state": (): UiStatePayload => {
       const instance = uiStateStore.instanceKey(shell);
-      return uiStateStore.buckets(uiStateStore.load(instance), instance);
+      return uiStateStore.buckets(uiStateStore.load(instance), instance, hosts.only());
     },
+
+    /** What a remembered chip stands for now (`resolveScope`). */
+    "POST /api/scopes/resolve": async (_url, body, signal): Promise<ScopeResolveResult> =>
+      await resolveScope(asScopeResolveBody(body), hosts, signal),
+
+    /** The pull requests of every server the scope is on (`createLists`). It only reads. */
+    "POST /api/lists/browse": async (_url, body, signal): Promise<ListsBrowsePayload> =>
+      await lists.browse(asListsBrowseBody(body), signal),
+
+    /** What the finder ranks beside the tabs. A search typed past is given up on every server. */
+    "POST /api/lists/search": async (_url, body, signal): Promise<ListsSearchPayload> =>
+      await lists.search(asListsSearchBody(body), signal),
+
+    "GET /api/lists/recent": async (_url, _body, signal): Promise<ListsRecentPayload> =>
+      await lists.recents(signal),
+
+    /** The tab indicator's feed (`tabActivity`). */
+    "GET /api/lists/activity": async (url, _body, signal): Promise<ListsActivityPayload> =>
+      await tabActivity(url, signal),
+
+    /**
+     * Every named tab's at-a-glance identity — title, author, state, branches — in ONE
+     * budget-gated GraphQL call per server (design `2026-09-03-tab-identity-design.md` §3). The
+     * tab strip's boot batch: without it, a restored tab that was never activated this launch has
+     * no way to learn its own title short of building its session, which is three `gh` subprocesses
+     * and (cold) a bare clone.
+     *
+     * Deliberately NOT a PR-scoped route (`parsePrPath`), so it never reaches `openTracked`: no
+     * session, no clone, no `poller.touch`. The strip must paint whatever purr already has, so an
+     * offline/rate-limited/refused server answers with saved titles and a `remote.status` that
+     * says why (`src/prIdentity.ts`).
+     */
+    "POST /api/lists/identity": async (_url, body, signal): Promise<ListsIdentityPayload> =>
+      await tabIdentities(asListsIdentityBody(body), signal),
 
     "GET /api/whitespace-mode": (): WhitespaceModePayload => ({ mode: currentWhitespaceMode() }),
 
@@ -776,108 +873,6 @@ export const createInstallRoutes = ({
       // Before it is answered: a purr that is killed after leaves none to be deleted too early.
       await marked;
       return { session: result.bucket, ...rejectedKeys(checked.rejected, result.rejected) };
-    },
-
-    /**
-     * The tab indicator's aggregated feed: one request for every open tab
-     * instead of one per tab, keyed by each tab's own `owner/repo#number`
-     * string (the same `prTabKey` the web client already computes for
-     * `?prs=<key,key,…>`). See `Poller.activity`'s doc for what reading this
-     * costs: it keeps an already-tracked key hot, exactly like any other
-     * PR-scoped request's `touch` would, but spends no `gh` call of its own
-     * and never seeds a ref that isn't tracked yet — a key that doesn't
-     * parse as `owner/repo#number` is a 400 (a client bug), but a
-     * well-formed key the poller has simply never observed answers with the
-     * same empty snapshot an untracked ref gets from `checks()`, not an
-     * error: the tab's own session queries are what actually start tracking.
-     * Capped and deduplicated at `MAX_PR_KEYS` by the shared `parsePrKeys`:
-     * the tab strip is user-driven, but nothing stops a hand-edited `?prs=`
-     * (or a client bug) from repeating a key or asking for far more than any
-     * real tab strip would ever hold — the cap keeps one request bounded, and
-     * deduping means a repeated key costs one `poller.activity()` call, not N.
-     */
-    "GET /api/activity": async (url, _body, signal): Promise<Record<string, PrActivityPayload>> => {
-      // `prs` and `active` are dispatched apart: a host's poller watches only its own PRs, and
-      // a local change answers from its own session. Every host is told, also of none.
-      const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
-      const asked = askedByHost(prs);
-      if (asked.size > 0) await onlyReady(signal);
-      askEach(hosts, "note its open tabs", (host) =>
-        host.noteOpen((asked.get(host.host) ?? []).map(({ ref }) => ref)),
-      );
-      const saysActive = url.searchParams.has("active");
-      let activePr: GitHubChangeId | null = null;
-      if (saysActive) {
-        const rawActive = url.searchParams.get("active")?.trim();
-        // A local change whose provider fails is no host's PR either.
-        const active = rawActive
-          ? ((await batchPart(rawActive, () => dispatch.resolveLocator(rawActive))) ?? null)
-          : null;
-        if (rawActive && active !== null && "refused" in active && active.refused.status === 400) {
-          throw new BadRequest("invalid active PR locator");
-        }
-        // A local change (or one not served here) is no PR a host's poller hurries.
-        if (active && "id" in active && active.id.kind === "github") activePr = active.id;
-      }
-      if (activePr !== null) await onlyReady(signal);
-      const parts = askEach(hosts, "say what happened on its tabs", (host) => {
-        const onHost = activePr?.host === host.host ? activePr.ref : null;
-        const said = host.activity(asked.get(host.host) ?? [], saysActive ? onHost : undefined);
-        return withRefs(prs, said);
-      });
-      const observed: Record<string, PrActivityPayload> = Object.assign({}, ...parts);
-      const entries = await Promise.all(
-        prs.map(async ({ key, id }) => {
-          const activity: PrActivityPayload | undefined =
-            id.kind === "github"
-              ? observed[key]
-              : await batchPart(key, () => localChanges.activity(id));
-          return activity === undefined ? null : ([key, activity] as const);
-        }),
-      );
-      return Object.fromEntries(entries.filter((entry) => entry !== null));
-    },
-
-    /**
-     * Every named tab's at-a-glance identity — title, author, state,
-     * branches — in ONE budget-gated GraphQL call (design
-     * `2026-09-03-tab-identity-design.md` §3). The tab strip's boot batch:
-     * without it, a restored tab that was never activated this launch has no
-     * way to learn its own title short of building its session, which is
-     * three `gh` subprocesses and (cold) a bare clone.
-     *
-     * Deliberately NOT a PR-scoped route (`parsePrPath`), so it never reaches
-     * `openTracked`: no session, no clone, no `poller.touch`. Same `?prs=`
-     * parser, dedupe and cap as `GET /api/activity` above. Never throws for a
-     * remote failure — the strip must paint whatever purr already has, so an
-     * offline/rate-limited/refused call answers 200 with saved titles and a
-     * `remote.status` that says why (`src/prIdentity.ts`).
-     */
-    "GET /api/prs/identity": async (url, _body, signal): Promise<PrIdentitiesPayload> => {
-      // Each host answers its own PRs in one batch, the only one text references too (several
-      // leave them unanswered); a local change answers from its provider.
-      const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
-      const asked = askedByHost(prs);
-      const only = hosts.only();
-      const texts = only === undefined ? [] : parseTextRefs(url.searchParams.get("refs"));
-      if (only !== undefined && texts.length > 0) {
-        asked.set(only, [...(asked.get(only) ?? []), ...texts]);
-      }
-      const locals = await Promise.all(
-        prs.map(async ({ key, id }) =>
-          id.kind === "local"
-            ? ([key, await batchPart(key, () => localChanges.identity(id))] as const)
-            : null,
-        ),
-      );
-      const localIdentities: Record<string, PrIdentity> = {};
-      for (const entry of locals) if (entry?.[1]) localIdentities[entry[0]] = entry[1];
-      if (asked.size === 0) {
-        // Local changes only: nothing of any host's is read.
-        return { identities: localIdentities, remote: { status: "ok", remaining: null } };
-      }
-      const answered = await identitiesOnHosts(asked, prs, signal);
-      return { ...answered, identities: { ...answered.identities, ...localIdentities } };
     },
 
     /**
@@ -957,13 +952,6 @@ export const createInstallRoutes = ({
     "POST /api/storage/cleanup": async (_url, body): Promise<GcResult> => {
       if (!storage) throw new StorageDisabledError();
       return await storage.cleanUp(asCleanUpBody(body));
-    },
-
-    /** The cleanup of a page that doesn't know ids: it confirms by name. */
-    "POST /api/storage/gc": async (_url, body): Promise<GcResult> => {
-      if (!storage) throw new StorageDisabledError();
-      const gcOptions: GcOptions = asGcBody(body);
-      return storage.gc(gcOptions);
     },
 
     /** Usage telemetry state and prospective payload (Settings → Privacy, first-run dialog). */

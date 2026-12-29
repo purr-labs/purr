@@ -17,9 +17,11 @@ import { act, renderHook } from "@testing-library/react";
 import { createElement } from "react";
 import { closeTab as closeTabCache, handleAccountRevisionChange, nextEpoch } from "../queries.ts";
 import { bulkDiffKey, checksKey, diffKey, keyPr, prKey, shapeKey } from "./keys.ts";
+import { resetAccountRevisionForTests, TEST_HOST } from "../test/hosts.ts";
 const cleanups: (() => void)[] = [];
 beforeEach(() => {
   queryClient.clear();
+  resetAccountRevisionForTests();
   cleanups.push(onTabClose((closedPr) => closeTabCache(prKey(closedPr))));
 });
 afterEach(() => {
@@ -54,14 +56,14 @@ it("real UI close preserves active snapshot cleanup and installed reaction clean
 it("account change clears its prefetched scope", async () => {
   resetUi({ pr, tabs: [pr] });
   markPrefetchedRangeScope(pr, "head");
-  await handleAccountRevisionChange();
+  await handleAccountRevisionChange(TEST_HOST);
   expect(getPrefetchedRangeScope(pr)).toBeUndefined();
 });
 it("account reset clears active snapshot notices and holds", async () => {
   resetUi({ pr, tabs: [pr] });
   markElsewhere(pr, "A");
   holdDuring(pr, {});
-  await handleAccountRevisionChange();
+  await handleAccountRevisionChange(TEST_HOST);
   const key = prKey(pr);
   expect(useUi.getState().snapshotUi[key]?.notice).toBeUndefined();
   expect(useUi.getState().snapshotUi[key]?.refresh).toBeUndefined();
@@ -103,7 +105,7 @@ it("pin reads see the adopted snapshot during refresh publication", async () => 
 
 it("direct nextEpoch preserves prefetched scopes outside account orchestration", () => {
   markPrefetchedRangeScope(pr, "head");
-  nextEpoch();
+  nextEpoch(TEST_HOST);
   expect(getPrefetchedRangeScope(pr)).toBe("head");
 });
 

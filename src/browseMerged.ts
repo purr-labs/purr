@@ -1,5 +1,6 @@
-// The merged browse list (spec §4, §11, §8.1 step 3): with two or more identities that can act,
-// one `GET /api/prs/browse` answer reads every live identity's own list and merges the rows.
+// The merged browse list of one server (spec §4, §11, §8.1 step 3): with two or more identities
+// that can act, one answer reads every live identity's own list and merges the rows. The lists of
+// several servers are put together above it (`mergedLists.ts`).
 //
 //  - Each identity reads through its own `PrBrowser` (its own budget gate, first-page cache and
 //    rate-limit hold), built over its own context: its GitHub client, account and scope. Only
@@ -16,8 +17,10 @@
 
 import type { PrRef } from "@purr/github-refs";
 import {
+  type AnswerStamp,
   type BrowsePage,
   type BrowsePrRow,
+  type BrowseRowFields,
   type BrowseSource,
   type FinderScope,
   isHeaderSafeId,
@@ -35,8 +38,10 @@ import {
   type PrBrowseRequest,
 } from "./browse.ts";
 import { createCache, createWeakOwnerMemo, type Cache } from "./cache.ts";
+import { ListChangedError } from "./errorAnswers.ts";
 import type { IdentityChoices } from "./identityChoices.ts";
 import type { IdentityContext } from "./identityContexts.ts";
+import { LATE_RETRY_MS, type Grace } from "./grace.ts";
 import type { IdentityReachStore } from "./reach.ts";
 
 /**
@@ -52,14 +57,15 @@ export const BROWSE_FANOUT_GRACE_MS = 1500;
 /** Clock-skew margin for coverage: a source covers no row updated within this of its read (R1). */
 export const BROWSE_COVERAGE_MARGIN_MS = 60_000;
 
-/** `retryAfterMs` for an identity whose search missed the grace window. */
-const RETRY_AFTER_GRACE_MISS_MS = 1000;
 /** `retryAfterMs` for a context whose first load (perhaps a keychain prompt) has not settled. */
 const RETRY_AFTER_UNSETTLED_MS = 5000;
 
-const MAX_CURSOR_ENTRIES = 8;
-const MAX_CURSOR_VALUE = 256;
-/** Base64url of the largest valid cursor JSON, with room: anything longer is refused unread. */
+/** The longest place in its list one account may have. */
+const MAX_CURSOR_VALUE = 512;
+/**
+ * The longest a cursor can be for each account it names, as base64url of its JSON, with room for
+ * a place and a user id whose every character is escaped: anything longer is refused unread.
+ */
 const MAX_CURSOR_RAW = 8 * 1024;
 
 /** How many last good pages one identity keeps (one per filter/scope/sort/text). */
@@ -81,13 +87,17 @@ export interface MergedBrowseDeps {
    * and each row's `as`/`via` by. Undefined for an identity no key names: it is left out of them.
    */
   identityKeyOf: (userId: string) => string | undefined;
-  graceMs?: number;
   now?: () => number;
 }
 
 export interface MergedBrowseRequest extends PrBrowseRequest {
-  /** The identity filter's selection: non-candidates drop; empty (after that) means all. */
+  /**
+   * The identity filter's selection: non-candidates drop, and none left means all. Given empty, it
+   * means none: the filter names accounts of another server only.
+   */
   identities?: readonly string[];
+  /** The request's one wait, which a first page ends with. A Load more waits for its accounts. */
+  grace: Grace;
   /**
    * Single-identity mode (`filter === "all"`): non-chosen identities that are not live keep
    * `"not-live"` (so the UI can offer Load directly), while non-chosen live ones are `"unselected"`.
@@ -275,6 +285,8 @@ export interface MergedBrowseOutcome {
   cursor?: string;
   remote: RemoteSearchState;
   sources: BrowseSource[];
+  /** Each account that was read, and its revision as its request was sent. */
+  stamps: Omit<AnswerStamp, "host">[];
 }
 
 /** A source as this module tracks it: by its user id, before the answer names it by its key. */
@@ -294,7 +306,13 @@ export interface SourceRead {
 
 type Sort = "updated" | "created";
 
-const sortKeyOf = (row: BrowsePrRow<PrRef, PrStackSummaryRead>, sort: Sort): number =>
+export const browseSortOf = (sort: MergedBrowseRequest["sort"]): Sort =>
+  sort === "created-desc" ? "created" : "updated";
+
+/** What rows are ordered by. */
+type SortedFields = Pick<BrowseRowFields, "createdAt" | "updatedAt" | "searchRank">;
+
+const sortKeyOf = (row: SortedFields, sort: Sort): number =>
   Date.parse(sort === "created" ? row.createdAt : row.updatedAt);
 
 /**
@@ -328,11 +346,15 @@ export const encodeBrowseCursor = (cursors: Readonly<Record<string, string>>): s
   Buffer.from(JSON.stringify(cursors)).toString("base64url");
 
 /**
- * The composite cursor a client sent back: at most 8 header-safe user ids, each with a cursor
- * of at most 256 characters. Anything else is null, which reads the first page.
+ * The composite cursor a client sent back to a server of `accounts` stored accounts: header-safe
+ * user ids, each with a cursor of at most `MAX_CURSOR_VALUE` characters. Anything else is null, as
+ * is one longer than that many accounts can need. It may name one that is stored no more.
  */
-export const decodeBrowseCursor = (raw: string | undefined): Record<string, string> | null => {
-  if (raw === undefined || raw === "" || raw.length > MAX_CURSOR_RAW) return null;
+export const decodeBrowseCursor = (
+  raw: string,
+  accounts: number,
+): Record<string, string> | null => {
+  if (raw === "" || raw.length > MAX_CURSOR_RAW * accounts) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
@@ -341,7 +363,7 @@ export const decodeBrowseCursor = (raw: string | undefined): Record<string, stri
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
   const entries = Object.entries(parsed);
-  if (entries.length === 0 || entries.length > MAX_CURSOR_ENTRIES) return null;
+  if (entries.length === 0) return null;
   const valid = entries.filter(
     (entry): entry is [string, string] =>
       isHeaderSafeId(entry[0]) &&
@@ -364,7 +386,7 @@ type Settled = { outcome: PrBrowseOutcome } | { error: unknown };
 /** One candidate's plan: an answer fixed without a read, or its read in flight. */
 type Plan =
   | { userId: string; fixed: TrackedSource }
-  | { userId: string; ctx: IdentityContext; read: Promise<Settled> };
+  | { userId: string; ctx: IdentityContext; revision: string; read: Promise<Settled> };
 
 /**
  * An erring source's details, copied from its browser's `remote`: the browser already
@@ -415,50 +437,40 @@ const severity = (status: RemoteSearchStatus): number => {
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
-/** `ids` that are candidates, as a set; null (all) when none is. */
+/**
+ * The places a cursor names of accounts that can act now, for a server with `accounts` of them.
+ * Throws `ListChangedError` when it names none, or is none this server made.
+ */
+export const actingPlaces = (
+  cursor: string,
+  accounts: number,
+  canAct: (userId: string) => boolean,
+): Readonly<Record<string, string>> => {
+  const named = decodeBrowseCursor(cursor, accounts) ?? {};
+  const kept = Object.entries(named).filter(([userId]) => canAct(userId));
+  if (kept.length === 0) throw new ListChangedError();
+  return Object.fromEntries(kept);
+};
+
+/** `ids` that are candidates, as a set; null (all) when none of those given is. */
 const selectionOf = (
   ids: readonly string[] | undefined,
   candidates: readonly { userId: string }[],
 ): ReadonlySet<string> | null => {
   if (ids === undefined) return null;
+  if (ids.length === 0) return new Set();
   const selected = new Set(
     ids.filter((userId) => candidates.some((candidate) => candidate.userId === userId)),
   );
   return selected.size === 0 ? null : selected;
 };
 
-/** Waits for every read, or (first pages) until `graceMs` after the first ok one. */
-const settleWithGrace = (
-  reads: readonly Promise<Settled>[],
-  graceMs: number | null,
-): Promise<void> =>
-  new Promise((resolve) => {
-    let pending = reads.length;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const done = (): void => {
-      clearTimeout(timer);
-      resolve();
-    };
-    if (pending === 0) done();
-    for (const read of reads) {
-      void read.then((settled) => {
-        pending -= 1;
-        if (pending === 0) {
-          done();
-          return;
-        }
-        const ok = "outcome" in settled && settled.outcome.remote.status === "ok";
-        if (graceMs !== null && ok && timer === undefined) timer = setTimeout(done, graceMs);
-      });
-    }
-  });
-
 /**
  * The merged browser: one answer over every live identity's own list (see the module doc).
  * - Sources run in parallel without the request's signal, so a late first page finishes into
  *   its identity's cache.
- * - A first page waits for every source, or `graceMs` after the first that answered ok; a
- *   Load more waits for all of its sources (their pages are not cached).
+ * - A first page waits for every source, or until the request's `grace` is over, which the first
+ *   that answers ok starts; a Load more waits for all of its sources (their pages are not cached).
  */
 export const createMergedBrowser = ({
   stored,
@@ -467,7 +479,6 @@ export const createMergedBrowser = ({
   loaded,
   browserOf,
   identityKeyOf,
-  graceMs = BROWSE_FANOUT_GRACE_MS,
   now = Date.now,
 }: MergedBrowseDeps): ((request: MergedBrowseRequest) => Promise<MergedBrowseOutcome>) => {
   /** Each identity's last ok first pages, by request key; reset with its account's generation. */
@@ -489,22 +500,20 @@ export const createMergedBrowser = ({
   return async (request) => {
     // The signal releases a parked text read whose answer nobody waits for; first pages ignore
     // it (`createPrBrowser`), so a late one still finishes into its identity's cache.
-    const { identities, after, singleIdentityMode, ...base } = request;
+    const { identities, after, singleIdentityMode, grace, ...base } = request;
     const ranked = (base.q?.trim() ?? "") !== "";
-    const sort: Sort = base.sort === "created-desc" ? "created" : "updated";
+    const sort = browseSortOf(base.sort);
     const key = browseFirstPageKey(base);
+    const accounts = stored();
     const acting = candidates();
     const canAct = (userId: string): boolean => acting.some((c) => c.userId === userId);
-    // A cursor naming no identity that can act is not a Load more: it reads the first page.
-    const named = ranked ? null : decodeBrowseCursor(after);
-    const kept = named === null ? [] : Object.entries(named).filter(([userId]) => canAct(userId));
-    const incoming: Readonly<Record<string, string>> | null =
-      kept.length === 0 ? null : Object.fromEntries(kept);
+    const incoming =
+      after === undefined || ranked ? null : actingPlaces(after, accounts.length, canAct);
     const firstPage = incoming === null;
     const selected = selectionOf(identities, acting);
 
     // Planned synchronously, so a context's liveness is read when the request arrives.
-    const plans = stored().map(({ userId }): Plan => {
+    const plans = accounts.map(({ userId }): Plan => {
       const fixed = (status: BrowseSource["status"], extra: Partial<TrackedSource> = {}) => ({
         userId,
         fixed: { userId, status, ...extra },
@@ -527,6 +536,8 @@ export const createMergedBrowser = ({
         return fixed("ok");
       }
       const generation = ctx.account.generation();
+      // Before the request is sent: an answer that crosses a change is never marked as the new one.
+      const revision = ctx.account.revision();
       const read: Promise<Settled> = browserOf(ctx)({
         ...base,
         ...(incoming === null ? {} : { after: incoming[userId] }),
@@ -537,6 +548,7 @@ export const createMergedBrowser = ({
       if (firstPage) {
         void read.then((settled) => {
           const outcome = "outcome" in settled ? settled.outcome : undefined;
+          if (outcome?.remote.status === "ok") grace.answered();
           if (
             outcome?.remote.status === "ok" &&
             outcome.readAt !== undefined &&
@@ -549,14 +561,15 @@ export const createMergedBrowser = ({
           }
         });
       }
-      return { userId, ctx, read };
+      return { userId, ctx, revision, read };
     });
 
     // Each read records what it settled with before the wait below sees it settle.
     const reads = plans.flatMap((plan) => ("read" in plan ? [plan.read] : []));
     const settledReads = new Map<Promise<Settled>, Settled>();
     for (const read of reads) void read.then((settled) => settledReads.set(read, settled));
-    await settleWithGrace(reads, firstPage ? graceMs : null);
+    const all = Promise.all(reads);
+    await (firstPage ? Promise.race([all, grace.over]) : all);
 
     /** A degraded source's rows: its last good first page (first pages only). */
     const lastGood = (ctx: IdentityContext): LastGood | undefined =>
@@ -605,7 +618,7 @@ export const createMergedBrowser = ({
         };
       };
       if (settled === undefined) {
-        return degraded("loading", undefined, { retryAfterMs: RETRY_AFTER_GRACE_MISS_MS });
+        return degraded("loading", undefined, { retryAfterMs: LATE_RETRY_MS });
       }
       if ("error" in settled) {
         const message =
@@ -614,7 +627,7 @@ export const createMergedBrowser = ({
       }
       const { outcome } = settled;
       if (outcome.remote.status === "superseded") {
-        return degraded("loading", outcome.remote, { retryAfterMs: RETRY_AFTER_GRACE_MISS_MS });
+        return degraded("loading", outcome.remote, { retryAfterMs: LATE_RETRY_MS });
       }
       if (outcome.remote.status !== "ok") return degraded(outcome.remote.status, outcome.remote);
       const last = outcome.rows.at(-1);
@@ -653,7 +666,7 @@ export const createMergedBrowser = ({
       sources,
     }));
     const merged = mergeBrowsePages(pages, legacyKeyAsGiven);
-    const rows = sortRows(merged, sort, ranked);
+    const rows = sortBrowseRows(merged, sort, ranked);
 
     // Completeness (first pages only): every other acting identity read now and reaches past
     // the row. A `not-live` (unloaded) identity has NOT been read yet, so it withholds `via`
@@ -705,26 +718,32 @@ export const createMergedBrowser = ({
       ...(more ? { totalExact: false as const, cursor: encodeBrowseCursor(cursors) } : {}),
       remote: mergedRemote(parts),
       sources,
+      stamps: plans.flatMap((plan) => {
+        const identityKey = "read" in plan ? identityKeyOf(plan.userId) : undefined;
+        return "read" in plan && identityKey !== undefined
+          ? [{ identityKey, revision: plan.revision }]
+          : [];
+      }),
     };
   };
 };
 
 /**
  * Newest first by the sort key (a row without one last); a ranked answer by `searchRank`. Ties
- * keep the merge's order, which is stored order.
+ * keep the order given: the stored order of one server's accounts.
  */
-const sortRows = (
-  rows: BrowsePrRow<PrRef, PrStackSummaryRead>[],
+export const sortBrowseRows = <R extends SortedFields>(
+  rows: readonly R[],
   sort: Sort,
   ranked: boolean,
-): BrowsePrRow<PrRef, PrStackSummaryRead>[] => {
+): R[] => {
   if (ranked) {
     return rows.toSorted(
       (a, b) =>
         (a.searchRank ?? Number.MAX_SAFE_INTEGER) - (b.searchRank ?? Number.MAX_SAFE_INTEGER),
     );
   }
-  const keyOf = (row: BrowsePrRow<PrRef, PrStackSummaryRead>): number => {
+  const keyOf = (row: R): number => {
     const key = sortKeyOf(row, sort);
     return Number.isFinite(key) ? key : Number.NEGATIVE_INFINITY;
   };

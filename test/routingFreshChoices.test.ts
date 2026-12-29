@@ -1,4 +1,4 @@
-// Choices stay current when identities change (PR 4b, Task 14): after every `/api/auth/*`
+// Choices stay current when identities change (PR 4b, Task 14): after every `/api/hosts/<host>/auth/*`
 // route answers (including device-flow completion), on every account `onChange` (default and
 // pinned), and when a pinned context's first load settles, the server compares the stored
 // identities' `(userId, canAct)` list with the last one it saw and publishes `pr-acting` for
@@ -26,6 +26,7 @@ import {
   startWith,
 } from "./helpers/multiAccountServer.ts";
 import { openEvents } from "./helpers/sseClient.ts";
+import { authOf } from "./helpers/serverReads.ts";
 
 /** `userId`'s identity key on github.com, spelled out as the wire names it. */
 const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
@@ -124,9 +125,9 @@ void test("adding a third identity tells open tabs to re-read their choices", as
   const events = await openEvents(origin);
   t.after(() => events.close());
 
-  // Add carol as a third identity through POST /api/auth/token.
+  // Add carol as a third identity through POST /api/hosts/<host>/auth/token.
   s.gh.account.switchTo("token_carol", { id: carol.userId, login: carol.login });
-  const added = await fetch(`${origin}/api/auth/token`, {
+  const added = await fetch(`${origin}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -163,9 +164,9 @@ void test("adding a third identity tells open tabs to re-read their choices", as
   // stored identity's `(userId, canAct)` unchanged, so nothing further is published.
   events.events.length = 0;
 
-  assert.equal((await fetch(`${origin}/api/auth`)).status, 200);
+  await authOf(origin);
   s.gh.account.switchTo("token_carol_2", { id: carol.userId, login: carol.login });
-  const rotated = await fetch(`${origin}/api/auth/token`, {
+  const rotated = await fetch(`${origin}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -175,7 +176,7 @@ void test("adding a third identity tells open tabs to re-read their choices", as
   });
   assert.equal(rotated.status, 200, await rotated.clone().text());
 
-  const activated = await fetch(`${origin}/api/auth/identities/activate`, {
+  const activated = await fetch(`${origin}/api/hosts/github.com/auth/identities/activate`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -248,7 +249,7 @@ void test("device-flow completion tells open tabs to re-read their choices", asy
   await bodyOf<PrActingPayload>(await putActing(pr2, hubot.userId));
 
   gh.account.switchTo("token_carol_app", { id: carol.userId, login: carol.login });
-  const startedFlow = await fetch(`${origin}/api/auth/device`, {
+  const startedFlow = await fetch(`${origin}/api/hosts/github.com/auth/device`, {
     method: "POST",
     headers: { "x-purr-account": gh.account.revision() },
   });
@@ -257,7 +258,7 @@ void test("device-flow completion tells open tabs to re-read their choices", asy
   const events = await openEvents(origin);
   t.after(() => events.close());
 
-  // Release the device-flow poll without calling any `/api/auth/*` route afterwards.
+  // Release the device-flow poll without calling any `/api/hosts/<host>/auth/*` route afterwards.
   await eventually(() => pending.approve !== undefined, "a device flow waiting to poll");
   pending.approve?.();
 
@@ -287,10 +288,10 @@ void test("adding a second identity and removing it tells open tabs to re-read t
   const events = await openEvents(origin);
   t.after(() => events.close());
 
-  // Adding a second identity through POST /api/auth/token (1 -> 2, firing both `account.onChange`
-  // and the `/api/auth/*` completion check) publishes exactly one `pr-acting` per open tab.
+  // Adding a second identity through POST /api/hosts/<host>/auth/token (1 -> 2, firing both `account.onChange`
+  // and the `/api/hosts/<host>/auth/*` completion check) publishes exactly one `pr-acting` per open tab.
   s.gh.account.switchTo("token_hubot", { id: hubot.userId, login: hubot.login });
-  const added = await fetch(`${origin}/api/auth/token`, {
+  const added = await fetch(`${origin}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -335,7 +336,7 @@ void test("adding a second identity and removing it tells open tabs to re-read t
     ],
   });
   s.gh.account.switchTo("token_carol", { id: carol.userId, login: carol.login });
-  assert.equal((await fetch(`${origin}/api/auth`)).status, 200);
+  await authOf(origin);
   await flushEvents(origin, events);
   assert.deepEqual(prActingNumbers(events.events), [1, 2]);
   const withCarol = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
@@ -347,7 +348,7 @@ void test("adding a second identity and removing it tells open tabs to re-read t
   // completion check publishes `pr-acting` once per tab so open tabs drop the removed choice.
   events.events.length = 0;
 
-  const removed = await fetch(`${origin}/api/auth/identities/remove`, {
+  const removed = await fetch(`${origin}/api/hosts/github.com/auth/identities/remove`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -391,7 +392,7 @@ void test("a pinned identity whose first load settles signed out tells open tabs
   t.after(() => events.close());
 
   // Building hubot's context hits the locked keychain and its first load settles signed out
-  // without firing `onChange` or hitting `/api/auth/*`: open tabs are told at once.
+  // without firing `onChange` or hitting `/api/hosts/<host>/auth/*`: open tabs are told at once.
   const hubotCtx = s.identities.contextFor({ userId: hubot.userId });
   await hubotCtx.account.ready;
   assert.equal(hubotCtx.account.state().kind, "signed-out");
@@ -462,10 +463,10 @@ void test("with one identity nothing is published on a rotation", async (t) => {
   const lease = await s.gh.account.lease();
   assert.equal(lease.authorize("https://api.github.com/graphql"), "token_octocat_2");
 
-  // 2. Re-authenticating the same user through POST /api/auth/gh (fires both `onChange` and the
-  // `/api/auth/*` completion check) and reading GET /api/auth.
+  // 2. Re-authenticating the same user through POST /api/hosts/<host>/auth/gh (fires both `onChange` and the
+  // `/api/hosts/<host>/auth/*` completion check) and reading GET /api/hosts/<host>.
   s.gh.account.switchTo("token_octocat_3", { id: octocat.userId, login: octocat.login });
-  const reauth = await fetch(`${origin}/api/auth/gh`, {
+  const reauth = await fetch(`${origin}/api/hosts/github.com/auth/gh`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -474,7 +475,7 @@ void test("with one identity nothing is published on a rotation", async (t) => {
     body: JSON.stringify({ ghAccount: octocat.login }),
   });
   assert.equal(reauth.status, 200, await reauth.clone().text());
-  assert.equal((await fetch(`${origin}/api/auth`)).status, 200);
+  await authOf(origin);
 
   await flushEvents(origin, events);
   assert.deepEqual(prActingNumbers(events.events), []);
@@ -498,14 +499,14 @@ void test("with at most one identity nothing is published across sign-out and si
   await s.gh.account.reportUnauthorized(lease, fingerprint("token_octocat"));
   assert.equal(s.gh.account.state().kind, "signed-out");
 
-  const signedOut = await fetch(`${origin}/api/auth/sign-out`, {
+  const signedOut = await fetch(`${origin}/api/hosts/github.com/auth/sign-out`, {
     method: "POST",
     headers: { "x-purr-account": s.gh.account.revision() },
   });
   assert.equal(signedOut.status, 200, await signedOut.clone().text());
 
   s.gh.account.switchTo("token_octocat_back", { id: octocat.userId, login: octocat.login });
-  const signedIn = await fetch(`${origin}/api/auth/token`, {
+  const signedIn = await fetch(`${origin}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: {
       "content-type": "application/json",

@@ -51,8 +51,13 @@ import {
   searchPrefix,
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
-import { hasActingAnswer, rereadUnansweredGuesses, staleActing } from "../queries/acting.ts";
+import {
+  hasActingAnswer,
+  rereadUnansweredGuesses,
+  staleActingOnceRead,
+} from "../queries/acting.ts";
 import { rereadAiConversations, rereadAiPlaces } from "../queries/ai.ts";
+import { severalAccounts } from "./hostRevisions.ts";
 import { rereadHostAfterChange, rereadHosts } from "../queries/hosts.ts";
 import { rereadLaunch } from "../queries/launch.ts";
 import { adoptMode, bumpModeGen } from "./whitespaceMode.ts";
@@ -453,12 +458,34 @@ export const handleStatusChanged = (data: string): boolean => {
   if (!event) return false;
   const { locator } = event;
   const ref: PrLocated = { locator };
-  if (offersChange(locator)) rereadLaunch();
+  if (offersChange(locator)) void rereadLaunch();
   if (!hasOpenTab(ref)) return true;
   void queryClient.invalidateQueries({ queryKey: statusKey(ref) });
   // A moved PR may have new artifact versions: both lists read again (never a version's content).
   void invalidateArtifactLists(ref);
   return true;
+};
+
+/**
+ * Reads the tab strip's titles again when one of `refs` is open with no acting answer yet: that tab
+ * shows only what they say of it. A read in flight may have been answered before the change, and
+ * TanStack joins a first one rather than asking again, so it is cancelled.
+ */
+const rereadTitlesIfUnanswered = (refs: readonly PrLocated[]): void => {
+  if (!refs.some((ref) => hasOpenTab(ref) && !hasActingAnswer(ref))) return;
+  const titles = { queryKey: identityPrefix() };
+  void queryClient.cancelQueries(titles);
+  void queryClient.invalidateQueries(titles);
+};
+
+/**
+ * Does what a `pr-acting` of each of the open `refs` would have: the page asks for the titles and
+ * for the acting answer of the tab in view before its event stream is open, and what the server
+ * told in between went to nobody.
+ */
+const recoverPrActing = (refs: readonly PrLocated[]): void => {
+  rereadTitlesIfUnanswered(refs);
+  for (const ref of refs) void staleActingOnceRead(ref);
 };
 
 /**
@@ -476,10 +503,8 @@ export const handlePrActing = (data: string): boolean => {
   const event = parseEvent(prActingEventSchema, data);
   if (!event) return false;
   const ref: PrLocated = { locator: event.locator };
-  staleActing(ref.locator);
-  if (hasOpenTab(ref) && !hasActingAnswer(ref)) {
-    void queryClient.invalidateQueries({ queryKey: identityPrefix });
-  }
+  void staleActingOnceRead(ref);
+  rereadTitlesIfUnanswered([ref]);
   if (useUi.getState().activeModal === "settings") {
     rereadHosts();
     void queryClient.invalidateQueries({ queryKey: usageKey() });
@@ -513,7 +538,9 @@ export const handleAuthChanged = (data: string): void => {
 };
 
 /** Handles `hosts-changed`: more is known of the servers, or of what purr was started on. */
-export const handleHostsChanged = (): void => rereadLaunch();
+export const handleHostsChanged = (): void => {
+  void rereadLaunch();
+};
 
 /**
  * Handles `scope-baseline-changed` (design 2026-09-29 §1): a scope's
@@ -689,7 +716,7 @@ export const handleEventsHello = (data: string): void => {
   const restarted = lastBootId !== null && lastBootId !== bootId;
   lastBootId = bootId;
   if (!restarted) return;
-  rereadLaunch();
+  void rereadLaunch();
   rereadCachedSessions({ kind: "restart" });
 };
 
@@ -794,10 +821,10 @@ export const handleEventsOpen = (reconnect = true): void => {
   if (reconnect) void rereadUnansweredGuesses();
   // What was told of the servers and the launch while no stream was open is gone, also what was
   // told between the page's first answer and the stream's first opening.
-  rereadLaunch();
+  const launchRead = rereadLaunch();
   // Events sent while the stream was down are gone; annotations are
   // event-driven, so re-ask all of them rather than keep what may be stale.
-  // Not on the stream's FIRST open: nothing was missed, and the queries are
+  // Not on the stream's FIRST open: these two miss nothing then, and are
   // loading anyway — re-asking would fetch every one of them twice.
   if (reconnect) {
     void queryClient.invalidateQueries({
@@ -832,6 +859,12 @@ export const handleEventsOpen = (reconnect = true): void => {
     }
     const onScreen = pr && applicablePrs.some((p) => isSamePr(p, pr)) ? pr : null;
     void recheckTabs(onScreen, applicablePrs);
+  } else {
+    // With one account none of them can have moved, and nothing is asked. How many there are is
+    // known once the launch is read again: a server may have been loading when the page last asked.
+    void launchRead.then(() => {
+      if (severalAccounts()) recoverPrActing(openPrs);
+    });
   }
 
   if (pr && applicablePrs.some((p) => isSamePr(p, pr))) {

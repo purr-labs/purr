@@ -558,7 +558,7 @@ void test("listSessions omits title honestly when the state file predates record
 
 /**
  * The offline (and first-boot-after-upgrade) floor under
- * `GET /api/prs/identity`: a restored tab was once open, so its state file
+ * `POST /api/lists/identity`: a restored tab was once open, so its state file
  * already knows its title — dated by the file's own mtime, an honest UPPER
  * bound on when that title was true (design §3.4/§11).
  */

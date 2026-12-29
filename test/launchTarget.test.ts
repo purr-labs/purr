@@ -10,7 +10,8 @@ import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { heldAccount, hostWithPr1, launched, ownDirectories } from "./helpers/launchedWeb.ts";
 import { eventually } from "./helpers/multiAccountServer.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
-import type { BootPayload } from "@purr/api-types";
+import { openEvents } from "./helpers/sseClient.ts";
+import { failureOf, launchOf, openedBy } from "./helpers/serverReads.ts";
 import { formatLaunchLine } from "../src/cliLines.ts";
 import { HostsClosedError } from "../src/hostSlots.ts";
 import { githubServer, slotOf } from "../src/hostSource.ts";
@@ -301,10 +302,9 @@ void test("a launch on a locator is the server's dispatcher's: no lookup, and it
       asked: { target },
     });
     assert.deepEqual(await opened, { kind: "none" });
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON
-    const boot = (await (await fetch(`${address}/api/boot`)).json()) as BootPayload;
-    assert.equal(boot.initialPr?.locator, locator);
-    assert.equal(boot.launchError?.target, locator === undefined ? target : undefined);
+    const boot = await launchOf(address);
+    assert.equal(openedBy(boot)?.locator, locator);
+    assert.equal(failureOf(boot)?.target, locator === undefined ? target : undefined);
     await eventually(() => openedRefs.length >= opens.length, "the launch's PR is opened");
     await close();
     assert.deepEqual(openedRefs, opens, target);
@@ -380,9 +380,8 @@ void test("a PR another purr has open is refused to the terminal, and its tab st
   const outcome = await opened;
   assert.deepEqual(outcome, { kind: "refused", error: elsewhere.message });
   assert.equal(formatLaunchLine(outcome), `purr — ${elsewhere.message}`);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON
-  const boot = (await (await fetch(`${address}/api/boot`)).json()) as BootPayload;
-  assert.equal(boot.initialPr?.locator, builtLocator("github.com", PR_1));
+  const boot = await launchOf(address);
+  assert.equal(openedBy(boot)?.locator, builtLocator("github.com", PR_1));
 });
 
 /** A GitHub whose lookup of the branch `feature` waits for `answer`, and the launch on it. */
@@ -410,20 +409,19 @@ const launchedOnBranch = async (t: TestContext) => {
   return { gh, web, lookups };
 };
 
-void test("a page that asks before the launch's target is known waits, and is told of it", async (t) => {
+void test("a page that asks before the launch's target is known is answered at once, and is told of it", async (t) => {
   const { web, lookups } = await launchedOnBranch(t);
-  let told = false;
-  const booting = fetch(`${web.address}/api/boot`).then((res) => {
-    told = true;
-    return res.json();
-  });
-  // Another answer that waits for the same server is out: only the launch is waited for now.
-  assert.equal((await fetch(`${web.address}/api/auth`)).status, 200);
-  assert.equal(told, false);
+  const events = await openEvents(web.address);
+  t.after(events.close);
+  const early: unknown = await (await fetch(`${web.address}/api/launch`)).json();
+  assert.ok(typeof early === "object" && early !== null && "launch" in early);
+  assert.deepEqual(early.launch, { kind: "pending" });
+  const told = (): number => events.events.filter(({ name }) => name === "hosts-changed").length;
+  const before = told();
   lookups[0]?.resolve(1);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON
-  const boot = (await booting) as BootPayload;
-  assert.equal(boot.initialPr?.locator, builtLocator("github.com", PR_1));
+  await eventually(() => told() > before, "the page told of the launch");
+  const boot = await launchOf(web.address);
+  assert.equal(openedBy(boot)?.locator, builtLocator("github.com", PR_1));
   assert.equal((await web.opened).kind, "opened");
 });
 
@@ -435,9 +433,8 @@ void test("signing out while the launch's target is looked up keeps it, and purr
   await gh.account.useGh(null);
   await eventually(() => lookups.length === 2, "the branch being looked up again");
   lookups[1]?.resolve(1);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON
-  const boot = (await (await fetch(`${web.address}/api/boot`)).json()) as BootPayload;
-  assert.equal(boot.initialPr?.locator, builtLocator("github.com", PR_1));
+  const boot = await launchOf(web.address);
+  assert.equal(openedBy(boot)?.locator, builtLocator("github.com", PR_1));
 });
 
 void test("switching accounts while the launch's target is looked up asks again as the new one", async (t) => {
@@ -470,9 +467,8 @@ void test("an account that changes while the launch's PR is opened leaves purr r
   await gh.account.switchUser("gho_hubot", { id: "U_hubot", login: "hubot" });
   answer.reject(new Error("Bad credentials"));
   assert.deepEqual(await opened, { kind: "none" });
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON
-  const boot = (await (await fetch(`${address}/api/boot`)).json()) as BootPayload;
-  assert.equal(boot.initialPr?.locator, builtLocator("github.com", PR_1));
+  const boot = await launchOf(address);
+  assert.equal(openedBy(boot)?.locator, builtLocator("github.com", PR_1));
 });
 
 void test("a page that opened the launch's PR before the launch did keeps its session", async (t) => {

@@ -356,7 +356,7 @@ const ARTIFACT_KEY = "([0-9A-Za-z_-]{1,64})";
 const ARTIFACT_CONTENT_TAIL = new RegExp(`^artifacts/${ARTIFACT_KEY}/content$`);
 /** The same route where it ends a request's path: its handler is given no captures. */
 export const ARTIFACT_CONTENT_PATH_END = new RegExp(`/artifacts/${ARTIFACT_KEY}/content$`);
-/** `…/repo/:owner/:repo/<tail>`: a repo route's read (`REPOS_PATH`), scoped to a change. */
+/** `…/repo/:owner/:repo/<tail>`: a repo route's read (`REPOS_TAIL`), scoped to a change. */
 const REPO_TAIL = /^repo\/([\w.-]+)\/([\w.-]+)\/(.+)$/;
 
 /**

@@ -44,19 +44,19 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { HostReadScope, ReadScopeProvider } from "../lib/readScope.tsx";
 import {
+  ALL_SCOPE,
   DEGRADED_REMOTE_STATUSES,
+  LIST_CHANGED_CODE,
   isRemoteSearchable,
   mergeBrowsePages,
   mergeSearchPrs,
-  type BrowsePage,
   type BrowseSource,
-  type BrowsePayload,
   type BrowsePrRow,
-  type FinderScope,
+  type ScopePayload,
   type PrActivityPayload,
   type PrInvolvement,
   type RemoteSearchState,
@@ -86,8 +86,8 @@ import { visuallyHidden } from "styled-system/patterns";
 import { Button, Chip, Kbd, Menu, Popover, Tooltip } from "@/ui";
 
 import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
-import { api, ApiError } from "../api.ts";
-import { useAccountRevision } from "../queries/account.ts";
+import { ApiError } from "../api.ts";
+import { hasMovedPart, keptParts, lastPartsOf, useAccountsFingerprint } from "../queries/hosts.ts";
 import { Avatar } from "./Avatar.tsx";
 import { SyncIcon } from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
@@ -140,16 +140,7 @@ import {
 } from "../lib/finderInput.ts";
 import { openInBrowser } from "../lib/openInBrowser.ts";
 import { computeBrowseGroupStatusCounts } from "../lib/groupStatus.ts";
-import {
-  initialScope,
-  loadRememberedScope,
-  rememberScope,
-  scopeLabel,
-  scopeMenuChoices,
-  scopeParam,
-  scopeRepo,
-  widen,
-} from "../lib/finderScope.ts";
+import { initialScope, scopeLabel, scopeMenuChoices, widen } from "../lib/finderScope.ts";
 import { rankPrs } from "../lib/fuzzy.ts";
 import { patHintMessage } from "../lib/patHints.ts";
 import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
@@ -167,6 +158,7 @@ import {
   type RefinementId,
   type StaleDays,
 } from "../lib/prFilters.ts";
+import { severalHosts } from "../lib/hostRevisions.ts";
 import { DEFAULT_INVOLVEMENT, INVOLVEMENT_BUTTONS } from "../lib/prInvolvement.ts";
 import { sumDiffSizes } from "../lib/diffSize.ts";
 import { prPagePath } from "../lib/prRef.ts";
@@ -184,8 +176,10 @@ import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
 import { useRangeSelection } from "../lib/useRangeSelection.ts";
 import {
-  browseUrl,
   useStartedInRepo,
+  moreBrowsePrs,
+  type BrowseList,
+  isPageOf,
   useBrowsePrs,
   useBrowsePrsSearch,
   refreshBrowsePrs,
@@ -193,7 +187,8 @@ import {
   useRecentPrs,
   type BrowseParams,
 } from "../queries.ts";
-import { activityQuery } from "../queries/activity.ts";
+import { keepScope, useRememberedScope } from "../queries/scopes.ts";
+import { useHeldActivity } from "../queries/activity.ts";
 import {
   addTabsToGroup,
   closeTab,
@@ -1433,38 +1428,97 @@ const onRowClick = (
   else openPr(refOf(pr), identity, pr.via);
 };
 
-const EMPTY_BROWSE_PAGE: BrowsePage = { rows: [] };
-const NO_BROWSE_PAGES: readonly BrowsePage[] = [];
+/** What the dashboard keeps of a page itself, beside the query cache. */
+type KeptPage = Pick<BrowseList, "rows" | "sources" | "stamps">;
+
+const EMPTY_BROWSE_PAGE: KeptPage = { rows: [], stamps: [] };
+const NO_BROWSE_PAGES: readonly KeptPage[] = [];
+const NO_HOSTS: BrowseList["hosts"] = [];
 
 /**
- * Whether a Load-more chain begun when `started` were the ok sources no longer fits the first
- * page's `sources`: a source answers ok that was not ok then (its rows have no place in the
- * chain's cursor), or one the chain began with is gone, unselected, signed out or not loaded (its
- * loaded rows no longer belong to the list). A source that degrades stays: the server keeps its
- * cursor and its last good rows. With one identity (no `sources`) a chain begun over one identity
- * never goes out of date this way.
+ * `page`, and of each server that gave nothing this time what it was `last` read with: a server
+ * that is late or failing is out of date, not gone. Its accounts say which of the two it is, and
+ * its rows name none to open them with (`lastPartsOf`).
+ */
+export const withLastKnown = <P extends KeptPage & Pick<BrowseList, "hosts">>(
+  page: P,
+  last: KeptPage,
+): P => {
+  const absent = new Map(
+    page.hosts.flatMap((said) => (said.status === "ok" ? [] : [[said.host, said] as const])),
+  );
+  const { hosts, rows, stamps } = lastPartsOf(page, last, [...absent.keys()]);
+  if (hosts.size === 0) return page;
+  const now = new Map((page.sources ?? []).map((source) => [source.identityKey, source]));
+  const known = (last.sources ?? []).flatMap((source): BrowseSource[] => {
+    const { identityKey, readAt, lastGoodAt = readAt } = source;
+    const answered = now.get(identityKey);
+    if (answered !== undefined) return [answered];
+    const host = last.stamps.find((stamp) => stamp.identityKey === identityKey)?.host;
+    const said = host === undefined || !hosts.has(host) ? undefined : absent.get(host);
+    if (said === undefined) return [];
+    return said.status === "failed"
+      ? [{ identityKey, lastGoodAt, status: "error", message: said.remote?.message }]
+      : [{ identityKey, lastGoodAt, status: "loading" }];
+  });
+  const listed = new Set(known.map(({ identityKey }) => identityKey));
+  const sources = [
+    ...known,
+    ...(page.sources ?? []).filter(({ identityKey }) => !listed.has(identityKey)),
+  ];
+  return {
+    ...page,
+    rows: [...page.rows, ...rows.map(({ via: _via, ...row }) => row)],
+    stamps: [...page.stamps, ...stamps],
+    sources: sources.length === 0 ? undefined : sources,
+  };
+};
+
+/**
+ * The status each account that a first page was read as has in it, by its revision. One the page
+ * doesn't name has its server's: ok only where that one answered well.
+ */
+const statusesOf = (
+  { sources, stamps }: KeptPage,
+  hosts: BrowseList["hosts"],
+): Map<string, BrowseSource["status"]> =>
+  new Map(
+    stamps.map(({ host, identityKey, revision }) => {
+      const named = sources?.find((source) => source.identityKey === identityKey);
+      const said = hosts.find((server) => server.host === host);
+      const answered = said?.status === "ok" && (said.remote?.status ?? "ok") === "ok";
+      const unnamed = answered ? "ok" : said?.status === "loading" ? "loading" : "error";
+      return [revision, named?.status ?? unnamed];
+    }),
+  );
+
+/** The accounts whose rows further pages go on in: those that answered on the first page. */
+const answeredIn = (statuses: ReadonlyMap<string, BrowseSource["status"]>): ReadonlySet<string> =>
+  new Set([...statuses].flatMap(([revision, status]) => (status === "ok" ? [revision] : [])));
+
+/**
+ * Whether the pages loaded after a first page on which `begun` had answered no longer go on from
+ * it as it is `now`: an account answers that had not answered then (its rows have no place in the
+ * chain's cursor), or one of the chain can't be read any more (it is signed out, removed, left out
+ * by the filter or not loaded), so its loaded rows no longer belong to the list. One that is only
+ * late or failing stays: its last rows are shown, and the server keeps its place. Accounts go by
+ * their revisions, so one that was built anew, or that GitHub has named since, is another one.
  */
 const pagingChainOutdated = (
-  started: ReadonlySet<string>,
-  sources: readonly BrowseSource[] | undefined,
+  begun: ReadonlySet<string>,
+  now: ReadonlyMap<string, BrowseSource["status"]>,
 ): boolean => {
-  const statusOf = new Map((sources ?? []).map((source) => [source.identityKey, source.status]));
-  for (const [identityKey, status] of statusOf) {
-    if (status === "ok" && !started.has(identityKey)) return true;
-  }
-  for (const identityKey of started) {
-    const status = statusOf.get(identityKey);
-    if (
+  const joined = [...answeredIn(now)].some((revision) => !begun.has(revision));
+  const gone = [...begun].some((revision) => {
+    const status = now.get(revision);
+    return (
       status === undefined ||
       status === "unselected" ||
       status === "signed-out" ||
-      status === "not-live" ||
-      status === "loading"
-    ) {
-      return true;
-    }
-  }
-  return false;
+      status === "not-live"
+    );
+  });
+  return joined || gone;
 };
 
 /**
@@ -2482,8 +2536,7 @@ const PrBrowserInner = (): ReactNode => {
   const tabs = useUi((state) => state.tabs);
   const tabGroups = useUi((state) => state.tabGroups);
   const lastSeen = useUi((state) => state.lastSeen);
-  const activityQueryOpts = useMemo(() => ({ ...activityQuery(tabs), enabled: false }), [tabs]);
-  const activity = useQuery(activityQueryOpts).data;
+  const activity = useHeldActivity(tabs);
 
   const [prefs, setPrefs] = useState(initialPrefs);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -2492,7 +2545,7 @@ const PrBrowserInner = (): ReactNode => {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   // The last answer whose remote status was ok: rows and `sources` together, so the degraded
   // path shows a page with the sources it was merged from.
-  const [lastGoodPage, setLastGoodPage] = useState<BrowsePage>(EMPTY_BROWSE_PAGE);
+  const [lastGood, setLastGood] = useState<KeptPage>(EMPTY_BROWSE_PAGE);
   const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<Set<string>>(() => new Set());
   const [groupingOpen, setGroupingOpen] = useState(false);
   // On from the Select button or the first row selected by keyboard, until the reader leaves it:
@@ -2560,15 +2613,19 @@ const PrBrowserInner = (): ReactNode => {
   // explicit choice made in either surface is visible in the other on the
   // same render, and both persist under the SAME `finderScope.inline` slot.
   const chosenScope = useLandingScope();
-  const remembered = useMemo(() => loadRememberedScope("inline"), []);
-  const scope =
+  const remembered = useRememberedScope("inline");
+  // Null until the server has read the remembered chip: no list is asked for meanwhile, for a
+  // scope guessed here would show another repository's.
+  const knownScope =
     chosenScope ??
     initialScope({
       currentPr: null,
-      remembered,
-      startedInRepo: currentRepo,
-      recent: recents.data?.prs[0] ?? null,
+      remembered: remembered.scope,
+      startedIn: currentRepo?.scope,
+      recent: recents.data?.rows[0] ?? null,
     });
+  const scope = knownScope ?? ALL_SCOPE;
+  const scopeError = knownScope === null ? remembered.error : null;
 
   const setAuthors = (next: readonly string[]): void => {
     const normalized = normalizeGitHubLogins(next);
@@ -2586,7 +2643,7 @@ const PrBrowserInner = (): ReactNode => {
   // Single mechanism for clearing authors on scope change (covers both
   // `chooseScope` and external `setLandingScope` updates) without a render
   // frame that fetches the new scope with the old authors.
-  const currentScopeKey = scopeParam(scope);
+  const currentScopeKey = knownScope?.scope ?? "";
   const [lastScopeKey, setLastScopeKey] = useState(currentScopeKey);
   const scopeJustChanged = lastScopeKey !== currentScopeKey;
   if (scopeJustChanged) {
@@ -2604,9 +2661,10 @@ const PrBrowserInner = (): ReactNode => {
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- savedAuthorsKey tracks prefs.authors content
   }, [savedAuthorsKey]);
 
-  const chooseScope = (next: FinderScope): void => {
+  const queryClient = useQueryClient();
+  const chooseScope = (next: ScopePayload): void => {
     setLandingScope(next);
-    rememberScope("inline", next);
+    keepScope(queryClient, "inline", next);
     setMenuOpen(false);
   };
 
@@ -2727,8 +2785,7 @@ const PrBrowserInner = (): ReactNode => {
   // loading. `useBrowsePrs` reads all of that from the query's own latest
   // answer (see `browseRefetchInterval`).
   const activeAndFocused = useVisibleAndFocused();
-  const queryClient = useQueryClient();
-  const browse = useBrowsePrs(browseParams, activeAndFocused);
+  const browse = useBrowsePrs(browseParams, activeAndFocused, { passive: knownScope === null });
   const unfilteredBrowse = useBrowsePrs(unfilteredAuthorParams, false, { passive: true });
   // `browse.isFetching` is true for a silent background poll too (the
   // refetch interval above) — spinning the toolbar icon on every one of
@@ -2739,15 +2796,16 @@ const PrBrowserInner = (): ReactNode => {
   const [manualRefreshing, setManualRefreshing] = useState(false);
   // A filter change is something the user did too: until its own result
   // lands the table shows the previous filter's rows (keepPreviousData), so
-  // the icon spins for that fetch as well.
-  const refreshing = manualRefreshing || (browse.isFetching && browse.isPlaceholderData);
+  // the icon spins for that fetch as well. Not while the same list is read
+  // again because an account moved.
+  const otherList = browse.data !== undefined && !isPageOf(browse.data, browseParams);
+  const refreshing = manualRefreshing || (browse.isFetching && otherList);
 
+  // What stands in for a list until it answers may be another one's: that is never its last good.
+  const goodPage = browse.data?.remote.status === "ok" && !otherList ? browse.data : undefined;
   useEffect(() => {
-    if (!browse.data) return;
-    if (browse.data.remote.status === "ok") {
-      setLastGoodPage(browse.data);
-    }
-  }, [browse.data]);
+    if (goodPage) setLastGood((last) => withLastKnown(goodPage, keptParts(last)));
+  }, [goodPage]);
 
   // "Load more" (design §3.5/§7): an imperative fetch per page, kept OUTSIDE
   // React Query's own cache (a cursor-keyed query per page would just be
@@ -2756,24 +2814,23 @@ const PrBrowserInner = (): ReactNode => {
   // at page 1, but a same-key background refresh does not disturb pages
   // already loaded. A deliberate refresh, and a first page whose sources no
   // longer match the ones the chain began from, start over too.
-  const [extraPages, setExtraPages] = useState<BrowsePage[]>([]);
+  const [extraPages, setExtraPages] = useState<readonly KeptPage[]>(NO_BROWSE_PAGES);
   // undefined: the first page's cursor applies; null: the last Load-more page had none (exhausted).
-  const [nextCursor, setNextCursor] = useState<string | null | undefined>(undefined);
+  const [nextCursor, setNextCursor] = useState<BrowseList["next"] | null>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   // Which Load-more chain an answer belongs to: bumped whenever paging starts over, so an answer
   // that lands after a filter switch (or after a change of sources restarted the list) is
   // dropped instead of appending to, or ending, the new list.
   const pagingEpoch = useRef(0);
-  // The ok sources of the first page the chain began from (set by the first Load more).
-  const [chainOkSources, setChainOkSources] = useState<ReadonlySet<string> | undefined>(undefined);
+  // The accounts that had answered on the first page the loaded ones go on from (`answeredIn`).
+  const [chain, setChain] = useState<ReadonlySet<string> | undefined>(undefined);
   const restartPaging = useCallback((): void => {
     pagingEpoch.current += 1;
-    setChainOkSources(undefined);
-    setExtraPages([]);
+    setChain(undefined);
+    setExtraPages(NO_BROWSE_PAGES);
     setNextCursor(undefined);
     setLoadingMore(false);
   }, []);
-  const accountRevision = useAccountRevision();
   useEffect(() => {
     restartPaging();
     // F5: the last-good degrade fallback was NOT keyed by the fetch — a
@@ -2782,10 +2839,14 @@ const PrBrowserInner = (): ReactNode => {
     // (e.g. Created's rows under Involved's pressed state). Clearing it in
     // the same effect that already resets "load more" for a key change
     // keeps both invariants next to each other instead of drifting apart.
-    setLastGoodPage(EMPTY_BROWSE_PAGE);
+    // With several servers it begins with the list's own page where that is
+    // held already (the dashboard opened again, a filter taken back), or one
+    // that is late on the next poll would lose its rows. With one it stays
+    // empty until the list is read.
+    setLastGood((severalHosts() ? goodPage : undefined) ?? EMPTY_BROWSE_PAGE);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the page as the list begins, no later one
   }, [
     restartPaging,
-    accountRevision,
     browseParams.scope,
     browseParams.filter,
     browseParams.state,
@@ -2795,32 +2856,57 @@ const PrBrowserInner = (): ReactNode => {
     authorsKey,
     identitiesKey,
   ]);
-  // The first page's sources moved away from the chain's (see `pagingChainOutdated`): the loaded
-  // pages are not shown from this render on, and the chain starts over.
+  // No query holds these pages, so what an account that moved had in them is dropped here, as the
+  // accounts move (the fingerprint).
+  const fingerprint = useAccountsFingerprint();
+  const [keptPages, pagesMoved] = useMemo(
+    () => [extraPages.map(keptParts), extraPages.some(hasMovedPart)] as const,
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `keptParts` reads the accounts itself
+    [extraPages, fingerprint],
+  );
+  const lastGoodPage = useMemo(
+    () => keptParts(lastGood),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- as above
+    [lastGood, fingerprint],
+  );
+  const degraded = browse.data ? DEGRADED_REMOTE_STATUSES.has(browse.data.remote.status) : false;
+  // A merged answer (one with `sources`) is its own last good: the server serves each degraded
+  // source's last good rows, without a `via`, so a stale window never decides. Only an answer
+  // without `sources` (one identity) falls back to the client's last good page. A server that gave
+  // nothing at all has nobody to serve its rows, so those are the client's too.
+  const firstPage = useMemo((): KeptPage => {
+    if (browse.data === undefined) return EMPTY_BROWSE_PAGE;
+    return degraded && browse.data.sources === undefined
+      ? lastGoodPage
+      : withLastKnown(browse.data, lastGoodPage);
+  }, [browse.data, degraded, lastGoodPage]);
+  const statuses = useMemo(
+    () => statusesOf(firstPage, browse.data?.hosts ?? NO_HOSTS),
+    [firstPage, browse.data?.hosts],
+  );
+  // The first page's accounts moved away from the chain's (see `pagingChainOutdated`), or an
+  // account the loaded pages were read as did: they are not shown from this render on, and the
+  // chain starts over. Not before the new first page is there: the other accounts' rows stay.
   const chainOutdated =
-    chainOkSources !== undefined &&
+    chain !== undefined &&
     !browse.isPlaceholderData &&
-    pagingChainOutdated(chainOkSources, browse.data?.sources);
+    (pagesMoved || pagingChainOutdated(chain, statuses));
   useEffect(() => {
     if (chainOutdated) restartPaging();
   }, [chainOutdated, restartPaging]);
-  const shownExtraPages = chainOutdated ? NO_BROWSE_PAGES : extraPages;
+  const shownExtraPages = chainOutdated ? NO_BROWSE_PAGES : keptPages;
   const cursor = chainOutdated
-    ? browse.data?.cursor
+    ? browse.data?.next
     : nextCursor === null
       ? undefined
-      : (nextCursor ?? browse.data?.cursor);
+      : (nextCursor ?? browse.data?.next);
   const loadMore = (): void => {
     if (!cursor || loadingMore) return;
     const epoch = pagingEpoch.current;
-    const okSources = new Set(
-      (browse.data?.sources ?? [])
-        .filter((source) => source.status === "ok")
-        .map((source) => source.identityKey),
-    );
-    setChainOkSources((started) => started ?? okSources);
+    // Until a page is loaded each click begins anew: one that failed left nothing to go on from.
+    if (extraPages.length === 0) setChain(answeredIn(statuses));
     setLoadingMore(true);
-    void api<BrowsePayload>(browseUrl(browseParams, cursor))
+    void moreBrowsePrs(browseParams, cursor)
       .then((page) => {
         if (epoch !== pagingEpoch.current) return;
         // One identity answers a failed page with 200, no rows and no cursor, and a degraded
@@ -2830,18 +2916,31 @@ const PrBrowserInner = (): ReactNode => {
           toast("Could not load more");
           return;
         }
-        setExtraPages((prev) => [...prev, { rows: page.rows, sources: page.sources }]);
-        setNextCursor(page.cursor ?? null);
+        // A server that gave nothing keeps its place in `next`, so the next click asks it again.
+        const absent = page.hosts.filter(({ status }) => status !== "ok");
+        if (absent.length > 0) {
+          const names = absent.map(({ host }) => host).join(" and ");
+          const yet = absent.every(({ status }) => status === "loading") ? " yet" : "";
+          toast(`Could not load more from ${names}${yet}`);
+        }
+        setExtraPages((prev) => [...prev, page]);
+        setNextCursor(page.next ?? null);
       })
-      .catch(() => {
-        if (epoch === pagingEpoch.current) toast("Could not load more");
+      .catch(async (error: unknown) => {
+        if (epoch !== pagingEpoch.current) return;
+        if (!(error instanceof ApiError) || error.code !== LIST_CHANGED_CODE) {
+          toast("Could not load more");
+          return;
+        }
+        // Nobody signed in now can go on from here: the list is read from its start.
+        restartPaging();
+        await refreshBrowsePrs(queryClient, browseParams).catch(() => undefined);
       })
       .finally(() => {
         if (epoch === pagingEpoch.current) setLoadingMore(false);
       });
   };
 
-  const degraded = browse.data ? DEGRADED_REMOTE_STATUSES.has(browse.data.remote.status) : false;
   // Held only by the budget floor: background reads pause, a deliberate Refresh is still served.
   const budgetPaused = browse.data
     ? isBudgetPauseOnly(browse.data.remote.status, browse.data.sources)
@@ -2850,13 +2949,19 @@ const PrBrowserInner = (): ReactNode => {
   const loadMoreFailed = (shownExtraPages.at(-1)?.sources ?? [])
     .filter((source) => DEGRADED_REMOTE_STATUSES.has(source.status))
     .map((source) => source.identityKey);
-  // A merged answer (one with `sources`) is its own last good: the server serves each degraded
-  // source's last good rows, without a `via`, so a stale window never decides. Only an answer
-  // without `sources` (one identity) falls back to the client's last good page.
-  const firstPage =
-    degraded && browse.data?.sources === undefined
-      ? lastGoodPage
-      : (browse.data ?? EMPTY_BROWSE_PAGE);
+  // With several servers: those that could not be read at all, and whether one still loads.
+  const listHosts = browse.data?.hosts ?? NO_HOSTS;
+  // One whose accounts are among the sources, with its last rows, is named by them.
+  const unnamedFailures = listHosts.filter(
+    ({ host, status }) =>
+      status === "failed" &&
+      !firstPage.stamps.some(
+        (stamp) =>
+          stamp.host === host &&
+          firstPage.sources?.some(({ identityKey }) => identityKey === stamp.identityKey),
+      ),
+  );
+  const hostLoading = listHosts.some(({ status }) => status === "loading");
   // The sources of the page shown: the answer's own, or (degraded, no sources) the last good
   // page's, so the column and the row stay with the rows they describe. The Identity row renders
   // these and nothing else: while a new filter's answer is on its way, the previous answer's
@@ -2868,7 +2973,7 @@ const PrBrowserInner = (): ReactNode => {
   // highlights whichever single identity `sources` shows as active (not unselected/signed-out,
   // preferring the active non-not-live source when one exists).
   const shownSelection = useMemo((): readonly string[] | null => {
-    if (sources === undefined || browse.isPlaceholderData) {
+    if (sources === undefined || otherList) {
       // The request, until its answer lands, minus any identity the answer shown reports as
       // signed out: such a toggle never reads as selected over another identity's rows.
       const requested = (selectedIdentities ?? []).filter(
@@ -2879,6 +2984,8 @@ const PrBrowserInner = (): ReactNode => {
       );
       return requested.length > 0 ? requested : null;
     }
+    // Every account in the filter is another server's than the scope's: none is asked.
+    if (sources.length > 0 && sources.every((source) => source.status === "unselected")) return [];
     if (isAllFilter) {
       const hasLiveActive = sources.some(
         (source) =>
@@ -2901,24 +3008,27 @@ const PrBrowserInner = (): ReactNode => {
       .filter((source) => source.status !== "unselected" && source.status !== "signed-out")
       .map((source) => source.identityKey);
     return ids.length > 0 ? ids : null;
-  }, [sources, browse.isPlaceholderData, selectedIdentities, isAllFilter]);
-  // Every selected source still loading (and none answered): a loading line, not the empty state.
+  }, [sources, otherList, selectedIdentities, isAllFilter]);
+  // Every selected source, or its whole server, still loading (and none answered): a loading line,
+  // not the empty state.
   const identityLoading =
-    sources !== undefined &&
-    !browse.isPlaceholderData &&
-    sources.some((source) => source.status === "loading") &&
-    sources.every(
+    !otherList &&
+    (sources?.some((source) => source.status === "loading") === true ||
+      (hostLoading && browse.data?.remote.status !== "ok")) &&
+    (sources ?? []).every(
       (source) =>
         source.status === "unselected" ||
         source.status === "loading" ||
         source.status === "not-live" ||
         source.status === "signed-out",
     );
-  // Every selected source waiting (not loaded, or signed out): the table area prompts instead.
+  // Every selected source waiting (not loaded, or signed out), or none asked because the filter
+  // names only accounts of other servers: the table area prompts instead.
   const identityPrompt =
     sources !== undefined &&
-    !browse.isPlaceholderData &&
-    sources.some((source) => source.status !== "unselected") &&
+    sources.length > 0 &&
+    !otherList &&
+    !hostLoading &&
     sources.every(
       (source) =>
         source.status === "unselected" ||
@@ -2945,7 +3055,7 @@ const PrBrowserInner = (): ReactNode => {
   const classifySearch = (text: string): FinderInput =>
     classifyFinderInput(text, {
       origins: originsOf(accounts),
-      repo: scopeRepo(scope) ?? currentRepo,
+      repo: knownScope === null ? null : (scope.repoPath ?? currentRepo?.nameWithOwner),
     });
   const classifiedSearch = classifySearch(trimmedSearch);
   const debouncedSearch = useDebouncedValue(trimmedSearch, 300);
@@ -2955,7 +3065,7 @@ const PrBrowserInner = (): ReactNode => {
   // refetched it (a second GitHub call per poll). A placeholder from the
   // previous filter/author is what must not count; the server's per-scope
   // lane already keeps a poll and a text search from overlapping.
-  const firstPageSettled = browse.data !== undefined && !browse.isPlaceholderData && !degraded;
+  const firstPageSettled = browse.data !== undefined && !otherList && !degraded;
   // A merged answer's `total` is an upper bound (an identity's remaining pages), so its cursor
   // says whether more exists; one identity keeps today's count rule.
   const moreRowsExist =
@@ -3012,10 +3122,7 @@ const PrBrowserInner = (): ReactNode => {
   const textRemoteDegraded =
     textRemote !== undefined && DEGRADED_REMOTE_STATUSES.has(textRemote.status);
 
-  const suggestionSourceRows =
-    !unfilteredBrowse.isPlaceholderData && unfilteredBrowse.data?.rows
-      ? unfilteredBrowse.data.rows
-      : rows;
+  const suggestionSourceRows = unfilteredBrowse.data?.rows ?? rows;
   const authorSuggestions = useMemo(() => {
     const counts = new Map<string, { login: string; count: number }>();
     for (const row of suggestionSourceRows) {
@@ -3354,7 +3461,7 @@ const PrBrowserInner = (): ReactNode => {
   // `scopeMenuChoices` — the two menus' CONTENTS can't drift the way they
   // had before this extraction (this menu had no owner-level entry at all).
   const menuChoices = useMemo(
-    () => scopeMenuChoices(scope, tabs.filter(hasDetails), recents.data?.prs ?? [], chooseScope),
+    () => scopeMenuChoices(scope, tabs.filter(hasDetails), recents.data?.rows ?? [], chooseScope),
     // `chooseScope` is stable enough for this: it closes over setState
     // setters only (mirrors `PrSelector.tsx`'s identical memo).
     // oxlint-disable-next-line react-hooks/exhaustive-deps
@@ -3695,7 +3802,7 @@ const PrBrowserInner = (): ReactNode => {
   );
 
   const emptyMessage = (): string => {
-    const where = scope.kind === "global" ? "anywhere" : `in ${scopeLabelText}`;
+    const where = scope.kind === "all" ? "anywhere" : `in ${scopeLabelText}`;
     const kind =
       prefs.filter === "all"
         ? prefs.state === "closed"
@@ -3709,9 +3816,9 @@ const PrBrowserInner = (): ReactNode => {
   // than the search bar's own Backspace-to-widen shortcut — spelled out
   // here as a visible link, mirroring the scope chip's own "×" widen.
   const widenLink = (): ReactNode => {
-    if (scope.kind === "global") return null;
+    if (scope.kind === "all") return null;
     const next = widen(scope);
-    const label = next.kind === "global" ? "everywhere" : `owner ${next.owner}`;
+    const label = next.kind === "all" ? "everywhere" : `owner ${next.label}`;
     return (
       <>
         {" "}
@@ -3796,7 +3903,7 @@ const PrBrowserInner = (): ReactNode => {
           )}
           <div className={segmentedClasses.root} role="group" aria-label="Involvement">
             {INVOLVEMENT_BUTTONS.map((button) => {
-              const disabled = button.id === "all" && scope.kind === "global";
+              const disabled = button.id === "all" && scope.kind === "all";
               const btn = (
                 <button
                   key={button.id}
@@ -4028,7 +4135,7 @@ const PrBrowserInner = (): ReactNode => {
               type="button"
               data-spinning={refreshing ? "" : undefined}
               className={smallToggleRecipe({ iconOnly: true, spinning: refreshing })}
-              disabled={(degraded && !budgetPaused) || browse.isFetching}
+              disabled={(degraded && !budgetPaused) || browse.isFetching || knownScope === null}
               aria-busy={refreshing || undefined}
               aria-label={refreshing ? "Refreshing…" : "Refresh"}
               onClick={() => {
@@ -4234,7 +4341,7 @@ const PrBrowserInner = (): ReactNode => {
           {fetchSort === "created-desc" ? "newest" : "most recently updated"} of{" "}
           {browse.data.totalExact === false ? "up to " : ""}
           {browse.data.total} {prefs.state === "closed" ? "recently closed" : "open"} PRs
-          {scope.kind === "global" ? "" : ` in ${scopeLabelText}`} —{" "}
+          {scope.kind === "all" ? "" : ` in ${scopeLabelText}`} —{" "}
           {cursor ? (
             <>
               <button
@@ -4263,7 +4370,21 @@ const PrBrowserInner = (): ReactNode => {
         </p>
       )}
 
-      {browse.data && degraded ? (
+      {scopeError !== null ? (
+        <p className={bannerRecipe({ tone: "error" })} role="alert">
+          Could not read the saved scope: {scopeError.message}{" "}
+          <Button
+            size="sm"
+            onClick={() => {
+              // The button goes as it is used.
+              containerRef.current?.focus({ preventScroll: true });
+              remembered.retry();
+            }}
+          >
+            Try again
+          </Button>
+        </p>
+      ) : browse.data && degraded && (listHosts.length < 2 || sources === undefined) ? (
         <DegradedBanner remote={browse.data.remote} />
       ) : browse.error ? (
         <DegradedBanner
@@ -4289,8 +4410,16 @@ const PrBrowserInner = (): ReactNode => {
           <lazyIdentityUi.BrowseStaleSourcesNotice sources={sources} />
         </IdentityUiBoundary>
       ) : null}
+      {unnamedFailures.map(({ host, remote }) => (
+        <p key={host} className={bannerRecipe({ tone: "warn" })} role="status">
+          {host} {remote?.message} — showing{" "}
+          {firstPage.rows.some((row) => row.host === host)
+            ? "what it last listed."
+            : "the other servers' pull requests."}
+        </p>
+      ))}
 
-      {browse.isPending ? (
+      {scopeError !== null ? null : browse.isPending ? (
         <div className={loadingClass}>
           <LoadingLine text="Loading…" size="sm" inline inset="sm" />
           <SkeletonRows count={8} widths={[40, 10, 14, 10, 10]} inset="sm" />

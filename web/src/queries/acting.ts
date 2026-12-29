@@ -29,9 +29,7 @@ import {
   type ActingNeedsAuthorisingPayload,
   type PrActingBody,
   type PrActingPayload,
-  type PrActivityPayload,
   type PrForgetRememberedBody,
-  type PrIdentitiesPayload,
   type PrLocated,
   type PrResolveResult,
   type RememberedPayload,
@@ -55,12 +53,12 @@ import { dropQueuedIntents } from "../lib/reviewQueue.ts";
 import { queryClient } from "../queryClient.ts";
 import { adoptPrDetails, clearTabRouteVia, setTabActing, useUi, type UiState } from "../store.ts";
 import { soleHost, subscribeAccountRevision } from "../lib/hostRevisions.ts";
+import type { ActivityList } from "./activity.ts";
 import { bumpClientEpoch, getClientEpoch } from "./clientEpoch.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
+import type { IdentityList } from "./identity.ts";
 import {
   accountOfKey,
-  activityPrefix,
-  identityPrefix,
   keyArea,
   keyPr,
   prKey,
@@ -740,13 +738,16 @@ const needsAccountInState = (state: UiState, locator: string): boolean | undefin
  * returned, and the ref its locator resolved to (`describeRef`).
  */
 const cachedRefs = (locator: string): PrTab[] => {
-  const activity = queryClient.getQueriesData<Record<string, PrActivityPayload>>({
-    queryKey: activityPrefix,
+  const activity = queryClient.getQueriesData<ActivityList>({
+    predicate: ({ queryKey }) => keyArea(queryKey) === "activity",
   });
-  const identity = queryClient.getQueriesData<PrIdentitiesPayload>({ queryKey: identityPrefix });
+  const titles = queryClient.getQueriesData<IdentityList>({
+    predicate: ({ queryKey }) => keyArea(queryKey) === "identity" && queryKey[3] === "prs",
+  });
+  const isOfChange = (row: { locator: string }): boolean => row.locator === locator;
   const refs: (PrTab | null | undefined)[] = [
-    ...activity.map(([, data]) => data?.[locator]?.ref),
-    ...identity.map(([, data]) => data?.identities?.[locator]?.ref),
+    ...activity.map(([, data]) => data?.rows.find(isOfChange)?.activity.ref),
+    ...titles.map(([, data]) => data?.rows.find(isOfChange)?.identity.ref),
     queryClient.getQueryData<PrResolveResult>(resolvePrKey("locator", locator))?.ref,
   ];
   return refs.filter((ref): ref is PrTab => ref?.locator === locator);
@@ -956,10 +957,24 @@ export const hasActingAnswer = (ref: PrLocated): boolean => actingOf(ref) !== un
  * Re-reads the PR's acting answer, observed or not; nothing when the PR has
  * none cached. A re-read already in flight is joined, never cancelled:
  * requests are waiting on it, and a cancelled one would send them under the
- * old revision.
+ * old revision. For an answer purr refused under a revision that has moved:
+ * many are refused at once, and one read serves them all. Were it answered
+ * before the move, the next refusal would ask again.
  */
 export const staleActing = (pr: string): void => {
   void rereadActingWhere((query) => keyPr(query.queryKey) === pr);
+};
+
+/**
+ * `staleActing` for a change told of (`pr-acting`), or one that may have been missed: nothing says
+ * so again. A read in flight may have been answered before the change, so once it has landed the
+ * answer is read again. It isn't cancelled: requests are waiting on it.
+ */
+export const staleActingOnceRead = async (ref: PrLocated): Promise<void> => {
+  if (queryClient.getQueryState(actingKey(ref))?.fetchStatus === "fetching") {
+    await queryClient.fetchQuery(actingQuery(ref)).catch(() => undefined);
+  }
+  staleActing(ref.locator);
 };
 
 /** Forces a fresh acting read (even when cached with staleTime Infinity). */

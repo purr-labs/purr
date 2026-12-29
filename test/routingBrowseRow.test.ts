@@ -7,7 +7,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PR_INVOLVEMENTS, type BrowsePayload, type PrActingPayload } from "@purr/api-types";
+import {
+  PR_INVOLVEMENTS,
+  type ListsBrowseBody,
+  type ListsBrowsePayload,
+  type PrActingPayload,
+} from "@purr/api-types";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import type { FakeGitHub } from "./helpers/fakeGitHub.ts";
 import {
@@ -19,6 +24,7 @@ import {
   startWith,
 } from "./helpers/multiAccountServer.ts";
 import { siblingPrUrl } from "./helpers/prServer.ts";
+import { browseOf } from "./helpers/serverReads.ts";
 
 /** `userId`'s identity key on github.com, spelled out as the wire names it. */
 const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
@@ -68,11 +74,8 @@ const bodyOf = async <T>(response: Response): Promise<T> => {
   return JSON.parse(text) as T;
 };
 
-const getBrowse = async (prUrl: string, query: string): Promise<BrowsePayload> => {
-  const origin = new URL(prUrl).origin;
-  const res = await fetch(`${origin}/api/prs/browse?${query}`);
-  return bodyOf<BrowsePayload>(res);
-};
+const getBrowse = (prUrl: string, asked: Partial<ListsBrowseBody>): Promise<ListsBrowsePayload> =>
+  browseOf(new URL(prUrl).origin, asked);
 
 void test("an involvement page is merged: no page-level as, and each row says whose list brought it", async (t) => {
   const s = await startWith(t, "purr-route-browse-as-", { others: [hubot] });
@@ -81,7 +84,7 @@ void test("an involvement page is merged: no page-level as, and each row says wh
   const involvementFilters = PR_INVOLVEMENTS.filter((f) => f !== "all");
   assert.equal(involvementFilters.length, 6);
   for (const filter of involvementFilters) {
-    const page = await getBrowse(s.pr, `filter=${filter}`);
+    const page = await getBrowse(s.pr, { filter });
     assert.ok(!("as" in page), `filter=${filter} carries a page-level as`);
     assert.deepEqual(page.rows[0]?.as, [keyOf(octocat.userId)], `filter=${filter} row as`);
   }
@@ -92,15 +95,15 @@ void test("the All page and one identity carry no as", async (t) => {
   two.gh.respondAlways("search(query:$q", searchAnswer);
 
   // With two identities that can act, `filter=all` carries no page-level `as` either (B2).
-  const allScoped = await getBrowse(two.pr, "filter=all&scope=repo:octo/smoke");
+  const allScoped = await getBrowse(two.pr, { filter: "all", scope: "repo:github.com/octo/smoke" });
   assert.equal("as" in allScoped, false);
-  const allUnscoped = await getBrowse(two.pr, "filter=all");
+  const allUnscoped = await getBrowse(two.pr, { filter: "all" });
   assert.equal("as" in allUnscoped, false);
 
   // With one identity, `as` is absent (and `as ?? null` is null) so single-identity wire keys stay unchanged.
   const one = await startSingleIdentity(t, "purr-route-browse-single-");
   one.gh.respondAlways("search(query:$q", searchAnswer);
-  const singleInvolves = await getBrowse(one.pr, "filter=involves");
+  const singleInvolves = await getBrowse(one.pr, { filter: "involves" });
   assert.equal("as" in singleInvolves, false);
 
   // Adding a second stored identity that needs sign-in (no keychain entry) still carries no `as`.
@@ -123,7 +126,7 @@ void test("the All page and one identity carry no as", async (t) => {
   await hubotCtx.account.ready;
   assert.equal(one.identities.canActNow(hubot.userId, "not-signed-out"), false);
 
-  const needsSignInPage = await getBrowse(one.pr, "filter=review-requested");
+  const needsSignInPage = await getBrowse(one.pr, { filter: "review-requested" });
   assert.equal("as" in needsSignInPage, false);
 
   // Signing out the default while other identities are stored also carries no `as`: the browse
@@ -133,7 +136,7 @@ void test("the All page and one identity carry no as", async (t) => {
   const lease = await three.gh.account.lease();
   await three.gh.account.reportUnauthorized(lease, fingerprint("token_octocat"));
   assert.equal(three.gh.account.state().kind, "signed-out");
-  const signedOutPage = await getBrowse(three.pr, "filter=involves");
+  const signedOutPage = await getBrowse(three.pr, { filter: "involves" });
   assert.equal("as" in signedOutPage, false);
 });
 
@@ -158,7 +161,7 @@ void test("a tab opened from a row asks with via and binds to it without a notic
   answerRoutingAs(s.gh, octocat.login, { requestedReviewers: [hubot.login] });
   s.gh.respondAlways("addComment(", addCommentAnswer);
 
-  const page = await getBrowse(s.pr, "filter=involves");
+  const page = await getBrowse(s.pr, { filter: "involves" });
   // hubot is live and answered empty, so octocat's row is complete and carries its via.
   const via = page.rows[0]?.via;
   assert.deepEqual(via, [keyOf(octocat.userId)]);

@@ -32,6 +32,7 @@ import {
   POSIX_STORAGE,
   vaultKeyItemOf,
 } from "./helpers/fakeBunSecrets.ts";
+import { authOf } from "./helpers/serverReads.ts";
 import { VAULT_FILE } from "../src/account/vault.ts";
 
 const isDbusServiceUnavailable = (e: unknown): boolean =>
@@ -772,7 +773,7 @@ void test("useGh() when readGhToken returns null throws SignedOutError without c
   assert.equal(account.state().kind, "signed-out");
 });
 
-void test("GET /api/auth exposes credentialStorage across keychain, file, gh, and signed-out states", async (t) => {
+void test("GET /api/hosts/<host> exposes credentialStorage across keychain, file, gh, and signed-out states", async (t) => {
   // Test A: Keychain storage
   const fakeSecretsKeychain = createFakeBunSecrets();
   const fallbackPathA = join(tmpDir(t, "purr-auth-route-kc-"), "credentials.json");
@@ -796,29 +797,20 @@ void test("GET /api/auth exposes credentialStorage across keychain, file, gh, an
   const baseA = `http://127.0.0.1:${addrA.port}`;
 
   // 1. Signed-in via gh -> credentialStorage: null
-  let res = await fetch(`${baseA}/api/auth`);
-  assert.equal(res.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  let body = (await res.json()) as Record<string, unknown>;
+  let body = await authOf(baseA);
   assert.equal(body.source, "gh");
   assert.equal(body.credentialStorage, null);
 
   // 2. Activate token with keychain -> credentialStorage: "keychain"
   await ghA.account.activate("token", "tok_user_keychain");
 
-  res = await fetch(`${baseA}/api/auth`);
-  assert.equal(res.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  body = (await res.json()) as Record<string, unknown>;
+  body = await authOf(baseA);
   assert.equal(body.source, "token");
   assert.equal(body.credentialStorage, "keychain");
 
   // 3. Sign out -> credentialStorage: null
   await ghA.account.signOut();
-  res = await fetch(`${baseA}/api/auth`);
-  assert.equal(res.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  body = (await res.json()) as Record<string, unknown>;
+  body = await authOf(baseA);
   assert.equal(body.state, "signed-out");
   assert.equal(body.credentialStorage, null);
 
@@ -847,10 +839,7 @@ void test("GET /api/auth exposes credentialStorage across keychain, file, gh, an
 
   // Activate token with fallback file -> credentialStorage: "file"
   await ghB.account.activate("token", "tok_user_file");
-  res = await fetch(`${baseB}/api/auth`);
-  assert.equal(res.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  body = (await res.json()) as Record<string, unknown>;
+  body = await authOf(baseB);
   assert.equal(body.source, "token");
   assert.equal(body.credentialStorage, "file");
 });

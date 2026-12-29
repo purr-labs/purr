@@ -12,7 +12,7 @@ it("Refresh for PR A does not wait for a different PR's in-flight excerpt", asyn
   h.client.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession());
   h.network.respond("/refresh", () => makeSession());
   h.network.respond("/review", () => emptyReview);
-  h.network.respond("/api/activity", () => ({}));
+  h.network.respond("/api/lists/activity", () => ({}));
   const def = excerptQuery(testRef(99), "pin", "src/file.ts");
   const stop = new QueryObserver(h.client, def).subscribe(() => {});
   let done = false;

@@ -74,6 +74,7 @@ import { marksQuery } from "./marks.ts";
 import { notesQuery } from "./notes.ts";
 import { searchQuery } from "./search.ts";
 import { makeAuth, seedAuth, seedConnectivity, launchAnswer, opens } from "../test/hosts.ts";
+import { heldRecents } from "../test/lists.ts";
 
 // Minimal EventSource mock for SSE events
 class MockEventSource {
@@ -198,7 +199,7 @@ describe("snapshot changes across windows (UI)", () => {
       launchKey,
       launchAnswer({ launch: opens(fixtureRef), currentRepo: fixtureRef.repoPath }),
     );
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     seedConnectivity(onlineConnectivity);
     client.setQueryData(statusKey(fixtureRef), makeStatus({ changed: false }));
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -760,7 +761,7 @@ describe("snapshot changes across windows (UI)", () => {
       launchKey,
       launchAnswer({ launch: opens(fixtureRef), currentRepo: fixtureRef.repoPath }),
     );
-    errorClient.setQueryData(recentPrsKey(), { prs: [] });
+    errorClient.setQueryData(recentPrsKey(), heldRecents());
     seedConnectivity(onlineConnectivity);
     errorClient.setQueryData(statusKey(fixtureRef), unchangedStatus);
     errorClient.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -1048,7 +1049,7 @@ describe("snapshot changes across windows (UI)", () => {
         launchKey,
         launchAnswer({ launch: opens(fixtureRef), currentRepo: fixtureRef.repoPath }),
       );
-      noDataClient.setQueryData(recentPrsKey(), { prs: [] });
+      noDataClient.setQueryData(recentPrsKey(), heldRecents());
       seedConnectivity(onlineConnectivity);
       noDataClient.setQueryData(statusKey(fixtureRef), unchangedStatus);
       noDataClient.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -1083,7 +1084,7 @@ describe("snapshot changes across windows (UI)", () => {
         launchKey,
         launchAnswer({ launch: opens(fixtureRef), currentRepo: fixtureRef.repoPath }),
       );
-      retainedClient.setQueryData(recentPrsKey(), { prs: [] });
+      retainedClient.setQueryData(recentPrsKey(), heldRecents());
       seedConnectivity(onlineConnectivity);
       retainedClient.setQueryData(statusKey(fixtureRef), unchangedStatus);
       retainedClient.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -1115,7 +1116,7 @@ describe("snapshot changes across windows (UI)", () => {
         launchKey,
         launchAnswer({ launch: opens(fixtureRef), currentRepo: fixtureRef.repoPath }),
       );
-      genericClient.setQueryData(recentPrsKey(), { prs: [] });
+      genericClient.setQueryData(recentPrsKey(), heldRecents());
       seedConnectivity(onlineConnectivity);
       genericClient.setQueryData(statusKey(fixtureRef), unchangedStatus);
       genericClient.setQueryData(reviewKey(fixtureRef), emptyReview);

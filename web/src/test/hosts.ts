@@ -13,8 +13,15 @@ import type {
   ProviderCapabilities,
 } from "@purr/api-types";
 
+import { namedRepoScope } from "../../../src/scopes.ts";
 import { accountsOf, type Accounts } from "../lib/accounts.ts";
-import { adoptHosts, heldHosts, holdHosts, type HeldHost } from "../lib/hostRevisions.ts";
+import {
+  adoptHosts,
+  defaultRevisionOf,
+  heldHosts,
+  holdHosts,
+  type HeldHost,
+} from "../lib/hostRevisions.ts";
 import { queryClient } from "../queryClient.ts";
 import { heldHostsKey } from "../queries/keys.ts";
 
@@ -77,12 +84,11 @@ export const hostAuth = (
   revisions: Readonly<Record<string, string | null>> = {},
 ): HostAuthPayload => ({
   ...auth,
-  identities: (auth.identities ?? []).map((identity) => ({
-    ...identity,
-    revision:
-      revisions[identity.identityKey] ??
-      (identity.status === "active" ? auth.revision : `${identity.identityKey}.1`),
-  })),
+  identities: (auth.identities ?? []).map((identity) => {
+    const { [identity.identityKey]: given } = revisions;
+    const usual = identity.status === "active" ? auth.revision : `${identity.identityKey}.1`;
+    return { ...identity, revision: given === undefined ? usual : given };
+  }),
 });
 
 /** A server that is ready, with `auth` its accounts. */
@@ -96,6 +102,22 @@ export const readyHost = (
   capabilities: auth.capabilities ?? GITHUB_CAPABILITIES,
   state: { phase: "ready", auth: hostAuth(auth, revisions), connectivity },
 });
+
+/** `entry` with what it says of one account's revision replaced: none, or one that still loads. */
+export const withRevision = (
+  entry: HostEntry,
+  identityKey: string,
+  { revision, loading }: Pick<HostAuthPayload["identities"][number], "revision" | "loading">,
+): HostEntry => {
+  if (entry.state.phase !== "ready") throw new Error("the server says no account yet");
+  const { auth } = entry.state;
+  const identities = auth.identities.map((identity) =>
+    identity.identityKey === identityKey
+      ? { ...identity, revision, ...(loading === true ? { loading } : {}) }
+      : identity,
+  );
+  return { ...entry, state: { ...entry.state, auth: { ...auth, identities } } };
+};
 
 export const loadingHost = (host: string = TEST_HOST): HostEntry => ({
   host,
@@ -125,7 +147,14 @@ export const launchAnswer = ({
 } = {}): LaunchPayload => ({
   ...hostsAnswer(readyHost(makeAuth())),
   launch: { kind: "none" },
-  currentRepo: currentRepo === null ? null : { host: TEST_HOST, nameWithOwner: currentRepo },
+  currentRepo:
+    currentRepo === null
+      ? null
+      : {
+          host: TEST_HOST,
+          nameWithOwner: currentRepo,
+          scope: namedRepoScope(TEST_HOST, currentRepo, { several: false }),
+        },
   localChanges: [],
   historyPolicy: "eager",
   ...said,
@@ -203,6 +232,9 @@ const onlyHeld = (): HeldHost => {
   return only;
 };
 
+/** The one server's default account, as the page holds it; null while not known. */
+export const accountRevision = (): string | null => defaultRevisionOf(TEST_HOST);
+
 /** The one server's default account moves to `rev`, its accounts otherwise as they were. */
 export const setAccountRevision = async (rev: string | null): Promise<void> => {
   const only = onlyHeld();
@@ -230,10 +262,13 @@ export const setAccountRevision = async (rev: string | null): Promise<void> => {
 };
 
 /** The one server answers `auth` (and `connectivity`), as `GET /api/hosts` would. */
-export const seedAuth = (auth: AuthPayload, connectivity?: ConnectivityPayload): void => {
-  void adoptHosts(
-    hostsAnswer(readyHost(auth, connectivity ?? heldHosts()?.hosts[0]?.connectivity ?? ONLINE)),
-  );
+export const seedAuth = (
+  auth: AuthPayload,
+  connectivity?: ConnectivityPayload,
+  revisions?: Readonly<Record<string, string | null>>,
+): void => {
+  const shown = connectivity ?? heldHosts()?.hosts[0]?.connectivity ?? ONLINE;
+  void adoptHosts(hostsAnswer(readyHost(auth, shown, revisions)));
 };
 
 /** The one server's connection, its accounts as they are (none while it is still loading). */

@@ -1,4 +1,4 @@
-import { resetAccountRevisionForTests } from "../test/hosts.ts";
+import { resetAccountRevisionForTests, TEST_HOST } from "../test/hosts.ts";
 import { useMemo, useRef, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -83,7 +83,7 @@ const CustomFenceHost = ({
 
 describe("useFenceHighlight", () => {
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.clear();
     resetAccountRevisionForTests();
     resetUi({ pr: fixtureRef, routeSettled: true, booted: true });

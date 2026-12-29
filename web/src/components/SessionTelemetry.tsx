@@ -36,6 +36,8 @@ export const SessionTelemetry = (): ReactNode => {
   const activityQuery = useActivity(tabs);
   const activity = activityQuery.data;
   const activityFetchedAt = activityQuery.dataUpdatedAt;
+  // What stands in until the accounts' new answer comes says no time it was read at.
+  const isStandIn = activityQuery.isPlaceholderData;
   const settled = useFocusGrace(FOCUS_GRACE_MS);
   const activeKey = pr ? pr.locator : null;
   useStripViewerLogin(tabs, activeKey);
@@ -67,7 +69,7 @@ export const SessionTelemetry = (): ReactNode => {
             (query.meta?.class === "live" || query.meta?.class === "on-demand"),
         });
         if (fresh.some((e) => e.type === "stack")) {
-          void client.invalidateQueries({ queryKey: identityPrefix });
+          void client.invalidateQueries({ queryKey: identityPrefix() });
         }
       }
     }
@@ -91,7 +93,7 @@ export const SessionTelemetry = (): ReactNode => {
   // continuously, not just the active one.
   // oxlint-disable-next-line react-hooks/exhaustive-deps -- deliberately keyed on activeKey alone: this fires on ACTIVATION, not on every activity poll (see the settled-poll effect below for that)
   useEffect(() => {
-    if (!activeKey) return;
+    if (!activeKey || isStandIn) return;
     const payload = activity?.[activeKey];
     if (payload) markSeenFromPayload(activeKey, payload);
   }, [activeKey]);
@@ -100,10 +102,10 @@ export const SessionTelemetry = (): ReactNode => {
   // poll advances its watermark too — "looking at it" clears the dot as it
   // happens, not just on the next click away and back.
   useEffect(() => {
-    if (!activeKey || !activity || !settled) return;
+    if (!activeKey || !activity || !settled || isStandIn) return;
     const payload = activity[activeKey];
     if (payload) markSeenFromPayload(activeKey, payload);
-  }, [activeKey, activity, settled, activityFetchedAt]);
+  }, [activeKey, activity, settled, activityFetchedAt, isStandIn]);
 
   // A TRACKED tab's poll is the live source for its title/state/draftness, so
   // a rename, merge or close upstream reaches the label and the card within one

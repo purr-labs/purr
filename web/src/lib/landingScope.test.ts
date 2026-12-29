@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { act, renderHook } from "@testing-library/react";
-import type { FinderScope } from "@purr/api-types";
 
+import { repoScope } from "../test/scopes.ts";
 import { resetLandingScope, setLandingScope, useLandingScope } from "./landingScope.ts";
 
-const PURR: FinderScope = { kind: "repo", owner: "faux-org", repo: "demo" };
-const CLI: FinderScope = { kind: "repo", owner: "cli", repo: "cli" };
+const PURR = repoScope("faux-org/demo");
+const CLI = repoScope("cli/cli");
 
 describe("landingScope", () => {
   beforeEach(resetLandingScope);

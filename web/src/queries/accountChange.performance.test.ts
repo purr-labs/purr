@@ -3,13 +3,14 @@
 // scan the query cache once per query: the switch stays a few milliseconds.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
+import type { PrRefPayload } from "@purr/api-types";
 
-import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
+import { resetAccountRevisionForTests, setAccountRevision, TEST_HOST } from "../test/hosts.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
 import { resetUi } from "../test/fixtures.tsx";
 import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";
 import { activityKey, diffKey, identityQueryKey } from "./keys.ts";
+import { heldActivity, heldIdentities } from "../test/lists.ts";
 
 const FILES = 2_000;
 /** About ten times what the switch takes here; a per-query cache scan takes hundreds. */
@@ -82,15 +83,15 @@ describe("an account change over a large diff", () => {
       client.setQueryData(key, { files: [] });
     }
     // The batches a dashboard and an inbox keep: each is read for a PR no tab names.
-    client.setQueryData<Record<string, PrActivityPayload>>(activityKey([pr]), {});
-    client.setQueryData(identityQueryKey("prs", pr.locator), { identities: {} });
+    client.setQueryData(activityKey([pr]), heldActivity());
+    client.setQueryData(identityQueryKey(pr.locator), heldIdentities());
 
     await setAccountRevision("rev-B");
     // `find` and `findAll` go through `getAll` too.
     const scans = vi.spyOn(client.getQueryCache(), "getAll");
     keyReads.fill(0);
     const started = now();
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
     const ms = now() - started;
     const count = scans.mock.calls.length;
     scans.mockRestore();

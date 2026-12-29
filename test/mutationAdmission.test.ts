@@ -188,7 +188,7 @@ void test("mutation admission: an unconfirmed identity's mutation is refused 409
   assert.equal(((await refused.json()) as Record<string, unknown>)["code"], "account-unconfirmed");
   assert.equal(gh.requests().length, before, "refused before the lease sends anything");
 
-  const confirmed = await fetch(`${new URL(s.pr).origin}/api/auth/confirm`, {
+  const confirmed = await fetch(`${new URL(s.pr).origin}/api/hosts/github.com/auth/confirm`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({ identityKey: builtIdentityKey("github.com", "U_octocat") }),

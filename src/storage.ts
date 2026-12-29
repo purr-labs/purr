@@ -1064,37 +1064,22 @@ export const sweepOrphanViewedRecords = async (): Promise<number> => {
 
 /* ---------------------------------------------------------------- janitor */
 
-export interface GcOptions {
+interface GcOptions {
   /** Report the plan without applying it. */
   dryRun?: boolean;
   idleDays?: number;
   maxBytes?: number;
   /** Bypasses idle/cap thresholds AND the grace floor entirely — `purr gc --all`. */
   all?: boolean;
-  /**
-   * The confirmed subset (`owner/repo` strings) from an earlier `dryRun`
-   * call — Settings' "Clean up now" flow passes back exactly what it
-   * showed the user. When present, ONLY these repos (intersected with
-   * whatever the FRESH plan computed just now actually contains — never a
-   * superset of it) are evicted; every other repo the fresh plan would
-   * have evicted is kept instead. This is what stops "confirmed plan ≠
-   * applied plan" drift between the dry-run round-trip and the real one:
-   * a repo that newly became evictable in the gap is never swept in just
-   * because the user confirmed a DIFFERENT list a moment earlier.
-   *
-   * OMITTED means the full plan: `purr gc`, the deferred at-start sweep,
-   * and the post-clone cap-only hook all call `gc()`/`sweep()` with no
-   * `repos` at all, and every repo the fresh plan finds evictable is
-   * evicted — there is no confirmation step for any of those callers, by
-   * design (§3: "no separate confirm step outside the UI").
-   *
-   * Two clones can have one name. A name doesn't say which of them was confirmed, so neither
-   * goes; `cleanUp` takes ids.
-   */
-  repos?: string[];
 }
 
-/** A cleanup by the policy. One that removes says which clones may go. */
+/**
+ * A cleanup by the policy. One that removes says which clones may go: what an earlier dry run
+ * showed the user, by its ids. ONLY those the FRESH plan still lists are evicted, so a clone that
+ * became evictable in the gap is never swept in because a DIFFERENT list was confirmed. `purr gc`,
+ * the deferred at-start sweep and the post-clone cap-only hook have no such step, by design: they
+ * take the whole plan (`gc`).
+ */
 export type CleanUpOptions = { dryRun: true; ids?: string[] } | { dryRun: false; ids: string[] };
 
 const toPlanItem = (item: PlannedClone & { reason: string }): GcPlanItem => ({
@@ -1136,12 +1121,6 @@ const restrictTo = (plan: Plan, isConfirmed: (item: EvictionItem) => boolean): P
     else keep.push({ ...item, reason: "under-cap" });
   }
   return { evict, keep };
-};
-
-/** `restrictTo` the clones named in `repos`, without one whose name another clone has too. */
-const restrictToNames = (plan: Plan, repos: string[]): Plan => {
-  const confirmed = new Set(repos);
-  return restrictTo(plan, ({ repo, place }) => place === undefined && confirmed.has(repo));
 };
 
 /** `StoragePayload`, without what only the top layer knows: which servers purr serves. */
@@ -1434,7 +1413,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
   const gc = (gcOptions: GcOptions = {}): Promise<GcResult> => {
     const dryRun = gcOptions.dryRun ?? false;
     return run({ dryRun, leavesLeftovers: dryRun }, (inventory, protectedDirs) => {
-      const plan = gcOptions.all
+      return gcOptions.all
         ? planEvictionAll(inventory, protectedDirs)
         : planEviction(
             inventory,
@@ -1445,7 +1424,6 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
             protectedDirs,
             now(),
           );
-      return gcOptions.repos ? restrictToNames(plan, gcOptions.repos) : plan;
     });
   };
 

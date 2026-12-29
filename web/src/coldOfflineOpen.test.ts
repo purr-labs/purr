@@ -5,8 +5,15 @@
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
-import { prApiPath, type PrActingPayload, type PrRefPayload } from "@purr/api-types";
-import { hostsAnswer, isHostsUrl, readyHost } from "./test/hosts.ts";
+import {
+  prApiPath,
+  type PrActingPayload,
+  type PrActivityPayload,
+  type PrRefPayload,
+} from "@purr/api-types";
+import { GITHUB_CAPABILITIES, hostsAnswer, isHostsUrl, readyHost } from "./test/hosts.ts";
+import { heldActivity } from "./test/lists.ts";
+import { activityKey } from "./queries/keys.ts";
 
 const localRef: PrRefPayload = {
   locator: "testlocal:local:sandbox#1",
@@ -177,12 +184,24 @@ describe("a tab known only by its locator, opened while the browser is offline",
 
 describe("a tab known only by its locator, described", () => {
   it("by a ref a cached batch already holds: adopted from it, its locator never resolved", async () => {
-    const described = { ...localRef, capabilities: {}, providerName: "Test" };
+    const described: PrRefPayload = {
+      ...localRef,
+      capabilities: GITHUB_CAPABILITIES,
+      providerName: "Test",
+    };
     const { view } = await bootOffline(localRef, {
       seed: (client) => {
-        client.setQueryData(["global", "activity", "seeded"], {
-          [localRef.locator]: { ref: described },
-        });
+        const activity: PrActivityPayload = {
+          updatedAt: "2026-09-01T00:00:00Z",
+          headOid: "a",
+          checksOverall: "none",
+          events: [],
+          ref: described,
+        };
+        client.setQueryData(
+          activityKey([localRef]),
+          heldActivity({ [localRef.locator]: activity }),
+        );
       },
     });
 
