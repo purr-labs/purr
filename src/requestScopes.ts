@@ -51,6 +51,7 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "GET marks": ["query.scope"],
   "GET search": ["query.scope"],
   "GET definition": ["query.scope"],
+  "GET definitions": ["query.scope"],
   "GET rabbit-hole": ["query.scope"],
   "POST marks": ["body.scope"],
   "POST marks/batch": ["body.scope"],

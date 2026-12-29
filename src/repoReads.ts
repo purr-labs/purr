@@ -136,6 +136,12 @@ export const createRepoReads = ({
       return sendJson(res, 200, payload);
     }
 
+    if (tail === "definitions") {
+      const payload = await repoRead.repoDefinitionsRoute(dir, url, requestSignal(res));
+      if (res.headersSent || res.writableEnded) return;
+      return sendJson(res, 200, payload);
+    }
+
     if (tail === "rabbit-hole") {
       const payload = await repoRead.repoRabbitHoleRoute(dir, url, requestSignal(res));
       if (res.headersSent || res.writableEnded) return;

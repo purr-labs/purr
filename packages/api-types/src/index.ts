@@ -4932,6 +4932,19 @@ export interface DefinitionPayload {
   transient?: true;
 }
 
+/** How many lines one `GET definitions` answers for. */
+export const DEFINITIONS_BLOCK_LINES = 100;
+
+/** The functions used in a block of lines whose definitions the code proves (`GET definitions`). */
+export interface DefinitionsPayload {
+  answers: {
+    /** The `[line, column]` of each use, as `GET definition` is asked for it. */
+    at: [line: number, column: number][];
+    /** What `GET definition` answers at each of them. */
+    definition: DefinitionPayload;
+  }[];
+}
+
 export type RabbitHoleDirection = "down" | "up";
 
 export type RabbitHolePlacement = "dock" | "peek" | "inspector";
@@ -6449,6 +6462,7 @@ export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
   "GET commit/diff",
   "GET search",
   "GET definition",
+  "GET definitions",
   "GET rabbit-hole",
   "GET notes",
   "GET annotations",

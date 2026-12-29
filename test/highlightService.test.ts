@@ -1652,6 +1652,30 @@ const queued = async (start: (load: () => Promise<string>) => Promise<unknown>, 
   await new Promise((r) => setImmediate(r));
 };
 
+void test("priority: a background resolve waits for the highlighting asked for after it", async (t) => {
+  const harness = fakeWorkerHarness();
+  harness.hold();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-background-resolve-"),
+    poolSize: 1,
+    backgroundIdleMs: 0,
+    createWorker: harness.createWorker,
+  });
+  t.after(() => service.stop());
+  const resolve = (priority: "foreground" | "background") => (load: () => Promise<string>) =>
+    service.resolve(priority, "typescript", load, 1, 0, undefined, priority);
+  await queued((load) => service.highlight("running", "typescript", load), "running");
+  await queued(resolve("background"), "block");
+  await queued((load) => service.highlight("shown", "typescript", load), "shown");
+  await queued(resolve("foreground"), "click");
+
+  harness.step();
+  harness.step();
+  harness.step();
+  assert.equal(harness.dispatched.length, 4);
+  assert.equal(harness.dispatched.at(-1)?.text, "block");
+});
+
 void test("priority: a foreground highlight goes ahead of foreground outlines already queued", async (t) => {
   const harness = fakeWorkerHarness();
   harness.hold();

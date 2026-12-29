@@ -1161,7 +1161,7 @@ export class HighlightService {
 
   /**
    * Resolves the binding and member chain at `(line, column)` in `blob` as
-   * `language` (§3.1). Always runs at foreground priority.
+   * `language` (§3.1).
    */
   async resolve(
     blob: string,
@@ -1170,6 +1170,7 @@ export class HighlightService {
     line: number,
     column: number,
     query?: ScopeResolveQuery,
+    priority: HighlightPriority = "foreground",
   ): Promise<ScopeResolveResult | null> {
     if (this.stopping) return null;
     const grammarId = grammarForLanguage(language);
@@ -1207,9 +1208,13 @@ export class HighlightService {
           resolveWaiter(res);
         },
       };
-      this.backgroundReady = false;
-      this.cancelBackgroundTimer();
-      this.queue.push(queued);
+      if (priority === "background") {
+        this.backgroundQueue.push(queued);
+      } else {
+        this.backgroundReady = false;
+        this.cancelBackgroundTimer();
+        this.queue.push(queued);
+      }
       this.pump();
     });
 

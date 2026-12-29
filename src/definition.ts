@@ -15,6 +15,7 @@ import type {
   DefinitionCandidate,
   DefinitionMatchKind,
   DefinitionPayload,
+  DefinitionsPayload,
   DiffFile,
   SymbolKind,
 } from "@purr/api-types";
@@ -1479,13 +1480,80 @@ const findEnclosingClassSymbol = (
   return candidates.length === 1 ? candidates[0]! : null;
 };
 
-/**
- * Runs a full definition lookup for `(commit, path, line, column)`.
- */
+/** Runs a full definition lookup for `(commit, path, line, column)`. */
 export const findDefinitions = async (
   req: DefinitionRequest,
   deps: DefinitionLookupDeps,
 ): Promise<DefinitionPayload> => {
+  const proven = await lookUp(req, deps, "foreground");
+  return "byName" in proven ? proven.byName() : proven;
+};
+
+/** What a reader calls and constructs, which is what a block of lines is asked for. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: definition kinds
+const CALLABLE_KINDS: ReadonlySet<DefinitionCandidate["kind"]> = new Set([
+  "function",
+  "method",
+  "class",
+]);
+
+export interface DefinitionsRequest {
+  commit: string;
+  path: string;
+  /** 1-based first and last line. */
+  from: number;
+  to: number;
+  isLeft?: boolean;
+  signal?: AbortSignal;
+}
+
+/**
+ * `findDefinitions` for the functions used in a block of lines, ahead of any
+ * click and in the background. Only what the file and its imports prove is
+ * answered: a match by name searches the whole tree, which is left to the
+ * click, as is anything that could not be read right now.
+ */
+export const findDefinitionsInLines = async (
+  { from, to, ...at }: DefinitionsRequest,
+  deps: DefinitionLookupDeps,
+): Promise<DefinitionsPayload> => {
+  const block = await deps.resolveFor(at.commit, at.path, from, 0, { referencesIn: { from, to } });
+  // Uses that resolve alike have one answer: past the resolver, a proven lookup
+  // reads nothing of the position it is for.
+  const alike = Map.groupBy(block?.references ?? [], ({ resolved }) => JSON.stringify(resolved));
+
+  let diffFiles: Promise<readonly DiffFile[]> | undefined;
+  const { scopeDiffFiles } = deps;
+  const blockDeps: DefinitionLookupDeps = {
+    ...deps,
+    ...(scopeDiffFiles ? { scopeDiffFiles: () => (diffFiles ??= scopeDiffFiles()) } : {}),
+  };
+
+  const answers: DefinitionsPayload["answers"] = [];
+  for (const uses of alike.values()) {
+    at.signal?.throwIfAborted();
+    const [first] = uses;
+    if (!first) continue;
+    const { line, column, resolved } = first;
+    const definition = await lookUp({ ...at, line, column }, blockDeps, "background", resolved);
+    if ("byName" in definition || definition.transient) continue;
+    if (!definition.candidates.some((candidate) => CALLABLE_KINDS.has(candidate.kind))) continue;
+    answers.push({ at: uses.map((use) => [use.line, use.column]), definition });
+  }
+  return { answers };
+};
+
+/**
+ * The definition the code proves for a position, or `byName` to go on and
+ * search for its name. `known` is what the resolver said of the position, when
+ * it has been asked already.
+ */
+const lookUp = async (
+  req: DefinitionRequest,
+  deps: DefinitionLookupDeps,
+  priority: HighlightPriority,
+  known?: ScopeResolveResult,
+): Promise<DefinitionPayload | { byName: () => Promise<DefinitionPayload> }> => {
   const isLeft = Boolean(req.isLeft);
   if (
     !Number.isInteger(req.line) ||
@@ -1497,7 +1565,7 @@ export const findDefinitions = async (
     return { name: "", candidates: [], complete: true };
   }
 
-  const sameFileOutline = await deps.outlineFor(req.commit, req.path, "foreground");
+  const sameFileOutline = await deps.outlineFor(req.commit, req.path, priority);
 
   const fileTextMemo = new Map<string, Promise<string | null>>();
   const getFileText = (filePath: string): Promise<string | null> => {
@@ -1516,7 +1584,7 @@ export const findDefinitions = async (
   ): Promise<ScopeResolveResult | null> =>
     deps.resolveFor(req.commit, filePath, line, column, query);
 
-  let resolved = await runResolveOnFile(req.path, req.line, req.column);
+  let resolved = known ?? (await runResolveOnFile(req.path, req.line, req.column));
 
   // When `resolved` is `null` (oversized file > MAX_HIGHLIGHT_CHARS,
   // generated file, or grammarless file) OR when the clicked line was blanked by
@@ -1563,13 +1631,13 @@ export const findDefinitions = async (
     paths: readonly string[],
   ): Promise<PromiseSettledResult<ServerBlobOutline | null>[]> =>
     deps.outlinesFor
-      ? deps.outlinesFor(req.commit, paths, "foreground")
-      : Promise.allSettled(paths.map((path) => deps.outlineFor(req.commit, path, "foreground")));
+      ? deps.outlinesFor(req.commit, paths, priority)
+      : Promise.allSettled(paths.map((path) => deps.outlineFor(req.commit, path, priority)));
 
   /**
    * Reads other files' outlines into `outlineByPath`, up to
-   * `MAX_DEFINITION_FILES` in all. In the foreground: the reader is waiting,
-   * and background outlines start only once the pool has been idle.
+   * `MAX_DEFINITION_FILES` in all. In the foreground when the reader is
+   * waiting: background outlines start only once the pool has been idle.
    */
   const loadCrossOutlines = async (paths: readonly string[]): Promise<void> => {
     const wanted = paths
@@ -2097,155 +2165,158 @@ export const findDefinitions = async (
   }
 
   // --- Name-based fallback (`match: "name"`) ---
-  const sameFileRaw = sameFileCandidatesFromOutline(
-    sameFileOutline,
-    req.line,
-    name,
-    req.path,
-    sameFileDiff,
-    isLeft,
-  );
-  const sameFile: DefinitionCandidate[] = sameFileRaw.map((c) => ({
-    ...c,
-    match: "name" as const,
-  }));
+  const byName = async (): Promise<DefinitionPayload> => {
+    const sameFileRaw = sameFileCandidatesFromOutline(
+      sameFileOutline,
+      req.line,
+      name,
+      req.path,
+      sameFileDiff,
+      isLeft,
+    );
+    const sameFile: DefinitionCandidate[] = sameFileRaw.map((c) => ({
+      ...c,
+      match: "name" as const,
+    }));
 
-  const { direct, starExports } = resolveOutlineImportsForSymbol(sameFileOutline, req.path, name);
-  const aliasedDirect = direct.filter(
-    (d) => d.importedName !== name && d.importedName !== "default" && d.importedName !== "*",
-  );
+    const { direct, starExports } = resolveOutlineImportsForSymbol(sameFileOutline, req.path, name);
+    const aliasedDirect = direct.filter(
+      (d) => d.importedName !== name && d.importedName !== "default" && d.importedName !== "*",
+    );
 
-  const rootReceiver =
-    chain.length > 1 && chain[0] !== "this" && chain[0] !== "super" ? chain[0]! : null;
-  const receiverImports =
-    rootReceiver !== null
-      ? resolveOutlineImportsForSymbol(sameFileOutline, req.path, rootReceiver)
-      : { direct: [] as ResolvedImportTarget[], starExports: [] as string[] };
+    const rootReceiver =
+      chain.length > 1 && chain[0] !== "this" && chain[0] !== "super" ? chain[0]! : null;
+    const receiverImports =
+      rootReceiver !== null
+        ? resolveOutlineImportsForSymbol(sameFileOutline, req.path, rootReceiver)
+        : { direct: [] as ResolvedImportTarget[], starExports: [] as string[] };
 
-  const grepOutcome = deps.grepFiles
-    ? await deps.grepFiles(req.commit, name, req.signal).then(
-        (files) => ({ files, ok: true }),
-        () => ({ files: [] as readonly string[], ok: false }),
-      )
-    : { files: [] as readonly string[], ok: true };
+    const grepOutcome = deps.grepFiles
+      ? await deps.grepFiles(req.commit, name, req.signal).then(
+          (files) => ({ files, ok: true }),
+          () => ({ files: [] as readonly string[], ok: false }),
+        )
+      : { files: [] as readonly string[], ok: true };
 
-  const greppedFromNameSet = new Set(grepOutcome.files);
+    const greppedFromNameSet = new Set(grepOutcome.files);
 
-  const locateTargetPaths = async (item: ResolvedImportTarget): Promise<string[]> => {
-    const inGrep = item.paths.filter((p) => greppedFromNameSet.has(p));
-    if (inGrep.length > 0) return inGrep;
-    if (
-      deps.grepFiles &&
-      item.importedName !== "default" &&
-      item.importedName !== "*" &&
-      item.importedName !== name
-    ) {
-      const pathSet = new Set(item.paths);
-      const hits = await deps
-        .grepFiles(req.commit, item.importedName, req.signal)
-        .catch((): readonly string[] => []);
-      const matched = hits.filter((p) => pathSet.has(p));
-      if (matched.length > 0) return matched;
-    }
-    const existing = await firstExisting(item.paths);
-    return existing === null ? [] : [existing];
-  };
+    const locateTargetPaths = async (item: ResolvedImportTarget): Promise<string[]> => {
+      const inGrep = item.paths.filter((p) => greppedFromNameSet.has(p));
+      if (inGrep.length > 0) return inGrep;
+      if (
+        deps.grepFiles &&
+        item.importedName !== "default" &&
+        item.importedName !== "*" &&
+        item.importedName !== name
+      ) {
+        const pathSet = new Set(item.paths);
+        const hits = await deps
+          .grepFiles(req.commit, item.importedName, req.signal)
+          .catch((): readonly string[] => []);
+        const matched = hits.filter((p) => pathSet.has(p));
+        if (matched.length > 0) return matched;
+      }
+      const existing = await firstExisting(item.paths);
+      return existing === null ? [] : [existing];
+    };
 
-  const extraTargetsToLocate: ResolvedImportTarget[] = [
-    ...aliasedDirect,
-    ...direct.filter((d) => d.importedName === "default" || d.importedName === "*"),
-    ...receiverImports.direct,
-    ...(!deps.grepFiles ? direct : []),
-  ];
+    const extraTargetsToLocate: ResolvedImportTarget[] = [
+      ...aliasedDirect,
+      ...direct.filter((d) => d.importedName === "default" || d.importedName === "*"),
+      ...receiverImports.direct,
+      ...(!deps.grepFiles ? direct : []),
+    ];
 
-  const extraAdmittedPaths: string[] = [];
-  for (const item of extraTargetsToLocate) {
-    const located = await locateTargetPaths(item);
-    for (const p of located) {
-      if (!extraAdmittedPaths.includes(p)) extraAdmittedPaths.push(p);
-    }
-  }
-
-  const directImportPaths = [
-    ...receiverImports.direct.flatMap((d) => d.paths),
-    ...direct.flatMap((d) => d.paths),
-  ];
-  const combinedStarExports = [...new Set([...receiverImports.starExports, ...starExports])];
-  const greppedFiles = [...extraAdmittedPaths, ...grepOutcome.files];
-
-  const scopePaths = new Set<string>();
-  for (const f of diffFiles) {
-    if (f.path) scopePaths.add(f.path);
-    if (f.oldPath) scopePaths.add(f.oldPath);
-    if (f.displayPath) scopePaths.add(f.displayPath);
-  }
-
-  const rankedFiles = rankCandidateFiles({
-    currentPath: req.path,
-    greppedFiles,
-    directImportPaths,
-    starExportPaths: combinedStarExports,
-    scopePaths,
-  });
-
-  const filesCapped = rankedFiles.length > MAX_DEFINITION_FILES;
-  const filesComplete = grepOutcome.ok && !filesCapped;
-  const cappedFiles = rankedFiles.slice(0, MAX_DEFINITION_FILES);
-
-  // A reader who moved on (the request is gone) has no use for up to 40 parses.
-  req.signal?.throwIfAborted();
-  await loadCrossOutlines(cappedFiles);
-
-  const crossFileContainerFallback: DefinitionCandidate[] = [];
-  const crossFilePlain: DefinitionCandidate[] = [];
-
-  for (const filePath of cappedFiles) {
-    const outline = outlineByPath.get(filePath) ?? null;
-    if (!outline) continue;
-    const diffFile = findDiffFileForPath(diffFiles, filePath, isLeft);
-
-    if (rootReceiver !== null && chain.length > 1) {
-      const containerMatches = resolveQualifiedMemberFromOutline(
-        outline,
-        chain.slice(0, -1),
-        name,
-        filePath,
-        diffFile,
-        isLeft,
-        undefined,
-        "name",
-      );
-      crossFileContainerFallback.push(...containerMatches);
-    }
-
-    const fileNames = new Set([name]);
-    for (const impTarget of direct) {
-      if (impTarget.importedName !== "*" && impTarget.paths.includes(filePath)) {
-        fileNames.add(impTarget.importedName);
+    const extraAdmittedPaths: string[] = [];
+    for (const item of extraTargetsToLocate) {
+      const located = await locateTargetPaths(item);
+      for (const p of located) {
+        if (!extraAdmittedPaths.includes(p)) extraAdmittedPaths.push(p);
       }
     }
 
-    crossFilePlain.push(
-      ...collectOutlineMatches(outline, fileNames, filePath, diffFile, isLeft, "name"),
-    );
-  }
+    const directImportPaths = [
+      ...receiverImports.direct.flatMap((d) => d.paths),
+      ...direct.flatMap((d) => d.paths),
+    ];
+    const combinedStarExports = [...new Set([...receiverImports.starExports, ...starExports])];
+    const greppedFiles = [...extraAdmittedPaths, ...grepOutcome.files];
 
-  const mergedCrossFile: DefinitionCandidate[] = [...crossFileContainerFallback];
-  for (const cand of crossFilePlain) {
-    if (!mergedCrossFile.some((c) => c.path === cand.path && c.line === cand.line)) {
-      mergedCrossFile.push(cand);
+    const scopePaths = new Set<string>();
+    for (const f of diffFiles) {
+      if (f.path) scopePaths.add(f.path);
+      if (f.oldPath) scopePaths.add(f.oldPath);
+      if (f.displayPath) scopePaths.add(f.displayPath);
     }
-  }
 
-  const allCandidates = [...sameFile, ...mergedCrossFile];
-  const complete =
-    !crossTransient && filesComplete && allCandidates.length <= MAX_DEFINITION_CANDIDATES;
+    const rankedFiles = rankCandidateFiles({
+      currentPath: req.path,
+      greppedFiles,
+      directImportPaths,
+      starExportPaths: combinedStarExports,
+      scopePaths,
+    });
 
-  return {
-    name,
-    candidates: allCandidates.slice(0, MAX_DEFINITION_CANDIDATES),
-    complete,
-    ...(filesCapped ? { filesCapped: true } : {}),
-    ...(crossTransient ? { transient: true } : {}),
+    const filesCapped = rankedFiles.length > MAX_DEFINITION_FILES;
+    const filesComplete = grepOutcome.ok && !filesCapped;
+    const cappedFiles = rankedFiles.slice(0, MAX_DEFINITION_FILES);
+
+    // A reader who moved on (the request is gone) has no use for up to 40 parses.
+    req.signal?.throwIfAborted();
+    await loadCrossOutlines(cappedFiles);
+
+    const crossFileContainerFallback: DefinitionCandidate[] = [];
+    const crossFilePlain: DefinitionCandidate[] = [];
+
+    for (const filePath of cappedFiles) {
+      const outline = outlineByPath.get(filePath) ?? null;
+      if (!outline) continue;
+      const diffFile = findDiffFileForPath(diffFiles, filePath, isLeft);
+
+      if (rootReceiver !== null && chain.length > 1) {
+        const containerMatches = resolveQualifiedMemberFromOutline(
+          outline,
+          chain.slice(0, -1),
+          name,
+          filePath,
+          diffFile,
+          isLeft,
+          undefined,
+          "name",
+        );
+        crossFileContainerFallback.push(...containerMatches);
+      }
+
+      const fileNames = new Set([name]);
+      for (const impTarget of direct) {
+        if (impTarget.importedName !== "*" && impTarget.paths.includes(filePath)) {
+          fileNames.add(impTarget.importedName);
+        }
+      }
+
+      crossFilePlain.push(
+        ...collectOutlineMatches(outline, fileNames, filePath, diffFile, isLeft, "name"),
+      );
+    }
+
+    const mergedCrossFile: DefinitionCandidate[] = [...crossFileContainerFallback];
+    for (const cand of crossFilePlain) {
+      if (!mergedCrossFile.some((c) => c.path === cand.path && c.line === cand.line)) {
+        mergedCrossFile.push(cand);
+      }
+    }
+
+    const allCandidates = [...sameFile, ...mergedCrossFile];
+    const complete =
+      !crossTransient && filesComplete && allCandidates.length <= MAX_DEFINITION_CANDIDATES;
+
+    return {
+      name,
+      candidates: allCandidates.slice(0, MAX_DEFINITION_CANDIDATES),
+      complete,
+      ...(filesCapped ? { filesCapped: true } : {}),
+      ...(crossTransient ? { transient: true } : {}),
+    };
   };
+  return { byName };
 };

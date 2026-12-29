@@ -44,6 +44,7 @@ import {
   localsQueryForGrammar,
   proveModuleBinding,
   proveModuleExport,
+  referencesIn,
   resolveAstTokenOnly,
   resolveAt,
   SCOPE_GRAMMAR_TABLES,
@@ -1351,9 +1352,22 @@ export const createEngine = ({
               moduleBinding,
             };
           }
+          if (query?.referencesIn !== undefined) {
+            return {
+              identifier: "",
+              chain: [],
+              position: "value",
+              binding: { kind: "unresolved" },
+              references: referencesIn(scopeTree, text, query.referencesIn, resolveOpts),
+            };
+          }
           return resolveAt(scopeTree, { line, column }, resolveOpts);
         }
-        if (query?.exportedName !== undefined || query?.moduleBindingName !== undefined) {
+        if (
+          query?.exportedName !== undefined ||
+          query?.moduleBindingName !== undefined ||
+          query?.referencesIn !== undefined
+        ) {
           return null;
         }
         return resolveAstTokenOnly(unit.tree.rootNode, { line, column });

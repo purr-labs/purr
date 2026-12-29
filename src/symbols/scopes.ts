@@ -6,6 +6,7 @@ import {
   nodeEndLine,
   unwrapSyntaxExpression,
 } from "./identifiers.ts";
+import { identifierAt } from "@purr/symbols";
 import type { OutlineQueryMatch, OutlineSyntaxNode } from "./extract.ts";
 import {
   grammarForLanguage,
@@ -24,6 +25,7 @@ import {
   type ScopeGrammarTable,
   type ScopePositionNamespace,
   type ScopeRange,
+  type ScopeReference,
   type ScopeResolveResult,
   type ScopeSyntaxNode,
 } from "./scopeTables.ts";
@@ -3194,4 +3196,32 @@ export const resolveAt = (
   }
 
   return unresolvedResult(identifier, chain, position);
+};
+
+/**
+ * `resolveAt` for every identifier of lines `from` to `to` (1-based, inclusive)
+ * of `text`, at the column a click on it asks for. One nothing binds is left out.
+ */
+export const referencesIn = (
+  scopeTree: ScopeTree,
+  text: string,
+  { from, to }: { readonly from: number; readonly to: number },
+  options?: ResolveAtOptions,
+): ScopeReference[] => {
+  const references: ScopeReference[] = [];
+  const lines = text.split(/\r?\n/, to);
+  for (let line = from; line <= lines.length; line++) {
+    const lineText = lines[line - 1]!;
+    if (lineText.length > MAX_HIGHLIGHT_LINE) continue;
+    for (let column = 0; column < lineText.length; column++) {
+      const ident = identifierAt(lineText, column);
+      if (!ident) continue;
+      const resolved = resolveAt(scopeTree, { line, column: ident.start }, options);
+      if (resolved.binding.kind !== "unresolved") {
+        references.push({ line, column: ident.start, resolved });
+      }
+      column = ident.end;
+    }
+  }
+  return references;
 };

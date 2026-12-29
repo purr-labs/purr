@@ -66,6 +66,15 @@ export interface ScopeResolveQuery {
   readonly moduleBindingName?: string;
   readonly position?: ScopePositionNamespace;
   readonly requireConstForChain?: boolean;
+  /** Resolves every identifier of these lines (1-based, inclusive) in place of the one at the cursor. */
+  readonly referencesIn?: { readonly from: number; readonly to: number };
+}
+
+/** An identifier the file's scopes bind, at the position a click on it asks for. */
+export interface ScopeReference {
+  readonly line: number;
+  readonly column: number;
+  readonly resolved: ScopeResolveResult;
 }
 
 export interface ScopeResolveResult {
@@ -75,6 +84,7 @@ export interface ScopeResolveResult {
   readonly binding: ScopeBinding;
   readonly exportResolution?: ModuleExportResolution;
   readonly moduleBinding?: ProvenModuleBinding | null;
+  readonly references?: readonly ScopeReference[];
 }
 
 export type ScopeCursorPosition =
