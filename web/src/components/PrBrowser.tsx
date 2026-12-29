@@ -164,7 +164,6 @@ import {
   type RefinementId,
   type StaleDays,
 } from "../lib/prFilters.ts";
-import { severalHosts } from "../lib/hostRevisions.ts";
 import { DEFAULT_INVOLVEMENT, INVOLVEMENT_BUTTONS } from "../lib/prInvolvement.ts";
 import { sumDiffSizes } from "../lib/diffSize.ts";
 import { prPagePath } from "../lib/prRef.ts";
@@ -2845,11 +2844,10 @@ const PrBrowserInner = (): ReactNode => {
     // (e.g. Created's rows under Involved's pressed state). Clearing it in
     // the same effect that already resets "load more" for a key change
     // keeps both invariants next to each other instead of drifting apart.
-    // With several servers it begins with the list's own page where that is
-    // held already (the dashboard opened again, a filter taken back), or one
-    // that is late on the next poll would lose its rows. With one it stays
-    // empty until the list is read.
-    setLastGood((severalHosts() ? goodPage : undefined) ?? EMPTY_BROWSE_PAGE);
+    // It begins with the list's own page where that is held already (the
+    // dashboard opened again, a filter taken back), or a next read that fails
+    // or is late would take the rows away.
+    setLastGood(goodPage ?? EMPTY_BROWSE_PAGE);
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the page as the list begins, no later one
   }, [
     restartPaging,

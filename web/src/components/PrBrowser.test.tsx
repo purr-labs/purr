@@ -18,6 +18,7 @@ import {
   type BrowseSource,
   type PrRefPayload,
   type ProviderCapabilities,
+  type RemoteSearchState,
 } from "@purr/api-types";
 
 import {
@@ -3950,29 +3951,164 @@ describe("PrBrowser identity list (merged answers)", () => {
     await waitFor(() => expect(screen.getByText("Page two")).toBeDefined());
   });
 
-  it("one identity: a list opened again falls back only to what was read since", async () => {
-    let offline = false;
-    stubMerged(() =>
-      offline
-        ? { ...okPayload([]), remote: { status: "offline" } }
-        : okPayload([row({ number: 1, title: "Held row" })]),
-    );
-    const { client } = renderBrowser("octo");
-    await screen.findByText("Held row");
-    const reread = () => act(() => client.refetchQueries({ queryKey: browsePrefix() }));
-    offline = true;
-    await reread();
-    await screen.findByText(/^Offline/);
-    expect(shownTitles(), "read while it was open").toEqual(["Held row"]);
-    cleanup();
-    offline = false;
-    await client.refetchQueries({ queryKey: browsePrefix(), type: "all" });
-    renderBrowser("octo", undefined, undefined, undefined, client);
-    await screen.findByText("Held row");
-    offline = true;
-    await reread();
-    await screen.findByText(/^Offline/);
-    expect(shownTitles(), "held from before").toEqual([]);
+  describe("one identity: a list opened again, as after a PR", () => {
+    /** What the server says next: some rows, or how the read failed. */
+    type Said = string[] | RemoteSearchState;
+    const OFFLINE: RemoteSearchState = { status: "offline" };
+    const EMPTY = /^No involved pull requests/;
+    const only = makeAuth({ login: "octo" });
+    const signedOut = makeAuth({
+      revision: "rev.2",
+      state: "signed-out",
+      login: null,
+      source: null,
+      identities: [],
+    });
+    afterEach(() => {
+      cleanup();
+      queryClient.clear();
+      persistGlobal({ browseState: "open" });
+    });
+
+    /**
+     * The list, read well as `first`, left and opened again; `away` happens in between, and says
+     * what the server answers from then on.
+     */
+    const openedAgain = async (first: string[], away: () => Said = () => first) => {
+      let said: (url: URL) => Said = () => first;
+      const { calls } = stubMerged((url) => {
+        const now = said(url);
+        return Array.isArray(now)
+          ? okPayload(now.map((title, index) => row({ number: index + 1, title, author: "octo" })))
+          : { ...okPayload([]), remote: now };
+      });
+      // The app's own client, whose held lists an account's move reaches.
+      const client = queryClient;
+      renderBrowser("octo", undefined, only, undefined, client);
+      if (first.length > 0) await waitFor(() => expect(shownTitles()).toEqual(first));
+      else await screen.findByText(EMPTY);
+      cleanup();
+      const since = away();
+      said = () => since;
+      // As the page's own: what the reader left is held, and is shown at once.
+      render(
+        <QueryClientProvider client={client}>
+          <PrBrowser />
+        </QueryClientProvider>,
+      );
+      return {
+        calls,
+        says: (next: Said | ((url: URL) => Said)): void => {
+          said = typeof next === "function" ? next : () => next;
+        },
+        reread: () => act(() => client.refetchQueries({ queryKey: browsePrefix() })),
+      };
+    };
+
+    it.each<[string, RemoteSearchState, RegExp]>([
+      ["offline", OFFLINE, /^Offline — showing what purr already has/],
+      ["rate limited", { status: "rate-limited" }, /^GitHub rate-limited.*what purr already has/],
+      ["a server error", { status: "error", message: "broke" }, /^broke — showing what purr/],
+      [
+        "held back for the few requests left",
+        { status: "budget", remaining: 450 },
+        /^GitHub rate-limited.*what purr already has/,
+      ],
+    ])("keeps its rows when its first refresh fails: %s", async (_how, failure, notice) => {
+      const { calls, says, reread } = await openedAgain(["Held row"]);
+      expect(shownTitles()).toEqual(["Held row"]);
+      // Only a refresh nobody asked for is held back.
+      says((url) =>
+        failure.status === "budget" && url.searchParams.get("background") !== "1"
+          ? ["Asked for"]
+          : failure,
+      );
+      await reread();
+      await screen.findByText(notice);
+      expect(calls).toHaveLength(2);
+      expect(shownTitles()).toEqual(["Held row"]);
+      expect(screen.queryByText(EMPTY)).toBeNull();
+      says(["New row"]);
+      await reread();
+      await waitFor(() => expect(shownTitles()).toEqual(["New row"]));
+      expect(screen.queryByText(notice)).toBeNull();
+    });
+
+    it("keeps the rows of the list gone back to, not those of the one left", async () => {
+      const { says, reread } = await openedAgain(["Involved row"]);
+      says(["Created row"]);
+      fireEvent.click(screen.getByRole("button", { name: "Created" }));
+      await waitFor(() => expect(shownTitles()).toEqual(["Created row"]));
+      fireEvent.click(screen.getByRole("button", { name: "Involved" }));
+      await waitFor(() => expect(shownTitles()).toEqual(["Involved row"]));
+      says(OFFLINE);
+      await reread();
+      await screen.findByText(/^Offline/);
+      expect(shownTitles()).toEqual(["Involved row"]);
+    });
+
+    it.each<[string, () => void]>([
+      ["filter", () => fireEvent.click(screen.getByRole("button", { name: "Created" }))],
+      ["state", () => fireEvent.click(screen.getByRole("button", { name: "Recently closed" }))],
+      ["scope", () => act(() => setLandingScope(ownerScope("octo")))],
+    ])("shows none of its rows under another %s that can't be read", async (_what, change) => {
+      const { calls, says } = await openedAgain(["Held row"]);
+      says(OFFLINE);
+      change();
+      await screen.findByText(/^Offline/);
+      expect(calls).toHaveLength(2);
+      expect(shownTitles()).toEqual([]);
+    });
+
+    describe.each<[string, AuthPayload, RemoteSearchState]>([
+      ["another account", makeAuth({ login: "hubot", revision: "rev.2" }), OFFLINE],
+      ["nobody", signedOut, { status: "error", code: "signed-out", message: "Signed out" }],
+    ])("shows none of its rows to %s", (_who, auth, failure) => {
+      it("signed in while its refresh fails", async () => {
+        const { calls, says, reread } = await openedAgain(["Held row"]);
+        says(OFFLINE);
+        await reread();
+        await screen.findByText(/^Offline/);
+        expect(shownTitles()).toEqual(["Held row"]);
+        says(failure);
+        act(() => seedAuth(auth));
+        expect(shownTitles()).toEqual([]);
+        await waitFor(() => expect(calls).toHaveLength(3));
+        await screen.findByText(EMPTY);
+      });
+
+      it("signed in while it was left", async () => {
+        const { calls } = await openedAgain(["Held row"], () => {
+          seedAuth(auth);
+          return failure;
+        });
+        expect(shownTitles()).toEqual([]);
+        await screen.findByText(EMPTY);
+        expect(calls).toHaveLength(2);
+        expect(shownTitles()).toEqual([]);
+      });
+    });
+
+    it("says that it is empty when it is, also while a refresh fails", async () => {
+      const { says, reread } = await openedAgain([]);
+      expect(screen.getByText(EMPTY)).toBeDefined();
+      says(OFFLINE);
+      await reread();
+      await screen.findByText(/^Offline/);
+      expect(screen.getByText(EMPTY)).toBeDefined();
+    });
+
+    it("has no rows once a refresh found none, whatever the next one says", async () => {
+      const { says, reread } = await openedAgain(["Held row"]);
+      says([]);
+      await reread();
+      await screen.findByText(EMPTY);
+      says(OFFLINE);
+      await reread();
+      await screen.findByText(/^Offline/);
+      expect(shownTitles()).toEqual([]);
+      expect(screen.getByText(EMPTY)).toBeDefined();
+    });
   });
 
   it("one identity: a Load more that lands after a filter switch changes nothing", async () => {
