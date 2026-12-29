@@ -673,10 +673,21 @@ export const createLocalChanges = ({
   /** A local change's conversations, reached through this process's ownership of it. */
   const conversationOwner = (id: LocalChangeId): ConversationOwner => {
     const ledger = owners.getChange(id);
+    const stands = (): boolean => ledger !== undefined && owners.getChange(id) === ledger;
     return {
       saved: { change: id.locator, account: null },
-      stands: () => ledger !== undefined && owners.getChange(id) === ledger,
+      stands,
       hold: () => () => {},
+      about: conversations.about(describe(id).capabilities, async () => {
+        if (!stands()) throw new NotOwnerError(id);
+        const session = await localSessions.open(id);
+        return {
+          id,
+          session,
+          review: () => fromProvider(id.provider, () => localReviewPayload(session)),
+          artifactRead: (commit) => localHost.artifactRead({ id, session }, commit),
+        };
+      }),
     };
   };
   /** The routes a local change is served through the local path. */

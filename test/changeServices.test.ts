@@ -343,8 +343,9 @@ const assertNoHost = (file: string, also: readonly string[] = []): void => {
 };
 
 void test("the neutral handlers reach a host through the change alone: no server, engine, client or registry", () => {
-  // `repoReads.ts` is made with them, and told which clone to read and how it is deepened.
-  for (const file of [...NEUTRAL_SOURCES, "repoReads.ts"]) {
+  // `repoReads.ts` is made with them, and told which clone to read and how it is deepened;
+  // `changeAbout.ts` reads what is said of a change for them, from what its provider's path says.
+  for (const file of [...NEUTRAL_SOURCES, "repoReads.ts", "changeAbout.ts"]) {
     assertNoHost(file, ["providers/localSessions.ts"]);
   }
 });

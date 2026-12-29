@@ -120,7 +120,7 @@ export interface ChangeHost {
    * review's commit (spec §5.2), the scope's or the session's head, never the host's live head,
    * which is only the upstream head a version can be newer than.
    */
-  artifactRead(change: RouteChange, commit: string): ArtifactRead;
+  artifactRead(change: Pick<RouteChange, "id" | "session">, commit: string): ArtifactRead;
   /**
    * The binding incarnation preview tokens carry (`LOCAL_FRAME_INCARNATION` where changes have no
    * bindings); throws `BindingGoneError` when `change` has none now.

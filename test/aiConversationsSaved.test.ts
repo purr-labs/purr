@@ -13,6 +13,7 @@ import { ProviderError, type ProviderEvent } from "../src/ai/providers/provider.
 import { tryLock } from "../src/prLock.ts";
 import type { SavedConversations } from "../src/ai/saved.ts";
 import {
+  FIRST,
   by,
   hello,
   inMemory,
@@ -25,6 +26,7 @@ import {
   until,
   watch,
   world,
+  find,
 } from "./helpers/aiWorld.ts";
 import { aborted, fakeAi, lineFeature, says, type FakeAi, type Script } from "./helpers/fakeAi.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -53,8 +55,6 @@ const turnsOf = ({ conversations, owner }: World, { conversation }: AiStarted) =
     .read(owner, conversation)
     .turns.map(({ question, state, records }) => [question, state, text(records)]);
 
-const FIRST = "What does src/a.ts:2 do?";
-
 void test("after a restart the questions are there, with their answers, and can be followed up", async (t) => {
   const before = await quit(t);
   const now = world(t, [hello], { after: before });
@@ -76,7 +76,7 @@ void test("after a restart the questions are there, with their answers, and can 
   assert.equal(second.conversation, conversation);
   await watch(conversations, owner, second).ended;
   assert.deepEqual(ai.prompts, ["And?"]);
-  assert.equal(ai.opened[0]?.instructions, 'Explain code in "Two is 2".');
+  assert.match(ai.opened[0]?.instructions ?? "", /^Explain code in "Two is 2"\./);
   assert.deepEqual(ai.opened[0]?.said, [{ prompt: FIRST, answer: "Hello." }]);
   assert.deepEqual(turnsOf(now, second), [
     [null, "ended", "Hello."],
@@ -1106,9 +1106,9 @@ void test("a follow-up to a saved one finds its lines in the versions that was a
   const { ai, askMore, conversations, owner, repo } = world(t, [hello], { after: before });
   const more: FollowUpRequest["more"] = {
     subject: { path: "src/a.ts", line: 1 },
-    follow: async (places, of) => {
+    find: async (places, of) => {
       assert.deepEqual(of, repo);
-      return [...places];
+      return await find(places);
     },
   };
   await watch(conversations, owner, await askMore(before.started.conversation, { more })).ended;

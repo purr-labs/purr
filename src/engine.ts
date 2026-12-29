@@ -22,6 +22,7 @@ import {
   sameLogin,
 } from "./changeWrites.ts";
 import type { ConversationOwner } from "./ai/conversations.ts";
+import type { AboutSource } from "./changeAbout.ts";
 import { githubAiHandlers, type ChangeConversations } from "./changeConversations.ts";
 import { type EarlyBody, admitRoute, readEarly } from "./changeRequests.ts";
 import { IMMUTABLE_BYTES_CACHE } from "./repoReads.ts";
@@ -198,6 +199,7 @@ import {
   createDisposerScope,
   createWeakOwnerMemo,
   DisposedError,
+  isAccountError,
   registerAccountScoped,
   type Classified,
   type DisposerScope,
@@ -4037,7 +4039,10 @@ export const createEngine = async (
     scope: engineScope,
   });
   /** What an artifact route reads a GitHub PR through: its operations and the account serving it. */
-  const artifactReadOf = (change: RouteChange, commit: string): ArtifactRead => {
+  const artifactReadOf = (
+    change: Pick<RouteChange, "id" | "session">,
+    commit: string,
+  ): ArtifactRead => {
     const { session } = change;
     if (!review.isGitHubSession(session) || change.id.kind !== "github") {
       throw new Error("a local change on GitHub's host");
@@ -5245,12 +5250,70 @@ export const createEngine = async (
     },
   };
 
+  /**
+   * What `session` is read through for several requests that are one reading: all of them go out
+   * as who the account is now, for whom `served` has just let it be read. Once it is somebody
+   * else, the next one is refused, and a page of artifacts that comes after that is not kept.
+   */
+  const pinnedOperationsOf = async (
+    session: GitHubSession,
+    served: () => Promise<unknown>,
+  ): Promise<ChangeOperations> => {
+    const { github, account: by } = ctxOf(session);
+    const generation = by.generation();
+    const lease = await github.lease();
+    // The account may have become another while the lease was waited for, which is then theirs.
+    if (lease.generation !== generation) throw new AccountChangedError();
+    await served();
+    const ops = changeOperationsOf(session, github.withLease(lease), hostCapabilities());
+    return {
+      ...ops,
+      artifactsPage: async (...asked) => {
+        const page = await ops.artifactsPage(...asked);
+        if (!by.isCurrent(lease)) throw new AccountChangedError();
+        return page;
+      },
+    };
+  };
   /** A PR's conversations: those its account had, reached through its binding as it stands, `live`. */
-  const prConversationOwner = (ref: PrRef, live: BindingIncarnation): ConversationOwner => ({
-    saved: { change: locatorOf(changeOnHost(ref)), account: live.identity.userId },
-    stands: () => bindings.incarnationOf(ref)?.incarnation === live.incarnation,
-    hold: () => bindings.hold(ref),
-  });
+  const prConversationOwner = (ref: PrRef, live: BindingIncarnation): ConversationOwner => {
+    const id = changeOnHost(ref);
+    const stands = (): boolean => bindings.incarnationOf(ref)?.incarnation === live.incarnation;
+    const served = async (): Promise<AboutSource> => {
+      if (!stands()) throw new AccountChangedError();
+      const entry = sessions.peekEntry(ref);
+      if (entry === undefined) throw new Error("the pull request is not open");
+      const { session } = entry;
+      return {
+        id,
+        session,
+        review: async () => {
+          if (entry.reviewPayload && !entry.reviewPayloadStale) return entry.reviewPayload;
+          const before = entry.reviewPayload;
+          try {
+            const payload = await updateReviewPayload(entry, ref, true);
+            // Nothing at all is not an answer.
+            if (payload.offline && !before) throw new OfflineError();
+            return payload;
+          } catch (error) {
+            // What was read before is still what was said, and what the page shows.
+            if (!before || isAccountError(error)) throw error;
+            return before;
+          }
+        },
+        artifactRead: async (commit) => ({
+          ...artifactReadOf({ id, session }, commit),
+          ops: await pinnedOperationsOf(session, served),
+        }),
+      };
+    };
+    return {
+      saved: { change: locatorOf(id), account: live.identity.userId },
+      stands,
+      hold: () => bindings.hold(ref),
+      about: conversations.about(hostCapabilities(), served),
+    };
+  };
   /** The conversations a PR's request reaches; one that changes something is admitted strictly. */
   const admitConversation = ({ req, ref, scopedRead }: GitHubRequest): ConversationOwner => {
     if (scopedRead === null) throw new BindingGoneError();

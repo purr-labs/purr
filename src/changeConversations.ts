@@ -6,10 +6,11 @@ import type { ServerResponse } from "node:http";
 import type { AiPlacesPayload, AiStarted } from "@purr/api-types";
 import { parseScope } from "@purr/scope";
 import type { AiConversations, ConversationOwner } from "./ai/conversations.ts";
-import { followPlaces, placesAt, type KnownRev } from "./ai/follow.ts";
+import { followPlaces, type KnownRev } from "./ai/follow.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
 import { placesBodyOf, replyBodyOf, seenBodyOf, startBodyOf, streamTurn } from "./ai/routes.ts";
 import type { SavedConversations } from "./ai/saved.ts";
+import type { AboutOf } from "./changeAbout.ts";
 import { answerRoute } from "./changeRequests.ts";
 import {
   requireSnapshot,
@@ -90,11 +91,14 @@ export interface ChangeConversations {
   sweep(): void;
   /** Deletes what was asked in `change`, by its locator, of a change that is no more. */
   readonly forget: (change: string) => void;
+  /** What is said of a change, as its conversations are given it. */
+  readonly about: AboutOf;
 }
 
 export const createChangeConversations = (
   conversations: AiConversations,
   saved: Pick<SavedConversations, "removeChange">,
+  about: AboutOf,
 ): ChangeConversations => {
   /**
    * The versions a page may name in a place: those `session` knows, and those `owner`'s own
@@ -181,8 +185,15 @@ export const createChangeConversations = (
           repo: { dir: session.dir, before: scope.left, after: scope.right },
           title: session.pr.title,
           description: session.pr.body,
-          follow: async (places) =>
-            await placesAt(session.dir, places, scope, knownRevsOf(owner, session), signal),
+          find: async (places, enough = signal) =>
+            await followPlaces(
+              session.dir,
+              places,
+              scope,
+              "exact",
+              knownRevsOf(owner, session),
+              enough,
+            ),
         };
       },
     });
@@ -202,9 +213,10 @@ export const createChangeConversations = (
       ...asked,
       more: {
         subject,
-        follow: async (places, { dir, before, after }, signal) => {
+        find: async (places, { dir, before, after }, signal) => {
           const isKnown = knownRevsOf(owner, await sessionOf());
-          return await placesAt(dir, places, { left: before, right: after }, isKnown, signal);
+          const to = { left: before, right: after };
+          return await followPlaces(dir, places, to, "exact", isKnown, signal);
         },
       },
     });
@@ -246,6 +258,7 @@ export const createChangeConversations = (
     },
     sweep: () => queueMicrotask(() => conversations.sweep()),
     forget: saved.removeChange,
+    about,
   };
 };
 

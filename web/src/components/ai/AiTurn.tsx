@@ -23,19 +23,20 @@ import { AskOn } from "./AskOn.tsx";
 type CodeLinks = ReadonlyMap<string, () => void>;
 
 /** What purr's tools do, for the reader; an agent's own tools say it themselves. */
-const VERBS: Readonly<Record<string, string>> = {
-  read_file: "Read",
-  grep: "Searched for",
-  list_dir: "Listed",
-  read_diff: "Read the diff of",
-};
+const DONE = new Map<string, (label: string) => string>([
+  ["read_file", (path) => `Read ${path}`],
+  ["grep", (pattern) => `Searched for ${pattern}`],
+  ["list_dir", (path) => `Listed ${path === "" ? "the repository's root" : path}`],
+  ["read_diff", (path) => `Read the diff of ${path}`],
+  ["changed_files", (path) => `Listed the changed files${path && ` in ${path}`}`],
+  ["read_comments", () => "Read the comments"],
+  ["read_review_threads", (path) => `Read the review comments${path && ` on ${path}`}`],
+  ["read_commits", () => "Read the commit messages"],
+  ["read_artifact", (title) => (title === "" ? "Listed the artifacts" : `Read “${title}”`)],
+]);
 
-const activityText = ({ tool, label }: AiActivity): string => {
-  if (tool === "changed_files") return `Listed the changed files${label && ` in ${label}`}`;
-  const verb = VERBS[tool];
-  if (verb === undefined) return label === "" ? tool : label;
-  return `${verb} ${label === "" ? "the repository's root" : label}`;
-};
+const activityText = ({ tool, label }: AiActivity): string =>
+  DONE.get(tool)?.(label) ?? (label === "" ? tool : label);
 
 const questionClass = css({
   alignSelf: "flex-end",

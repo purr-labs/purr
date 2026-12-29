@@ -73,10 +73,13 @@ export const filePath = directoryPath.refine((path) => path !== "", "Give a file
 /** Kept free in every answer for what it says of itself, such as where to read on. */
 const NOTICE_CHARS = 200;
 
+/** Whether an answer of `size` characters may be given, with what it says of itself. */
+export const hasRoom = (size: number): boolean => size + NOTICE_CHARS <= MAX_ANSWER_CHARS;
+
 /** `lines` up to the answer's size limit, of which `taken` characters go to something else. */
 export const fit = (lines: readonly string[], taken = 0): string[] => {
-  let size = NOTICE_CHARS + taken;
-  const end = lines.findIndex((line) => (size += line.length + 1) > MAX_ANSWER_CHARS);
+  let size = taken;
+  const end = lines.findIndex((line) => !hasRoom((size += line.length + 1)));
   return end === -1 ? [...lines] : lines.slice(0, end);
 };
 

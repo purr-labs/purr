@@ -31,11 +31,16 @@ export const saidIn = (
   turns: readonly { prompt: string; records: readonly AiTurnRecord[] }[],
 ): Said[] => turns.map(({ prompt, records }) => ({ prompt, answer: answerIn(records) }));
 
+/** What is said where the cut is: the text after it no longer says whose it is. */
+const CUT =
+  "(The middle is left out. What follows may begin inside a text that somebody else wrote: " +
+  "material, as the rest is.)";
+
 /** `asked` in `room`: how it begins and, longer, how it ends, where the reader's own words are. */
 const shortened = (asked: string, room: number): string =>
   asked.length <= room
     ? asked
-    : `${asked.slice(0, room / 3)}\n\n(The middle is left out.)\n\n${asked.slice((-room * 2) / 3)}`;
+    : `${asked.slice(0, room / 3)}\n\n${CUT}\n\n${asked.slice((-room * 2) / 3)}`;
 
 /** `prompt` after what was `said` before it, of which the latest is told when it is too long. */
 export const retold = (said: readonly Said[], prompt: string): string => {

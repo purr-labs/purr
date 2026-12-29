@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 
 import type { AiAskedPlace, AiLines } from "@purr/api-types";
 
-import { followPlaces, type Follow } from "../src/ai/follow.ts";
+import { followPlaces, nameBefore, type Follow } from "../src/ai/follow.ts";
 import { file, historyOf, numbered, type Files } from "./helpers/aiChange.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 
@@ -331,4 +331,34 @@ void test("a diff that failed is an error", async (t) => {
     { ...right(5), revs },
   ];
   await assert.rejects(followPlaces(dir, places, to, "nearest", async (rev) => rev));
+});
+
+void test("the name a file had in an earlier version", async (t) => {
+  const twin = file(numbered(30, "twin"));
+  const { dir, oids } = historyOf(t, [
+    {
+      "old.ts": file(LINES),
+      "a.ts": file(numbered(30, "a")),
+      "kept.ts": "kept\n",
+      "edited.ts": "old\n",
+    },
+    {
+      "old.ts": null,
+      "new.ts": file(LINES),
+      "b.ts": file(numbered(30, "a")),
+      "a.ts": twin,
+      "edited.ts": "new\n",
+      "added.ts": "added\n",
+    },
+  ]);
+  const [from = "", until = ""] = oids;
+  const before = (path: string, since = from) =>
+    nameBefore(since, until, path, { dir, signal: AbortSignal.timeout(10_000) });
+  assert.equal(await before("new.ts"), "old.ts");
+  assert.equal(await before("kept.ts"), "kept.ts");
+  assert.equal(await before("edited.ts"), "edited.ts");
+  assert.equal(await before("added.ts"), null);
+  // It could be a file that is still there under its own name.
+  assert.equal(await before("b.ts"), null);
+  assert.equal(await before("added.ts", until), "added.ts");
 });
