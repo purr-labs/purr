@@ -314,6 +314,8 @@ export interface RawDiffOptions {
   paths?: string[];
   oldPath?: string;
   context?: number;
+  /** False to show a renamed file as one removed and one added. */
+  renames?: boolean;
   dir?: string;
 }
 
@@ -2656,24 +2658,26 @@ export const firstParentDeltas = async (
   return result;
 };
 
+/** `git diff`'s arguments for a list of the files `base..head` changes, renames followed. */
+const fileListArgs = (
+  kind: "--name-status" | "--numstat",
+  base: string,
+  head: string,
+  renames: readonly string[] = ["-M"],
+): string[] =>
+  gitArgv({
+    pins: COMPARE_PINS,
+    options: ["diff", kind, "-z", ...renames, ...NO_DRIVERS, ...COMPARE_OPTIONS],
+    revs: [base, head],
+  });
+
 /** Files in the cumulative base..head range. */
 export const filesInRange = async (
   base: string,
   head: string,
   dir?: string,
 ): Promise<FileChange[]> =>
-  parseNameStatus(
-    await git(
-      ...inDir(
-        dir,
-        gitArgv({
-          pins: COMPARE_PINS,
-          options: ["diff", "--name-status", "-z", "-M", ...NO_DRIVERS, ...COMPARE_OPTIONS],
-          revs: [base, head],
-        }),
-      ),
-    ),
-  );
+  parseNameStatus(await git(...inDir(dir, fileListArgs("--name-status", base, head))));
 
 /** The files `a..b` changes, renames followed. Null when git fails or its output is malformed. */
 export const nameStatus = async (
@@ -2681,16 +2685,7 @@ export const nameStatus = async (
   b: string,
   dir?: string,
 ): Promise<FileChange[] | null> => {
-  const out = await gitOrNull(
-    ...inDir(
-      dir,
-      gitArgv({
-        pins: COMPARE_PINS,
-        options: ["diff", "--name-status", "-z", "-M", ...NO_DRIVERS, ...COMPARE_OPTIONS],
-        revs: [a, b],
-      }),
-    ),
-  );
+  const out = await gitOrNull(...inDir(dir, fileListArgs("--name-status", a, b)));
   if (out === null) return null;
   try {
     return parseNameStatus(out);
@@ -2704,6 +2699,8 @@ export interface FileNumstat {
   path: string;
   additions: number;
   deletions: number;
+  /** Git tells no line of it. */
+  binary?: true;
 }
 
 /**
@@ -2720,18 +2717,19 @@ const parseNumstat = (raw: string): FileNumstat[] => {
   while (index < tokens.length) {
     const entry = tokens[index];
     if (entry === undefined) break;
-    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/.exec(entry);
+    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(entry);
     if (!match) throw new Error("malformed git numstat output");
     const additions = match[1] === "-" ? 0 : Number(match[1]);
     const deletions = match[2] === "-" ? 0 : Number(match[2]);
+    const binary = match[1] === "-" ? { binary: true as const } : {};
     const inlinePath = match[3] ?? "";
     if (inlinePath === "") {
       const path = tokens[index + 2];
       if (path === undefined) throw new Error("malformed git numstat rename output");
-      files.push({ path, additions, deletions });
+      files.push({ path, additions, deletions, ...binary });
       index += 3;
     } else {
-      files.push({ path: inlinePath, additions, deletions });
+      files.push({ path: inlinePath, additions, deletions, ...binary });
       index += 1;
     }
   }
@@ -2744,18 +2742,66 @@ export const numstatInRange = async (
   head: string,
   dir?: string,
 ): Promise<FileNumstat[]> =>
-  parseNumstat(
-    await git(
-      ...inDir(
-        dir,
-        gitArgv({
-          pins: COMPARE_PINS,
-          options: ["diff", "--numstat", "-z", "-M", ...NO_DRIVERS, ...COMPARE_OPTIONS],
-          revs: [base, head],
-        }),
-      ),
-    ),
+  parseNumstat(await git(...inDir(dir, fileListArgs("--numstat", base, head))));
+
+/** A file of a change, with how many lines it adds and removes; null for a binary one. */
+export interface FileChurn extends FileChange {
+  lines: { additions: number; deletions: number } | null;
+}
+
+/** The files `base..head` changes, read as `churnInRange` reads them. */
+export const filesWithin = async (
+  base: string,
+  head: string,
+  options: WalkOptions,
+): Promise<FileChange[]> =>
+  parseNameStatus(
+    await walkText(fileListArgs("--name-status", base, head), [base, head], MAX_BUFFER, options),
   );
+
+/**
+ * Where each file that `base..head` changes is after it. As `filesWithin`, but a file that moved is
+ * found although another has its name by now (`-B`): git then lists both, `modified` under the old
+ * name and `copied` to the new one. It does so only where it takes the other for a rewrite, by how
+ * little they share, and never for files under 400 bytes (`copiesWithin` for the rest).
+ */
+export const movesWithin = async (
+  base: string,
+  head: string,
+  options: WalkOptions,
+): Promise<FileChange[]> => {
+  const args = fileListArgs("--name-status", base, head, ["-M", "-B"]);
+  return parseNameStatus(await walkText(args, [base, head], MAX_BUFFER, options));
+};
+
+/** As `filesWithin`, with each added file that is like one also changed as `copied` from that. */
+export const copiesWithin = async (
+  base: string,
+  head: string,
+  options: WalkOptions,
+): Promise<FileChange[]> => {
+  const args = fileListArgs("--name-status", base, head, ["-C"]);
+  return parseNameStatus(await walkText(args, [base, head], MAX_BUFFER, options));
+};
+
+/**
+ * The files `base..head` changes and how much, `filesInRange` and `numstatInRange` in one. Stops
+ * with `signal`, and fetches nothing: a revision the clone lacks is `RevisionMissingError`.
+ */
+export const churnInRange = async (
+  base: string,
+  head: string,
+  options: WalkOptions,
+): Promise<FileChurn[]> => {
+  const read = (kind: "--name-status" | "--numstat"): Promise<string> =>
+    walkText(fileListArgs(kind, base, head), [base, head], MAX_BUFFER, options);
+  const [names, numstat] = await Promise.all([read("--name-status"), read("--numstat")]);
+  const churn = new Map(parseNumstat(numstat).map((file) => [file.path, file]));
+  return parseNameStatus(names).map((file) => {
+    const { additions = 0, deletions = 0, binary = false } = churn.get(file.path) ?? {};
+    return { ...file, lines: binary ? null : { additions, deletions } };
+  });
+};
 
 /**
  * `git check-attr`'s value for a boolean attribute: `set` (bare attribute
@@ -2830,6 +2876,7 @@ export const rawDiffArgs = ({
   paths,
   oldPath,
   context = 3,
+  renames = true,
 }: RawDiffOptions): { args: string[]; rootArgs: string[] | null } => {
   const span = range
     ? [range.exclusiveFrom ? range.from : `${range.from}^`, range.to]
@@ -2840,7 +2887,7 @@ export const rawDiffArgs = ({
   const flags = [
     "diff",
     `--unified=${context}`,
-    "-M",
+    renames ? "-M" : "--no-renames",
     "--no-color",
     "--full-index",
     ...NO_DRIVERS,
@@ -2990,6 +3037,19 @@ export const lineMapBlobs = async (
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
   const text =
     (await gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)))) ?? "";
+  return lineMapFromBlobDiff(text, forcedText);
+};
+
+/** `lineMapBlobs` that rejects when git cannot tell, and fetches nothing (`walkText`). */
+export const lineMapWithin = async (
+  fromBlob: string,
+  toBlob: string,
+  forcedText: boolean,
+  options: WalkOptions,
+): Promise<LineMapPayload> => {
+  if (fromBlob === toBlob) return { status: "same", hunks: [] };
+  const args = lineMapDiffArgs(fromBlob, toBlob, forcedText);
+  const text = await walkText(args, [fromBlob, toBlob], MAX_BUFFER, options);
   return lineMapFromBlobDiff(text, forcedText);
 };
 
@@ -3386,6 +3446,52 @@ const streamGit = (
       }
     });
   });
+
+/** Git's output passed what its reader takes. */
+export class OutputTooLongError extends Error {
+  constructor(maxBytes: number) {
+    super(`git answered more than ${String(maxBytes)} bytes`);
+    this.name = "OutputTooLongError";
+  }
+}
+
+/**
+ * Git's whole output, `OutputTooLongError` past `maxBytes`, where git is stopped. Fetches nothing:
+ * when git fails and the clone lacks one of `revs`, that is what is thrown.
+ */
+const walkText = async (
+  args: string[],
+  revs: readonly string[],
+  maxBytes: number,
+  options: WalkOptions,
+): Promise<string> => {
+  const parts: string[] = [];
+  let left = maxBytes;
+  try {
+    await streamGit(
+      inDir(options.dir, args),
+      (text, bytes) => {
+        left -= bytes;
+        if (left < 0) throw new OutputTooLongError(maxBytes);
+        parts.push(text);
+        return false;
+      },
+      { signal: options.signal, noFetch: true },
+    );
+  } catch (error) {
+    if (error instanceof GitError) for (const rev of revs) await requireTreeOf(rev, options);
+    throw error;
+  }
+  return parts.join("");
+};
+
+/** The diff of `base..head`, all of it or of `paths`, read as `walkText` does. */
+export const rawDiffWithin = async (
+  asked: Required<Pick<RawDiffOptions, "base" | "head" | "paths" | "renames">>,
+  maxBytes: number,
+  options: WalkOptions,
+): Promise<string> =>
+  await walkText(rawDiffArgs(asked).args, [asked.base, asked.head], maxBytes, options);
 
 /** Streams blob `oid` (`streamGit`). */
 const streamBlob = (

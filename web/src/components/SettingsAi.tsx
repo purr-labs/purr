@@ -654,8 +654,8 @@ export const SettingsAi = (): ReactNode => {
           <Providers />
         )}
         <Text as="div" size="caption" tone="muted">
-          Your questions, the lines they are about, the pull request's title and the files read to
-          answer go to the one you choose. purr itself receives none of it.{" "}
+          Your questions, the lines they are about, the pull request's title and description, and
+          what is read to answer go to the one you choose. purr itself receives none of it.{" "}
           <a href="/legal/PRIVACY.md" target="_blank" rel="noreferrer" className={linkClass}>
             What this means
           </a>

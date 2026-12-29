@@ -5738,8 +5738,10 @@ export interface AiAnsweredBy {
 
 export interface AiTurn {
   id: string;
-  /** What the reader asked; null for the first turn, which the feature asks. */
+  /** What the reader asked; null when they only gave a subject, and the feature asks. */
   question: string | null;
+  /** What this turn brought to look at; the first one's is the conversation's. */
+  subject: unknown;
   answeredBy: AiAnsweredBy;
   state: AiTurnState;
   /** What it produced up to `lastSeq`, text that came in pieces joined under its last one's `seq`. */
@@ -5790,6 +5792,8 @@ export interface AiStartBody {
   start: string;
   feature: string;
   subject: unknown;
+  /** The reader's own question, up to `MAX_AI_QUESTION_CHARS`. */
+  question?: string;
   /** The resolution token of the view on screen. */
   resolution: string;
   scope?: string;
@@ -5797,13 +5801,58 @@ export interface AiStartBody {
   answerer?: AiAnswerer;
 }
 
-/** What `explain` is asked about: some lines of a file, on one side of the change. */
-export interface AiExplainSubject {
-  /** The file's path as the change lists it; one it does not list is the same on both sides. */
-  path: string;
-  side: Side;
+/** Lines of a file, from 1, both ends included. */
+export interface AiLines {
   from: number;
   to: number;
+}
+
+/** Lines of one file, on either side of the change or on both. */
+export interface AiAskedPlace {
+  /** The file's path as the change lists it; one it does not list is the same on both sides. */
+  path: string;
+  /** Lines before the change. There are some on at least one side. */
+  left?: AiLines;
+  /** Lines after it. */
+  right?: AiLines;
+  /** The versions the lines are numbered in; without them, those of the view asked about. */
+  revs?: { left: string; right: string };
+}
+
+/** The most places one question may be about. */
+export const MAX_AI_PLACES = 20;
+
+/** What `ask` is asked about: some places, or with none of them the whole change. */
+export interface AiAskSubject {
+  places: AiAskedPlace[];
+  /** Asked with Explain above a hunk. */
+  from?: "hunk";
+}
+
+/** `POST ai/places`: finds lines of some version of the change in the view on screen. */
+export interface AiPlacesBody {
+  places: AiAskedPlace[];
+  /**
+   * `exact`: every line is there as it was, or the place is lost. `nearest`: where the lines are
+   * now, an edited one standing for what took its place.
+   */
+  how: "exact" | "nearest";
+  scope?: string;
+  /** When `scope` is of commits the change no longer has, the view is the whole change instead. */
+  orWhole?: true;
+}
+
+/** A place with the versions of the view it was looked for in, or why it was lost. */
+export type AiFollowed =
+  | { place: AiAskedPlace }
+  /** `unknown`: of a version purr does not know here, or that git no longer has. */
+  | { lost: "changed" | "unknown" };
+
+export interface AiPlacesPayload {
+  /** The view they were looked for in. */
+  view: AiView;
+  /** One for each place asked about, in that order. */
+  places: AiFollowed[];
 }
 
 /** The longest question a reader may ask. */
@@ -5814,6 +5863,8 @@ export interface AiReplyBody {
   /** As `AiStartBody.start`. */
   start: string;
   text: string;
+  /** What else of the change it is about, in the shape of the feature's own subject. */
+  subject?: unknown;
 }
 
 export interface AiStarted {
@@ -6007,6 +6058,8 @@ export type AiRefusalCode =
   | "ai-conversation-over"
   | "ai-turn-running"
   | "ai-turn-limit"
+  /** The lines asked about are not in this version of the change as they were. */
+  | "ai-lines-moved"
   /** Its answer would have no room left in the turn. */
   | "ai-question-too-long"
   /** Too many turns run at once. */
@@ -6064,6 +6117,7 @@ export const SNAPSHOT_SPECIAL_ROUTES = [
   "GET line-history",
   "GET raw",
   "POST ai/conversations",
+  "POST ai/places",
 ] as const;
 
 /**

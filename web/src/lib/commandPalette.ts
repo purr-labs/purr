@@ -17,7 +17,7 @@ import {
 } from "../actions.ts";
 import { toggleChangedSymbolsMenu } from "../components/ChangedSymbolsMenu.tsx";
 import { openComposer } from "../components/DiffPane.tsx";
-import { runExplain } from "../explain.ts";
+import { runExplain } from "../ask.ts";
 import { actingChoicesOf, hasPendingWrites } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
 import { goBack, goForward, navigateUnreviewed } from "../reviewNavigation.ts";

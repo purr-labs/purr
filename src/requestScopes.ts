@@ -57,6 +57,7 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "POST reviewed": ["body.commit"],
   "POST reviewed/bulk": ["body.commit"],
   "POST ai/conversations": ["body.scope"],
+  "POST ai/places": ["body.scope"],
 };
 
 export const routeScopeParams = (route: string): readonly ScopeParam[] => ROUTE_SCOPES[route] ?? [];

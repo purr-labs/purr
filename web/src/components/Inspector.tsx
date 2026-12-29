@@ -24,9 +24,7 @@ const LazyRabbitHoleInspectorPanel = lazy(() =>
   import("./RabbitHole.tsx").then((m) => ({ default: m.RabbitHoleInspectorPanel })),
 );
 
-const LazyExplainPanel = lazy(() =>
-  import("./ai/ExplainPanel.tsx").then((m) => ({ default: m.ExplainPanel })),
-);
+const LazyAskPanel = lazy(() => import("./ai/AskPanel.tsx").then((m) => ({ default: m.AskPanel })));
 
 const inspectorRecipe = sva({
   slots: ["insp", "strip", "icontabs", "stripAction", "tab", "badge", "badgeQuiet", "rabbitDot"],
@@ -193,7 +191,7 @@ const ArtifactsTab = ({ selected }: { selected: boolean }): ReactNode => {
 };
 
 /** The Explain tab: there once AI is set up, or while it says how to. */
-const ExplainTab = ({ selected }: { selected: boolean }): ReactNode =>
+const AskTab = ({ selected }: { selected: boolean }): ReactNode =>
   useAiReady() || selected ? (
     <Tooltip content="Explain — answers about lines you ask AI about">
       <button
@@ -202,7 +200,7 @@ const ExplainTab = ({ selected }: { selected: boolean }): ReactNode =>
         aria-selected={selected}
         aria-label="Explain"
         className={inspectorClasses.tab}
-        onClick={() => setInspectorTab("explain")}
+        onClick={() => setInspectorTab("ask")}
       >
         <MessageCircleQuestion size={16} aria-hidden="true" />
       </button>
@@ -339,7 +337,7 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
             </button>
           </Tooltip>
           {artifactsOffered && <ArtifactsTab selected={activeTab === "artifacts"} />}
-          <ExplainTab selected={activeTab === "explain"} />
+          <AskTab selected={activeTab === "ask"} />
         </div>
         {activeTab === "convo" && (
           <div className={inspectorClasses.stripAction}>
@@ -388,9 +386,9 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
           <LazyRabbitHoleInspectorPanel />
         </Suspense>
       )}
-      {activeTab === "explain" && pr && (
+      {activeTab === "ask" && pr && (
         <Suspense fallback={null}>
-          <LazyExplainPanel key={prKey(pr)} pr={pr} />
+          <LazyAskPanel key={prKey(pr)} pr={pr} />
         </Suspense>
       )}
     </aside>

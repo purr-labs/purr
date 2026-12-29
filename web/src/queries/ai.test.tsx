@@ -6,8 +6,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import { fixtureRef } from "../test/fixtures.tsx";
 import { CLAUDE, fakeAiServer, openedByPurr } from "../test/aiFixtures.ts";
-import { isAiReady, useAiProvider, useChangeAiSettings } from "./ai.ts";
+import { aiPlacesQuery, isAiReady, useAiProvider, useChangeAiSettings } from "./ai.ts";
 
 beforeEach(() => {
   localStorage.clear();
@@ -75,4 +76,30 @@ it("a change of the settings that waits its turn is made, whatever the account b
   await act(async () => first.resolve(Response.json(server.settings)));
   await waitFor(() => expect(other.result.current.isSuccess).toBe(true));
   expect(server.of("DELETE", "key")).toHaveLength(1);
+});
+
+it("lines are looked for once in each version shown", async () => {
+  openedByPurr();
+  const server = fakeAiServer();
+  const owner = { ref: fixtureRef, incarnation: "one" };
+  const place = {
+    path: "src/a.ts",
+    right: { from: 1, to: 2 },
+    revs: { left: "a".repeat(40), right: "b".repeat(40) },
+  };
+  const asked = { places: [place], how: "exact" } as const;
+  const moved = { view: { snapshotId: "s2", resolution: "r", scope: null }, places: [{ place }] };
+  server.next("places", () => Response.json(moved));
+  const find = (snapshotId: string, how: "exact" | "nearest" = "exact") =>
+    queryClient.fetchQuery(
+      aiPlacesQuery(owner, snapshotId, { places: asked.places.map((one) => ({ ...one })), how }),
+    );
+  expect(await find("s2")).toEqual(moved);
+  await find("s2");
+  expect(server.asked).toEqual([{ method: "POST", path: "places?snapshot=s2", body: asked }]);
+  server.next("places", () => Response.json(moved));
+  await find("s3");
+  server.next("places", () => Response.json(moved));
+  await find("s3", "nearest");
+  expect(server.asked).toHaveLength(3);
 });

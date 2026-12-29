@@ -21,6 +21,7 @@ import {
   makeSession,
   resetUi,
 } from "../test/fixtures.tsx";
+import { aiPlacesQuery } from "./ai.ts";
 import { createProductionHarness } from "../test/productionHarness.tsx";
 import { dependencyItem } from "../test/dependencyFixtures.tsx";
 import { defineQuery } from "./define.ts";
@@ -175,6 +176,14 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         };
       };
     }> = [
+      {
+        name: "aiPlacesQuery",
+        route: "POST ai/places",
+        def: aiPlacesQuery({ ref: fixtureRef, incarnation: null }, "snap-1", {
+          places: [],
+          how: "exact",
+        }),
+      },
       {
         name: "diffQuery",
         route: "GET diff",

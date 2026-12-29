@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as actions from "../../actions.ts";
-import { explainLines } from "../../explain.ts";
+import { askAbout } from "../../ask.ts";
 import { queryClient } from "../../queryClient.ts";
 import { useUi } from "../../store.ts";
 import {
@@ -13,9 +13,9 @@ import {
   type FakeAiServer,
 } from "../../test/aiFixtures.ts";
 import { fixtureRef, makeSession, renderWithData, resetUi } from "../../test/fixtures.tsx";
-import { ExplainPanel } from "./ExplainPanel.tsx";
+import { AskPanel } from "./AskPanel.tsx";
 
-const SUBJECT = { path: "src/widget.ts", side: "RIGHT", from: 3, to: 5 } as const;
+const SUBJECT = { places: [{ path: "src/widget.ts", right: { from: 3, to: 5 } }] };
 
 const PLACE = {
   text: "src/widget.ts:4",
@@ -41,18 +41,18 @@ afterEach(() => {
 });
 
 const show = () =>
-  renderWithData(<ExplainPanel pr={fixtureRef} />, {
+  renderWithData(<AskPanel pr={fixtureRef} />, {
     client: queryClient,
     session: makeSession({ snapshotId: "snap-1" }),
   });
 
 const button = (name: string): HTMLButtonElement => screen.getByRole("button", { name });
 
-const panel = (): string => document.querySelector("[data-explain-panel]")?.textContent ?? "";
+const panel = (): string => document.querySelector("[data-ask-panel]")?.textContent ?? "";
 
 const asking = async (): Promise<void> => {
   show();
-  act(() => explainLines(SUBJECT));
+  act(() => askAbout(SUBJECT));
   await screen.findByText("Claude Code is answering…");
   await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(1));
 };
@@ -90,7 +90,7 @@ describe("an explanation", () => {
     expect(start?.path).toBe("conversations?snapshot=snap-1");
     expect(start?.body).toEqual({
       start: expect.any(String),
-      feature: "explain",
+      feature: "ask",
       subject: SUBJECT,
       resolution: "head-identity",
     });
@@ -115,11 +115,17 @@ describe("an explanation", () => {
     await send(
       { ...read, id: "1", state: "done" },
       { kind: "activity", id: "2", tool: "grep", label: '"x"', state: "failed" },
+      { kind: "activity", id: "3", tool: "changed_files", label: "", state: "done" },
+      { kind: "activity", id: "4", tool: "changed_files", label: "src", state: "done" },
+      { kind: "activity", id: "5", tool: "read_diff", label: "src/a.ts", state: "done" },
       { kind: "text", text: "It adds a widget.\n\nIt is at `src/wid" },
     );
     await screen.findByText("It adds a widget.");
-    expect(panel()).toContain("Looked at 2 places");
+    expect(panel()).toContain("Looked at 5 places");
     expect(panel()).toContain('Searched for "x" · failed');
+    expect(screen.getByText("Listed the changed files")).toBeTruthy();
+    expect(screen.getByText("Listed the changed files in src")).toBeTruthy();
+    expect(screen.getByText("Read the diff of src/a.ts")).toBeTruthy();
     expect(panel()).not.toContain("It is at");
     await send(
       { kind: "text", text: "get.ts:4`, not at `src/gone.ts:9`." },
@@ -164,7 +170,7 @@ describe("an explanation", () => {
 
   it("is followed again from where it was when the tab is left and opened again", async () => {
     show();
-    act(() => explainLines(SUBJECT));
+    act(() => askAbout(SUBJECT));
     await screen.findByText("Claude Code is answering…");
     await waitFor(() => expect(server.of("GET", "/stream")).toHaveLength(1));
     await send({ kind: "text", text: "One.\n\nTw" });
@@ -190,6 +196,7 @@ describe("an explanation", () => {
         {
           id: "t1",
           question: null,
+          subject: SUBJECT,
           answeredBy: BY_CLAUDE,
           state: "running",
           records: [{ seq: 2, kind: "text", text: "One.\n\nTw" }],
@@ -232,7 +239,7 @@ describe("what is shown of several", () => {
     server.next("conversations", () => list.promise);
     show();
     await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(1));
-    act(() => explainLines(SUBJECT));
+    act(() => askAbout(SUBJECT));
     await screen.findByText("Claude Code is answering…");
     await act(async () => list.resolve(listed()));
     // What was read before counts for nothing.
@@ -249,7 +256,7 @@ describe("what is shown of several", () => {
       server.conversation = makeConversation({ over: "The new one." });
       return Response.json({ conversation: "c1", turn: "t1" });
     });
-    act(() => explainLines(SUBJECT));
+    act(() => askAbout(SUBJECT));
     await screen.findByText("The new one.");
     expect(server.of("GET", "conversations")).toHaveLength(2);
   });
@@ -265,7 +272,7 @@ describe("what is shown of several", () => {
       server.next("conversations", () => Response.json({ error: "No." }, { status: 400 }));
       return Response.json({ conversation: "c1", turn: "t1" });
     });
-    act(() => explainLines(SUBJECT));
+    act(() => askAbout(SUBJECT));
     await screen.findByText("I am c1.");
     await waitFor(() => expect(server.of("GET", "conversations")).toHaveLength(2));
     expect(panel()).toContain("I am c1.");
@@ -276,9 +283,9 @@ describe("what is shown of several", () => {
     await waitFor(() => expect(panel()).toContain("Select lines"));
     const first = Promise.withResolvers<Response>();
     server.next("conversations", () => first.promise);
-    act(() => explainLines(SUBJECT));
-    act(() => explainLines(SUBJECT));
-    act(() => explainLines({ ...SUBJECT, from: 7, to: 7 }));
+    act(() => askAbout(SUBJECT));
+    act(() => askAbout(SUBJECT));
+    act(() => askAbout({ places: [{ path: "src/widget.ts", right: { from: 7, to: 7 } }] }));
     await act(async () => first.resolve(Response.json({ conversation: "c1", turn: "t1" })));
     await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(3));
     const [one, again, other] = server.of("POST", "conversations").map(({ body }) => body.start);
@@ -286,7 +293,7 @@ describe("what is shown of several", () => {
     expect(other).not.toBe(one);
     // Once it was answered, asking again is meant.
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-    act(() => explainLines(SUBJECT));
+    act(() => askAbout(SUBJECT));
     await waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(4));
     expect(server.of("POST", "conversations")[3]?.body.start).not.toBe(one);
   });
@@ -296,8 +303,8 @@ describe("what is shown of several", () => {
     await waitFor(() => expect(panel()).toContain("Select lines"));
     const first = Promise.withResolvers<Response>();
     server.next("conversations", () => first.promise);
-    act(() => explainLines(SUBJECT));
-    act(() => explainLines({ ...SUBJECT, from: 7, to: 7 }));
+    act(() => askAbout(SUBJECT));
+    act(() => askAbout({ places: [{ path: "src/widget.ts", right: { from: 7, to: 7 } }] }));
     await waitFor(() => expect(panel()).toContain("src/widget.ts:7"));
     expect(server.of("POST", "conversations")).toHaveLength(1);
     await act(async () => first.resolve(Response.json({ conversation: "c0", turn: "t0" })));
@@ -319,7 +326,7 @@ describe("a start that failed", () => {
     show();
     await screen.findByText("The one before.");
     server.next("conversations", () => Response.json(refused, { status: 409 }));
-    act(() => explainLines(SUBJECT));
+    act(() => askAbout(SUBJECT));
     expect((await screen.findByRole("alert")).textContent).toContain("select the lines again");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     fireEvent.click(button("Refresh"));
@@ -334,7 +341,7 @@ describe("a start that failed", () => {
     show();
     await screen.findByText("The one before.");
     server.next("conversations", () => Response.json({ error: "Busy." }, { status: 429 }));
-    act(() => explainLines(SUBJECT));
+    act(() => askAbout(SUBJECT));
     await screen.findByText("Busy.");
     fireEvent.click(button("Dismiss"));
     await screen.findByText("The one before.");
@@ -344,7 +351,7 @@ describe("a start that failed", () => {
     server.next("conversations", () => Promise.reject(new TypeError("offline")));
     server.next("conversations", () => Promise.reject(new TypeError("offline")));
     show();
-    act(() => explainLines(SUBJECT));
+    act(() => askAbout(SUBJECT));
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await waitFor(() => expect(starts().length).toBeGreaterThan(1));
     expect(new Set(starts()).size).toBe(1);
@@ -356,7 +363,7 @@ describe("a start that failed", () => {
     server.next("conversations", () =>
       Response.json({ error: "Too much runs already.", code: "ai-busy" }, { status: 429 }),
     );
-    act(() => explainLines(SUBJECT));
+    act(() => askAbout(SUBJECT));
     expect((await screen.findByRole("alert")).textContent).toBe("Too much runs already.");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await screen.findByText("Claude Code is answering…");
@@ -455,6 +462,7 @@ describe("going on with it", () => {
         {
           id: "t1",
           question: null,
+          subject: SUBJECT,
           answeredBy: BY_CLAUDE,
           state: "ended",
           records: [{ seq: 1, kind: "end", outcome: "done" }],
@@ -466,6 +474,13 @@ describe("going on with it", () => {
     await screen.findByText(/earlier version of the change/);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: /widget/ }).disabled).toBe(true);
     expect(box()).toBeTruthy();
+  });
+
+  it("lines the change removed are named as they were", async () => {
+    show();
+    await waitFor(() => expect(panel()).toContain("Select lines"));
+    act(() => askAbout({ places: [{ path: "src/widget.ts", left: { from: 8, to: 9 } }] }));
+    await screen.findByRole("button", { name: "src/widget.ts:8-9 (before the change)" });
   });
 
   it("the lines asked about lead back to them", async () => {

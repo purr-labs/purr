@@ -78,7 +78,7 @@ describe("Inspector", () => {
     const tab = () => screen.queryByRole("tab", { name: "Explain" });
     const { unmount } = renderWithData(<Inspector width={320} />);
     expect(tab()).toBeNull();
-    act(() => setInspectorTab("explain"));
+    act(() => setInspectorTab("ask"));
     expect(tab()?.getAttribute("aria-selected")).toBe("true");
     act(() => setInspectorTab("convo"));
     expect(tab()).toBeNull();
@@ -89,7 +89,7 @@ describe("Inspector", () => {
       </AiReadyContext>,
     );
     fireEvent.click(tab()!);
-    expect(useUi.getState().inspector).toEqual({ open: true, tab: "explain" });
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "ask" });
   });
 
   it("shows no merge box for a change whose session does not offer merging", () => {

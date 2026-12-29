@@ -237,7 +237,7 @@ get. In the web app `queries/ai.ts` starts, follows, replies and stops, and
 `components/ai/AiConversation.tsx` shows a conversation as text, whatever the
 feature. It leaves out structured results (`defineResult`): a feature that has
 them draws them itself from the same transcript (`useAiTurn`).
-`explain.ts` and `ExplainPanel.tsx` are the first pair.
+`ask.ts` and `AskPanel.tsx` are the first pair.
 
 `src/changeConversations.ts` serves the AI routes of a change, whichever provider
 has it, and `src/ai/installRoutes.ts` those that are about none.

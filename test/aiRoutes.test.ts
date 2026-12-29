@@ -10,17 +10,20 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   BINDING_INCARNATION_HEADER,
   PAGE_SECRET_HEADER,
+  MAX_AI_QUESTION_CHARS,
   SERVED_IDENTITY_HEADER,
   type AiConversation,
   type AiConversationsPayload,
+  type AiFollowed,
   type AiOptionsPayload,
+  type AiPlacesPayload,
   type AiSettingsPayload,
   type AiStarted,
   type AiTurnRecord,
   type SessionPayload,
 } from "@purr/api-types";
 
-import { explain } from "../src/ai/features/explain.ts";
+import { ask } from "../src/ai/features/ask.ts";
 import { createAiSettings } from "../src/ai/settings.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
@@ -29,7 +32,7 @@ import { withEnv } from "./helpers/env.ts";
 import { fakeAgentCommand } from "./helpers/fakeAcpAgent.ts";
 import {
   aborted,
-  askFeature,
+  lineFeature,
   fakeAi,
   outlineFeature,
   says,
@@ -92,7 +95,7 @@ let starts = 0;
 const newStart = (): string => `start-${String(++starts).padStart(8, "0")}`;
 
 const aiOf = (ai: FakeAi) => ({
-  features: [askFeature(), outlineFeature()],
+  features: [lineFeature(), outlineFeature()],
   settings: settingsFor(ai),
 });
 
@@ -118,7 +121,7 @@ const pageOf = async (path: string, server: Server) => {
     });
   const asking = (changes = {}) => ({
     start: newStart(),
-    feature: "ask",
+    feature: "line",
     subject: { path: "file.txt", line: 2 },
     resolution: session.identities?.head,
     ...changes,
@@ -170,7 +173,7 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
   assert.deepEqual(conversations, [
     {
       id: started.conversation,
-      feature: "ask",
+      feature: "line",
       subject: { path: "file.txt", line: 2 },
       answeredBy: {
         provider: "custom",
@@ -312,6 +315,8 @@ void test("a request that is not well formed is refused before anything is read"
     [{ more: 1 }, /more/],
     [{ subject: { path: "file.txt" } }, /line/],
     [{ scope: "nonsense" }, /scope|commit/],
+    [{ question: " " }, /question/],
+    [{ question: "?".repeat(MAX_AI_QUESTION_CHARS + 1) }, /question/],
   ] as const) {
     const response = await send("POST", at, asking(change));
     assert.equal(response.status, 400, JSON.stringify(change));
@@ -331,24 +336,291 @@ void test("the code an answer names opens where it was found", async (t) => {
   });
   const s = await startWith(
     t,
-    "purr-ai-explain-",
+    "purr-ai-ask-",
     {},
-    { ai: { features: [explain], settings: settingsFor(ai) } },
+    { ai: { features: [ask], settings: settingsFor(ai) } },
   );
   const page = await pageOf(s.pr, s.server);
-  const subject = { path: "file.txt", side: "RIGHT", from: 2, to: 2 };
-  const started = await page.start({ feature: "explain", subject });
-  assert.match(ai.prompts[0] ?? "", /\+2\tline2/);
+  const subject = { places: [{ path: "file.txt", right: { from: 2, to: 2 } }] };
+  const started = await page.start({ feature: "ask", subject, question: " Why? " });
+  assert.match(ai.prompts[0] ?? "", /\+2\tline2[^]*\n\nWhy\?$/);
   const records = await recordsOf(await page.stream(started));
   const found = records.flatMap((record) => (record.kind === "places" ? record.places : []));
   assert.deepEqual(
     found.map(({ text: name, side }) => [name, side]),
     [["file.txt:2", "RIGHT"]],
   );
+  // The question is kept, and the lines with the versions they are numbered in.
+  const whole = await ok<AiConversation>(await page.send("GET", `/${started.conversation}`));
+  const [place] = subject.places;
+  const revs = { left: s.base.oid, right: found[0]?.rev };
+  assert.deepEqual(whole.subject, { places: [{ ...place, revs }] });
+  assert.deepEqual(
+    whole.turns.map(({ question, subject: about }) => [question, about]),
+    [["Why?", whole.subject]],
+  );
   for (const { path, rev } of found) {
     const blob = await fetch(`${s.pr}/blob?path=${path}&rev=${rev}`);
     assert.equal(blob.status, 200, await blob.text());
   }
+});
+
+/** `lines` of `file.txt` after the change, in versions `left` and `right` of it. */
+const onRight = (line: number, left: string, right: string) => ({
+  path: "file.txt",
+  right: { from: line, to: line },
+  revs: { left, right },
+});
+
+/** A PR that can be asked about any lines, and pages that look for lines in what they show. */
+const askable = async (t: TestContext, ...scripts: Script[]) => {
+  const ai = fakeAi(...scripts);
+  const s = await startWith(
+    t,
+    "purr-ai-places-",
+    {},
+    { ai: { features: [ask], settings: settingsFor(ai) } },
+  );
+  const show = async () => {
+    const page = await pageOf(s.pr, s.server);
+    const find = (body: Record<string, unknown>): Promise<Response> =>
+      fetch(`${s.pr}/ai/places${page.at}`, {
+        method: "POST",
+        headers: page.headers,
+        body: JSON.stringify({ how: "exact", ...body }),
+      });
+    const found = async (...places: unknown[]): Promise<AiFollowed[]> =>
+      (await ok<AiPlacesPayload>(await find({ places }))).places;
+    const askAbout = (place: unknown): Promise<Response> =>
+      page.send(
+        "POST",
+        page.at,
+        page.asking({ feature: "ask", subject: { places: [place] }, question: "Why?" }),
+      );
+    return { ...page, find, found, askAbout };
+  };
+  /** Pushes `content` on top of what is checked out, and shows the PR with these commits. */
+  const push = async (content: string, before: readonly { oid: string }[]) => {
+    const next = commitFile(s.root, "file.txt", content, "next");
+    const commits = [...before, next].map(({ oid }) => ({ oid, headline: "commit" }));
+    await s.refresh(next.oid, commits);
+    return next;
+  };
+  const forcePush = async (content: string) => {
+    builderGit("-C", s.root, "reset", "-q", "--hard", s.base.oid);
+    return await push(content, []);
+  };
+  return { ai, s, show, push, forcePush };
+};
+
+void test("lines from before a push are found in the version shown", async (t) => {
+  const { s, show, push } = await askable(t);
+  const next = await push("new\nline1\nline2\n", [s.head]);
+  const page = await show();
+  const old = onRight(2, s.base.oid, s.head.oid);
+  const body = await ok<AiPlacesPayload>(await page.find({ places: [old] }));
+  assert.deepEqual(body, {
+    view: {
+      snapshotId: page.session.snapshotId,
+      resolution: page.session.identities?.head,
+      scope: null,
+    },
+    places: [{ place: onRight(3, s.base.oid, next.oid) }],
+  });
+  // In the view of one commit they are where they were.
+  const scope = s.head.oid;
+  const inCommit = await ok<AiPlacesPayload>(
+    await page.find({ places: [onRight(3, s.base.oid, next.oid)], scope }),
+  );
+  assert.deepEqual(inCommit, {
+    view: {
+      snapshotId: page.session.snapshotId,
+      resolution: page.session.identities?.commits[scope],
+      scope,
+    },
+    places: [{ place: onRight(2, s.base.oid, s.head.oid) }],
+  });
+});
+
+void test("a commit's parent is the same version by either name", async (t) => {
+  const { s, show, push } = await askable(t);
+  const next = await push("new\nline1\nline2\n", [s.head]);
+  const page = await show();
+  const line = { path: "file.txt", left: { from: 1, to: 1 } };
+  const places = [s.base.oid, `${s.head.oid}^`].map((left) => ({
+    ...line,
+    revs: { left, right: s.head.oid },
+  }));
+  const place = { ...line, revs: { left: s.base.oid, right: next.oid } };
+  assert.deepEqual(await page.found(...places), [{ place }, { place }]);
+});
+
+void test("a page may name no version that is not of this pull request", async (t) => {
+  const { s, show, push } = await askable(t);
+  // The same clone holds another pull request's commit.
+  builderGit("-C", s.root, "checkout", "-q", "-b", "other");
+  const other = commitFile(s.root, "file.txt", "line1\nline2\nother\n", "other");
+  builderGit("-C", s.root, "checkout", "-q", "-");
+  await push("new\nline1\nline2\n", [s.head]);
+  const page = await show();
+  const revs = [
+    other.oid,
+    `${other.oid}^`,
+    "head",
+    "base",
+    "main",
+    "HEAD",
+    "--all",
+    s.head.oid.slice(0, 12),
+    `${s.head.oid}^^`,
+    `${s.head.oid}:file.txt`,
+    "",
+  ];
+  const lost: AiFollowed[] = revs.map(() => ({ lost: "unknown" }));
+  assert.deepEqual(await page.found(...revs.map((rev) => onRight(1, s.base.oid, rev))), lost);
+  const line = { path: "file.txt", left: { from: 1, to: 1 } };
+  const before = revs.map((left) => ({ ...line, revs: { left, right: s.head.oid } }));
+  assert.deepEqual(await page.found(...before), lost);
+});
+
+void test("a version from before a force-push is known by the conversations about it", async (t) => {
+  const { s, show, forcePush } = await askable(t, hello);
+  const first = await show();
+  const old = onRight(2, s.base.oid, s.head.oid);
+  const started = await ok<AiStarted>(await first.askAbout(old));
+  await recordsOf(await first.stream(started));
+  const next = await forcePush("new\nline1\nline2\n");
+  const page = await show();
+  assert.deepEqual(await page.found(old), [{ place: onRight(3, s.base.oid, next.oid) }]);
+  assert.equal((await page.send("DELETE", `/${started.conversation}`)).status, 200);
+  assert.deepEqual(await page.found(old), [{ lost: "unknown" }]);
+});
+
+void test("a start with lines from before a push asks about the same code", async (t) => {
+  const { ai, s, show, push } = await askable(t, hello);
+  const next = await push("new\nline1\nline2\n", [s.head]);
+  const page = await show();
+  const response = await page.askAbout(onRight(2, s.base.oid, s.head.oid));
+  const { conversation } = await ok<AiStarted>(response);
+  assert.match(ai.prompts[0] ?? "", /3\tline2/);
+  const { subject } = await ok<AiConversation>(await page.send("GET", `/${conversation}`));
+  assert.deepEqual(subject, { places: [onRight(3, s.base.oid, next.oid)] });
+});
+
+void test("a start with lines from before a push is refused when that code changed", async (t) => {
+  const { ai, s, show, push } = await askable(t, hello);
+  await push("line1\nline two\n", [s.head]);
+  const page = await show();
+  await refusedAs(await page.askAbout(onRight(2, s.base.oid, s.head.oid)), 409, "ai-lines-moved");
+  assert.equal(ai.opened.length, 0);
+  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
+});
+
+void test("a follow-up's lines are found in the version its conversation is about", async (t) => {
+  const { ai, s, show, push } = await askable(t, hello);
+  const first = await show();
+  const { conversation, ...turn } = await ok<AiStarted>(
+    await first.askAbout(onRight(1, s.base.oid, s.head.oid)),
+  );
+  await recordsOf(await first.stream({ conversation, ...turn }));
+  const next = await push("new\nline1\nline2\n", [s.head]);
+  const page = await show();
+  const bring = (line: number, start = newStart()) =>
+    page.send("POST", `/${conversation}/turns`, {
+      start,
+      text: " And this? ",
+      subject: { places: [onRight(line, s.base.oid, next.oid)] },
+    });
+  // That line came with the push.
+  await refusedAs(await bring(1), 409, "ai-lines-moved");
+  assert.equal(ai.prompts.length, 1);
+  const start = newStart();
+  const reply = await ok<AiStarted>(await bring(3, start));
+  assert.match(ai.prompts[1] ?? "", /2\tline2[^]*\n\nAnd this\?$/);
+  assert.deepEqual(await ok(await bring(3, start)), reply);
+  await refusedAs(await bring(2, start), 409, "ai-start-reused");
+  await recordsOf(await page.stream(reply));
+  const { turns } = await ok<AiConversation>(await page.send("GET", `/${conversation}`));
+  assert.deepEqual(
+    turns.map(({ question, subject }) => [question, subject]),
+    [
+      ["Why?", { places: [onRight(1, s.base.oid, s.head.oid)] }],
+      ["And this?", { places: [onRight(2, s.base.oid, s.head.oid)] }],
+    ],
+  );
+  const wrong = { start: newStart(), text: "?", subject: { places: [{ path: "file.txt" }] } };
+  assert.equal((await page.send("POST", `/${conversation}/turns`, wrong)).status, 400);
+});
+
+void test("a commit that left the pull request is answered with the whole of it, when asked", async (t) => {
+  const { s, show, forcePush } = await askable(t);
+  const next = await forcePush("new\nline1\n");
+  const page = await show();
+  const places = [onRight(1, s.base.oid, next.oid)];
+  for (const scope of [s.head.oid, `${s.head.oid}..${next.oid}`]) {
+    assert.equal((await page.find({ places, scope })).status, 400);
+    const { view } = await ok<AiPlacesPayload>(await page.find({ places, scope, orWhole: true }));
+    assert.equal(view.scope, null);
+    assert.equal(view.resolution, page.session.identities?.head);
+  }
+  // One that is there is not left for the whole.
+  const { view } = await ok<AiPlacesPayload>(
+    await page.find({ places, scope: next.oid, orWhole: true }),
+  );
+  assert.equal(view.scope, next.oid);
+  assert.equal((await page.find({ places, scope: "nonsense", orWhole: true })).status, 400);
+});
+
+void test("a range that is not loaded is not taken for gone", async (t) => {
+  const { s, show, forcePush } = await askable(t);
+  const next = await forcePush("new\nline1\n");
+  const page = await show();
+  const session = s.sessions.peek(s.ref);
+  assert.ok(session);
+  const statusOf = async (scope: string): Promise<number> =>
+    (await page.find({ places: [onRight(1, s.base.oid, next.oid)], scope, orWhole: true })).status;
+  const since = `since:${s.head.oid}`;
+  // Reviews older than the ones read may be of it.
+  delete session.reviewCommitsBefore;
+  assert.equal(await statusOf(since), 400);
+  session.reviewCommitsBefore = null;
+  assert.equal(await statusOf(since), 200);
+  // The change's own commits are still being read.
+  session.commitsPaging = "loading";
+  for (const scope of [since, s.head.oid]) assert.equal(await statusOf(scope), 400);
+});
+
+void test("lines are looked for in the view shown, and only for a page of purr's own", async (t) => {
+  const { s, show } = await askable(t);
+  const page = await show();
+  const places = [onRight(2, s.base.oid, s.head.oid)];
+  const send = (at: string, headers: Record<string, string>, body: unknown): Promise<Response> =>
+    fetch(`${s.pr}/ai/places${at}`, { method: "POST", headers, body: JSON.stringify(body) });
+  const body = { places, how: "nearest" };
+  await refusedAs(await send("?snapshot=old", page.headers, body), 409, "snapshot-changed");
+  assert.equal((await send("", page.headers, body)).status, 400);
+  assert.equal((await send(page.at, { "content-type": "application/json" }, body)).status, 403);
+  for (const wrong of [
+    { places },
+    { ...body, how: "roughly" },
+    { ...body, orWhole: false },
+    { ...body, more: 1 },
+    { ...body, places: [{ path: "file.txt" }] },
+    ...["", "\0", "./file.txt", "a/../file.txt", "/file.txt"].map((path) => ({
+      ...body,
+      places: [{ ...onRight(2, s.head.oid, s.head.oid), path }],
+    })),
+  ]) {
+    assert.equal((await send(page.at, page.headers, wrong)).status, 400, JSON.stringify(wrong));
+  }
+  assert.deepEqual(await ok(await send(page.at, page.headers, { ...body, places: [] })), {
+    view: {
+      snapshotId: page.session.snapshotId,
+      resolution: page.session.identities?.head,
+      scope: null,
+    },
+    places: [],
+  });
 });
 
 void test("a server with no provider set up says so, and has no conversations", async (t) => {
@@ -475,6 +747,20 @@ void test("a local change's conversation needs no account, and goes with its own
 
   const page = await pageOf(path, server);
   assert.equal(page.headers["X-Purr-Account"], undefined);
+  const [left, right] = ["main", "feature"].map((name) => builderGit("-C", dir, "rev-parse", name));
+  assert.ok(left && right);
+  const looked = await fetch(`${path}/ai/places${page.at}`, {
+    method: "POST",
+    headers: page.headers,
+    body: JSON.stringify({
+      places: [onRight(2, left, right), onRight(2, left, "main")],
+      how: "exact",
+    }),
+  });
+  assert.deepEqual((await ok<AiPlacesPayload>(looked)).places, [
+    { place: onRight(2, left, right) },
+    { lost: "unknown" },
+  ]);
   const started = await page.start();
   const response = await page.stream(started);
   const reader = response.body?.getReader();
@@ -482,6 +768,27 @@ void test("a local change's conversation needs no account, and goes with its own
   assert.match(said, /read_file/);
   const { conversations } = await ok<AiConversationsPayload>(await page.send("GET", ""));
   assert.equal(conversations[0]?.running, started.turn);
+
+  // A reply is refused, and answers, as a pull request's does.
+  const bring = (line: number) =>
+    page.send("POST", `/${started.conversation}/turns`, {
+      start: newStart(),
+      text: "And?",
+      subject: { path: "file.txt", line },
+    });
+  await refusedAs(await bring(1), 409, "ai-turn-running");
+  await ok(await page.send("POST", `/${started.conversation}/turns/${started.turn}/stop`, {}));
+  await reader?.cancel();
+  await recordsOf(await page.stream(started));
+  const reply = await ok<AiStarted>(await bring(1));
+  assert.equal(reply.conversation, started.conversation);
+  assert.equal(ai.prompts[1], "About file.txt:1: And?");
+  await refusedAs(
+    await page.send("POST", "/none/turns", { start: newStart(), text: "?" }),
+    404,
+    "ai-conversation-gone",
+  );
+  assert.equal((await page.stream(reply)).status, 200);
 
   // Released while somebody follows: that waits for nobody, and ends it.
   await owners.release(localKey(LOCATOR));
@@ -495,7 +802,7 @@ const settingsServer = async (t: TestContext, rounds: FakeRound[]) => {
   const dir = join(tmpDir(t, "purr-ai-keys-"), "ai");
   const open = () => createAiSettings({ dir, keychain: null, fetch: api.fetch });
   const settings = open();
-  const ai = { features: [askFeature()], settings };
+  const ai = { features: [lineFeature()], settings };
   const s = await startWith(t, "purr-ai-settings-", {}, { ai });
   const page = await pageOf(s.pr, s.server);
   const send = (method: string, path: string, body?: unknown): Promise<Response> =>

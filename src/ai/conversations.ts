@@ -9,6 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type {
   AiAnsweredBy,
   AiAnswerer,
+  AiAskedPlace,
   AiConversation,
   AiConversationSummary,
   AiOutcome,
@@ -25,6 +26,7 @@ import {
   type ConversationLimits,
   type Feature,
   type FeatureContext,
+  type FollowUp,
   type ResultType,
 } from "./features/feature.ts";
 import {
@@ -61,6 +63,8 @@ export interface StartRequest {
   start: string;
   feature: string;
   subject: unknown;
+  /** The reader's own question, when they asked one. */
+  question?: string | undefined;
   view: AiView;
   /** Who answers; without it, whoever is chosen for the feature. */
   answerer?: AiAnswerer | undefined;
@@ -68,7 +72,23 @@ export interface StartRequest {
    * The view asked about, checked to be the one the page showed. Its revisions are what the
    * conversation keeps, so a change that moves on after this is no reason to refuse it.
    */
-  prepare: () => Promise<FeatureContext>;
+  prepare: (signal: AbortSignal) => Promise<Omit<FeatureContext, "signal">>;
+}
+
+export interface ReplyRequest {
+  /** As `StartRequest.start`. */
+  start: string;
+  text: string;
+  /** What else of the change it is about. */
+  more?: {
+    subject: unknown;
+    /** `FeatureContext.follow`, to the versions of `repo`, which are the conversation's. */
+    follow: (
+      places: readonly AiAskedPlace[],
+      repo: RepoSides,
+      signal: AbortSignal,
+    ) => Promise<AiAskedPlace[]>;
+  };
 }
 
 /** One page following one turn. Both are called synchronously, and nothing after either ends it. */
@@ -80,16 +100,14 @@ export interface Follower {
 
 export interface AiConversations {
   start(request: StartRequest): Promise<AiStarted>;
-  reply(
-    owner: ConversationOwner,
-    conversation: string,
-    asked: { start: string; text: string },
-  ): AiStarted;
+  reply(owner: ConversationOwner, conversation: string, asked: ReplyRequest): Promise<AiStarted>;
   /** Asks a turn to stop. One that ended, or is stopping, is left as it is. */
   stop(owner: ConversationOwner, conversation: string, turn: string): void;
   remove(owner: ConversationOwner, conversation: string): void;
   list(owner: ConversationOwner): AiConversationSummary[];
   read(owner: ConversationOwner, conversation: string): AiConversation;
+  /** Whether one of the owner's conversations reads the change at `rev`, by its full id. */
+  reads(owner: ConversationOwner, rev: string): boolean;
   /**
    * Gives `follower` every record of the turn after `after`, then each new one as it comes, the
    * last being its `end` (given again to one that has it). Answers how to leave.
@@ -164,6 +182,7 @@ const REVISION_GONE =
 interface Turn {
   id: string;
   question: string | null;
+  subject: unknown;
   answeredBy: AiAnsweredBy;
   state: AiTurnState;
   /** A record's `seq` is its place here, from 1. */
@@ -204,6 +223,8 @@ interface ConversationState {
   turns: Turn[];
   /** The turn that has not ended. */
   running: Turn | null;
+  /** Whether a reply has its place already, while what it brings is read. */
+  taken: boolean;
   results: number;
   over: string | null;
   /** Missing only while the session is being made, before there is a turn. */
@@ -212,6 +233,12 @@ interface ConversationState {
 
 interface Conversation extends ConversationState {
   session: ProviderSession;
+}
+
+/** Work for a turn that has not begun, given up once what it is for no longer `stands`. */
+interface Preparation {
+  stands: () => boolean;
+  controller: AbortController;
 }
 
 /** What counts as `tokens`: input read again from the vendor's cache costs a tenth, at most. */
@@ -278,6 +305,8 @@ export const createAiConversations = (options: {
   const starts = new Map<string, Start>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: turns and closing sessions, each until it settles
   const work = new Set<Promise<void>>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: starts and replies whose turn has not begun, each until it does or fails
+  const preparations = new Set<Preparation>();
   let closed = false;
 
   const track = (task: Promise<void>): void => {
@@ -300,9 +329,14 @@ export const createAiConversations = (options: {
     return total;
   };
 
-  /** Drops the conversation used longest ago that has no turn, besides `keep`; false for none. */
+  /**
+   * Drops the conversation used longest ago that has no turn nor is about to, besides `keep`;
+   * false for none.
+   */
   const dropIdle = (keep?: ConversationState): boolean => {
-    const idle = [...conversations.values()].find((one) => one.running === null && one !== keep);
+    const idle = [...conversations.values()].find(
+      (one) => one.running === null && !one.taken && one !== keep,
+    );
     if (idle !== undefined) drop(idle);
     return idle !== undefined;
   };
@@ -388,12 +422,51 @@ export const createAiConversations = (options: {
 
   const drop = (conversation: Conversation): void => {
     if (!conversations.delete(conversation.id)) return;
+    giveUp();
     const turn = conversation.running;
     if (turn === null) return track(letGo(conversation.session));
     for (const follower of turn.followers) follower.cut();
     turn.followers.clear();
     // Its session is let go once the turn ends (`run`).
     stopTurn(turn, "stopped");
+  };
+
+  /** Ends what is prepared for a turn that will not come. */
+  const giveUp = (): void => {
+    for (const { stands, controller } of preparations) if (!stands()) controller.abort();
+  };
+
+  /**
+   * Begins a turn with what `prepare` answers, unless what it is for is gone by then: a
+   * conversation, an account, a key or purr itself. It is told so as soon as that is known, and
+   * nothing is awaited between the last look and `begin`.
+   */
+  const whenPrepared = async <Prepared>(
+    owner: ConversationOwner,
+    stands: () => boolean,
+    prepare: (signal: AbortSignal) => Promise<Prepared>,
+    begin: (prepared: Prepared) => AiStarted,
+  ): Promise<AiStarted> => {
+    const controller = new AbortController();
+    const gone = Promise.withResolvers<never>();
+    controller.signal.addEventListener("abort", () =>
+      gone.reject(new AiRefusedError("ai-conversation-gone")),
+    );
+    const preparation = { stands: () => !closed && owner.stands() && stands(), controller };
+    preparations.add(preparation);
+    const looking = setInterval(() => {
+      if (!preparation.stands()) controller.abort();
+    }, ceilings.standingMs);
+    const release = owner.hold();
+    try {
+      const prepared = await Promise.race([gone.promise, prepare(controller.signal)]);
+      if (!preparation.stands()) throw new AiRefusedError("ai-conversation-gone");
+      return begin(prepared);
+    } finally {
+      clearInterval(looking);
+      preparations.delete(preparation);
+      release();
+    }
   };
 
   /** (Re)starts the clock of a turn nobody follows; it can only ever stop that turn. */
@@ -472,12 +545,12 @@ export const createAiConversations = (options: {
   /** Takes the conversation's place for a turn, before anything is awaited, and runs it. */
   const beginTurn = (
     conversation: Conversation,
-    question: string | null,
-    prompt: string,
+    { question, subject, prompt }: Pick<Turn, "question" | "subject"> & { prompt: string },
   ): AiStarted => {
     const turn: Turn = {
       id: randomUUID(),
       question,
+      subject,
       answeredBy: answeredBy(conversation),
       state: "running",
       records: [],
@@ -569,44 +642,89 @@ export const createAiConversations = (options: {
   };
 
   const begin = async (request: StartRequest, answerer: AiAnswerer | null): Promise<AiStarted> => {
+    const { owner } = request;
     const feature = options.features.find(({ id }) => id === request.feature);
     if (feature === undefined) throw new AiRefusedError("ai-unknown-feature");
-    const { subject, begin: beginFeature } = feature.read(request.subject);
-    const provider = answerer && (await options.provider(answerer));
-    if (answerer === null || provider === null) throw new AiRefusedError("ai-not-set-up");
-    const prepared = await request.prepare();
-    const { instructions, prompt, tools = [] } = await beginFeature(prepared);
-    // Nothing is awaited from here until the turn runs.
-    if (closed || !request.owner.stands() || !provider.stands())
-      throw new AiRefusedError("ai-conversation-gone");
-    const { repo } = prepared;
-    const least = (name: keyof ConversationLimits): number =>
-      Math.min(ceilings[name], feature.limits[name] ?? ceilings[name]);
-    makeRoom(prompt, least("chars"));
-    const state: ConversationState = {
-      id: randomUUID(),
-      owner: request.owner,
-      feature,
-      subject,
-      view: request.view,
-      repo,
-      limits: {
-        steps: least("steps"),
-        ms: least("ms"),
-        chars: least("chars"),
-        tokens: least("tokens"),
-        turns: least("turns"),
+    const { subject: asked, begin: beginFeature } = feature.read(request.subject);
+    const question = request.question ?? null;
+    let provider: AiProvider | null = null;
+    return await whenPrepared(
+      owner,
+      () => provider === null || provider.stands(),
+      async (signal) => {
+        provider = answerer && (await options.provider(answerer));
+        if (answerer === null || provider === null) throw new AiRefusedError("ai-not-set-up");
+        // Given up meanwhile, it must not open the change again: that may be somebody else's by now.
+        signal.throwIfAborted();
+        const context = await request.prepare(signal);
+        const opening = await beginFeature({ ...context, signal }, question);
+        return { answerer, provider, opening, repo: context.repo };
       },
-      answerer,
-      provider,
-      turns: [],
-      running: null,
-      results: 0,
-      over: null,
+      ({ answerer: by, provider: asks, opening, repo }) => {
+        const { instructions, prompt, subject = asked, tools = [] } = opening;
+        const least = (name: keyof ConversationLimits): number =>
+          Math.min(ceilings[name], feature.limits[name] ?? ceilings[name]);
+        makeRoom(prompt, least("chars"));
+        const state: ConversationState = {
+          id: randomUUID(),
+          owner,
+          feature,
+          subject,
+          view: request.view,
+          repo,
+          limits: {
+            steps: least("steps"),
+            ms: least("ms"),
+            chars: least("chars"),
+            tokens: least("tokens"),
+            turns: least("turns"),
+          },
+          answerer: by,
+          provider: asks,
+          turns: [],
+          running: null,
+          taken: false,
+          results: 0,
+          over: null,
+        };
+        const given = toolsOf(feature, repo, tools).map((tool) => turnTool(state, tool));
+        const session = asks.open({ instructions, tools: given });
+        return beginTurn(Object.assign(state, { session }), { question, subject, prompt });
+      },
+    );
+  };
+
+  /** Asks `text` in a conversation that can take it, whose place is taken before it answers. */
+  const ask = async (
+    conversation: Conversation,
+    { text, more }: Pick<ReplyRequest, "text" | "more">,
+  ): Promise<AiStarted> => {
+    if (conversation.over !== null) throw new AiRefusedError("ai-conversation-over");
+    if (conversation.running !== null || conversation.taken) {
+      throw new AiRefusedError("ai-turn-running");
+    }
+    const { owner, feature, repo, limits, turns } = conversation;
+    if (turns.length >= limits.turns) throw new AiRefusedError("ai-turn-limit");
+    const go = ({ prompt, subject }: FollowUp): AiStarted => {
+      makeRoom(prompt, limits.chars, conversation);
+      return beginTurn(conversation, { question: text, subject, prompt });
     };
-    const given = toolsOf(feature, repo, tools).map((tool) => turnTool(state, tool));
-    const session = provider.open({ instructions, tools: given });
-    return beginTurn(Object.assign(state, { session }), null, prompt);
+    if (more === undefined) return go({ prompt: text, subject: null });
+    const { followUp } = feature.read(more.subject);
+    conversation.taken = true;
+    try {
+      return await whenPrepared(
+        owner,
+        () => standing(conversation),
+        async (signal) => {
+          const follow = (places: readonly AiAskedPlace[]) => more.follow(places, repo, signal);
+          return await followUp({ repo, follow, signal }, text);
+        },
+        go,
+      );
+    } finally {
+      conversation.taken = false;
+    }
   };
 
   const isGone = (started: Promise<AiStarted> | AiStarted): boolean =>
@@ -621,12 +739,37 @@ export const createAiConversations = (options: {
     return known.started;
   };
 
-  /** Remembers a start that was paid for, or is about to be, or joined one that was. */
+  /**
+   * Remembers a start that was paid for, or is about to be, or joined one that was. Until that is
+   * settled it is never forgotten: its id would be free for another start, which it then replaced.
+   */
   const remember = (key: string, start: Start): void => {
     starts.set(key, start);
-    const gone = [...starts].filter(([, one]) => one.joined || isGone(one.started));
+    const gone = [...starts].filter(
+      ([, { joined: isJoin, started }]) => "conversation" in started && (isJoin || isGone(started)),
+    );
     for (const [oldest] of gone.slice(0, Math.max(0, gone.length - ceilings.starts))) {
       starts.delete(oldest);
+    }
+  };
+
+  /** What `started` begins, remembered from before it has: asked for meanwhile, it is the same. */
+  const onlyOnce = async (
+    key: string,
+    start: Omit<Start, "started">,
+    started: Start["started"],
+  ): Promise<AiStarted> => {
+    remember(key, { ...start, started });
+    // Settled, it may be forgotten from here on: it must not be remembered a second time.
+    if ("conversation" in started) return started;
+    try {
+      const answer = await started;
+      remember(key, { ...start, started: answer });
+      return answer;
+    } catch (error) {
+      // Nothing was sent, so the page may ask again with the same id.
+      starts.delete(key);
+      throw error;
     }
   };
 
@@ -680,50 +823,41 @@ export const createAiConversations = (options: {
 
   const sweep = (): void => {
     for (const conversation of conversations.values()) standing(conversation);
+    giveUp();
   };
 
   return {
     start: async (request) => {
       if (closed) throw new AiRefusedError("ai-conversation-gone");
       const key = startKey(request.owner, request.start);
-      const { feature, subject, view } = request;
-      const asked = digest([feature, subject, view, request.answerer ?? null]);
+      const { feature, subject, question = null, view } = request;
+      const asked = digest([feature, subject, question, view, request.answerer ?? null]);
       const answerer = request.answerer ?? options.answerer(feature);
       const by = digest([answerer]);
       const known = begun(key, asked);
       const running = known === null ? underWay(request.owner, { asked, by }) : null;
-      const joins = running !== null;
-      const started = known ?? running ?? begin(request, answerer);
-      if (known === null) remember(key, { asked, by, started, joined: joins });
-      try {
-        const answer = await started;
-        if (known === null) remember(key, { asked, by, started: answer, joined: joins });
-        // Asked for again, it is what the reader wants to see, whatever was asked in between.
-        use(answer);
-        return answer;
-      } catch (error) {
-        // Nothing was sent, so the page may ask again with the same id.
-        starts.delete(key);
-        throw error;
-      }
+      const answer = await (known ??
+        onlyOnce(
+          key,
+          { asked, by, joined: running !== null },
+          running ?? begin(request, answerer),
+        ));
+      // Asked for again, it is what the reader wants to see, whatever was asked in between.
+      use(answer);
+      return answer;
     },
-    reply: (owner, id, { start, text }) => {
+    reply: async (owner, id, { start, text, more }) => {
       const conversation = find(owner, id);
       const key = startKey(owner, start);
-      const asked = digest([id, text]);
-      const known = begun(key, asked);
-      // A reply's start is never pending: it begins at once.
-      if (known !== null && "turn" in known) return known;
-      if (conversation.over !== null) throw new AiRefusedError("ai-conversation-over");
-      if (conversation.running !== null) throw new AiRefusedError("ai-turn-running");
-      if (conversation.turns.length >= conversation.limits.turns) {
-        throw new AiRefusedError("ai-turn-limit");
-      }
-      makeRoom(text, conversation.limits.chars, conversation);
-      const started = beginTurn(conversation, text, text);
-      remember(key, { asked, by: null, started, joined: false });
-      return started;
+      const asked = digest([id, text, more?.subject ?? null]);
+      return await (begun(key, asked) ??
+        onlyOnce(key, { asked, by: null, joined: false }, ask(conversation, { text, more })));
     },
+    reads: (owner, rev) =>
+      [...conversations.values()].some(
+        ({ owner: own, repo }) =>
+          own.key === owner.key && (repo.before === rev || repo.after === rev),
+      ),
     stop: (owner, id, turn) => stopTurn(findTurn(find(owner, id), turn), "stopped"),
     remove: (owner, id) => drop(find(owner, id)),
     list: (owner) =>
@@ -740,6 +874,7 @@ export const createAiConversations = (options: {
         turns: conversation.turns.map((turn) => ({
           id: turn.id,
           question: turn.question,
+          subject: turn.subject,
           answeredBy: turn.answeredBy,
           state: turn.state,
           records: joined(turn.records),
@@ -767,6 +902,7 @@ export const createAiConversations = (options: {
     sweep,
     close: async () => {
       closed = true;
+      giveUp();
       for (const conversation of conversations.values()) drop(conversation);
       const waited = Promise.withResolvers<void>();
       const timer = setTimeout(waited.resolve, ceilings.closeMs);

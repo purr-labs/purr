@@ -26,7 +26,7 @@ export interface RepoSides {
 /** The most lines one `read_file` answers. */
 const MAX_READ_LINES = 2000;
 /** The most characters of one line `read_file` answers. */
-const MAX_LINE_CHARS = 2000;
+export const MAX_LINE_CHARS = 2000;
 /** The most characters of lines one answer holds. */
 const MAX_ANSWER_CHARS = 60_000;
 /** The most lines one `grep` answers, those around matches included. */
@@ -41,14 +41,14 @@ const MAX_ENTRIES = 1000;
 const MAX_PATH_CHARS = 4096;
 const MAX_PATTERN_CHARS = 1000;
 
-const LINE_CUT = "[line cut]";
+export const LINE_CUT = "[line cut]";
 
 const side = z
   .enum(["before", "after"])
   .describe("The version to read: before the change, or after it.");
 
 /** A path from the repository's root, as git prints it; `""` is the root. */
-const directoryPath = z
+export const directoryPath = z
   .string()
   .max(MAX_PATH_CHARS)
   .transform((raw, context) => {
@@ -68,11 +68,14 @@ const directoryPath = z
 
 const linesAround = z.int().min(0).max(MAX_AROUND).optional();
 
-const filePath = directoryPath.refine((path) => path !== "", "Give a file's path.");
+export const filePath = directoryPath.refine((path) => path !== "", "Give a file's path.");
 
-/** `lines` up to the answer's size limit, and how many of them that is. */
-const fit = (lines: readonly string[]): string[] => {
-  let size = 0;
+/** Kept free in every answer for what it says of itself, such as where to read on. */
+const NOTICE_CHARS = 200;
+
+/** `lines` up to the answer's size limit, of which `taken` characters go to something else. */
+export const fit = (lines: readonly string[], taken = 0): string[] => {
+  let size = NOTICE_CHARS + taken;
   const end = lines.findIndex((line) => (size += line.length + 1) > MAX_ANSWER_CHARS);
   return end === -1 ? [...lines] : lines.slice(0, end);
 };

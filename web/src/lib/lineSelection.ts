@@ -7,6 +7,8 @@
 
 import type { Side } from "@purr/api-types";
 
+import type { SideRevs } from "./rowRevs.ts";
+
 export interface LineSelection {
   /** The file (displayPath) whose gutter this selection lives in. */
   path: string;
@@ -15,14 +17,25 @@ export interface LineSelection {
   anchor: number;
   /** Where it currently ends (drag position / shift-click). */
   head: number;
+  /**
+   * The versions its lines are numbered in, those of the rows it was made on: it outlives a push,
+   * and the rows of the next version count otherwise. None when that is not known, or not one.
+   */
+  revs?: SideRevs;
 }
 
 /** Begins a fresh selection at one line of one file. */
-export const startSelection = (path: string, side: Side, line: number): LineSelection => ({
+export const startSelection = (
+  path: string,
+  side: Side,
+  line: number,
+  revs: SideRevs | null = null,
+): LineSelection => ({
   path,
   side,
   anchor: line,
   head: line,
+  ...(revs ? { revs } : {}),
 });
 
 /**
@@ -34,10 +47,15 @@ export const extendSelection = (
   path: string,
   side: Side,
   line: number,
-): LineSelection =>
-  selection && selection.side === side && selection.path === path
-    ? { ...selection, head: line }
-    : startSelection(path, side, line);
+  revs: SideRevs | null = null,
+): LineSelection => {
+  if (!selection || selection.side !== side || selection.path !== path) {
+    return startSelection(path, side, line, revs);
+  }
+  const { revs: own, ...rest } = selection;
+  const isSame = own !== undefined && own.left === revs?.left && own.right === revs.right;
+  return { ...rest, head: line, ...(isSame ? { revs: own } : {}) };
+};
 
 /** The selection normalized to an ascending line range. */
 export const selectionBounds = (

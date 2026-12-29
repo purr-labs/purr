@@ -33,3 +33,36 @@ export const rowsRead = (
   content === commitContent(side, revs);
 
 export const RowRevsContext = createContext<RowRevs | null>(null);
+
+/** What the line numbers of a file's rows count in: a version for each side. */
+export type SideRevs = Pick<RowRevs, "left" | "right">;
+
+const revsOfTable = (table: HTMLTableElement | null): SideRevs | null => {
+  const { revLeft, revRight } = table?.dataset ?? {};
+  return revLeft === undefined || revRight === undefined
+    ? null
+    : { left: revLeft, right: revRight };
+};
+
+/** The revs of the rows that `target`, a cell or something in one, is in now. */
+export const revsAt = (target: EventTarget | null): SideRevs | null =>
+  target instanceof Element ? revsOfTable(target.closest("table[data-path]")) : null;
+
+/**
+ * The revs of the row a panel shows for `line` ("SIDE:number") of `path` now; null when it shows
+ * none. For what is asked about the focused line, which is the one that has the focus on screen:
+ * after a push the store and the session are ahead of the rows.
+ */
+export const shownRevs = (panelId: string, path: string, line: string): SideRevs | null => {
+  const tables = document.querySelectorAll<HTMLTableElement>("[data-panel-id] table[data-path]");
+  for (const table of tables) {
+    // An excerpt inside a pane is of a view of its own.
+    const isShown =
+      table.dataset.path === path &&
+      table.closest("[data-diff-slice]") === null &&
+      table.closest<HTMLElement>("[data-panel-id]")?.dataset.panelId === panelId &&
+      table.querySelector(`[data-left-key="${line}"], [data-right-key="${line}"]`) !== null;
+    if (isShown) return revsOfTable(table);
+  }
+  return null;
+};

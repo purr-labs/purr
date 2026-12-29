@@ -247,6 +247,14 @@ export const prCommitRefsOf = async (session: Session): Promise<PrCommitRef[]> =
   return refs;
 };
 
+/** Whether `rev` is one `session` serves, by the rule the client's placement asks (@purr/scope). */
+export const isSessionRev = async (session: Session, rev: string): Promise<boolean> =>
+  isPrRev(
+    { base: session.base, head: session.head, commits: await prCommitRefsOf(session) },
+    rev,
+    knownScopeRevs(session),
+  );
+
 /**
  * The `rev` query param on GET .../blame and GET .../history: absent (or
  * `"head"`) defaults to the session's head; otherwise it must name a commit
@@ -260,16 +268,7 @@ export const prCommitRefsOf = async (session: Session): Promise<PrCommitRef[]> =
 export const requireKnownRev = async (session: Session, raw: string | null): Promise<string> => {
   if (raw === null || raw === "head") return session.head;
   if (raw === "base") return session.base;
-  // The same rule the client's placement asks of the session (@purr/scope).
-  if (
-    isPrRev(
-      { base: session.base, head: session.head, commits: await prCommitRefsOf(session) },
-      raw,
-      knownScopeRevs(session),
-    )
-  ) {
-    return raw;
-  }
+  if (await isSessionRev(session, raw)) return raw;
   throw new BadRequest("rev must be a commit of this pull request");
 };
 

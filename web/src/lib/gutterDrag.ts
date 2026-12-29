@@ -3,6 +3,7 @@ import type { Side } from "@purr/api-types";
 import { setRangeReviewed } from "../actions.ts";
 import { beginLineSelection, clearLineSelection, dragLineSelection, useUi } from "../store.ts";
 import { inSelection, selectionBounds } from "./lineSelection.ts";
+import { revsAt } from "./rowRevs.ts";
 
 export type GutterDragSource = "comment" | "mark";
 
@@ -39,6 +40,13 @@ export const asHtmlElement = (target: unknown): HTMLElement | null =>
   target instanceof HTMLElement ? target : null;
 
 export const isGutterDragging = (): boolean => isGutterDraggingState;
+
+/**
+ * Whether the gesture under way began in another file than `path`. That file's rows count its own
+ * lines, so moving over them leaves the selection as it is.
+ */
+export const isGutterDragElsewhere = (path: string): boolean =>
+  isGutterDraggingState && gutterDragPath !== null && gutterDragPath !== path;
 
 export const consumeGutterClickSuppression = (): boolean => {
   const suppressed = suppressNextClick;
@@ -279,10 +287,12 @@ export const onWindowPointerMove = (event: PointerEvent): void => {
           if (activeCanDragLine && !activeCanDragLine(lineNum)) {
             return;
           }
+          const over = target?.closest<HTMLElement>("table[data-path]")?.dataset.path;
+          if (over !== undefined && isGutterDragElsewhere(over)) return;
           const path = gutterDragPath ?? useUi.getState().path;
           if (path) {
             gutterDragHead = lineNum;
-            dragLineSelection(path, side, lineNum);
+            dragLineSelection(path, side, lineNum, revsAt(target));
           }
         }
       }
@@ -343,7 +353,7 @@ export const gutterGestureProps = (
       canDragLine,
       isolateSide,
     });
-    beginLineSelection(path, side, line, event.shiftKey, panelId);
+    beginLineSelection(path, side, line, event.shiftKey, panelId, revsAt(event.currentTarget));
   },
   onMouseDown: (event) => {
     if (event.button !== 0) return;
@@ -370,17 +380,16 @@ export const gutterGestureProps = (
       canDragLine,
       isolateSide,
     });
-    beginLineSelection(path, side, line, event.shiftKey, panelId);
+    beginLineSelection(path, side, line, event.shiftKey, panelId, revsAt(event.currentTarget));
   },
   onMouseEnter: (event) => {
     if (event.buttons === 1) {
       if (isGutterCaptureElement(event.currentTarget) || isGutterCaptureElement(event.target)) {
         return;
       }
-      if (isGutterDraggingState && gutterDragIsolateSide) {
-        if (gutterDragSide && side !== gutterDragSide) return;
-        if (gutterDragPath && path !== gutterDragPath) return;
-      }
+      if (isGutterDragElsewhere(path)) return;
+      const isSideKept = isGutterDraggingState && gutterDragIsolateSide && gutterDragSide !== null;
+      if (isSideKept && side !== gutterDragSide) return;
       if (canDragLine && !canDragLine(line)) return;
       if (!isGutterDraggingState)
         startGutterDrag(source, intent, null, asHtmlElement(event.currentTarget), {
@@ -392,7 +401,7 @@ export const gutterGestureProps = (
           isolateSide,
         });
       markGutterDragMoved();
-      dragLineSelection(path, side, line);
+      dragLineSelection(path, side, line, revsAt(event.currentTarget));
     }
   },
 });

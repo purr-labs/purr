@@ -464,6 +464,7 @@ export const CHANGE_ROUTES = {
   // identity and binding it acts in, or is refused (`admitConversation`).
   "GET ai/conversations": { scopedRead: true },
   "POST ai/conversations": { scopedRead: true },
+  "POST ai/places": { scopedRead: true },
   "GET ai/conversations/:id": { match: matching(AI_TAIL), scopedRead: true },
   "DELETE ai/conversations/:id": { match: matching(AI_TAIL), scopedRead: true },
   "POST ai/conversations/:id/turns": { match: matching(AI_TURNS_TAIL), scopedRead: true },

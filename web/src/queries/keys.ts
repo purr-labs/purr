@@ -4,6 +4,7 @@ import { getAccountRevision, revisionOfPr } from "../api.ts";
 
 import type {
   ArtifactSearchBody,
+  AiPlacesBody,
   AiProviderId,
   DependencyChangeItem,
   LineHistoryStart,
@@ -1744,6 +1745,13 @@ export const aiConversationKey = (ref: PrLocated, incarnation: string | null, id
   accountKey([...aiPrefix(ref, incarnation), "conversation", id] as const);
 export const aiTurnKey = (ref: PrLocated, incarnation: string | null, id: string, turn: string) =>
   accountKey([...aiPrefix(ref, incarnation), "conversation", id, "turn", turn] as const);
+/** Where lines of other versions are in snapshot `snapshotId`: `asked` is the whole request. */
+export const aiPlacesKey = (
+  ref: PrLocated,
+  incarnation: string | null,
+  snapshotId: string,
+  asked: AiPlacesBody,
+) => accountKey([...aiPrefix(ref, incarnation), "places", snapshotId, asked] as const);
 export const aiStartKey = (ref: PrLocated, incarnation: string | null) =>
   accountKey([...aiPrefix(ref, incarnation), "start"] as const);
 

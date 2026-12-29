@@ -1,10 +1,12 @@
 // An AI feature: what it is asked about, what the model is told, which tools it gets, and the
 // types of the data it answers with. One definition is all the server needs: conversations,
 // providers, routes and streams know no feature by name.
+import type { AiAskedPlace } from "@purr/api-types";
 import { z } from "zod";
 
 import { BadRequest } from "../../scope.ts";
 import { placeProblem, type CodePlace } from "../places.ts";
+import { changeTools } from "../tools/change.ts";
 import { repoTools, type RepoSides } from "../tools/repo.ts";
 import { answered, defineTool, refused, type Tool } from "../tools/tool.ts";
 
@@ -12,13 +14,33 @@ import { answered, defineTool, refused, type Tool } from "../tools/tool.ts";
 export interface FeatureContext {
   repo: RepoSides;
   title: string;
+  description: string;
+  /**
+   * Places that may be of other versions, as they are in `repo`: refused when a line of one is not
+   * there as it was, so that nothing is ever asked about other lines than the reader saw.
+   */
+  follow: (places: readonly AiAskedPlace[]) => Promise<AiAskedPlace[]>;
+  /** Aborts once nothing will be asked any more. */
+  signal: AbortSignal;
 }
 
-/** What a conversation is opened with. */
-export interface FeatureOpening {
-  instructions: string;
-  /** The first turn's question. */
+/** A question asked after the first, which brings more of the change to talk about. */
+export interface FollowUp<Subject = unknown> {
+  /** What the model is asked: the question, and what it needs of what it is about. */
   prompt: string;
+  /** The subject as it is kept. */
+  subject: Subject;
+}
+
+type FollowUpContext = Pick<FeatureContext, "repo" | "follow" | "signal">;
+
+/** What a conversation is opened with. */
+export interface FeatureOpening<Subject = unknown> {
+  instructions: string;
+  /** What the model is asked first. */
+  prompt: string;
+  /** The subject as it is kept, where that says more than the request did. */
+  subject?: Subject;
   /** Tools beside those that read the repository. */
   tools?: readonly Tool[];
 }
@@ -57,14 +79,30 @@ export interface Feature {
   /** Checks what a request says the conversation is about; a `BadRequest` when it is wrong. */
   read(subject: unknown): {
     subject: unknown;
-    begin: (context: FeatureContext) => FeatureOpening | Promise<FeatureOpening>;
+    /** `question`: the reader's own, when they asked one. */
+    begin: (
+      context: FeatureContext,
+      question: string | null,
+    ) => FeatureOpening | Promise<FeatureOpening>;
+    /** A `BadRequest` when a question after the first cannot bring a subject. */
+    followUp: (context: FollowUpContext, question: string) => FollowUp | Promise<FollowUp>;
   };
 }
 
 export const defineFeature = <Subject>(definition: {
   id: string;
   subject: z.ZodType<Subject>;
-  begin: (context: FeatureContext, subject: Subject) => FeatureOpening | Promise<FeatureOpening>;
+  begin: (
+    context: FeatureContext,
+    subject: Subject,
+    question: string | null,
+  ) => FeatureOpening<Subject> | Promise<FeatureOpening<Subject>>;
+  /** Without it, only the first question has a subject. */
+  followUp?: (
+    context: FollowUpContext,
+    subject: Subject,
+    question: string,
+  ) => FollowUp<Subject> | Promise<FollowUp<Subject>>;
   results?: readonly ResultType[];
   limits?: Partial<ConversationLimits>;
   unwatched: Feature["unwatched"];
@@ -78,7 +116,13 @@ export const defineFeature = <Subject>(definition: {
     if (!parsed.success) throw new BadRequest(`subject: ${z.prettifyError(parsed.error)}`);
     return {
       subject: parsed.data,
-      begin: (context) => definition.begin(context, parsed.data),
+      begin: (context, question) => definition.begin(context, parsed.data, question),
+      followUp: (context, question) => {
+        if (definition.followUp === undefined) {
+          throw new BadRequest("subject: only the first question has one here.");
+        }
+        return definition.followUp(context, parsed.data, question);
+      },
     };
   },
 });
@@ -112,12 +156,12 @@ export const defineResult = <Data>(definition: {
   }),
 });
 
-/** Every tool a conversation of `feature` has: the repository's, its own, one for each result. */
+/** Every tool a conversation of `feature` has: those that read the repository and the change, its own, one for each result. */
 export const toolsOf = (
   feature: Feature,
   repo: RepoSides,
   own: readonly Tool[],
 ): { tool: Tool; result: ResultType | null }[] => [
-  ...[...repoTools(repo), ...own].map((tool) => ({ tool, result: null })),
+  ...[...repoTools(repo), ...changeTools(repo), ...own].map((tool) => ({ tool, result: null })),
   ...feature.results.map((result) => ({ tool: result.tool(repo), result })),
 ];

@@ -542,7 +542,7 @@ choose **Explain** above a hunk. The answer appears in the Inspector's Explain
 tab. The model reads the rest of the repository as it needs to, at the versions
 under review. Places it names in the code become links into the diff or the
 file, where purr finds them. You can ask follow-up questions, and stop an answer
-at any time. An answer nobody is looking at stops by itself after a minute.
+at any time. An answer goes on while you look at something else.
 
 It is off until you set it up in Settings → AI, with one of:
 

@@ -50,6 +50,21 @@ describe("line selection state machine", () => {
     });
   });
 
+  it("keeps the versions its lines are numbered in, for as long as all of them are of those", () => {
+    const old = { left: "base", right: "old" };
+    const started = startSelection("a.ts", "RIGHT", 5, old);
+    expect(started.revs).toEqual(old);
+    expect(extendSelection(started, "a.ts", "RIGHT", 9, { ...old }).revs).toEqual(old);
+    // Rows of another version, or of who knows which: together they are no lines of either.
+    for (const revs of [{ ...old, right: "new" }, { ...old, left: "new" }, null]) {
+      const mixed = extendSelection(started, "a.ts", "RIGHT", 9, revs);
+      expect(mixed).toEqual({ path: "a.ts", side: "RIGHT", anchor: 5, head: 9 });
+      expect(extendSelection(mixed, "a.ts", "RIGHT", 7, old).revs).toBeUndefined();
+    }
+    const elsewhere = extendSelection(started, "b.ts", "RIGHT", 9, { left: "a", right: "b" });
+    expect(elsewhere.revs).toEqual({ left: "a", right: "b" });
+  });
+
   it("inSelection matches only lines inside the range on the same side AND file", () => {
     const selection = extendSelection(startSelection("a.ts", "RIGHT", 8), "a.ts", "RIGHT", 4);
     expect(inSelection(selection, "a.ts", "RIGHT", 4)).toBe(true);

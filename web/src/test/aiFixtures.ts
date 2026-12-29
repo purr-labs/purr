@@ -77,8 +77,8 @@ export const BY_CLAUDE: AiAnsweredBy = {
 
 export const makeConversation = (over: Partial<AiConversation> = {}): AiConversation => ({
   id: "c1",
-  feature: "explain",
-  subject: { path: "src/widget.ts", side: "RIGHT", from: 3, to: 5 },
+  feature: "ask",
+  subject: { places: [{ path: "src/widget.ts", right: { from: 3, to: 5 } }] },
   answeredBy: BY_CLAUDE,
   over: null,
   snapshotId: "s",
@@ -94,7 +94,13 @@ export interface Asked {
   method: string;
   /** Under the change's `ai/`, or `/api/ai/`, with its query. */
   path: string;
-  body: { start?: string; text?: string; subject?: unknown; [field: string]: unknown };
+  body: {
+    start?: string;
+    text?: string;
+    question?: string;
+    subject?: unknown;
+    [field: string]: unknown;
+  };
 }
 
 export interface FakeAiServer {
@@ -155,7 +161,7 @@ export const fakeAiServer = (): FakeAiServer => {
     },
   };
 
-  const startTurn = (question: string | null): Response => {
+  const startTurn = (question: string | null, subject: unknown): Response => {
     const { conversation } = server;
     if (conversation === null) throw new Error("no conversation");
     const id = `t${String(conversation.turns.length + 1)}`;
@@ -163,7 +169,7 @@ export const fakeAiServer = (): FakeAiServer => {
       ...conversation,
       turns: [
         ...conversation.turns,
-        { id, question, answeredBy: BY_CLAUDE, state: "running", records: [], lastSeq: 0 },
+        { id, question, subject, answeredBy: BY_CLAUDE, state: "running", records: [], lastSeq: 0 },
       ],
     };
     return json({ conversation: conversation.id, turn: id });
@@ -178,13 +184,13 @@ export const fakeAiServer = (): FakeAiServer => {
     if (route === "test") return json({ ok: true });
     if (route === "conversations" && method === "POST") {
       server.conversation = makeConversation({ subject: body.subject });
-      return startTurn(null);
+      return startTurn(body.question ?? null, body.subject);
     }
     if (route === "conversations") {
       return json({ conversations: conversation === null ? [] : [conversation] });
     }
     if (conversation === null) return json({ error: "gone", code: "ai-conversation-gone" }, 404);
-    if (route.endsWith("/turns")) return startTurn(body.text ?? null);
+    if (route.endsWith("/turns")) return startTurn(body.text ?? null, null);
     if (route.endsWith("/stop")) {
       conversation.turns.at(-1)!.state = "stopping";
       return json({});
