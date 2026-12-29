@@ -277,6 +277,7 @@ void test("highlightSides: resolved cache caches blob and generated flag; git ru
       return { [paths[0]!]: c1.blob };
     },
     generatedAttrs: async () => ({}),
+    blobContents: () => Promise.resolve(new Map()),
     blobContent: async () => "const x = 1;\n",
   };
 

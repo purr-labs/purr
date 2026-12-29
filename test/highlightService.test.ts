@@ -1640,3 +1640,38 @@ void test("priority promotion & dedup: a foreground request for an already-queue
     ],
   );
 });
+
+void test("priority: a foreground highlight goes ahead of foreground outlines already queued", async (t) => {
+  const harness = fakeWorkerHarness();
+  harness.hold();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-highlight-over-outlines-"),
+    poolSize: 1,
+    createWorker: harness.createWorker,
+  });
+  t.after(() => service.stop());
+  const queued = async (
+    start: (load: () => Promise<string>) => Promise<unknown>,
+    source: string,
+  ) => {
+    const loaded = Promise.withResolvers<void>();
+    start(() => {
+      queueMicrotask(() => loaded.resolve());
+      return Promise.resolve(source);
+    }).catch(() => undefined);
+    await loaded.promise;
+    await new Promise((r) => setImmediate(r));
+  };
+  await queued((load) => service.highlight("running", "typescript", load), "running");
+  await queued((load) => service.outline("o1", "typescript", load, "foreground"), "outline 1");
+  await queued((load) => service.outline("o2", "typescript", load, "foreground"), "outline 2");
+  await queued((load) => service.highlight("shown", "typescript", load), "shown");
+
+  harness.step();
+  harness.step();
+  harness.step();
+  assert.deepEqual(
+    harness.dispatched.map((job) => job.text),
+    ["running", "shown", "outline 1", "outline 2"],
+  );
+});

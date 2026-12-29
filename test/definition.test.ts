@@ -430,11 +430,11 @@ void test("findDefinitions combines same-file, ranked cross-file, prStatus, and 
   assert.equal(result.complete, false, "47 other files exceeds MAX_DEFINITION_FILES (40)");
   assert.equal(result.filesCapped, true);
 
-  // 1 foreground call for current file + MAX_DEFINITION_FILES (40) background calls
-  const bgCalls = outlineCalls.filter((c) => c.priority === "background");
-  assert.equal(bgCalls.length, MAX_DEFINITION_FILES);
+  // The current file + MAX_DEFINITION_FILES (40) others, all in the foreground:
+  // background outlines wait for the pool to be idle, and the reader is waiting.
+  assert.equal(outlineCalls.length, 1 + MAX_DEFINITION_FILES);
   assert.equal(outlineCalls[0]?.path, "src/review/scheduler.ts");
-  assert.equal(outlineCalls[0]?.priority, "foreground");
+  assert.deepEqual([...new Set(outlineCalls.map((c) => c.priority))], ["foreground"]);
 
   // Order (duplicate `report` is unresolved -> name fallback):
   // 1. Same-file candidate (`src/review/scheduler.ts:4`, added in PR)
@@ -4128,4 +4128,66 @@ void test("desktop/src/menu.rs reserves F12 for the webview, documents F12 in he
   assert.match(menuRs, /\/\/.*F12 \(definition peek\)/);
   assert.match(menuRs, /const RESERVED:[\s\S]*?"F12"/);
   assert.equal(/accelerator:\s*Some\("F12"\)/.test(menuRs), false);
+});
+
+void test("a name lookup asks for its candidate files' outlines together, and one that cannot be read costs only itself", async () => {
+  const together: { paths: readonly string[]; priority: string }[] = [];
+  const res = await findDefinitions(
+    { commit: "c", path: "src/b.ts", line: 1, column: 0 },
+    {
+      fileText: () => Promise.resolve("helper();\n"),
+      outlineFor: (_c, p) => {
+        assert.equal(p, "src/b.ts", "only the current file is asked for alone");
+        return Promise.resolve(makeOutline([]));
+      },
+      outlinesFor: (_c, paths, priority) => {
+        together.push({ paths, priority });
+        return Promise.resolve(
+          paths.map((p): PromiseSettledResult<ServerBlobOutline | null> =>
+            p === "src/down.ts"
+              ? { status: "rejected", reason: new OutlineUnavailableError("crash") }
+              : {
+                  status: "fulfilled",
+                  value: makeOutline([makeSymbol("function", "helper", 4, 6)]),
+                },
+          ),
+        );
+      },
+      grepFiles: () => Promise.resolve(["src/h.ts", "src/down.ts", "src/i.ts"]),
+      scopeDiffFiles: () => Promise.resolve([]),
+    },
+  );
+
+  assert.deepEqual(together, [
+    { paths: ["src/h.ts", "src/down.ts", "src/i.ts"], priority: "foreground" },
+  ]);
+  assert.deepEqual(
+    res.candidates.map((c) => c.path),
+    ["src/h.ts", "src/i.ts"],
+  );
+  assert.equal(res.transient, true);
+});
+
+void test("a lookup its reader gave up on parses no candidate files", async () => {
+  const gone = new AbortController();
+  const asked: string[] = [];
+  await assert.rejects(
+    findDefinitions(
+      { commit: "c", path: "src/b.ts", line: 1, column: 0, signal: gone.signal },
+      {
+        fileText: () => Promise.resolve("helper();\n"),
+        outlineFor: (_c, p) => {
+          asked.push(p);
+          return Promise.resolve(makeOutline([]));
+        },
+        grepFiles: () => {
+          gone.abort();
+          return Promise.reject(new Error("git grep was killed"));
+        },
+        scopeDiffFiles: () => Promise.resolve([]),
+      },
+    ),
+    { name: "AbortError" },
+  );
+  assert.deepEqual(asked, ["src/b.ts"]);
 });

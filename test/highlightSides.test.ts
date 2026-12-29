@@ -27,6 +27,7 @@ const fakeGit = (
     blobsAt: [] as string[][],
     generatedAttrs: 0,
     blobContent: [] as string[],
+    blobContents: [] as string[][],
   };
   const deps: HighlightSidesDeps = {
     resolveRev: (rev) => {
@@ -46,6 +47,10 @@ const fakeGit = (
     blobContent: (oid) => {
       calls.blobContent.push(oid);
       return Promise.resolve(contents[oid] ?? "");
+    },
+    blobContents: (oids) => {
+      calls.blobContents.push([...oids]);
+      return Promise.resolve(new Map(oids.map((oid) => [oid, contents[oid] ?? ""])));
     },
   };
   return { deps, calls };
@@ -234,6 +239,7 @@ void test("non-OID revision expressions resolve afresh when refs move or disappe
     blobsAt: async (rev, paths) =>
       Object.fromEntries(paths.map((p) => [p, rev === oidA ? "blob-a" : "blob-b"])),
     generatedAttrs: async () => ({}),
+    blobContents: () => Promise.resolve(new Map()),
     blobContent: async (oid) => `export const v = "${oid}";`,
   };
   const sides = createHighlightSides(fakeService(), deps, { scope: createDisposerScope() });
@@ -389,6 +395,7 @@ void test("concurrent highlight requests for the same uncached side share a sing
       await sideGate.promise;
       return {};
     },
+    blobContents: () => Promise.resolve(new Map()),
     blobContent: async () => {
       calls.blobContent++;
       return "const shared = 1;";
@@ -437,6 +444,7 @@ void test("cross-repository isolation: same full oid and path in two dirs never 
       calls.generatedAttrs.push(`${dir}:${rev}:${paths.join(",")}`);
       return Promise.resolve({});
     },
+    blobContents: () => Promise.resolve(new Map()),
     blobContent: (oid, dir) => {
       calls.blobContent.push(`${dir}:${oid}`);
       return Promise.resolve(oid === "oid-in-a" ? "const a = 1;" : "const b = 2;");
@@ -486,6 +494,7 @@ void test("failed revision resolution is not cached and retries on subsequent ca
     },
     blobsAt: async (_rev, paths) => Object.fromEntries(paths.map((p) => [p, `oid-${p}`])),
     generatedAttrs: async () => ({}),
+    blobContents: () => Promise.resolve(new Map()),
     blobContent: async (oid) => `const x = "${oid}";`,
   };
   const sides = createHighlightSides(fakeService(), deps, { scope: createDisposerScope() });
@@ -522,6 +531,7 @@ void test("failed blobsAt resolution shares the failing flight, clears in-flight
       return Object.fromEntries(paths.map((p) => [p, `oid-${p}`]));
     },
     generatedAttrs: async () => ({}),
+    blobContents: () => Promise.resolve(new Map()),
     blobContent: async (oid) => `const x = "${oid}";`,
   };
   const sides = createHighlightSides(fakeService(), deps, { scope: createDisposerScope() });
@@ -561,6 +571,7 @@ void test("failed generatedAttrs resolution clears in-flight state and succeeds 
       }
       return {};
     },
+    blobContents: () => Promise.resolve(new Map()),
     blobContent: async (oid) => `const x = "${oid}";`,
   };
   const sides = createHighlightSides(fakeService(), deps, { scope: createDisposerScope() });
@@ -715,4 +726,54 @@ void test("real git: seeded rememberSpan + rememberDiffs matches unseeded resolu
   // Renamed generated file (dist/bundle.min.js -> src/bundle.js): generated at amendedHeadOid, highlighted at commit3Oid.
   assert.equal(seededOut[8]?.lines, null);
   assert.ok(Array.isArray(seededOut[9]?.lines));
+});
+
+/** An outliner that reads each blob once, like the service on a cache miss. */
+const fakeOutliner = (held: readonly string[] = []) => ({
+  ...fakeService(),
+  holdsOutline: (blob: string) => held.includes(blob),
+  outline: async (blob: string, language: string, load: () => Promise<string | null>) => {
+    if (held.includes(blob)) return { blob, language, symbols: [] };
+    const text = await load();
+    return text === null ? null : { blob, language, symbols: [] };
+  },
+});
+
+void test("many sides' outlines read their blobs together, leaving out those already outlined", async () => {
+  const { deps, calls } = fakeGit(
+    { "c1:a.ts": "oid-a", "c1:b.ts": "oid-b", "c1:held.ts": "oid-held", "c1:bin.ts": "oid-bin" },
+    { "oid-a": "a", "oid-b": "b", "oid-bin": "x\0y" },
+  );
+  const sides = createHighlightSides(fakeOutliner(["oid-held"]), deps, {
+    scope: createDisposerScope(),
+  });
+  const settled = await sides.outlineEach(
+    "/repo",
+    ["a.ts", "held.ts", "b.ts", "bin.ts", "gone.ts"].map((path) => ({ rev: "c1", path })),
+  );
+  assert.deepEqual(
+    settled.map((s) => (s.status === "fulfilled" ? (s.value?.blob ?? null) : "rejected")),
+    ["oid-a", "oid-held", "oid-b", null, null],
+  );
+  assert.equal(calls.blobsAt.length, 1);
+  assert.equal(calls.generatedAttrs, 1);
+  assert.deepEqual(calls.blobContents, [["oid-a", "oid-b", "oid-bin"]]);
+  assert.deepEqual(calls.blobContent, []);
+});
+
+void test("when blobs cannot be read together each is read alone, and only the unreadable one fails", async () => {
+  const { deps } = fakeGit({ "c1:a.ts": "oid-a", "c1:lost.ts": "oid-lost" }, { "oid-a": "a" });
+  deps.blobContents = () => Promise.reject(new Error("git cat-file: no blob oid-lost"));
+  const alone = deps.blobContent;
+  deps.blobContent = (oid) =>
+    oid === "oid-lost" ? Promise.reject(new Error("missing")) : alone(oid);
+  const sides = createHighlightSides(fakeOutliner(), deps, { scope: createDisposerScope() });
+  const settled = await sides.outlineEach("/repo", [
+    { rev: "c1", path: "a.ts" },
+    { rev: "c1", path: "lost.ts" },
+  ]);
+  assert.deepEqual(
+    settled.map((s) => s.status),
+    ["fulfilled", "rejected"],
+  );
 });

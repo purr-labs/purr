@@ -995,6 +995,11 @@ export class HighlightService {
     return job;
   }
 
+  /** Whether `outline` would answer from memory, without reading the blob. */
+  holdsOutline(blob: string, language: string): boolean {
+    return this.outlineState.memory.has(outlineCacheKey(blob, language));
+  }
+
   /**
    * `blob`'s symbol outline as `language` (§1.3). Joins an in-flight highlight
    * job for the same blob when one is running; otherwise reads from the outline
@@ -1966,6 +1971,15 @@ export class HighlightService {
     );
   }
 
+  /**
+   * The next foreground job: outlines go last, since one lookup can queue
+   * dozens of them and colour or a resolve should not wait for them all.
+   */
+  private nextForegroundIndex(): number {
+    const urgent = this.queue.findIndex((q) => q.job.kind !== "outline");
+    return urgent !== -1 ? urgent : this.queue.findIndex((q) => !this.isAdoptingOutline(q));
+  }
+
   private incrementWaitingBackgroundSkips(): void {
     for (const waiting of this.backgroundQueue) {
       if (waiting.job.kind !== "highlight" && !this.isAdoptingOutline(waiting)) {
@@ -2009,7 +2023,7 @@ export class HighlightService {
           candidate = this.backgroundQueue.splice(dueBgIdx, 1)[0];
           fromBg = true;
         } else {
-          const fgReadyIdx = this.queue.findIndex((q) => !this.isAdoptingOutline(q));
+          const fgReadyIdx = this.nextForegroundIndex();
           if (fgReadyIdx !== -1) {
             candidate = this.queue.splice(fgReadyIdx, 1)[0];
             fromFg = true;

@@ -267,6 +267,19 @@ export const createChangeSymbols = ({
       return outline ?? null;
     };
 
+  const outlinesForIn =
+    (
+      dir: string,
+      change: SessionOnHost | undefined,
+    ): NonNullable<DefinitionLookupDeps["outlinesFor"]> =>
+    (commit, paths, priority) =>
+      highlightSides.outlineEach(
+        dir,
+        paths.map((path) => ({ rev: commit, path })),
+        priority,
+        knownHighlightRevs(change),
+      );
+
   /** The validated `path`, `line` and `column` a definition request names. */
   const definitionPositionOf = (url: URL): { path: string; line: number; column: number } => {
     const path = requireRepoPath(url.searchParams.get("path"));
@@ -585,7 +598,9 @@ export const createChangeSymbols = ({
         if (!blob || blob.tooLarge || blob.binary) return null;
         return blob.content;
       },
-      outlineFor: explicitOutlineFor ?? outlineForIn(dir, change),
+      ...(explicitOutlineFor
+        ? { outlineFor: explicitOutlineFor }
+        : { outlineFor: outlineForIn(dir, change), outlinesFor: outlinesForIn(dir, change) }),
       resolveFor: (commit, filePath, l, c, query) =>
         highlightSides.resolve(
           dir,

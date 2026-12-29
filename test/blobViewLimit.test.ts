@@ -17,7 +17,12 @@ import { writeStateFile } from "./helpers/stateFile.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import { fileBlobAt, MAX_BLOB_VIEW_BYTES, setGitLauncherForTests } from "../src/git.ts";
+import {
+  fileBlobAt,
+  MAX_BLOB_VIEW_BYTES,
+  setGitLauncherForTests,
+  viewableBlobContents,
+} from "../src/git.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { createHighlightSides } from "../src/highlightSides.ts";
 
@@ -334,6 +339,15 @@ void test("highlighting and outlines size a blob past MAX_BLOB_VIEW_BYTES and ne
   assert.equal(await sides.flow(dir, big, { mode: "slice", line: 1, column: 0 }), null);
   const runs: LineRun[] = [{ oldStart: 1, oldEnd: 1, newStart: 1, newEnd: 1 }];
   assert.deepEqual(await sides.formatting(dir, { rev: head, path: "small.ts" }, big, runs), []);
+  // Read together, the big one is still only sized and the other still read.
+  const smallOid = git(dir, "rev-parse", `${head}:small.ts`);
+  assert.deepEqual(
+    await viewableBlobContents([bigOid, smallOid], dir),
+    new Map([
+      [bigOid, null],
+      [smallOid, "export const a = 1;\n"],
+    ]),
+  );
   // A file exactly at the limit is still read, as the file view reads it.
   const [edge] = await sides.highlight(dir, [{ rev: head, path: "edge.ts" }]);
   assert.equal(edge?.lines?.join("\n").length, MAX_BLOB_VIEW_BYTES);
