@@ -15,7 +15,17 @@ export interface SecretStore {
   set(n: string, v: string): Promise<void>;
   /** Only inside `exclusive` while the keychain (vault) backs the host. */
   delete(n: string): Promise<void>;
-  exclusive<T>(fn: () => Promise<T>): Promise<T>;
+  /**
+   * Holds the vault's lock, one for all stored credentials, in this process and others. For
+   * reading and saving only: every sign-in and sign-out waits for it, so no network call runs
+   * inside. Not re-entrant.
+   */
+  exclusive<T>(run: () => Promise<T>): Promise<T>;
+  /**
+   * Excludes other refreshes of `key`, in this process and others, and nothing else: a refresh
+   * holds it during its network call. Taken before `exclusive`, never inside it. Not re-entrant.
+   */
+  refreshing<T>(key: string, run: () => Promise<T>): Promise<T>;
   allowAgain(): void;
   /**
    * Moves legacy per-identity keychain items named by `candidates` into the vault; once per

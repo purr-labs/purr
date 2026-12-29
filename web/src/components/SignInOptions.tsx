@@ -119,6 +119,19 @@ const linkClass = css({
   },
 });
 
+/**
+ * Why the named token variables, set where purr runs, are not used. The server names either
+ * Enterprise variables or github.com's, never both.
+ */
+const ignoredVariablesNote = (names: readonly string[]): string => {
+  if (!names.some((name) => name.includes("ENTERPRISE"))) {
+    return `purr uses ${names.join(" and ")} for github.com only.`;
+  }
+  return names.length === 1
+    ? `purr doesn't use ${names[0]}, because it doesn't say which server it is for.`
+    : `purr doesn't use ${names.join(" or ")}, because they don't say which server they are for.`;
+};
+
 export interface SignInOptionsProps {
   onSuccess?: () => void;
   variant?: "card" | "settings";
@@ -628,6 +641,10 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
           </HStack>
         </form>
       </section>
+
+      {auth?.ignoredTokenVariables && (
+        <div className={hintClass}>{ignoredVariablesNote(auth.ignoredTokenVariables)}</div>
+      )}
     </Stack>
   );
 };

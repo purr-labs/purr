@@ -95,9 +95,14 @@ const setup = async (
   } = {},
 ) => {
   const others = options.others ?? [hubot];
+  const saved = settingsWith(others, options.credentialAt);
+  const settings = { flicker: false };
   const gh = fakeGitHub(t, {
     others,
-    settings: settingsWith(others, options.credentialAt),
+    settings: {
+      ...saved,
+      get: () => (settings.flicker ? { mode: "auto" } : saved.get()),
+    },
   });
   await gh.account.ready;
   answerRoutingByDefault(gh);
@@ -141,6 +146,11 @@ const setup = async (
   return {
     gh,
     reach,
+    /**
+     * While `flicker` is set, the settings can't be read when a context is looked up, and can
+     * again when its account is asked whether to retire it: contexts are kept, and not live.
+     */
+    settings,
     /** Starts the controller (with `start: false`, the test starts it once its rules are set). */
     start,
     get controller() {
@@ -618,6 +628,98 @@ void test("refreshNow with allowBuild builds a non-live stored identity on expli
     ...fullRefresh("hubot"),
     ...fullRefresh("hubot"),
   ]);
+});
+
+void test("a context kept while the settings can't be read keeps its daily refresh", async (t) => {
+  for (const moment of ["timer", "refresh"] as const) {
+    const s = await setup(t, {
+      others: [hubot],
+      live: [hubot.userId],
+      timers: true,
+      start: false,
+      seed: (reach) => {
+        reach.setRefreshed("U_octocat", snapshot({ refreshedAt: iso(START) }), START);
+        if (moment === "timer") {
+          reach.setRefreshed(hubot.userId, snapshot({ refreshedAt: iso(START - HOUR) }), START);
+        }
+      },
+    });
+    const ctx = s.gh.identities.contextFor(hubot);
+    if (moment === "timer") {
+      s.start();
+      await settle();
+      // hubot's snapshot turns a day old.
+      s.settings.flicker = true;
+      s.advance(23 * HOUR);
+    } else {
+      const gate = s.gh.respondWhenGated("/user/repos", { status: 200, body: [] }, { as: "hubot" });
+      s.start();
+      await gate.reached();
+      s.settings.flicker = true;
+      gate.release();
+    }
+    await settle();
+    s.settings.flicker = false;
+    assert.equal(s.gh.identities.contextFor(hubot), ctx, `${moment}: the context is kept`);
+    const before = s.gh.requestsAs("hubot").length;
+
+    s.advance(DAY);
+    await settle();
+    assert.equal(s.gh.requestsAs("hubot").length, before + 3, `${moment}: refreshed a day later`);
+    assert.equal(s.reach.get(hubot.userId)?.refreshedAt, iso(s.now()), moment);
+    s.controller.dispose();
+    t.mock.timers.reset();
+  }
+});
+
+void test("a context found retired when its daily refresh comes due is not looked at again", async (t) => {
+  const s = await setup(t, {
+    others: [hubot, mona],
+    live: [hubot.userId],
+    timers: true,
+    seed: (reach) => {
+      reach.setRefreshed("U_octocat", snapshot({ refreshedAt: iso(START) }), START);
+      reach.setRefreshed(hubot.userId, snapshot({ refreshedAt: iso(START - HOUR) }), START);
+    },
+  });
+  const ids = s.gh.identities;
+  const ctx = ids.contextFor(hubot);
+  let looks = 0;
+  const isLive = ids.isLive.bind(ids);
+  ids.isLive = (c) => {
+    if (c === ctx) looks++;
+    return isLive(c);
+  };
+  // Removed by another process: nothing here noticed yet.
+  const { settings } = s.gh.account;
+  settings.set({
+    ...settings.get(),
+    identities: settings.get().identities?.filter((i) => i.userId !== hubot.userId),
+  });
+  s.advance(23 * HOUR);
+  await settle();
+  assert.equal(looks, 1, "its timer came due");
+  s.advance(2 * DAY);
+  await settle();
+  assert.equal(looks, 1, "a retired context has no timer");
+  assert.equal(s.gh.requestsAs("hubot").length, 0);
+
+  // Retired while its refresh runs: the refresh's end arms no timer either.
+  const monaCtx = ids.contextFor(mona);
+  const gate = s.gh.respondWhenGated("/user/teams", { status: 200, body: [] }, { as: "mona" });
+  await gate.reached();
+  await s.gh.account.removeIdentity(mona.userId);
+  ids.live(); // the sweep retires mona's context
+  gate.release();
+  await settle();
+  let monaLooks = 0;
+  ids.isLive = (c) => {
+    if (c === monaCtx) monaLooks++;
+    return isLive(c);
+  };
+  s.advance(2 * DAY);
+  await settle();
+  assert.equal(monaLooks, 0, "a context retired mid-refresh has no timer");
 });
 
 void test("retiring a context cancels its timer and its in-flight refresh", async (t) => {

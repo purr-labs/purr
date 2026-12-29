@@ -15,6 +15,7 @@ import {
   IdentityMismatchError,
   SignedOutError,
 } from "./account/account.ts";
+import { SettingsUnreadableError } from "./account/appCredential.ts";
 import { CredentialLockBusyError } from "./account/credentialLock.ts";
 import { DisposedError } from "./cache.ts";
 import { BindingGoneError } from "./scopedReadGuard.ts";
@@ -361,6 +362,9 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
       status: 503,
       message: "Another purr is updating your sign-in. Try again.",
     };
+  }
+  if (error instanceof SettingsUnreadableError) {
+    return { status: 503, message: error.message };
   }
   if (error instanceof GitHubNetworkError) {
     return { status: 503, message: error.message || "GitHub network error" };

@@ -153,6 +153,21 @@ export class RefreshTransientError extends GitHubNetworkError {
   }
 }
 
+/** The settings can't be read, so a refresh can't tell whether the user is still signed in. */
+export class SettingsUnreadableError extends Error {
+  constructor(message = "purr can't read its settings right now. Try again.") {
+    super(message);
+    this.name = "SettingsUnreadableError";
+  }
+}
+
+/**
+ * The stored sign-in a credential was built from, as the settings on disk have it now: the
+ * `same` one, `replaced` by another sign-in or source, or `gone`; `unknown` when they can't
+ * be read.
+ */
+export type EntryNow = "same" | "replaced" | "gone" | "unknown";
+
 export function signInCopy(reason: "expired" | "refused"): string {
   return reason === "expired"
     ? "Your GitHub sign-in expired. Sign in again."
@@ -172,10 +187,17 @@ export function createAppCredential(options: {
   timeoutMs?: number;
   retryMs?: number;
   saveRetryMs?: number;
-  isSignedOut?: () => boolean;
+  /** Reads the settings from disk; never throws. */
+  entryNow: () => EntryNow;
 }) {
   let pair: AppCredential | null = options.initial;
+  /** The refresh token last known to be in the vault; not `pair`'s when a save failed. */
   let baseline: string | null = options.initial.refreshToken ?? null;
+  /**
+   * The refresh tokens sent to GitHub since the vault last held `pair`: used up once GitHub
+   * answered with a new pair, so one of them in the vault is older than what is in memory.
+   */
+  let sentTokens: string[] = [];
   let isUnsaved = false;
   let lastSaveAttemptAt = 0;
   let lastRefreshFailure: { error: unknown; at: number } | null = null;
@@ -204,6 +226,14 @@ export function createAppCredential(options: {
   function unsaved(): boolean {
     return isUnsaved;
   }
+  /**
+   * This object has, or a refresh under way may give it, a pair that is nowhere else: dropping
+   * it could cost the user their sign-in. True from the start of a refresh, however it was
+   * started, until the pair is saved.
+   */
+  function mayHoldOnlyCopy(): boolean {
+    return isUnsaved || flight !== null;
+  }
   function expiresSoon(): boolean {
     return Boolean(
       pair?.refreshToken &&
@@ -226,157 +256,208 @@ export function createAppCredential(options: {
     if (!held) return true;
     return held.expiresAt !== undefined && options.now() >= held.expiresAt;
   }
+  /** Holds the pair the vault has, in place of this credential's own. */
+  function adopt(stored: AppCredential): void {
+    replacePair(stored);
+    vaultHolds(stored);
+  }
+
+  /** `held`, the current pair, is what the vault has. */
+  function vaultHolds(held: AppCredential): void {
+    baseline = held.refreshToken ?? null;
+    sentTokens = [];
+    isUnsaved = false;
+  }
+
+  /** Someone else put the vault's pair there: it is neither the one known there nor one sent. */
+  function isNewer(stored: AppCredential): boolean {
+    const token = stored.refreshToken;
+    return token !== baseline && (token === undefined || !sentTokens.includes(token));
+  }
+
+  /** Makes `next` the pair and saves it. A save that fails leaves it unsaved, and rejects. */
+  async function save(next: AppCredential): Promise<void> {
+    replacePair(next);
+    try {
+      await options.store.set(options.key, serializeCredential(next));
+    } catch (err) {
+      keepUnsaved(next);
+      throw err;
+    }
+    vaultHolds(next);
+  }
+
+  /** Holds `next` in memory only, for `retrySave` to save. */
+  function keepUnsaved(next: AppCredential): void {
+    replacePair(next);
+    isUnsaved = true;
+    lastSaveAttemptAt = options.now();
+  }
+
+  function forgetPair(): void {
+    pair = null;
+    isUnsaved = false;
+  }
+
+  const endedElsewhere = (entry: EntryNow): boolean => entry === "gone" || entry === "replaced";
+
   /**
-   * How a refresh ended: `refreshed` when GitHub answered this credential's own refresh of the
-   * pair it held, `adopted` when the pair now held came from storage (another process wrote
-   * it, and the pair's owner is not known from this credential alone).
+   * The first step of a refresh, holding the vault's lock: the pair to send, brought in line with
+   * the vault. `send` is null when the vault had a pair that needs no refresh; `fromStore` says
+   * the held pair came from the vault, so a refresh of it is not of this credential's own pair.
    */
-  async function refreshPair(): Promise<RefreshOutcome> {
-    return await options.store.exclusive(async (): Promise<RefreshOutcome> => {
-      // Set once a stored pair replaced the held one: a refresh of it is not of our own pair.
-      let fromStore = false;
-      if (!pair || !pair.refreshToken) throw new CredentialNeedsSignIn();
+  async function begin(): Promise<{ send: AppCredential | null; fromStore: boolean }> {
+    // Asked before the vault is read: a sign-out counts even when the vault can't be opened.
+    const entry = options.entryNow();
+    if (endedElsewhere(entry)) {
+      forgetPair();
+      throw new CredentialNeedsSignIn("elsewhere");
+    }
+    // Perhaps signed out: writing the pair, or using it, could undo that.
+    if (entry === "unknown") throw new SettingsUnreadableError();
+    if (!pair?.refreshToken) throw new CredentialNeedsSignIn();
 
-      let rawStored: string | null = null;
-      let storeRead = true;
-      try {
-        rawStored = await options.store.get(options.key);
-      } catch (err) {
-        // An unsaved pair exists only in memory. When the keychain won't open,
-        // refresh from memory rather than lose it; the save afterwards fails
-        // the same way, so the pair stays unsaved and Try again stays offered.
-        if (!isUnsaved || !(err instanceof SecretStoreError)) throw err;
-        storeRead = false;
-      }
-      const stored = rawStored !== null ? parseStoredCredential(rawStored) : null;
+    let raw: string | null;
+    try {
+      raw = await options.store.get(options.key);
+    } catch (err) {
+      // An unsaved pair exists only in memory. When the keychain won't open,
+      // refresh from memory rather than lose it; the save afterwards fails
+      // the same way, so the pair stays unsaved and Try again stays offered.
+      if (!isUnsaved || !(err instanceof SecretStoreError)) throw err;
+      return { send: pair, fromStore: false };
+    }
+    const stored = raw === null ? null : parseStoredCredential(raw);
+    if (stored !== null && isNewer(stored)) {
+      adopt(stored);
+      return { send: expiresSoon() ? stored : null, fromStore: true };
+    }
+    if (stored === null || isUnsaved) {
+      // Refused: the refresh goes on from memory.
+      await save(pair).catch(() => {});
+    }
+    return { send: pair, fromStore: false };
+  }
 
-      if (stored === null && options.isSignedOut?.()) {
-        pair = null;
-        isUnsaved = false;
-        throw new CredentialNeedsSignIn("elsewhere");
-      }
-      if (!storeRead) {
-        // Nothing to compare with or save: go straight to the refresh.
-      } else if (stored === null) {
-        try {
-          await options.store.set(options.key, serializeCredential(pair));
-          baseline = pair.refreshToken ?? null;
-          isUnsaved = false;
-        } catch {
-          isUnsaved = true;
-          lastSaveAttemptAt = options.now();
-        }
-      } else if (stored.refreshToken !== baseline) {
-        replacePair(stored);
-        baseline = stored.refreshToken ?? null;
-        isUnsaved = false;
-        fromStore = true;
-        if (!expiresSoon()) {
+  /** What `finish` acts on: a pair to save, or GitHub's refusal of the one sent. */
+  type Answer = { pair: AppCredential } | { refusal: CredentialNeedsSignIn };
+
+  /**
+   * The last step of a refresh, and the whole of a save tried again: acts on `answer` under the
+   * vault's lock, and is the only place that writes after a request or deletes. The settings are
+   * asked before the vault is read. Whatever can't be read or written leaves a new pair held in
+   * memory, unsaved, and deletes nothing. `force` lets a refused keychain be asked again.
+   * Resolves `adopted` when the vault had another process's pair, now held; rejects with
+   * `CredentialNeedsSignIn` when no pair is left.
+   */
+  async function finish(answer: Answer, force = false): Promise<"held" | "adopted"> {
+    const settled = await options.store
+      .exclusive(async (): Promise<"elsewhere" | "adopted" | "done" | null> => {
+        const entry = options.entryNow();
+        if (endedElsewhere(entry)) return "elsewhere";
+        if (entry === "unknown") return null;
+        if (force) options.store.allowAgain();
+        const raw = await options.store.get(options.key);
+        const stored = raw === null ? null : parseStoredCredential(raw);
+        if (stored !== null && isNewer(stored)) {
+          adopt(stored);
           return "adopted";
         }
-      } else if (isUnsaved) {
-        try {
-          await options.store.set(options.key, serializeCredential(pair));
-          baseline = pair.refreshToken ?? null;
-          isUnsaved = false;
-        } catch {
-          lastSaveAttemptAt = options.now();
+        if ("pair" in answer) {
+          await save(answer.pair);
+        } else if (stored !== null) {
+          // Best effort: the refused pair is of no use to anyone.
+          await options.store.delete(options.key).catch(() => {});
         }
-      }
+        return "done";
+      })
+      .catch(() => null);
+    if (settled === "adopted") return "adopted";
+    // Without the lock the settings were not asked yet, and a sign-out counts all the same.
+    if (settled === "elsewhere" || (settled === null && endedElsewhere(options.entryNow()))) {
+      forgetPair();
+      throw new CredentialNeedsSignIn("elsewhere");
+    }
+    if ("refusal" in answer) {
+      forgetPair();
+      throw answer.refusal;
+    }
+    if (settled === null) keepUnsaved(answer.pair);
+    return "held";
+  }
 
-      const old = pair;
-      if (!old?.refreshToken) throw new CredentialNeedsSignIn();
-      const clientId = old.clientId ?? options.clientId ?? PURR_OAUTH_CLIENT_ID;
-      if (!clientId.trim()) throw new Error("OAuth app client_id is not configured for refresh");
-      const url = getAccessTokenUrl(options.profile);
-      validateRefreshDestination(url, options.profile);
-      const timeoutMs = options.timeoutMs ?? TOKEN_ENDPOINT_TIMEOUT_MS;
-      const signal = AbortSignal.timeout(timeoutMs);
-      let res: Response;
-      try {
-        res = await options.fetch(url, {
-          method: "POST",
-          headers: {
-            Accept: "application/json",
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-          body: new URLSearchParams({
-            client_id: clientId,
-            grant_type: "refresh_token",
-            refresh_token: old.refreshToken,
-          }).toString(),
-          redirect: "manual",
-          signal,
-        });
-      } catch (err) {
-        throw new RefreshTransientError("OAuth token refresh failed", { cause: err });
-      }
-      if (signal.aborted) {
-        throw new RefreshTransientError("OAuth token refresh failed", { cause: signal.reason });
-      }
-      if (res.status >= 300 && res.status < 400)
-        throw new Error("Unexpected redirect from access token endpoint");
-      if (res.status >= 500 || res.status === 429) {
-        throw new RefreshTransientError("OAuth token refresh failed");
-      }
-      let json: unknown;
-      try {
-        json = await res.json();
-      } catch (err) {
-        throw new RefreshTransientError("OAuth token refresh failed", { cause: err });
-      }
-      if (signal.aborted) {
-        throw new RefreshTransientError("OAuth token refresh failed", { cause: signal.reason });
-      }
-      if (isErrorResponse(json)) {
-        const currentRaw = storeRead ? await options.store.get(options.key) : null;
-        const currentStored = currentRaw !== null ? parseStoredCredential(currentRaw) : null;
-        if (
-          currentStored !== null &&
-          currentStored.refreshToken !== old.refreshToken &&
-          currentStored.refreshToken !== baseline
-        ) {
-          replacePair(currentStored);
-          baseline = currentStored.refreshToken ?? null;
-          isUnsaved = false;
-          return "adopted";
-        }
-        pair = null;
-        isUnsaved = false;
-        if (
-          currentStored !== null &&
-          (currentStored.refreshToken === old.refreshToken ||
-            currentStored.refreshToken === baseline)
-        ) {
-          try {
-            await options.store.delete(options.key);
-          } catch {
-            // best effort deletion
-          }
-        }
-        throw new CredentialNeedsSignIn(
+  /** The request itself: GitHub's new pair or its refusal. Anything else rejects. */
+  async function requestPair(old: AppCredential): Promise<Answer> {
+    if (!old.refreshToken) throw new CredentialNeedsSignIn();
+    const clientId = old.clientId ?? options.clientId ?? PURR_OAUTH_CLIENT_ID;
+    if (!clientId.trim()) throw new Error("OAuth app client_id is not configured for refresh");
+    const url = getAccessTokenUrl(options.profile);
+    validateRefreshDestination(url, options.profile);
+    const timeoutMs = options.timeoutMs ?? TOKEN_ENDPOINT_TIMEOUT_MS;
+    const signal = AbortSignal.timeout(timeoutMs);
+    if (!sentTokens.includes(old.refreshToken)) sentTokens.push(old.refreshToken);
+    let res: Response;
+    try {
+      res = await options.fetch(url, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          client_id: clientId,
+          grant_type: "refresh_token",
+          refresh_token: old.refreshToken,
+        }).toString(),
+        redirect: "manual",
+        signal,
+      });
+    } catch (err) {
+      throw new RefreshTransientError("OAuth token refresh failed", { cause: err });
+    }
+    if (signal.aborted) {
+      throw new RefreshTransientError("OAuth token refresh failed", { cause: signal.reason });
+    }
+    if (res.status >= 300 && res.status < 400)
+      throw new Error("Unexpected redirect from access token endpoint");
+    if (res.status >= 500 || res.status === 429) {
+      throw new RefreshTransientError("OAuth token refresh failed");
+    }
+    // An answer that arrived whole counts even if the time limit passes meanwhile: the sent
+    // token is used up, so the pair in it is the only one left.
+    let json: unknown;
+    try {
+      json = await res.json();
+    } catch (err) {
+      throw new RefreshTransientError("OAuth token refresh failed", { cause: err });
+    }
+    if (isErrorResponse(json)) {
+      return {
+        refusal: new CredentialNeedsSignIn(
           // GitHub answers a used-up or unknown refresh token with
           // incorrect_client_credentials; a wrong client ID is a 404.
           json.error === "bad_refresh_token" || json.error === "incorrect_client_credentials"
             ? "expired"
             : "refused",
           sanitizeRefreshError(json.error),
-        );
-      }
-      if (!res.ok) throw new RefreshTransientError("OAuth token refresh failed");
-      if (!isRefreshResponse(json)) {
-        throw new RefreshTransientError("OAuth token refresh failed");
-      }
-      const expiresIn =
-        typeof json.expires_in === "number" && Number.isFinite(json.expires_in)
-          ? json.expires_in
-          : 28800;
-      const refreshExpiresIn =
-        typeof json.refresh_token_expires_in === "number" &&
-        Number.isFinite(json.refresh_token_expires_in)
-          ? json.refresh_token_expires_in
-          : undefined;
-      const next: AppCredential = {
+        ),
+      };
+    }
+    if (!res.ok) throw new RefreshTransientError("OAuth token refresh failed");
+    if (!isRefreshResponse(json)) {
+      throw new RefreshTransientError("OAuth token refresh failed");
+    }
+    const expiresIn =
+      typeof json.expires_in === "number" && Number.isFinite(json.expires_in)
+        ? json.expires_in
+        : 28800;
+    const refreshExpiresIn =
+      typeof json.refresh_token_expires_in === "number" &&
+      Number.isFinite(json.refresh_token_expires_in)
+        ? json.refresh_token_expires_in
+        : undefined;
+    return {
+      pair: {
         accessToken: json.access_token,
         refreshToken: json.refresh_token,
         expiresAt: options.now() + expiresIn * 1000,
@@ -384,24 +465,31 @@ export function createAppCredential(options: {
           ? { refreshTokenExpiresAt: options.now() + refreshExpiresIn * 1000 }
           : {}),
         clientId,
-      };
-      // Set pair = next before writing; a write failure keeps next in memory as unsaved.
-      replacePair(next);
-      try {
-        await options.store.set(options.key, serializeCredential(next));
-        baseline = next.refreshToken ?? null;
-        isUnsaved = false;
-      } catch {
-        isUnsaved = true;
-        lastSaveAttemptAt = options.now();
-      }
-      return fromStore ? "adopted" : "refreshed";
+      },
+    };
+  }
+
+  /**
+   * One refresh: `begin` and `finish` hold the vault's lock, the request between them does not,
+   * so a slow token endpoint holds up only other refreshes of this credential.
+   *
+   * Resolves `refreshed` when GitHub answered this credential's own refresh of the pair it held,
+   * `adopted` when the pair now held came from storage (another process wrote it, and the pair's
+   * owner is not known from this credential alone).
+   */
+  function refreshPair(): Promise<RefreshOutcome> {
+    return options.store.refreshing(options.key, async (): Promise<RefreshOutcome> => {
+      const { send, fromStore } = await options.store.exclusive(begin);
+      if (send === null) return "adopted";
+      const finished = await finish(await requestPair(send));
+      return fromStore || finished === "adopted" ? "adopted" : "refreshed";
     });
   }
   /**
-   * Saves an unsaved pair again, at most every `saveRetryMs`. `force` is Try again: it clears
-   * the store's refusal latch right before its own attempt, and never joins a background
-   * attempt that began before it (one that read under the refusal it retries).
+   * Saves an unsaved pair again, at most every `saveRetryMs`. It waits for a refresh under way,
+   * so it only ever saves the newest pair. `force` is Try again: it clears the store's refusal
+   * latch right before its own attempt, and never joins a background attempt that began before
+   * it (one that read under the refusal it retries).
    */
   async function retrySave(opts?: { force?: boolean }): Promise<void> {
     const force = opts?.force === true;
@@ -415,33 +503,10 @@ export function createAppCredential(options: {
     }
     saveFlightForced = force;
     saveFlight = options.store
-      .exclusive(async () => {
+      .refreshing(options.key, async () => {
         if (!isUnsaved || !pair) return;
         if (!force && options.now() - lastSaveAttemptAt < saveRetryMs) return;
-        // A Try again clears the refusal latch itself, holding the lock, right before its own
-        // keychain access: an attempt that never gets this far leaves the refusal latched.
-        if (force) options.store.allowAgain();
-        let rawStored: string | null = null;
-        try {
-          rawStored = await options.store.get(options.key);
-        } catch {
-          rawStored = null;
-        }
-        const stored = rawStored !== null ? parseStoredCredential(rawStored) : null;
-        if (stored !== null && stored.refreshToken !== baseline) {
-          replacePair(stored);
-          baseline = stored.refreshToken ?? null;
-          isUnsaved = false;
-          return;
-        }
-        lastSaveAttemptAt = options.now();
-        try {
-          await options.store.set(options.key, serializeCredential(pair));
-          baseline = pair.refreshToken ?? null;
-          isUnsaved = false;
-        } catch {
-          // Remain unsaved; next attempt after saveRetryMs.
-        }
+        await finish({ pair }, force);
       })
       .catch(() => {
         lastSaveAttemptAt = options.now();
@@ -482,6 +547,7 @@ export function createAppCredential(options: {
     tokenExpired,
     refresh,
     unsaved,
+    mayHoldOnlyCopy,
     retrySave,
   };
 }

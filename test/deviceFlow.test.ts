@@ -10,6 +10,7 @@ import { createDeviceFlow } from "../src/account/deviceFlow.ts";
 import { PURR_OAUTH_SCOPES, isAppAvailable } from "../src/account/oauthApp.ts";
 import { createAccount, type Lease, type Principal } from "../src/account/account.ts";
 import { fingerprint, type FingerprintStore } from "../src/account/fingerprints.ts";
+import { inProcessRefreshing } from "../src/account/credentialLock.ts";
 import { SecretStoreError, type SecretStore } from "../src/account/secrets.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { BadRequest } from "../src/scope.ts";
@@ -1154,6 +1155,7 @@ void test("deviceFlow M1: activate failure other than AccountChangedError marks 
   const failingSecrets: SecretStore = {
     kind: "keychain",
     allowAgain(): void {},
+    refreshing: inProcessRefreshing(),
     async get() {
       return null;
     },
@@ -1819,6 +1821,7 @@ void test("deviceFlow: gh token appearing while signed out discards pending devi
   const secretStore: SecretStore = {
     kind: "file",
     allowAgain(): void {},
+    refreshing: inProcessRefreshing(),
     get: async (k) => storedSecrets.get(k) ?? null,
     set: async (k, v) => {
       storedSecrets.set(k, v);
@@ -1951,6 +1954,7 @@ void test("deviceFlow: cancel during viewer validation leaves account not signed
       return {
         kind: "file" as const,
         allowAgain() {},
+        refreshing: inProcessRefreshing(),
         get: async () => null,
         set: async (key: string) => {
           storedSecrets.push(key);
@@ -2026,6 +2030,7 @@ void test("deviceFlow: start() superseding during validation causes old flow to 
       return {
         kind: "file" as const,
         allowAgain() {},
+        refreshing: inProcessRefreshing(),
         get: async () => null,
         set: async (key: string) => {
           storedSecrets.push(key);
@@ -2216,6 +2221,7 @@ void test("deviceFlow: cancel during secret persistence leaves account not signe
       return {
         kind: "keychain" as const,
         allowAgain() {},
+        refreshing: inProcessRefreshing(),
         get: async (k: string) => secretsMap.get(k) ?? null,
         set: async (k: string, v: string) => {
           entered.resolve();
@@ -2294,6 +2300,7 @@ void test("deviceFlow: start() superseding during secret persistence leaves old 
       return {
         kind: "keychain" as const,
         allowAgain() {},
+        refreshing: inProcessRefreshing(),
         get: async (k: string) => secretsMap.get(k) ?? null,
         set: async (k: string, v: string) => {
           if (v === "token_flow1") {

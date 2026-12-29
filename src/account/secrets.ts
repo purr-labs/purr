@@ -15,7 +15,9 @@
 // secret service is unavailable at key creation, happens under the lock after
 // re-checking that neither file exists, so two stores for one host never split
 // it. `exclusive` takes one lock, `credentials.lock`, for both backings; while
-// the vault backs the host, `set` and `delete` run only inside it.
+// the vault backs the host, `set` and `delete` run only inside it. A token
+// refresh holds a lock file of its own credential instead (`refreshing`) while
+// it waits for GitHub, so it holds up nobody else.
 //
 // `vaultStore.ts` holds the rest: the transaction rule, the keychain calls
 // that may still run under the lock, the boot migration of older per-identity
@@ -228,6 +230,9 @@ export const createSecretStore = (deps: {
     },
     exclusive<T>(fn: () => Promise<T>): Promise<T> {
       return vault.exclusive(fn);
+    },
+    refreshing<T>(key: string, run: () => Promise<T>): Promise<T> {
+      return vault.refreshing(key, run);
     },
     async migrateLegacy(candidates: () => readonly string[]): Promise<void> {
       if (follow() === "file") return;

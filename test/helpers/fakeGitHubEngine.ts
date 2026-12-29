@@ -304,6 +304,7 @@ const countingSecretStore = (inner: SecretStore, counts: Map<string, number>): S
   set: (name, value) => inner.set(name, value),
   delete: (name) => inner.delete(name),
   exclusive: (fn) => inner.exclusive(fn),
+  refreshing: (key, run) => inner.refreshing(key, run),
 });
 
 /** gh-backed fake account. gh holds one token per account name; reads pinned with `--user` see that account's. */

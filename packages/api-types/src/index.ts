@@ -3224,6 +3224,12 @@ export interface AuthPayload {
    * the single-identity payload is unchanged.
    */
   anyCanAct?: boolean;
+  /**
+   * The names (never the values) of the token variables set in the server's environment that
+   * `gh` would have used for this host and the server does not: github.com's two or the
+   * Enterprise two, never both. Present only while signed out, and only if there is one.
+   */
+  ignoredTokenVariables?: string[];
 }
 
 /**

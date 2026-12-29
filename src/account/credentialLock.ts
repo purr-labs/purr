@@ -9,8 +9,8 @@ import {
   unlink,
   type FileHandle,
 } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
-import { dirname } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 
 export const LOCK_WAIT_MS = 20_000;
 export const LOCK_ORPHAN_MS = 600_000;
@@ -305,6 +305,31 @@ export const acquireFileLockHandle = async (
     await sleep(LOCK_POLL_MS);
     sleptMs += LOCK_POLL_MS;
   }
+};
+
+/** The lock file for refreshes of the credential named `key`, beside the vault's `vaultLockPath`. */
+export const refreshLockPath = (vaultLockPath: string, key: string): string => {
+  const name = createHash("sha256").update(key).digest("hex").slice(0, 32);
+  return join(dirname(vaultLockPath), `refresh-${name}.lock`);
+};
+
+/**
+ * `SecretStore.refreshing` for a store that lives in this process's memory: calls for one key
+ * run one at a time, calls for different keys don't wait for each other.
+ */
+export const inProcessRefreshing = (): (<T>(key: string, run: () => Promise<T>) => Promise<T>) => {
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: the last call queued per key
+  const tails = new Map<string, Promise<void>>();
+  return (key, run) => {
+    const before = tails.get(key);
+    const result = before ? before.then(run) : run();
+    const ended = (): void => {
+      if (tails.get(key) === tail) tails.delete(key);
+    };
+    const tail = result.then(ended, ended);
+    tails.set(key, tail);
+    return result;
+  };
 };
 
 /** `acquireFileLockHandle` for callers that only release. */

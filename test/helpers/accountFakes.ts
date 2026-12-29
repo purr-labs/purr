@@ -8,6 +8,7 @@ import {
 import type { SignedInSet } from "../../src/identityContexts.ts";
 import { fingerprint, type FingerprintStore } from "../../src/account/fingerprints.ts";
 import type { GhAccountList } from "../../src/account/ghSource.ts";
+import { inProcessRefreshing } from "../../src/account/credentialLock.ts";
 import type { SecretStore } from "../../src/account/secrets.ts";
 import {
   createInMemorySettingsStore,
@@ -35,6 +36,7 @@ export function createInMemorySecretStore(): SecretStore & { data: Map<string, s
     kind: "keychain",
     data,
     allowAgain(): void {},
+    refreshing: inProcessRefreshing(),
     async get(name: string): Promise<string | null> {
       return data.get(name) ?? null;
     },

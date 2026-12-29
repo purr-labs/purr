@@ -19,6 +19,7 @@ import {
   type FingerprintStore,
 } from "../src/account/fingerprints.ts";
 import { SAVE_RETRY_MS } from "../src/account/appCredential.ts";
+import { inProcessRefreshing } from "../src/account/credentialLock.ts";
 import { listGhAccounts, readGhToken } from "../src/account/ghSource.ts";
 import {
   createInMemorySettingsStore,
@@ -1512,6 +1513,7 @@ void test("activate: cancellation scheduled between persistence and caller conti
       return {
         kind: "keychain" as const,
         allowAgain() {},
+        refreshing: inProcessRefreshing(),
         get: async (k: string) => map.get(k) ?? null,
         set: async (k: string, v: string) => {
           map.set(k, v);
@@ -1566,6 +1568,7 @@ void test("activate: snapshot read failure rejects activation before writing and
       return {
         kind: "keychain" as const,
         allowAgain() {},
+        refreshing: inProcessRefreshing(),
         get: async () => {
           throw new Error("read denied");
         },
@@ -1616,6 +1619,7 @@ void test("activate: snapshot read failure rejects activation before writing and
       return {
         kind: "keychain" as const,
         allowAgain() {},
+        refreshing: inProcessRefreshing(),
         get: async () => {
           throw new Error("read denied");
         },

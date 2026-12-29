@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isIdentityTone, type IdentityTone } from "@purr/api-types";
 import { hostProfile, type HostProfile } from "./hostProfile.ts";
 import { fingerprint, type FingerprintStore } from "./fingerprints.ts";
+import { inProcessRefreshing } from "./credentialLock.ts";
 import { SecretStoreError, type SecretStore } from "./secrets.ts";
 import {
   activeIdentity,
@@ -19,16 +20,19 @@ import {
 } from "./settings.ts";
 import type { GhAccountList } from "./ghSource.ts";
 import { isUnauthorized } from "../githubErrors.ts";
+import { CredentialLockBusyError } from "./credentialLock.ts";
 import {
   createAppCredential,
   CredentialNeedsSignIn,
   parseStoredCredential,
   RefreshTransientError,
   serializeCredential,
+  SettingsUnreadableError,
   signInCopy,
   UNSAVED_REFUSED_AGAIN_WARNING,
   UNSAVED_ROTATION_WARNING,
   type AppCredential,
+  type EntryNow,
   type RefreshOutcome,
 } from "./appCredential.ts";
 
@@ -36,7 +40,9 @@ export type { AccountMode, SettingsStore, StoredIdentity };
 export type Source = "gh" | "app" | "token";
 export type Principal = { host: string; userId: string; login: string };
 export type Viewer = { id: string; login: string };
-type AppCredentialHandle = ReturnType<typeof createAppCredential>;
+/** An app credential, and the stored sign-in it was built from. */
+type AppCredentialHandle = ReturnType<typeof createAppCredential> &
+  Pick<StoredIdentity, "userId" | "credentialAt">;
 
 export {
   parseStoredCredential,
@@ -257,6 +263,12 @@ export interface Account {
    * signs in again. For an account whose identity was removed. No listener hears it.
    */
   retire(): void;
+  /**
+   * For a pinned account: whether it may be retired, by its own read of the settings. False while
+   * its identity is stored, and while the settings can't be read, so that they can't say whether
+   * it is, and this account may hold the only copy of its credential.
+   */
+  retirable(): boolean;
 }
 
 /** A keychain refusal's wording on `platform`: what refused, and what the user does next. */
@@ -435,6 +447,11 @@ export const createAccount = (deps: {
       storedUser = storedUserIn(saved);
       return saved;
     },
+    read(): ReturnType<SettingsStore["read"]> {
+      const read = settings.read();
+      if (read.kind === "ok") storedUser = storedUserIn(read.data);
+      return read;
+    },
     set(data: AccountSettingsData): void {
       settings.set(data);
       storedUser = storedUserIn(data);
@@ -458,13 +475,14 @@ export const createAccount = (deps: {
       );
       return next;
     },
+    refreshing: inProcessRefreshing(),
   };
   const secretStore = deps.secrets ?? inMemorySecrets;
 
   let currentGeneration = 1;
   let state: AccountState = { kind: "signed-out", reason: "none" };
   let currentToken: string | null = null;
-  let appCredential: ReturnType<typeof createAppCredential> | null = null;
+  let appCredential: AppCredentialHandle | null = null;
   let lastReadTime = 0;
   let lastViewerAttemptTime = 0;
   let lastPrincipal: Principal | null = null;
@@ -1284,7 +1302,9 @@ export const createAccount = (deps: {
         async (): Promise<"superseded" | "stale" | "done"> => {
           // The settings and state as they are now, not as they were when this was decided.
           if (legacyExplicit !== pending || !migrationHolds(principal, gen)) return "superseded";
-          const saved = settingsStore.get();
+          const saved = settingsToFollow();
+          // Stays owed: nothing says the sign-in ended.
+          if (saved === null) return "superseded";
           if (
             saved.mode === "signed-out" ||
             sourceOf(saved.mode) !== pending.source ||
@@ -1481,8 +1501,28 @@ export const createAccount = (deps: {
     startVerification("gh", token, currentGeneration, fp, entry.userId);
   }
 
-  function makeAppCredential(userId: string, initial: AppCredential) {
-    return createAppCredential({
+  /**
+   * Where `userId`'s stored sign-in, last replaced at `credentialAt`, stands in the settings on
+   * disk now, whichever identity is active.
+   */
+  function entryNow(userId: string, credentialAt: string | undefined): EntryNow {
+    const { kind, data } = settingsStore.read();
+    if (kind !== "ok") return "unknown";
+    const entry = data.identities?.find((i) => i.userId === userId);
+    if (entry) {
+      return entry.source === "app" && entry.credentialAt === credentialAt ? "same" : "replaced";
+    }
+    // A sign-in from before identities, not recorded as one yet: the settings name its user alone.
+    return sourceOf(data.mode) === "app" && data.activeUserId === userId ? "same" : "gone";
+  }
+
+  /** `credentialAt`: that of the stored entry `initial` belongs to. */
+  function makeAppCredential(
+    userId: string,
+    credentialAt: string | undefined,
+    initial: AppCredential,
+  ): AppCredentialHandle {
+    const credential = createAppCredential({
       key: credentialName(profile.host, userId),
       initial,
       store: secretStore,
@@ -1490,12 +1530,9 @@ export const createAccount = (deps: {
       now: deps.now,
       fetch: customFetch,
       clientId: deps.clientId,
-      isSignedOut: () => {
-        const cur = served(settingsStore.get());
-        // An active-mode source is null while settings are signed out.
-        return cur.source !== "app" || cur.userId !== userId;
-      },
+      entryNow: () => entryNow(userId, credentialAt),
     });
+    return { ...credential, userId, credentialAt };
   }
 
   /**
@@ -1542,7 +1579,11 @@ export const createAccount = (deps: {
 
     let token = stored;
     if (source === "app") {
-      appCredential = makeAppCredential(expected, parseStoredCredential(stored));
+      appCredential = makeAppCredential(
+        expected,
+        saved.entry?.credentialAt,
+        parseStoredCredential(stored),
+      );
       token = appCredential.current();
       transition({ kind: "unverified", source }, token, { boot });
       try {
@@ -1684,8 +1725,52 @@ export const createAccount = (deps: {
     startVerification("gh", token, currentGeneration, fp, null);
   }
 
+  /**
+   * The settings to follow a change made elsewhere from. Null while they can't be read and this
+   * account may hold the only copy of its pair (a refresh is under way, or its save failed): the
+   * credential stays until the settings can say whether the sign-in still stands.
+   */
+  function settingsToFollow(): AccountSettingsData | null {
+    const { kind, data } = settingsStore.read();
+    return kind !== "ok" && appCredential?.mayHoldOnlyCopy() ? null : data;
+  }
+
+  /**
+   * The credentials this account refreshed whose pair may not be saved yet. One can be left while
+   * its refresh runs (a switch to another identity, or a switch that failed), and nothing else
+   * would save its pair then.
+   */
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: refreshed credentials not known to be saved
+  const refreshedCredentials = new Set<AppCredentialHandle>();
+
+  /** Tries again to save the pairs of credentials this account no longer serves. */
+  function saveLeftCredentials(): void {
+    for (const credential of refreshedCredentials) {
+      if (!credential.mayHoldOnlyCopy()) refreshedCredentials.delete(credential);
+      else if (credential !== appCredential) void credential.retrySave();
+    }
+  }
+
+  /**
+   * The credential refreshed here for the sign-in `entry` stores, while it may hold the only
+   * copy of its pair: the vault's is then used up, or about to be. Its save is tried first, so
+   * null (read the vault) is the usual answer. Waits only on that credential's own refresh and
+   * save; call it holding no lock and outside the step queue, which other requests need.
+   */
+  async function unsavedCredentialOf(entry: StoredIdentity): Promise<AppCredentialHandle | null> {
+    for (const credential of refreshedCredentials) {
+      if (credential.userId !== entry.userId || credential.credentialAt !== entry.credentialAt) {
+        continue;
+      }
+      await credential.retrySave({ force: true });
+      if (credential.mayHoldOnlyCopy()) return credential;
+    }
+    return null;
+  }
+
   async function runTtlCheck(): Promise<void> {
-    const saved = settingsStore.get();
+    const saved = settingsToFollow();
+    if (saved === null) return;
     if (changedElsewhere(saved)) {
       await followElsewhere();
       return;
@@ -1829,6 +1914,7 @@ export const createAccount = (deps: {
     // pair still awaiting its adoption check is checked after the refresh too.
     const heldPublished = !appTokenChanged(credential);
     let outcome: RefreshOutcome;
+    refreshedCredentials.add(credential);
     try {
       outcome = await credential.refresh();
     } catch (err) {
@@ -2017,7 +2103,8 @@ export const createAccount = (deps: {
     opts?: { allowRefresh?: boolean },
   ): Promise<boolean> {
     if (!isCurrent(lease)) return false;
-    const saved = settingsStore.get();
+    const saved = settingsToFollow();
+    if (saved === null) return false;
     if (changedElsewhere(saved)) {
       // A 401 for the identity another process replaced: follow the change, never retry.
       await followElsewhere();
@@ -2250,6 +2337,7 @@ export const createAccount = (deps: {
             await undo();
             throw new AccountChangedError("Account changed during activation");
           }
+          const credentialAt = newCredentialAt();
           try {
             const upserted = upsertIdentity(settingsStore.get(), {
               userId: principal.userId,
@@ -2257,7 +2345,7 @@ export const createAccount = (deps: {
               source,
               confirmed: true,
               addedAt: new Date(deps.now()).toISOString(),
-              credentialAt: newCredentialAt(),
+              credentialAt,
             });
             settingsStore.set(setActive(upserted.data, principal.userId));
             out.replaced = upserted.replaced;
@@ -2268,7 +2356,8 @@ export const createAccount = (deps: {
           }
           legacyGh = false;
           legacyExplicit = null;
-          appCredential = source === "app" ? makeAppCredential(principal.userId, credential) : null;
+          appCredential =
+            source === "app" ? makeAppCredential(principal.userId, credentialAt, credential) : null;
           transition({ kind: "signed-in", source, principal }, token);
         });
       },
@@ -2338,20 +2427,27 @@ export const createAccount = (deps: {
 
   type Loaded = {
     token: string;
-    credential: ReturnType<typeof createAppCredential> | null;
+    credential: AppCredentialHandle | null;
     /** An unpinned gh read: the token may belong to another user. */
     fallback: boolean;
-    /** An expired app credential whose refresh failed on the network. */
+    /** An expired app credential whose refresh failed in a way that passes by itself. */
     stale: boolean;
   };
 
+  /** A refresh that failed without saying anything about the sign-in: a later try can work. */
+  const refreshCanWorkLater = (err: unknown): boolean =>
+    err instanceof RefreshTransientError ||
+    err instanceof SettingsUnreadableError ||
+    err instanceof CredentialLockBusyError;
+
   /**
-   * Reads an identity's credential without touching the active one. With `tolerateOffline`,
-   * an expired app credential whose refresh cannot reach GitHub is returned `stale`.
+   * Reads an identity's credential without touching the active one. With `allowStale`, an
+   * expired app credential whose refresh can work later (GitHub or the settings can't be
+   * reached, or another process holds a lock) is returned `stale`.
    */
   async function loadCredential(
     entry: StoredIdentity,
-    opts?: { tolerateOffline?: boolean },
+    opts?: { allowStale?: boolean },
   ): Promise<Loaded> {
     if (entry.source === "gh") {
       const read = await readGhEntry(entry);
@@ -2362,17 +2458,25 @@ export const createAccount = (deps: {
       }
       return { token: read.token, credential: null, fallback: read.pinnedFallback, stale: false };
     }
-    const stored = await secretStore.get(credentialName(profile.host, entry.userId));
-    if (!stored) throw new SignedOutError(`purr has no saved sign-in for @${entry.login}`);
-    if (entry.source === "token") {
-      return { token: stored, credential: null, fallback: false, stale: false };
+    let credential = entry.source === "app" ? await unsavedCredentialOf(entry) : null;
+    if (credential === null) {
+      const stored = await secretStore.get(credentialName(profile.host, entry.userId));
+      if (!stored) throw new SignedOutError(`purr has no saved sign-in for @${entry.login}`);
+      if (entry.source === "token") {
+        return { token: stored, credential: null, fallback: false, stale: false };
+      }
+      credential = makeAppCredential(
+        entry.userId,
+        entry.credentialAt,
+        parseStoredCredential(stored),
+      );
     }
-    const credential = makeAppCredential(entry.userId, parseStoredCredential(stored));
     if (credential.expired()) {
+      refreshedCredentials.add(credential);
       try {
         await credential.refresh();
       } catch (err) {
-        if (!(opts?.tolerateOffline && err instanceof RefreshTransientError)) throw err;
+        if (!opts?.allowStale || !refreshCanWorkLater(err)) throw err;
         return { token: credential.current(), credential, fallback: false, stale: true };
       }
     }
@@ -2524,8 +2628,7 @@ export const createAccount = (deps: {
 
   /**
    * Settings for removing the active identity. Its app credential is detached first, so a
-   * refresh already holding the credential lock publishes nothing for it; a failed write
-   * puts it back.
+   * refresh already under way publishes nothing for it; a failed write puts it back.
    */
   async function persistRemoval(
     edit: (saved: AccountSettingsData) => AccountSettingsData,
@@ -2599,7 +2702,7 @@ export const createAccount = (deps: {
   async function prepareNext(next: StoredIdentity): Promise<NextOutcome> {
     let loaded: Loaded;
     try {
-      loaded = await loadCredential(next, { tolerateOffline: true });
+      loaded = await loadCredential(next, { allowStale: true });
     } catch (err) {
       if (err instanceof SecretStoreError) {
         return { kind: "failed", state: { kind: "signed-out", reason: "keychain", error: copy } };
@@ -2618,7 +2721,7 @@ export const createAccount = (deps: {
         },
       };
     }
-    // Offline refresh: unverified, as at boot; verification refreshes once GitHub answers.
+    // Not refreshed yet: unverified, as at boot; verification refreshes it once that works.
     if (loaded.stale) return { kind: "unverified", loaded };
     try {
       return { kind: "verified", loaded, principal: await verifyCredential(next, loaded.token) };
@@ -2801,6 +2904,7 @@ export const createAccount = (deps: {
     async lease(): Promise<Lease> {
       await ready;
       if (retired) throw new SignedOutError("Account is signed out");
+      saveLeftCredentials();
       // The app token that could not be checked, while its verified predecessor has expired.
       let unchecked: { cred: AppCredentialHandle; gen: number } | null = null;
       // A new pair held by this account's own running refresh (it is held before its save
@@ -2997,6 +3101,10 @@ export const createAccount = (deps: {
     useGh,
     retryKeychain,
     retire,
+    retirable(): boolean {
+      const saved = settingsToFollow();
+      return saved !== null && served(saved).entry === null;
+    },
     credentialStorage(): "keychain" | "file" | null {
       const src = served(settingsStore.get()).source;
       if (state.kind === "signed-in" || state.kind === "unverified") {

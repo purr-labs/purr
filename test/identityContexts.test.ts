@@ -187,6 +187,50 @@ void test("a retired context's lease sends nothing more: a later step of a write
   await assert.rejects(ctx.account.lease(), SignedOutError);
 });
 
+void test("a context whose user can be read again right after a failed read is not retired", async (t) => {
+  const saved = createInMemorySettingsStore({
+    mode: { source: "gh" },
+    activeUserId: "U_octocat",
+    identities: [ghIdentity("octocat"), ghIdentity("hubot")],
+  });
+  let failNext = false;
+  const gh = fakeGitHub(t, {
+    others: [hubot],
+    settings: {
+      ...saved,
+      get: () => {
+        if (!failNext) return saved.get();
+        failNext = false;
+        return { mode: "auto" };
+      },
+    },
+  });
+  await gh.account.ready;
+  const ids = gh.identities;
+  const ctx = ids.contextFor(asHubot);
+  await ctx.account.ready;
+  const retired: IdentityContext[] = [];
+  ids.onRetired((c) => retired.push(c));
+
+  const checks: Record<string, () => void> = {
+    isLive: () => ids.isLive(ctx),
+    live: () => ids.live(),
+    liveFor: () => ids.liveFor(asHubot),
+    contextFor: () => assert.throws(() => ids.contextFor(asHubot), UnknownIdentityError),
+  };
+  for (const [name, check] of Object.entries(checks)) {
+    failNext = true;
+    check();
+    assert.equal(failNext, false, `${name} read the settings`);
+    assert.deepEqual(retired, [], name);
+    assert.equal(ids.contextFor(asHubot), ctx, name);
+  }
+
+  saved.set({ ...saved.get(), identities: [ghIdentity("octocat")] });
+  assert.equal(ids.isLive(ctx), false);
+  assert.deepEqual(retired, [ctx], "a user really removed still is");
+});
+
 void test("isLive retires a context whose user is gone before its account noticed", async (t) => {
   const gh = await withHubot(t);
   const ids = gh.identities;
@@ -195,8 +239,11 @@ void test("isLive retires a context whose user is gone before its account notice
   const retired: IdentityContext[] = [];
   ids.onRetired((c) => retired.push(c));
   // The stored list loses hubot without a transition any account reports.
-  const stored = gh.account.identities.bind(gh.account);
-  gh.account.identities = () => stored().filter((i) => i.userId !== hubot.userId);
+  const saved = gh.account.settings.get();
+  gh.account.settings.set({
+    ...saved,
+    identities: saved.identities?.filter((i) => i.userId !== hubot.userId),
+  });
 
   assert.equal(ids.isLive(ctx), false);
   assert.deepEqual(retired, [ctx]);
