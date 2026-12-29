@@ -273,6 +273,53 @@ void test("an else does not name a branch that was dropped", async () => {
   );
 });
 
+void test("the conditions an else keeps stop at a branch that was dropped", async () => {
+  const code = (one: string, two: string): string => `if a: go()
+elif b: ${one}
+elif c: go()
+elif d:
+    ${two}
+elif e: go()
+else:
+    stop()
+`;
+  const followed = async (text: string): Promise<unknown> =>
+    (await engine.extractBlocks(text, "python"))
+      ?.filter((block) => block.kind === "else")
+      .map((block) => [
+        block.start.line,
+        block.elseOf,
+        block.elsePast?.map((past) => past.start.line),
+      ]);
+  assert.deepEqual(await followed(code("go()", "go()")), [
+    [4, undefined, [1, 2, 3]],
+    [7, 0, [6]],
+  ]);
+  // One line, then several.
+  assert.deepEqual(await followed(code("go(x y)", "go()")), [
+    [4, undefined, [3]],
+    [7, 0, [6]],
+  ]);
+  assert.deepEqual(await followed(code("go()", "go(x y)")), [[7, undefined, [6]]]);
+
+  // An error between two branches, clear of both.
+  const between = `package p
+func f() {
+	if a { run() } else if b { stop() } # /*
+	*/ else {
+		wait()
+	}
+}
+`;
+  const [block] = (await engine.extractBlocks(between, "go"))!;
+  assert.deepEqual([block!.kind, block!.elseOf, block!.elsePast], ["else", undefined, undefined]);
+});
+
+void test("an else does not follow a declaration without a body", async () => {
+  const [block] = (await engine.extractBlocks("if (\n    ok\n):\nelse:\n    work()\n", "python"))!;
+  assert.deepEqual([block!.kind, block!.elseOf, block!.elsePast], ["else", undefined, undefined]);
+});
+
 void test("an else does not name the branch before an error", async () => {
   // A comment over two lines leaves both branches clear of the error between them.
   const code = `package p

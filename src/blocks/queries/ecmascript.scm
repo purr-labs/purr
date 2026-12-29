@@ -57,11 +57,12 @@
     (generator_function body: (_) @body)
   ]) @block.method
 
-(if_statement consequence: (statement_block) @body) @block.if
+; A branch without braces is no block, but an `else` further on is the alternative to it too.
+(if_statement consequence: (_) @body) @block.if
 (if_statement
   alternative: (else_clause (statement_block) @body) @block.else) @else.in
 (if_statement
-  alternative: (else_clause (if_statement consequence: (statement_block) @body)) @block.else) @else.in
+  alternative: (else_clause (if_statement consequence: (_) @body)) @block.else) @else.in
 
 (for_statement body: (statement_block) @body) @block.loop
 (for_in_statement body: (statement_block) @body) @block.loop

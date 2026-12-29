@@ -30,6 +30,26 @@ const outlineOf = (blocks: CodeBlock[]): string => {
     .join("\n");
 };
 
+/** For each `else`: the block it follows, and the text of each opener skipped on the way to it. */
+const followedIn = async (
+  language: string,
+  code: string[],
+): Promise<[line: number, elseOf: number | undefined, past: string[] | undefined][]> => {
+  const textOf = ({ start, openerEnd }: Pick<CodeBlock, "start" | "openerEnd">): string =>
+    code
+      .slice(start.line - 1, openerEnd.line)
+      .map((line, i, lines) =>
+        line.slice(
+          i === 0 ? start.column : 0,
+          i === lines.length - 1 ? openerEnd.column : undefined,
+        ),
+      )
+      .join("\n");
+  return (await blocksOf(language, code))
+    .filter((block) => block.kind === "else")
+    .map((block) => [block.start.line, block.elseOf, block.elsePast?.map(textOf)]);
+};
+
 const nestedIfs = (depth: number): string =>
   "if (a) {\n".repeat(depth) + "go();\n" + "}\n".repeat(depth);
 
@@ -235,10 +255,76 @@ void test("one-line blocks are left out", async () => {
   assert.deepEqual(blocks, []);
 });
 
-void test("an else after a one-line branch follows nothing", async () => {
-  const blocks = await blocksOf("typescript", ["if (a) { go(); } else {", "  stop();", "}"]);
-  assert.equal(outlineOf(blocks), "else 1-3");
-  assert.equal(blocks[0]!.elseOf, undefined);
+void test("an else keeps the conditions of one-line branches before it", async () => {
+  assert.deepEqual(
+    await followedIn("typescript", [
+      "if (flag) {",
+      "  doA();",
+      "} else if (cond) { doB(); }",
+      "else if (more) {",
+      "  doC();",
+      "} else {",
+      "  fallback();",
+      "}",
+    ]),
+    [
+      [4, 0, ["else if (cond) {"]],
+      [6, 1, undefined],
+    ],
+  );
+  const [block] = await blocksOf("typescript", ["if (a) { go(); } else {", "  stop();", "}"]);
+  assert.equal(block!.elseOf, undefined);
+  assert.deepEqual(block!.elsePast, [
+    { start: { line: 1, column: 0 }, openerEnd: { line: 1, column: 8 } },
+  ]);
+});
+
+void test("an else keeps the conditions of branches without braces or without a body", async () => {
+  for (const language of ["typescript", "tsx", "javascript"]) {
+    assert.deepEqual(
+      await followedIn(language, [
+        "if (a) go();",
+        "else if (b) /* why */ [x][0]();",
+        "else if (",
+        "  c",
+        ") // why",
+        "  go();",
+        "else if (d) {",
+        "}",
+        "else if (e) for (;;) {",
+        "  go();",
+        "}",
+        "else {",
+        "  stop();",
+        "}",
+      ]),
+      [
+        [
+          12,
+          undefined,
+          ["if (a)", "else if (b)", "else if (\n  c\n)", "else if (d) {", "else if (e)"],
+        ],
+      ],
+      language,
+    );
+  }
+});
+
+void test("the conditions of an if inside a branch are not those of the if around it", async () => {
+  assert.deepEqual(
+    await followedIn("typescript", [
+      "if (a) { if (b) go(); else if (c) go(); }",
+      "else {",
+      "  if (d) go(); else {",
+      "    stop();",
+      "  }",
+      "}",
+    ]),
+    [
+      [2, undefined, ["if (a) {"]],
+      [3, undefined, ["if (d)"]],
+    ],
+  );
 });
 
 void test("a comment after a closing brace is not part of the block", async () => {
@@ -464,16 +550,50 @@ void test("python: def and elif", async () => {
   assert.equal(blocks[4]!.elseOf, 3);
 });
 
-void test("python: an else after a one-line elif follows nothing", async () => {
-  const blocks = await blocksOf("python", [
-    "if a:",
-    "    one()",
-    "elif b: two()",
-    "else:",
-    "    three()",
-  ]);
-  assert.equal(outlineOf(blocks), "if 1-2\nelse 4-5");
-  assert.equal(blocks[1]!.elseOf, undefined);
+void test("python: an else keeps the conditions of one-line branches before it", async () => {
+  assert.deepEqual(
+    await followedIn("python", [
+      "if a:",
+      "    one()",
+      "elif b: two()",
+      "elif c: # why",
+      "    three()",
+      "elif d: four()",
+      "elif e: five()",
+      "else:",
+      "    six()",
+    ]),
+    [
+      [4, 0, ["elif b:"]],
+      [8, 1, ["elif d:", "elif e:"]],
+    ],
+  );
+  for (const opener of ["for x in xs:", "while x:", "try:"]) {
+    const clause = opener === "try:" ? ["except A: pass"] : [];
+    assert.deepEqual(
+      await followedIn("python", [`${opener} go()`, ...clause, "else:", "    stop()"]),
+      [[2 + clause.length, undefined, [opener]]],
+    );
+  }
+});
+
+void test("go: an else keeps the conditions of one-line branches before it", async () => {
+  assert.deepEqual(
+    await followedIn("go", [
+      "package p",
+      "func f() {",
+      "\tif a { one() } else if x := g(); x { two() } else if c {",
+      "\t\tthree()",
+      "\t} else if d {} else {",
+      "\t\tfour()",
+      "\t}",
+      "}",
+    ]),
+    [
+      [3, undefined, ["if a {", "else if x := g(); x {"]],
+      [5, 1, ["else if d {"]],
+    ],
+  );
 });
 
 void test("python: for … else and while", async () => {
@@ -567,6 +687,30 @@ void test("python: a long chain of elif is worked out in time", async () => {
   assert.deepEqual(
     blocks.map((block) => block.elseOf),
     blocks.map((_, index) => (index === 0 ? undefined : index - 1)),
+  );
+});
+
+void test("python: a long chain of one-line elifs is listed once", async () => {
+  const branches = 5000;
+  const blocks = await blocksOf("python", [
+    "if a: one()",
+    ...Array.from({ length: branches }, () => "elif b: two()"),
+    "elif c:",
+    "    three()",
+    "else:",
+    "    four()",
+  ]);
+  assert.deepEqual(
+    blocks.map((block) => [block.elseOf, block.elsePast?.length]),
+    [
+      [undefined, branches + 1],
+      [0, undefined],
+    ],
+  );
+  const lines = blocks[0]!.elsePast!.map((past) => past.start.line);
+  assert.deepEqual(
+    lines,
+    lines.map((_, i) => i + 1),
   );
 });
 

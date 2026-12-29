@@ -536,8 +536,16 @@ export interface CodeBlock {
   parent: number | null;
   /** A function or method with a name of its own. */
   named?: true;
-  /** For an `else`, `else if` or `elif`: the branch it follows. */
+  /** For an `else`, `else if` or `elif`: the nearest branch before it that is a block. */
   elseOf?: number;
+  /**
+   * The openers of the branches between that one and this, in source order: those that are not
+   * blocks, as they fit on one line or have no braces. Without `elseOf`, of all known before this.
+   */
+  elsePast?: {
+    start: { line: number; column: number };
+    openerEnd: { line: number; column: number };
+  }[];
   /** The two brackets or tags; absent for blocks without them. */
   marks?: [BlockMark, BlockMark];
 }

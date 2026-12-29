@@ -35,20 +35,33 @@ const isMark = (value: unknown): boolean => isPosition(value) && isCount(value.l
 const isBefore = (a: CodeBlock["start"], b: CodeBlock["start"]): boolean =>
   a.line < b.line || (a.line === b.line && a.column < b.column);
 
+type Opener = Pick<CodeBlock, "start" | "openerEnd">;
+
+const isOpener = (value: unknown): value is Record<string, unknown> & Opener =>
+  isObject(value) &&
+  isPosition(value.start) &&
+  isPosition(value.openerEnd) &&
+  !isBefore(value.openerEnd, value.start);
+
+/** Openers in source order, all before `block`. */
+const areOpenersBefore = (value: unknown, block: Opener): boolean =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every(isOpener) &&
+  value.every((past, i) => !isBefore((value[i + 1] ?? block).start, past.openerEnd));
+
 /** An earlier block: a parent and the branch an `else` follows both come first. */
 const isEarlier = (value: unknown, index: number): boolean => isCount(value, 0) && value < index;
 
 const isBlock = (value: unknown, index: number): boolean =>
-  isObject(value) &&
+  isOpener(value) &&
   typeof value.kind === "string" &&
   Object.hasOwn(KINDS, value.kind) &&
-  isPosition(value.start) &&
-  isPosition(value.openerEnd) &&
-  !isBefore(value.openerEnd, value.start) &&
   isCount(value.close, value.start.line) &&
   (value.parent === null || isEarlier(value.parent, index)) &&
   (value.named === undefined || value.named === true) &&
   (value.elseOf === undefined || isEarlier(value.elseOf, index)) &&
+  (value.elsePast === undefined || areOpenersBefore(value.elsePast, value)) &&
   (value.marks === undefined ||
     (Array.isArray(value.marks) && value.marks.length === 2 && value.marks.every(isMark)));
 

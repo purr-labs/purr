@@ -1823,11 +1823,27 @@ void test("blocks: a new service reads the answer from disk", async (t) => {
   assert.equal(second.jobs.length, 0);
 });
 
+void test("blocks: what an else follows is read back from disk", async (t) => {
+  const source =
+    "if (a) go();\nelse if (b) go();\nelse if (c) {\n  go();\n} else {\n  stop();\n}\n";
+  const first = blockService(t);
+  const blocks = await first.service.blocks("b1", "typescript", loading(source));
+  assert.equal(blocks?.[0]?.elsePast?.length, 2);
+  assert.equal(blocks[1]?.elseOf, 0);
+  await first.service.stop();
+  const second = blockService(t, { cacheDir: first.cacheDir });
+  const load = loading("SOMETHING ELSE");
+  assert.deepEqual(await second.service.blocks("b1", "typescript", load), blocks);
+  assert.equal(load.calls, 0);
+});
+
 void test("blocks: a corrupt, truncated or misshapen disk entry is a miss", async (t) => {
   const cacheDir = tmpDir(t, "purr-blocks-corrupt-");
   const at = { line: 1, column: 0 };
   const good = { kind: "function", start: at, openerEnd: at, close: 3, parent: null };
   const mark = { line: 1, column: 0, length: 1 };
+  const later = { ...good, start: { line: 2, column: 0 }, openerEnd: { line: 2, column: 6 } };
+  const past = { start: at, openerEnd: { line: 1, column: 6 } };
   const entries = [
     "",
     '[{"kind":"func',
@@ -1847,6 +1863,14 @@ void test("blocks: a corrupt, truncated or misshapen disk entry is a miss", asyn
       { ...good, parent: undefined },
       { ...good, named: "yes" },
       { ...good, elseOf: 7 },
+      { ...later, elsePast: [] },
+      { ...later, elsePast: {} },
+      { ...later, elsePast: [{ start: past.start }] },
+      { ...later, elsePast: [{ ...past, start: { line: 0, column: 0 } }] },
+      { ...later, elsePast: [{ ...past, openerEnd: { line: 1, column: -1 } }] },
+      { ...later, elsePast: [{ start: past.openerEnd, openerEnd: past.start }] },
+      { ...later, elsePast: [past, past] },
+      { ...later, elsePast: [{ start: later.start, openerEnd: later.openerEnd }] },
       { ...good, marks: [mark] },
       { ...good, marks: [mark, { line: 1, column: -1, length: 1 }] },
     ].map((block) => JSON.stringify([block])),

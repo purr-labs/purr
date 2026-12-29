@@ -1,6 +1,6 @@
 import type { BlockKind, BlockMark, CodeBlock } from "@purr/api-types";
 import type { GrammarId } from "../highlight/policy.ts";
-import { isDamaged, parseDamage } from "./parseErrors.ts";
+import { isDamaged, parseDamage, type ParseDamage } from "./parseErrors.ts";
 import type { BlockQueryMatch, BlockSyntaxNode } from "./syntax.ts";
 
 /** Bumped whenever the blocks of some file can differ. Guarded by `test/blocksVersion.test.ts`. */
@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v1";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "9de357522c14fda01c9e200b47c048ca54b1adfb4ad12c43b7984209c073ff22";
+  "61de89d97749a21153e09fe1bd8ccd3b0840371e9cf7d6c8b5d5b4ea56148917";
 
 /** A file past either limit has no blocks at all, rather than some of them. */
 export const MAX_BLOCKS = 20_000;
@@ -40,7 +40,7 @@ interface Found {
   block: CodeBlock;
   from: number;
   to: number;
-  /** By its body, for an `else` to find the branch it follows. */
+  /** By its body, for an `else` to find the branches before it. */
   key: string;
 }
 
@@ -97,14 +97,13 @@ const isEmpty = (body: BlockSyntaxNode, open: BlockSyntaxNode, close: BlockSynta
     (c) => c && c.startIndex >= open.endIndex && c.endIndex <= close.startIndex,
   );
 
-/** The `:` or `=>` before `body`, past any comments. */
-const tokenBefore = (body: BlockSyntaxNode): BlockSyntaxNode | null => {
+/** What is before `body`, past any comments. */
+const partBefore = (body: BlockSyntaxNode): BlockSyntaxNode | null => {
   // The siblings are read once: each step of `previousSibling` searches for the node again.
   const siblings = body.parent?.children ?? [];
   let index = siblings.findIndex((c) => c?.id === body.id) - 1;
   while (siblings[index]?.isExtra) index--;
-  const previous = siblings[index];
-  return previous && (previous.type === ":" || previous.type === "=>") ? previous : null;
+  return siblings[index] ?? null;
 };
 
 export const isTooDeep = (root: BlockSyntaxNode): boolean => {
@@ -137,16 +136,16 @@ const unwrapBraces = (body: BlockSyntaxNode): BlockSyntaxNode => {
 };
 
 /**
- * What each `else` follows: the branch before it among its statement's children. One walk over
- * each statement, so a long chain costs no more than its length. A `catch` is not a branch an
- * `else` is the alternative to.
+ * The branch before each `else` among its statement's children. One walk over each statement, so a
+ * long chain costs no more than its length. A `catch` is not a branch an `else` is the alternative
+ * to.
  */
-const branchesFollowed = (
+const branchesBefore = (
   statements: Iterable<BlockSyntaxNode>,
   elses: ReadonlyMap<number, string>,
   catches: ReadonlySet<number>,
 ): Map<string, string> => {
-  const follows = new Map<string, string>();
+  const before = new Map<string, string>();
   for (const statement of statements) {
     let branch: string | undefined;
     for (const child of statement.children) {
@@ -158,14 +157,57 @@ const branchesFollowed = (
       }
       const key = elses.get(child.id);
       if (key !== undefined) {
-        if (branch !== undefined) follows.set(key, branch);
+        if (branch !== undefined) before.set(key, branch);
         branch = key;
       } else if (child.isNamed && !child.isExtra && !catches.has(child.id)) {
         branch = bodyKey(child, false);
       }
     }
   }
-  return follows;
+  return before;
+};
+
+/** Where a branch that is not a block opens, or null when an error could make that wrong. */
+const openerOf = (
+  { node, body }: Candidate,
+  damage: ParseDamage,
+): Pick<CodeBlock, "start" | "openerEnd"> | null => {
+  if (!body) return null;
+  const brackets = bracketsOf(body, node);
+  const last = brackets?.open ?? partBefore(body);
+  if (!last) return null;
+  const start = startOf(node);
+  const from = start.startIndex - start.startPosition.column;
+  const to = Math.max(node.endIndex, lastToken(body).endIndex);
+  if (isDamaged(damage, from, to, !brackets)) return null;
+  return { start: positionOf(start.startPosition), openerEnd: positionOf(last.endPosition) };
+};
+
+/**
+ * Sets what the `else` with `key` follows: the nearest branch that is a block, and the openers of
+ * those skipped on the way. Each branch is skipped for one block at most.
+ */
+const setFollowed = (
+  block: CodeBlock,
+  key: string,
+  before: ReadonlyMap<string, string>,
+  indexByKey: ReadonlyMap<string, number>,
+  candidates: ReadonlyMap<string, Candidate>,
+  damage: ParseDamage,
+): void => {
+  const past: NonNullable<CodeBlock["elsePast"]> = [];
+  for (let branch = before.get(key); branch !== undefined; branch = before.get(branch)) {
+    const index = indexByKey.get(branch);
+    if (index !== undefined) {
+      block.elseOf = index;
+      break;
+    }
+    const candidate = candidates.get(branch);
+    const opener = candidate && openerOf(candidate, damage);
+    if (!opener) break;
+    past.push(opener);
+  }
+  if (past.length > 0) block.elsePast = past.toReversed();
 };
 
 /**
@@ -229,8 +271,8 @@ const blockOf = (
         { ...positionOf(close.startPosition), length: 1 },
       ];
     } else {
-      const token = tokenBefore(body);
-      if (!token) return null;
+      const token = partBefore(body);
+      if (token?.type !== ":" && token?.type !== "=>") return null;
       openerEnd = token.endPosition;
       // A `case` body is only the first of its statements.
       last = lastToken(kind === "case" ? node : body);
@@ -334,7 +376,7 @@ export const extractBlocks = (
   found.sort((a, b) => a.from - b.from || b.to - a.to);
 
   const indexByKey = new Map(found.map(({ key }, index) => [key, index]));
-  const follows = branchesFollowed(statements.values(), elses, catches);
+  const before = branchesBefore(statements.values(), elses, catches);
   const open: { index: number; to: number; depth: number }[] = [];
   for (const [index, { block, to, key }] of found.entries()) {
     while (open.length > 0 && open.at(-1)!.to < to) open.pop();
@@ -344,9 +386,7 @@ export const extractBlocks = (
     block.parent = parent?.index ?? null;
     open.push({ index, to, depth });
 
-    const branch = follows.get(key);
-    const elseOf = branch === undefined ? undefined : indexByKey.get(branch);
-    if (elseOf !== undefined) block.elseOf = elseOf;
+    setFollowed(block, key, before, indexByKey, candidates, damage);
   }
   return found.map(({ block }) => block);
 };
