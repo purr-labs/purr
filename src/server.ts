@@ -22,7 +22,7 @@ import { createAiInstallRoutes } from "./ai/installRoutes.ts";
 import type { AiSettings } from "./ai/settings.ts";
 import { createChangeConversations } from "./changeConversations.ts";
 import { AiRefusedError } from "./ai/refusal.ts";
-import { createPageSecret, isPageSecret, openInBrowser, pageLink } from "./pageSecret.ts";
+import { createPageSecret, isSecret, openInBrowser, pageLink } from "./pageSecret.ts";
 import { createLocalChanges } from "./localChanges.ts";
 import { legacyKey } from "./providers/github/prKeys.ts";
 import { createPrOwners, type PrOwners } from "./prOwners.ts";
@@ -1100,7 +1100,7 @@ export const startServerWith = async ({
     const asksAi =
       url.pathname.startsWith("/api/ai/") ||
       (prPath !== null && "tail" in prPath && prPath.tail.startsWith("ai/"));
-    if (asksAi && !isPageSecret(req.headers[PAGE_SECRET_HEADER.toLowerCase()], pageSecret)) {
+    if (asksAi && !isSecret(req.headers[PAGE_SECRET_HEADER.toLowerCase()], pageSecret)) {
       const { status, code, message } = new AiRefusedError("ai-unknown-page");
       return sendJson(res, status, { error: message, code });
     }

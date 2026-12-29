@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import {
   parseProbe,
@@ -160,6 +162,22 @@ void test("probeShell: a shell that never finishes is killed with its children a
   const grandchild = Number(readFileSync(pidFile, "utf8"));
   for (let i = 0; i < 40 && isAlive(grandchild); i++) await new Promise((r) => setTimeout(r, 50));
   assert.equal(isAlive(grandchild), false, "the backgrounded sleep outlived the probe");
+});
+
+void test("probeShell: a shell that hangs ends with the purr that asked it", async (t) => {
+  const dir = tmpDir(t, "purr-shellpath-");
+  const pidFile = join(dir, "shell.pid");
+  const shell = fakeShell(dir, `echo $$ > "${pidFile}"\nsleep 30`);
+  const module = new URL("../src/shellPath.ts", import.meta.url).href;
+  const purr = `
+    const { existsSync } = await import("node:fs");
+    const { probeShell } = await import(${JSON.stringify(module)});
+    void probeShell(${JSON.stringify(shell)}, { timeoutMs: 20_000 });
+    setInterval(() => existsSync(${JSON.stringify(pidFile)}) && process.exit(0), 10);`;
+  await promisify(execFile)(process.execPath, ["-e", purr]);
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  for (let i = 0; i < 40 && isAlive(pid); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(isAlive(pid), false);
 });
 
 void test("probeShell: a shell that cannot start is no answer, not a throw", async () => {

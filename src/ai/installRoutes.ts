@@ -4,7 +4,7 @@
 import type { AiSettingsPayload, AiTestResult } from "@purr/api-types";
 import type { RouteHandler } from "../http.ts";
 import { AiRefusedError } from "./refusal.ts";
-import { keyBodyOf, providerBodyOf, settingsBodyOf } from "./routes.ts";
+import { keyBodyOf, providerBodyOf, settingsBodyOf, vendorBodyOf } from "./routes.ts";
 import type { AiSettings } from "./settings.ts";
 
 export interface AiInstallDeps {
@@ -23,26 +23,26 @@ export const createAiInstallRoutes = ({
     return settings;
   };
   return {
-    "GET /api/ai/settings": async (): Promise<AiSettingsPayload> => aiSettings().payload(),
+    "GET /api/ai/settings": async (): Promise<AiSettingsPayload> => await aiSettings().payload(),
 
     "PUT /api/ai/settings": async (_url, body): Promise<AiSettingsPayload> => {
       await aiSettings().update(settingsBodyOf(body));
-      return aiSettings().payload();
+      return await aiSettings().payload();
     },
 
     "PUT /api/ai/key": async (_url, body): Promise<AiSettingsPayload> => {
       const { provider, key } = keyBodyOf(body);
       await aiSettings().setKey(provider, key).finally(sweep);
-      return aiSettings().payload();
+      return await aiSettings().payload();
     },
 
     "DELETE /api/ai/key": async (_url, body): Promise<AiSettingsPayload> => {
       // Also when the keychain kept the key: it is not used any more.
-      await aiSettings().removeKey(providerBodyOf(body).provider).finally(sweep);
-      return aiSettings().payload();
+      await aiSettings().removeKey(vendorBodyOf(body).provider).finally(sweep);
+      return await aiSettings().payload();
     },
 
-    /** Asks the provider a short question, which its vendor charges like any other. */
+    /** Asks the provider a short question, which costs what any other does. */
     "POST /api/ai/test": async (_url, body): Promise<AiTestResult> =>
       await aiSettings().test(providerBodyOf(body).provider),
   };

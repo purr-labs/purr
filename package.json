@@ -43,8 +43,10 @@
     "prepare": "panda codegen --log-level warn && git config core.hooksPath .githooks && bun run build:web"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.16.1",
     "@base-ui/react": "1.8.0",
     "@eslint-community/regexpp": "^4.12.4",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@purr/api-types": "workspace:*",
     "@purr/constants": "workspace:*",
     "@purr/diff": "workspace:*",
@@ -59,6 +61,7 @@
     "@tanstack/ai-anthropic": "1.4.2",
     "@tanstack/ai-openai": "1.5.0",
     "@tanstack/react-query": "^5.108.4",
+    "cross-spawn": "^7.1.2",
     "dockview": "^8.11.0",
     "dockview-react": "^8.11.0",
     "dompurify": "^3.5.1",
@@ -85,6 +88,7 @@
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/bun": "1.4.5",
+    "@types/cross-spawn": "6.0.6",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",

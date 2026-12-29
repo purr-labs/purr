@@ -12,8 +12,6 @@
 // SIGTERM, so the EOF is also how the shell asks it to stop there.
 
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { userInfo } from "node:os";
 import { delimiter, parse } from "node:path";
 import { promisify } from "node:util";
 
@@ -22,7 +20,7 @@ import { createGitHubContext } from "./github.ts";
 import { selectHost } from "./account/hostSelection.ts";
 import { createShutdown, type LaunchedWeb, launchWeb } from "./launch.ts";
 import { pageSecretOf } from "./server.ts";
-import { probeShell, resolveGhPath, shellCandidates } from "./shellPath.ts";
+import { probeShell, resolveGhPath, SHELL_PROBE_TIMEOUT_MS, userShells } from "./shellPath.ts";
 import { createDisposerScope, type DisposerScope } from "./cache.ts";
 import { DESKTOP_INSTANCE, load as loadUiState } from "./uiState.ts";
 
@@ -32,9 +30,6 @@ import { DESKTOP_INSTANCE, load as loadUiState } from "./uiState.ts";
 // and git inherit it), so a bundle inside a checkout would adopt that checkout.
 // The filesystem root is no project, as it was under the earlier Deno shell.
 process.chdir(parse(process.cwd()).root);
-
-/** Per shell. VS Code allows the same for its shell-environment resolution. */
-const SHELL_PROBE_TIMEOUT_MS = 10_000;
 
 const execFileAsync = promisify(execFile);
 
@@ -72,19 +67,7 @@ const ghRuns = async (path: string): Promise<boolean> => {
 const resolution = await resolveGhPath({
   currentPath: process.env.PATH ?? "",
   ghRuns,
-  shells: shellCandidates({
-    platform: process.platform,
-    // `userInfo()` throws for a uid with no user-database entry.
-    userShell: (() => {
-      try {
-        return userInfo().shell;
-      } catch {
-        return undefined;
-      }
-    })(),
-    envShell: process.env.SHELL,
-    exists: existsSync,
-  }),
+  shells: userShells(),
   probe: (shell) => probeShell(shell, { timeoutMs: SHELL_PROBE_TIMEOUT_MS }),
   fallbackDirs: knownBinDirs(process.platform, process.env.HOME ?? ""),
   delimiter,

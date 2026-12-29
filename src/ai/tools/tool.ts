@@ -2,11 +2,14 @@
 // provider's tool use). Its input comes from a model, so nothing runs before it is validated.
 import { z } from "zod";
 
+/** The name agents know purr's tools by, which they put in front of each one's own. */
+export const TOOL_SERVER_NAME = "purr";
+
 /** What a call answers the model. `refused`: it asked for something wrong, and `text` says what. */
 export interface ToolAnswer {
   text: string;
   refused: boolean;
-  /** For the transcript instead of the model: what a result's tool checked (`ResultType`). */
+  /** Not for the model: what a result's tool checked and the conversation saved (`ResultType`). */
   data?: unknown;
 }
 
@@ -18,6 +21,8 @@ export interface Tool {
   inputSchema: Record<string, unknown>;
   /** What a call is about, in a few words for the reader; empty when there is nothing to say. */
   label(input: unknown): string;
+  /** What it is given is part of the answer (`ResultType`), not a look at something. */
+  isResult?: true;
   /**
    * Runs the tool on whatever the model sent. A mistake the model can correct is a refused answer;
    * a throw (an abort, a revision the clone no longer holds, a failing git) is not for the model.

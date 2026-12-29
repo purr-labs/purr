@@ -58,8 +58,8 @@ export class ProviderError extends Error {
   }
 }
 
-/** How long a provider being tried has to answer. */
-const TRY_MS = 60_000;
+/** How long a provider being tried has to answer: an agent may be downloading its adapter. */
+const TRY_MS = 150_000;
 
 /** Whether `provider` answers: asks it one short question, in a session of its own. */
 export const tryProvider = async (provider: AiProvider): Promise<AiTestResult> => {
@@ -68,7 +68,7 @@ export const tryProvider = async (provider: AiProvider): Promise<AiTestResult> =
   try {
     for await (const event of session.turn({ prompt: "Are you there?", signal })) void event;
     return signal.aborted
-      ? { ok: false, message: `${provider.name} did not answer in a minute.` }
+      ? { ok: false, message: `${provider.name} did not answer in time.` }
       : { ok: true };
   } catch (error) {
     console.error("purr: trying an AI provider failed:", traceOf(error));

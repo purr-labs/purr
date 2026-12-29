@@ -132,7 +132,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     highlightService,
     engines,
     providers: options.providers ?? builtInProviders(),
-    ai: { features: [], settings: createAiSettings() },
+    ai: { features: [], settings: createAiSettings({ desktop: options.shell === "desktop" }) },
   });
   server.on("close", () => {
     serverScope.dispose();
