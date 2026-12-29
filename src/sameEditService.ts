@@ -4,7 +4,15 @@ import type { LineRange, SameEditsPayload, Side, WhitespaceMode } from "@purr/ap
 import { projectMarks, scopeDiffFailed, scopeDiffLoad } from "./marks.ts";
 import type { Session } from "./review.ts";
 import { requireLine } from "./routeReads.ts";
-import { commonSwaps, compareEdit, editsOf, placeOf, swapList, type Edit } from "./sameEdit.ts";
+import {
+  commonSwaps,
+  compareEdit,
+  editsOf,
+  partOf,
+  placeOf,
+  swapList,
+  type Edit,
+} from "./sameEdit.ts";
 import { BadRequest } from "./scope.ts";
 import type { ResolvedScope } from "./scopeResolver.ts";
 
@@ -27,9 +35,6 @@ export const sideRangesOf = (raw: string): SideRange[] =>
     if (end < start) throw new BadRequest("lines: a range ends before it starts");
     return { side: side === "LEFT" ? "LEFT" : "RIGHT", start, end };
   });
-
-const meets = (one: LineRange | null, other: LineRange): boolean =>
-  one !== null && one.start <= other.end && other.start <= one.end;
 
 const isEmpty = (range: LineRange | null, covered: ReadonlySet<number> | undefined): boolean => {
   if (range === null) return true;
@@ -56,11 +61,18 @@ export const sameEditsFor = async (
   if (scopeDiffFailed(load)) throw new Error(`git diff failed for ${revs.left}..${revs.right}`);
   const marked = load.files.find((file) => (file.path ?? file.oldPath) === path);
   if (marked === undefined) return none;
-  const isMarked = (edit: Edit): boolean =>
-    edit.path === path &&
-    (lines === null ||
-      lines.some((range) => meets(range.side === "LEFT" ? edit.before : edit.after, range)));
-  const swaps = commonSwaps(editsOf(marked).filter(isMarked));
+  const markedPart = (edit: Edit): Edit | null =>
+    partOf(
+      edit,
+      (at, line) =>
+        lines === null ||
+        lines.some(
+          ({ side, start, end }) =>
+            side === (at === "before" ? "LEFT" : "RIGHT") && start <= line && line <= end,
+        ),
+    );
+  // Only what is marked says what the edit is: the lines beside it may do something else.
+  const swaps = commonSwaps(editsOf(marked).flatMap((edit) => markedPart(edit) ?? []));
   if (swaps === null) return none;
 
   const covered = await projectMarks(session, scope, mode);
@@ -69,7 +81,9 @@ export const sameEditsFor = async (
     return isEmpty(before, file?.oldLines) && isEmpty(after, file?.newLines);
   };
   const found = { same: [] as Edit[], near: [] as Edit[] };
-  const names = [...swaps.keys()];
+  const names = swapList(swaps).map(({ from }) => from);
+  const isMarked = (edit: Edit): boolean =>
+    edit.path === path && markedPart(edit)?.removed.length === edit.removed.length;
   for (const [index, file] of load.files.entries()) {
     if (index % FILES_AT_ONCE === FILES_AT_ONCE - 1) {
       await new Promise<void>((resolve) => setImmediate(resolve));

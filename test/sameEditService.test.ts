@@ -84,6 +84,27 @@ void test("what is reviewed is not offered, and one undo takes all of them back"
   assert.deepEqual((await sameEdits(at, "path=src/a.ts")).same, same);
 });
 
+void test("the lines beside the marked ones do not say what the edit is", async (t) => {
+  const at = await scenario(t, [
+    {
+      "a.ts": "getUser(1);\ngetUser(2);\ncheck(deny);\n",
+      "b.ts": "check(deny);\n",
+      "c.ts": "getUser(3);\n",
+    },
+    {
+      "a.ts": "getAccount(1);\ngetAccount(2);\ncheck(allow);\n",
+      "b.ts": "check(allow);\n",
+      "c.ts": "getAccount(3);\n",
+    },
+  ]);
+  const { swaps, same, near } = await sameEdits(at, "path=a.ts&lines=LEFT:1-2,RIGHT:1-2");
+  assert.deepEqual(swaps, [{ from: "getUser", to: "getAccount" }]);
+  assert.deepEqual([paths(same), paths(near)], [["c.ts"], ["a.ts"]]);
+  const other = await sameEdits(at, "path=a.ts&lines=RIGHT:3-3");
+  assert.deepEqual(other.swaps, [{ from: "deny", to: "allow" }]);
+  assert.deepEqual(paths(other.same), ["b.ts"]);
+});
+
 void test("a commit's own edits are looked for in that commit", async (t) => {
   const at = await scenario(t, [BEFORE, { "src/a.ts": AFTER["src/a.ts"]! }, AFTER]);
   const first = await sameEdits(at, `path=src/a.ts&scope=${at.oids[1]}`);
@@ -99,16 +120,22 @@ void test("lines that are no lines are refused", async (t) => {
   }
 });
 
-void test("a thousand places are marked by one write", async (t) => {
+void test("a thousand places are marked by one write, and one undo takes them back", async (t) => {
   const many = (call: string): string =>
-    Array.from({ length: 1000 }, (_, index) => `${call}(${String(index)});\nsame\n`).join("");
+    Array.from({ length: 1001 }, (_, index) => `${call}(${String(index)});\nsame\n`).join("");
   const at = await scenario(t, [{ "a.ts": many("old1") }, { "a.ts": many("new1") }]);
   const { revs, same } = await sameEdits(at, "path=a.ts&lines=RIGHT:1-1");
-  assert.equal(same.length, 999);
+  assert.equal(same.length, 1000);
+  const before = await at.coverage("head", "a.ts");
   const body = { scope: "head", expectedBase: revs.left, expectedHead: revs.right };
   const changes = marksOf(same);
-  assert.equal((await at.write("marks/batch", { ...body, changes })).status, 200);
-  assert.equal((await at.coverage("head", "a.ts")).newLines.length, 999);
   const both = [...changes, { ...changes[500]!, on: false }];
   assert.equal((await at.write("marks/batch", { ...body, changes: both })).status, 400);
+  assert.deepEqual(await at.coverage("head", "a.ts"), before);
+
+  assert.equal((await at.write("marks/batch", { ...body, changes })).status, 200);
+  const lines = same.map(({ after }) => after!.start);
+  assert.deepEqual(await at.coverage("head", "a.ts"), { newLines: lines, oldLines: lines });
+  await at.write("review/undo", {});
+  assert.deepEqual(await at.coverage("head", "a.ts"), before);
 });

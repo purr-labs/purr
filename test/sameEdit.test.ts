@@ -2,7 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { DiffLine } from "@purr/api-types";
-import { commonSwaps, compareEdit, editsOf, swapsOf, type Edit } from "../src/sameEdit.ts";
+import {
+  commonSwaps,
+  compareEdit,
+  editsOf,
+  swapList,
+  swapsOf,
+  type Edit,
+} from "../src/sameEdit.ts";
 
 /** An edit from `old` to `now`, lines given with `\n` between them. */
 const edit = (old: string, now: string): Edit => ({
@@ -16,7 +23,7 @@ const edit = (old: string, now: string): Edit => ({
 
 const swapped = (old: string, now: string): Record<string, string> | null => {
   const swaps = swapsOf(edit(old, now));
-  return swaps && Object.fromEntries(swaps);
+  return swaps && Object.fromEntries(swapList(swaps).map(({ from, to }) => [from, to]));
 };
 
 void test("an edit that only swaps names says which", () => {
@@ -28,6 +35,7 @@ void test("an edit that only swaps names says which", () => {
   });
   // In a string, a comment and a language nobody parses here, all the same.
   assert.deepEqual(swapped('import "./user-page"; # user', 'import "./account-page"; # account'), {
+    "user-page": "account-page",
     user: "account",
   });
   assert.deepEqual(swapped("straße.größe", "straße.länge"), { größe: "länge" });
@@ -48,6 +56,19 @@ void test("an edit that does anything else is no swap of names", () => {
     ["", "bar()"],
     ["foo()", ""],
     ["px10", "10px"],
+    ["n - 10", "n - 20"],
+    ["n-10", "n-20"],
+    ["checked(x + y)", "unchecked(x + y)"],
+    ["WHERE a AND b", "WHERE a OR b"],
+    ["ORDER BY a ASC", "ORDER BY a DESC"],
+    ["SELECT MIN(a)", "SELECT MAX(a)"],
+    ["a And b", "a Or b"],
+    ["x as i32", "x as i64"],
+    ['split("\\n")', 'split("\\r")'],
+    ['"\\x41"', '"\\x42"'],
+    ['print("%d")', 'print("%s")'],
+    // Two bytes that are no text look alike.
+    ["getUser('\uFFFD')", "getAccount('\uFFFD')"],
   ] as const) {
     assert.equal(swapped(old, now), null, `${old} → ${now}`);
   }
@@ -82,6 +103,32 @@ void test("another edit is the same, near, or has nothing to do with it", () => 
   assert.equal(kind("getUsers()", "getAccounts()"), null);
   assert.equal(kind("getUser()", ""), null);
   assert.equal(kind("getUser(1)", "getUser(2)"), null);
+  // Only one of the two.
+  assert.equal(kind("pair(getUser(), getUser())", "pair(getAccount(), getUser())"), "near");
+  assert.equal(kind("getUser('\uFFFD')", "getAccount('\uFFFD')"), "near");
+});
+
+void test("a longer name that begins like a swapped one is another name", () => {
+  const swaps = new Map([["getUser", "getAccount"]]);
+  for (const end of ["\u200cID", "\u0301", "\u00b7x", "-x", "$", "9"]) {
+    const longer = edit(`getUser${end}()`, `getAccount${end}()`);
+    assert.equal(compareEdit(longer, swaps), null, JSON.stringify(end));
+  }
+});
+
+void test("a name in quotes may be a value, so it is another one than outside of them", () => {
+  const swaps = (old: string, now: string) => swapsOf(edit(old, now))!;
+  const code = swaps("a()", "b()");
+  assert.equal(compareEdit(edit("x = 'a'", "x = 'b'"), code), "near");
+  assert.equal(compareEdit(edit('x = "a"; a()', 'x = "b"; b()'), code), "near");
+  assert.equal(compareEdit(edit('x = "c"; a()', 'x = "c"; b()'), code), "same");
+  assert.equal(compareEdit(edit('x = "\\"a"', 'x = "\\"b"'), code), "near");
+  const both = swaps('a("a")', 'b("b")');
+  assert.deepEqual(swapList(both), [{ from: "a", to: "b" }]);
+  assert.equal(compareEdit(edit("x = 'a'", "x = 'b'"), both), "same");
+  assert.equal(compareEdit(edit("a()", "b()"), both), "same");
+  const names = swaps("n()", "r()");
+  assert.equal(compareEdit(edit('x("\\n")', 'x("\\r")'), names), null);
 });
 
 void test("the names of several edits are taken together, without those that are not clear", () => {

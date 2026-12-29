@@ -4,7 +4,8 @@
  *
  * It compares text, not a language's syntax, so it works for any file. Whatever is not certain
  * counts as different: another word, number, sign, space or line break, a name that is swapped in
- * one place of a line and not in the next, or a new name that was there before.
+ * one place of a line and not in the next, a new name that was there before, or a name in quotes,
+ * which may be a value, where the other is not.
  *
  * Pure.
  */
@@ -70,31 +71,76 @@ const spanOf = (numbers: readonly (number | null)[]): LineRange | null => {
   return start === null || end === null ? null : { start, end };
 };
 
-const NAME = /[\p{L}_$][\p{L}\p{N}_$]*/uy;
-const NUMBER = /\p{N}[\p{L}\p{N}_$]*/uy;
+/** A name, whole: with the marks and joiners a letter can have, and `user-page` as one. */
+const NAME =
+  /[\p{ID_Start}_$][\p{ID_Continue}$\u200c\u200d]*(?:-[\p{ID_Start}_$][\p{ID_Continue}$\u200c\u200d]*)*/uy;
+const NUMBER = /\p{N}[\p{ID_Continue}$\u200c\u200d]*/uy;
+/** `\n` and `%d` are values, and what follows them can be a part of one, as in `\x41`. */
+const ESCAPE = /\\(?:\p{ID_Continue}+|.)|%\p{ID_Continue}+/uy;
+const QUOTES = "\"'`";
 
-/** `line` cut into names, numbers and single other characters, spaces included. */
+/** Before a name in quotes, so that it is another word than the same name outside of them. */
+const QUOTED = '"';
+const isQuoted = (word: string): boolean => word.length > 1 && word.startsWith(QUOTED);
+const bare = (word: string): string => (isQuoted(word) ? word.slice(QUOTED.length) : word);
+
+/**
+ * `line` cut into names, numbers, escapes and single other characters, spaces included. Quotes are
+ * followed within the line only; an apostrophe counts as one.
+ */
 const wordsOf = (line: string): string[] => {
   const words: string[] = [];
+  let quote: string | null = null;
+  const matchAt = (kind: RegExp, at: number): string | undefined => {
+    kind.lastIndex = at;
+    return kind.exec(line)?.[0];
+  };
   for (let at = 0; at < line.length;) {
-    let word: string | undefined;
-    for (const kind of [NAME, NUMBER]) {
-      kind.lastIndex = at;
-      word ??= kind.exec(line)?.[0];
-    }
-    word ??= String.fromCodePoint(line.codePointAt(at)!);
-    words.push(word);
+    const name = matchAt(NAME, at);
+    const word =
+      name ??
+      matchAt(NUMBER, at) ??
+      matchAt(ESCAPE, at) ??
+      String.fromCodePoint(line.codePointAt(at)!);
+    words.push(name !== undefined && quote !== null ? QUOTED + name : word);
+    if (quote === word) quote = null;
+    else if (quote === null && QUOTES.includes(word)) quote = word;
     at += word.length;
   }
   return words;
 };
 
-/** Words that look like names and say what the code does: a swap of one is no rename. */
+/**
+ * Words that look like names and say what the code does, beside the keywords: a swap of one is no
+ * rename. In capitals a keyword is one too, as in SQL.
+ */
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: words that are values, not names
-const VALUES: ReadonlySet<string> = new Set("undefined NULL NaN Infinity TRUE FALSE".split(" "));
+const RESERVED: ReadonlySet<string> = new Set(
+  `undefined nan inf infinity nothing iota checked unchecked fixed lock mutable noexcept restrict
+sealed weak unowned lazy suspend and or not is in xor div andalso orelse isnot like ilike between exists
+asc desc string str number integer decimal size_t usize isize`.split(/\s+/),
+);
+/** Those which are common names too when they are not in capitals. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: words of SQL
+const IN_CAPITALS: ReadonlySet<string> = new Set(
+  `all any some select insert update set into values join inner outer left right full cross on by
+group order having limit offset distinct intersect grant revoke cascade restrict commit rollback
+min max sum avg count first last primary unique begin end`.split(/\s+/),
+);
+/** `i32`, `uint8_t`, `float64`. */
+const SIZED_TYPE = /^(?:[iuf]|u?int|float)(?:8|16|32|64|128)(?:_t)?$/;
+
+const isReserved = (word: string): boolean => {
+  const lower = word.toLowerCase();
+  if (KEYWORDS.has(word) || RESERVED.has(lower) || SIZED_TYPE.test(lower)) return true;
+  return word === word.toUpperCase() && (KEYWORDS.has(lower) || IN_CAPITALS.has(lower));
+};
 
 const isName = (word: string): boolean =>
-  /^[\p{L}_$]/u.test(word) && !KEYWORDS.has(word) && !VALUES.has(word);
+  /^[\p{ID_Start}_$]/u.test(bare(word)) && !bare(word).split("-").some(isReserved);
+
+/** What git's output has in place of bytes that are no text: two of them may be different ones. */
+const UNREADABLE = "\uFFFD";
 
 /** Whether `edit` has the shape a swap of names has: as many lines on both sides, and no more. */
 const isLineForLine = ({ removed, added, hasLineEndChange }: Edit): boolean =>
@@ -102,7 +148,35 @@ const isLineForLine = ({ removed, added, hasLineEndChange }: Edit): boolean =>
   removed.length > 0 &&
   removed.length <= MAX_LINES &&
   removed.length === added.length &&
-  [...removed, ...added].every((line) => line.length <= MAX_LINE_CHARS);
+  [...removed, ...added].every(
+    (line) => line.length <= MAX_LINE_CHARS && !line.includes(UNREADABLE),
+  );
+
+/**
+ * The lines of `edit` for which `isMarked`, each with the one it stands for on the other side; null
+ * for none. Lines that have no such other one stay together.
+ */
+export const partOf = (
+  edit: Edit,
+  isMarked: (side: "before" | "after", line: number) => boolean,
+): Edit | null => {
+  const { before, after, removed, added } = edit;
+  const marked = (side: "before" | "after", index: number): boolean => {
+    const range = side === "before" ? before : after;
+    return (
+      range !== null && range.start + index <= range.end && isMarked(side, range.start + index)
+    );
+  };
+  const indexes = Array.from({ length: Math.max(removed.length, added.length) }, (_, at) => at);
+  const isIn = indexes.map((at) => marked("before", at) || marked("after", at));
+  if (!isIn.includes(true)) return null;
+  if (removed.length !== added.length || !isIn.includes(false)) return edit;
+  return {
+    ...edit,
+    removed: removed.filter((_, at) => isIn[at]),
+    added: added.filter((_, at) => isIn[at]),
+  };
+};
 
 /** The names `edit` swaps, old to new; null when it does anything else too. */
 export const swapsOf = (edit: Edit): ReadonlyMap<string, string> | null => {
@@ -121,7 +195,7 @@ export const swapsOf = (edit: Edit): ReadonlyMap<string, string> | null => {
       swaps.set(word, to);
     }
   }
-  if (swaps.size === 0 || swaps.size > MAX_SWAPS) return null;
+  if (swaps.size === 0 || swapList(swaps).length > MAX_SWAPS) return null;
   return hasOnly(old, now, swaps) ? swaps : null;
 };
 
@@ -135,9 +209,11 @@ const hasOnly = (
   now: readonly (readonly string[])[],
   swaps: ReadonlyMap<string, string>,
 ): boolean => {
-  const before = new Set(old.flat());
-  const swapped = [...swaps].filter(([from]) => before.has(from)).map(([, to]) => to);
-  if (swapped.some((to) => before.has(to)) || new Set(swapped).size < swapped.length) return false;
+  const there = new Set(old.flat());
+  const before = new Set([...there].map(bare));
+  const swapped = swapList(new Map([...swaps].filter(([from]) => there.has(from))));
+  if (swapped.some(({ to }) => before.has(to))) return false;
+  if (new Set(swapped.map(({ to }) => to)).size < swapped.length) return false;
   return old.every((words, line) => {
     const next = now[line]!;
     return (
@@ -161,12 +237,12 @@ export const commonSwaps = (edits: readonly Edit[]): ReadonlyMap<string, string>
     }
   }
   for (const from of unclear) swaps.delete(from);
-  return swaps.size === 0 || swaps.size > MAX_SWAPS ? null : swaps;
+  return swaps.size === 0 || swapList(swaps).length > MAX_SWAPS ? null : swaps;
 };
 
 /**
- * What `edit` is to `swaps`: `same` when they are all it does, `near` when it has one of them and
- * does something else too, null when it has none.
+ * What `edit` is to `swaps`: `same` when they are all it does, `near` when it has one of them
+ * somewhere and does something else too or leaves the old name elsewhere, null when it has none.
  */
 export const compareEdit = (
   edit: Edit,
@@ -180,15 +256,30 @@ export const compareEdit = (
   }
   const lines = [...edit.removed, ...edit.added];
   if (lines.some((line) => line.length > MAX_LINE_CHARS)) return null;
-  const old = new Set(edit.removed.flatMap(wordsOf));
-  const now = new Set(edit.added.flatMap(wordsOf));
-  // The old name is gone from it and the new one is there: a rename, with something else.
-  const isNear = [...swaps].some(([from, to]) => old.has(from) && now.has(to) && !now.has(from));
-  return isNear ? "near" : null;
+  const old = countsOf(edit.removed);
+  const now = countsOf(edit.added);
+  const isFewer = (name: string): boolean => (now.get(name) ?? 0) < (old.get(name) ?? 0);
+  const isMore = (name: string): boolean => (now.get(name) ?? 0) > (old.get(name) ?? 0);
+  return swapList(swaps).some(({ from, to }) => isFewer(from) && isMore(to)) ? "near" : null;
 };
 
-export const swapList = (swaps: ReadonlyMap<string, string>): NameSwap[] =>
-  [...swaps].map(([from, to]) => ({ from, to }));
+/** How often each word is in `lines`, in quotes or not. */
+const countsOf = (lines: readonly string[]): ReadonlyMap<string, number> => {
+  const counts = new Map<string, number>();
+  for (const word of lines.flatMap(wordsOf).map(bare))
+    counts.set(word, (counts.get(word) ?? 0) + 1);
+  return counts;
+};
+
+/** The swaps as a reader is told of them: one that is in quotes and outside of them once. */
+export const swapList = (swaps: ReadonlyMap<string, string>): NameSwap[] => {
+  const list = new Map<string, NameSwap>();
+  for (const [word, other] of swaps) {
+    const [from, to] = [bare(word), bare(other)];
+    list.set(JSON.stringify([from, to]), { from, to });
+  }
+  return [...list.values()];
+};
 
 const MAX_EXCERPT_CHARS = 200;
 const excerpt = (line: string | undefined): string | null =>
