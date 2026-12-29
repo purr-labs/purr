@@ -1963,6 +1963,122 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
     });
   });
 
+  describe("⌘-hover preloads the peek", () => {
+    const definitionUrl = /^\/api\/repos\/octo\/lib\/definition\?/;
+    const highlightUrl = /^\/api\/repos\/octo\/lib\/highlight\?/;
+    const highlighted: HighlightPayload = {
+      blob: "b-blob",
+      language: "typescript",
+      lines: ["// b", '<span class="hl-fn">backoffDelay</span>'],
+    };
+    let asked: { url: string; signal: AbortSignal | null | undefined }[];
+    let answer: (url: string) => Promise<Response>;
+    const definitions = () => asked.filter((r) => definitionUrl.test(r.url));
+    const columns = () =>
+      definitions().map((r) => new URL(r.url, "http://localhost").searchParams.get("column"));
+
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      resetUi({
+        pr: null,
+        tabs: [],
+        activeCommit: { repoPath: "octo/lib", oid: "c0ffee", path: "src/a.ts", tab: "t1" },
+        booted: true,
+      });
+      asked = [];
+      answer = (url) =>
+        Promise.resolve(
+          jsonResponse(
+            highlightUrl.test(url) ? highlighted : backoffCandidate("modified", "src/b.ts"),
+          ),
+        );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string | URL | Request, init?: RequestInit) => {
+          asked.push({ url: urlOf(url), signal: init?.signal });
+          return answer(urlOf(url));
+        }),
+      );
+      renderSurface({
+        table: { "data-repo": "octo/lib", "data-commit": "c0ffee", "data-path": "src/a.ts" },
+        rows: [
+          {
+            line: 4,
+            side: "RIGHT",
+            html: '<span class="hl-fn">backoffDelay</span>(<span class="hl-fn">other</span>)',
+          },
+        ],
+        panelId: "main",
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const rest = (ms = 60) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+    it("fetches the definition and its snippet, so the click shows both at once and asks nothing", async () => {
+      fireEvent.mouseMove(screen.getByText("backoffDelay"), { metaKey: true });
+      await rest();
+      expect(columns()).toEqual(["0"]);
+      expect(asked.filter((r) => highlightUrl.test(r.url))).toHaveLength(1);
+
+      const before = asked.length;
+      fireEvent.click(screen.getByText("backoffDelay"), { metaKey: true });
+      const peek = document.querySelector("[data-definition-peek]")!;
+      expect(peek.textContent).toContain("src/b.ts:2");
+      expect(peek.querySelector("[data-snippet-line='2'] .hl-fn")).not.toBeNull();
+      await rest();
+      expect(asked).toHaveLength(before);
+    });
+
+    it("a click before the answer joins the request, and releasing ⌘ does not cancel it", async () => {
+      const slow = Promise.withResolvers<Response>();
+      answer = (url) =>
+        definitionUrl.test(url) ? slow.promise : Promise.resolve(jsonResponse(highlighted));
+      fireEvent.mouseMove(screen.getByText("backoffDelay"), { metaKey: true });
+      await rest();
+      fireEvent.click(screen.getByText("backoffDelay"), { metaKey: true });
+      fireEvent.keyUp(window, { key: "Meta", metaKey: false });
+      await rest();
+      expect(definitions()).toHaveLength(1);
+      // Nor does ⌘ resting on another token while the peek waits.
+      fireEvent.mouseMove(screen.getByText("other"), { metaKey: true });
+      await rest();
+      expect(columns()).toEqual(["0", "13"]);
+      expect(definitions()[0]!.signal?.aborted).toBe(false);
+      slow.resolve(jsonResponse(backoffCandidate("modified", "src/b.ts")));
+      await rest();
+      expect(document.querySelector("[data-definition-peek]")?.textContent).toContain("src/b.ts:2");
+    });
+
+    it("asks nothing for a token the pointer only passes, and drops the request of one it leaves", async () => {
+      answer = () => new Promise(() => {});
+      fireEvent.mouseMove(screen.getByText("backoffDelay"), { metaKey: true });
+      await rest(20);
+      fireEvent.mouseMove(screen.getByText("other"), { metaKey: true });
+      await rest();
+      expect(columns()).toEqual(["13"]);
+      fireEvent.keyUp(window, { key: "Meta", metaKey: false });
+      await rest(0);
+      expect(definitions()[0]!.signal?.aborted).toBe(true);
+    });
+
+    it("pressing ⌘ over a token asks at once; ⌥⇧ (Trace flow) asks for no definition", async () => {
+      const token = screen.getByText("backoffDelay");
+      fireEvent.mouseMove(token);
+      fireEvent.keyDown(document, { key: "Alt", altKey: true, shiftKey: true });
+      expect(token.hasAttribute("data-def-hover")).toBe(true);
+      await rest();
+      expect(definitions()).toHaveLength(0);
+      fireEvent.keyUp(window, { key: "Alt" });
+      fireEvent.keyDown(document, { key: "Meta", metaKey: true });
+      await rest(0);
+      expect(columns()).toEqual(["0"]);
+    });
+  });
+
   describe("a commit's diff (CommitViewer contract), no PR open", () => {
     const tab = {
       repoPath: "octo/lib",

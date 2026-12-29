@@ -126,7 +126,8 @@ import {
   type UnfinishedPlace,
 } from "../store.ts";
 import { isInsideSurface } from "../ui/surface.ts";
-import { PrStatusBadge, useCandidateFileLines } from "./DefinitionPeek.tsx";
+import { useCandidateFileLines } from "../lib/candidateFileLines.ts";
+import { PrStatusBadge } from "./DefinitionPeek.tsx";
 import {
   DiffRowsSlice,
   type DiffRowsSliceHandle,

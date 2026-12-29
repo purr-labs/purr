@@ -8,8 +8,14 @@
 // never height.
 import type { DiffFile, DiffResponse, HighlightPayload } from "@purr/api-types";
 import { escapeHtml, escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
-import { useQuery, type NotifyOnChangeProps, type UseQueryOptions } from "@tanstack/react-query";
-import { useContext, useDeferredValue, useMemo } from "react";
+import {
+  useQuery,
+  useQueryClient,
+  type FetchQueryOptions,
+  type NotifyOnChangeProps,
+  type UseQueryOptions,
+} from "@tanstack/react-query";
+import { useCallback, useContext, useDeferredValue, useMemo } from "react";
 
 import {
   extractSessionContext,
@@ -65,50 +71,68 @@ export const lineHtml = (
   return escapeHtmlWithSwatches(text);
 };
 
+type BlobHighlightQuery = ReturnType<typeof highlightQuery> | ReturnType<typeof repoHighlightQuery>;
+
+/** Which query answers a side's highlighting where the caller is: the PR's route, or `repo`'s. */
+const useHighlightRoute = (): ((
+  side: HighlightSide,
+  repo?: HighlightRepoRef | null,
+  priority?: HighlightRequestPriority,
+) => BlobHighlightQuery | null) => {
+  const ctxScope = useReadScope();
+  const pr = useUi((state) => state.pr);
+  const activeCommit = useUi((state) => state.activeCommit);
+  const scope = activeCommit !== null ? commitTabScope(activeCommit) : ctxScope;
+  const inCommitTab = activeCommit !== null;
+  return useCallback(
+    (side, repo, priority) => {
+      if (side.rev === "" || side.path === "") return null;
+      if (!inCommitTab && pr !== null && (!repo || isPrRepo(pr, repo.repoPath))) {
+        return highlightQuery(pr, side.blob, side.rev, side.path, priority);
+      }
+      if (!repo || repo.repoPath === "") return null;
+      return repoHighlightQuery(scope, repo.repoPath, side.blob, side.rev, side.path, priority);
+    },
+    [inCommitTab, pr?.locator, scope],
+  );
+};
+
+/** Fetches a side's highlighting into the cache `useBlobHighlight` reads, before it is shown. */
+export const usePreloadBlobHighlight = (): ((
+  side: HighlightSide,
+  repo?: HighlightRepoRef | null,
+) => void) => {
+  const queryClient = useQueryClient();
+  const queryFor = useHighlightRoute();
+  return useCallback(
+    (side, repo) => {
+      const def = queryFor(side, repo, "background");
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      if (def) void queryClient.prefetchQuery(def as FetchQueryOptions<HighlightPayload>);
+    },
+    [queryClient, queryFor],
+  );
+};
+
 export const useBlobHighlight = (
   side: HighlightSide | null,
   repo?: HighlightRepoRef | null,
   requestOptions?: { priority?: HighlightRequestPriority },
 ): readonly string[] | null => {
-  const ctxScope = useReadScope();
-  const pr = useUi((state) => state.pr);
-  const activeCommit = useUi((state) => state.activeCommit);
-  const scope = activeCommit !== null ? commitTabScope(activeCommit) : ctxScope;
-  const isPrBound = activeCommit === null && pr !== null && (!repo || isPrRepo(pr, repo.repoPath));
-  const hasRepo = Boolean(repo && repo.repoPath !== "");
-  const enabled = side !== null && side.rev !== "" && side.path !== "" && (isPrBound || hasRepo);
+  const queryFor = useHighlightRoute();
   const priority = requestOptions?.priority;
-  const options = useMemo(() => {
-    if (!enabled || !side) {
-      return DISABLED_HIGHLIGHT_OPTIONS;
-    }
-    if (isPrBound && pr) {
-      return {
-        ...highlightQuery(pr, side.blob, side.rev, side.path, priority),
-        enabled: true,
-        notifyOnChangeProps: HIGHLIGHT_NOTIFY_PROPS,
-      };
-    }
-    if (hasRepo && repo) {
-      return {
-        ...repoHighlightQuery(scope, repo.repoPath, side.blob, side.rev, side.path, priority),
-        enabled: true,
-        notifyOnChangeProps: HIGHLIGHT_NOTIFY_PROPS,
-      };
-    }
-    return DISABLED_HIGHLIGHT_OPTIONS;
-  }, [
-    enabled,
-    isPrBound,
-    hasRepo,
-    pr?.locator,
-    scope,
-    repo?.repoPath,
-    side?.blob,
-    side?.rev,
-    side?.path,
-    priority,
-  ]);
+  const def = useMemo(
+    () => (side ? queryFor(side, repo, priority) : null),
+    [queryFor, repo?.repoPath, side?.blob, side?.rev, side?.path, priority],
+  );
+  const enabled = def !== null;
+  const options = useMemo(
+    () =>
+      def
+        ? { ...def, enabled: true, notifyOnChangeProps: HIGHLIGHT_NOTIFY_PROPS }
+        : DISABLED_HIGHLIGHT_OPTIONS,
+    [def],
+  );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const query = useQuery(options as UseQueryOptions<HighlightPayload | null>);
   // Deferred: the query store notifies synchronously, and the swap re-renders

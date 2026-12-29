@@ -5,16 +5,19 @@
 // - `mousemove` does zero DOM traversal and zero React state updates unless ⌘/Ctrl
 //   is held; while ⌘/Ctrl is held it marks the hovered identifier span in-place
 //   with `data-def-hover` without calling `setState`, and checks token range
-//   bounds at most once when the candidate token changes.
+//   bounds at most once when the candidate token changes. A token ⌘ rests on is
+//   fetched ahead of the click (`DefinitionPreload`), again without `setState`.
 
 import {
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
   type ReactNode,
+  type Ref,
   type RefObject,
 } from "react";
 import type { DefinitionCandidate, Side } from "@purr/api-types";
@@ -24,8 +27,8 @@ import { Route } from "lucide-react";
 
 import { jumpToDefinition } from "../actions.ts";
 import { caretFromPoint } from "../lib/caretFromPoint.ts";
+import { useCandidateFileLines, usePreloadCandidateFileLines } from "../lib/candidateFileLines.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
-import { fileInScope } from "../lib/files.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
 import { pointerMoved } from "../lib/pointerMoved.ts";
 import {
@@ -44,9 +47,12 @@ import {
   isSelectionInCellAt,
   subscribeSettledSelection,
 } from "../lib/selectionOccurrences.ts";
-import { useBlobHighlight } from "../lib/useBlobHighlight.ts";
-import { useDefinition } from "../queries/definition.ts";
-import { useBlob, useConsumerSession, type DefinitionParams } from "../queries.ts";
+import {
+  useDefinition,
+  usePreloadDefinition,
+  type DefinitionPreload as DefinitionPreloadRequest,
+} from "../queries/definition.ts";
+import type { DefinitionParams } from "../queries.ts";
 import {
   openFindUses,
   openRabbitHole,
@@ -296,7 +302,6 @@ const PEEK_MAX_WIDTH = 680;
 const PEEK_ESTIMATED_HEIGHT = 240;
 const VIEWPORT_MARGIN = 12;
 const PEEK_GAP = 4;
-const BACKGROUND_HIGHLIGHT = { priority: "background" } as const;
 
 const BARE_RESERVED_KEYWORDS = new Set([
   "await",
@@ -345,10 +350,13 @@ const BARE_RESERVED_KEYWORDS = new Set([
  */
 export type DefinitionSurface = "diff" | "blob" | "commit";
 
-export interface DefinitionPeekTarget extends DefinitionParams {
+interface DefinitionLookup extends DefinitionParams {
   side: Side;
-  name: string;
   surface: DefinitionSurface;
+}
+
+export interface DefinitionPeekTarget extends DefinitionLookup {
+  name: string;
   position: { top?: number; bottom?: number; left: number; maxHeight?: number };
 }
 
@@ -835,54 +843,6 @@ export const PrStatusBadge = ({
   );
 };
 
-/**
- * Resolves syntax-highlighted HTML lines (or plain-text fallback lines) for a
- * file at `commit` through the standard `useBlobHighlight` and `useBlob` queries,
- * in the target's repository (else the commit tab's, else the PR's).
- * Only a PR diff's RIGHT side names the scope file's blob: on `LEFT`, and on
- * a blob or commit surface (another revision than the scope's), `blob` is
- * `""`, so `useBlobHighlight` never mismatches it (F7).
- */
-export const useCandidateFileLines = (
-  target: Pick<DefinitionPeekTarget, "commit" | "side" | "surface" | "repoPath">,
-  path: string,
-  enabled = true,
-  explicitBlob?: string | null,
-): { htmlLines: readonly string[] | null; plainLines: readonly string[] | null } => {
-  const { commit, side, surface } = target;
-  const pr = useUi((state) => state.pr);
-  const activeCommit = useUi((state) => state.activeCommit);
-  const scope = useUi((state) => state.scope);
-  const session = useConsumerSession();
-  const repoPath = target.repoPath || activeCommit?.repoPath || pr?.repoPath || "";
-  const repoRef = useMemo(() => (repoPath ? { repoPath } : undefined), [repoPath]);
-
-  const scopeFile = useMemo(
-    () =>
-      session && side === "RIGHT" && surface === "diff" ? fileInScope(session, scope, path) : null,
-    [session, side, surface, scope, path],
-  );
-  const highlightSide = useMemo(
-    () =>
-      enabled
-        ? {
-            blob: explicitBlob || (side === "LEFT" ? "" : (scopeFile?.blob ?? "")),
-            rev: commit,
-            path,
-          }
-        : null,
-    [enabled, explicitBlob, side, scopeFile?.blob, commit, path],
-  );
-  const htmlLines = useBlobHighlight(highlightSide, repoRef, BACKGROUND_HIGHLIGHT);
-
-  const blob = useBlob(repoPath, path, commit, enabled && htmlLines === null);
-
-  return {
-    htmlLines,
-    plainLines: blob.data && !blob.data.tooLarge ? blob.data.lines : null,
-  };
-};
-
 const DefinitionSnippet = ({
   target,
   candidate,
@@ -1352,6 +1312,71 @@ const applyHoverRecord = (token: ResolvedCellToken): ActiveHoverUnderline | null
   return null;
 };
 
+const lookupOfToken = (token: ResolvedCellToken): DefinitionLookup => ({
+  surface: token.surface,
+  commit: token.commit,
+  scope: useUi.getState().scope,
+  side: token.side,
+  path: token.path,
+  line: token.line,
+  column: token.ident.start,
+  ...(token.repoPath ? { repoPath: token.repoPath } : {}),
+  ...(token.diffOid ? { diffOid: token.diffOid } : {}),
+  ...(token.parent ? { parent: token.parent } : {}),
+});
+
+/** How long ⌘ rests on a token before its definition is fetched: a token only passed over asks nothing. */
+const PRELOAD_REST_MS = 50;
+
+interface DefinitionPreloader {
+  /** Fetches what a peek at `lookup` shows, after `delayMs`, in place of the last one. */
+  start: (lookup: DefinitionLookup, delayMs: number) => void;
+  /** Drops the preload, unless an open peek is waiting for its answer. */
+  drop: () => void;
+}
+
+/**
+ * Has the peek ready for a ⌘-click while ⌘ rests on a token. A component of
+ * its own, rendering nothing, so that what it reads (the session, the scope)
+ * never re-renders the pane.
+ */
+const DefinitionPreload = ({ ref }: { ref: Ref<DefinitionPreloader> }): ReactNode => {
+  const preloadDefinition = usePreloadDefinition();
+  const preloadLines = usePreloadCandidateFileLines();
+  const latest = useRef({ preloadDefinition, preloadLines });
+  latest.current = { preloadDefinition, preloadLines };
+
+  const [preloader] = useState((): DefinitionPreloader => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running: DefinitionPreloadRequest | null = null;
+    const drop = (): void => {
+      clearTimeout(timer);
+      running?.cancel();
+      running = null;
+    };
+    const run = (lookup: DefinitionLookup): void => {
+      const request = latest.current.preloadDefinition(lookup);
+      running = request;
+      void request?.answer.then((payload) => {
+        // The snippet a peek at one definition shows; a list shows its rows without waiting.
+        const only = payload?.candidates.length === 1 ? payload.candidates[0] : undefined;
+        if (only && running === request) latest.current.preloadLines(lookup, only.path);
+      });
+    };
+    return {
+      start: (lookup, delayMs) => {
+        drop();
+        timer = setTimeout(() => run(lookup), delayMs);
+      },
+      drop,
+    };
+  });
+  useImperativeHandle(ref, () => preloader, [preloader]);
+  useEffect(() => () => preloader.drop(), [preloader]);
+
+  return null;
+};
+
 const SELECTION_ACTIONS_SIZE = { width: 264, height: 32 };
 
 const selectionEndPosition = (
@@ -1532,15 +1557,22 @@ const SelectionActionsBar = ({
   );
 };
 
+/** ⌘ or Ctrl alone: a click peeks at the definition. */
+const isPeekModifier = (event: {
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+}): boolean => (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+
 const isHoverModifier = (event: {
   metaKey: boolean;
   ctrlKey: boolean;
   altKey: boolean;
   shiftKey: boolean;
 }): boolean => {
-  const isModHover = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
   const isAltShiftHover = event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey;
-  return isModHover || isAltShiftHover;
+  return isPeekModifier(event) || isAltShiftHover;
 };
 
 /**
@@ -1559,6 +1591,7 @@ export const useDefinitionPeek = (
   const selectionOpenRef = useRef(false);
   selectionOpenRef.current = selectionTarget !== null;
   const hoverRef = useRef<ActiveHoverUnderline | null>(null);
+  const preloaderRef = useRef<DefinitionPreloader>(null);
   const lastCheckedCandidateRef = useRef<{
     cell: HTMLElement;
     start: number;
@@ -1602,6 +1635,12 @@ export const useDefinitionPeek = (
     lastCheckedCandidateRef.current = null;
   }, []);
 
+  /** The pointer or ⌘ left the token: no click on it is coming. */
+  const endHover = useCallback((): void => {
+    if (hoverRef.current !== null) preloaderRef.current?.drop();
+    clearHover();
+  }, [clearHover]);
+
   // Compute selection actions on settled occurrence state only (zero work per mousemove).
   useEffect(() => {
     const pane = paneRef.current;
@@ -1638,7 +1677,7 @@ export const useDefinitionPeek = (
         if (peekOpenRef.current) setPeekTarget(null);
         dismissedSelectionKeyRef.current = null;
         if (selectionOpenRef.current) setSelectionTarget(null);
-        clearHover();
+        endHover();
       }
     });
 
@@ -1687,27 +1726,14 @@ export const useDefinitionPeek = (
       unsubscribeSettle();
       document.removeEventListener("selectionchange", onSelectionChange);
     };
-  }, [paneRef, clearHover]);
+  }, [paneRef, endHover]);
 
   const openForToken = useCallback(
     (token: ResolvedCellToken): void => {
       clearHover();
       dismissCurrentSelectionTarget();
       const position = tokenPosition(token);
-      setPeekTarget({
-        surface: token.surface,
-        commit: token.commit,
-        scope: useUi.getState().scope,
-        side: token.side,
-        path: token.path,
-        line: token.line,
-        column: token.ident.start,
-        name: token.ident.name,
-        ...(token.repoPath ? { repoPath: token.repoPath } : {}),
-        ...(token.diffOid ? { diffOid: token.diffOid } : {}),
-        ...(token.parent ? { parent: token.parent } : {}),
-        position,
-      });
+      setPeekTarget({ ...lookupOfToken(token), name: token.ident.name, position });
     },
     [clearHover, dismissCurrentSelectionTarget],
   );
@@ -1782,10 +1808,17 @@ export const useDefinitionPeek = (
 
   const attachedPaneRef = useRef<{ el: HTMLDivElement; cleanup: () => void } | null>(null);
   const updateHoverAt = useCallback(
-    (target: EventTarget | null, clientX: number, clientY: number): void => {
+    (
+      target: EventTarget | null,
+      clientX: number,
+      clientY: number,
+      /** When a click here would peek, how soon to fetch what it shows; else null. */
+      preloadDelayMs: number | null,
+    ): void => {
       const token = resolveTokenFromEventTarget(target, clientX, clientY);
       if (!token || !verifyTokenAtPoint(token, clientX, clientY)) {
         if (hoverRef.current !== null) {
+          preloaderRef.current?.drop();
           clearHoverRecord(hoverRef.current);
           hoverRef.current = null;
         }
@@ -1806,11 +1839,14 @@ export const useDefinitionPeek = (
         hoverRef.current = null;
       }
       hoverRef.current = applyHoverRecord(token);
+      if (preloadDelayMs === null) preloaderRef.current?.drop();
+      else preloaderRef.current?.start(lookupOfToken(token), preloadDelayMs);
     },
     [verifyTokenAtPoint],
   );
   const callbacksRef = useRef({
     clearHover,
+    endHover,
     openForToken,
     openRabbitHoleForToken,
     verifyTokenAtPoint,
@@ -1818,6 +1854,7 @@ export const useDefinitionPeek = (
   });
   callbacksRef.current = {
     clearHover,
+    endHover,
     openForToken,
     openRabbitHoleForToken,
     verifyTokenAtPoint,
@@ -1842,19 +1879,24 @@ export const useDefinitionPeek = (
         clientY: event.clientY,
       };
       if (!isHoverModifier(event)) {
-        callbacksRef.current.clearHover();
+        callbacksRef.current.endHover();
         return;
       }
-      callbacksRef.current.updateHoverAt(event.target, event.clientX, event.clientY);
+      callbacksRef.current.updateHoverAt(
+        event.target,
+        event.clientX,
+        event.clientY,
+        isPeekModifier(event) ? PRELOAD_REST_MS : null,
+      );
     };
 
     const onMouseLeave = (): void => {
       pointerInsideRef.current = false;
-      callbacksRef.current.clearHover();
+      callbacksRef.current.endHover();
     };
 
     const onScroll = (): void => {
-      callbacksRef.current.clearHover();
+      callbacksRef.current.endHover();
       if (peekOpenRef.current) setPeekTarget(null);
       if (selectionOpenRef.current) setSelectionTarget(null);
     };
@@ -1890,13 +1932,13 @@ export const useDefinitionPeek = (
 
     const onKeyUp = (event: KeyboardEvent): void => {
       if (!isHoverModifier(event)) {
-        callbacksRef.current.clearHover();
+        callbacksRef.current.endHover();
       }
     };
 
     const onBlur = (): void => {
       pointerInsideRef.current = false;
-      callbacksRef.current.clearHover();
+      callbacksRef.current.endHover();
     };
 
     pane.addEventListener("mousemove", onMouseMove);
@@ -1910,7 +1952,7 @@ export const useDefinitionPeek = (
       el: pane,
       cleanup: () => {
         pointerInsideRef.current = false;
-        callbacksRef.current.clearHover();
+        callbacksRef.current.endHover();
         pane.removeEventListener("mousemove", onMouseMove);
         pane.removeEventListener("mouseleave", onMouseLeave);
         pane.removeEventListener("scroll", onScroll, true);
@@ -1968,13 +2010,11 @@ export const useDefinitionPeek = (
     const pane = paneRef.current;
     if (pane) {
       if (!isHoverModifier(event)) {
-        if (hoverRef.current !== null) {
-          clearHover();
-        }
+        endHover();
       } else if (pointerInsideRef.current && lastPointerRef.current) {
         const { target, clientX, clientY } = lastPointerRef.current;
         if (target instanceof Node && pane.contains(target)) {
-          updateHoverAt(target, clientX, clientY);
+          updateHoverAt(target, clientX, clientY, isPeekModifier(event) ? 0 : null);
         }
       }
     }
@@ -2037,18 +2077,19 @@ export const useDefinitionPeek = (
     openRabbitHoleForToken(token);
   }, [selectionTarget, openRabbitHoleForToken]);
 
-  if (peekTarget) {
-    return <DefinitionPeekCard target={peekTarget} onClose={closePeek} />;
-  }
-  if (selectionTarget) {
-    return (
-      <SelectionActionsBar
-        target={selectionTarget}
-        onDefinition={handleSelectionDefinition}
-        onFindUses={handleSelectionFindUses}
-        onRabbitHole={handleSelectionRabbitHole}
-      />
-    );
-  }
-  return null;
+  return (
+    <>
+      <DefinitionPreload ref={preloaderRef} />
+      {peekTarget ? (
+        <DefinitionPeekCard target={peekTarget} onClose={closePeek} />
+      ) : selectionTarget ? (
+        <SelectionActionsBar
+          target={selectionTarget}
+          onDefinition={handleSelectionDefinition}
+          onFindUses={handleSelectionFindUses}
+          onRabbitHole={handleSelectionRabbitHole}
+        />
+      ) : null}
+    </>
+  );
 };

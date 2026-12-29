@@ -1,9 +1,9 @@
 import { prApiPath } from "@purr/api-types";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import {
   useQuery,
+  useQueryClient,
   type DefaultError,
-  type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { DefinitionPayload, PrLocated } from "@purr/api-types";
@@ -113,39 +113,70 @@ export const definitionDisabledQuery = (): QueryDef<
       Promise.reject(new Error("no definition lookup available")),
   });
 
-export const useDefinition = (
-  p: DefinitionParams | null,
-  options?: { snapshotId?: string },
-): UseQueryResult<DefinitionPayload> => {
+type DefinitionQueryDef = QueryDef<DefinitionPayload, DefaultError, DefinitionQueryKey>;
+
+/** Which query answers a lookup where the caller is: the PR's route, or a repository's. */
+const useDefinitionRoute = (
+  overrideSnapshotId?: string,
+): ((p: DefinitionParams) => DefinitionQueryDef | null) => {
   const ctxScope = useReadScope();
   const pr = useRoutedPr();
   const activeCommit = useUi((state) => state.activeCommit);
   const scope = activeCommit !== null ? commitTabScope(activeCommit) : ctxScope;
-  const snapshotIdFromHook = useSnapshotId(options?.snapshotId !== undefined ? null : pr, {
+  const snapshotIdFromHook = useSnapshotId(overrideSnapshotId !== undefined ? null : pr, {
     enabled: false,
   });
-  const snapshotId = options?.snapshotId ?? snapshotIdFromHook;
-  // The PR route answers for the PR's own repository while a PR is shown; a
-  // commit tab, or a file of another repository, asks the repository route.
-  const prRoute =
-    activeCommit === null &&
-    pr !== null &&
-    snapshotId !== undefined &&
-    (!p?.repoPath || isPrRepo(pr, p?.repoPath));
-  const repoPath = p?.repoPath || activeCommit?.repoPath || "";
+  const snapshotId = overrideSnapshotId ?? snapshotIdFromHook;
 
-  const queryOptions = useMemo((): UseQueryOptions<
-    DefinitionPayload,
-    DefaultError,
-    DefinitionPayload,
-    DefinitionQueryKey
-  > => {
-    if (p === null) return definitionDisabledQuery();
-    const enabled = p.path.length > 0 && p.line >= 1 && p.column >= 0;
-    if (prRoute) return { ...definitionQuery(pr, snapshotId, p), enabled };
-    if (repoPath) return { ...repoDefinitionQuery(scope, repoPath, p), enabled };
-    return definitionDisabledQuery();
-  }, [p, prRoute, pr, snapshotId, scope, repoPath]);
+  return useCallback(
+    (p) => {
+      if (p.path.length === 0 || p.line < 1 || p.column < 0) return null;
+      // The PR route answers for the PR's own repository while a PR is shown; a
+      // commit tab, or a file of another repository, asks the repository route.
+      const prRoute =
+        activeCommit === null &&
+        pr !== null &&
+        snapshotId !== undefined &&
+        (!p.repoPath || isPrRepo(pr, p.repoPath));
+      if (prRoute) return definitionQuery(pr, snapshotId, p);
+      const repoPath = p.repoPath || activeCommit?.repoPath || "";
+      return repoPath ? repoDefinitionQuery(scope, repoPath, p) : null;
+    },
+    [activeCommit, pr, snapshotId, scope],
+  );
+};
 
-  return useQuery(queryOptions);
+export const useDefinition = (
+  p: DefinitionParams | null,
+  options?: { snapshotId?: string },
+): UseQueryResult<DefinitionPayload> => {
+  const queryFor = useDefinitionRoute(options?.snapshotId);
+  const def = useMemo(() => (p && queryFor(p)) ?? definitionDisabledQuery(), [p, queryFor]);
+  return useQuery(def);
+};
+
+export interface DefinitionPreload {
+  /** The answer, or undefined when it failed or was cancelled. */
+  answer: Promise<DefinitionPayload | undefined>;
+  /** Drops the request, unless something shown (the peek) is waiting for it too. */
+  cancel: () => void;
+}
+
+/** Fetches a lookup's answer into the cache `useDefinition` reads, before it is shown. */
+export const usePreloadDefinition = (): ((p: DefinitionParams) => DefinitionPreload | null) => {
+  const queryClient = useQueryClient();
+  const queryFor = useDefinitionRoute();
+  return useCallback(
+    (p) => {
+      const def = queryFor(p);
+      if (!def) return null;
+      return {
+        answer: queryClient.fetchQuery(def).catch(() => undefined),
+        cancel: () => {
+          void queryClient.cancelQueries({ queryKey: def.queryKey, exact: true, type: "inactive" });
+        },
+      };
+    },
+    [queryClient, queryFor],
+  );
 };
