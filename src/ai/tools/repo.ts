@@ -149,7 +149,8 @@ const grep = (repo: RepoSides): Tool =>
         .string()
         .min(1)
         .max(MAX_PATTERN_CHARS)
-        .regex(/^[^\n\0]*$/, "Search for one line of text.")
+        // Not a `regex`: it would reach the provider in the tool's schema, and not all take \0.
+        .refine((text) => !/[\n\0]/.test(text), "Search for one line of text.")
         .describe("The text to find, on one line."),
       paths: z
         .array(filePath)

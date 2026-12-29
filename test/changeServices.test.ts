@@ -380,7 +380,12 @@ void test("every module that answers requests is one the source scans read", () 
 });
 
 void test("nothing the handlers import, types included, leads back to the server", () => {
-  const cameFrom = reachedFrom([...LOCAL_SOURCES, "changeServices.ts", "installRoutes.ts"]);
+  const cameFrom = reachedFrom([
+    ...LOCAL_SOURCES,
+    "changeServices.ts",
+    "installRoutes.ts",
+    "ai/installRoutes.ts",
+  ]);
   // Not vacuous: the walk follows types (`changeRoutes.ts` names the client's) and values.
   assert.ok(cameFrom.has("github.ts") && cameFrom.has("git.ts"));
   for (const file of [...NEUTRAL_SOURCES, ...INSTALL_SOURCES, ...SHARED_SOURCES])

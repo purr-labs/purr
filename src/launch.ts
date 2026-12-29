@@ -11,6 +11,7 @@ import type { Account } from "./account/account.ts";
 import type { Connectivity } from "./connectivity.ts";
 import type { IdentityContexts } from "./identityContexts.ts";
 import type { LocalProviders } from "./providers/dispatch.ts";
+import { createAiSettings } from "./ai/settings.ts";
 import { createDeepener, type Deepener } from "./deepen.ts";
 import { engineAccount, engineHost } from "./engine.ts";
 import { askGuarded } from "./hostAnswers.ts";
@@ -131,6 +132,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     highlightService,
     engines,
     providers: options.providers ?? builtInProviders(),
+    ai: { features: [], settings: createAiSettings() },
   });
   server.on("close", () => {
     serverScope.dispose();

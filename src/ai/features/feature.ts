@@ -37,6 +37,11 @@ export interface ConversationLimits {
   ms: number;
   /** What a turn may add to the transcript, in characters of the JSON a page gets. */
   chars: number;
+  /**
+   * Tokens a turn may use, as its provider reports them, those read from the provider's cache
+   * counted at a tenth. Some report only once a request is over, or a turn, so it can go past.
+   */
+  tokens: number;
   turns: number;
 }
 

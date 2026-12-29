@@ -124,6 +124,10 @@ const asksOf = (state: AccountState): Record<string, Ask[]> => {
     empty,
   ];
 
+  // The AI routes answer only a page that purr opened, and these requests come from none. What such
+  // a page reads is the AI tests' to say.
+  const unopened: Ask[] = [{ name: "from no page of purr's" }];
+
   return {
     "GET /api/boot": get,
     "GET /api/auth": get,
@@ -168,6 +172,11 @@ const asksOf = (state: AccountState): Record<string, Ask[]> => {
     "GET /api/usage": get,
     "PUT /api/usage": write({ optOut: true }),
     "POST /api/usage/notice": write(),
+    "GET /api/ai/settings": unopened,
+    "PUT /api/ai/settings": unopened,
+    "PUT /api/ai/key": unopened,
+    "DELETE /api/ai/key": unopened,
+    "POST /api/ai/test": unopened,
   };
 };
 

@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { defineFeature, defineResult, type Feature } from "../../src/ai/features/feature.ts";
 import type { AiProvider, ProviderEvent, ProviderTurn } from "../../src/ai/providers/provider.ts";
+import type { AiSettings } from "../../src/ai/settings.ts";
 import type { Tool, ToolAnswer } from "../../src/ai/tools/tool.ts";
 
 export interface ScriptedTurn extends ProviderTurn {
@@ -23,6 +24,8 @@ export interface FakeAi {
   /** What the model was asked, turn by turn. */
   prompts: string[];
   closed: number;
+  /** Whether it may still be asked. */
+  standing: boolean;
 }
 
 export const says = (text: string): ProviderEvent => ({ kind: "text", text });
@@ -33,8 +36,10 @@ export const fakeAi = (...scripts: Script[]): FakeAi => {
     opened: [],
     prompts: [],
     closed: 0,
+    standing: true,
     provider: {
       name: "Fake",
+      stands: () => fake.standing,
       open: (options) => {
         fake.opened.push(options);
         let held = 0;
@@ -62,6 +67,19 @@ export const fakeAi = (...scripts: Script[]): FakeAi => {
     },
   };
   return fake;
+};
+
+/** Settings where the user chose `ai`, and which nothing changes. */
+export const settingsFor = (ai: FakeAi): AiSettings => {
+  const fixed = async (): Promise<never> => Promise.reject(new Error("fixed settings"));
+  return {
+    payload: () => ({ provider: null, providers: [], keyStorage: "file" }),
+    update: fixed,
+    setKey: fixed,
+    removeKey: fixed,
+    provider: async () => ai.provider,
+    test: fixed,
+  };
 };
 
 /** Resolves when `signal` aborts: a model that says nothing more until it is stopped. */
