@@ -8,6 +8,7 @@ import { DEMO_PROVIDER, type ThemePref } from "@purr/api-types";
 
 import type { LocalProviders } from "./providers/dispatch.ts";
 import { ask } from "./ai/features/ask.ts";
+import { walkthrough } from "./ai/features/walkthrough.ts";
 import { createAiSettings } from "./ai/settings.ts";
 import { createDeepener, type Deepener } from "./deepen.ts";
 import type { Engine, SharedServices } from "./engine.ts";
@@ -211,7 +212,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
       servers: options.servers,
       providers: options.providers ?? builtInProviders(),
       ai: {
-        features: [ask],
+        features: [ask, walkthrough],
         settings: createAiSettings({ desktop: options.shell === "desktop" }),
       },
     });

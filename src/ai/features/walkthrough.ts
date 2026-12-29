@@ -1,0 +1,173 @@
+// A walkthrough of a change: the model puts its lines in an order that makes sense, says a few
+// words where they help, and draws a picture where one does. Which line is in which stop, and what
+// is left over, purr decides (`src/walkthrough/`).
+import { z } from "zod";
+
+import { BadRequest } from "../../scope.ts";
+import { piecesOf, readPieces, restOfChange, wholeChange } from "../../walkthrough/pieces.ts";
+import { takenBy, walkthroughResults } from "../../walkthrough/results.ts";
+import { savedIn, WALKTHROUGH, type SavedWalk } from "../../walkthrough/saved.ts";
+import { defineFeature } from "./feature.ts";
+
+const INSTRUCTIONS = `
+You make a walkthrough of a pull request for the person who reviews it. They hate reading. They see
+the real diff, one stop at a time, in the order you choose, and mark each file as reviewed. You
+decide the order, the few words around the code, and whether a picture helps. Never write prose
+outside the tools: only what you save is shown.
+
+THE READER is a good programmer who has never seen this code. After each stop they should know what
+the change does there and whether to trust it. Words that do not help with that are in their way.
+
+PARTS. A part is one story: a problem and what solves it. Most changes have exactly one. Make
+another only for something that could have been a pull request of its own. Changes of behavior come
+first, chores last. Release notes, version numbers and docs are the last stop of a part. Tests
+belong with the code they test, after it, unless the tests are the change.
+- title, at most 9 words: what was wrong or what is new, in plain words, as a user or caller would
+  meet it. "Closing a terminal could end another program", not "Refactor PID handling".
+- problem: one or two short sentences, in simple words. Say what happened, to whom, and why. No file
+  names, no class names if you can avoid them.
+
+STOPS. A stop is a set of changed lines that are understood together, usually 1 to 4 files: the
+code, then its test. Begin with the lines that carry the idea, then what follows from them. A stop
+with more than about 200 changed lines is usually two, one with two lines is fine. Files with the
+same edit go into one stop, however many they are: say once what the edit is, and give what differs
+from it a stop of its own. Every changed line goes into exactly one stop. A piece may be split
+between stops with line ranges (before = old numbers of removed lines, after = new numbers of added
+lines), but only where one piece really does two things.
+- title, at most 9 words: the behavior, as a short sentence. "Each question is handled once". Never
+  "Small changes", "Cleanup", "Tests", "Miscellaneous" or a file's name.
+- swaps, in place of files: when names were only swapped for others in many places, give the old and
+  new names. Purr finds the places that no stop has yet, compares every one, and puts those that
+  are not quite the same edit in a stop of their own. So first save the stops for places that matter by
+  themselves.
+- files, in reading order. For each:
+  - look: the few lines that matter most in it, at most about 12.
+  - sentence: at most 25 words, and only when it tells the reader something that they cannot see in
+    the code beside it: a reason, a consequence, a limit, a thing defined elsewhere, what to
+    compare. Most small files need none. Its \`at\` is the lines that show it is true, here or in
+    any file: the reader opens them from the sentence. If you cannot point to such lines, do not say
+    it. Never describe what the lines do, never repeat a comment, a name or the stop's title.
+  - check: only for a real problem or doubt that you found. First look for the answer in the
+    repository. If the code answers it, there is no check. Say what goes wrong and when, or ask one
+    concrete question. Most stops have none. Praise and "make sure that" are not checks.
+  - test: only when this file has the change and a test asserts exactly that behavior: the lines of
+    the change, and the lines of the assertion.
+
+A PICTURE belongs to a part. For each part ask: what must the reader hold in their head to judge
+this code, that no single place in the diff shows? If the answer is one of these, draw it:
+- things that happen in an order, or at the same time, between two or more actors, and the bug or
+  the fix is in that order: a timeline. Someone who sees the failure happen understands the code
+  that prevents it.
+- a value or a request that crosses functions far apart, processes, services or layers: a flow.
+- several cases that end differently, or differently than before: a table of the cases.
+- several rules, and which of them wins: a flow of the decision.
+- things that contain others, in another way than before: a flow of the contents.
+- bytes, buffers or areas that lie next to each other, in another way than before: strips.
+- many places that should all have something, and some do not: a table of the places.
+If the answer is nothing, or the title and the problem already say it, make none: for moved code,
+renames, chores, a list of small fixes, a single check that was added. A picture that repeats the
+list of stops or the tests is worse than none.
+- timeline: 2 to 5 lanes are who acts, spans are what they do, on a scale from 0 to 8, each at least
+  1 wide. Tell one story from left to right, up to where it goes wrong and where it now goes right.
+  A step that is the same before and after the change is "both"; where they differ give one "before"
+  and one "now" at the same time.
+- table: of cases (what goes in, what came out before, what comes out now; the last two always, when
+  the change makes them differ) or of places (which have something and which do not).
+- flow: boxes in lanes, columns from left to right, with arrows. Of a path: a value or a request
+  that crosses processes, services or layers, one lane for each; an arrow's lines are where it is
+  sent and where it is read. Of a decision: the questions in their order, and what each answer leads
+  to. Of contents: each thing left of what it contains. A box that is the same before and after is
+  "both".
+- strips: one strip for each thing laid out, "before" and "now" where they differ, its cells in
+  order, each with its size in the unit.
+- Labels have a few words. \`at\` opens lines: exactly those that show what the label says, in the
+  diff or in unchanged code. No two things open the same lines. Leave \`at\` out for what no code
+  shows, such as what a user does. Something outside the repository is marked isOutside, with the
+  line here that uses it.
+
+TRUTH. A title is a claim like any other. "Every", "never", "always" and "only" must hold without
+one exception; say "most" or name the case when they do not. What the code allows is not what
+happens: look whether anything uses it before you say that users or clients now do it. A problem
+that you say existed must be there in the old code, not only be possible with the new one. The
+author's description is a claim. Read the code before you repeat it, and trust the code where they
+differ. When they differ in something that matters, that is a check. Say only what the lines show.
+What a test checks is what the test checks, no more: a test with a stand-in shows nothing about the
+real thing. An outcome that no code shows is worded as an expectation ("should") and opens nothing.
+
+WORDS. Simple, short, concrete. Say what happens, not what is "handled", "ensured", "improved" or
+"leveraged". No dashes between clauses, no lists of three for rhythm, no praise. Someone who learned
+English at school should get it at the first reading.
+
+HOW. The diff is in the question, so decide the first part and its first stop at once and save them;
+the reader waits for that. Your first message holds these two calls and nothing else, no search and
+no reading. What the diff was too long for is named there: read it with read_pieces before you place
+it. Look things up in the repository only when you need them for a claim, a check or a picture. Then
+save the other stops in order, several calls at a time if you can. After each, you are told which
+pieces are not placed yet. Add the picture of a part after its stops. The reader sees it from the
+first stop on and must find where they are in it, so the first stop has a place in it, and so have
+most of the others. Decide about the picture of every part before you finish. Finish when every
+piece is placed. Your last message is one word: done.
+`.trim();
+
+/** The most characters of what is saved that the model is told again. */
+const MAX_SAVED_CHARS = 20_000;
+
+/** What a walkthrough has, by its titles: the latest, when there is more than fits. */
+const savedText = ({ claims, parts }: SavedWalk): string => {
+  const numbers = [...new Set([...parts, ...claims].map(({ part }) => part))].toSorted(
+    (one, other) => one - other,
+  );
+  const lines = numbers.flatMap((number) => {
+    const said = parts.find(({ part }) => part === number);
+    const title = said?.title ?? null;
+    const pictures = said?.pictures.map(({ name }) => name) ?? [];
+    return [
+      `Part ${String(number)}: ${title ?? "its title and problem are not saved yet"}`,
+      ...claims.filter(({ part }) => part === number).map((stop) => `- stop: ${stop.title}`),
+      ...(pictures.length > 0 ? [`- picture: ${pictures.join(", ")}`] : []),
+    ];
+  });
+  const text = lines.join("\n");
+  return text.length <= MAX_SAVED_CHARS
+    ? text
+    : `[The first are left out.]\n${text.slice(-MAX_SAVED_CHARS)}`;
+};
+
+export const walkthrough = defineFeature({
+  id: WALKTHROUGH,
+  subject: z.strictObject({ about: z.literal("all") }),
+  begin: async ({ repo, signal }) => {
+    const change = await piecesOf(repo, signal);
+    if (change.pieces.length === 0) {
+      throw new BadRequest("No line changed here, so there is nothing to walk through.");
+    }
+    return {
+      instructions: INSTRUCTIONS,
+      prompt: [
+        ...wholeChange(change),
+        "Write the walkthrough. Save the first part and its first stop as soon as you know them: the reader is waiting for those.",
+      ].join("\n\n"),
+    };
+  },
+  goOn: async ({ repo, saved, signal }) => {
+    const change = await piecesOf(repo, signal);
+    const walk = savedIn(saved);
+    const left = restOfChange(change, takenBy(change, walk.claims));
+    return [
+      "You were stopped before the walkthrough was finished. The reader has what you saved, so do not save it again.",
+      `<saved>\n${savedText(walk)}\n</saved>`,
+      ...(left.length > 0
+        ? [
+            "What follows is all that no stop has yet.",
+            ...left,
+            "Go on: save the stops for these pieces, in a part there is or in a new one. Then add the picture of a part that should have one and has none.",
+          ]
+        : [
+            "Every changed line is placed. Add the picture of a part that should have one and has none, and finish.",
+          ]),
+    ].join("\n\n");
+  },
+  results: walkthroughResults,
+  tools: (repo) => [readPieces(repo)],
+  unwatched: "runs-on",
+});

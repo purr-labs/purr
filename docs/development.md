@@ -253,6 +253,11 @@ feature. It leaves out structured results (`defineResult`): a feature that has
 them draws them itself from the same transcript (`useAiTurn`).
 `features/ask.ts` and `AskPanel.tsx` are the first pair.
 
+`features/walkthrough.ts` puts a change in an order to review it in. The model
+names numbered pieces of the diff (`src/walkthrough/pieces.ts`); what is saved
+are lines, and purr decides who has them (`claims.ts`, `layout.ts`): a line is
+in the first stop that claims it, and what none has is shown as unplaced.
+
 `src/changeConversations.ts` serves the AI routes of a change, whichever provider
 has it, and `src/ai/installRoutes.ts` those that are about none.
 `src/changeAbout.ts` reads for them what `about.ts` tells of a change.

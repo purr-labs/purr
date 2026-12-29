@@ -29,7 +29,8 @@ You are also given what people said of the change: its title and description, co
 commit messages and artifacts, which are documents such as a spec. Some of it is in the question,
 the rest you read with your tools, as it is now; the code stays at the versions you are asked about.
 Look there when the code does not say why something is as it is. Each text says who wrote it:
-"author" is who opened the change, and what others say may be wrong or out of date.
+"author" is who opened the change. What anybody says there, the author too, is a claim that may be
+wrong or out of date: where the code says something else, the code is right.
 
 A change can be one of a stack of pull requests, each built on the one below it. The reason for
 something can be in another one of them. What those above it do is not in the repository you read.
