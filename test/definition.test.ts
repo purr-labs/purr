@@ -127,12 +127,12 @@ void test("identifiersIn finds what identifierAt does at every column", () => {
   for (const line of [
     "  const x1 = obj.#secret + 12px * $el_1 / 0x1f;",
     "@Input() a@b; @@count = @name.empty? || save!",
-    "𝒳y = naïve(3_000, 7);",
+    "𝒳y = naïve(3_000, 7) + z",
     "",
     "42",
   ]) {
     const byColumn = new Map(
-      Array.from(line, (_, i) => identifierAt(line, i)).flatMap((ident) =>
+      Array.from({ length: line.length }, (_, i) => identifierAt(line, i)).flatMap((ident) =>
         ident ? [[ident.start, ident] as const] : [],
       ),
     );
