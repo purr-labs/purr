@@ -123,6 +123,11 @@ export interface Feature {
    * Without it, the model is asked to finish what it wrote.
    */
   goOn?: ((context: GoOnContext) => Promise<string>) | undefined;
+  /**
+   * Whether an answer that a limit stopped goes on without a limit on its steps, time and tokens.
+   * One that does not has the same limits again, and can go on again.
+   */
+  goesOnUnlimited: boolean;
   /** Checks what a request says the conversation is about; a `BadRequest` when it is wrong. */
   read(subject: unknown): {
     subject: unknown;
@@ -156,6 +161,7 @@ export const defineFeature = <Subject>(definition: {
   unwatched: Feature["unwatched"];
   more?: MoreOfShort | undefined;
   goOn?: Feature["goOn"];
+  goesOnUnlimited?: boolean;
 }): Feature => ({
   id: definition.id,
   results: definition.results ?? [],
@@ -164,6 +170,7 @@ export const defineFeature = <Subject>(definition: {
   unwatched: definition.unwatched,
   more: definition.more,
   goOn: definition.goOn,
+  goesOnUnlimited: definition.goesOnUnlimited ?? false,
   read: (raw) => {
     const parsed = definition.subject.safeParse(raw);
     if (!parsed.success) throw new BadRequest(`subject: ${z.prettifyError(parsed.error)}`);

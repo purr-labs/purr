@@ -226,6 +226,7 @@ export const ask = defineFeature({
   },
   limits: { steps: 100, ms: 5 * 60_000, chars: 300_000, tokens: 300_000, turns: 30 },
   unwatched: "runs-on",
+  goesOnUnlimited: true,
   more: {
     text: AI_MORE_DETAIL,
     isShort: (question) => question === null || question === AI_EXPLAIN_LINES,

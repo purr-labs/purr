@@ -138,6 +138,7 @@ export const lineFeature = (options: FeatureOptions = {}): Feature =>
       return { subject, prompt: `About ${subject.path}:${String(subject.line)}: ${question}` };
     },
     unwatched: { stopAfterMs: 60_000 },
+    goesOnUnlimited: true,
     ...options,
   });
 

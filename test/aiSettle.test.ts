@@ -1,10 +1,11 @@
 // Results that have to fit those before them, and a feature that says itself how it goes on.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
+import type { AiStarted } from "@purr/api-types";
 import { z } from "zod";
 
-import { defineFeature, defineResult } from "../src/ai/features/feature.ts";
+import { defineFeature, defineResult, type Feature } from "../src/ai/features/feature.ts";
 import {
   answered,
   defineTool,
@@ -20,7 +21,10 @@ const seat = z.strictObject({ seat: z.int(), who: z.string() });
 const seatsIn = (saved: readonly ResultRecord[]) => saved.map(({ data }) => seat.parse(data));
 
 /** Gives out seats, one to each who asks. Both of two asking at once are checked before either is. */
-const seats = (checked: () => Promise<void> = async () => {}) =>
+const seats = (
+  checked: () => Promise<void> = async () => {},
+  limits: Feature["limits"] = { steps: 4 },
+) =>
   defineFeature({
     id: "seats",
     subject: z.unknown(),
@@ -54,7 +58,7 @@ const seats = (checked: () => Promise<void> = async () => {}) =>
       `At ${repo.after}: ${seatsIn(saved)
         .map(({ who }) => who)
         .join(", ")} have a seat. Go on.`,
-    limits: { steps: 4 },
+    limits,
     unwatched: "runs-on",
   });
 
@@ -131,4 +135,124 @@ void test("started again, a result is still checked against all before it, and t
   await watch(later.conversations, owner, more).ended;
   assert.deepEqual(later.ai.prompts, [`At ${repo.after}: Ann! have a seat. Go on.`]);
   assert.deepEqual(answers, [repo.after, "Ann! sits there.", "Saved as take-2. 1 left."]);
+});
+
+/** Goes on in what `first` began after its last turn, which a limit stopped, in a purr started anew. */
+const goesOnAfter = async (
+  t: TestContext,
+  first: ReturnType<typeof world>,
+  { conversation, turn }: AiStarted,
+  script: Script,
+  features: Feature[],
+) => {
+  await first.conversations.close();
+  const later = world(t, [script], { after: first, features });
+  const { conversations, owner, repo } = later;
+  const goOn = { start: newStart(), goOn: turn, open: async () => repo.dir };
+  const started = await conversations.reply(owner, conversation, goOn);
+  const { records, ended } = watch(conversations, owner, started);
+  await ended;
+  return { later, started, records };
+};
+
+void test("a result that there was no room for never gives its id to two others", async (t) => {
+  const features = [seats(undefined, { chars: 1500 })];
+  const tooLong = { seat: 1, who: "A".repeat(2000) };
+  const first = world(
+    t,
+    [
+      async function* ({ call }) {
+        yield says((await call("take", tooLong)).text);
+      },
+      async function* ({ call }) {
+        yield says((await call("take", { seat: 2, who: "Bob" })).text);
+        await call("take", tooLong);
+      },
+    ],
+    { features },
+  );
+  const { conversations, owner, repo, request } = first;
+  const begun = await conversations.start(request(SEATS));
+  const stopped = watch(conversations, owner, begun);
+  await stopped.ended;
+  assert.equal(outcomeOf(stopped.records), "limit");
+  const goOn = { start: newStart(), goOn: begun.turn, open: async () => repo.dir };
+  const more = await conversations.reply(owner, begun.conversation, goOn);
+  const again = watch(conversations, owner, more);
+  await again.ended;
+  assert.equal(outcomeOf(again.records), "limit");
+  const { later } = await goesOnAfter(
+    t,
+    first,
+    more,
+    async function* ({ call }) {
+      yield says((await call("take", { seat: 3, who: "Cat" })).text);
+    },
+    features,
+  );
+  const ids = later.conversations
+    .read(later.owner, begun.conversation)
+    .turns.flatMap(({ records }) =>
+      records.flatMap((record) => (record.kind === "result" ? [record.id] : [])),
+    );
+  assert.deepEqual(ids, ["take-1", "take-2"]);
+});
+
+void test("a result has another id than every one in the file, whatever numbers those have", async (t) => {
+  const looks: Script = async function* ({ call }) {
+    yield says((await call("take", { seat: 1, who: "Ann" })).text);
+    for (let step = 0; step < 10; step += 1) await call("version", {});
+  };
+  const features = [seats()];
+  const first = world(t, [looks], { features });
+  const begun = await first.conversations.start(first.request(SEATS));
+  await watch(first.conversations, first.owner, begun).ended;
+  await first.conversations.close();
+  const answers: string[] = [];
+  const later = world(
+    t,
+    [
+      async function* ({ call }) {
+        answers.push((await call("take", { seat: 2, who: "Bob" })).text);
+        yield says("Done.");
+      },
+    ],
+    {
+      after: first,
+      features,
+      saved: (files) => ({
+        ...files,
+        read: (...of) => {
+          const file = files.read(...of);
+          for (const { records } of file?.turns ?? []) {
+            for (const record of records) if (record.kind === "result") record.id = "take-4";
+          }
+          return file;
+        },
+      }),
+    },
+  );
+  const goOn = { start: newStart(), goOn: begun.turn, open: async () => later.repo.dir };
+  const more = await later.conversations.reply(later.owner, begun.conversation, goOn);
+  await watch(later.conversations, later.owner, more).ended;
+  assert.deepEqual(answers, ["Saved as take-5. 1 left."]);
+});
+
+void test("a feature that does not say otherwise has its limits again each time it goes on", async (t) => {
+  const told: (boolean | undefined)[] = [];
+  const looks: Script = async function* ({ call, isUnlimited }) {
+    told.push(isUnlimited);
+    for (let step = 0; step < 10; step += 1) await call("version", {});
+    yield says("Too late.");
+  };
+  const features = [seats()];
+  const first = world(t, [looks], { features });
+  const { conversations, owner, request } = first;
+  const begun = await conversations.start(request(SEATS));
+  await watch(conversations, owner, begun).ended;
+  const second = await goesOnAfter(t, first, begun, looks, features);
+  assert.equal(outcomeOf(second.records), "limit");
+  const third = await goesOnAfter(t, second.later, second.started, looks, features);
+  assert.equal(outcomeOf(third.records), "limit");
+  assert.deepEqual(told, [false, false, false]);
 });

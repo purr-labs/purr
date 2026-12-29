@@ -166,6 +166,10 @@ void test("only lines without a question are explained in short", () => {
   ]);
 });
 
+void test("the rest of an answer comes without a limit, as its button says", () => {
+  assert.equal(ask.goesOnUnlimited, true);
+});
+
 void test("both sides of a place are quoted, each as it was", async (t) => {
   const repo = change(t);
   const both: AiAskedPlace = { ...left("src/long.ts", 50), ...right("src/long.ts", 50) };

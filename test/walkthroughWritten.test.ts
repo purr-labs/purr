@@ -56,7 +56,7 @@ const laidOut = async (
   );
   const rest = await restOf({ base: repo.before, dir: repo.dir }, files);
   const { claims, parts: said } = savedIn(resultsIn(turns));
-  const { parts, last } = layOut({ files, claims, parts: said, rest, outstanding: new Map() });
+  const { parts, last } = layOut({ files, claims, parts: said, rest, outstanding: [] });
   return { parts, stops: [...parts.flatMap(({ stops }) => stops), ...last] };
 };
 
@@ -172,7 +172,7 @@ void test("the model is shown the diff in pieces, and what it need not place by 
   assert.doesNotMatch(prompt, /^\+1\ttwo$/m);
   assert.match(prompt, /without lines.*\nsrc\/renamed\.ts/);
   const { instructions = "" } = ai.opened[0] ?? {};
-  assert.match(instructions, /the author too, is a claim/);
+  assert.match(instructions, /Check everyone's claims,\s+the author's too, against the code/);
 });
 
 /** The rest of `small` in one stop. */

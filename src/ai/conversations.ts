@@ -264,6 +264,10 @@ const LASTING_FAILURES: readonly string[] = ["no-model", "no-effort"];
 export const resultsIn = (turns: readonly { records: readonly AiTurnRecord[] }[]): ResultRecord[] =>
   turns.flatMap(({ records }) => records.filter((record) => record.kind === "result"));
 
+/** The highest number that the id of a result in `turns` ends with; 0 without one. */
+const lastNumberIn = (turns: readonly Turn[]): number =>
+  resultsIn(turns).reduce((last, { id }) => Math.max(last, Number(/\d+$/.exec(id)?.[0] ?? 0)), 0);
+
 /** The question the last answer in `turns` is to; an answer that went on has none of its own. */
 const lastAsked = (turns: readonly Pick<Turn, "question">[]): string | null =>
   turns.findLast((turn) => turn.question !== null)?.question ?? null;
@@ -357,6 +361,7 @@ interface ConversationState {
   ran: Promise<void>;
   /** Stops waiting for the model of the running turn: its place and its clocks are free. */
   abandon: () => void;
+  /** The number in the id of the last result that was saved. */
   results: number;
   over: string | null;
   /** The last turn whose end the reader saw. */
@@ -1071,10 +1076,11 @@ export const createAiConversations = (options: {
       { type, version }: ResultType,
       { data, text }: ToolAnswer,
     ): ToolAnswer => {
-      conversation.results += 1;
-      const id = `${type}-${String(conversation.results)}`;
-      const isKept = emit(conversation, turn, { kind: "result", id, type, version, data });
-      return isKept ? { ...answered(`${savedAs(id)} ${text}`.trim()), data } : OVER;
+      const number = conversation.results + 1;
+      const id = `${type}-${String(number)}`;
+      if (!emit(conversation, turn, { kind: "result", id, type, version, data })) return OVER;
+      conversation.results = number;
+      return { ...answered(`${savedAs(id)} ${text}`.trim()), data };
     };
     return {
       ...tool,
@@ -1285,7 +1291,7 @@ export const createAiConversations = (options: {
       running: null,
       ran: Promise.resolve(),
       abandon: () => {},
-      results: resultsIn(turns).length,
+      results: lastNumberIn(turns),
       changed: false,
       gone: false,
     };
@@ -1342,7 +1348,7 @@ export const createAiConversations = (options: {
               .followUp({ repo, about, find, follow, signal }, question);
           };
           const { prompt, subject } = await followUp();
-          const isUnlimited = "goOn" in request;
+          const isUnlimited = "goOn" in request && feature.goesOnUnlimited;
           return () => {
             // The window that asked may have been closed since.
             if (isUnlimited && !isShown(owner.saved.change)) {
