@@ -103,7 +103,7 @@ export interface ReviewState {
    * The PR's title as of the last successful session build — recorded here
    * (alongside `repoPath`) precisely so a recents row for this session can
    * show `#N title` without GitHub reachable, and even for a repo that isn't
-   * the cwd's (the `/api/prs/recent` "open PRs" list only ever covers the cwd
+   * the cwd's (the `/api/lists/recent` "open PRs" list only ever covers the cwd
    * repo). Can go stale if the PR is renamed after the last time it was
    * opened; that's an acceptable "as of last review" snapshot, same as
    * `repoPath` itself.
@@ -554,7 +554,7 @@ export const listAllSessions = (): SessionSummary[] => {
 /**
  * The title the last successful session build recorded for this PR, dated by
  * the state file's own mtime — the offline (and first-boot-after-upgrade)
- * fallback behind `GET /api/prs/identity`, so a restored tab that was ever
+ * fallback behind `POST /api/lists/identity`, so a restored tab that was ever
  * open shows a title with GitHub unreachable. Null when there is no state
  * file, it is unreadable, or it carries no title. Never spawns anything.
  *

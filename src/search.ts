@@ -1,4 +1,4 @@
-// The /api/prs/search backend, under a scope chip.
+// The /api/lists/search backend, under a scope chip.
 //
 // The finder's old shape multiplied keystrokes by gh calls: 2-3 REST searches
 // per settled query against a 30/minute bucket, half of them refetching the
@@ -38,7 +38,6 @@ import {
   type PrInvolvement,
   type RecentPr,
   type RemoteSearchState,
-  type SearchPrsPayload,
   type SearchResultPr,
 } from "@purr/api-types";
 import { legacyKey } from "./providers/github/prKeys.ts";
@@ -49,8 +48,9 @@ import type { GitHubBudget } from "./githubBudget.ts";
 import type { GitHub } from "./github.ts";
 import { createLatestWins } from "./latestWins.ts";
 import { responseError } from "./responseErrors.ts";
-import { isValidRepoSegment, type PrRef } from "@purr/github-refs";
-import { mergeRecentPrs } from "./sessions.ts";
+import type { PrRef } from "@purr/github-refs";
+import { formatScopeParam } from "./scopes.ts";
+import { mergeRecentPrs, splitRecentPrs, type RecentPrs } from "./sessions.ts";
 import {
   classifyRemoteError,
   classifyReservationDenial,
@@ -59,35 +59,6 @@ import {
   type Classified,
   type DisposerScope,
 } from "./cache.ts";
-
-/* ------------------------------------------------------------- scope params */
-
-/**
- * The `scope=` query parameter's wire form — the GitHub qualifier itself
- * (`repo:owner/name`, `user:owner`) or `all`. Doubling as the cache key means
- * there is one spelling of a scope on the server, not two.
- */
-export const formatScopeParam = (scope: FinderScope): string => {
-  if (scope.kind === "repo") return `repo:${scope.owner}/${scope.repo}`;
-  return scope.kind === "owner" ? `user:${scope.owner}` : "all";
-};
-
-/**
- * Parses `scope=`. Anything unrecognized — including a repo name purr would
- * refuse elsewhere — falls back to `global` rather than erroring: a bad scope
- * must degrade the search, never fail the request.
- */
-export const parseScopeParam = (raw: string | null): FinderScope => {
-  const value = (raw ?? "").trim().toLowerCase();
-  if (!value || value === "all" || value === "global") return { kind: "global" };
-  const repo = /^repo:([^/\s]+)\/([^/\s]+)$/.exec(value);
-  if (repo?.[1] && repo[2] && isValidRepoSegment(repo[1]) && isValidRepoSegment(repo[2])) {
-    return { kind: "repo", owner: repo[1], repo: repo[2] };
-  }
-  const owner = /^(?:user|owner|org):([^/\s]+)$/.exec(value);
-  if (owner?.[1] && isValidRepoSegment(owner[1])) return { kind: "owner", owner: owner[1] };
-  return { kind: "global" };
-};
 
 /* --------------------------------------------------------------------- deps */
 
@@ -149,8 +120,17 @@ export interface PrSearchInput {
   signal?: AbortSignal;
 }
 
+/**
+ * What a search found. `prs` is recents ∪ yours ∪ remote, deduplicated with recents first;
+ * `remote` explains the remote tier's state (including "we spent nothing" — the good case).
+ */
+interface PrSearchOutcome {
+  prs: SearchResultPr<PrRef>[];
+  remote: RemoteSearchState;
+}
+
 export interface PrSearcher {
-  (input: PrSearchInput): Promise<SearchPrsPayload<PrRef>>;
+  (input: PrSearchInput): Promise<PrSearchOutcome>;
 }
 
 /** Typing produces few distinct queries; anything past this is churn to drop. */
@@ -565,9 +545,7 @@ export const createPrSearcher = ({
       ...(failure ?? text.state),
       ...(complete ? { complete: true, scopeTotal: prefetch?.total } : {}),
     };
-    return remoteState.status === "error" && remoteState.message !== undefined
-      ? { prs, remote: remoteState, remoteError: remoteState.message }
-      : { prs, remote: remoteState };
+    return { prs, remote: remoteState };
   };
 
   return searcher;
@@ -582,6 +560,8 @@ export interface RecentsProviderDeps {
   account: Account;
   scope: DisposerScope;
   sessions?: () => Parameters<typeof mergeRecentPrs>[0];
+  /** Whether the folder purr was started in may be one of this server's: always, by default. */
+  hasFolder?: () => boolean;
   budget?: Pick<GitHubBudget, "reserveFor" | "markExhausted">;
   ttlMs?: number;
   failureTtlMs?: number;
@@ -590,6 +570,8 @@ export interface RecentsProviderDeps {
 
 export interface RecentsProvider {
   (): Promise<RecentPr<PrRef>[]>;
+  /** The same, the folder's open PRs apart from the saved ones. */
+  split(): Promise<RecentPrs>;
   withDeferredRefresh(): Promise<{ prs: RecentPr<PrRef>[]; refresh?: () => Promise<void> }>;
 }
 
@@ -608,6 +590,7 @@ export const createRecentsProvider = (
   const account = deps.account;
   const scope = deps.scope;
   const sessions = deps.sessions ?? (() => []);
+  const hasFolder = deps.hasFolder ?? (() => true);
   const budget = deps.budget;
   const now = deps.now ?? Date.now;
 
@@ -642,19 +625,26 @@ export const createRecentsProvider = (
     return load();
   };
 
-  const withDeferredRefresh = async (): Promise<{
-    prs: RecentPr<PrRef>[];
-    refresh?: () => Promise<void>;
-  }> => {
+  /** The folder's open PRs as last read, with what reads them again once they are stale. */
+  const folder = async (): Promise<{ open: CwdOpenPrs; refresh?: () => Promise<void> }> => {
+    if (!hasFolder()) return { open: { cwdRepo: null, openPrs: [] } };
     const lookup = readOrRefresh(cache, "", gatedLoad);
-    if ("immediate" in lookup) {
-      return {
-        prs: mergeRecentPrs(sessions(), lookup.immediate.cwdRepo, lookup.immediate.openPrs),
-        ...(lookup.refresh ? { refresh: lookup.refresh } : {}),
-      };
-    }
-    const { cwdRepo, openPrs } = await lookup.pending();
-    return { prs: mergeRecentPrs(sessions(), cwdRepo, openPrs) };
+    if (!("immediate" in lookup)) return { open: await lookup.pending() };
+    return {
+      open: lookup.immediate,
+      ...(lookup.refresh ? { refresh: lookup.refresh } : {}),
+    };
+  };
+
+  const split = async (): Promise<RecentPrs> => {
+    const { open, refresh } = await folder();
+    void refresh?.();
+    return splitRecentPrs(sessions(), open.cwdRepo, open.openPrs);
+  };
+
+  const withDeferredRefresh: RecentsProvider["withDeferredRefresh"] = async () => {
+    const { open, ...rest } = await folder();
+    return { prs: mergeRecentPrs(sessions(), open.cwdRepo, open.openPrs), ...rest };
   };
 
   return Object.assign(
@@ -663,6 +653,6 @@ export const createRecentsProvider = (
       void refresh?.();
       return prs;
     },
-    { withDeferredRefresh },
+    { split, withDeferredRefresh },
   );
 };

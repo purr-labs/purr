@@ -3,20 +3,11 @@ import { SESSION_VIEWER_FIELDS } from "@purr/api-types";
 import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { previousRevisionOfPr } from "../api.ts";
 import {
-  getAccountRevision,
   hostNamed,
   previousDefaultRevisionOf,
-  soleHost,
   subscribeAccountRevision,
 } from "../lib/hostRevisions.ts";
-import { accountOfKey, accountSegment, prOfKey, revisionOfKey } from "./keys.ts";
-
-/**
- * The only server's default account, for query-key construction in a mounted view that doesn't
- * name its server. Throws with several.
- */
-export const useAccountRevision = (): string | null =>
-  useSyncExternalStore(subscribeAccountRevision, getAccountRevision, getAccountRevision);
+import { accountOfKey, accountSegment, hostOfKey, prOfKey, revisionOfKey } from "./keys.ts";
 
 /** Reactive: the default account's revision of the server something is on (`hostNamed`). */
 export const useHostRevision = (host: string | undefined): string | null => {
@@ -44,8 +35,8 @@ const stripViewerFields = <T>(key: QueryKey, value: T | undefined): T | undefine
  * Select an earlier account's GitHub answer only while the current one is
  * pending. A PR-scoped key compares with its PR's revision and the PR's
  * previous one (a tab switched away from the default-served identity still
- * finds its old answers), one server's key with its default account's, any
- * other key with the only server's.
+ * finds its old answers), one server's key with its default account's. A list
+ * over every server is `previousParts`'.
  */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- callers specify the expected query payload type
 export const previousGithubData = <T = unknown>(
@@ -57,19 +48,16 @@ export const previousGithubData = <T = unknown>(
   if (!allowError && (current?.status === "error" || (current?.errorUpdateCount ?? 0) > 0))
     return undefined;
   const account = revisionOfKey(key);
-  const host = key[0] === "host" && typeof key[1] === "string" ? key[1] : null;
+  const host = hostOfKey(key);
   const pr = prOfKey(key);
-  const base = host === null ? key.slice(0, -1) : key.slice(0, 2);
-  const area = host === null ? [] : key.slice(3);
+  const before =
+    pr !== null ? previousRevisionOfPr(pr) : host === null ? null : previousDefaultRevisionOf(host);
+  // `hostKey` names the account ahead of what is asked, every other key after it.
+  const isHostKey = key[0] === "host";
+  const base = isHostKey ? key.slice(0, 2) : key.slice(0, -1);
+  const area = isHostKey ? key.slice(3) : [];
   const previous = client.getQueryData<T>(
-    host === null
-      ? [
-          ...base,
-          accountSegment(
-            pr !== null ? previousRevisionOfPr(pr) : (soleHost()?.previousRevision ?? null),
-          ),
-        ]
-      : [...base, previousDefaultRevisionOf(host), ...area],
+    isHostKey ? [...base, before, ...area] : [...base, accountSegment(before)],
   );
   if (previous !== undefined) return stripViewerFields(key, previous);
   const candidates = client
@@ -79,7 +67,7 @@ export const previousGithubData = <T = unknown>(
       const queryAccount = accountOfKey(query.queryKey);
       return (
         query.queryKey.length === key.length &&
-        (host === null || hashKey(query.queryKey.slice(3)) === hashKey(area)) &&
+        (!isHostKey || hashKey(query.queryKey.slice(3)) === hashKey(area)) &&
         queryAccount !== undefined &&
         queryAccount !== account &&
         query.state.data !== undefined

@@ -1,4 +1,4 @@
-import { resetAccountRevisionForTests } from "../test/hosts.ts";
+import { resetAccountRevisionForTests, TEST_HOST } from "../test/hosts.ts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { queryClient } from "../queryClient.ts";
@@ -18,7 +18,7 @@ const cachedLines = (key: readonly unknown[]) =>
 
 describe("syntax highlight query definitions and caching", () => {
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.clear();
     resetAccountRevisionForTests();
     vi.restoreAllMocks();

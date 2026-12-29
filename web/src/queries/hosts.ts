@@ -2,7 +2,7 @@
 // them with its accounts and its connection (`lib/hostRevisions.ts` decides what of an answer is
 // taken), and the lists read over several servers are checked here as they arrive.
 
-import { createContext, useCallback, useLayoutEffect, useRef } from "react";
+import { createContext, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import {
   useQuery,
   type DefaultError,
@@ -22,11 +22,13 @@ import type {
 import { api, hostOfPr, NetworkError } from "../api.ts";
 import { accountsOf, type Accounts } from "../lib/accounts.ts";
 import {
+  accountsFingerprint,
   adoptHosts,
   askedNow,
   currentParts,
   heldHosts,
   hostNamed,
+  hasMovedPart,
   hostsFingerprint,
   keptParts,
   severalHosts,
@@ -40,7 +42,7 @@ import { queryClient } from "../queryClient.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { heldHostsKey, hostOfKey, keyPr } from "./keys.ts";
 
-export { keptParts, type StampedPage } from "../lib/hostRevisions.ts";
+export { hasMovedPart, keptParts, type StampedPage } from "../lib/hostRevisions.ts";
 
 /** How often the connection is asked after, which nothing announces. */
 export const CONNECTIVITY_POLL_INTERVAL_MS = 10_000;
@@ -104,9 +106,13 @@ export const useHost = (host: string | undefined): HostEntry | undefined => {
   return useHeldHosts(select).data ?? undefined;
 };
 
-/** Reactive: `hostsFingerprint`, for a hook that reads a list over every server. */
+/** Reactive: `hostsFingerprint`, for what shows a list over every server; asks for nothing. */
 export const useHostsFingerprint = (): string =>
-  useHeldHosts(hostsFingerprint).data ?? hostsFingerprint();
+  useHeldHosts(hostsFingerprint, { enabled: false }).data ?? hostsFingerprint();
+
+/** Reactive: `accountsFingerprint`, for what shows a list read as every account; asks for nothing. */
+export const useAccountsFingerprint = (): string =>
+  useHeldHosts(accountsFingerprint, { enabled: false }).data ?? accountsFingerprint();
 
 const severalFingerprint = (held: HeldHosts): string | null =>
   severalHosts(held) ? hostsFingerprint(held) : null;
@@ -295,7 +301,7 @@ export const rereadHostAfterChange = async (host: string): Promise<void> => {
 export type HeldPage<P> = P & { readonly askedAgainFor?: string };
 
 const movedStamps = (stamps: readonly AnswerStamp[], stale: readonly string[]): string =>
-  JSON.stringify([hostsFingerprint(), stamps.filter(({ host }) => stale.includes(host))]);
+  JSON.stringify([accountsFingerprint(), stamps.filter(({ host }) => stale.includes(host))]);
 
 /**
  * Reads a list over every server for `key`, and keeps of it only what is still as it was read. The
@@ -316,23 +322,112 @@ export const readParts = async <
   if (queryClient.getQueryData<HeldPage<P>>(key)?.askedAgainFor === askedAgainFor) {
     return { ...keptParts(page), askedAgainFor };
   }
-  await Promise.allSettled(stale.map(rereadHostAfterChange));
-  // The answer may have been the one ahead, and the page what was behind.
-  const known = currentParts(page.rows, page.stamps).stale.length === 0;
-  const again = known ? page : await read();
+  // The answer may be the one ahead, and the page what is behind: once the page has learned the
+  // accounts, the answer is taken. A read under way may teach it that already, as when several
+  // lists are the first to be read as an account.
+  const staleNow = (): string[] => currentParts(page.rows, page.stamps).stale;
+  await Promise.allSettled(
+    stale.map(async (host) => {
+      await rereadUnderWay(host)?.catch(() => {});
+      if (staleNow().includes(host)) await rereadHost(host);
+    }),
+  );
+  const again = staleNow().length === 0 ? page : await read();
   const { stale: still } = currentParts(again.rows, again.stamps);
   if (still.length === 0) return again;
   return { ...keptParts(again), askedAgainFor: movedStamps(again.stamps, still) };
 };
 
 /**
- * What a list over every server shows until `key`'s own answer arrives: the same list as it was
- * last read, with the rows that still hold (`keptParts`).
+ * What a list over every server shows until `key`'s own answer arrives: `shown`, what its view had
+ * until now, or else the same list as it was last read, with the rows that still hold
+ * (`keptParts`). Nothing when none does: it would read as an empty list.
  */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- callers name the page the list's key holds
 export const previousParts = <P extends StampedPage<{ host?: string; as?: string[] }>>(
   key: QueryKey,
+  shown?: P,
 ): P | undefined => {
+  const page = shown ?? lastRead<P>(key);
+  if (page === undefined) return undefined;
+  const kept = keptParts(page);
+  return kept.rows.length === 0 && hasMovedPart(page) ? undefined : kept;
+};
+
+const revisionsOf = (held: HeldHosts): (string | null)[][] =>
+  held.hosts.map(({ revision, auth }) => [
+    revision,
+    ...(auth?.identities ?? []).map((identity) => identity.revision),
+  ]);
+
+/**
+ * Reactive: `previousParts` for a query's `placeholderData`, another function once any account has
+ * moved. What stands in is in no query, so `dropMovedParts` doesn't reach it, and the list's key
+ * goes by the default accounts alone: a new function has TanStack work it out again, which asks
+ * for nothing. It goes by the revisions themselves, for `accountsFingerprint` leaves out those of
+ * accounts that still load. The dashboard doesn't need it: its key moves with every account it
+ * has rows of.
+ */
+export const usePreviousParts = (): typeof previousParts => {
+  const revisions = useHeldHosts(revisionsOf, { enabled: false }).data;
+  return useMemo(
+    (): typeof previousParts => (key, shown) => previousParts(key, shown),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `previousParts` reads the accounts itself
+    [revisions],
+  );
+};
+
+/**
+ * What `last` has of the servers `absent`, which gave nothing in `page`: a server that is late or
+ * failing is out of date, not gone. Each account is stamped once: `page` may name one itself that
+ * is late, and where that one has moved since, what its server was last read with is out.
+ */
+export const lastPartsOf = <R extends { host?: string }>(
+  page: Pick<StampedPage<R>, "stamps">,
+  last: StampedPage<R>,
+  absent: readonly string[],
+): { hosts: ReadonlySet<string>; rows: R[]; stamps: AnswerStamp[] } => {
+  const stampedNow = ({ host, identityKey }: AnswerStamp): AnswerStamp | undefined =>
+    page.stamps.find((stamp) => stamp.host === host && stamp.identityKey === identityKey);
+  const stamps = last.stamps.filter(({ host }) => absent.includes(host));
+  const moved = new Set(
+    stamps
+      .filter((stamp) => (stampedNow(stamp) ?? stamp).revision !== stamp.revision)
+      .map(({ host }) => host),
+  );
+  const hosts = new Set(stamps.map(({ host }) => host).filter((host) => !moved.has(host)));
+  return {
+    hosts,
+    rows: last.rows.filter(({ host }) => host !== undefined && hosts.has(host)),
+    stamps: stamps.filter((stamp) => hosts.has(stamp.host) && stampedNow(stamp) === undefined),
+  };
+};
+
+/**
+ * `readParts` for a list whose query is all that holds it: of `asked`, the servers a page is of,
+ * each that gave nothing keeps what this very list last had of it.
+ */
+export const readKeepingParts = async <
+  R extends { host?: string; as?: string[] },
+  P extends StampedPage<R>,
+>(
+  key: QueryKey,
+  read: () => Promise<P>,
+  asked: (page: P) => readonly { host: string }[],
+): Promise<HeldPage<P>> => {
+  const page = await readParts<R, P>(key, read);
+  const absent = asked(page)
+    .map(({ host }) => host)
+    .filter((host) => !page.stamps.some((stamp) => stamp.host === host));
+  const last = absent.length === 0 ? undefined : previousParts<P>(key);
+  if (last === undefined) return page;
+  const { rows, stamps } = lastPartsOf<R>(page, last, absent);
+  return { ...page, rows: [...page.rows, ...rows], stamps: [...page.stamps, ...stamps] };
+};
+
+/** The latest answer held to the list `key` names, whatever the accounts were. */
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- as `previousParts`
+const lastRead = <P>(key: QueryKey): P | undefined => {
   const [kind, , ...area] = key;
   const [latest] = queryClient
     .getQueryCache()
@@ -343,8 +438,7 @@ export const previousParts = <P extends StampedPage<{ host?: string; as?: string
     })
     .toSorted((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the same list's own answer
-  const page = latest?.state.data as P | undefined;
-  return page === undefined ? undefined : keptParts(page);
+  return latest?.state.data as P | undefined;
 };
 
 /**

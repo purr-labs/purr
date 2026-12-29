@@ -6,6 +6,9 @@
 // Two things called "scope" in one client is confusing enough without also
 // making them share a filename.
 //
+// The server makes every scope (`ScopePayload`), for it names a server: here one is
+// compared, held and sent back, and never built or read.
+//
 // The remembered chip is declared in `lib/uiState.ts`'s schema and written
 // through it, per that module's convention.
 //
@@ -14,92 +17,38 @@
 // on number/title/branch — which is what "then the scoring might make more
 // sense" (feedback #19) asks for.
 
-import type { FinderScope, PrRefPayload } from "@purr/api-types";
-import { isValidRepoSegment } from "@purr/github-refs";
+import { ALL_SCOPE, type PrRefPayload, type ScopePayload } from "@purr/api-types";
 
 import { persistSession, readSession } from "./uiState.ts";
 
-/**
- * The `scope=` query parameter, spelled exactly as the server parses it (the
- * GitHub qualifier itself, or `all`). Also the TanStack query key and the
- * persisted value, so a scope has ONE spelling on the client too.
- */
-export const scopeParam = (scope: FinderScope): string => {
-  if (scope.kind === "repo") return `repo:${scope.owner}/${scope.repo}`;
-  return scope.kind === "owner" ? `user:${scope.owner}` : "all";
-};
-
-/** Parses `scopeParam`'s output back. Anything unusable is `global`. */
-export const parseScopeParam = (raw: string | null | undefined): FinderScope => {
-  const value = (raw ?? "").trim().toLowerCase();
-  const repo = /^repo:([^/\s]+)\/([^/\s]+)$/.exec(value);
-  if (repo?.[1] && repo[2] && isValidRepoSegment(repo[1]) && isValidRepoSegment(repo[2])) {
-    return { kind: "repo", owner: repo[1], repo: repo[2] };
-  }
-  const owner = /^(?:user|owner|org):([^/\s]+)$/.exec(value);
-  if (owner?.[1] && isValidRepoSegment(owner[1])) return { kind: "owner", owner: owner[1] };
-  return { kind: "global" };
-};
-
-/** The chip's text — null for `global`, which shows no chip at all. */
-export const scopeLabel = (scope: FinderScope): string | null => {
-  if (scope.kind === "repo") return `${scope.owner}/${scope.repo}`;
-  return scope.kind === "owner" ? scope.owner : null;
-};
-
-/** `owner/repo` while the chip names a repo — what a bare `#42` scopes to. */
-export const scopeRepo = (scope: FinderScope): string | null =>
-  scope.kind === "repo" ? `${scope.owner}/${scope.repo}` : null;
+/** The chip's text: null for everything, which shows no chip at all. */
+export const scopeLabel = (scope: ScopePayload): string | null =>
+  scope.kind === "all" ? null : scope.label;
 
 /**
- * Backspace on an empty input: `repo` → `owner` → `global`, and `global`
+ * Backspace on an empty input: a repo → its owner → everything, and everything
  * stays put. Exactly GitHub's palette, and the reason it is Backspace is that
  * the chip reads as one character to the left of the caret.
  */
-export const widen = (scope: FinderScope): FinderScope => {
-  if (scope.kind === "repo") return { kind: "owner", owner: scope.owner };
-  return { kind: "global" };
-};
+export const widen = (scope: ScopePayload): ScopePayload => scope.wider ?? scope;
 
-/**
- * A repo scope from typed or GitHub-given `owner/name` text (a query's first token, gh's repo for
- * the server's cwd) — null when it isn't one. A PR the server named narrows through
- * `repoScopeOfRef` instead: its display path is never split.
- */
-export const repoScopeOf = (nameWithOwner: string | null | undefined): FinderScope | null => {
-  const [owner, repo, ...rest] = (nameWithOwner ?? "").split("/");
-  if (!owner || !repo || rest.length) return null;
-  if (!isValidRepoSegment(owner) || !isValidRepoSegment(repo)) return null;
-  return { kind: "repo", owner: owner.toLowerCase(), repo: repo.toLowerCase() };
-};
+/** What the chip reads of a PR. */
+type Scoped = Pick<PrRefPayload, "scopes">;
 
-/** The parts of a ref the chip reads: the repo's owner and name as the server sent them. */
-type RepoParts = Pick<PrRefPayload, "repoOwner" | "repoName">;
-
-/** The repo scope of a PR the server named (Tab on a row, a chip-menu repo, the current PR). */
-export const repoScopeOfRef = ({ repoOwner, repoName }: RepoParts): FinderScope => ({
-  kind: "repo",
-  owner: repoOwner.toLowerCase(),
-  repo: repoName.toLowerCase(),
-});
-
-/** Whether a candidate survives the chip. Global keeps everything. */
-export const inScope = (scope: FinderScope, pr: RepoParts): boolean => {
-  if (scope.kind === "global") return true;
-  if (pr.repoOwner.toLowerCase() !== scope.owner) return false;
-  return scope.kind === "owner" || pr.repoName.toLowerCase() === scope.repo;
-};
+/** Whether a candidate survives the chip. Everything keeps every one, a change on no server too. */
+export const inScope = ({ kind, scope }: ScopePayload, { scopes }: Scoped): boolean =>
+  kind === "all" || scope === scopes?.repo.scope || scope === scopes?.owner.scope;
 
 /** What the initial scope is decided from — every source, in one place. */
 export interface InitialScopeInputs {
   /** The PR the selector opened over (`dialog` variant) — "the current one". */
-  currentPr?: RepoParts | null;
-  /** The last scope this variant was explicitly given (see `loadRememberedScope`). */
-  remembered?: FinderScope | null;
-  /** The repo of the directory purr was started in (`LaunchPayload.currentRepo`). */
-  startedInRepo?: string | null;
+  currentPr?: Scoped | null;
+  /** The last scope this variant was explicitly given: undefined while the server reads it. */
+  remembered: ScopePayload | null | undefined;
+  /** The scope of the repo purr was started in (`LaunchPayload.currentRepo`). */
+  startedIn?: ScopePayload | null;
   /** The most recently used recents entry — "the last active one". */
-  recent?: RepoParts | null;
+  recent?: Scoped | null;
 }
 
 /**
@@ -107,22 +56,26 @@ export interface InitialScopeInputs {
  *
  * 1. the PR the selector was opened over — you are looking at it, so it is
  *    "the current repo" in the only sense that matters, and it beats even an
- *    explicit earlier choice;
+ *    explicit earlier choice (for a change on no server that is everything,
+ *    the only scope that has it);
  * 2. the last scope you chose in this variant (the durable UI store);
  * 3. the repo of the directory purr was started in, once it is known;
  * 4. the most recently used recents entry's repo ("the last active one");
  * 5. everything.
+ *
+ * Null while the remembered one would decide and is still being read: nothing
+ * may be asked for yet.
  */
 export const initialScope = ({
   currentPr,
   remembered,
-  startedInRepo,
+  startedIn,
   recent,
-}: InitialScopeInputs): FinderScope =>
-  (currentPr ? repoScopeOfRef(currentPr) : null) ??
-  remembered ??
-  repoScopeOf(startedInRepo) ??
-  (recent ? repoScopeOfRef(recent) : null) ?? { kind: "global" };
+}: InitialScopeInputs): ScopePayload | null => {
+  if (currentPr) return currentPr.scopes?.repo ?? ALL_SCOPE;
+  if (remembered === undefined) return null;
+  return remembered ?? startedIn ?? recent?.scopes?.repo ?? ALL_SCOPE;
+};
 
 /* ------------------------------------------------------------ persistence
  *
@@ -135,14 +88,15 @@ export const initialScope = ({
 export type FinderVariant = "inline" | "dialog";
 
 /**
- * The remembered scope for a variant. The Cmd-K dialog is a different
- * surface with a different intent (jump into a PR), so it remembers its own.
+ * The remembered scope for a variant, as it was stored: the server says what it stands for now
+ * (`useRememberedScope`). The Cmd-K dialog is a different surface with a different intent (jump
+ * into a PR), so it remembers its own.
  * `inline` is shared BETWEEN the landing's finder box and the PR dashboard
  * (`PrBrowser.tsx`) — one chip, per the design, not two: `lib/landingScope.ts`
  * holds the live React state both read/write, and this is where that shared
  * choice is persisted across a relaunch.
  *
- * `global` is never a remembered choice, only the FALLBACK: storing it would
+ * Everything is never a remembered choice, only the FALLBACK: storing it would
  * stop the started-in repo and the last active repo from ever applying again.
  *
  * The chip lives in the per-instance SESSION bucket, not the shared `global` one —
@@ -151,18 +105,14 @@ export type FinderVariant = "inline" | "dialog";
  * let one window hijack another's starting repo). Hence `readSession` /
  * `persistSession` below; please keep it there.
  */
-export const loadRememberedScope = (variant: FinderVariant): FinderScope | null => {
+export const loadRememberedScope = (variant: FinderVariant): string | null => {
   const value = readSession().finderScope?.[variant];
-  if (value === undefined) return null;
-  const scope = parseScopeParam(value);
-  return scope.kind === "global" ? null : scope;
+  return value === undefined || value === "" || value === ALL_SCOPE.scope ? null : value;
 };
 
 /** Remembers an EXPLICIT choice only — a derived initial scope is not a choice. */
-export const rememberScope = (variant: FinderVariant, scope: FinderScope): void => {
-  persistSession({
-    finderScope: { ...readSession().finderScope, [variant]: scopeParam(scope) },
-  });
+export const rememberScope = (variant: FinderVariant, { scope }: ScopePayload): void => {
+  persistSession({ finderScope: { ...readSession().finderScope, [variant]: scope } });
 };
 
 /* ------------------------------------------------------------- chip menu */
@@ -175,14 +125,11 @@ const MAX_MENU_REPOS = 8;
  * and capped. Both callers already hold these in MRU order, so this only
  * merges and trims.
  */
-export const menuRepos = (
-  tabs: readonly RepoParts[],
-  recents: readonly RepoParts[],
-): FinderScope[] => {
-  const seen = new Map<string, FinderScope>();
-  for (const pr of [...tabs, ...recents]) {
-    const scope = repoScopeOfRef(pr);
-    seen.set(scopeParam(scope), seen.get(scopeParam(scope)) ?? scope);
+export const menuRepos = (tabs: readonly Scoped[], recents: readonly Scoped[]): ScopePayload[] => {
+  const seen = new Map<string, ScopePayload>();
+  for (const { scopes } of [...tabs, ...recents]) {
+    if (scopes === undefined) continue;
+    seen.set(scopes.repo.scope, seen.get(scopes.repo.scope) ?? scopes.repo);
     if (seen.size === MAX_MENU_REPOS) break;
   }
   return [...seen.values()];
@@ -200,30 +147,27 @@ export interface ScopeMenuChoice {
 /**
  * The scope menu's choices, as data: `menuRepos`'s tabs/recents list, the
  * current owner (only when the chip already names a repo — narrowing to the
- * SAME repo, or naming an owner from global, would be a no-op), and
+ * SAME repo, or naming an owner from everything, would be a no-op), and
  * Everywhere, always last. Built ONCE here rather than separately by each
  * caller (`PrSelector.tsx`'s chip and `PrBrowser.tsx`'s) so the two menus'
  * CONTENTS can't drift the way their interactivity already had before this
  * extraction (PrBrowser's copy had no owner entry at all).
  */
 export const scopeMenuChoices = (
-  scope: FinderScope,
-  tabs: readonly RepoParts[],
-  recents: readonly RepoParts[],
-  chooseScope: (next: FinderScope) => void,
+  scope: ScopePayload,
+  tabs: readonly Scoped[],
+  recents: readonly Scoped[],
+  chooseScope: (next: ScopePayload) => void,
 ): ScopeMenuChoice[] => {
-  const choices: ScopeMenuChoice[] = menuRepos(tabs, recents).map((next) => ({
-    key: scopeParam(next),
-    label: scopeLabel(next) ?? "",
+  const choiceOf = (next: ScopePayload, label = next.label): ScopeMenuChoice => ({
+    key: next.scope,
+    label,
     run: () => chooseScope(next),
-  }));
-  if (scope.kind === "repo") {
-    choices.push({
-      key: `owner:${scope.owner}`,
-      label: `${scope.owner} (all repos)`,
-      run: () => chooseScope({ kind: "owner", owner: scope.owner }),
-    });
-  }
-  choices.push({ key: "global", label: "Everywhere", run: () => chooseScope({ kind: "global" }) });
-  return choices;
+  });
+  const owner = scope.kind === "repo" ? scope.wider : undefined;
+  return [
+    ...menuRepos(tabs, recents).map((next) => choiceOf(next)),
+    ...(owner === undefined ? [] : [choiceOf(owner, `${owner.label} (all repos)`)]),
+    choiceOf(ALL_SCOPE),
+  ];
 };

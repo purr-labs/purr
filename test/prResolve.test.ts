@@ -19,6 +19,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { LOCAL_TEST_COLUMN, TEST_PROVIDER } from "./helpers/localProvider.ts";
 import { initRepo } from "./helpers/prServer.ts";
+import { scopesOf } from "./helpers/wireKeys.ts";
 
 const GHE = "ghe.example:8443";
 const ORIGIN = `https://${GHE}`;
@@ -83,6 +84,7 @@ const located = (owner: string, repo: string, number: number) => ({
     repoPath: `${owner}/${repo}`,
     repoName: repo,
     repoOwner: owner,
+    scopes: scopesOf(owner, repo, GHE),
     number,
     needsAccount: true,
     subjectsKey: "github",

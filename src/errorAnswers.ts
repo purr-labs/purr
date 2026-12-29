@@ -48,6 +48,7 @@ import {
   type WriteRefusalCode,
   ARTIFACTS_UNAVAILABLE_CODE,
   ARTIFACT_VERSION_GONE_CODE,
+  LIST_CHANGED_CODE,
 } from "@purr/api-types";
 
 /** Thrown when an outbox mutation encounters a conflict; mapped to HTTP 409. */
@@ -63,6 +64,17 @@ export class OutboxConflictError extends Error {
  * a consistent client toast instead of raw gh stderr. Exported for tests.
  */
 export const OFFLINE_MESSAGE = "You're offline — GitHub is unreachable";
+
+/**
+ * A place in a list that nobody signed in now can go on from: the list has to be started over. A
+ * request naming one is answered 409 with `code`, and never becomes a first page.
+ */
+export class ListChangedError extends Error {
+  readonly code = LIST_CHANGED_CODE;
+  constructor() {
+    super("the list has changed: read it again from the start");
+  }
+}
 
 /** Thrown when a GitHub mutation can't run offline; mapped to an HTTP 503. */
 export class OfflineError extends Error {
@@ -118,7 +130,7 @@ const stringifyStderr = (value: unknown): string | undefined => {
   return undefined;
 };
 
-/** The two clone routes 503 with this when no `Deepener` was wired in. */
+/** The clone routes 503 with this when no `Deepener` was wired in. */
 export class DeepenDisabledError extends Error {
   constructor() {
     super("background history download is disabled for this server");
@@ -215,6 +227,9 @@ export const answerFailure = (
   }
   if (error instanceof OutboxConflictError) {
     return sendJson(res, 409, { error: message, code: "outbox-conflict" });
+  }
+  if (error instanceof ListChangedError) {
+    return sendJson(res, 409, { error: message, code: error.code });
   }
   if (error instanceof outbox.OutboxSendingError || error instanceof outbox.OutboxUnreadableError) {
     return sendJson(res, 409, { error: message, code: error.code });

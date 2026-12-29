@@ -24,6 +24,7 @@ import { useUi } from "../store.ts";
 import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 import { FileDiffBody, HunkHead, PaneWidthContext } from "./DiffPane.tsx";
 import { FileSymbolsContext } from "./HunkSymbolLabel.tsx";
+import { TEST_HOST } from "../test/hosts.ts";
 
 const sym = (
   kind: OutlineSymbol["kind"],
@@ -83,7 +84,7 @@ const testHunk: DiffHunk = {
 
 describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.clear();
     resetUi({ pr: fixtureRef, scope: "head", booted: true, hideWhitespace: false });
     vi.restoreAllMocks();

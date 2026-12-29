@@ -23,6 +23,7 @@ import {
   startWith,
 } from "./helpers/multiAccountServer.ts";
 import { openEvents } from "./helpers/sseClient.ts";
+import { authOf } from "./helpers/serverReads.ts";
 
 const addCommentAnswer = JSON.stringify({
   data: { addComment: { commentEdge: { node: { id: "C1" } } } },
@@ -52,7 +53,7 @@ const confirmedOf = (settings: SettingsStore, userId: string): boolean | undefin
 const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
 
 const confirm = (origin: string, userId: string, revision: string): Promise<Response> =>
-  fetch(`${origin}/api/auth/confirm`, {
+  fetch(`${origin}/api/hosts/github.com/auth/confirm`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": revision },
     body: JSON.stringify({ identityKey: keyOf(userId) }),
@@ -164,7 +165,7 @@ void test("keychain retry revives a pinned identity's account", async (t) => {
   const defaultRevision = s.gh.account.revision();
 
   keychain.refusing = false;
-  const res = await fetch(`${new URL(s.pr).origin}/api/auth/keychain-retry`, {
+  const res = await fetch(`${new URL(s.pr).origin}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": defaultRevision },
   });
@@ -192,13 +193,13 @@ void test("a keychain refusal for a pinned identity alone offers Try again in th
   const hubotCtx = s.identities.contextFor(asHubot);
   await hubotCtx.account.ready;
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
-  const before = (await (await fetch(`${origin}/api/auth`)).json()) as AuthPayload;
+  const before = await authOf(origin);
   assert.equal(before.state, "signed-in");
   assert.equal(before.keychainRetry, true);
   assert.match(before.warning ?? "", /@hubot/);
 
   keychain.refusing = false;
-  const res = await fetch(`${origin}/api/auth/keychain-retry`, {
+  const res = await fetch(`${origin}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": s.gh.account.revision() },
   });
@@ -272,7 +273,7 @@ void test("keychain retry publishes pr-acting for PRs bound to a revived pinned 
   t.after(() => events.close());
 
   keychain.refusing = false;
-  const res = await fetch(`${origin}/api/auth/keychain-retry`, {
+  const res = await fetch(`${origin}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": defaultRevision },
   });
@@ -372,7 +373,7 @@ void test("keychain retry with one identity publishes no pr-acting event", async
   t.after(() => events.close());
 
   keychain.refusing = false;
-  const res = await fetch(`${origin}/api/auth/keychain-retry`, {
+  const res = await fetch(`${origin}/api/hosts/github.com/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": s.gh.account.revision() },
   });
@@ -415,45 +416,45 @@ void test("auth mutations preserve a pinned identity's keychain warning in their
 
   await expectPinnedWarning(
     await confirm(origin, "U_octocat", s.gh.account.revision()),
-    "POST /api/auth/confirm",
+    "POST /api/hosts/github.com/auth/confirm",
   );
   await expectPinnedWarning(
-    await fetch(`${origin}/api/auth/identities/activate`, {
+    await fetch(`${origin}/api/hosts/github.com/auth/identities/activate`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
       body: JSON.stringify({ identityKey: keyOf(dave.userId) }),
     }),
-    "POST /api/auth/identities/activate",
+    "POST /api/hosts/github.com/auth/identities/activate",
   );
   await expectPinnedWarning(
-    await fetch(`${origin}/api/auth/token`, {
+    await fetch(`${origin}/api/hosts/github.com/auth/token`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
       body: JSON.stringify({ token: "token_carol" }),
     }),
-    "POST /api/auth/token",
+    "POST /api/hosts/github.com/auth/token",
   );
   await expectPinnedWarning(
-    await fetch(`${origin}/api/auth/gh`, {
+    await fetch(`${origin}/api/hosts/github.com/auth/gh`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
       body: JSON.stringify({ ghAccount: dave.login }),
     }),
-    "POST /api/auth/gh",
+    "POST /api/hosts/github.com/auth/gh",
   );
   await expectPinnedWarning(
-    await fetch(`${origin}/api/auth/identities/remove`, {
+    await fetch(`${origin}/api/hosts/github.com/auth/identities/remove`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
       body: JSON.stringify({ identityKey: keyOf("U_octocat") }),
     }),
-    "POST /api/auth/identities/remove",
+    "POST /api/hosts/github.com/auth/identities/remove",
   );
   await expectPinnedWarning(
-    await fetch(`${origin}/api/auth/sign-out`, {
+    await fetch(`${origin}/api/hosts/github.com/auth/sign-out`, {
       method: "POST",
       headers: { "x-purr-account": s.gh.account.revision() },
     }),
-    "POST /api/auth/sign-out",
+    "POST /api/hosts/github.com/auth/sign-out",
   );
 });

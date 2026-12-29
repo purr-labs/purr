@@ -20,13 +20,14 @@ import {
   useDiff,
   useExcerptDiff,
 } from "./diff.ts";
+import { TEST_HOST } from "../test/hosts.ts";
 
 const wrapper = ({ children }: { children: ReactNode }) =>
   createElement(QueryClientProvider, { client: queryClient }, children);
 
 describe("diff and shape query definitions and prefetch behavior", () => {
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.clear();
     resetUi({ pr: fixtureRef, scope: "head" });
     vi.restoreAllMocks();
@@ -329,7 +330,7 @@ describe("diff and shape query definitions and prefetch behavior", () => {
     const bulkFetchPromise = fetchBulkDiff(fixtureRef, "snap-1", scope, 3, false);
 
     // Resolution changes while bulk seed is in flight
-    nextEpoch();
+    nextEpoch(TEST_HOST);
 
     const staleResponse = {
       files: [{ path: "src/file.ts", displayPath: "src/file.ts", hunks: [] }],
@@ -402,7 +403,7 @@ describe("diff and shape query definitions and prefetch behavior", () => {
       vi.fn(() => new Promise<Response>((r) => (resolve = r))),
     );
     const pending = fetchBulkDiff(fixtureRef, "A", "head", 3, false);
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     resolve(
       new Response(
         JSON.stringify({

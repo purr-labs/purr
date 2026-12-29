@@ -1,4 +1,4 @@
-// GET /api/user/:login's backend: login validation (src/userProfile.ts's
+// GET /api/hosts/<host>/user/:login's backend: login validation (src/userProfile.ts's
 // `isValidLogin`), the per-login TTL cache (`createUserProfileProvider`), and
 // the gh-backed fetch itself (`github.getUserProfile`, against a fake gh —
 // the wire query text and null-user handling are the contract with GitHub).
@@ -51,7 +51,7 @@ void test("isValidLogin rejects leading/trailing/consecutive hyphens, bad charac
 });
 
 // GitHub's own REST/GraphQL suffix for a GitHub App/bot actor's login. This
-// route (GET /api/user/:login) 400'd on `dependabot[bot]` etc. before this
+// route (GET /api/hosts/<host>/user/:login) 400'd on `dependabot[bot]` etc. before this
 // allowance — the hovercard fetch never even reached `gh` for a real bot
 // author. The web client applies the same shared rule (`@purr/github-refs`).
 void test("isValidLogin accepts a real bot login's trailing [bot] suffix", () => {

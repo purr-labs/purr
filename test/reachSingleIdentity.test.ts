@@ -1,7 +1,7 @@
 // One identity does no reach or repo-involvement work (PR 4c-1, Task 1; spec §12). Recorded on
 // the base (`feat/routing`), with `reachRefresh: true`, before reach exists, and run unchanged
-// by every later task: with one identity, boot, `GET /api/auth`, `GET …/acting`, `GET …/session`,
-// `PUT /api/presence` (sending exact `{ window, seq, prs }`), and `GET /api/prs/browse?filter=involves`
+// by every later task: with one identity, boot, `GET /api/hosts/<host>`, `GET …/acting`, `GET …/session`,
+// `PUT /api/presence` (sending exact `{ window, seq, prs }`), and `POST /api/lists/browse`
 // send zero reach or search-count requests (`/user/orgs`, `/user/teams`, `/user/repos`,
 // `/organizations/`, `/search/issues`) and make zero `identity-reach.json` filesystem calls.
 // The same holds with a second stored identity in `needs-sign-in`, with a directory at
@@ -25,6 +25,7 @@ import {
   startWith,
   type SingleIdentity,
 } from "./helpers/multiAccountServer.ts";
+import { authOf, browseOf } from "./helpers/serverReads.ts";
 
 /** The open tab's PR as the wire names it: by its locator. */
 const SMOKE_1 = "github:github.com:octo/smoke#1";
@@ -163,27 +164,39 @@ const recorder = (s: Started) => {
     const res = await fetch(path.startsWith("/api/") ? `${origin}${path}` : `${s.pr}${path}`);
     const body = asRecord(await res.text());
     const rev = res.headers.get("x-purr-account") === s.gh.account.revision() ? "current" : "stale";
-    if (label === "GET auth" || label === "GET acting") {
-      if (label === "GET acting") lastActing = body;
+    if (label === "GET acting") {
+      lastActing = body;
       const { revision, ...rest } = body;
       const revisionIs = revision === s.gh.account.revision() ? "current" : "stale";
       answers.push(
         `${label} → ${res.status} ${JSON.stringify(rest)} revision=${revisionIs} rev=${rev}`,
       );
-    } else if (label === "GET browse") {
-      const rows = Array.isArray(body.rows) ? body.rows : [];
-      const keys = Object.keys(body).toSorted().join(",");
-      const shown = rows.map((row: unknown) => {
-        const { repoPath, number } = asRecord(JSON.stringify(row));
-        return `${String(repoPath)}#${String(number)}`;
-      });
-      answers.push(
-        `${label} → ${res.status} keys=${keys} rows=${shown.join(",")} viewer=${String(body.viewer)} rev=${rev}`,
-      );
     } else {
       const code = typeof body.code === "string" ? ` ${body.code}` : "";
       answers.push(`${label} → ${res.status}${code} rev=${rev}`);
     }
+  };
+
+  /** The server's accounts, of which only the default has been read as. */
+  const auth = async (): Promise<void> => {
+    const { revision, identities, ...rest } = await authOf(origin);
+    const current = s.gh.account.revision();
+    const listed = identities.map(({ revision: _revision, ...identity }) => identity);
+    answers.push(
+      `GET auth → 200 ${JSON.stringify({ ...rest, identities: listed })} revision=${revision === current ? "current" : "stale"}`,
+    );
+  };
+
+  /** One page of what involves the user, and the account it is stamped with. */
+  const browse = async (): Promise<void> => {
+    const { rows, sources, stamps, ...rest } = await browseOf(origin);
+    const as = stamps.map(({ revision }) =>
+      revision === s.gh.account.revision() ? "current" : "stale",
+    );
+    const shown = rows.map(({ repoPath, number }) => `${repoPath}#${number}`);
+    answers.push(
+      `POST browse → 200 keys=${Object.keys(rest).toSorted().join(",")} rows=${shown.join(",")} sources=${sources.length} rev=${as.join(",")}`,
+    );
   };
 
   /**
@@ -240,7 +253,7 @@ const recorder = (s: Started) => {
     answers = [];
   };
 
-  return { log, get, putPresence, step };
+  return { log, auth, get, browse, putPresence, step };
 };
 
 const searchAnswer = JSON.stringify({
@@ -268,7 +281,7 @@ const runRoutes = async (
   rec: ReturnType<typeof recorder>,
   { via }: { via?: string } = {},
 ): Promise<void> => {
-  await rec.get("GET auth", "/api/auth");
+  await rec.auth();
   await rec.step("auth");
   await rec.get(
     "GET acting",
@@ -280,7 +293,7 @@ const runRoutes = async (
   await rec.putPresence();
   await rec.step("presence");
   s.gh.respondWhen("search(query:$q", searchAnswer);
-  await rec.get("GET browse", "/api/prs/browse?filter=involves");
+  await rec.browse();
   await rec.step("browse");
 };
 
@@ -323,9 +336,7 @@ const EXPECTED_TAIL: StepLog[] = [
     step: "browse",
     github: ["query search as octocat", "query viewer as octocat"],
     secretReads: {},
-    answers: [
-      "GET browse → 200 keys=remote,rows,total,viewer rows=octo/smoke#1 viewer=author rev=current",
-    ],
+    answers: ["POST browse → 200 keys=hosts,total rows=octo/smoke#1 sources=0 rev=current"],
   },
 ];
 
@@ -341,7 +352,7 @@ const EXPECTED_SINGLE: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET auth → 200 {"state":"signed-in","reason":null,"source":"app","host":"github.com","webOrigin":"https://github.com","login":"octocat","credentialStorage":"keychain","device":null,"appAvailable":true,"capabilities":{"reviewedFiles":true,"merge":true,"batchedReview":true,"mergeQueue":true,"autoMerge":true,"nativeStacks":true,"ciAnnotations":true,"reactions":true,"updateFromBase":true,"draftState":true,"draftEdits":true,"closeReopen":true,"attachments":true,"reviewRequests":true,"assignees":true,"reviewEdits":true,"commitChecks":true,"people":true,"artifacts":true},"confirmed":true,"identities":[{"login":"octocat","source":"app","status":"active","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"}]} revision=current rev=current',
+      'GET auth → 200 {"state":"signed-in","reason":null,"source":"app","host":"github.com","webOrigin":"https://github.com","login":"octocat","credentialStorage":"keychain","device":null,"appAvailable":true,"capabilities":{"reviewedFiles":true,"merge":true,"batchedReview":true,"mergeQueue":true,"autoMerge":true,"nativeStacks":true,"ciAnnotations":true,"reactions":true,"updateFromBase":true,"draftState":true,"draftEdits":true,"closeReopen":true,"attachments":true,"reviewRequests":true,"assignees":true,"reviewEdits":true,"commitChecks":true,"people":true,"artifacts":true},"confirmed":true,"identities":[{"login":"octocat","source":"app","status":"active","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"}]} revision=current',
     ],
   },
   ...EXPECTED_TAIL,
@@ -395,18 +406,13 @@ const EXPECTED_SECOND_NEEDS_SIGN_IN: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET auth → 200 {"state":"signed-in","reason":null,"source":"app","host":"github.com","webOrigin":"https://github.com","login":"octocat","credentialStorage":"keychain","device":null,"appAvailable":true,"capabilities":{"reviewedFiles":true,"merge":true,"batchedReview":true,"mergeQueue":true,"autoMerge":true,"nativeStacks":true,"ciAnnotations":true,"reactions":true,"updateFromBase":true,"draftState":true,"draftEdits":true,"closeReopen":true,"attachments":true,"reviewRequests":true,"assignees":true,"reviewEdits":true,"commitChecks":true,"people":true,"artifacts":true},"confirmed":true,"anyCanAct":true,"you":["octocat","hubot"],"subjects":{"github":["octocat","hubot"]},"identities":[{"login":"octocat","source":"app","status":"active","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"},{"login":"hubot","source":"app","status":"needs-sign-in","confirmed":true,"color":"teal","label":null,"identityKey":"github:github.com:U_hubot"}]} revision=current rev=current',
+      'GET auth → 200 {"state":"signed-in","reason":null,"source":"app","host":"github.com","webOrigin":"https://github.com","login":"octocat","credentialStorage":"keychain","device":null,"appAvailable":true,"capabilities":{"reviewedFiles":true,"merge":true,"batchedReview":true,"mergeQueue":true,"autoMerge":true,"nativeStacks":true,"ciAnnotations":true,"reactions":true,"updateFromBase":true,"draftState":true,"draftEdits":true,"closeReopen":true,"attachments":true,"reviewRequests":true,"assignees":true,"reviewEdits":true,"commitChecks":true,"people":true,"artifacts":true},"confirmed":true,"anyCanAct":true,"you":["octocat","hubot"],"subjects":{"github":["octocat","hubot"]},"identities":[{"login":"octocat","source":"app","status":"active","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"},{"login":"hubot","source":"app","status":"needs-sign-in","confirmed":true,"color":"teal","label":null,"identityKey":"github:github.com:U_hubot"}]} revision=current',
     ],
   },
   // The same requests; the browse answer lists both stored identities in `sources`.
   ...EXPECTED_TAIL.map((step) => ({
     ...step,
-    answers: step.answers.map((answer) =>
-      answer.replace(
-        "GET browse → 200 keys=remote,rows,total,viewer",
-        "GET browse → 200 keys=remote,rows,sources,total,viewer",
-      ),
-    ),
+    answers: step.answers.map((answer) => answer.replace("sources=0", "sources=2")),
   })),
 ];
 
@@ -464,7 +470,7 @@ const EXPECTED_LEGACY: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET auth → 200 {"state":"unverified","reason":null,"source":"gh","host":"github.com","webOrigin":"https://github.com","login":null,"credentialStorage":null,"device":null,"appAvailable":true,"capabilities":{"reviewedFiles":true,"merge":true,"batchedReview":true,"mergeQueue":true,"autoMerge":true,"nativeStacks":true,"ciAnnotations":true,"reactions":true,"updateFromBase":true,"draftState":true,"draftEdits":true,"closeReopen":true,"attachments":true,"reviewRequests":true,"assignees":true,"reviewEdits":true,"commitChecks":true,"people":true,"artifacts":true},"confirmed":false,"identities":[{"login":"hubot","source":"gh","status":"available","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_hubot"}]} revision=current rev=current',
+      'GET auth → 200 {"state":"unverified","reason":null,"source":"gh","host":"github.com","webOrigin":"https://github.com","login":null,"credentialStorage":null,"device":null,"appAvailable":true,"capabilities":{"reviewedFiles":true,"merge":true,"batchedReview":true,"mergeQueue":true,"autoMerge":true,"nativeStacks":true,"ciAnnotations":true,"reactions":true,"updateFromBase":true,"draftState":true,"draftEdits":true,"closeReopen":true,"attachments":true,"reviewRequests":true,"assignees":true,"reviewEdits":true,"commitChecks":true,"people":true,"artifacts":true},"confirmed":false,"identities":[{"login":"hubot","source":"gh","status":"available","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_hubot"}]} revision=current',
     ],
   },
   {
@@ -498,9 +504,7 @@ const EXPECTED_LEGACY: StepLog[] = [
     step: "browse",
     github: ["query search as unverified"],
     secretReads: {},
-    answers: [
-      "GET browse → 200 keys=remote,rows,total,viewer rows=octo/smoke#1 viewer=null rev=current",
-    ],
+    answers: ["POST browse → 200 keys=hosts,total rows=octo/smoke#1 sources=0 rev=current"],
   },
 ];
 

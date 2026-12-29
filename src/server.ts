@@ -10,14 +10,15 @@ import { createChangeOperations } from "./changeOperations.ts";
 import { accountFreeAssetUrl } from "./assetUrls.ts";
 import { askGuarded, endEach } from "./hostAnswers.ts";
 import { createHostRoutes, parseHostPath } from "./hostRoutes.ts";
-import { HOST_ROUTES, isHostPattern } from "./hostRouteTable.ts";
+import { isRetiredPath } from "./retiredRoutes.ts";
+import { UnservedHostError } from "./scopes.ts";
+import { isListsPath, MAX_LISTS_BODY_BYTES } from "./mergedLists.ts";
 import { createHostSlots, HostFailedError, HostsClosedError, type HostSlots } from "./hostSlots.ts";
 import { slotOf, type HostSource } from "./hostSource.ts";
 import {
   asUiStatePatch,
   CHANGE_INPUTS,
   createInstallRoutes,
-  joinRoutes,
   rejectedKeys,
 } from "./installRoutes.ts";
 import { createAiConversations } from "./ai/conversations.ts";
@@ -97,7 +98,6 @@ import { untilAborted } from "./untilAborted.ts";
 import { loadWhitespaceMode } from "./whitespaceMode.ts";
 import { createArtifactService } from "./artifacts/service.ts";
 import {
-  type BootPayload,
   type LaunchOutcomePayload,
   type UiStatePrResult,
   MAX_ASSET_URLS,
@@ -367,8 +367,9 @@ export interface PrPathLookup {
 
 /**
  * Whether a request is a write the protocol gate covers: every ui-state write, a presence update,
- * and every PR-scoped write. A page that does not speak `CLIENT_PROTOCOL` would store the shapes
- * it knows (owner/repo keys, bare user ids), so its writes are refused before anything changes.
+ * a cleanup of storage, and every PR-scoped write. A page that does not speak `CLIENT_PROTOCOL`
+ * would store the shapes it knows (owner/repo keys, bare user ids), and names what to clean up as
+ * it knows it, so its writes are refused before anything changes.
  */
 export const isGatedWrite = (
   method: string | undefined,
@@ -377,7 +378,10 @@ export const isGatedWrite = (
 ): boolean =>
   method !== "GET" &&
   method !== "HEAD" &&
-  (scoped || pathname === "/api/presence" || pathname.startsWith("/api/ui-state/"));
+  (scoped ||
+    pathname === "/api/presence" ||
+    pathname === "/api/storage/cleanup" ||
+    pathname.startsWith("/api/ui-state/"));
 
 /** Whether the request carries this build's client protocol (`CLIENT_PROTOCOL_HEADER`). */
 const speaksCurrentProtocol = (req: IncomingMessage): boolean => {
@@ -465,8 +469,8 @@ export interface TopLayerOptions {
    */
   onThemeChange?: (theme: ThemePref) => void;
   /**
-   * Wires up `GET /api/storage`, `PUT /api/storage/policy`, `POST /api/storage/cleanup` and
-   * `POST /api/storage/gc`, a row's downloads, and the post-clone cap-only sweep hook
+   * Wires up `GET /api/storage`, `PUT /api/storage/policy`, `POST /api/storage/cleanup`, a
+   * row's downloads, and the post-clone cap-only sweep hook
    * (`sessions.ts#createOpenFn`). `undefined` — the default, and what every
    * test that doesn't ask for one gets — means those routes 503 with
    * `storage disabled` and NOTHING here ever calls `scanCache`: the route-
@@ -656,12 +660,6 @@ const ACCOUNT_FREE = new WeakSet<ServerResponse>();
 const answerWithoutAccount = (res: ServerResponse): void => {
   ACCOUNT_FREE.add(res);
 };
-
-/** A request only one host can answer, and which says none of the several served. */
-const severalHostsRefusal = {
-  error: "purr serves several servers, and this request names none of them",
-  code: "several-hosts",
-} as const;
 
 /** Starts a server of one host, `options` being its own and its engine's, and has it launched. */
 export const startServer = async (options: StartServerOptions): Promise<PurrServer> => {
@@ -922,6 +920,7 @@ export const startServerWith = async ({
     ),
     prLabel,
     logPrefix,
+    several: () => slots.only() === undefined,
     launchChanged: () => launchChanged(),
   };
   // What a conversation reads is protected as what an open session does.
@@ -1004,9 +1003,9 @@ export const startServerWith = async ({
 
   // A launch target naming a locator is the dispatcher's, with no account: a local change opens
   // through its provider before listening; a GitHub locator is its host's, resolved as its
-  // `owner/repo#number`; a refused one is the boot's launch error. Nothing is opened before
-  // every provider's name is known to be servable (above): a refused registration fails startup
-  // before any change is acquired, recovered or built.
+  // `owner/repo#number`; a refused one is what `GET /api/launch` says failed. Nothing is opened
+  // before every provider's name is known to be servable (above): a refused registration fails
+  // startup before any change is acquired, recovered or built.
   const nothing: Launch = { initial: null, target: null, error: null };
   let launch: Launch = {
     initial: initial ?? null,
@@ -1077,7 +1076,7 @@ export const startServerWith = async ({
     slots,
     events: eventBroker,
     launch: launchOutcome,
-    // As `Engine.boot`: with no background downloads, every clone really is eager.
+    // With no background downloads, every clone really is eager.
     historyPolicy: () =>
       deepenerFor !== undefined || downloaders.length > 0 ? effectiveHistoryPolicy() : "eager",
     offers: () => localChanges.offers(),
@@ -1090,37 +1089,15 @@ export const startServerWith = async ({
       console.error("purr: could not tell what came of the launch", error);
     }
   };
-  /** What the app opens with: `engine`'s part, with the local changes and the one launched. */
-  const boot = async (engine: Engine): Promise<BootPayload> => {
-    const { initialPr, ...host } = await engine.boot();
-    return {
-      initialPr: localInitial
-        ? wireRefOrNull(localInitial, localChanges.describe(localInitial))
-        : initialPr,
-      localChanges: await localChanges.offers(),
-      ...host,
-    };
+  /** Answers a request that names a server purr isn't configured with: of no account of its. */
+  const refuseUnserved = (res: ServerResponse, refused: UnservedHostError): void => {
+    answerWithoutAccount(res);
+    const { code, host, message: error } = refused;
+    return sendJson(res, 404, { error, code, host });
   };
-  /** Answers a request one host must, on a server of several, as naming none (`several-hosts`). */
-  const refuseSeveral = (res: ServerResponse): void => sendJson(res, 501, severalHostsRefusal);
-  /** A route only the only host answers, once it is ready: refused by name when there are several. */
-  const ofOnlyHost =
-    (routeOf: (engine: Engine) => RouteHandler): RouteHandler =>
-    async (url, body, signal, req, res) => {
-      const host = slots.only();
-      if (host === undefined) return refuseSeveral(res);
-      return await routeOf(await slots.whenReady(host, signal))(url, body, signal, req, res);
-    };
-  /** The routes one host answers. */
-  const hostRoutes: Readonly<Record<string, RouteHandler>> = {
-    "GET /api/boot": ofOnlyHost((engine) => () => boot(engine)),
-    ...Object.fromEntries(
-      HOST_ROUTES.map((key) => [key, ofOnlyHost((engine) => engine.hostRoute(key))]),
-    ),
-  };
-  /** Every route that names no change in its path, by who answers it: the install, or one host. */
-  const routes = joinRoutes(
-    {
+  /** Every route that names neither a change nor a server in its path. */
+  const routes: ReadonlyMap<string, RouteHandler> = new Map(
+    Object.entries({
       ...createInstallRoutes({
         hosts: slots,
         dispatch: changeDispatch,
@@ -1132,7 +1109,6 @@ export const startServerWith = async ({
         mermaidFrame: createMermaidFrameDocument(mermaidFrameScript),
         shell,
         onThemeChange,
-        now,
       }),
       ...createAiInstallRoutes({
         settings: ai?.settings,
@@ -1143,8 +1119,7 @@ export const startServerWith = async ({
         events: eventBroker,
       }),
       ...namedRoutes.snapshots,
-    },
-    hostRoutes,
+    }),
   );
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
@@ -1186,6 +1161,13 @@ export const startServerWith = async ({
         code: "retired",
       });
     }
+    // Asked only by a page older than this server: refused as its writes are, but whatever it
+    // asks and before any server is waited for, for there is nothing left to answer it with.
+    if (isRetiredPath(url.pathname)) {
+      answerWithoutAccount(res);
+      const { status, code, error } = clientOutdatedRefusal;
+      return sendJson(res, status, { error, code });
+    }
     // The response's close, not the request's: that one closes once its body is read, while the
     // client still waits for its answer.
     const abandoned = requestSignal(res);
@@ -1201,13 +1183,7 @@ export const startServerWith = async ({
     // A server not served is refused before a body is read or anything is asked.
     const hostPath = parseHostPath(url.pathname, slots);
     if (hostPath !== null && "unserved" in hostPath) {
-      answerWithoutAccount(res);
-      const { unserved: host } = hostPath;
-      return sendJson(res, 404, {
-        error: `purr serves no server ${host}`,
-        code: "unserved-host",
-        host,
-      });
+      return refuseUnserved(res, new UnservedHostError(hostPath.unserved));
     }
     if (hostPath !== null) answeringHost = hostPath.host;
     // A snapshot is of every account: it says each one's revision itself.
@@ -1217,6 +1193,9 @@ export const startServerWith = async ({
     ) {
       answerWithoutAccount(res);
     }
+    // So does a list over every server, of the accounts it was read as.
+    const isList = isListsPath(url.pathname);
+    if (isList) answerWithoutAccount(res);
     // The body, read first for a route whose body names changes, so they are classified with
     // the rest.
     let earlyBody: { body: unknown } | { error: unknown } | null = null;
@@ -1310,7 +1289,7 @@ export const startServerWith = async ({
       let body: unknown = null;
       if (earlyBody && "error" in earlyBody) throw earlyBody.error;
       if (earlyBody) body = earlyBody.body;
-      else if (hasBody) body = await readBody(req);
+      else if (hasBody) body = await readBody(req, isList ? MAX_LISTS_BODY_BYTES : undefined);
       if (
         hostPath !== null &&
         (await namedRoutes.serve(request, hostPath.host, hostPath.tail, body))
@@ -1367,12 +1346,6 @@ export const startServerWith = async ({
         res.end(req.method === "HEAD" ? undefined : "not found");
         return;
       }
-      if (isHostPattern(req.method, url.pathname)) {
-        const host = slots.only();
-        if (host === undefined) return refuseSeveral(res);
-        const engine = await slots.whenReady(host, abandoned);
-        if (await engine.servePattern(request, body)) return;
-      }
       if (req.method === "PUT" && RETIRED_UI_STATE_PR_PATH.test(url.pathname)) {
         return sendJson(res, clientOutdatedRefusal.status, {
           error: clientOutdatedRefusal.error,
@@ -1403,6 +1376,7 @@ export const startServerWith = async ({
         const { code, host, message: error } = thrown;
         return sendJson(res, 503, { error, code, host });
       }
+      if (thrown instanceof UnservedHostError) return refuseUnserved(res, thrown);
       if (thrown instanceof HostsClosedError) return sendJson(res, 503, { error: thrown.message });
       const answerer = answering();
       // A local provider's failure is answered as the error it raised, and is never GitHub's.

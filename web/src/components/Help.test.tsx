@@ -20,7 +20,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
-  BrowsePayload,
   BrowsePrRow,
   ChurnPayload,
   CommitView,
@@ -83,6 +82,8 @@ import {
   type ShortcutDefinition,
 } from "../lib/shortcuts.ts";
 import { accountsWith, launchAnswer, opens } from "../test/hosts.ts";
+import { scoped } from "../test/scopes.ts";
+import { listsFetch, heldRecents, type FoundRows } from "../test/lists.ts";
 
 /** Every capability some shortcut's Help entry depends on, declared true: every row shows. */
 const HELP_CAPABILITIES = capabilitiesWith(
@@ -186,7 +187,7 @@ const renderApp = (
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(launchKey, launchAnswer(said));
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
   // `actions.ts` resolves the session/review off its OWN query-client
@@ -1206,7 +1207,7 @@ const renderFinder = (): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(recentPrsKey(), { prs: finderRecents });
+  client.setQueryData(recentPrsKey(), heldRecents(finderRecents.map((pr) => scoped(pr))));
   client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
   render(
     <QueryClientProvider client={client}>
@@ -1279,18 +1280,19 @@ const stubBrowseFetch = (rows: BrowsePrRow[]): { calls: string[] } => {
   const calls: string[] = [];
   vi.stubGlobal(
     "fetch",
-    vi.fn((path: string) => {
-      const url = new URL(path, "http://localhost");
-      if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
-      calls.push(path);
-      const payload: BrowsePayload = {
-        rows,
-        total: rows.length,
-        viewer: "octo",
-        remote: { status: "ok" },
-      };
-      return Promise.resolve(new Response(JSON.stringify(payload)));
-    }),
+    vi.fn(
+      listsFetch((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/lists/browse") return Promise.resolve(new Response("{}"));
+        calls.push(path);
+        const payload: FoundRows = {
+          rows,
+          total: rows.length,
+          remote: { status: "ok" },
+        };
+        return Promise.resolve(new Response(JSON.stringify(payload)));
+      }),
+    ),
   );
   return { calls };
 };
@@ -1300,7 +1302,7 @@ const renderBrowser = (): { container: HTMLElement } => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(launchKey, launchAnswer());
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   const { container } = render(
     <QueryClientProvider client={client}>
       <WebOriginContext.Provider value="https://github.com">

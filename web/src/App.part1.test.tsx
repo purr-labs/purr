@@ -47,6 +47,7 @@ import { closeTab, setActivePanel, useUi } from "./store.ts";
 
 import { App, SessionLoadingView } from "./App.tsx";
 import { seedAuth, seedConnectivity, launchAnswer, opens } from "./test/hosts.ts";
+import { heldRecents } from "./test/lists.ts";
 
 /** A second PR (with its own seeded session) for multi-tab scenarios. */
 const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
@@ -96,7 +97,7 @@ const renderApp = (
   });
   if (auth) seedAuth(auth);
   client.setQueryData(launchKey, launchAnswer(said));
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
   if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(mergeBox));
@@ -123,7 +124,7 @@ const renderAppNoSessions = (): void => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(launchKey, launchAnswer());
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   seedConnectivity(onlineConnectivity);
   for (const ref of [fixtureRef, otherRef]) {
     client.setQueryData(reviewKey(ref), emptyReview);

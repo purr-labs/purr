@@ -2,7 +2,7 @@ import { afterEach, expect, it } from "vitest";
 import { QueryObserver } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { onAccountRevisionChange } from "../lib/hostRevisions.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
+import { resetAccountRevisionForTests, setAccountRevision, TEST_HOST } from "../test/hosts.ts";
 import { queryClient } from "../queryClient.ts";
 import { fixtureRef, makeReview, makeSession, resetUi } from "../test/fixtures.tsx";
 import { checksQuery } from "./checks.ts";
@@ -50,7 +50,7 @@ it("keeps a mounted GitHub session during the new account read, then shows its t
     expect(hook.result.current.data?.snapshotId).toBe("pin");
     await act(async () => {
       await setAccountRevision("B");
-      await handleAccountRevisionChange();
+      await handleAccountRevisionChange(TEST_HOST);
     });
     await h.advance(1);
     expect(hook.result.current.data?.snapshotId).toBe("pin");
@@ -86,7 +86,7 @@ it("does not show another account's viewer review during its replacement read", 
     expect(hook.result.current.data).toBeDefined();
     await act(async () => {
       await setAccountRevision("B");
-      await handleAccountRevisionChange();
+      await handleAccountRevisionChange(TEST_HOST);
     });
     await h.advance(1);
     expect(hook.result.current.data).toBeUndefined();
@@ -128,7 +128,7 @@ it("collecting an old-account session preserves the current account's notice and
 it("overlapping A to B to C account resets keep C's viewer data and active observer intact", async () => {
   const client = queryClient;
   client.clear();
-  const offReset = onAccountRevisionChange(() => handleAccountRevisionChange());
+  const offReset = onAccountRevisionChange(() => handleAccountRevisionChange(TEST_HOST));
   let offObserver: (() => void) | undefined;
   try {
     await setAccountRevision("A");
@@ -186,7 +186,7 @@ it("strips viewerLogin and lastReview from a transitional session placeholder wh
     expect(hook.result.current.data?.lastReview?.anchor).toBe("c1oid");
     await act(async () => {
       await setAccountRevision("B");
-      await handleAccountRevisionChange();
+      await handleAccountRevisionChange(TEST_HOST);
     });
     await h.advance(1);
     expect(hook.result.current.data?.snapshotId).toBe("pin");

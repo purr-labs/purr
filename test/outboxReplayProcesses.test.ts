@@ -14,6 +14,7 @@ import { addEntry, loadOutbox } from "../src/outbox.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import { prApiPath } from "@purr/api-types";
+import { connectivityOf } from "./helpers/serverReads.ts";
 
 const OCTOCAT = { host: "github.com", userId: "U_octocat", login: "octocat" };
 
@@ -125,11 +126,7 @@ const replayed = async (child: Child): Promise<void> => {
   const deadline = Date.now() + 20_000;
   for (;;) {
     // oxlint-disable-next-line no-await-in-loop -- polling the child's own record
-    const res = await fetch(`${child.base}/api/connectivity`);
-    const body: unknown = await res.json();
-    if (typeof body === "object" && body !== null && "lastSync" in body && body.lastSync !== null) {
-      return;
-    }
+    if ((await connectivityOf(child.base)).lastSync !== null) return;
     if (Date.now() > deadline) throw new Error("the child never finished its replay");
     // oxlint-disable-next-line no-await-in-loop -- polling
     await new Promise((resolve) => setTimeout(resolve, 20));

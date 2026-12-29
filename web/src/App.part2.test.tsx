@@ -13,6 +13,7 @@ import { useUi } from "./store.ts";
 
 import { App, columnBudget, resyncViewportWidth, settleViewportWidth } from "./App.tsx";
 import { launchAnswer, opens } from "./test/hosts.ts";
+import { heldRecents } from "./test/lists.ts";
 
 const sidebarWidthVar = (): string =>
   document.querySelector<HTMLElement>("[data-sidebar]")!.style.getPropertyValue("--sidebar-width");
@@ -56,7 +57,7 @@ const renderApp = (
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(launchKey, launchAnswer(said));
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
   if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(mergeBox));

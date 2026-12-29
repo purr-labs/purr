@@ -179,7 +179,7 @@ void test("pullRequestIdentitiesDetailed carries a parsed stack for a stacked al
 
 void test("cwd repo resolution follows gh's base-repo pick, not the origin remote", async (t) => {
   // A fork clone: origin points at the fork, but gh resolves the base repo
-  // (preferring the upstream remote). Bare PR numbers and /api/prs/recent
+  // (preferring the upstream remote). Bare PR numbers and /api/lists/recent
   // must scope to what gh says — psf/requests — never to the origin URL.
   const root = tmpDir(t, "purr-fork-");
   execFileSync("git", ["-C", root, "init", "-q"]);

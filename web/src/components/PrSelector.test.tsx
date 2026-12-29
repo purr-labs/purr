@@ -2,7 +2,15 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { PrRefPayload, RecentPr, SearchPrsPayload } from "@purr/api-types";
+import type {
+  AnswerStamp,
+  ListsRecentPayload,
+  ListsSearchPayload,
+  PrRefPayload,
+  RecentPr,
+  ScopePayload,
+  ScopeResolveBody,
+} from "@purr/api-types";
 
 import { launchKey, prSearchKey, prSearchPrefix, recentPrsKey, sessionKey } from "../queries.ts";
 
@@ -12,7 +20,20 @@ import { fixtureRef, makeAuth, makeSession, resetUi } from "../test/fixtures.tsx
 import { movePointerOnto, slideUnderPointer } from "../test/pointer.ts";
 import { openCommandPalette, openExclusiveModal, toggleExclusiveModal, useUi } from "../store.ts";
 import { PrSelector } from "./PrSelector.tsx";
-import { seedAuth, launchAnswer } from "../test/hosts.ts";
+import { persistSession, readSession } from "../lib/uiState.ts";
+import {
+  authOn,
+  launchAnswer,
+  OTHER_HOST,
+  readyHost,
+  seedAuth,
+  seedHosts,
+  TEST_HOST,
+} from "../test/hosts.ts";
+import { heldRecents, heldSearch, listsFetch, stampsNow, type FoundPrs } from "../test/lists.ts";
+import { queryClient } from "../queryClient.ts";
+import { resolveScope, type ScopeHosts } from "../../../src/scopes.ts";
+import { scoped } from "../test/scopes.ts";
 
 const recents: RecentPr[] = [
   {
@@ -37,13 +58,10 @@ const recents: RecentPr[] = [
   },
 ];
 
-/** A seeded search payload; `remote` defaults to a plain successful search. */
-type SeededSearch = Omit<SearchPrsPayload, "remote"> & Partial<Pick<SearchPrsPayload, "remote">>;
-
 interface RenderOptions {
   variant?: "inline" | "dialog";
-  /** Keyed by `"<scopeParam> <query>"` — the pair the query key is built from. */
-  searchPayloads?: Record<string, SeededSearch>;
+  /** Keyed by `"<scope> <query>"` — the pair the query key is built from; each PR gets its scopes. */
+  searchPayloads?: Record<string, FoundPrs>;
   currentRepo?: string | null;
   recentPrs?: RecentPr[];
   /**
@@ -68,7 +86,7 @@ interface RenderOptions {
 /**
  * The default scope is derived: with `currentRepo` set, the chip starts at that
  * repo (the launch's repo beats the MRU recents repo), so most tests here are
- * implicitly at `repo:faux-org/demo` — which is the real default.
+ * implicitly at `repo:github.com/faux-org/demo` — which is the real default.
  *
  * `variant` defaults to `dialog` — the only variant the live app ever mounts
  * (see `PrSelector.tsx`'s own doc) — so the suite's weight sits on the
@@ -89,14 +107,14 @@ const renderSelector = ({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   if (webOrigin !== undefined) seedAuth(makeAuth({ webOrigin }));
-  client.setQueryData(recentPrsKey(), { prs: recentPrs });
+  client.setQueryData(recentPrsKey(), heldRecents(recentPrs.map((pr) => scoped(pr))));
   client.setQueryData(launchKey, launchAnswer({ currentRepo }));
   for (const [key, payload] of Object.entries(searchPayloads)) {
     const spaceAt = key.indexOf(" ");
     const scope = spaceAt === -1 ? key : key.slice(0, spaceAt);
     const query = spaceAt === -1 ? "" : key.slice(spaceAt + 1);
-    const full: SearchPrsPayload = { remote: { status: "ok" }, ...payload };
-    client.setQueryData(prSearchKey(scope, query), full);
+    const found = { ...payload, prs: payload.prs?.map((pr) => scoped(pr)) };
+    client.setQueryData(prSearchKey(scope, query), heldSearch(found));
   }
   render(
     <QueryClientProvider client={client}>
@@ -132,7 +150,9 @@ const chipText = (): string | null => chip()?.textContent ?? null;
 const scopeMenu = (): HTMLElement | null => screen.queryByRole("list", { name: "Choose a scope" });
 /** The PR search requests a fetch stub saw. */
 const searchRequests = (fetchMock: ReturnType<typeof vi.fn>): string[] =>
-  fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.includes("/api/prs/search"));
+  fetchMock.mock.calls
+    .map(([url]) => String(url))
+    .filter((url) => url.includes("/api/lists/search"));
 
 /** A fetch stub answering every PR search with nothing. */
 const stubFetch = (): ReturnType<typeof vi.fn> => {
@@ -140,7 +160,7 @@ const stubFetch = (): ReturnType<typeof vi.fn> => {
     ok: true,
     json: () => Promise.resolve({ prs: [], remote: { status: "skipped" } }),
   });
-  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("fetch", listsFetch(fetchMock));
   return fetchMock;
 };
 
@@ -151,7 +171,7 @@ const stubFetch = (): ReturnType<typeof vi.fn> => {
  * answers with nothing.
  */
 const stubPrText = (refs: Record<string, PrRefPayload>): ReturnType<typeof vi.fn> => {
-  const answer = (body: unknown) => ({ ok: true, json: () => Promise.resolve(body) });
+  const answer = (body: unknown): Response => Response.json(body);
   const fetchMock = vi.fn((path: string, init?: RequestInit) => {
     const parsed: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     const sent: { ref?: string; text?: string } =
@@ -165,8 +185,53 @@ const stubPrText = (refs: Record<string, PrRefPayload>): ReturnType<typeof vi.fn
     }
     return Promise.resolve(answer({ prs: [], remote: { status: "skipped" } }));
   });
-  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("fetch", listsFetch(fetchMock));
   return fetchMock;
+};
+
+/**
+ * `POST /api/scopes/resolve` answered by the server's own code with `hosts` configured, once `ready`
+ * and unless it `fails`, and every PR search with nothing. The answer is each path asked, in order, a resolve with its body.
+ * The recents, which name no scope, are left out: their refresh never answers, so the seeded ones stay.
+ */
+const stubScopes = ({
+  hosts = [TEST_HOST],
+  ready = Promise.resolve(),
+  fails = () => false,
+}: {
+  hosts?: readonly string[];
+  ready?: Promise<void>;
+  fails?: () => boolean;
+} = {}): string[] => {
+  const asked: string[] = [];
+  const slots: ScopeHosts = {
+    only: () => (hosts.length === 1 ? hosts[0] : undefined),
+    serves: (host) => hosts.includes(host),
+    settled: () => ready,
+  };
+  vi.stubGlobal(
+    "fetch",
+    listsFetch(
+      vi.fn(async (path: string, init?: RequestInit) => {
+        if (path === "/api/lists/recent") return await new Promise<Response>(() => {});
+        if (path !== "/api/scopes/resolve") {
+          asked.push(path);
+          return Response.json({ prs: [], remote: { status: "ok" } });
+        }
+        const sent = typeof init?.body === "string" ? init.body : "";
+        asked.push(`${path} ${sent}`);
+        if (fails()) return Response.json({ error: "the disk is full" }, { status: 500 });
+        try {
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
+          const body = JSON.parse(sent) as ScopeResolveBody;
+          return Response.json(await resolveScope(body, slots, new AbortController().signal));
+        } catch (error) {
+          return Response.json({ error: String(error) }, { status: 400 });
+        }
+      }),
+    ),
+  );
+  return asked;
 };
 
 const rowTexts = (): string[] =>
@@ -190,7 +255,7 @@ const renderDialogHarness = (): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(recentPrsKey(), { prs: recents });
+  client.setQueryData(recentPrsKey(), heldRecents(recents.map((pr) => scoped(pr))));
   client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
   render(
     <QueryClientProvider client={client}>
@@ -222,13 +287,15 @@ describe("PrSelector", () => {
     // sourced recent; see `sessions.test.ts`'s `mergeRecentPrs` coverage).
     expect(options[1]?.textContent).toContain("Fix flaky tests");
     fireEvent.mouseDown(options[1]!);
-    expect(useUi.getState().pr).toEqual({
-      locator: "L5",
-      repoPath: "other/tools",
-      repoName: "tools",
-      repoOwner: "other",
-      number: 5,
-    });
+    expect(useUi.getState().pr).toEqual(
+      scoped({
+        locator: "L5",
+        repoPath: "other/tools",
+        repoName: "tools",
+        repoOwner: "other",
+        number: 5,
+      }),
+    );
     // The hit's own title seeds the new tab's identity snapshot (tab-identity
     // design §5) — the strip's label reads right from the first frame, without
     // waiting for the session it just started building.
@@ -305,13 +372,15 @@ describe("PrSelector", () => {
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(input(), { key: "ArrowUp" }); // wraps to the last
     fireEvent.keyDown(input(), { key: "Enter" });
-    expect(useUi.getState().pr).toEqual({
-      locator: "L5",
-      repoPath: "other/tools",
-      repoName: "tools",
-      repoOwner: "other",
-      number: 5,
-    });
+    expect(useUi.getState().pr).toEqual(
+      scoped({
+        locator: "L5",
+        repoPath: "other/tools",
+        repoName: "tools",
+        repoOwner: "other",
+        number: 5,
+      }),
+    );
   });
 
   it("a resting pointer never takes the selection; moving it does", () => {
@@ -392,7 +461,8 @@ describe("PrSelector", () => {
       expect(input().value).toBe("");
     });
 
-    it("Tab narrows to the owner and name the server sent, whatever the display path's shape", () => {
+    it("Tab narrows to the scope the server sent, whatever the display path's shape", () => {
+      const repo: ScopePayload = { scope: "opaque", kind: "repo", label: "group/sub/tools" };
       const nested: RecentPr = {
         locator: "L9",
         repoPath: "group/sub/tools",
@@ -401,6 +471,7 @@ describe("PrSelector", () => {
         number: 9,
         title: "Nested repo change",
         source: "session",
+        scopes: { repo, owner: { scope: "opaque too", kind: "owner", label: "group/sub" } },
       };
       renderSelector({ global: true, recentPrs: [nested] });
       type("nested");
@@ -445,7 +516,13 @@ describe("PrSelector", () => {
       // …but not the dialog variant, which has its own memory and its own PR.
       cleanup();
       resetUi({
-        pr: { locator: "L9b", repoPath: "cli/cli", repoName: "cli", repoOwner: "cli", number: 9 },
+        pr: scoped({
+          locator: "L9b",
+          repoPath: "cli/cli",
+          repoName: "cli",
+          repoOwner: "cli",
+          number: 9,
+        }),
         booted: true,
       });
       renderSelector({ variant: "dialog" });
@@ -462,6 +539,231 @@ describe("PrSelector", () => {
       expect(input().value).toBe("");
       // Nothing was opened — this row sets the scope, it is not a result.
       expect(useUi.getState().pr).toBeNull();
+    });
+
+    const searches = (asked: readonly string[]): string[] =>
+      asked.filter((path) => path.startsWith("/api/lists/search"));
+
+    it("Search in owner/repo asks only for the search", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const asked = stubScopes();
+      renderSelector({ global: true });
+      await waitFor(() => expect(asked).toHaveLength(3));
+      type("Other/Tools");
+      expect(rowTexts()[0]).toBe("Search in other/tools");
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(chipText()).toBe("other/tools");
+      settle();
+      await waitFor(() => expect(asked).toHaveLength(4));
+      expect(asked[3]).toBe("/api/lists/search?q=&scope=repo%3Agithub.com%2Fother%2Ftools");
+      expect(readSession().finderScope).toEqual({ dialog: "repo:github.com/other/tools" });
+    });
+
+    it("two servers' repositories of one name are two rows, each its own scope", async () => {
+      const smoke = (locator: string, number: number, host: string) => ({
+        ...scoped(
+          { locator, repoPath: "octo/smoke", repoName: "smoke", repoOwner: "octo", number, host },
+          { host, several: true },
+        ),
+        source: "session" as const,
+      });
+      const asked = stubScopes({ hosts: [TEST_HOST, OTHER_HOST] });
+      renderSelector({
+        recentPrs: [
+          smoke("R1", 1, TEST_HOST),
+          smoke("R2", 2, OTHER_HOST),
+          smoke("R3", 3, TEST_HOST),
+        ],
+        currentRepo: null,
+        global: true,
+      });
+      type("octo/smoke");
+      expect(rowTexts().filter((text) => text.startsWith("Search in"))).toEqual([
+        "Search in octo/smoke · github.com",
+        `Search in octo/smoke · ${OTHER_HOST}`,
+      ]);
+      fireEvent.keyDown(input(), { key: "ArrowDown" });
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(chipText()).toBe(`octo/smoke · ${OTHER_HOST}`);
+      // Under one of them, only the other is still worth offering.
+      type("octo/smoke");
+      expect(rowTexts().filter((text) => text.startsWith("Search in"))).toEqual([
+        "Search in octo/smoke · github.com",
+      ]);
+      const scope = encodeURIComponent(`repo:${OTHER_HOST}/octo/smoke`);
+      await waitFor(() => expect(searches(asked).at(-1)).toContain(`scope=${scope}`));
+      expect(asked).toEqual(searches(asked));
+    });
+
+    it("an error is gone once another chip is chosen", async () => {
+      vi.stubGlobal(
+        "fetch",
+        listsFetch(
+          vi.fn(async (path: string) =>
+            path === "/api/pr/open"
+              ? Response.json({ error: "no such PR" }, { status: 404 })
+              : Response.json({ prs: [], remote: { status: "ok" } }),
+          ),
+        ),
+      );
+      renderSelector();
+      type("cli/cli#9");
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect((await screen.findByRole("alert")).textContent).toBe("Could not open: no such PR");
+      fireEvent.click(screen.getByRole("button", { name: /Widen scope from/ }));
+      expect(chipText()).toBe("faux-org");
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    describe("a scope the server has yet to read", () => {
+      it("nothing is searched while a saved scope is being resolved", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        for (const saved of ["repo:other/tools", "repo:github.com/other/tools"]) {
+          persistSession({ finderScope: { dialog: saved } });
+          const read = Promise.withResolvers<void>();
+          const asked = stubScopes({ ready: read.promise });
+          renderSelector();
+          // Neither the blank search a chip opens with, nor what is typed meanwhile.
+          type("flaky");
+          settle();
+          expect(chip()).toBeNull();
+          expect(screen.queryAllByRole("option")).toHaveLength(0);
+          expect(asked).toEqual([`/api/scopes/resolve {"saved":"${saved}"}`]);
+          // Nor is a bare number opened, which would be read on some other repository.
+          type("42");
+          fireEvent.keyDown(input(), { key: "Enter" });
+          type("flaky");
+          expect(asked).toHaveLength(1);
+          read.resolve();
+          // oxlint-disable-next-line no-await-in-loop -- one finder after the other
+          await waitFor(() => expect(chipText()).toBe("other/tools"));
+          expect(rowTexts()).toHaveLength(1);
+          // oxlint-disable-next-line no-await-in-loop -- as above
+          await waitFor(() => expect(searches(asked)).toHaveLength(1));
+          expect(searches(asked)[0]).toBe(
+            "/api/lists/search?q=flaky&scope=repo%3Agithub.com%2Fother%2Ftools",
+          );
+          cleanup();
+        }
+      });
+
+      it("a saved chip is read once a window, and one just chosen not at all", async () => {
+        persistSession({ finderScope: { dialog: "user:other" } });
+        const asked = stubScopes();
+        const client = renderSelector();
+        await waitFor(() => expect(chipText()).toBe("other"));
+        const reopen = (): void => {
+          cleanup();
+          render(
+            <QueryClientProvider client={client}>
+              <PrSelector variant="dialog" />
+            </QueryClientProvider>,
+          );
+        };
+        reopen();
+        expect(chipText()).toBe("other");
+        movePointerOnto(screen.getAllByRole("option")[0]!);
+        fireEvent.keyDown(input(), { key: "Tab" });
+        reopen();
+        expect(chipText()).toBe("other/tools");
+        // Beside those of the finder's opening, each a moment after its countdown.
+        expect(asked.filter((path) => path.startsWith("/api/scopes"))).toEqual([
+          '/api/scopes/resolve {"saved":"user:other"}',
+        ]);
+      });
+
+      it("one that no longer says which server it is on is not applied", async () => {
+        persistSession({ finderScope: { dialog: "repo:other/tools" } });
+        const asked = stubScopes({ hosts: [TEST_HOST, OTHER_HOST] });
+        renderSelector();
+        await waitFor(() => expect(chipText()).toBe("faux-org/demo"));
+        await waitFor(() => expect(searches(asked)).toHaveLength(1));
+      });
+
+      it("one whose read failed is said, and is read again or left for another", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        persistSession({ finderScope: { dialog: "repo:other/tools" } });
+        let failing = true;
+        const asked = stubScopes({ fails: () => failing });
+        renderSelector();
+        const failed = async (): Promise<void> => {
+          // Past the retries a failed read gets by itself.
+          await act(async () => await vi.advanceTimersByTimeAsync(10_000));
+          expect(screen.getByRole("alert").textContent).toContain(
+            "Could not read the saved scope: the disk is full",
+          );
+        };
+        await failed();
+        expect(chip()).toBeNull();
+        expect(screen.queryAllByRole("option")).toHaveLength(0);
+        expect(searches(asked)).toEqual([]);
+
+        // A PR named in full needs no scope.
+        type("cli/cli#9");
+        fireEvent.keyDown(input(), { key: "Enter" });
+        expect(asked.at(-1)).toBe("/api/pr/open");
+        await act(async () => await vi.advanceTimersByTimeAsync(0));
+        type("");
+
+        failing = false;
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        await waitFor(() => expect(chipText()).toBe("other/tools"));
+        expect(screen.queryByRole("alert")).toBeNull();
+        await waitFor(() => expect(searches(asked)).toHaveLength(1));
+        cleanup();
+
+        failing = true;
+        persistSession({ finderScope: { dialog: "repo:other/tools" } });
+        renderSelector();
+        await failed();
+        fireEvent.click(screen.getByRole("button", { name: "Search in owner/repo…" }));
+        fireEvent.click(screen.getByRole("button", { name: "faux-org/demo" }));
+        expect(chipText()).toBe("faux-org/demo");
+        expect(screen.queryByRole("alert")).toBeNull();
+      });
+
+      it("what is typed after Try again goes to the finder", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        persistSession({ finderScope: { dialog: "repo:other/tools" } });
+        let failing = true;
+        stubScopes({ fails: () => failing });
+        renderSelector();
+        await act(async () => await vi.advanceTimersByTimeAsync(10_000));
+        failing = false;
+        const again = screen.getByRole("button", { name: "Try again" });
+        again.focus();
+        fireEvent.click(again);
+        await waitFor(() => expect(chipText()).toBe("other/tools"));
+        expect(document.activeElement).toBe(input());
+      });
+    });
+
+    it("under a chip, the other server's tab and recent of the same name are hidden", () => {
+      const smoke = (locator: string, number: number, host: string) =>
+        scoped(
+          {
+            locator,
+            repoPath: "octo/smoke",
+            repoName: "smoke",
+            repoOwner: "octo",
+            number,
+            host,
+          },
+          { host, several: true },
+        );
+      const [tab, otherTab] = [smoke("T1", 1, TEST_HOST), smoke("T2", 2, OTHER_HOST)];
+      const recent = { ...smoke("R3", 3, TEST_HOST), source: "session" } as const;
+      const otherRecent = { ...smoke("R4", 4, OTHER_HOST), source: "session" } as const;
+      resetUi({ pr: tab, tabs: [tab, otherTab], booted: true });
+      renderSelector({ recentPrs: [otherRecent, recent], currentRepo: null });
+      const numbers = (): string[] => rowTexts().map((text) => /#\d+/.exec(text)?.[0] ?? text);
+      expect(chipText()).toBe("octo/smoke · github.com");
+      expect(numbers()).toEqual(["#1", "#3"]);
+      fireEvent.keyDown(input(), { key: "Backspace" });
+      expect(chipText()).toBe("octo · github.com");
+      expect(numbers()).toEqual(["#1", "#3"]);
+      fireEvent.keyDown(input(), { key: "Backspace" });
+      expect(numbers().toSorted()).toEqual(["#1", "#2", "#3", "#4"]);
     });
 
     it("offers no such row for a repo none of the candidates live in", () => {
@@ -700,7 +1002,10 @@ describe("PrSelector", () => {
     renderSelector({
       recentPrs: [],
       searchPayloads: {
-        "repo:faux-org/demo": { prs: [], remote: { status: "local-complete", complete: true } },
+        "repo:github.com/faux-org/demo": {
+          prs: [],
+          remote: { status: "local-complete", complete: true },
+        },
       },
     });
     expect(screen.queryByRole("status")).toBeNull();
@@ -728,7 +1033,7 @@ describe("PrSelector", () => {
       ok: true,
       json: () => Promise.resolve({ prs: [], remote: { status: "skipped" } }),
     });
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", listsFetch(fetchMock));
     try {
       renderSelector();
       type("42");
@@ -740,7 +1045,7 @@ describe("PrSelector", () => {
       const asked = (): string[] =>
         fetchMock.mock.calls
           .map(([url]) => String(url))
-          .filter((url) => url.includes("/api/prs/search"));
+          .filter((url) => url.includes("/api/lists/search"));
       expect(asked().some((url) => url.includes("q=42"))).toBe(false);
       expect(asked().some((url) => url.includes("q=&"))).toBe(true);
 
@@ -750,7 +1055,9 @@ describe("PrSelector", () => {
       expect(searched.some((url) => url.includes("q=42"))).toBe(true);
       // …and it carries the chip, so the server can answer it from the scope
       // prefetch rather than searching.
-      expect(searched.every((url) => url.includes("scope=repo%3Afaux-org%2Fdemo"))).toBe(true);
+      expect(
+        searched.every((url) => url.includes("scope=repo%3Agithub.com%2Ffaux-org%2Fdemo")),
+      ).toBe(true);
     } finally {
       vi.unstubAllGlobals();
       vi.useRealTimers();
@@ -904,7 +1211,9 @@ describe("PrSelector", () => {
       await act(() => Promise.resolve());
       const typed = searchRequests(fetchMock).filter((url) => !url.includes("q=&"));
       expect(typed.length).toBeGreaterThan(0);
-      expect(typed).toEqual(["/api/prs/search?q=cache%20layer&scope=repo%3Afaux-org%2Fdemo"]);
+      expect(typed).toEqual([
+        "/api/lists/search?q=cache+layer&scope=repo%3Agithub.com%2Ffaux-org%2Fdemo",
+      ]);
     });
   });
 
@@ -953,7 +1262,7 @@ describe("PrSelector", () => {
       vi.setSystemTime(new Date("2026-09-02T00:00:00Z"));
       renderSelector({
         searchPayloads: {
-          "repo:faux-org/demo theme": {
+          "repo:github.com/faux-org/demo theme": {
             prs: [],
             remote: { status: "rate-limited", resetAt: "2026-09-02T00:00:42Z" },
           },
@@ -976,20 +1285,22 @@ describe("PrSelector", () => {
       const options = screen.getAllByRole("option");
       expect(options).toHaveLength(1);
       fireEvent.mouseDown(options[0]!);
-      expect(useUi.getState().pr).toEqual({
-        locator: "L42",
-        repoPath: "faux-org/demo",
-        repoName: "demo",
-        repoOwner: "faux-org",
-        number: 42,
-      });
+      expect(useUi.getState().pr).toEqual(
+        scoped({
+          locator: "L42",
+          repoPath: "faux-org/demo",
+          repoName: "demo",
+          repoOwner: "faux-org",
+          number: 42,
+        }),
+      );
     });
 
     it("names the budget when purr, not GitHub, is the one refusing", () => {
       vi.setSystemTime(new Date("2026-09-02T00:00:00Z"));
       renderSelector({
         searchPayloads: {
-          "repo:faux-org/demo theme": {
+          "repo:github.com/faux-org/demo theme": {
             prs: [],
             remote: { status: "budget", resetAt: "2026-09-02T00:01:00Z" },
           },
@@ -1004,7 +1315,7 @@ describe("PrSelector", () => {
     it("says offline rather than 'search failed' when gh cannot reach GitHub", () => {
       renderSelector({
         searchPayloads: {
-          "repo:faux-org/demo theme": { prs: [], remote: { status: "offline" } },
+          "repo:github.com/faux-org/demo theme": { prs: [], remote: { status: "offline" } },
         },
       });
       type("theme");
@@ -1017,10 +1328,9 @@ describe("PrSelector", () => {
     it("shows a degraded-search warning without dropping local results", () => {
       renderSelector({
         searchPayloads: {
-          "repo:faux-org/demo theme": {
+          "repo:github.com/faux-org/demo theme": {
             prs: [],
             remote: { status: "error", message: "gh exploded" },
-            remoteError: "gh exploded",
           },
         },
       });
@@ -1047,7 +1357,6 @@ describe("PrSelector", () => {
               },
             ],
             remote: { status: "error", message: "gh exploded" },
-            remoteError: "gh exploded",
           },
         },
       });
@@ -1070,11 +1379,11 @@ describe("PrSelector", () => {
         ok: true,
         json: () => Promise.resolve({ prs: [], remote: { status: "ok" } }),
       });
-      vi.stubGlobal("fetch", fetchMock);
+      vi.stubGlobal("fetch", listsFetch(fetchMock));
       try {
         renderSelector({
           searchPayloads: {
-            "repo:faux-org/demo theme": {
+            "repo:github.com/faux-org/demo theme": {
               prs: [],
               remote: { status: "rate-limited", resetAt: "2026-09-02T00:00:10Z" },
             },
@@ -1108,7 +1417,7 @@ describe("PrSelector", () => {
     it("keeps the chip in degraded mode — narrowing is what helps most", () => {
       renderSelector({
         searchPayloads: {
-          "repo:faux-org/demo theme": {
+          "repo:github.com/faux-org/demo theme": {
             prs: [],
             remote: { status: "rate-limited", resetAt: "2099-01-01T00:00:00Z" },
           },
@@ -1128,7 +1437,7 @@ describe("PrSelector", () => {
       ok: false,
       json: () => Promise.resolve({ error: "cannot parse PR reference: nonsense" }),
     });
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", listsFetch(fetchMock));
     try {
       renderSelector();
       type("nonsense-query-zzz");
@@ -1351,7 +1660,7 @@ describe("PrSelector", () => {
           // discriminates, so the reorder this test needs is reachable.
           currentRepo: null,
           searchPayloads: {
-            "user:o theme": {
+            "owner:github.com/o theme": {
               prs: [
                 // Backfills beta#2's missing title with an EXACT match…
                 {
@@ -1424,15 +1733,15 @@ describe("PrSelector", () => {
         ok: true,
         json: () => Promise.resolve({ prs: fresh }),
       });
-      vi.stubGlobal("fetch", fetchMock);
+      vi.stubGlobal("fetch", listsFetch(fetchMock));
       try {
         // The derived scope follows the MRU recents repo, so seeding
         // other/tools#5 puts the newly-closed other/tools#7 in scope.
         renderSelector({ currentRepo: null, recentPrs: [recents[1]!] });
         expect(await screen.findByText(/Just closed/)).toBeDefined();
-        expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/prs/recent"))).toBe(
-          true,
-        );
+        expect(
+          fetchMock.mock.calls.some(([url]) => String(url).includes("/api/lists/recent")),
+        ).toBe(true);
       } finally {
         vi.unstubAllGlobals();
       }
@@ -1444,14 +1753,16 @@ describe("PrSelector", () => {
       ok: true,
       json: () => Promise.resolve({ prs: [], remote: { status: "ok" } }),
     });
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", listsFetch(fetchMock));
     try {
       renderSelector({ recentPrs: [] });
       await act(() => Promise.resolve());
       const searched = fetchMock.mock.calls
         .map(([url]) => String(url))
-        .filter((url) => url.includes("/api/prs/search"));
-      expect(searched.some((url) => url.includes("scope=repo%3Afaux-org%2Fdemo"))).toBe(true);
+        .filter((url) => url.includes("/api/lists/search"));
+      expect(
+        searched.some((url) => url.includes("scope=repo%3Agithub.com%2Ffaux-org%2Fdemo")),
+      ).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1572,8 +1883,8 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
   // `settle()` closes the debounce gap.
   const seeded: RenderOptions = {
     searchPayloads: {
-      "repo:faux-org/demo": { prs: [], remote: { status: "ok" } },
-      "repo:faux-org/demo theme": { prs: [], remote: { status: "ok" } },
+      "repo:github.com/faux-org/demo": { prs: [], remote: { status: "ok" } },
+      "repo:github.com/faux-org/demo theme": { prs: [], remote: { status: "ok" } },
     },
   };
 
@@ -1620,11 +1931,11 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
   it("never shows 'Searching…' while typing in a complete scope, nor for digits-only or 1-char queries", () => {
     renderSelector({
       searchPayloads: {
-        "repo:faux-org/demo": {
+        "repo:github.com/faux-org/demo": {
           prs: [],
           remote: { status: "local-complete", complete: true, scopeTotal: 12 },
         },
-        "repo:faux-org/demo theme": {
+        "repo:github.com/faux-org/demo theme": {
           prs: [],
           remote: { status: "local-complete", complete: true, scopeTotal: 12 },
         },
@@ -1654,14 +1965,11 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
   });
 
   it("keeps the spinner off while a typed query is still loading in a scope the blank query found complete", () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => new Promise(() => {})),
-    );
+    vi.stubGlobal("fetch", listsFetch(vi.fn(() => new Promise<Response>(() => {}))));
     try {
       renderSelector({
         searchPayloads: {
-          "repo:faux-org/demo": {
+          "repo:github.com/faux-org/demo": {
             prs: [],
             remote: { status: "skipped", complete: true, scopeTotal: 12 },
           },
@@ -1681,15 +1989,17 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
     const urls: string[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn((url: string) => {
-        urls.push(url);
-        return new Promise(() => {});
-      }),
+      listsFetch(
+        vi.fn((url: string) => {
+          urls.push(url);
+          return new Promise<Response>(() => {});
+        }),
+      ),
     );
     try {
       const client = renderSelector({
         searchPayloads: {
-          "repo:faux-org/demo": {
+          "repo:github.com/faux-org/demo": {
             prs: [],
             remote: { status: "skipped", complete: true, scopeTotal: 12 },
           },
@@ -1701,7 +2011,7 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
       // observer; the completeness subscription must not be one of them,
       // or its request would run next to the typed query's.
       act(() => {
-        void client.invalidateQueries({ queryKey: prSearchPrefix });
+        void client.invalidateQueries({ queryKey: prSearchPrefix() });
       });
       expect(urls.filter((url) => url.includes("q=&"))).toEqual([]);
       expect(urls.some((url) => url.includes("q=theme"))).toBe(true);
@@ -1711,10 +2021,7 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
   });
 
   it("shows 'Searching…' on a cold first open with a blank query and no local rows while the prefetch is pending", () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => new Promise(() => {})),
-    );
+    vi.stubGlobal("fetch", listsFetch(vi.fn(() => new Promise<Response>(() => {}))));
     try {
       renderSelector({ recentPrs: [] });
       expect(screen.queryAllByRole("option")).toHaveLength(0);
@@ -1726,20 +2033,21 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
   });
 
   it("strips searchRank from previous-query placeholder data while typing so stale GitHub body hits do not linger", async () => {
-    let resolveNext!: (val: unknown) => void;
+    // Its rows are shown on while typing as long as their account is the one they were read as.
+    seedAuth(makeAuth());
+    let resolveNext!: (response: Response) => void;
     vi.stubGlobal(
       "fetch",
-      vi.fn((url: string) => {
-        if (url.includes("q=cachez")) {
-          return new Promise((resolve) => {
-            resolveNext = resolve;
-          });
-        }
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({ prs: [], remote: { status: "ok" } }),
-        });
-      }),
+      listsFetch(
+        vi.fn((url: string) => {
+          if (url.includes("q=cachez")) {
+            return new Promise<Response>((resolve) => {
+              resolveNext = resolve;
+            });
+          }
+          return Promise.resolve(Response.json({ prs: [], remote: { status: "ok" } }));
+        }),
+      ),
     );
     try {
       renderSelector({
@@ -1795,27 +2103,24 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
 
       // Once "cachez" settles with its own GitHub body hit (#90), band 1 shows #90:
       await act(async () => {
-        resolveNext({
-          ok: true,
-          json: () =>
-            Promise.resolve({
-              prs: [
-                {
-                  locator: "L90",
-                  repoPath: "octo/purr",
-                  repoName: "purr",
-                  repoOwner: "octo",
-                  number: 90,
-                  title: "Unrelated title",
-                  source: "search",
-                  searchRank: 0,
-                },
-              ],
-              remote: { status: "ok" },
-            }),
-        });
-        for (let i = 0; i < 8; i++) await Promise.resolve();
-        vi.advanceTimersByTime(10);
+        resolveNext(
+          Response.json({
+            prs: [
+              {
+                locator: "L90",
+                repoPath: "octo/purr",
+                repoName: "purr",
+                repoOwner: "octo",
+                number: 90,
+                title: "Unrelated title",
+                source: "search",
+                searchRank: 0,
+              },
+            ],
+            remote: { status: "ok" },
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(10);
       });
       expect(rowTexts()).toHaveLength(1);
       expect(rowTexts()[0]).toContain("#90");
@@ -1891,12 +2196,12 @@ describe("PrSelector Command Mode", () => {
       ok: true,
       json: () => Promise.resolve({ prs: [], remote: { status: "ok" } }),
     });
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", listsFetch(fetchMock));
     try {
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
-      client.setQueryData(recentPrsKey(), { prs: recents });
+      client.setQueryData(recentPrsKey(), heldRecents(recents.map((pr) => scoped(pr))));
       client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
       client.setQueryData(sessionKey(fixtureRef), makeSession());
       resetUi({ pr: fixtureRef, tabs: [fixtureRef], activeModal: "selector" });
@@ -1918,7 +2223,7 @@ describe("PrSelector Command Mode", () => {
       settle();
       // Typing in Command Mode must not trigger GitHub PR search queries.
       const searchCalls = fetchMock.mock.calls.filter(([url]) =>
-        String(url).includes("/api/prs/search?q=inbox"),
+        String(url).includes("/api/lists/search?q=inbox"),
       );
       expect(searchCalls).toHaveLength(0);
 
@@ -1939,7 +2244,7 @@ describe("PrSelector Command Mode", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(recentPrsKey(), { prs: recents });
+    client.setQueryData(recentPrsKey(), heldRecents(recents.map((pr) => scoped(pr))));
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     resetUi({ pr: fixtureRef, tabs: [fixtureRef] });
@@ -2128,7 +2433,7 @@ describe("PrSelector Command Mode", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(recentPrsKey(), { prs: recents });
+    client.setQueryData(recentPrsKey(), heldRecents(recents.map((pr) => scoped(pr))));
     client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     resetUi({ pr: fixtureRef, tabs: [fixtureRef] });
@@ -2151,5 +2456,220 @@ describe("PrSelector Command Mode", () => {
     expect(useUi.getState().activeModal).toBeNull();
     expect(useUi.getState().pr).toBeNull();
     expect(useUi.getState().lastReviewRef).toEqual(fixtureRef);
+  });
+});
+
+describe("the finder over two servers", () => {
+  const HOSTS = [TEST_HOST, OTHER_HOST];
+  const seedBoth = (): void =>
+    seedHosts(readyHost(authOn(TEST_HOST, "octo")), readyHost(authOn(OTHER_HOST, "mona")));
+  /** The PR `number` of a repository on `host`. */
+  const prOn = (host: string, number: number, title: string): PrRefPayload & { title: string } => ({
+    ...scoped(
+      {
+        locator: `${host}#${number}`,
+        repoPath: "octo/smoke",
+        repoName: "smoke",
+        repoOwner: "octo",
+        number,
+        host,
+      },
+      { host, several: true },
+    ),
+    title,
+  });
+  const stamps = (): AnswerStamp[] => stampsNow();
+  const both = HOSTS.map((host) => ({ host, status: "ok" as const }));
+  const okRemotes: ListsSearchPayload["remotes"] = HOSTS.map((host) => ({
+    host,
+    remote: { status: "ok" },
+  }));
+  /** Answers the finder's lists; a list that isn't given never answers. */
+  const stubLists = (answers: {
+    search?: () => ListsSearchPayload;
+    recent?: () => ListsRecentPayload;
+  }): void => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const answer = path === "/api/lists/search" ? answers.search : answers.recent;
+        if (!path.startsWith("/api/lists/") || answer === undefined) return new Promise(() => {});
+        return Promise.resolve(Response.json(answer()));
+      }),
+    );
+  };
+  const nothingRecent = (): ListsRecentPayload => ({ prs: [], hosts: both, stamps: stamps() });
+  const open = (): void => {
+    queryClient.setQueryData(launchKey, launchAnswer());
+    render(
+      <QueryClientProvider client={queryClient}>
+        <PrSelector variant="dialog" />
+      </QueryClientProvider>,
+    );
+  };
+
+  beforeEach(() => {
+    queryClient.clear();
+    seedBoth();
+    resetUi({ pr: null, tabs: [], booted: true });
+  });
+  afterEach(() => {
+    cleanup();
+    queryClient.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["each as its own countdown ends", [10, 20], [10, 20]],
+    ["at the end still ahead, when one is over already", [0, 20], [20]],
+    ["once, when both are over already", [0, 0], [0]],
+  ])("two rate-limited servers are asked again %s", async (_when, resets, ends) => {
+    const start = Date.parse("2026-09-02T00:00:00Z");
+    vi.useFakeTimers({ now: start });
+    try {
+      const asked: number[] = [];
+      stubLists({
+        recent: nothingRecent,
+        search: () => {
+          asked.push((Date.now() - start) / 1_000);
+          return {
+            prs: [],
+            // One past its reset still says so: its own clock is behind.
+            remotes: HOSTS.map((host, i) => ({
+              host,
+              remote: {
+                status: "rate-limited",
+                resetAt: new Date(start + resets[i]! * 1_000).toISOString(),
+              },
+            })),
+            stamps: stamps(),
+          };
+        },
+      });
+      open();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      // Beside those of the finder's opening, each a moment after its countdown.
+      expect(asked.filter((at) => at > 0.4).map(Math.floor)).toEqual(ends);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tabs, recents and the results of two servers are ranked together, by today's rules", async () => {
+    // One score each, so the tier decides; the rest match by GitHub's own search alone.
+    const tab = prOn(OTHER_HOST, 1, "Cache layer");
+    const recent = prOn(TEST_HOST, 2, "Cache layer");
+    const found = (host: string, number: number, searchRank: number, title = "Unrelated") => ({
+      ...prOn(host, number, title),
+      source: "search" as const,
+      searchRank,
+    });
+    resetUi({ pr: null, tabs: [tab], booted: true });
+    stubLists({
+      recent: () => ({
+        prs: [{ ...recent, source: "session" }],
+        hosts: both,
+        stamps: stamps(),
+      }),
+      search: () => ({
+        prs: [
+          found(TEST_HOST, 10, 0),
+          found(TEST_HOST, 11, 1),
+          found(TEST_HOST, 12, 2),
+          found(OTHER_HOST, 20, 0),
+          found(OTHER_HOST, 21, 1, "Cache layer"),
+          found(OTHER_HOST, 22, 2),
+        ],
+        remotes: okRemotes,
+        stamps: stamps(),
+      }),
+    });
+    open();
+    await waitFor(() => expect(chip()).not.toBeNull());
+    widenToGlobal();
+    type("cache layer");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(8));
+    const numbers = rowTexts().map((text) => Number(/#(\d+)/.exec(text)?.[1]));
+    expect(numbers).toEqual([1, 2, 21, 10, 20, 11, 12, 22]);
+  });
+
+  it.each([
+    [
+      "is signed out",
+      { status: "error", code: "signed-out", message: "signed out" },
+      `${OTHER_HOST} is signed out — showing the other servers' pull requests.`,
+    ],
+    [
+      "failed",
+      { status: "error", message: "could not search its pull requests" },
+      `${OTHER_HOST}: could not search its pull requests — showing the other servers' pull requests.`,
+    ],
+    [
+      "is offline",
+      { status: "offline" },
+      `${OTHER_HOST} could not be reached — showing the other servers' pull requests.`,
+    ],
+    [
+      "is rate-limited",
+      { status: "rate-limited" },
+      `${OTHER_HOST}: search rate-limited — showing the other servers' pull requests.`,
+    ],
+  ] as const)(
+    "a server that %s says so beside the other's results",
+    async (_name, remote, text) => {
+      stubLists({
+        recent: nothingRecent,
+        search: () => ({
+          prs: [{ ...prOn(TEST_HOST, 1, "Smoke"), source: "scope" }],
+          remotes: [
+            { host: TEST_HOST, remote: { status: "ok" } },
+            { host: OTHER_HOST, remote },
+          ],
+          stamps: stamps().filter(({ host }) => host === TEST_HOST),
+        }),
+      });
+      open();
+      expect((await screen.findByText(text)).textContent).toBe(text);
+      expect(rowTexts()).toHaveLength(1);
+    },
+  );
+
+  it("a server that is late is searched, not without matches", async () => {
+    stubLists({
+      recent: nothingRecent,
+      search: () => ({
+        prs: [],
+        remotes: [
+          { host: TEST_HOST, remote: { status: "ok" } },
+          { host: OTHER_HOST, remote: { status: "loading", retryAfterMs: 60_000 } },
+        ],
+        stamps: stamps().filter(({ host }) => host === TEST_HOST),
+      }),
+    });
+    open();
+    type("smoke");
+    await waitFor(() =>
+      expect(queryClient.getQueryState(prSearchKey("all", "smoke"))?.status).toBe("success"),
+    );
+    expect(screen.queryByText(/No matches/)).toBeNull();
+    expect(screen.getByText("Searching…")).toBeDefined();
+  });
+
+  it("a server whose recents failed says so, and its search's state only once", async () => {
+    const why = { status: "error" as const, message: "could not list its recent pull requests" };
+    stubLists({
+      recent: () => ({
+        prs: [],
+        hosts: [both[0]!, { host: OTHER_HOST, status: "failed", remote: why }],
+        stamps: stamps().filter(({ host }) => host === TEST_HOST),
+      }),
+      search: () => ({ prs: [], remotes: okRemotes, stamps: stamps() }),
+    });
+    open();
+    expect(
+      await screen.findByText(
+        `${OTHER_HOST}: could not list its recent pull requests — showing the other servers' pull requests.`,
+      ),
+    ).toBeDefined();
   });
 });

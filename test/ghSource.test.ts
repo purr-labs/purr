@@ -7,6 +7,7 @@ import { ghEnv, listGhAccounts, readGhToken } from "../src/account/ghSource.ts";
 import { startServer } from "../src/server.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { authIn, authOf, launchOf } from "./helpers/serverReads.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const VARIABLES = [
@@ -47,9 +48,6 @@ ${body}
   const names = (): string[] => readFileSync(seen, "utf8").split("\n").filter(Boolean);
   return { dir, env, names };
 };
-
-// oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
-const authOf = (body: string): AuthPayload => JSON.parse(body) as AuthPayload;
 
 /** The token variables `gh` is started with, by each of purr's two `gh` calls. */
 const variablesGiven = async (t: TestContext, host: string): Promise<string[][]> => {
@@ -121,8 +119,10 @@ void test("a signed-out server names the token variables purr ignored for it", a
     VARIABLES.map((name) => [name, undefined]),
   );
   withEnv(t, values);
-  const ignored = (body: string): string[] | undefined => authOf(body).ignoredTokenVariables;
-  const answer = async (host: string): Promise<{ signedOut: string; signedIn: string }> => {
+  const ignored = (auth: AuthPayload): string[] | undefined => auth.ignoredTokenVariables;
+  const answer = async (
+    host: string,
+  ): Promise<{ signedOut: AuthPayload; signedIn: AuthPayload }> => {
     const gh = fakeGitHub(t, { host });
     const server = await startServer({
       initial: null,
@@ -133,16 +133,16 @@ void test("a signed-out server names the token variables purr ignored for it", a
     t.after(() => void server.close());
     const address = server.address();
     assert.ok(address !== null && typeof address !== "string");
-    const get = async (route: string): Promise<string> =>
-      await (await fetch(`http://127.0.0.1:${address.port}/api/${route}`)).text();
-    const signedIn = await get("auth");
+    const base = `http://127.0.0.1:${address.port}`;
+    const signedIn = await authOf(base, host);
     gh.account.state = () => ({ kind: "signed-out", reason: "none" });
-    const signedOut = await get("auth");
-    assert.deepEqual(ignored(await get("boot")), ignored(signedOut), "the boot says the same");
+    const signedOut = await authOf(base, host);
+    const opensWith = authIn(await launchOf(base), host);
+    assert.deepEqual(ignored(opensWith), ignored(signedOut), "the page opens with the same");
     return { signedOut, signedIn };
   };
   const enterprise = await answer("ghe.example.com");
-  assert.ok(!("ignoredTokenVariables" in authOf(enterprise.signedOut)), "none is set");
+  assert.ok(!("ignoredTokenVariables" in enterprise.signedOut), "none is set");
 
   // Set one at a time, so each server is seen to ignore only what gh would have used for it.
   withEnv(t, { GITHUB_TOKEN: "not-to-be-shown" });
@@ -152,7 +152,7 @@ void test("a signed-out server names the token variables purr ignored for it", a
   withEnv(t, Object.fromEntries(VARIABLES.map((name) => [name, "not-to-be-shown"])));
   const set = await answer("ghe.example.com");
   assert.deepEqual(ignored(set.signedOut), ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]);
-  assert.ok(!set.signedOut.includes("not-to-be-shown"), "names only");
+  assert.ok(!JSON.stringify(set.signedOut).includes("not-to-be-shown"), "names only");
   assert.equal(ignored(set.signedIn), undefined);
 
   const tenant = await answer("acme.ghe.com");

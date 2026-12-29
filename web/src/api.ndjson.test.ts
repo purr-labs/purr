@@ -28,7 +28,10 @@ describe("apiNdjson", () => {
       "fetch",
       vi.fn(() => Promise.resolve(new Response(stream))),
     );
-    const records = apiNdjson<{ kind: string }>("/x", new AbortController().signal);
+    const records = apiNdjson<{ kind: string }>(
+      "/api/hosts/github.com/x",
+      new AbortController().signal,
+    );
     expect((await records.next()).value).toEqual({ kind: "walk" });
     await records.return(undefined);
     expect(state.cancelled).toBe(true);
@@ -43,7 +46,7 @@ describe("apiNdjson", () => {
     await expect(
       (async () => {
         for await (const record of apiNdjson<{ kind: string }>(
-          "/x",
+          "/api/hosts/github.com/x",
           new AbortController().signal,
         )) {
           seen.push(record.kind);

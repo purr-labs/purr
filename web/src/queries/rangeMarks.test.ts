@@ -14,13 +14,14 @@ import { marksQuery, useMarks } from "./marks.ts";
 import { elsewhere } from "./snapshot.ts";
 import { useUi } from "../store.ts";
 import { setReviewed } from "../actions.ts";
+import { TEST_HOST } from "../test/hosts.ts";
 
 const wrapper = ({ children }: { children: ReactNode }) =>
   createElement(QueryClientProvider, { client: queryClient }, children);
 
 describe("range views, marks queries, and reviewReads integration on cacheOps", () => {
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.clear();
     resetReviewDemandForTests();
     resetReviewOwners();

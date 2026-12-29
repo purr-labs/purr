@@ -29,6 +29,7 @@ import {
   useHostsFingerprint,
 } from "../queries/hosts.ts";
 import {
+  browsePrefix,
   heldHostsKey,
   hostKey,
   hostsKey,
@@ -47,9 +48,8 @@ import {
   useKeychainRetry,
   useRefreshIdentityReach,
 } from "../queries/auth.ts";
-import { useAccountRevision } from "../queries/account.ts";
 import { makeAuth, makeReview, makeSession, resetUi } from "../test/fixtures.tsx";
-import { hostsAnswer, launchAnswer, loadingHost, readyHost } from "../test/hosts.ts";
+import { hostsAnswer, launchAnswer, loadingHost, readyHost, withRevision } from "../test/hosts.ts";
 import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";
 import { accountsOf, accountsOn, originOn } from "./accounts.ts";
 import {
@@ -57,7 +57,6 @@ import {
   askedNow,
   currentParts,
   defaultRevisionOf,
-  getAccountRevision,
   heldHosts,
   hostNamed,
   onAccountRevisionChange,
@@ -160,7 +159,7 @@ const onA = pr("LA", A);
 const onAWork = pr("LAW", A);
 const onB = pr("LB", B);
 
-const stamp = (host: string, identityKey: string, revision: string): AnswerStamp => ({
+const stamp = (host: string, identityKey: string | null, revision: string): AnswerStamp => ({
   host,
   identityKey,
   revision,
@@ -362,17 +361,6 @@ describe("a change of one server's default account", () => {
     expect(revisionOf(A, WORK)).toBeNull();
     expect(revisionOf(A, ALICE)).toBe("alice.1");
   });
-
-  it("the adapter answers for the only server, and refuses to pick one of two", async () => {
-    await adoptHosts(hostsAnswer(hostA()));
-    expect(getAccountRevision()).toBe("alice.1");
-    expect(renderHook(() => useAccountRevision()).result.current).toBe("alice.1");
-    await adoptHosts(hostsAnswer(hostA(), hostB()));
-    expect(() => getAccountRevision()).toThrow(/several servers/);
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(() => renderHook(() => useAccountRevision())).toThrow(/several servers/);
-    error.mockRestore();
-  });
 });
 
 describe("which answer about the servers is taken", () => {
@@ -537,6 +525,25 @@ describe("rows read as several accounts", () => {
     expect(currentParts(ROWS, STAMPS).stale).toEqual([A]);
   });
 
+  it("a default account that isn't listed yet goes by its server's own revision", async () => {
+    await adoptHosts(hostsAnswer(hostA({ revision: "carol.1" }), hostB()));
+    const carols = { id: "carol's", host: A, as: ["u-carol"] };
+    const stamps = [stamp(A, "u-carol", "carol.1")];
+    expect(currentParts([carols], stamps)).toEqual({ rows: [carols], stale: [] });
+    await adoptHosts(hostsAnswer(hostA(), hostB()));
+    expect(currentParts([carols], stamps)).toEqual({ rows: [], stale: [A] });
+  });
+
+  it("a row read as an account without a key goes by its server's own revision", async () => {
+    await adoptHosts(hostsAnswer(hostA({ revision: "someone.1" }), hostB()));
+    const unnamed = { id: "someone's", host: A };
+    const stamps = [stamp(A, null, "someone.1")];
+    expect(currentParts([unnamed], stamps)).toEqual({ rows: [unnamed], stale: [] });
+    await adoptHosts(hostsAnswer(hostA(), hostB()));
+    expect(currentParts([unnamed], stamps)).toEqual({ rows: [], stale: [A] });
+    expect(currentParts([unnamed], [])).toEqual({ rows: [], stale: [A] });
+  });
+
   it("a list held back while a second account of a server signs out drops the rows it had a part in", async () => {
     await adoptHosts(hostsAnswer(hostA(), hostB()));
     const first = Promise.withResolvers<StampedPage<Row>>();
@@ -617,29 +624,55 @@ describe("rows read as several accounts", () => {
     expect(ids(previousParts<StampedPage<Row>>(key)!.rows)).toEqual(["work's", "bob's", "local"]);
     const unchanged = page([ROWS[3]!], [STAMPS[2]!]);
     expect(keptParts(unchanged)).toBe(unchanged);
+    // What the view showed until now stands before what was last read.
+    expect(previousParts(key, unchanged)).toBe(unchanged);
+    // Nothing left of it is nothing to show, and not a list with nothing in it.
+    expect(previousParts(key, page([ROWS[0]!], [STAMPS[0]!]))).toBeUndefined();
+    const empty = page([], [STAMPS[2]!]);
+    expect(previousParts(key, empty)).toBe(empty);
   });
 
-  it("a list's key follows every server's phase and every account, not only the defaults", async () => {
-    const prints = new Set<string>();
-    const add = async (...hosts: HostEntry[]): Promise<void> => {
+  it("a list's key follows every server's phase and default account, the dashboard's every account", async () => {
+    const lists = new Set<string>();
+    const dashboards = new Set<string>();
+    const add = async (...hosts: HostEntry[]): Promise<number[]> => {
       await adoptHosts(hostsAnswer(...hosts));
-      prints.add(JSON.stringify(hostsKey("list")));
+      lists.add(JSON.stringify(hostsKey("list")));
+      dashboards.add(JSON.stringify(browsePrefix()));
+      return [lists.size, dashboards.size];
     };
-    await add(loadingHost(A), hostB());
-    await add(hostA(), hostB());
-    await add(hostA({ work: "work.2" }), hostB());
-    await add(hostA({ work: null }), hostB());
-    await add(hostA({ work: null }));
-    expect(prints.size).toBe(5);
-    await add(hostA({ work: null, connectivity: offline }));
-    expect(prints.size).toBe(5);
+    expect(await add(loadingHost(A), hostB())).toEqual([1, 1]);
+    expect(await add(hostA(), hostB())).toEqual([2, 2]);
+    expect(await add(hostA({ alice: "alice.2" }), hostB())).toEqual([3, 3]);
+    expect(await add(hostA({ alice: "alice.2", work: "work.2" }), hostB())).toEqual([3, 4]);
+    expect(await add(hostA({ alice: "alice.2", work: null }), hostB())).toEqual([3, 5]);
+    expect(await add(hostA({ alice: "alice.2", work: null }))).toEqual([4, 6]);
+    const unreached = hostA({ alice: "alice.2", work: null, connectivity: offline });
+    expect(await add(unreached)).toEqual([4, 6]);
+  });
+
+  it("the dashboard goes by an account once that has loaded, not as its revision is learned", async () => {
+    const say = (revision: string | null, loading?: true): Promise<void> =>
+      adoptHosts(hostsAnswer(withRevision(hostA(), WORK, { revision, loading })));
+    await say(null);
+    const unknown = browsePrefix();
+    await say("work.1", true);
+    expect(revisionOf(A, WORK)).toBe("work.1");
+    expect(browsePrefix()).toEqual(unknown);
+    await say("work.1");
+    expect(browsePrefix()).not.toEqual(unknown);
   });
 });
 
 describe("requests while an account moves", () => {
-  it("open, resolve and ui-state answers are taken while another server's account switches", async () => {
+  it("open, resolve, ui-state and list answers are taken while another server's account switches", async () => {
     await adoptHosts(hostsAnswer(hostA(), hostB()));
-    const paths = ["/api/pr/open", "/api/prs/resolve", "/api/ui-state/global"];
+    const paths = [
+      "/api/pr/open",
+      "/api/prs/resolve",
+      "/api/ui-state/global",
+      "/api/lists/open-ended",
+    ];
     const asked = paths.map((path) => post(path, {}));
     await harness.advance(0);
     // B is being read again, and stays so: nothing of the install waits for it.
@@ -647,8 +680,8 @@ describe("requests while an account moves", () => {
     await harness.advance(0);
     const late = post("/api/prs/resolve", {});
     await harness.advance(0);
-    const requests = harness.network.pending(/pr\/open|prs\/resolve|ui-state/);
-    expect(requests).toHaveLength(4);
+    const requests = harness.network.pending(/pr\/open|prs\/resolve|ui-state|lists/);
+    expect(requests).toHaveLength(5);
     await adoptHosts(hostsAnswer(hostA(), hostB("bob.2")));
     for (const request of requests) {
       const names = Object.keys(request.init?.headers ?? {}).map((name) => name.toLowerCase());
@@ -858,10 +891,10 @@ describe("requests while an account moves", () => {
 
   it("a read sent before any server was known is checked by the account known as it is answered", async () => {
     harness.client.removeQueries({ queryKey: heldHostsKey });
-    const read = api("/api/usage").catch((error: unknown) => error);
+    const read = api(`/api/hosts/${A}/user/octo`).catch((error: unknown) => error);
     await harness.advance(0);
     await adoptHosts(hostsAnswer(hostA({ alice: "alice.2" })));
-    harness.network.pending("/api/usage")[0]!.resolve({}, 200, { "x-purr-account": "alice.1" });
+    harness.network.pending("/user/")[0]!.resolve({}, 200, { "x-purr-account": "alice.1" });
     await harness.advance(0);
     expect(await read).toBeInstanceOf(DiscardedResponseError);
     expect(defaultRevisionOf(A)).toBe("alice.2");
@@ -886,7 +919,6 @@ describe("requests while an account moves", () => {
     ["GET", "/api/storage"],
     ["PUT", "/api/storage/policy"],
     ["POST", "/api/storage/cleanup"],
-    ["POST", "/api/storage/gc"],
     ["PUT", "/api/usage"],
     ["POST", "/api/usage/notice"],
   ])(
@@ -924,17 +956,14 @@ describe("requests while an account moves", () => {
     const { result } = renderHook(useUsage, { wrapper: harness.wrapper });
     await harness.advance(0);
     const aliceKey = usageKey();
-    // Another window switched accounts, which this one hears of by the answer itself.
-    harness.network
-      .pending("/api/usage")[0]!
-      .resolve({ payload: "work" }, 200, { "x-purr-account": "work.1" });
+    harness.network.pending("/api/usage")[0]!.resolve({ payload: "alice" });
     await harness.advance(0);
-    harness.network.pending(`/api/hosts/${A}`)[0]!.resolve(hostsAnswer(hostA({ active: WORK })));
+    expect(result.current.data).toEqual({ payload: "alice" });
+    await act(() => adoptHosts(hostsAnswer(hostA({ active: WORK }))));
+    expect(usageKey()).not.toEqual(aliceKey);
     await harness.advance(0);
-    expect(held(aliceKey)).toBeUndefined();
-    harness.network
-      .pending("/api/usage")[0]!
-      .resolve({ payload: "work" }, 200, { "x-purr-account": "work.1" });
+    expect(result.current.data).toBeUndefined();
+    harness.network.pending("/api/usage")[0]!.resolve({ payload: "work" });
     await harness.advance(0);
     expect(result.current.data).toEqual({ payload: "work" });
   });

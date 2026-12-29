@@ -1,7 +1,7 @@
 // What opening the PR finder actually costs, counted at the HTTP level.
 //
-// The finder opens by firing BOTH of its endpoints at once — `GET /api/prs/recent`
-// for the local tiers and `GET /api/prs/search` for the scoped ones. They share
+// The finder opens by firing BOTH of its endpoints at once — `GET /api/lists/recent`
+// for the local tiers and `POST /api/lists/search` for the scoped ones. They share
 // `recentPrs`, but the route used to call it uncached while the searcher wrapped
 // it in a 30s single-flight cache, so every open paid for `gh repo view` and
 // `gh pr list` twice. This file pins the corrected count.
@@ -14,15 +14,11 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 
-import type { RecentPrsPayload, SearchPrsPayload } from "@purr/api-types";
-
 import { startServer } from "../src/server.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-
-// oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
-const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+import { recentsOf, searchOf } from "./helpers/serverReads.ts";
 
 const isGraphqlQueryMatching = (r: FakeRecordedRequest, match: string): boolean => {
   const body = r.body;
@@ -140,10 +136,8 @@ void test("opening the finder costs one repo view, one pr list, and one graphql 
   // The client fires both endpoints together, but they are awaited in sequence
   // here on purpose: without a shared cache the search route re-runs `recentPrs`
   // and dispatches its own canonical repo + pr list queries either way.
-  const recent = await fetch(`${base}/api/prs/recent`).then(json<RecentPrsPayload>);
-  const search = await fetch(`${base}/api/prs/search?q=&scope=repo%3Afaux-org%2Fdemo`).then(
-    json<SearchPrsPayload>,
-  );
+  const recent = await recentsOf(base);
+  const search = await searchOf(base, "", "repo:github.com/faux-org/demo");
 
   assert.equal(recent.prs.length, 1, "the recents tier answered");
   assert.ok(search.prs.length >= 1, "the scoped tier answered");
@@ -183,14 +177,12 @@ void test("a second open inside the cache window costs only the scoped search", 
   t.after(() => server.close());
 
   const totalCalls = () => gh.requests().length;
-  await fetch(`${base}/api/prs/recent`).then(json<RecentPrsPayload>);
+  await recentsOf(base);
   const before = totalCalls();
   // Reopening within the 30s window: the recents half is free, and the scope
   // prefetch is already cached too, so this is zero further spawns.
-  await fetch(`${base}/api/prs/recent`).then(json<RecentPrsPayload>);
-  await fetch(`${base}/api/prs/search?q=&scope=repo%3Afaux-org%2Fdemo`).then(
-    json<SearchPrsPayload>,
-  );
+  await recentsOf(base);
+  await searchOf(base, "", "repo:github.com/faux-org/demo");
   assert.equal(
     gh
       .requests()

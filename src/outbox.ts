@@ -1185,7 +1185,8 @@ const principalKey = (principal: Principal | null): string =>
  * triggers raced. A trigger for one PR (`only`) that meets a running run waits for it and then
  * replays that PR: the running run may have passed it while another process owned it.
  * Another principal's run on the same store waits for the running one.
- * Records the combined outcome (unless the principal owned nothing) for `GET /api/connectivity`.
+ * Records the combined outcome (unless the principal owned nothing) for its server's connection, as
+ * the page is shown it.
  */
 export const replayAllOutboxes = async (
   deps: ReplayDeps,

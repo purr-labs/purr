@@ -40,6 +40,7 @@ import { eventually, hubot, queryOf, startWith } from "./helpers/multiAccountSer
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { storageRoot } from "../src/hostStorage.ts";
 import { addEntry, loadOutbox } from "../src/outbox.ts";
+import { askActivity, askBrowse, askIdentities } from "./helpers/serverReads.ts";
 
 /** The PR the gates are exercised on, by its locator. */
 const SMOKE_1 = builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 });
@@ -111,6 +112,15 @@ const fieldsOf = async (res: Response): Promise<Record<string, unknown>> => {
   } catch {
     return {};
   }
+};
+
+/** What a list over the servers has as `field` of the only tab it was asked about. */
+const onTab = (answer: Record<string, unknown>, list: string, field: string): unknown => {
+  const entries: unknown = answer[list];
+  assert.ok(Array.isArray(entries) && entries.length === 1, JSON.stringify(answer));
+  const entry: unknown = entries[0];
+  assert.ok(typeof entry === "object" && entry !== null);
+  return new Map<string, unknown>(Object.entries(entry)).get(field);
 };
 
 const answerOf = async (res: Response): Promise<string> => {
@@ -892,10 +902,8 @@ const ROWS: Row[] = [
         await answerOf(await postJson(`${pr}/merge/rebase-stack`, { pin: stackPin(headOid) })),
       );
       // The tab strip's identity read.
-      const strip = await fetch(
-        `${new URL(pr).origin}/api/prs/identity?prs=${encodeURIComponent(SMOKE_1)}`,
-      );
-      const identities = await fieldsOf(strip);
+      const strip = await askIdentities(new URL(pr).origin, [SMOKE_1]);
+      const identity = onTab(await fieldsOf(strip), "identities", "identity");
       answers.push(await answerOf(strip));
       // A poll reads the PR's status, stack header included.
       gh.respondAlways(
@@ -909,15 +917,12 @@ const ROWS: Row[] = [
       assert.ok(poller);
       await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
       // The tab strip's activity read, from that poll.
-      const activity = await fetch(
-        `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent(SMOKE_1)}`,
-      );
-      const polled: unknown = Object.values(await fieldsOf(activity))[0];
+      const activity = await askActivity(new URL(pr).origin, [SMOKE_1]);
+      const polled = onTab(await fieldsOf(activity), "activity", "activity");
       const statusStack =
         typeof polled === "object" && polled !== null && "stack" in polled ? polled.stack : null;
       answers.push(await answerOf(activity));
       await settle();
-      const identity: unknown = Object.values(identities.identities ?? {})[0];
       return {
         requests: matching(gh.requests(), [
           "StackLinearity",
@@ -971,18 +976,14 @@ const ROWS: Row[] = [
       const read = await fetch(`${pr}/merge`);
       const box = await mergeBoxOf(read);
       const answers = [await answerOf(read)];
-      const strip = await fetch(
-        `${new URL(pr).origin}/api/prs/identity?prs=${encodeURIComponent(SMOKE_1)}`,
-      );
-      const identities = await fieldsOf(strip);
+      const strip = await askIdentities(new URL(pr).origin, [SMOKE_1]);
+      const identity = onTab(await fieldsOf(strip), "identities", "identity");
       answers.push(await answerOf(strip));
       const poller = pollerOf(server);
       assert.ok(poller);
       await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
-      const activity = await fetch(
-        `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent(SMOKE_1)}`,
-      );
-      const polled: unknown = Object.values(await fieldsOf(activity))[0];
+      const activity = await askActivity(new URL(pr).origin, [SMOKE_1]);
+      const polled = onTab(await fieldsOf(activity), "activity", "activity");
       answers.push(await answerOf(activity));
       // The dashboard's rows.
       gh.respondAlways(
@@ -1007,11 +1008,10 @@ const ROWS: Row[] = [
           },
         }),
       );
-      const browse = await fetch(`${new URL(pr).origin}/api/prs/browse`);
+      const browse = await askBrowse(new URL(pr).origin);
       const { rows } = await fieldsOf(browse);
       answers.push(await answerOf(browse));
       await settle();
-      const identity: unknown = Object.values(identities.identities ?? {})[0];
       return {
         requests: [],
         answers,
@@ -1094,10 +1094,8 @@ const queueBatchScenario = async (t: TestContext, capabilities: CapabilitySource
   armed = true;
   poller.touch({ owner: "octo", repo: "smoke", number: 4 }, baseline);
   await settle(200);
-  const activity = await fetch(
-    `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent(SMOKE_1)}`,
-  );
-  const polled: unknown = Object.values(await fieldsOf(activity))[0];
+  const activity = await askActivity(new URL(pr).origin, [SMOKE_1]);
+  const polled = onTab(await fieldsOf(activity), "activity", "activity");
   const events =
     typeof polled === "object" &&
     polled !== null &&
@@ -1230,10 +1228,8 @@ void test("nativeStacks off: the status adopted after purr's own mutation brings
     );
     const enabled = await postJson(`${pr}/merge/enable-auto`, autoMergeBody(headOid));
     assert.equal(enabled.status, 200, await enabled.clone().text());
-    const activity = await fetch(
-      `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent(SMOKE_1)}`,
-    );
-    const polled: unknown = Object.values(await fieldsOf(activity))[0];
+    const activity = await askActivity(new URL(pr).origin, [SMOKE_1]);
+    const polled = onTab(await fieldsOf(activity), "activity", "activity");
     await settle();
     return typeof polled === "object" && polled !== null && "stack" in polled ? polled.stack : null;
   };

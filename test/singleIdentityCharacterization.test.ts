@@ -25,6 +25,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { HostEntry } from "@purr/api-types";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import {
@@ -78,6 +79,17 @@ const asRecord = (text: string): Record<string, unknown> => {
   }
 };
 
+/** The only server's own entry: its accounts and its connection. */
+const SERVER = "/api/hosts/github.com";
+
+/** What `answer` says of the server once it is ready; undefined where it isn't a server's entry. */
+const readyIn = (answer: Record<string, unknown>) => {
+  if (!Array.isArray(answer.hosts)) return undefined;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON
+  const [entry] = answer.hosts as HostEntry[];
+  return entry?.state.phase === "ready" ? entry.state : undefined;
+};
+
 /**
  * Drives purr's routes as the web client does and records the log, one entry per step.
  * `namesIdentity`: PR requests name the tab's identity (`X-Purr-Identity`) from the PR's
@@ -107,7 +119,7 @@ const recorder = (s: SingleIdentity, { namesIdentity = false } = {}) => {
     };
   };
 
-  /** `path`: under the PR (`/review`) or the whole app (`/api/auth`). Writes send the revision. */
+  /** `path`: under the PR (`/review`) or the whole app (`/api/hosts/<host>`). Writes send the revision. */
   const call = async (
     method: string,
     path: string,
@@ -147,14 +159,19 @@ const recorder = (s: SingleIdentity, { namesIdentity = false } = {}) => {
       }
     }
     if (!new URL(path, origin).pathname.endsWith("/acting")) {
+      // A server's own entry names the revision in its accounts, not in a header.
+      const server = readyIn(parsed);
+      const accounts: Record<string, unknown> = server === undefined ? parsed : { ...server.auth };
       const facts = [
         typeof parsed.code === "string" ? parsed.code : null,
         res.status >= 500 && typeof parsed.error === "string" ? `"${parsed.error}"` : null,
-        typeof parsed.state === "string"
-          ? `auth ${parsed.state}/${String(parsed.reason)}/${String(parsed.login)}`
+        typeof accounts.state === "string"
+          ? `auth ${accounts.state}/${String(accounts.reason)}/${String(accounts.login)}`
           : null,
-        typeof parsed.outboxCount === "number" ? `outbox ${parsed.outboxCount}` : null,
-        res.headers.get("x-purr-account") === s.gh.account.revision() ? "rev=current" : "rev=stale",
+        server === undefined ? null : `outbox ${server.connectivity.outboxCount}`,
+        (server?.auth.revision ?? res.headers.get("x-purr-account")) === s.gh.account.revision()
+          ? "rev=current"
+          : "rev=stale",
       ].filter((fact) => fact !== null);
       answers.push(`${method} ${path} → ${res.status} ${facts.join(" ")}`);
     }
@@ -262,7 +279,7 @@ const EXPECTED: StepLog[] = [
     secretReads: {},
     answers: [
       "POST /review/conversation → 200 rev=current",
-      "GET /api/connectivity → 200 outbox 1 rev=current",
+      "GET /api/hosts/github.com → 200 auth signed-in/null/octocat outbox 1 rev=current",
     ],
     live: 1,
     account: "signed-in octocat",
@@ -273,7 +290,7 @@ const EXPECTED: StepLog[] = [
     oauth: [],
     viewer: [],
     secretReads: {},
-    answers: ["GET /api/connectivity → 200 outbox 0 rev=current"],
+    answers: ["GET /api/hosts/github.com → 200 auth signed-in/null/octocat outbox 0 rev=current"],
     live: 1,
     account: "signed-in octocat",
   },
@@ -291,7 +308,7 @@ const EXPECTED: StepLog[] = [
     answers: [
       'GET /review?refresh=1 → 500 "Bad credentials" rev=current',
       "GET /review?refresh=1 → 401 signed-out rev=current",
-      "GET /api/auth → 200 auth signed-out/rejected/null rev=current",
+      "GET /api/hosts/github.com → 200 auth signed-out/rejected/null outbox 0 rev=current",
     ],
     live: 1,
     account: "signed-out rejected",
@@ -303,8 +320,8 @@ const EXPECTED: StepLog[] = [
     viewer: ["octocat"],
     secretReads: { "github.com:U_octocat": 1 },
     answers: [
-      "POST /api/auth/device → 200 rev=current",
-      "GET /api/auth → 200 auth signed-in/null/octocat rev=current",
+      "POST /api/hosts/github.com/auth/device → 200 rev=current",
+      "GET /api/hosts/github.com → 200 auth signed-in/null/octocat outbox 0 rev=current",
     ],
     live: 1,
     account: "signed-in octocat",
@@ -352,8 +369,8 @@ const EXPECTED: StepLog[] = [
     secretReads: { "github.com:U_octocat": 4 },
     answers: [
       "GET /review?refresh=1 → 401 signed-out rev=current",
-      "GET /api/auth → 200 auth signed-out/keychain/null rev=current",
-      "POST /api/auth/keychain-retry → 200 auth signed-in/null/octocat rev=current",
+      "GET /api/hosts/github.com → 200 auth signed-out/keychain/null outbox 0 rev=current",
+      "POST /api/hosts/github.com/auth/keychain-retry → 200 auth signed-in/null/octocat rev=current",
       "GET /review → 200 rev=current",
     ],
     live: 1,
@@ -377,10 +394,10 @@ const EXPECTED: StepLog[] = [
     viewer: ["octocat"],
     secretReads: { "github.com:U_octocat": 1 },
     answers: [
-      "POST /api/auth/sign-out → 200 auth signed-out/user/null rev=current",
+      "POST /api/hosts/github.com/auth/sign-out → 200 auth signed-out/user/null rev=current",
       "GET /review → 401 signed-out rev=current",
-      "POST /api/auth/device → 200 rev=current",
-      "GET /api/auth → 200 auth signed-in/null/octocat rev=current",
+      "POST /api/hosts/github.com/auth/device → 200 rev=current",
+      "GET /api/hosts/github.com → 200 auth signed-in/null/octocat outbox 0 rev=current",
       "GET /review → 200 rev=current",
     ],
     live: 1,
@@ -406,9 +423,9 @@ const EXPECTED: StepLog[] = [
     viewer: ["hubot"],
     secretReads: { "github.com:U_hubot": 1 },
     answers: [
-      "POST /api/auth/sign-out → 200 auth signed-out/user/null rev=current",
-      "POST /api/auth/device → 200 rev=current",
-      "GET /api/auth → 200 auth signed-in/null/hubot rev=current",
+      "POST /api/hosts/github.com/auth/sign-out → 200 auth signed-out/user/null rev=current",
+      "POST /api/hosts/github.com/auth/device → 200 rev=current",
+      "GET /api/hosts/github.com → 200 auth signed-in/null/hubot outbox 0 rev=current",
       "POST /review/conversation → 200 rev=current",
     ],
     live: 1,
@@ -426,14 +443,14 @@ const runScript = async (
   /** The device flow, approved at once, gets `token`, which GitHub says is `login`'s. */
   const signIn = async (token: string, login: string): Promise<void> => {
     s.nextSignIn(token, { id: `U_${login}`, login });
-    await call("POST", "/api/auth/device");
+    await call("POST", "/api/hosts/github.com/auth/device");
     await s.approveSignIn();
     await eventually(() => accountOf(s) === `signed-in ${login}`, `signed in as ${login}`);
-    await call("GET", "/api/auth");
+    await call("GET", SERVER);
   };
   const outboxDrained = async (): Promise<void> => {
     for (let i = 0; i < 150; i++) {
-      if ((await call("GET", "/api/connectivity")).outboxCount === 0) return;
+      if (readyIn(await call("GET", SERVER))?.connectivity.outboxCount === 0) return;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     assert.fail("the outbox never drained");
@@ -458,7 +475,7 @@ const runScript = async (
 
   s.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
   await call("POST", "/review/conversation", { body: "Queued offline" });
-  await call("GET", "/api/connectivity");
+  await call("GET", SERVER);
   await step("4 offline: the comment is queued");
 
   s.gh.connectivity.reportGitHubSuccess();
@@ -470,7 +487,7 @@ const runScript = async (
   s.refreshAnswers.push({ error: "bad_refresh_token" });
   await call("GET", "/review?refresh=1");
   await call("GET", "/review?refresh=1");
-  await call("GET", "/api/auth");
+  await call("GET", SERVER);
   await step("6 GitHub rejects the token");
 
   await signIn("token_octocat_2", "octocat");
@@ -483,21 +500,21 @@ const runScript = async (
   s.gh.account.advance(APP_TOKEN_TTL_MS + 1);
   s.keychain.refusing = true;
   await call("GET", "/review?refresh=1");
-  await call("GET", "/api/auth");
+  await call("GET", SERVER);
   s.keychain.refusing = false;
   s.refreshAnswers.push({ token: "token_octocat_3" });
   s.knowToken("token_octocat_3", { id: "U_octocat", login: "octocat" });
-  await call("POST", "/api/auth/keychain-retry");
+  await call("POST", "/api/hosts/github.com/auth/keychain-retry");
   await call("GET", "/review");
   await step("9 keychain refuses, then Try again");
 
-  await call("POST", "/api/auth/sign-out");
+  await call("POST", "/api/hosts/github.com/auth/sign-out");
   await call("GET", "/review");
   await signIn("token_octocat_4", "octocat");
   await call("GET", "/review");
   await step("10 sign out, sign in as the same user");
 
-  await call("POST", "/api/auth/sign-out");
+  await call("POST", "/api/hosts/github.com/auth/sign-out");
   await signIn("token_hubot", "hubot");
   beforeLastPost?.();
   const posted = await call("POST", "/review/conversation", { body: "Posted as hubot" });

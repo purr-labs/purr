@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { Worker } from "node:worker_threads";
-import { prApiPath, type BootPayload } from "@purr/api-types";
+import { prApiPath } from "@purr/api-types";
 
 import { createDisposerScope } from "../src/cache.ts";
 import { EventBroker } from "../src/events.ts";
@@ -33,6 +33,7 @@ import {
 } from "./helpers/launchedWeb.ts";
 import { eventually, queryOf } from "./helpers/multiAccountServer.ts";
 import { openEvents } from "./helpers/sseClient.ts";
+import { askBrowse, authOf, browseOf, launchOf, openedBy } from "./helpers/serverReads.ts";
 
 const HOST = "github.com";
 /** How long to wait for what the server does on its own: long, for a busy machine. */
@@ -180,9 +181,9 @@ void test("the server answers while an account check is still open", async (t) =
   const base = `http://127.0.0.1:${port}`;
   assert.equal((await fetch(`${base}/api/whitespace-mode`)).status, 200);
   let booted = false;
-  const booting = fetch(`${base}/api/boot`).then((res) => {
+  const booting = browseOf(base).then((list) => {
     booted = true;
-    return res;
+    return list;
   });
   // One with a body waits as well: that it was read in full is no client gone.
   const written = fetch(`${base}/api/usage`, {
@@ -196,10 +197,8 @@ void test("the server answers while an account check is still open", async (t) =
   account.settle();
   assert.equal((await starting).base, base);
   assert.equal((await written).status, 200);
-  const boot = await booting;
-  assert.equal(boot.status, 200);
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON
-  const { state, login } = (await boot.json()) as BootPayload;
+  assert.equal((await booting).stamps.length, 1, "asked as the account it waited for");
+  const { state, login } = await authOf(base);
   assert.deepEqual({ state, login }, { state: "signed-in", login: OCTOCAT.login });
 });
 
@@ -236,9 +235,8 @@ void test("startup work runs once: queued comments, launch target, first poll", 
   account.settle();
   const { base, pr, close } = await starting;
 
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON
-  const boot = (await (await fetch(`${base}/api/boot`)).json()) as BootPayload;
-  assert.equal(boot.initialPr?.locator, builtLocator(HOST, PR_1));
+  const boot = await launchOf(base);
+  assert.equal(openedBy(boot)?.locator, builtLocator(HOST, PR_1));
   // The tab the launch opens joins the PR the server is already opening.
   assert.equal((await fetch(`${pr}/session`)).status, 200);
   await eventually(
@@ -518,7 +516,7 @@ void test("closing stops the polling at once, while an answer is still being wri
   // Registered before the server's own close, which waits for the answer: a failed assertion is
   // then reported as itself, not as a close that never ends.
   t.after(() => answer.resolve(null));
-  t.mock.method(gh.github, "currentRepoOrNull", () => {
+  t.mock.method(gh.github, "getViewerLogin", () => {
     asked.resolve();
     return answer.promise;
   });
@@ -527,7 +525,7 @@ void test("closing stops the polling at once, while an answer is still being wri
   assert.ok(poller);
   const stopPolling = t.mock.method(poller, "stop");
   let answered = false;
-  const boot = fetch(`${base}/api/boot`).then((res) => {
+  const boot = askBrowse(base).then((res) => {
     answered = true;
     return res.status;
   });

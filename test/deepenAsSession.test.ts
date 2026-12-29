@@ -134,9 +134,12 @@ void test("a deepen for an open PR fetches as its session's identity", async (t)
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", dir]);
 
-  const res = await fetch(`${new URL(s.pr2).origin}/api/storage/clone/octo/smoke/deepen`, {
-    method: "POST",
-  });
+  const res = await fetch(
+    `${new URL(s.pr2).origin}/api/hosts/github.com/repos/octo/smoke/clone/deepen`,
+    {
+      method: "POST",
+    },
+  );
   assert.equal(res.status, 200, await res.clone().text());
   assert.equal(s.started.length, 1);
   assert.equal(s.started[0], s.hubotCtx.github, "the open session's identity downloads");
@@ -156,9 +159,12 @@ void test("the clone route's deepen uses the default's client when no session of
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", dir]);
 
-  const res = await fetch(`${new URL(s.pr).origin}/api/storage/clone/octo/smoke/deepen`, {
-    method: "POST",
-  });
+  const res = await fetch(
+    `${new URL(s.pr).origin}/api/hosts/github.com/repos/octo/smoke/clone/deepen`,
+    {
+      method: "POST",
+    },
+  );
   assert.equal(res.status, 200, await res.clone().text());
   assert.deepEqual(recorder.started, [s.gh.github]);
   assert.equal(s.identities.live().length, 1, "no other identity's context is built");
@@ -263,7 +269,7 @@ void test("a removed identity's deepen job is released, and the next deepen recl
   const dir = cloneDirFor({ host: "github.com", owner: "octo", repo: "smoke" });
   mkdirSync(dirname(dir), { recursive: true });
   initEmptyClone(dir, "octo/smoke");
-  const clonePath = `${new URL(s.pr2).origin}/api/storage/clone/octo/smoke`;
+  const clonePath = `${new URL(s.pr2).origin}/api/hosts/github.com/repos/octo/smoke/clone`;
 
   // hubot's token is refused: the job started for its session waits for it to be writable.
   const lease = await hubotCtx.account.lease();
@@ -298,9 +304,12 @@ void test("the clone route's deepen prefers an identity of the repo that can wri
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", dir]);
 
-  const res = await fetch(`${new URL(s.pr).origin}/api/storage/clone/octo/smoke/deepen`, {
-    method: "POST",
-  });
+  const res = await fetch(
+    `${new URL(s.pr).origin}/api/hosts/github.com/repos/octo/smoke/clone/deepen`,
+    {
+      method: "POST",
+    },
+  );
   assert.equal(res.status, 200, await res.clone().text());
   assert.deepEqual(s.started, [s.gh.github], "octocat can write; hubot would wait");
 });
@@ -314,9 +323,12 @@ void test("the clone route's deepen uses a live identity serving a PR of the rep
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", dir]);
 
-  const res = await fetch(`${new URL(s.pr2).origin}/api/storage/clone/octo/smoke/deepen`, {
-    method: "POST",
-  });
+  const res = await fetch(
+    `${new URL(s.pr2).origin}/api/hosts/github.com/repos/octo/smoke/clone/deepen`,
+    {
+      method: "POST",
+    },
+  );
   assert.equal(res.status, 200, await res.clone().text());
   assert.deepEqual(s.started, [s.hubotCtx.github]);
 });

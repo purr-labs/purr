@@ -142,7 +142,7 @@ const adoptServerSession = (_client: unknown, pr: PrRefPayload, payload: Session
   queryClient.setQueryData(def.queryKey, payload);
 };
 import { queryClient } from "./queryClient.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "./test/hosts.ts";
+import { resetAccountRevisionForTests, setAccountRevision, TEST_HOST } from "./test/hosts.ts";
 import { actingKey, hasPendingWrites, installPrScope } from "./queries/acting.ts";
 import { resetMergeOperationsForTests } from "./lib/mergeOperations.ts";
 import {
@@ -7775,7 +7775,7 @@ describe("overlapping mutations never revert each other's cache write", () => {
   const comment = makeConversationComment({ id: "IC_9", body: "posted on a slow link" });
 
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     resetUi({ path: "src/widget.ts" });
     seedSession(queryClient, fixtureRef, makeSession());
     queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads: [openThread()] }));
@@ -8245,7 +8245,7 @@ const heldFetch = (): ReturnType<typeof vi.fn> => vi.fn(() => new Promise(() => 
  */
 describe("overlapping reviewer/assignee mutations never revert each other's cache write (checks cache)", () => {
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     resetUi({ pr: fixtureRef });
     queryClient.setQueryData(
       checksKey(fixtureRef),
@@ -8424,7 +8424,7 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
  */
 describe("reviewer add/remove patches every derived bucket, not just `reviewers` (F2)", () => {
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     resetUi({ pr: fixtureRef });
   });
 
@@ -9013,7 +9013,7 @@ describe("mergePullRequest — the one irreversible action", () => {
     release();
     await pending;
     const keys = spy.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey));
-    expect(keys).toContain(JSON.stringify(browsePrefix));
+    expect(keys).toContain(JSON.stringify(browsePrefix()));
     spy.mockRestore();
   });
 

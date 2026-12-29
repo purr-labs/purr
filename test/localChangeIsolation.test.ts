@@ -30,6 +30,8 @@ import { withEnv } from "./helpers/env.ts";
 import { localOriginDir } from "../src/providers/local/namespace.ts";
 import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { scopesOf } from "./helpers/wireKeys.ts";
+import { activityOf, identitiesOf } from "./helpers/serverReads.ts";
 
 const LOCATOR = "testlocal:local:smoke#1";
 const ENCODED = encodeURIComponent(LOCATOR);
@@ -52,6 +54,7 @@ const GITHUB_REF = {
   repoPath: "octo/smoke",
   repoName: "smoke",
   repoOwner: "octo",
+  scopes: scopesOf("octo", "smoke"),
   number: 1,
   needsAccount: true,
   subjectsKey: "github",
@@ -125,7 +128,6 @@ interface Entry {
 interface Answer {
   ref?: unknown;
   head?: string;
-  identities?: Record<string, Entry>;
   prs?: Record<string, Entry>;
 }
 const read = async (res: Response): Promise<Answer & Record<string, Entry>> => {
@@ -195,42 +197,40 @@ void test("a local change and GitHub's PR with the same owner, repo and number k
   assert.equal(own.head, local.head);
 
   // Batches, mixed in both orders and all local: each entry answers for its own change.
-  const both = [
-    `${encodeURIComponent(GITHUB_KEY)},${ENCODED}`,
-    `${ENCODED},${encodeURIComponent(GITHUB_KEY)}`,
-  ];
-  for (const prs of both) {
-    for (const active of [ENCODED, encodeURIComponent(GITHUB_KEY)]) {
-      const activity = await read(
-        await fetch(`${srv.base}/api/activity?prs=${prs}&active=${active}`),
-      );
-      assert.deepEqual(activity[LOCATOR]?.ref, LOCAL_REF, prs);
+  for (const prs of [
+    [GITHUB_KEY, LOCATOR],
+    [LOCATOR, GITHUB_KEY],
+  ]) {
+    const order = prs.join(",");
+    for (const active of [LOCATOR, GITHUB_KEY]) {
+      const activity = await activityOf(srv.base, prs, active);
+      assert.deepEqual(activity[LOCATOR]?.ref, LOCAL_REF, order);
       assert.equal(activity[LOCATOR]?.title, "Local smoke");
-      assert.deepEqual(activity[GITHUB_KEY]?.ref, GITHUB_REF, prs);
+      assert.deepEqual(activity[GITHUB_KEY]?.ref, GITHUB_REF, order);
     }
-    const identity = await read(await fetch(`${srv.base}/api/prs/identity?prs=${prs}`));
-    assert.equal(identity.identities?.[LOCATOR]?.title, "Local smoke", prs);
-    assert.deepEqual(identity.identities?.[LOCATOR]?.ref, LOCAL_REF, prs);
-    assert.equal(identity.identities?.[GITHUB_KEY]?.title, "Smoke on GitHub", prs);
-    assert.deepEqual(identity.identities?.[GITHUB_KEY]?.ref, GITHUB_REF, prs);
+    const { titles } = await identitiesOf(srv.base, prs);
+    assert.equal(titles[LOCATOR]?.title, "Local smoke", order);
+    assert.deepEqual(titles[LOCATOR]?.ref, LOCAL_REF, order);
+    assert.equal(titles[GITHUB_KEY]?.title, "Smoke on GitHub", order);
+    assert.deepEqual(titles[GITHUB_KEY]?.ref, GITHUB_REF, order);
   }
   // GitHub's PR named by its locator and by text references in another case: each requested key
   // gets its answer.
-  const refs = ["Octo/Smoke#1", "octo/smoke#1"];
-  const named = await read(
-    await fetch(
-      `${srv.base}/api/prs/identity?prs=${[GITHUB_REF.locator, LOCATOR].map((key) => encodeURIComponent(key)).join(",")}&refs=${refs.map((key) => encodeURIComponent(key)).join(",")}`,
-    ),
+  const texts = ["Octo/Smoke#1", "octo/smoke#1"];
+  const named = await identitiesOf(
+    srv.base,
+    [GITHUB_KEY, LOCATOR],
+    [{ host: "github.com", texts }],
   );
-  assert.deepEqual(named.identities?.[GITHUB_REF.locator]?.ref, GITHUB_REF);
-  for (const key of [GITHUB_REF.locator, ...refs]) {
-    assert.equal(named.identities?.[key]?.title, "Smoke on GitHub", key);
-  }
-  assert.equal(named.identities?.[LOCATOR]?.title, "Local smoke");
+  assert.deepEqual(named.titles[GITHUB_KEY]?.ref, GITHUB_REF);
+  assert.equal(named.titles[GITHUB_KEY]?.title, "Smoke on GitHub");
+  assert.equal(named.titles[LOCATOR]?.title, "Local smoke");
+  assert.deepEqual(
+    named.refs.map(({ host, text }) => ({ host, text })),
+    texts.map((text) => ({ host: "github.com", text })),
+  );
 
-  const allLocal = await read(
-    await fetch(`${srv.base}/api/activity?prs=${ENCODED}&active=${ENCODED}`),
-  );
+  const allLocal = await activityOf(srv.base, [LOCATOR], LOCATOR);
   assert.deepEqual(Object.keys(allLocal), [LOCATOR]);
   assert.deepEqual(allLocal[LOCATOR]?.ref, LOCAL_REF);
 

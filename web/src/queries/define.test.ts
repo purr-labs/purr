@@ -232,7 +232,7 @@ describe("defineQuery & production defaults factory", () => {
         class: "live",
         account: "github",
         queryKey: ["harness", "disabled-enabled"] as const,
-        queryFn: () => api<{ message: string }>("/api/test/disabled-enabled"),
+        queryFn: () => api<{ message: string }>("/api/hosts/github.com/test/disabled-enabled"),
       });
 
       // Mount Observer 1: disabled
@@ -240,7 +240,9 @@ describe("defineQuery & production defaults factory", () => {
         wrapper: harness.wrapper,
       });
       await harness.advance(0);
-      expect(harness.network.pending("/api/test/disabled-enabled")).toHaveLength(0);
+      expect(harness.network.pending("/api/hosts/github.com/test/disabled-enabled")).toHaveLength(
+        0,
+      );
       expect(observer1.result.current.data).toBeUndefined();
 
       // Mount Observer 2: enabled
@@ -250,7 +252,7 @@ describe("defineQuery & production defaults factory", () => {
       await harness.advance(0);
 
       // Verify a request is now pending
-      const pending = harness.network.pending("/api/test/disabled-enabled");
+      const pending = harness.network.pending("/api/hosts/github.com/test/disabled-enabled");
       expect(pending).toHaveLength(1);
 
       // Explicitly resolve the pending request
@@ -267,7 +269,9 @@ describe("defineQuery & production defaults factory", () => {
       harness.setFocused(true);
       await harness.advance(100);
 
-      expect(harness.network.pending("/api/test/disabled-enabled")).toHaveLength(0);
+      expect(harness.network.pending("/api/hosts/github.com/test/disabled-enabled")).toHaveLength(
+        0,
+      );
     });
 
     it("observer orders [enabled, disabled] with controlled network settlement", async () => {
@@ -275,7 +279,7 @@ describe("defineQuery & production defaults factory", () => {
         class: "live",
         account: "github",
         queryKey: ["harness", "enabled-disabled"] as const,
-        queryFn: () => api<{ message: string }>("/api/test/enabled-disabled"),
+        queryFn: () => api<{ message: string }>("/api/hosts/github.com/test/enabled-disabled"),
       });
 
       // Mount Observer 1: enabled
@@ -284,7 +288,7 @@ describe("defineQuery & production defaults factory", () => {
       });
       await harness.advance(0);
 
-      const pending = harness.network.pending("/api/test/enabled-disabled");
+      const pending = harness.network.pending("/api/hosts/github.com/test/enabled-disabled");
       expect(pending).toHaveLength(1);
 
       pending[0]!.resolve({ message: "enabled first" });
@@ -300,7 +304,9 @@ describe("defineQuery & production defaults factory", () => {
 
       // Observer 2 reads cached data immediately without new network requests
       expect(observer2.result.current.data).toEqual({ message: "enabled first" });
-      expect(harness.network.pending("/api/test/enabled-disabled")).toHaveLength(0);
+      expect(harness.network.pending("/api/hosts/github.com/test/enabled-disabled")).toHaveLength(
+        0,
+      );
 
       // Unmount Observer 1 (enabled). Observer 2 (disabled) remains.
       observer1.unmount();
@@ -309,7 +315,9 @@ describe("defineQuery & production defaults factory", () => {
       harness.setFocused(true);
       await harness.advance(100);
 
-      expect(harness.network.pending("/api/test/enabled-disabled")).toHaveLength(0);
+      expect(harness.network.pending("/api/hosts/github.com/test/enabled-disabled")).toHaveLength(
+        0,
+      );
     });
 
     it("positive control: refetch on focus for an on-demand query", async () => {
@@ -317,13 +325,13 @@ describe("defineQuery & production defaults factory", () => {
         class: "on-demand",
         account: "viewer",
         queryKey: ["harness", "on-demand-focus"] as const,
-        queryFn: () => api<{ count: number }>("/api/test/on-demand-focus"),
+        queryFn: () => api<{ count: number }>("/api/hosts/github.com/test/on-demand-focus"),
       });
 
       const observer = renderHook(() => useQuery(def), { wrapper: harness.wrapper });
       await harness.advance(0);
 
-      const req1 = harness.network.pending("/api/test/on-demand-focus");
+      const req1 = harness.network.pending("/api/hosts/github.com/test/on-demand-focus");
       expect(req1).toHaveLength(1);
       req1[0]!.resolve({ count: 1 });
       await harness.advance(0);
@@ -336,7 +344,7 @@ describe("defineQuery & production defaults factory", () => {
       harness.setFocused(true);
       await harness.advance(0);
 
-      const req2 = harness.network.pending("/api/test/on-demand-focus");
+      const req2 = harness.network.pending("/api/hosts/github.com/test/on-demand-focus");
       expect(req2).toHaveLength(1);
       req2[0]!.resolve({ count: 2 });
       await harness.advance(0);
@@ -349,13 +357,13 @@ describe("defineQuery & production defaults factory", () => {
         class: "snapshot",
         account: "local",
         queryKey: ["harness", "snapshot-no-focus"] as const,
-        queryFn: () => api<{ file: string }>("/api/test/snapshot-no-focus"),
+        queryFn: () => api<{ file: string }>("/api/hosts/github.com/test/snapshot-no-focus"),
       });
 
       const observer = renderHook(() => useQuery(def), { wrapper: harness.wrapper });
       await harness.advance(0);
 
-      const req1 = harness.network.pending("/api/test/snapshot-no-focus");
+      const req1 = harness.network.pending("/api/hosts/github.com/test/snapshot-no-focus");
       expect(req1).toHaveLength(1);
       req1[0]!.resolve({ file: "a.ts" });
       await harness.advance(0);
@@ -368,7 +376,9 @@ describe("defineQuery & production defaults factory", () => {
       harness.setFocused(true);
       await harness.advance(100);
 
-      expect(harness.network.pending("/api/test/snapshot-no-focus")).toHaveLength(0);
+      expect(harness.network.pending("/api/hosts/github.com/test/snapshot-no-focus")).toHaveLength(
+        0,
+      );
       expect(observer.result.current.data).toEqual({ file: "a.ts" });
     });
 
@@ -429,7 +439,7 @@ describe("defineQuery & production defaults factory", () => {
         queryKey: ["harness", "transient-retry"] as const,
         queryFn: () => {
           callCount++;
-          return api<{ status: string }>("/api/test/transient-retry");
+          return api<{ status: string }>("/api/hosts/github.com/test/transient-retry");
         },
       });
 
@@ -437,7 +447,7 @@ describe("defineQuery & production defaults factory", () => {
       await harness.advance(0);
 
       // Attempt 1: fail with 500 (transient error)
-      const p1 = harness.network.pending("/api/test/transient-retry");
+      const p1 = harness.network.pending("/api/hosts/github.com/test/transient-retry");
       expect(p1).toHaveLength(1);
       p1[0]!.resolve({ error: "server error" }, 500);
       await harness.advance(0);
@@ -446,12 +456,12 @@ describe("defineQuery & production defaults factory", () => {
       // Retry 1: delay is min(1000 * 2 ** 0, 30000) = 1000 ms
       // 1 ms before delay: no retry request
       await harness.advance(999);
-      expect(harness.network.pending("/api/test/transient-retry")).toHaveLength(0);
+      expect(harness.network.pending("/api/hosts/github.com/test/transient-retry")).toHaveLength(0);
       expect(callCount).toBe(1);
 
       // At 1000 ms: exactly one retry request
       await harness.advance(1);
-      const p2 = harness.network.pending("/api/test/transient-retry");
+      const p2 = harness.network.pending("/api/hosts/github.com/test/transient-retry");
       expect(p2).toHaveLength(1);
       p2[0]!.resolve({ error: "server error" }, 500);
       await harness.advance(0);
@@ -460,12 +470,12 @@ describe("defineQuery & production defaults factory", () => {
       // Retry 2: delay is min(1000 * 2 ** 1, 30000) = 2000 ms
       // 1 ms before delay: no retry request
       await harness.advance(1999);
-      expect(harness.network.pending("/api/test/transient-retry")).toHaveLength(0);
+      expect(harness.network.pending("/api/hosts/github.com/test/transient-retry")).toHaveLength(0);
       expect(callCount).toBe(2);
 
       // At 2000 ms: exactly one retry request
       await harness.advance(1);
-      const p3 = harness.network.pending("/api/test/transient-retry");
+      const p3 = harness.network.pending("/api/hosts/github.com/test/transient-retry");
       expect(p3).toHaveLength(1);
       p3[0]!.resolve({ error: "server error" }, 500);
       await harness.advance(0);
@@ -474,12 +484,12 @@ describe("defineQuery & production defaults factory", () => {
       // Retry 3: delay is min(1000 * 2 ** 2, 30000) = 4000 ms
       // 1 ms before delay: no retry request
       await harness.advance(3999);
-      expect(harness.network.pending("/api/test/transient-retry")).toHaveLength(0);
+      expect(harness.network.pending("/api/hosts/github.com/test/transient-retry")).toHaveLength(0);
       expect(callCount).toBe(3);
 
       // At 4000 ms: exactly one retry request
       await harness.advance(1);
-      const p4 = harness.network.pending("/api/test/transient-retry");
+      const p4 = harness.network.pending("/api/hosts/github.com/test/transient-retry");
       expect(p4).toHaveLength(1);
       p4[0]!.resolve({ error: "server error" }, 500);
       await harness.advance(0);
@@ -487,13 +497,13 @@ describe("defineQuery & production defaults factory", () => {
 
       // A settled error stays idle until a focus event requests recovery.
       await harness.advance(60_000);
-      expect(harness.network.pending("/api/test/transient-retry")).toHaveLength(0);
+      expect(harness.network.pending("/api/hosts/github.com/test/transient-retry")).toHaveLength(0);
       expect(callCount).toBe(4);
       expect(observer.result.current.error).toBeInstanceOf(ApiError);
       harness.setFocused(false);
       harness.setFocused(true);
       await harness.advance(1);
-      expect(harness.network.pending("/api/test/transient-retry")).toHaveLength(1);
+      expect(harness.network.pending("/api/hosts/github.com/test/transient-retry")).toHaveLength(1);
       expect(callCount).toBe(5);
     });
 
@@ -505,7 +515,7 @@ describe("defineQuery & production defaults factory", () => {
         queryKey: ["harness", "4xx-no-retry"] as const,
         queryFn: () => {
           callCount++;
-          return api<{ status: string }>("/api/test/4xx-no-retry");
+          return api<{ status: string }>("/api/hosts/github.com/test/4xx-no-retry");
         },
       });
 
@@ -513,14 +523,14 @@ describe("defineQuery & production defaults factory", () => {
       await harness.advance(0);
 
       // Attempt 1: fail with 404 (non-transient 4xx)
-      const p1 = harness.network.pending("/api/test/4xx-no-retry");
+      const p1 = harness.network.pending("/api/hosts/github.com/test/4xx-no-retry");
       expect(p1).toHaveLength(1);
       p1[0]!.resolve({ code: "not_found", message: "Not found" }, 404);
       await harness.advance(0);
 
       // Advance timers; 4xx must not retry
       await harness.advance(10000);
-      expect(harness.network.pending("/api/test/4xx-no-retry")).toHaveLength(0);
+      expect(harness.network.pending("/api/hosts/github.com/test/4xx-no-retry")).toHaveLength(0);
       expect(callCount).toBe(1);
       expect(observer.result.current.error).toBeInstanceOf(ApiError);
     });

@@ -63,6 +63,7 @@ import { queryClient } from "./queryClient.ts";
 import { closeTab, settleIdentityAnswer, showLanding, useUi } from "./store.ts";
 import { openComposer } from "./components/DiffPane.tsx";
 import { App } from "./App.tsx";
+import { heldRecents, listsFetch } from "./test/lists.ts";
 
 /** A second PR (with its own seeded session) for multi-tab scenarios. */
 const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
@@ -79,7 +80,7 @@ const renderApp = (
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(launchKey, launchAnswer(said));
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
   if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(mergeBox));
@@ -107,7 +108,7 @@ const renderAppNoSessions = (
   }),
 ): void => {
   client.setQueryData(launchKey, launchAnswer());
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   seedConnectivity(onlineConnectivity);
   for (const ref of [fixtureRef, otherRef]) {
     client.setQueryData(reviewKey(ref), emptyReview);
@@ -276,7 +277,7 @@ const renderAppColdCache = (): void => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(launchKey, launchAnswer());
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   seedConnectivity(onlineConnectivity);
   render(
     <QueryClientProvider client={client}>
@@ -294,29 +295,31 @@ describe("a restored tab never costs a PR-scoped request", () => {
     const requests: string[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string, options?: RequestInit) => {
-        requests.push(`${options?.method ?? "GET"} ${path}`);
-        if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
-        if (path.startsWith("/api/prs/identity")) {
-          return Promise.resolve(
-            new Response(JSON.stringify({ identities: {}, remote: { status: "ok" } })),
-          );
-        }
-        if (isHostsUrl(path)) {
-          return Promise.resolve(
-            new Response(JSON.stringify(hostsAnswer(readyHost(makeAuth(), onlineConnectivity)))),
-          );
-        }
-        if (path.endsWith("/session")) {
-          return Promise.resolve(
-            new Response(JSON.stringify(makeSession({ repo: "octo/widgets" }))),
-          );
-        }
-        if (path.endsWith("/checks")) {
-          return Promise.resolve(new Response(JSON.stringify(makeChecksPayload())));
-        }
-        return Promise.resolve(new Response("{}"));
-      }),
+      listsFetch(
+        vi.fn((path: string, options?: RequestInit) => {
+          requests.push(`${options?.method ?? "GET"} ${path}`);
+          if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
+          if (path.startsWith("/api/lists/identity")) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ identities: {}, remote: { status: "ok" } })),
+            );
+          }
+          if (isHostsUrl(path)) {
+            return Promise.resolve(
+              new Response(JSON.stringify(hostsAnswer(readyHost(makeAuth(), onlineConnectivity)))),
+            );
+          }
+          if (path.endsWith("/session")) {
+            return Promise.resolve(
+              new Response(JSON.stringify(makeSession({ repo: "octo/widgets" }))),
+            );
+          }
+          if (path.endsWith("/checks")) {
+            return Promise.resolve(new Response(JSON.stringify(makeChecksPayload())));
+          }
+          return Promise.resolve(new Response("{}"));
+        }),
+      ),
     );
     resetUi({
       pr: otherRef,
@@ -339,7 +342,7 @@ describe("a restored tab never costs a PR-scoped request", () => {
     expect(popup.textContent).toContain("Add widgets to the settings modal");
 
     await waitFor(() =>
-      expect(requests.some((line) => line.includes("/api/prs/identity"))).toBe(true),
+      expect(requests.some((line) => line.includes("/api/lists/identity"))).toBe(true),
     );
 
     // Hovering the INACTIVE tab via sessions menu must not change that (the tooltip design's own
@@ -359,21 +362,23 @@ describe("a restored tab never costs a PR-scoped request", () => {
     // …while the ACTIVE tab's own session is fetched exactly as before.
     expect(requests.filter((line) => line === "GET /api/pr/L3/session")).toHaveLength(1);
     // One identity call for the whole strip, not one per tab.
-    expect(requests.filter((line) => line.includes("/api/prs/identity"))).toHaveLength(1);
+    expect(requests.filter((line) => line.includes("/api/lists/identity"))).toHaveLength(1);
   });
 
   it("offline: the labels still read from the snapshots, the card says `as of …`, and nothing toasts", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string, options?: RequestInit) => {
-        if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
-        if (path.startsWith("/api/prs/identity")) {
-          return Promise.resolve(
-            new Response(JSON.stringify({ identities: {}, remote: { status: "offline" } })),
-          );
-        }
-        return Promise.resolve(offlineResponse());
-      }),
+      listsFetch(
+        vi.fn((path: string, options?: RequestInit) => {
+          if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
+          if (path.startsWith("/api/lists/identity")) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ identities: {}, remote: { status: "offline" } })),
+            );
+          }
+          return Promise.resolve(offlineResponse());
+        }),
+      ),
     );
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
     resetUi({
@@ -424,39 +429,41 @@ describe("a restored tab never costs a PR-scoped request", () => {
     const patches: Record<string, unknown>[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string, options?: RequestInit) => {
-        if (options?.method === "PUT") {
-          if (typeof options.body === "string") patches.push(asPatch(options.body));
+      listsFetch(
+        vi.fn((path: string, options?: RequestInit) => {
+          if (options?.method === "PUT") {
+            if (typeof options.body === "string") patches.push(asPatch(options.body));
+            return Promise.resolve(new Response("{}"));
+          }
+          if (path.startsWith("/api/lists/identity")) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  identities: {
+                    L1: identityFor("Add widgets to the settings modal"),
+                    L3: identityFor("Rework the gadget rail"),
+                  },
+                  remote: { status: "ok" },
+                }),
+              ),
+            );
+          }
+          if (isHostsUrl(path)) {
+            return Promise.resolve(
+              new Response(JSON.stringify(hostsAnswer(readyHost(makeAuth(), onlineConnectivity)))),
+            );
+          }
+          if (path.endsWith("/session")) {
+            return Promise.resolve(
+              new Response(JSON.stringify(makeSession({ repo: "octo/widgets" }))),
+            );
+          }
+          if (path.endsWith("/checks")) {
+            return Promise.resolve(new Response(JSON.stringify(makeChecksPayload())));
+          }
           return Promise.resolve(new Response("{}"));
-        }
-        if (path.startsWith("/api/prs/identity")) {
-          return Promise.resolve(
-            new Response(
-              JSON.stringify({
-                identities: {
-                  L1: identityFor("Add widgets to the settings modal"),
-                  L3: identityFor("Rework the gadget rail"),
-                },
-                remote: { status: "ok" },
-              }),
-            ),
-          );
-        }
-        if (isHostsUrl(path)) {
-          return Promise.resolve(
-            new Response(JSON.stringify(hostsAnswer(readyHost(makeAuth(), onlineConnectivity)))),
-          );
-        }
-        if (path.endsWith("/session")) {
-          return Promise.resolve(
-            new Response(JSON.stringify(makeSession({ repo: "octo/widgets" }))),
-          );
-        }
-        if (path.endsWith("/checks")) {
-          return Promise.resolve(new Response(JSON.stringify(makeChecksPayload())));
-        }
-        return Promise.resolve(new Response("{}"));
-      }),
+        }),
+      ),
     );
     try {
       // No `identities` at all — a strip restored from a pre-upgrade file.
@@ -1225,7 +1232,7 @@ const revOctoReply = (body: unknown, status = 200): Promise<Response> =>
 /** Boots the app on the shared client, as a launch with nothing cached would. */
 const launchOnSharedClient = (): void => {
   queryClient.setQueryData(launchKey, launchAnswer());
-  queryClient.setQueryData(recentPrsKey(), { prs: [] });
+  queryClient.setQueryData(recentPrsKey(), heldRecents());
   seedConnectivity(onlineConnectivity);
   render(
     <QueryClientProvider client={queryClient}>

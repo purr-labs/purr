@@ -12,14 +12,22 @@ import {
   marksQuery,
 } from "./queries.ts";
 import { useUi } from "./store.ts";
-import { api, send } from "./api.ts";
-import { getAccountRevision, onAccountRevisionChange } from "./lib/hostRevisions.ts";
-import { setAccountRevision, resetAccountRevisionForTests } from "./test/hosts.ts";
+import { send } from "./api.ts";
+import { onAccountRevisionChange } from "./lib/hostRevisions.ts";
+import {
+  setAccountRevision,
+  resetAccountRevisionForTests,
+  TEST_HOST,
+  accountRevision,
+} from "./test/hosts.ts";
 import { enqueue, resetReviewQueue } from "./lib/reviewQueue.ts";
-import { handleAccountRevisionChange } from "./queries.ts";
+import { browsePrsQuery, handleAccountRevisionChange } from "./queries.ts";
 import { startServer } from "../../src/server.ts";
 import * as store from "../../src/state.ts";
 import { fakeGitHub } from "../../test/helpers/fakeGitHub.ts";
+import { GitHubNetworkError } from "../../src/githubErrors.ts";
+import { moreBrowsePrs } from "./queries/browsePrs.ts";
+import type { BrowseParams } from "./queries/keys.ts";
 import { storageRoot } from "../../src/hostStorage.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -34,7 +42,7 @@ describe("queries account revision protocol", () => {
 
   let unsubAccount: (() => void) | undefined;
   beforeEach(() => {
-    unsubAccount = onAccountRevisionChange(() => handleAccountRevisionChange());
+    unsubAccount = onAccountRevisionChange(() => handleAccountRevisionChange(TEST_HOST));
   });
 
   afterEach(() => {
@@ -210,7 +218,7 @@ describe("queries account revision protocol", () => {
       // 1. Boot as A
       await queryClient.fetchQuery(launchQuery());
       const revA = gh.account.revision();
-      expect(getAccountRevision()).toBe(revA);
+      expect(accountRevision()).toBe(revA);
 
       // Seed real queries under A
       const pr = fixtureRef;
@@ -234,8 +242,14 @@ describe("queries account revision protocol", () => {
       );
 
       const observer = new QueryObserver(queryClient, {
-        queryKey: ["browse-prs"],
-        queryFn: () => api("/api/prs/browse"),
+        ...browsePrsQuery({
+          scope: "all",
+          filter: "involves",
+          state: "open",
+          sort: "updated-desc",
+          recentlyClosed: false,
+          unresolvedThreads: false,
+        }),
         // Past the server's 60s first-page browse cache: a shorter poll can be
         // answered from that cache without taking a lease, so it would not
         // reach the account at all.
@@ -249,10 +263,10 @@ describe("queries account revision protocol", () => {
         expect(observer.getCurrentResult().status).toBe("success");
       });
       const browseCallsBeforeSwitch = fetchCalls.filter((c) =>
-        c.url.includes("/api/prs/browse"),
+        c.url.includes("/api/lists/browse"),
       ).length;
       expect(browseCallsBeforeSwitch).toBe(1);
-      expect(getAccountRevision()).toBe(revA);
+      expect(accountRevision()).toBe(revA);
 
       // 2. Switch the server's fake account to B, advance clock past TTL (NO manual lease call!)
       // The user changes identity (purr told to use gh's account bob); a bare
@@ -263,9 +277,9 @@ describe("queries account revision protocol", () => {
       // 3. Advance fake timers so the poll fires on queryClient past browse cache TTL
       await vi.advanceTimersByTimeAsync(75_000);
 
-      // Assert a second /api/prs/browse request happened after the switch and discovered the new revision
+      // Assert a second /api/lists/browse request happened after the switch and discovered the new revision
       await vi.waitFor(() => {
-        const browseCalls = fetchCalls.filter((c) => c.url.includes("/api/prs/browse"));
+        const browseCalls = fetchCalls.filter((c) => c.url.includes("/api/lists/browse"));
         expect(browseCalls.length).toBeGreaterThan(browseCallsBeforeSwitch);
         expect(browseCalls.at(-1)?.status).toBe(200);
         expect(gh.account.revision()).not.toBe(revA);
@@ -276,7 +290,7 @@ describe("queries account revision protocol", () => {
 
       // Web reaches revision B by itself (no direct store write, no reload):
       await vi.waitFor(() => {
-        expect(getAccountRevision()).toBe(revB);
+        expect(accountRevision()).toBe(revB);
       });
 
       // Old review key's data is removed:
@@ -301,6 +315,68 @@ describe("queries account revision protocol", () => {
     } finally {
       observerUnsub?.();
       vi.useRealTimers();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("a first run whose account GitHub hasn't named yet shows its pull requests, and goes on in them", async () => {
+    environmentManager.setIsServer(() => false);
+    const gh = fakeGitHub(undefined, {
+      legacyAuto: true,
+      fingerprintKnown: false,
+      fetchViewer: () => Promise.reject(new GitHubNetworkError("network down")),
+    });
+    gh.respondAlways("search(query:", ({ body }) => {
+      const further = JSON.stringify(body).includes("PLACE");
+      return JSON.stringify({
+        data: {
+          search: {
+            issueCount: 60,
+            pageInfo: { hasNextPage: !further, endCursor: further ? null : "PLACE" },
+            nodes: [
+              {
+                __typename: "PullRequest",
+                number: further ? 2 : 1,
+                title: "A pull request",
+                repository: { nameWithOwner: "octo/widgets" },
+                updatedAt: "2026-08-30T00:00:00Z",
+                createdAt: "2026-08-30T00:00:00Z",
+                commits: { nodes: [] },
+              },
+            ],
+          },
+        },
+      });
+    });
+    const server = await startServer({
+      initial: null,
+      port: 0,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("no server address");
+    const origFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (path: string, init?: RequestInit) =>
+      origFetch(`http://127.0.0.1:${addr.port}${path}`, init),
+    );
+    try {
+      await queryClient.fetchQuery(launchQuery());
+      expect(gh.account.state().kind).toBe("unverified");
+      expect(gh.account.storedUserId()).toBeNull();
+      const params: BrowseParams = {
+        scope: "all",
+        filter: "involves",
+        state: "open",
+        sort: "updated-desc",
+        recentlyClosed: false,
+        unresolvedThreads: false,
+      };
+      const first = await queryClient.fetchQuery(browsePrsQuery(params));
+      expect(first.rows.map(({ number }) => number)).toEqual([1]);
+      const more = await moreBrowsePrs(params, first.next!);
+      expect(more.rows.map(({ number }) => number)).toEqual([2]);
+    } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });

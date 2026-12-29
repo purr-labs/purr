@@ -37,6 +37,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import { refFromLocator } from "./providers/github/prKeys.ts";
+import { prScopes } from "./scopes.ts";
 import { stateDir } from "./state.ts";
 import {
   fsImportEvidence,
@@ -429,16 +430,20 @@ export const save = (state: StoredUiState): void => {
 };
 
 /**
- * `session` with each saved tab's server (`PrRefPayload.host`), as its locator says it. A tab
- * whose locator names no GitHub PR is left as it is, for the client to judge.
+ * `session` with each saved tab's server and scopes (`PrRefPayload`), as its locator says them: a
+ * tab saved by an older purr has none, and the finder's chip filters the tabs from the first
+ * paint. `only` is the only server purr has, if it has one. A tab whose locator names no GitHub
+ * PR is left as it is, for the client to judge.
  */
-const withTabHosts = (session: UiBucket): UiBucket => {
+const withTabHosts = (session: UiBucket, only: string | undefined): UiBucket => {
   const { tabs } = session;
   if (!Array.isArray(tabs)) return session;
   const named = tabs.map((tab: unknown): unknown => {
     const located =
       isRecord(tab) && typeof tab.locator === "string" ? refFromLocator(tab.locator) : null;
-    return isRecord(tab) && located !== null ? { ...tab, host: located.host } : tab;
+    if (!isRecord(tab) || located === null) return tab;
+    const { host, ref } = located;
+    return { ...tab, host, scopes: prScopes(host, ref, { several: host !== only }) };
   });
   return { ...session, tabs: named };
 };
@@ -447,12 +452,16 @@ const withTabHosts = (session: UiBucket): UiBucket => {
  * The API view: the shared buckets plus THIS instance's session, without the
  * server's own bookkeeping. The client never names the instance — that would put
  * a machine-local path on the wire for it to echo back — so the resolution
- * happens here. The saved tabs' servers are the view's alone: nothing saved changes.
+ * happens here. What is added to the saved tabs is the view's alone: nothing saved changes.
  */
-export const buckets = (state: StoredUiState, instance: string): UiStateBuckets => ({
+export const buckets = (
+  state: StoredUiState,
+  instance: string,
+  only: string | undefined,
+): UiStateBuckets => ({
   global: state.global,
   prs: state.prs,
-  session: withTabHosts(state.sessions[instance] ?? {}),
+  session: withTabHosts(state.sessions[instance] ?? {}, only),
 });
 
 const byteLength = (value: unknown): number => {

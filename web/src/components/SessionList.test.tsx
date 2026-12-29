@@ -13,6 +13,7 @@ import { useUi } from "../store.ts";
 import { SessionList } from "./SessionList.tsx";
 import { SessionsMenu } from "./SessionsMenu.tsx";
 import { seedAuth } from "../test/hosts.ts";
+import { heldActivity } from "../test/lists.ts";
 
 // SessionList observes group status through the rendering QueryClient.
 const render = (ui: ReactElement) =>
@@ -772,14 +773,17 @@ describe("SessionList", () => {
       seedAuth(makeAuth({ you: ["octocat", "hubot"] }));
       // The strip's login is octocat's; hubot is another of your identities.
       queryClient.setQueryData(sessionKey(prA), makeSession({ viewerLogin: "octocat" }));
-      queryClient.setQueryData(activityKey([prA, prB]), {
-        L42: {
-          updatedAt: "2026-09-01T00:00:00Z",
-          headOid: "a",
-          checksOverall: "none",
-          events: [{ type: "review_requested", at: "2026-09-02T00:00:00Z", login: "HUBOT" }],
-        },
-      });
+      queryClient.setQueryData(
+        activityKey([prA, prB]),
+        heldActivity({
+          L42: {
+            updatedAt: "2026-09-01T00:00:00Z",
+            headOid: "a",
+            checksOverall: "none",
+            events: [{ type: "review_requested", at: "2026-09-02T00:00:00Z", login: "HUBOT" }],
+          },
+        }),
+      );
       const { container } = render(<SessionList />);
       const row = screen
         .getByRole("button", { name: /^octo\/widgets#42/ })

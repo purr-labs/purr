@@ -1,6 +1,6 @@
 // The PR dashboard's involvement buttons (design §3.2) — the
 // single-select filter group that (along with scope, state and sort field)
-// is the only thing that changes the `/api/prs/browse` fetch.
+// is the only thing that changes the list the dashboard asks for.
 
 import type { PrInvolvement } from "@purr/api-types";
 

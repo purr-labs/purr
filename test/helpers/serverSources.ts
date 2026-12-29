@@ -56,15 +56,16 @@ export const SHARED_SOURCES: readonly string[] = [
 
 /**
  * The files of `src/` cut out of `server.ts` that serve no route of their own: the table the
- * change routes are found in, that of one host's own routes, what a failed request is answered
- * with, and how a session's scopes are read again once its clone is whole. Code moved here is
- * scanned as it was before.
+ * change routes are found in, that of one host's own routes, the paths no longer served, what
+ * a failed request is answered with, and how a session's scopes are read again once its clone is
+ * whole. Code moved here is scanned as it was before.
  */
 export const SPLIT_SOURCES: readonly string[] = [
   "changeRoutes.ts",
   "errorAnswers.ts",
   "hostRouteTable.ts",
   "reconcileScopes.ts",
+  "retiredRoutes.ts",
 ];
 
 /** Each file the server is written in, `server.ts` first and the engine next, with its text. */

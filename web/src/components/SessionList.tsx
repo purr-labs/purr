@@ -1,6 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { ArchiveX, ArrowUpDown, ChevronDown, Layers } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
 import { css } from "styled-system/css";
 import { Box, HStack, Menu, Spacer } from "@/ui";
 
@@ -8,7 +7,7 @@ import { openPr } from "../actions.ts";
 import { unseenSessionCount } from "../lib/sessionRow.ts";
 import { groupTabs } from "../lib/tabGroups.ts";
 import { useRangeSelection } from "../lib/useRangeSelection.ts";
-import { activityQuery } from "../queries/activity.ts";
+import { useHeldActivity } from "../queries/activity.ts";
 import {
   addTabsToGroup,
   autoGroupNow,
@@ -102,8 +101,7 @@ export const SessionList = (): ReactNode => {
   const tabGroups = useUi((state) => state.tabGroups);
   const collapsedStackKeys = useUi((state) => state.collapsedStackKeys);
   const lastSeen = useUi((state) => state.lastSeen);
-  const activityQueryOpts = useMemo(() => ({ ...activityQuery(tabs), enabled: false }), [tabs]);
-  const activity = useQuery(activityQueryOpts).data;
+  const activity = useHeldActivity(tabs);
 
   const [groupingOpen, setGroupingOpen] = useState(false);
 

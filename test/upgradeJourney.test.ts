@@ -31,7 +31,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { prApiPath } from "@purr/api-types";
+import { prApiPath, type AuthPayload } from "@purr/api-types";
 
 import type { Viewer } from "../src/account/account.ts";
 import {
@@ -57,8 +57,6 @@ import {
   unreachableFor,
 } from "./helpers/installGitHub.ts";
 import {
-  type AuthPayload,
-  authWhen,
   call,
   GHE_OCTOCAT,
   GHE_PR,
@@ -81,7 +79,14 @@ import {
 } from "./helpers/installRecordings.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
-import { keyed, located } from "./helpers/wireKeys.ts";
+import { keyed, located, scopesOf } from "./helpers/wireKeys.ts";
+import {
+  activityOf,
+  authOf,
+  browseOf,
+  connectivityOf,
+  identitiesOf,
+} from "./helpers/serverReads.ts";
 
 type Pr = { owner: string; repo: string; number: number };
 
@@ -95,8 +100,12 @@ const tabOf = (pr: Pr, host = HOST) => {
   const { locator, repoPath, repoName, repoOwner, number } = located(pr, host);
   return { locator, repoPath, repoName, repoOwner, number };
 };
-/** The same tab as it is served: with its server beside what is stored. */
-const servedTab = (pr: Pr, host = HOST) => ({ ...tabOf(pr, host), host });
+/** The same tab as it is served: with its server and scopes beside what is stored. */
+const servedTab = (pr: Pr, host = HOST) => ({
+  ...tabOf(pr, host),
+  host,
+  scopes: scopesOf(pr.owner, pr.repo, host),
+});
 /** `userId`'s identity key as an answer names it. */
 const keyOf = (userId: string, host = HOST): string => keyed({ userId }, host).identityKey;
 /** `userId`'s identity key as a request names it. */
@@ -246,9 +255,9 @@ const reachable = async (server: InstallServer, j: Journey): Promise<void> => {
   assertStayedOffline(j);
   originsReachable(j);
   await register(server, multiIdentityGitHub(j.repo, VIEWERS, { seeded: false }));
-  await call(server, "GET", "/api/prs/browse");
+  await browseOf(server.base);
   await eventually(
-    async () => (await call<{ online: boolean }>(server, "GET", "/api/connectivity")).online,
+    async () => (await connectivityOf(server.base)).online,
     "the server to be online",
   );
 };
@@ -286,7 +295,25 @@ const eventually = async (check: () => boolean | Promise<boolean>, what: string)
   assert.fail(`timed out waiting for ${what}`);
 };
 
+/** This build's accounts once they are `ok`: it verifies its token at boot. */
+const authWhen = async (
+  server: InstallServer,
+  ok: (auth: AuthPayload) => boolean,
+  host?: string,
+): Promise<AuthPayload> => {
+  let last = await authOf(server.base, host);
+  await eventually(
+    async () => ok((last = await authOf(server.base, host))),
+    "the account to settle",
+  );
+  return last;
+};
+
 const bodyOf = (body: unknown): string => JSON.stringify(body);
+
+/** The accounts as they were stored: a revision is this run's own. */
+const storedIn = ({ identities }: AuthPayload) =>
+  identities.map((identity) => ({ ...identity, revision: undefined }));
 
 const accountHeaders = (auth: AuthPayload): Record<string, string> => ({
   "X-Purr-Account": auth.revision,
@@ -475,7 +502,7 @@ const addCommentSwitchRemove = async (
   auth = await call<AuthPayload>(
     server,
     "POST",
-    "/api/auth/token",
+    "/api/hosts/github.com/auth/token",
     { token: `token_${added.login}` },
     accountHeaders(auth),
   );
@@ -489,7 +516,7 @@ const addCommentSwitchRemove = async (
   auth = await call<AuthPayload>(
     server,
     "POST",
-    "/api/auth/identities/activate",
+    "/api/hosts/github.com/auth/identities/activate",
     { identityKey: askAs(OCTOCAT.id) },
     accountHeaders(auth),
   );
@@ -541,12 +568,12 @@ const addCommentSwitchRemove = async (
   auth = await call<AuthPayload>(
     server,
     "POST",
-    "/api/auth/identities/remove",
+    "/api/hosts/github.com/auth/identities/remove",
     { identityKey: askAs(added.id) },
     accountHeaders(auth),
   );
   assert.deepEqual(
-    auth.identities?.map((i) => i.login).toSorted(),
+    auth.identities.map((i) => i.login).toSorted(),
     opts.before.logins,
     "the account is gone",
   );
@@ -585,7 +612,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
   let auth = await authWhen(server, (a) => a.state === "signed-in");
   assert.equal(auth.login, "octocat");
   assert.deepEqual(
-    auth.identities?.map((i) => [i.login, i.source]),
+    auth.identities.map((i) => [i.login, i.source]),
     [["octocat", "gh"]],
     "the legacy auto install became one gh identity",
   );
@@ -618,7 +645,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
   auth = await call<AuthPayload>(
     server,
     "POST",
-    "/api/auth/confirm",
+    "/api/hosts/github.com/auth/confirm",
     { identityKey: askAs(OCTOCAT.id) },
     accountHeaders(auth),
   );
@@ -652,7 +679,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
   );
   checkMigrated("F0", {
     uiState: ui,
-    identities: auth.identities,
+    identities: storedIn(auth),
     acting: { [P1]: actingView(await actingNow(server, PR1)) },
     session: { [P1]: tokenized(j, session) },
   });
@@ -676,7 +703,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
   server = await launch(j);
   auth = await authWhen(server, (a) => a.state === "signed-in");
   assert.deepEqual(
-    auth.identities?.map((i) => [i.login, i.source]),
+    auth.identities.map((i) => [i.login, i.source]),
     [["octocat", "gh"]],
   );
   const after = await call<UiState>(server, "GET", "/api/ui-state");
@@ -818,7 +845,7 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
   let auth = await authWhen(server, (a) => a.state === "signed-in");
   assert.equal(auth.login, "octocat");
   assert.deepEqual(
-    auth.identities?.map((i) => [i.login, i.source]),
+    auth.identities.map((i) => [i.login, i.source]),
     [
       ["octocat", "gh"],
       ["hubot", "token"],
@@ -875,7 +902,7 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
   assert.equal(acting1.identityKey, keyOf(OCTOCAT.id));
   checkMigrated("F1", {
     uiState: ui,
-    identities: auth.identities,
+    identities: storedIn(auth),
     acting: { [P1]: actingView(acting1), [P2]: actingView(acting2) },
     session: { [P1]: tokenized(j, session) },
   });
@@ -897,7 +924,7 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
   server = await launch(j);
   auth = await authWhen(server, (a) => a.state === "signed-in");
   assert.deepEqual(
-    auth.identities?.map((i) => i.login),
+    auth.identities.map((i) => i.login),
     ["octocat", "hubot"],
   );
   const after = await call<UiState>(server, "GET", "/api/ui-state");
@@ -923,7 +950,7 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
     config: ghWorld(GHE_HOST, [GHE_OCTOCAT], "octocat"),
   });
   t.after(() => cli.stop());
-  const cliAuth = await authWhen(cli, (a) => a.state === "signed-in");
+  const cliAuth = await authWhen(cli, (a) => a.state === "signed-in", GHE_HOST);
   assert.equal(cliAuth.login, "octocat");
   const cliUi = await call<UiState>(cli, "GET", "/api/ui-state");
   assert.deepEqual(cliUi.session.tabs, [servedTab(GHE_PR, GHE_HOST)]);
@@ -953,7 +980,7 @@ void test("an install with locators and identity keys upgrades (F2)", async (t) 
   t.after(() => server.stop());
   let auth = await authWhen(server, (a) => a.state === "signed-in");
   assert.deepEqual(
-    auth.identities?.map((i) => [i.login, i.source]),
+    auth.identities.map((i) => [i.login, i.source]),
     [
       ["octocat", "gh"],
       ["hubot", "token"],
@@ -992,7 +1019,7 @@ void test("an install with locators and identity keys upgrades (F2)", async (t) 
   assert.equal(acting1.identityKey, keyOf(OCTOCAT.id));
   checkMigrated("F2", {
     uiState: ui,
-    identities: auth.identities,
+    identities: storedIn(auth),
     acting: { [P1]: actingView(acting1), [P2]: actingView(acting2) },
     session: { [P1]: tokenized(j, session) },
   });
@@ -1002,7 +1029,7 @@ void test("an install with locators and identity keys upgrades (F2)", async (t) 
   server = await launch(j);
   auth = await authWhen(server, (a) => a.state === "signed-in");
   assert.deepEqual(
-    auth.identities?.map((i) => i.login),
+    auth.identities.map((i) => i.login),
     ["octocat", "hubot"],
   );
   const after = await call<UiState>(server, "GET", "/api/ui-state");
@@ -1073,19 +1100,10 @@ const assertLocalKept = async (server: InstallServer): Promise<void> => {
   const session = await call<{ ref: { locator: string } }>(server, "GET", `${LOCAL_ROUTE}/session`);
   assert.equal(session.ref.locator, LOCAL);
   // The strip's batches answer the local change from its own provider, beside GitHub's PRs.
-  const prs = [P1, P2, LOCAL].map(encodeURIComponent).join(",");
-  const activity = await call<Record<string, { ref?: { needsAccount?: boolean } }>>(
-    server,
-    "GET",
-    `/api/activity?prs=${prs}`,
-  );
+  const activity = await activityOf(server.base, [P1, P2, LOCAL]);
   assert.equal(activity[LOCAL]?.ref?.needsAccount, false);
-  const identity = await call<{ identities: Record<string, { ref?: { needsAccount?: boolean } }> }>(
-    server,
-    "GET",
-    `/api/prs/identity?prs=${prs}`,
-  );
-  assert.equal(identity.identities[LOCAL]?.ref?.needsAccount, false);
+  const { titles } = await identitiesOf(server.base, [P1, P2, LOCAL]);
+  assert.equal(titles[LOCAL]?.ref?.needsAccount, false);
   assert.deepEqual(await githubAskedOfLocal(server), [], "GitHub never hears of the local change");
 };
 
@@ -1124,7 +1142,7 @@ void test("a local change beside the upgraded install's PRs restores signed out 
   auth = await call<AuthPayload>(
     server,
     "POST",
-    "/api/auth/token",
+    "/api/hosts/github.com/auth/token",
     { token: `token_${HUBOT.login}` },
     accountHeaders(auth),
   );
@@ -1133,7 +1151,7 @@ void test("a local change beside the upgraded install's PRs restores signed out 
   auth = await call<AuthPayload>(
     server,
     "POST",
-    "/api/auth/token",
+    "/api/hosts/github.com/auth/token",
     { token: `token_${MONALISA.login}` },
     accountHeaders(auth),
   );
@@ -1141,7 +1159,7 @@ void test("a local change beside the upgraded install's PRs restores signed out 
   auth = await call<AuthPayload>(
     server,
     "POST",
-    "/api/auth/identities/activate",
+    "/api/hosts/github.com/auth/identities/activate",
     { identityKey: keyOf(HUBOT.id) },
     accountHeaders(auth),
   );

@@ -11,6 +11,7 @@ import type { ReactElement, ReactNode } from "react";
 import type { PrRefPayload } from "@purr/api-types";
 
 import { makeSession, resetUi, seedSession } from "./test/fixtures.tsx";
+import { listsFetch } from "./test/lists.ts";
 import { useActivity, useStatus } from "./queries.ts";
 import { queryClient as appClient } from "./queryClient.ts";
 
@@ -32,14 +33,14 @@ const refocus = (): void => {
 };
 
 describe("focus refetch", () => {
-  let fetchMock: ReturnType<typeof vi.fn>;
+  let fetchMock: ReturnType<typeof vi.fn<() => Promise<Response>>>;
   let wrapper: (props: { children: ReactNode }) => ReactElement;
   let client: QueryClient;
 
   beforeEach(() => {
     resetUi({ pr: prA, tabs: [prA] });
     fetchMock = vi.fn(() => Promise.resolve(new Response("{}")));
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", listsFetch(fetchMock));
     // The app's own defaults: the bug was a query inheriting them.
     client = new QueryClient({ defaultOptions: appClient.getDefaultOptions() });
     // The session the status poll follows: one the server polls.
@@ -74,9 +75,9 @@ describe("focus refetch", () => {
   it("useActivity re-asks when the window regains focus", async () => {
     const { result } = renderHook(() => useActivity([prA]), { wrapper });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(requests(fetchMock, "/api/activity")).toBe(1);
+    expect(requests(fetchMock, "/api/lists/activity")).toBe(1);
 
     refocus();
-    await waitFor(() => expect(requests(fetchMock, "/api/activity")).toBe(2));
+    await waitFor(() => expect(requests(fetchMock, "/api/lists/activity")).toBe(2));
   });
 });

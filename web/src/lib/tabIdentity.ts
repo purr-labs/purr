@@ -5,7 +5,7 @@
 // ALREADY has (a landed session, an activity poll, a dashboard row, a finder
 // hit) into the one `PrIdentity` shape the store persists and the tab card and
 // label read. The only source that costs anything is the server's own batched
-// `GET /api/prs/identity`, and even that is one call for the whole strip.
+// `POST /api/lists/identity`, and even that is one call for the whole strip.
 //
 // The one rule everything here exists to enforce: NEWER WINS, per field. Three
 // sources report the same PR at different times, in any order — an activity
@@ -221,7 +221,7 @@ export const identityFromActivity = (
 };
 
 /**
- * One dashboard row (`GET /api/prs/browse`) — free, because the dashboard
+ * One dashboard row (`POST /api/lists/browse`) — free, because the dashboard
  * fetched the page anyway. `branch` is the head ref; an empty `baseRefName`
  * (GitHub didn't answer one) is dropped rather than rendered as `→ `, and a row
  * with no title at all is no identity: `title` is the one field the record is

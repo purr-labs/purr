@@ -200,7 +200,7 @@ void test("a repo read with no session reads a symlinked cache slot at its canon
   symlinkSync(real, slot);
   const launches = recordGitLaunches(t);
   const response = await fetch(
-    `${base}/api/repos/${fixture.owner}/${fixture.repo}/blob?path=f.txt&rev=${fixture.mainTip}`,
+    `${base}/api/hosts/github.com/repos/${fixture.owner}/${fixture.repo}/blob?path=f.txt&rev=${fixture.mainTip}`,
   );
   assert.equal(response.status, 200, await response.text());
   assertGitFollowsCanonical(launches, slot, real);

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
+import type { ListHost } from "@purr/api-types";
 
 import { browseRefetchInterval, useVisibleAndFocused } from "./useBrowseRefresh.ts";
 
@@ -68,6 +69,20 @@ describe("useVisibleAndFocused", () => {
 });
 
 describe("browseRefetchInterval", () => {
+  it("asks again when a server that gave nothing says to, whatever became of the others", () => {
+    const hosts: ListHost[] = [
+      { host: "a", status: "ok", remote: { status: "ok" } },
+      { host: "b", status: "loading", retryAfterMs: 2_000 },
+      { host: "c", status: "failed", retryAfterMs: 30_000 },
+    ];
+    expect(browseRefetchInterval(true, "ok", 4000, undefined, hosts)).toBe(2_000);
+    expect(browseRefetchInterval(true, "offline", null, undefined, hosts)).toBe(2_000);
+    expect(browseRefetchInterval(false, "ok", 4000, undefined, hosts)).toBe(false);
+    const late = [{ identityKey: "x", status: "loading" as const, retryAfterMs: 1_000 }];
+    expect(browseRefetchInterval(true, "ok", 4000, late, hosts)).toBe(1_000);
+    expect(browseRefetchInterval(true, "ok", 4000, undefined, hosts.slice(0, 1))).toBe(60_000);
+  });
+
   it("is false when not visible/focused, regardless of remote status or budget", () => {
     expect(browseRefetchInterval(false, "ok", 4000)).toBe(false);
     expect(browseRefetchInterval(false, undefined, undefined)).toBe(false);

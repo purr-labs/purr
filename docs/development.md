@@ -192,8 +192,9 @@ a draft by hand.
 | `src/generated.ts`                        | generated-file detection for the churn breakdown                                                              |
 | `src/checks.ts`                           | CI-checks rollup for the header and the commit rail                                                           |
 | `src/reviewState.ts`                      | derived review state (who approved / requested changes / is awaited), lifecycle                               |
+| `src/scopes.ts`                           | the finder's scopes, each naming its server: spelling, reading, labels, and what a list request may ask for   |
 | `src/search.ts`, `src/browse.ts`          | the PR finder's scope-aware searcher and the dashboard's data source (one GraphQL call each)                  |
-| `src/prIdentity.ts`                       | the tab strip's boot batch behind `GET /api/prs/identity` — one budgeted call for every open tab              |
+| `src/prIdentity.ts`                       | the tab strip's boot batch behind `POST /api/lists/identity` — one budgeted call for every open tab           |
 | `src/ghBudget.ts`                         | the shared rate-budget meter both of those spend against                                                      |
 | `src/attachments.ts`                      | comment image uploads (decoded-size cap, name sanitizing)                                                     |
 | `src/mentions.ts`                         | @-mention candidate merge/cache behind `GET .../mentionable`                                                  |

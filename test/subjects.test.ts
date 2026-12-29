@@ -11,6 +11,7 @@ import type { LocalProviderRegistration } from "../src/providers/dispatch.ts";
 import { fileIdentityReach, IDENTITY_REACH_FILE } from "../src/reach.ts";
 import { hubot, startWith } from "./helpers/multiAccountServer.ts";
 import { LOCAL_TEST_COLUMN, TEST_PROVIDER } from "./helpers/localProvider.ts";
+import { authOf } from "./helpers/serverReads.ts";
 
 const LOCAL_LOCATOR = `${TEST_PROVIDER}:local:sandbox#1`;
 
@@ -84,7 +85,7 @@ void test("two GitHub identities, a requested team and a local row sharing a log
     now,
   );
 
-  const auth = await getJson<AuthPayload>(`${origin}/api/auth`);
+  const auth = await authOf(origin);
   assert.deepEqual(auth.subjects, {
     github: ["octocat", "hubot", "team:acme/backend"],
     [TEST_PROVIDER]: ["octocat"],
@@ -113,7 +114,7 @@ void test("a tab acting as one identity still counts a reviewer request for the 
   assert.equal((await fetch(`${s.pr}/session`)).status, 200);
   const acting = await getJson<{ login: string }>(`${s.pr}/acting`);
   assert.equal(acting.login, "octocat", "the tab acts as octocat");
-  const auth = await getJson<AuthPayload>(`${origin}/api/auth`);
+  const auth = await authOf(origin);
   const github = await resolveRef(origin, "octo/smoke#1");
   assert.ok(isYou(auth, github, "hubot"), "hubot's review request is yours in octocat's tab");
 });
@@ -121,7 +122,7 @@ void test("a tab acting as one identity still counts a reviewer request for the 
 void test("a local provider declaring no viewer has no subjects; one identity keeps its login", async (t) => {
   const s = await start(t, "purr-subjects-none-", []);
   const origin = new URL(s.pr).origin;
-  const auth = await getJson<AuthPayload>(`${origin}/api/auth`);
+  const auth = await authOf(origin);
   assert.ok(!("you" in auth), "one identity stored: no you set");
   assert.deepEqual(auth.subjects, { github: ["octocat"], [TEST_PROVIDER]: [] });
   const local = await resolveRef(origin, LOCAL_LOCATOR);

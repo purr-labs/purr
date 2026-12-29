@@ -808,7 +808,7 @@ export const createChangeSymbols = ({
   };
 
   /**
-   * GET /api/repos/:owner/:repo/definition: a definition lookup at any
+   * GET /api/hosts/:host/repos/:owner/:repo/definition: a definition lookup at any
    * revision of the clone, outside a PR. `diffOid` (with `parent`, as the
    * commit routes take it) ranks candidates against that commit's diff.
    */

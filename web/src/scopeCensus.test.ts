@@ -58,7 +58,7 @@ const RULES: Readonly<Record<string, Rule>> = {
     },
   },
   "a route that names no server": {
-    pattern: /\/api\/(?:repos|user|auth|boot)\b/,
+    pattern: /\/api\/(?:repos|user|auth|boot|activity|prs\/(?:browse|identity|recent|search))\b/,
     allowed: {},
   },
   "the legacy asset proxy": {
@@ -87,15 +87,12 @@ const RULES: Readonly<Record<string, Rule>> = {
     pattern: /kind: "global"/,
     allowed: {
       "lib/prRef.ts": "GLOBAL_READ_SCOPE's and hostReadScope's definitions",
-      "lib/finderScope.ts": "the finder's own scope type, not a read scope",
-      "lib/fuzzy.ts": "the finder's own scope type, not a read scope",
     },
   },
   "the account-free image judge": {
     pattern: /\/api\/asset-urls\b|\bGLOBAL_ASSET_URLS_ROUTE\b/,
     allowed: {
       "queries/assetUrls.ts": "globalAssetUrlsQuery, the judge for no change",
-      "api.ts": "names no account on it",
     },
   },
   "a raw image route": {

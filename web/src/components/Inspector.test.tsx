@@ -32,6 +32,7 @@ import { setInspectorTab, useUi } from "../store.ts";
 import { Inspector } from "./Inspector.tsx";
 import { App } from "../App.tsx";
 import { seedAuth, launchAnswer, opens } from "../test/hosts.ts";
+import { heldRecents } from "../test/lists.ts";
 
 describe("Inspector", () => {
   beforeEach(() => {
@@ -175,7 +176,7 @@ const renderAppInstance = (review: ReviewPayload = emptyReview) => {
     launchKey,
     launchAnswer({ historyPolicy: "eager" as const, launch: opens(fixtureRef) }),
   );
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
   queryClient.setQueryData(reviewKey(fixtureRef), review);

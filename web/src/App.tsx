@@ -1523,7 +1523,7 @@ export const App = (): ReactNode => (
 
 const AppView = (): ReactNode => {
   useEffect(() => {
-    const offAccount = onAccountRevisionChange((host) => handleAccountRevisionChange(host));
+    const offAccount = onAccountRevisionChange(handleAccountRevisionChange);
     const offTabClose = onTabClose((closedPr) => closeTabCache(prKey(closedPr)));
     return () => {
       offAccount();

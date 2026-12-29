@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { prApiPath, type AuthPayload, type BootPayload } from "@purr/api-types";
+import { prApiPath, type AuthPayload } from "@purr/api-types";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { startServer } from "../src/server.ts";
@@ -9,6 +9,7 @@ import { createDisposerScope } from "../src/cache.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { startPrServer, initRepo, commitFile } from "./helpers/prServer.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
+import { authIn, authOf, browseOf, launchOf, openedBy } from "./helpers/serverReads.ts";
 
 /** An identity's key on github.com, as the wire names it. */
 const key = (userId: string): string => `github:github.com:${userId}`;
@@ -35,22 +36,17 @@ void test("server sets X-Purr-Account on a GET", async (t) => {
   const { server, base } = await startTestServer(gh);
   t.after(() => void server.close());
 
-  const res = await fetch(`${base}/api/boot`);
+  const res = await fetch(`${base}/api/hosts/github.com/auth/gh-accounts`);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("x-purr-account"), gh.account.revision());
 });
 
-void test("GET /api/auth returns account revision and status payload", async (t) => {
+void test("GET /api/hosts/<host> returns account revision and status payload", async (t) => {
   const gh = fakeGitHub(t);
   const { server, base } = await startTestServer(gh);
   t.after(() => void server.close());
 
-  const res = await fetch(`${base}/api/auth`);
-  assert.equal(res.status, 200);
-  assert.equal(res.headers.get("x-purr-account"), gh.account.revision());
-
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const body = (await res.json()) as Record<string, unknown>;
+  const body = await authOf(base);
   assert.equal(body.revision, gh.account.revision());
   assert.equal(body.state, "signed-in");
   assert.equal(body.reason, null);
@@ -60,7 +56,7 @@ void test("GET /api/auth returns account revision and status payload", async (t)
   assert.equal(body.credentialStorage, null);
 });
 
-void test("a switch discovered during boot's awaits yields body revision === header revision", async (t) => {
+void test("a switch discovered while a list is read: the list is stamped as what it was read as, the accounts say the new one", async (t) => {
   const gh = fakeGitHub(t);
   const revA = gh.account.revision();
 
@@ -74,18 +70,15 @@ void test("a switch discovered during boot's awaits yields body revision === hea
   const { server, base } = await startTestServer(gh);
   t.after(() => void server.close());
 
-  const res = await fetch(`${base}/api/boot`);
-  assert.equal(res.status, 200);
-
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const body = (await res.json()) as Record<string, unknown>;
-  const headerRev = res.headers.get("x-purr-account");
+  const { stamps } = await browseOf(base);
+  assert.deepEqual(
+    stamps.map(({ revision }) => revision),
+    [revA],
+  );
   const revB = gh.account.revision();
-
-  assert.notEqual(revB, revA);
-  assert.equal(body.revision, revB);
-  assert.equal(headerRev, revB);
-  assert.equal(body.revision, headerRev);
+  assert.notEqual(revA, revB);
+  const { revision, login } = await authOf(base);
+  assert.deepEqual({ revision, login }, { revision: revB, login: "user2" });
 });
 
 void test("stale header on a Set-gated route (POST .../review/comments) answers 409 account-changed", async (t) => {
@@ -217,15 +210,11 @@ void test("viewerLogin: an ok answer under account A is not served under B", asy
   const { server, base } = await startTestServer(gh);
   t.after(() => void server.close());
 
-  const res1 = await fetch(`${base}/api/boot`);
-  const body1 = await json<{ viewer?: string | null }>(res1);
-  assert.equal(body1.viewer, "user-1");
+  await browseOf(base);
   assert.equal(viewerCalls, 1);
 
   // Cached under same account
-  const resCached = await fetch(`${base}/api/boot`);
-  const bodyCached = await json<{ viewer?: string | null }>(resCached);
-  assert.equal(bodyCached.viewer, "user-1");
+  await browseOf(base);
   assert.equal(viewerCalls, 1);
 
   // Switch to Bob
@@ -233,10 +222,8 @@ void test("viewerLogin: an ok answer under account A is not served under B", asy
   gh.account.advance(60_000);
   await gh.account.lease();
 
-  const res2 = await fetch(`${base}/api/boot`);
-  const body2 = await json<{ viewer?: string | null }>(res2);
-  assert.equal(body2.viewer, "user-2", "must re-fetch viewer login after account change");
-  assert.equal(viewerCalls, 2);
+  await browseOf(base);
+  assert.equal(viewerCalls, 2, "must re-fetch viewer login after account change");
 });
 
 void test("viewerLogin: a signed-out answer is not served after sign-in", async (t) => {
@@ -254,15 +241,12 @@ void test("viewerLogin: a signed-out answer is not served after sign-in", async 
   t.after(() => void server.close());
 
   await gh.account.signOut();
-  const res1 = await fetch(`${base}/api/boot`);
-  const body1 = await json<{ viewer?: string | null }>(res1);
-  assert.equal(body1.viewer, null);
+  await browseOf(base);
+  assert.equal(viewerCalls, 0);
 
   await gh.account.useGh(null);
-  const res2 = await fetch(`${base}/api/boot`);
-  const body2 = await json<{ viewer?: string | null }>(res2);
-  assert.equal(body2.viewer, "octocat", "signed-out null must not be served after sign-in");
-  assert.equal(viewerCalls, 1);
+  await browseOf(base);
+  assert.equal(viewerCalls, 1, "signed-out null must not be served after sign-in");
 });
 
 void test("viewerLogin: a same-user rotation keeps the cached failure (spec §6: a rotation keeps caches)", async (t) => {
@@ -278,9 +262,7 @@ void test("viewerLogin: a same-user rotation keeps the cached failure (spec §6:
   const { server, base } = await startTestServer(gh);
   t.after(() => void server.close());
 
-  const res1 = await fetch(`${base}/api/boot`);
-  const body1 = await json<{ viewer?: string | null }>(res1);
-  assert.equal(body1.viewer, null);
+  await browseOf(base);
   assert.equal(viewerCalls, 1);
 
   // Same-user rotation: new token, same principal
@@ -289,10 +271,8 @@ void test("viewerLogin: a same-user rotation keeps the cached failure (spec §6:
   gh.account.advance(60_000);
   await gh.account.lease();
 
-  const res2 = await fetch(`${base}/api/boot`);
-  const body2 = await json<{ viewer?: string | null }>(res2);
-  assert.equal(body2.viewer, null, "the failure's own backoff, not a rotation, ends it");
-  assert.equal(viewerCalls, 1);
+  await browseOf(base);
+  assert.equal(viewerCalls, 1, "the failure's own backoff, not a rotation, ends it");
 });
 
 void test("launch resolution across account switch does not install old account's resolved PR", async (t) => {
@@ -336,8 +316,7 @@ void test("launch resolution across account switch does not install old account'
   gh.account.advance(60_000);
   await gh.account.lease();
 
-  // Boot request triggers startPendingResolution under user A
-  const bootPromiseA = fetch(`http://127.0.0.1:${addr.port}/api/boot`);
+  // Signing in started the launch's lookup as user A
   await gate.reached();
 
   // Switch to user B while resolution is in flight
@@ -346,12 +325,10 @@ void test("launch resolution across account switch does not install old account'
   await gh.account.lease();
 
   gate.release();
-  await bootPromiseA;
 
-  // Boot request under user B must NOT see user A's resolved PR as initialPr
-  const bootResB = await fetch(`http://127.0.0.1:${addr.port}/api/boot`);
-  const bodyB = await json<BootPayload>(bootResB);
-  assert.equal(bodyB.initialPr, null, "user A's resolution must not install into user B");
+  // Under user B the page must NOT be opened on the PR user A's lookup found
+  const launch = await launchOf(`http://127.0.0.1:${addr.port}`);
+  assert.equal(openedBy(launch), null, "user A's resolution must not install into user B");
 });
 
 void test("server close unregisters every cache and controller registered on account, counted by identity", async (t) => {
@@ -415,7 +392,7 @@ const twoIdentities = (t: TestContext, octocatConfirmed = true) => {
 };
 
 const postAuth = (base: string, route: string, revision: string, body: unknown) =>
-  fetch(`${base}/api/auth/${route}`, {
+  fetch(`${base}/api/hosts/github.com/auth/${route}`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": revision },
     body: JSON.stringify(body),
@@ -426,7 +403,7 @@ void test("identities: list, activate and remove round trip", async (t) => {
   const { server, base } = await startTestServer(gh);
   t.after(() => void server.close());
 
-  const listed = await json<AuthPayload>(await fetch(`${base}/api/auth`));
+  const listed = await authOf(base);
   assert.deepEqual(listed.identities, [
     {
       identityKey: key("U_octocat"),
@@ -436,6 +413,7 @@ void test("identities: list, activate and remove round trip", async (t) => {
       confirmed: true,
       color: "purple",
       label: null,
+      revision: listed.revision,
     },
     {
       identityKey: key("U_B"),
@@ -445,6 +423,8 @@ void test("identities: list, activate and remove round trip", async (t) => {
       confirmed: true,
       color: "purple",
       label: null,
+      // Nothing has been read as it.
+      revision: null,
     },
   ]);
   assert.equal(listed.confirmed, true);
@@ -488,12 +468,12 @@ void test("identities: list, activate and remove round trip", async (t) => {
   );
 });
 
-void test("POST /api/auth/confirm confirms a stored identity and refuses an unknown one with 409", async (t) => {
+void test("POST /api/hosts/<host>/auth/confirm confirms a stored identity and refuses an unknown one with 409", async (t) => {
   const gh = twoIdentities(t, false);
   const { server, base } = await startTestServer(gh);
   t.after(() => void server.close());
 
-  const before = await json<AuthPayload>(await fetch(`${base}/api/auth`));
+  const before = await authOf(base);
   assert.equal(before.confirmed, false);
   assert.equal(before.identities[0]?.confirmed, false);
 
@@ -516,7 +496,7 @@ void test("POST /api/auth/confirm confirms a stored identity and refuses an unkn
   assert.equal(after.revision, before.revision, "confirming starts no new generation");
 });
 
-void test("GET /api/auth reports confirmed while signed out, even with an unconfirmed identity listed active", async (t) => {
+void test("GET /api/hosts/<host> reports confirmed while signed out, even with an unconfirmed identity listed active", async (t) => {
   const gh = fakeGitHub(t, {
     settings: createInMemorySettingsStore({
       mode: { source: "gh" },
@@ -529,7 +509,7 @@ void test("GET /api/auth reports confirmed while signed out, even with an unconf
   // B is next, but gh has no sign-in for it: B stays listed active and needs sign-in.
   await gh.account.removeIdentity("U_octocat");
   assert.equal(gh.account.confirmed(), false);
-  const body = await json<AuthPayload>(await fetch(`${base}/api/auth`));
+  const body = await authOf(base);
   assert.equal(body.state, "signed-out");
   assert.equal(body.confirmed, true);
   assert.deepEqual(
@@ -538,12 +518,12 @@ void test("GET /api/auth reports confirmed while signed out, even with an unconf
   );
 });
 
-void test("POST /api/auth/identities/profile updates label and color without bumping revision and preserves color after removal", async (t) => {
+void test("POST /api/hosts/<host>/auth/identities/profile updates label and color without bumping revision and preserves color after removal", async (t) => {
   const gh = fakeGitHub(t, { others: [{ login: "B", userId: "U_B" }] });
   const { server, base } = await startTestServer(gh);
   t.after(() => void server.close());
 
-  const before = await json<AuthPayload>(await fetch(`${base}/api/auth`));
+  const before = await authOf(base);
   assert.deepEqual(
     before.identities.map((i) => [i.identityKey, i.color, i.label]),
     [
@@ -602,11 +582,11 @@ void test("POST /api/auth/identities/profile updates label and color without bum
   );
 });
 
-void test("GET /api/auth reports the configured host even when the signed-in principal names another", async (t) => {
+void test("GET /api/hosts/<host> reports the configured host even when the signed-in principal names another", async (t) => {
   const gh = fakeGitHub(t);
   const { server, base } = await startTestServer(gh);
   t.after(() => void server.close());
-  assert.equal((await json<AuthPayload>(await fetch(`${base}/api/auth`))).state, "signed-in");
+  assert.equal((await authOf(base)).state, "signed-in");
 
   // A saved principal from another host (a stale fingerprint-cache entry): the
   // client builds avatar URLs from `host`, so it must stay the configured one.
@@ -617,7 +597,7 @@ void test("GET /api/auth reports the configured host even when the signed-in pri
   if (state.kind !== "signed-in") return;
   gh.account.state = () => ({ ...state, principal: { ...state.principal, host: "github.com" } });
 
-  const body = await json<AuthPayload>(await fetch(`${base}/api/auth`));
+  const body = await authOf(base);
   assert.equal(body.state, "signed-in");
   assert.equal(body.host, "ghe.example");
   assert.equal(body.webOrigin, "https://ghe.example");
@@ -627,7 +607,7 @@ void test("every auth state carries the canonical web origin beside the host as 
   const gh = fakeGitHub(t);
   const { server, base } = await startTestServer(gh);
   t.after(() => void server.close());
-  assert.equal((await json<AuthPayload>(await fetch(`${base}/api/auth`))).state, "signed-in");
+  assert.equal((await authOf(base)).state, "signed-in");
 
   // The host keeps its spelling (storage and the keychain key on it); the origin drops `:443`.
   const configured = gh.account.host();
@@ -644,8 +624,8 @@ void test("every auth state carries the canonical web origin beside the host as 
   ];
   for (const state of states) {
     gh.account.state = () => state;
-    for (const route of ["auth", "boot"]) {
-      const body = await json<Partial<AuthPayload>>(await fetch(`${base}/api/${route}`));
+    const answers = { auth: await authOf(base), launch: authIn(await launchOf(base)) };
+    for (const [route, body] of Object.entries(answers)) {
       assert.equal(body.state, state.kind, `${route} ${state.kind}`);
       assert.equal(body.host, "ghe.example:443", `${route} ${state.kind}`);
       assert.equal(body.webOrigin, "https://ghe.example", `${route} ${state.kind}`);

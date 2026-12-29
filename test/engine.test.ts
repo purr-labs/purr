@@ -68,6 +68,7 @@ const sharedServices = (t: TestContext, storage?: SharedServices["storage"]): Sh
     localSubjects: {},
     prLabel: (host, { owner, repo, number }) => `${host}/${owner}/${repo}#${number}`,
     logPrefix: (host) => `${host}/`,
+    several: () => true,
     launchChanged: () => {},
   };
 };
@@ -440,8 +441,11 @@ void test("a launch still pending when its engine closes is never resolved", asy
     }
     await signIn();
     assert.equal(asked.callCount() === 0, closes);
-    // A request still being answered as the engine closed asks for the launch's PR too.
-    if (closes) await engine.boot().catch(() => {});
+    // A page's launch still being answered as the engine closed asks for the launch's PR too.
+    if (closes) {
+      engine.lookUpForPage();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     assert.equal(asked.callCount() === 0, closes);
   }
 });

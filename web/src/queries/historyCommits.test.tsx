@@ -62,7 +62,7 @@ import {
 } from "./commits.ts";
 import { commentAnchorQuery, resolveCommentAnchor, useCommentAnchor } from "./commentAnchor.ts";
 import { elsewhere } from "./snapshot.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
+import { resetAccountRevisionForTests, setAccountRevision, TEST_HOST } from "../test/hosts.ts";
 import { seeEpoch } from "../lib/reviewOwners.ts";
 import { addCommentAt, NOT_AT_HEAD_TOAST, refreshPr, SESSION_LOADING_TOAST } from "../actions.ts";
 
@@ -104,8 +104,9 @@ const streamResponse = (items: unknown[]) =>
 
 describe("history, blame, blob, lines, linemap, and commit query definitions", () => {
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.clear();
+    resetAccountRevisionForTests();
     resetUi({ pr: fixtureRef, scope: "head" });
     vi.restoreAllMocks();
   });

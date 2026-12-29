@@ -13,6 +13,7 @@ import {
   DEMO_PROVIDER,
   newOperationId,
   type ArtifactSearchPayload,
+  type LaunchPayload,
 } from "@purr/api-types";
 import { plainQuery } from "@purr/search-query";
 import {
@@ -46,6 +47,7 @@ import { builderGit } from "./helpers/fixtureGit.ts";
 import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { localKey } from "./helpers/changeKeys.ts";
+import { launchOf } from "./helpers/serverReads.ts";
 
 /** TypeScript's scenario, and the name its change goes by: what the provider offers it as. */
 const TYPESCRIPT = await loadDemoScenario(join(demoScenariosDir(), "typescript"));
@@ -79,12 +81,6 @@ interface Answer {
   stamp?: { epoch: number };
   lastReview?: { reviewedOid: string; state: string; status: string } | null;
   pending?: { id: string; body: string } | null;
-  localChanges?: {
-    ref: { locator: string };
-    title: string;
-    tour: boolean;
-    scenario?: { id: string; language: string };
-  }[];
   threads?: { path: string; isResolved: boolean; isOutdated: boolean }[];
   pr?: { state: string; lifecycle?: { merged: { commitOid: string | null } | null } };
   timeline?: { type: string; mergeRefName?: string }[];
@@ -101,8 +97,8 @@ interface Answer {
 const tsRepository = (): Promise<DemoRepository> => demoRepository(TYPESCRIPT, DEMO_NAME);
 
 /** The offers of TypeScript's scenario: other scenarios' offers are their own. */
-const tsOffers = (boot: Answer): NonNullable<Answer["localChanges"]> =>
-  (boot.localChanges ?? []).filter((offer) => offer.scenario?.id === "typescript");
+const tsOffers = (launch: LaunchPayload): LaunchPayload["localChanges"] =>
+  launch.localChanges.filter((offer) => offer.scenario?.id === "typescript");
 
 const ownStorage = (t: TestContext): void =>
   withEnv(t, {
@@ -159,8 +155,8 @@ const post = (base: string, tail: string, body: unknown): Promise<Response> =>
 void test("the landing data offers TypeScript's change first, by its legacy ref, with its tour and scenario", async (t) => {
   ownStorage(t);
   const { base } = await serve(t);
-  const boot = await answer(await fetch(`${base}/api/boot`));
-  const first = boot.localChanges?.[0];
+  const boot = await launchOf(base);
+  const first = boot.localChanges[0];
   assert.deepEqual(
     first && {
       locator: first.ref.locator,
@@ -176,7 +172,7 @@ void test("the landing data offers TypeScript's change first, by its legacy ref,
     },
   );
   // Every scenario's offer names its own: the tour follows a reset by it.
-  assert.ok(boot.localChanges?.every((offer) => offer.tour && offer.scenario !== undefined));
+  assert.ok(boot.localChanges.every((offer) => offer.tour && offer.scenario !== undefined));
 });
 
 void test("the demo's change opens with no account: three commits, its reviewers' threads, its tour's places", async (t) => {
@@ -488,7 +484,7 @@ void test("a reset makes a new change in the demo's place, as first opened: the 
   await answer(await post(base, "/demo/push", {}));
   await answer(await post(base, "/demo/merge", {}));
   await answer(await post(base, "/demo/reset", {}));
-  const boot = await answer(await fetch(`${base}/api/boot`));
+  const boot = await launchOf(base);
   assert.deepEqual(
     tsOffers(boot).map(({ ref, tour }) => ({ locator: ref.locator, tour })),
     [{ locator: NEXT_LOCATOR, tour: true }],
@@ -626,7 +622,7 @@ void test("a reset publishes the new change only once it is whole: another proce
   // A second process sharing the storage, while the reset has written the new change but not
   // published it: it still offers the first change, and the new one is not there to take.
   const b = await serve(t, createPrOwners());
-  const offered = await answer(await fetch(`${b.base}/api/boot`));
+  const offered = await launchOf(b.base);
   assert.deepEqual(
     tsOffers(offered).map(({ ref }) => ref.locator),
     [LOCATOR],
@@ -680,7 +676,7 @@ void test("a process stopped once the new change is published, before it answere
   assert.equal(looked.receipt?.replacedBy?.locator, NEXT_LOCATOR);
   // Nobody opened the new change for that: it holds no ownership or review yet.
   assert.equal(existsSync(localChangeFiles(DEMO_PROVIDER, DEMO_NAME, 2).owner), false);
-  const boot = await answer(await fetch(`${base}/api/boot`));
+  const boot = await launchOf(base);
   assert.deepEqual(
     tsOffers(boot).map(({ ref }) => ref.locator),
     [NEXT_LOCATOR],
@@ -1030,7 +1026,7 @@ void test("the first demo's change (`sandbox`), stored before scenarios, is no l
   const stored = readFileSync(file, "utf8");
 
   const { base } = await serve(t);
-  const boot = await answer(await fetch(`${base}/api/boot`));
+  const boot = await launchOf(base);
   assert.deepEqual(
     tsOffers(boot).map(({ ref }) => ref.locator),
     [LOCATOR],

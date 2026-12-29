@@ -26,6 +26,7 @@ import {
   setUiStateTransport,
 } from "./uiState.ts";
 import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
+import { scoped } from "../test/scopes.ts";
 
 interface Recorded {
   path: string;
@@ -445,7 +446,7 @@ describe("validated reads", () => {
     });
   });
 
-  it("round-trips needsAccount, subjectsKey, webLinks and capabilities on saved tabs and ignores invalid values", async () => {
+  it("round-trips scopes, needsAccount, subjectsKey, webLinks and capabilities on saved tabs and ignores invalid values", async () => {
     const validLocal = {
       locator: "testlocal:local:sandbox#1",
       repoPath: "local/sandbox",
@@ -458,7 +459,7 @@ describe("validated reads", () => {
       // A restored local tab still knows what its provider offers before its session answers.
       capabilities: { ...GITHUB_CAPABILITIES, merge: false },
     };
-    const validGithub = {
+    const validGithub = scoped({
       locator: "github:github.com:octo/purr#7",
       repoPath: "octo/purr",
       repoName: "purr",
@@ -467,7 +468,7 @@ describe("validated reads", () => {
       needsAccount: true,
       subjectsKey: "github",
       webLinks: true,
-    };
+    });
     const malformed = {
       locator: "github:github.com:octo/purr#8",
       repoPath: "octo/purr",
@@ -477,6 +478,7 @@ describe("validated reads", () => {
       needsAccount: "yes",
       subjectsKey: "",
       webLinks: 1,
+      scopes: { repo: { scope: "repo:github.com/octo/purr", kind: "user", label: "octo/purr" } },
       // A column saved before a capability existed names too few: dropped.
       capabilities: { merge: true },
     };
@@ -497,6 +499,28 @@ describe("validated reads", () => {
         number: 8,
       },
     ]);
+  });
+
+  it("saves tabs without their scopes, which the server adds to each read", async () => {
+    const saved = {
+      host: "github.com",
+      locator: "github:github.com:octo/purr#7",
+      repoPath: "octo/purr",
+      repoName: "purr",
+      repoOwner: "octo",
+      number: 7,
+    };
+    const tab = scoped(saved);
+    served = { global: {}, prs: {}, session: { tabs: [tab], activeTab: null } };
+    await loadUiState();
+    // The strip as it was read: nothing to write.
+    persistSession({ tabs: [tab], activeTab: null });
+    await vi.runAllTimersAsync();
+    expect(puts()).toEqual([]);
+    expect(readSession().tabs).toEqual([tab]);
+    persistSession({ tabs: [{ ...tab, webLinks: true }] });
+    await vi.runAllTimersAsync();
+    expect(puts().map((put) => put.body)).toEqual([{ tabs: [{ ...saved, webLinks: true }] }]);
   });
 
   /* ------------------------------------------------ tabActing (PR 4a) */

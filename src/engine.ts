@@ -64,13 +64,11 @@ import {
 } from "./writeBodies.ts";
 import type { HostAnswers } from "./hostAnswers.ts";
 import {
-  CLONE_PATH,
-  REPO_CLONE_PATH,
-  STORED_CLONE_PATH,
-  REPOS_PATH,
-  USER_PATH,
+  REPO_CLONE_TAIL,
+  STORED_CLONE_TAIL,
+  REPOS_TAIL,
+  USER_TAIL,
   cloneAction,
-  isHostPattern,
   type HostRouteKey,
 } from "./hostRouteTable.ts";
 import { untilAborted } from "./untilAborted.ts";
@@ -139,6 +137,7 @@ import type { OperationRegistry } from "./operations.ts";
 import { planCarryOver, strandedRevisions, type CarryOverEnv } from "./carryOver.ts";
 import { computeChecksRollup } from "./checks.ts";
 import { BadRequest } from "./scope.ts";
+import { LATE_RETRY_MS, type Grace } from "./grace.ts";
 import type { GitHub, PullRequestListItem, AddReviewThreadInput, PrTarget } from "./github.ts";
 import {
   actingCandidates,
@@ -253,22 +252,22 @@ import {
   type SessionManager,
   protectedCacheDirs,
 } from "./sessions.ts";
-import {
-  createPrSearcher,
-  createRecentsProvider,
-  parseScopeParam,
-  type CwdOpenPrs,
-} from "./search.ts";
+import { createPrSearcher, createRecentsProvider, type CwdOpenPrs } from "./search.ts";
 import { HEAD_SCOPE } from "@purr/scope";
 import {
   createPrBrowser,
-  parseAuthorsParam,
-  parseFilterParam,
-  parseSortParam,
-  parseStateParam,
+  type PrBrowseOutcome,
   type PrBrowser,
+  type PrBrowseRequest,
 } from "./browse.ts";
-import { createMergedBrowser, extractBrowseTarget, pickAllBrowseIdentity } from "./browseMerged.ts";
+import {
+  actingPlaces,
+  createMergedBrowser,
+  encodeBrowseCursor,
+  extractBrowseTarget,
+  type MergedBrowseOutcome,
+  pickAllBrowseIdentity,
+} from "./browseMerged.ts";
 import { createPrIdentityProvider, isIdentityStale } from "./prIdentity.ts";
 import {
   launchIntent,
@@ -353,11 +352,9 @@ import {
   type PrStackRead,
   type IdentityPayload,
   type SignInPayload,
-  type BootPayload,
   type HostAuthPayload,
   type HostEntry,
   type LaunchOutcomePayload,
-  type BrowsePayload,
   type BrowseSource,
   type CheckAnnotationsPayload,
   type CheckStatusPayload,
@@ -375,10 +372,8 @@ import {
   type MentionablePayload,
   type MentionableUser,
   type MergeResultPayload,
-  type SearchPrsPayload,
   type PrChecksPayload,
   type PrStatusPayload,
-  type RecentPrsPayload,
   type ReviewPayload,
   type ReviewedBulkResult,
   type ReviewedResult,
@@ -401,6 +396,9 @@ import {
   isHeaderSafeId,
   isIdentityTone,
   type IdentityTone,
+  type AnswerStamp,
+  DEGRADED_REMOTE_STATUSES,
+  type RemoteSearchState,
 } from "@purr/api-types";
 import {
   answerFailure,
@@ -1352,7 +1350,7 @@ export const asAttachmentFileBody = (body: unknown): AttachmentRequest => {
  */
 
 /**
- * The GitHub half of `/api/prs/recent`: the cwd repo's resolved name plus its
+ * The GitHub half of the recents: the cwd repo's resolved name plus its
  * open PRs, scoped by gh's base-repo resolution (upstream over origin) so fork
  * clones list the base repo's PRs. Cached for 5 minutes by
  * `createRecentsProvider`, which merges it on every call with fresh local
@@ -1552,18 +1550,6 @@ const userIdsOfKeys = (values: readonly string[], host: string): string[] =>
     const named = userIdOfKey(value, host);
     return "userId" in named ? [named.userId] : [];
   });
-
-/**
- * The browse list's identity filter (`?identities=a,b`, or repeated): identity keys, as the user
- * ids they name, deduped, at most 8. The merged browser drops any that is not an acting candidate.
- */
-const browseIdentitiesOf = (url: URL, host: string): string[] | undefined => {
-  const ids = userIdsOfKeys(
-    url.searchParams.getAll("identities").flatMap((value) => value.split(",")),
-    host,
-  );
-  return ids.length === 0 ? undefined : [...new Set(ids)].slice(0, 8);
-};
 
 /**
  * Every `via` param on `GET …/acting` (identity keys, as the user ids they name), deduped;
@@ -2179,6 +2165,8 @@ export interface SharedServices {
    * server and a slash when purr has several, else nothing.
    */
   readonly logPrefix: (host: string) => string;
+  /** Whether purr has several servers: a scope's label then says which one it is on. */
+  readonly several: () => boolean;
   /**
    * What an engine says of the launch (`Engine.launchOutcome`, `Engine.startedIn`) may be another
    * than before: the pages are told if it is.
@@ -2190,7 +2178,7 @@ export interface SharedServices {
 export interface Launch {
   readonly initial: PrRef | null;
   readonly target: string | null;
-  /** Why the launch's target was refused before any host was asked; the boot delivers it once. */
+  /** Why the launch's target was refused before any host was asked; every launch answer says it. */
   readonly error: { target: string; message: string } | null;
   /**
    * What the command line asked for, in place of `initial` and `target`: resolved as the launch is
@@ -2209,9 +2197,6 @@ export interface LaunchOpened {
 
 /** One host as it is now, as its `HostEntry` says it. */
 export type EngineSnapshot = Omit<Extract<HostEntry["state"], { phase: "ready" }>, "phase">;
-
-/** What the app opens with of one host: all of the boot but the local changes offered. */
-export type EngineBoot = Omit<BootPayload, "localChanges">;
 
 /** A request as the server hands it to the engine that serves it. */
 export interface EngineRequest {
@@ -2236,6 +2221,13 @@ export interface EngineTestHooks {
   readonly mergesInFlight: Map<string, MergeHold>;
 }
 
+/** What a list says of a host nobody is signed in to, without asking it. */
+const signedOutRemote = (): RemoteSearchState => ({
+  status: "error",
+  code: "signed-out",
+  message: new SignedOutError().message,
+});
+
 /**
  * One host, served. `HostAnswers` is what the install's routes ask of it; the rest is what the
  * server does with an engine: start and end it, and hand it the requests that are its host's.
@@ -2252,13 +2244,11 @@ export interface Engine extends HostAnswers {
 
   /** The host's route `key`, which names no change. It answers its own failure. */
   hostRoute(key: HostRouteKey): RouteHandler;
-  /** What the app opens with. A failure is the caller's to answer. */
-  boot(): Promise<EngineBoot>;
   /** The host's accounts and its connection as they are now: GitHub is asked nothing. */
   snapshot(): EngineSnapshot;
   /**
-   * What came of the launch here, as far as it is known now. Reading it changes nothing, and a
-   * failure stays: unlike `boot`, which delivers it once.
+   * What came of the launch here, as far as it is known now. Reading it changes nothing: a
+   * failure stays.
    */
   launchOutcome(): LaunchOutcomePayload;
   /**
@@ -2291,10 +2281,11 @@ export interface Engine extends HostAnswers {
    */
   serve(request: EngineRequest, ref: PrRef, routed: ChangeRouted | null): Promise<boolean>;
   /**
-   * Answers a request whose path names a user, a repository or a stored clone of the host,
-   * failures included. False, with nothing sent, for any other.
+   * Answers a request whose path, `tail` once the host is named, names a user, a repository or a
+   * stored clone of it (`isHostPattern`), failures included. False, with nothing sent, for any
+   * other.
    */
-  servePattern(request: EngineRequest, body: unknown): Promise<boolean>;
+  servePattern(request: EngineRequest, tail: string, body: unknown): Promise<boolean>;
 
   /**
    * Opens the launch's PR, once the server listens. Rejects when what the command line asked for
@@ -2363,6 +2354,7 @@ export const createEngine = async (
     localSubjects,
     prLabel,
     logPrefix,
+    several,
     launchChanged,
   }: SharedServices,
   givenUp?: AbortSignal,
@@ -2941,7 +2933,7 @@ export const createEngine = async (
   /** The GitHub PR `ref` on the served host (`githubChangeId`). */
   const githubId = (ref: PrRef): GitHubChangeId => githubChangeId(host, ref);
   /** How this host serves its PRs, as every ref, session payload and route gate reads it. */
-  const described = (): ChangeDescription => describePr(hostCapabilities());
+  const described = (): ChangeDescription => describePr(hostCapabilities(), { several: several() });
   /** `id`'s ref as the server sends it, carrying how it is served (`described`). */
   const wire = (id: GitHubChangeId): WireRef => wireRef(id, described());
   /** `ref`'s checks answer: what its poller last observed, as `checksAnswer` offers it. */
@@ -3993,11 +3985,10 @@ export const createEngine = async (
     return read;
   };
 
-  // The authenticated login, resolved at most once per process: `courtOf`
-  // needs it, `BootPayload.viewer` hands it to the client for free. Cached
-  // only on a NON-null answer — an unauthenticated/offline `null` is not
-  // memoized, so re-authenticating (or reconnecting) mid-run is noticed by
-  // the next boot/browse request rather than wedged until a restart.
+  // The authenticated login, resolved at most once per process: a list learns it (`browse`), and
+  // the refusal of a review of one's own pull request is checked against it. Cached only on a
+  // NON-null answer — an unauthenticated/offline `null` is not memoized, so re-authenticating (or
+  // reconnecting) mid-run is noticed by the next browse request rather than wedged until a restart.
   const VIEWER_LOGIN_BACKOFF_MS = 60_000;
   const viewerLoginCache = createCache<string, string | null>(
     {
@@ -4031,25 +4022,22 @@ export const createEngine = async (
     });
     return ans.value;
   };
-  // Deliberately LAZY — resolved only when a request that actually needs it
-  // (`/api/boot`, `/api/prs/browse`) calls `viewerLogin()`, never kicked off
-  // here at construction time. An eager `void viewerLogin()` used to fire
-  // one unsolicited `gh` spawn per server start, racing every OTHER test's
-  // fixture against a call its own FIFO response queue never accounted for
+  // Deliberately LAZY — resolved only when a request that actually needs it calls
+  // `viewerLogin()`, never kicked off here at construction time. An eager `void viewerLogin()`
+  // used to fire one unsolicited `gh` spawn per server start, racing every
+  // OTHER test's fixture against a call its own FIFO response queue never accounted for
   // (`makeQueueNext`-style helpers pad based on calls made SO FAR; a
   // background call landing at an arbitrary later moment steals a slot
   // meant for something else, corrupting whatever gets parsed from the
   // mismatched response — this is how a PR session's OWN `number` field
   // came back `undefined` in session-building route tests that never touch
-  // the viewer at all). `viewerKey` below reads whatever `viewerLoginSync`
-  // holds AT THE MOMENT it's asked — "@me" until some request happens to
-  // resolve it, same as search.ts's own default.
+  // the viewer at all).
 
   /**
-   * Recents ride a 30s single-flight cache: typing must not re-run gh. The
-   * `GET /api/prs/recent` route shares THIS provider rather than calling
-   * `recentPrs` again — the finder opens by firing both endpoints at once, so an
-   * uncached route doubled every open's `gh repo view` + `gh pr list`.
+   * Recents ride a 30s single-flight cache: typing must not re-run gh. The lists of what was
+   * opened before share THIS provider rather than calling `recentPrs` again — the finder opens
+   * by asking for them and for a search at once, so an uncached read doubled every open's
+   * `gh repo view` + `gh pr list`.
    */
   const cachedRecents = createRecentsProvider(
     () => recentPrs(unadmittedRootGithub, hostCapabilities()),
@@ -4057,6 +4045,8 @@ export const createEngine = async (
       account,
       scope: engineScope,
       sessions: () => store.listSessions(unadmittedRootGithub.account.host().host),
+      // Of several servers nothing says yet which one the folder's repository is on.
+      hasFolder: () => !several(),
       budget: unadmittedRootGithub.budget,
     },
   );
@@ -4129,7 +4119,188 @@ export const createEngine = async (
     identityKeyOf: (userId) => identityKey(host, userId),
   });
 
-  // The tab strip's boot batch (`GET /api/prs/identity`): ONE gh call for every
+  /** A list's request here, the accounts it is of by their user ids. */
+  type ListRequest = PrBrowseRequest & { identities?: readonly string[] };
+
+  /**
+   * The list as each account stored here reads it, every one named in `sources`, also when only
+   * one can act and it is not the default. Involvement filters merge every live acting identity's
+   * list; `filter === "all"` stays at 1 GitHub search by picking one serving candidate (the one
+   * asked for, remembered choice, stored reach, or default) and reading as that one alone.
+   */
+  const browseAsEach = async (
+    { identities: asked, ...request }: ListRequest,
+    grace: Grace,
+  ): Promise<MergedBrowseOutcome> => {
+    const { stored, acting } = census();
+    const asksNobody = asked?.length === 0;
+    if (acting.length === 0 && request.after === undefined && !asksNobody) {
+      // Nobody can act: the default's own (signed-out) answer, every identity listed.
+      const { rows, total, remote, stamps } = await browseAsOnly(request, grace);
+      const sources = stored.flatMap(({ userId }): BrowseSource[] => {
+        const key = identityKey(host, userId);
+        return key === undefined ? [] : [{ identityKey: key, status: "signed-out" }];
+      });
+      return { rows, total, remote, sources, stamps };
+    }
+    if (request.filter !== "all")
+      return await mergedBrowse({ ...request, identities: asked, grace });
+    const chosen = asksNobody
+      ? null
+      : pickAllBrowseIdentity({
+          candidates: acting,
+          requestedIdentities: asked,
+          target: extractBrowseTarget(request.scope, request.q),
+          liveFor: (userId) => identities.liveFor({ userId }),
+          loaded: (ctx) => identities.loaded(ctx),
+          choices: identityChoices,
+          reach: identityReach,
+          defaultUserId: identities.default.account.storedUserId(),
+          now,
+        });
+    return await mergedBrowse({
+      ...request,
+      identities: chosen === null ? asked : [chosen],
+      singleIdentityMode: true,
+      grace,
+    });
+  };
+
+  /** The user of `acct`, also while it is signed in and not written down yet. */
+  const userIdOf = (acct: Account): string | null => {
+    const state = acct.state();
+    return acct.storedUserId() ?? (state.kind === "signed-in" ? state.principal.userId : null);
+  };
+  /** Whom an answer read as `acct` from now on is of: taken before anything is asked. */
+  const stampOf = (acct: Account): AnswerStamp => {
+    const userId = userIdOf(acct);
+    const key = userId === null ? undefined : identityKey(host, userId);
+    return { host, identityKey: key ?? null, revision: acct.revision() };
+  };
+
+  /**
+   * The list as the default account reads it alone, which nothing in it names. Its cursor does, by
+   * the account's revision while its user isn't known: another account signed in since never goes
+   * on from it. A Load more that fails keeps its place.
+   */
+  const browseAsOnly = async (
+    { after, ...request }: PrBrowseRequest,
+    grace: Grace,
+  ): Promise<Omit<MergedBrowseOutcome, "totalExact" | "sources">> => {
+    const state = account.state();
+    const userId = userIdOf(account);
+    // Before the request is sent, as the merged list takes its own.
+    const stamp = stampOf(account);
+    const { revision } = stamp;
+    const name = userId ?? revision;
+    const place =
+      after === undefined || request.q?.trim()
+        ? undefined
+        : actingPlaces(after, 1, (named) => named === name && state.kind !== "signed-out")[name];
+    const read = browsePrs(place === undefined ? request : { ...request, after: place }).then(
+      (outcome) => {
+        if (outcome.remote.status === "ok") grace.answered();
+        return outcome;
+      },
+    );
+    // Only another server's account can have ended the wait before this one answered. That nobody
+    // is signed in is known by then: what takes long is looking whether somebody is after all.
+    const late: PrBrowseOutcome = {
+      rows: [],
+      total: 0,
+      remote: state.kind === "signed-out" ? signedOutRemote() : { status: "superseded" },
+    };
+    const { rows, total, cursor, remote } = await (place === undefined
+      ? Promise.race([read, grace.over.then(() => late)])
+      : read);
+    const next = remote.status === "ok" ? cursor : place;
+    return {
+      rows,
+      total,
+      remote,
+      ...(next === undefined ? {} : { cursor: encodeBrowseCursor({ [name]: next }) }),
+      // Nobody read it where nobody was signed in, unless somebody was found to be.
+      stamps: state.kind === "signed-out" && remote.code === "signed-out" ? [] : [stamp],
+    };
+  };
+
+  /** One page of this host's pull requests, for a list over every host (`HostAnswers.browse`). */
+  const browse: HostAnswers["browse"] = async (request, { grace, after, tagged }) => {
+    const { identities: keys, background, ...asked } = request;
+    const { stored, severalStored } = census();
+    const named = severalStored || (tagged && stored.length > 0);
+    const page = { ...asked, ...(after === undefined ? {} : { after }) };
+    if (keys?.length === 0) {
+      // Every account is another host's: nothing is asked, not even who the viewer is.
+      const { sources } = named
+        ? await browseAsEach({ ...page, identities: [] }, grace)
+        : { sources: [] };
+      return { rows: [], total: 0, sources, stamps: [] };
+    }
+    const userIds = keys && userIdsOfKeys(keys, host);
+    const { stamps, ...list } = named
+      ? await browseAsEach({ ...page, background, identities: userIds }, grace)
+      : // The budget floor is a rule of several accounts; the only one reads all the same.
+        { ...(await browseAsOnly(page, grace)), sources: [] };
+    // Who the viewer is, is learned with the list, and is part of what is waited for.
+    await (after === undefined ? Promise.race([viewerLogin(), grace.over]) : viewerLogin());
+    return {
+      ...browseWithKeys(host, list, { several: several() }),
+      stamps: stamps.map((stamp) => ({ ...stamp, host })),
+    };
+  };
+
+  /**
+   * What the default account finds, for the finder over every host (`HostAnswers.search`). It is
+   * stamped also where nobody is signed in: saved sessions are listed there too.
+   */
+  const search: HostAnswers["search"] = async (query, scope, { grace, signal }) => {
+    const signedOut = account.state().kind === "signed-out";
+    const stamps = [stampOf(account)];
+    const read = searchPrs({ query, scope, signal }).then(({ prs, remote }) => {
+      if (!DEGRADED_REMOTE_STATUSES.has(remote.status) && remote.status !== "superseded") {
+        grace.answered();
+      }
+      return { prs: githubWireRefs(host, prs, { several: several() }), remote, stamps };
+    });
+    // As in the inbox: that nobody is signed in is known by the time another host's wait is over.
+    const late = {
+      prs: [],
+      remote: signedOut
+        ? signedOutRemote()
+        : ({ status: "loading", retryAfterMs: LATE_RETRY_MS } as const),
+      stamps: [],
+    };
+    return await Promise.race([read, grace.over.then(() => late)]);
+  };
+
+  /** The host's pull requests opened before (`HostAnswers.recents`), stamped as `search` is. */
+  const recents: HostAnswers["recents"] = async () => {
+    const stamps = [stampOf(account)];
+    const names = { several: several() };
+    const { cwd, saved } = await cachedRecents.split();
+    return {
+      cwd: githubWireRefs(host, cwd, names),
+      saved: saved.flatMap(({ pr, lastInteractionAt }) =>
+        githubWireRefs(host, [pr], names).map((wired) => ({ pr: wired, lastInteractionAt })),
+      ),
+      stamps,
+    };
+  };
+
+  /** Whom each PR is read as: the account its tab is served by (`HostAnswers.readAs`). */
+  const readAs: HostAnswers["readAs"] = (asked) => {
+    const as: Record<string, string> = {};
+    const stamps = new Map<string, AnswerStamp>();
+    for (const { locator, ref } of asked) {
+      const stamp = stampOf(bindings.contextOf(ref).account);
+      if (stamp.identityKey !== null) as[locator] = stamp.identityKey;
+      stamps.set(stamp.revision, stamp);
+    }
+    return { as, stamps: [...stamps.values()] };
+  };
+
+  // The tab strip's boot batch (`POST /api/lists/identity`): ONE gh call for every
   // open tab, one budget reservation whatever N is, with the saved review-state
   // titles as the offline floor. See src/prIdentity.ts.
   const prIdentities = createPrIdentityProvider({
@@ -4298,13 +4469,10 @@ export const createEngine = async (
   };
   let currentInitialPr: GitHubChangeId | null = null;
   let pendingLaunchTarget: string | null = null;
-  let launchError: { target: string; message: string } | null = null;
-  /** The same failure for good: the snapshots say it for as long as purr runs. */
+  /** Why the launch's target is not open, for good: a page is told it for as long as purr runs. */
   let launchFailure: { target: string; message: string } | null = null;
   /** Whether what was asked for has been taken in, by `prepareLaunch`. */
   let launchKnown = false;
-  /** Settles once what the command line asked for is known as `currentInitialPr` or kept. */
-  let launchAdopted: Promise<void> = Promise.resolve();
   let pendingResolution: { generation: number; promise: Promise<PrRef | null> } | null = null;
   /** When the last look-up of the launch's target ended, unless its account changed meanwhile. */
   let resolutionEndedAt = -Infinity;
@@ -4460,8 +4628,7 @@ export const createEngine = async (
         }
         pendingLaunchTarget = null;
         const message = err instanceof Error ? err.message : String(err);
-        launchError = { target: launchTargetLabel(targetToResolve), message };
-        launchFailure = launchError;
+        launchFailure = { target: launchTargetLabel(targetToResolve), message };
         return null;
       } finally {
         if (pendingResolution?.promise === promise) {
@@ -6638,7 +6805,7 @@ export const createEngine = async (
         // Rebuilding the session is the explicit "I've seen the changes" signal
         // — reset the poller's baseline to it so the badge clears immediately,
         // not on whatever the next 30s status poll happens to see. Also mark the
-        // identity record stale so the follow-up `GET /api/prs/identity` fetches
+        // identity record stale so the follow-up `POST /api/lists/identity` fetches
         // fresh stack membership (e.g. a PR newly added to a Stack).
         poller.track(ref, statusBaseline(refreshed.session));
         poller.identityTier.invalidate(ref);
@@ -7474,20 +7641,16 @@ export const createEngine = async (
     followRemotes();
     currentInitialPr = initial ? githubId(initial) : null;
     pendingLaunchTarget = target;
-    launchError = error;
     launchFailure = error;
     launchKnown = asked === undefined;
     let opening = initial;
     if (asked !== undefined) {
-      const adopting = askedIntent(asked).then((intent) => {
-        opening = intent.initial;
-        currentInitialPr = opening ? githubId(opening) : null;
-        pendingLaunchTarget = intent.launchTarget;
-        launchKnown = true;
-        tellLaunchChanged();
-      });
-      launchAdopted = adopting.catch(() => {});
-      await adopting;
+      const intent = await askedIntent(asked);
+      opening = intent.initial;
+      currentInitialPr = opening ? githubId(opening) : null;
+      pendingLaunchTarget = intent.launchTarget;
+      launchKnown = true;
+      tellLaunchChanged();
       if (stopped) return { session: null, refused: undefined, kept: false };
     }
     const generation = account.generation();
@@ -7520,7 +7683,7 @@ export const createEngine = async (
    * non-default identity that is signed out needs sign-in; one not loaded stays available,
    * read without a credential), and a pinned identity the keychain refused named in `warning`
    * with `keychainRetry`, whatever the default's own state: such a refusal otherwise has no
-   * place to show, and its tab has no way to Try again (`POST /api/auth/keychain-retry`
+   * place to show, and its tab has no way to Try again (`POST …/auth/keychain-retry`
    * already retries pinned identities too). One stored identity that only the default serves
    * reads the account's own status, so it is `authPayload`; one a retained pinned context still
    * serves (the other accounts were removed after it loaded) reads that context's health.
@@ -7670,56 +7833,34 @@ export const createEngine = async (
     lastSync: dispatch.getLastSync(),
   });
 
-  /** The revision of a stored identity's account: null while it isn't loaded, which loads nothing. */
-  const identityRevision = (userId: string): string | null => {
+  /** A stored identity's account as it is now (`HostAuthPayload`), which loads nothing. */
+  const identityRevision = (userId: string): { revision: string | null; loading?: true } => {
     const ctx = identities.liveFor({ userId });
-    return ctx !== null && identities.loaded(ctx) ? ctx.account.revision() : null;
+    if (ctx === null) return { revision: null };
+    const revision = ctx.account.revision();
+    return identities.loaded(ctx) ? { revision } : { revision, loading: true };
   };
 
   const hostSnapshot = (): EngineSnapshot => {
+    // Another purr stores accounts in the same settings, which tell no one: they are noticed as
+    // the page asks, when its window is looked at again.
+    publishIfIdentitiesChanged();
     const { identities: stored, ...auth } = authRead();
     return {
       auth: authWithKeys<HostAuthPayload>(host, {
         ...auth,
         identities: stored.map((identity) => ({
           ...identity,
-          revision: identityRevision(identity.userId),
+          ...identityRevision(identity.userId),
         })),
       }),
       connectivity: connectivityPayload(knownOutboxCount()),
     };
   };
 
-  /** What the app opens with, of this host: its launch PR, its account and where it stands. */
-  const boot = async (): Promise<EngineBoot> => {
-    await launchAdopted;
-    const p = startPendingResolution();
-    if (p) await p;
-    const currentRepo = await unadmittedRootGithub.currentRepoOrNull();
-    tellLaunchChanged();
-    const viewer = await viewerLogin();
-    const auth = authAnswer();
-    const deliveredError = launchError;
-    launchError = null;
-    return {
-      initialPr: currentInitialPr ? wireOrNull(currentInitialPr) : null,
-      launchError: deliveredError,
-      currentRepo,
-      viewer,
-      // No background downloads wired in ⇒ every clone really is eager, which
-      // is what the opening view's copy should say.
-      historyPolicy: deepen ? effectiveHistoryPolicy() : "eager",
-      ...auth,
-    };
-  };
-
-  /** The routes one host answers: its sign-in and accounts, its connection and its lists. */
+  /** The routes one host answers whose path names nothing more: its sign-in and accounts. */
   const hostRoutes: Readonly<Record<HostRouteKey, RouteHandler>> = {
-    "GET /api/auth": async (): Promise<AuthPayload> => {
-      return authAnswer();
-    },
-
-    "POST /api/auth/keychain-retry": async (_url, _body, _signal, req): Promise<AuthPayload> => {
+    "POST auth/keychain-retry": async (_url, _body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
       try {
         await account.retryKeychain();
@@ -7739,23 +7880,18 @@ export const createEngine = async (
       }
     },
 
-    "POST /api/auth/device": async (
-      _url,
-      _body,
-      _signal,
-      req,
-    ): Promise<DeviceCodeResponsePayload> => {
+    "POST auth/device": async (_url, _body, _signal, req): Promise<DeviceCodeResponsePayload> => {
       rejectStaleRevision(account, req);
       return await deviceFlow.start();
     },
 
-    "DELETE /api/auth/device": (_url, _body, _signal, req): { ok: true } => {
+    "DELETE auth/device": (_url, _body, _signal, req): { ok: true } => {
       rejectStaleRevision(account, req);
       deviceFlow.cancel();
       return { ok: true };
     },
 
-    "GET /api/auth/gh-accounts": async (_url, _body, _signal, req): Promise<GhAccountsPayload> => {
+    "GET auth/gh-accounts": async (_url, _body, _signal, req): Promise<GhAccountsPayload> => {
       rejectStaleRevision(account, req);
       const listed = await account.ghAccounts();
       return {
@@ -7765,7 +7901,7 @@ export const createEngine = async (
       };
     },
 
-    "POST /api/auth/gh": async (_url, body, _signal, req): Promise<SignInPayload> => {
+    "POST auth/gh": async (_url, body, _signal, req): Promise<SignInPayload> => {
       rejectStaleRevision(account, req);
       const { ghAccount } = asGhBody(body);
       // AGENTS.md §6: a `--user` value is only ever a name gh itself listed.
@@ -7805,7 +7941,7 @@ export const createEngine = async (
       }
     },
 
-    "POST /api/auth/token": async (_url, body, _signal, req): Promise<SignInPayload> => {
+    "POST auth/token": async (_url, body, _signal, req): Promise<SignInPayload> => {
       rejectStaleRevision(account, req);
       const token = asTokenBody(body).token.trim();
       if (!token) {
@@ -7830,12 +7966,7 @@ export const createEngine = async (
       }
     },
 
-    "POST /api/auth/identities/activate": async (
-      _url,
-      body,
-      _signal,
-      req,
-    ): Promise<AuthPayload> => {
+    "POST auth/identities/activate": async (_url, body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
       const { userId } = asUserIdBody(body, host);
       const entry = account.identities().find((i) => i.userId === userId);
@@ -7868,7 +7999,7 @@ export const createEngine = async (
       }
     },
 
-    "POST /api/auth/identities/remove": async (_url, body, _signal, req): Promise<AuthPayload> => {
+    "POST auth/identities/remove": async (_url, body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
       const { userId } = asUserIdBody(body, host);
       // Reach is only ever written while two or more identities can act (spec §12), so only
@@ -7901,7 +8032,7 @@ export const createEngine = async (
      * so it may build that identity's context (reading its credential). The controller tells
      * the bound PRs whose owner's SAML state changed; nothing with one stored identity.
      */
-    "POST /api/auth/identities/reach-refresh": async (
+    "POST auth/identities/reach-refresh": async (
       _url,
       body,
       _signal,
@@ -7929,7 +8060,7 @@ export const createEngine = async (
      * identities are stored (the one that can act may be the only one to load); otherwise there
      * is nothing to load.
      */
-    "POST /api/auth/identities/load": async (_url, body, _signal, req): Promise<AuthPayload> => {
+    "POST auth/identities/load": async (_url, body, _signal, req): Promise<AuthPayload> => {
       if (!census().severalStored) throw new NotFound("no identity to load");
       rejectStaleRevision(account, req);
       const { userId } = asUserIdBody(body, host);
@@ -7950,7 +8081,7 @@ export const createEngine = async (
     },
 
     /** Updates a stored identity's display label and/or color without bumping generation. */
-    "POST /api/auth/identities/profile": async (_url, body, _signal, req): Promise<AuthPayload> => {
+    "POST auth/identities/profile": async (_url, body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
       const { userId, label, color } = asIdentityProfileBody(body, host);
       let updated: boolean;
@@ -7978,7 +8109,7 @@ export const createEngine = async (
      * an account sees a confirmation made elsewhere, so its waiting writes (an outbox replay)
      * go now rather than at its next lease.
      */
-    "POST /api/auth/confirm": async (_url, body, _signal, req): Promise<AuthPayload> => {
+    "POST auth/confirm": async (_url, body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
       const { userId } = asUserIdBody(body, host);
       try {
@@ -7993,7 +8124,7 @@ export const createEngine = async (
     },
 
     /** Removes the active identity; the next one, if any, becomes active. */
-    "POST /api/auth/sign-out": async (_url, _body, _signal, req): Promise<AuthPayload> => {
+    "POST auth/sign-out": async (_url, _body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
       try {
         await account.signOut();
@@ -8001,127 +8132,6 @@ export const createEngine = async (
       } catch (err: unknown) {
         throw authRouteError(err);
       }
-    },
-
-    "GET /api/connectivity": () => connectivityPayload(countOutbox()),
-
-    // Shares the searcher's 30s cache (see `cachedRecents`): the finder opens by
-    // hitting this route AND the search route together, and an uncached call here
-    // spent a second `gh repo view` + `gh pr list` for the identical answer.
-    "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({
-      prs: githubWireRefs(host, await cachedRecents()),
-    }),
-
-    // `scope=` is the chip: `repo:owner/name`, `user:owner`, or `all`. An
-    // unrecognized value degrades to a global search rather than 400ing. The
-    // signal lets a keystroke the user has already typed past release its
-    // parked slot instead of being searched for nobody.
-    "GET /api/prs/search": async (url, _body, signal): Promise<SearchPrsPayload> => {
-      const answer = await searchPrs({
-        query: url.searchParams.get("q") ?? "",
-        scope: parseScopeParam(url.searchParams.get("scope")),
-        signal,
-      });
-      return { ...answer, prs: githubWireRefs(host, answer.prs) };
-    },
-
-    /**
-     * The PR dashboard's data source: one filtered, sorted page. Every
-     * param degrades to a default rather than 400ing, same discipline as
-     * `scope=` above — a stale/mistyped query string should show SOMETHING,
-     * not break the page. `unresolved=1` only takes effect for the
-     * `Created` filter (author's own PRs — the only place "unresolved
-     * comments on MY PR" means anything); MEASURED (not estimated) to cost
-     * zero additional `gh` spawns — see `github.ts`'s `REVIEW_THREADS_SELECTION`
-     * doc — it is opt-in because the GraphQL POINT cost of the wider
-     * selection is still unmeasured against live GitHub.
-     *
-     * Forwards the dispatcher's `signal` so a parked `q=` text search whose
-     * caller typed past it releases its latest-wins slot instead of spawning a
-     * wasted `gh` call; first-page fetches run through `browsePrs`'s
-     * single-flight cache so the next caller for the same key gets the warm
-     * answer. With two or more stored identities, an involvement filter
-     * reads every live identity that can act (`mergedBrowse`): the signal reaches
-     * each identity's own browser the same way, and each first page goes
-     * through that identity's own cache.
-     */
-    "GET /api/prs/browse": async (url, _body, signal): Promise<BrowsePayload> => {
-      const filter = parseFilterParam(url.searchParams.get("filter"));
-      const request = {
-        scope: parseScopeParam(url.searchParams.get("scope")),
-        filter,
-        state: parseStateParam(url.searchParams.get("state")),
-        sort: parseSortParam(url.searchParams.get("sort")),
-        authors: parseAuthorsParam(url.searchParams.get("authors")),
-        q: url.searchParams.get("q") ?? undefined,
-        signal,
-        after: url.searchParams.get("after") ?? undefined,
-        recentlyClosed: url.searchParams.get("recentlyClosed") === "1",
-        unresolvedThreads: filter === "author" && url.searchParams.get("unresolved") === "1",
-      };
-      // Two or more stored identities (even when only one can act, and it is not the default):
-      // every answer lists each in `sources`. Involvement filters merge every live acting
-      // identity's list; `filter === "all"` stays at 1 GitHub search by picking one serving
-      // candidate (explicit `?identities=`, remembered choice, stored reach, or default) and
-      // running `mergedBrowse` restricted to that 1 candidate. One stored identity reads as
-      // before, through `browsePrs`.
-      const { stored: storedIdentities, severalStored, acting } = census();
-      if (severalStored) {
-        if (acting.length === 0) {
-          // Nobody can act: the default's own (signed-out) answer, every identity listed.
-          const { rows, total, cursor, remote } = await browsePrs(request);
-          const viewer = await viewerLogin();
-          const sources = storedIdentities.flatMap(({ userId }): BrowseSource[] => {
-            const key = identityKey(host, userId);
-            return key === undefined ? [] : [{ identityKey: key, status: "signed-out" }];
-          });
-          return browseWithKeys(host, {
-            rows,
-            total,
-            cursor,
-            viewer,
-            remote,
-            sources,
-          });
-        }
-        const requested = browseIdentitiesOf(url, host);
-        const isAll = filter === "all";
-        const chosenId = isAll
-          ? pickAllBrowseIdentity({
-              candidates: acting,
-              requestedIdentities: requested,
-              target: extractBrowseTarget(request.scope, request.q),
-              liveFor: (userId) => identities.liveFor({ userId }),
-              loaded: (ctx) => identities.loaded(ctx),
-              choices: identityChoices,
-              reach: identityReach,
-              defaultUserId: identities.default.account.storedUserId(),
-              now,
-            })
-          : null;
-        if (!isAll || chosenId !== null) {
-          const merged = await mergedBrowse({
-            ...request,
-            identities: isAll && chosenId !== null ? [chosenId] : requested,
-            // The budget floor is a multi-identity rule; a single identity reads as before.
-            background: url.searchParams.get("background") === "1",
-            ...(isAll ? { singleIdentityMode: true } : {}),
-          });
-          const viewer = await viewerLogin();
-          return browseWithKeys(host, {
-            rows: merged.rows,
-            total: merged.total,
-            ...(merged.totalExact === false ? { totalExact: false } : {}),
-            ...(merged.cursor === undefined ? {} : { cursor: merged.cursor }),
-            viewer,
-            remote: merged.remote,
-            sources: merged.sources,
-          });
-        }
-      }
-      const { rows, total, cursor, remote } = await browsePrs(request);
-      const viewer = await viewerLogin();
-      return browseWithKeys(host, { rows, total, cursor, viewer, remote });
     },
   };
 
@@ -8191,41 +8201,39 @@ export const createEngine = async (
 
   /**
    * Answers the routes of one host whose path names a user or a repository: a profile, a clone's
-   * history, a read of a repository. False, with nothing sent, for any other path or method
-   * (`isHostPattern`).
+   * history, a read of a repository. False, with nothing sent, for a `tail` that names neither:
+   * which methods each takes was judged before (`isHostPattern`).
    */
   const serveHostPattern = async (
-    req: IncomingMessage,
-    res: ServerResponse,
-    url: URL,
+    { req, res, url }: EngineRequest,
+    tail: string,
     body: unknown,
   ): Promise<boolean> => {
-    const [, storedId, storedTail] = STORED_CLONE_PATH.exec(url.pathname) ?? [];
-    if (req.method === "POST" && storedId !== undefined) {
-      await serveStoredClone(res, storedId, cloneAction(storedTail));
+    const [, storedId, storedAction] = STORED_CLONE_TAIL.exec(tail) ?? [];
+    if (storedId !== undefined) {
+      await serveStoredClone(res, storedId, cloneAction(storedAction));
       return true;
     }
-    if (!isHostPattern(req.method, url.pathname)) return false;
-    const userMatch = USER_PATH.exec(url.pathname);
+    const userMatch = USER_TAIL.exec(tail);
     if (userMatch?.[1]) {
       const login = loginOfSegment(userMatch[1]);
       const { status, body: profile } = profileAnswer(login, await userProfile(login));
       sendJson(res, status, profile);
       return true;
     }
-    const cloneMatch = REPO_CLONE_PATH.exec(url.pathname) ?? CLONE_PATH.exec(url.pathname);
+    const cloneMatch = REPO_CLONE_TAIL.exec(tail);
     if (cloneMatch?.[1] && cloneMatch[2]) {
-      const [, owner, name, deepenTail] = cloneMatch;
+      const [, owner, name, action] = cloneMatch;
       if (!isValidRepoSegment(owner) || !isValidRepoSegment(name)) {
         throw new BadRequest(`invalid repo: ${owner}/${name}`);
       }
       const id = { host, owner: owner.toLowerCase(), repo: name.toLowerCase() };
-      await serveClone(res, cloneDirFor(id), id, cloneAction(deepenTail));
+      await serveClone(res, cloneDirFor(id), id, cloneAction(action));
       return true;
     }
-    const reposMatch = REPOS_PATH.exec(url.pathname);
+    const reposMatch = REPOS_TAIL.exec(tail);
     if (reposMatch?.[1] && reposMatch[2] && reposMatch[3]) {
-      const [, ownerRaw, repoRaw, tail] = reposMatch;
+      const [, ownerRaw, repoRaw, read] = reposMatch;
       if (!isValidRepoSegment(ownerRaw) || !isValidRepoSegment(repoRaw)) {
         throw new BadRequest(`invalid repo: ${ownerRaw}/${repoRaw}`);
       }
@@ -8281,7 +8289,7 @@ export const createEngine = async (
       await serveRepoRead(res, url, req.method, body, {
         owner,
         repo,
-        tail,
+        tail: read,
         select,
         change: changeOnHost({ owner, repo, number: 0 }),
         producer: repoProducerSessionFor,
@@ -8441,7 +8449,7 @@ export const createEngine = async (
         isPr: true,
         account: errorAccount,
         samlOwner,
-        repoPath: githubWireRef(host, ref)?.repoPath,
+        repoPath: githubWireRef(host, ref, { several: several() })?.repoPath,
         forgetClone: () => forgetClone(ref),
         unreachable,
         now,
@@ -8459,18 +8467,17 @@ export const createEngine = async (
     }
   };
 
-  /** Answers `failed`, of a request naming none of the host's PRs, as the default account. */
+  /**
+   * Answers `failed`, of a request naming none of the host's PRs, as the default account;
+   * `ownerRepo` is the repository it named.
+   */
   const answerHostFailure = (
     req: IncomingMessage,
     res: ServerResponse,
     url: URL,
     failed: unknown,
+    ownerRepo?: { owner: string; repo: string },
   ): void => {
-    const reposMatch = REPOS_PATH.exec(url.pathname);
-    const ownerRepo =
-      reposMatch?.[1] && reposMatch[2]
-        ? { owner: reposMatch[1].toLowerCase(), repo: reposMatch[2].toLowerCase() }
-        : undefined;
     answerFailure(res, answeredError(failed), {
       scope: routeScopeOf(req, url),
       isPr: false,
@@ -8482,32 +8489,35 @@ export const createEngine = async (
   };
   /** `serveHostPattern`, its failures answered. */
   const servePattern = async (
-    { req, res, url }: EngineRequest,
+    request: EngineRequest,
+    tail: string,
     body: unknown,
   ): Promise<boolean> => {
     try {
-      return await serveHostPattern(req, res, url, body);
+      return await serveHostPattern(request, tail, body);
     } catch (error) {
-      answerHostFailure(req, res, url, error);
+      const [, owner, repo] = REPOS_TAIL.exec(tail) ?? [];
+      const ownerRepo =
+        owner && repo ? { owner: owner.toLowerCase(), repo: repo.toLowerCase() } : undefined;
+      answerHostFailure(request.req, request.res, request.url, error, ownerRepo);
       return true;
     }
   };
   /**
-   * `route` answering for itself: what it gave, or its failure. What an auth route did to the
-   * identities is published once it has run, whatever became of it.
+   * `route` answering for itself: what it gave, or its failure. What it did to the identities is
+   * published once it has run, whatever became of it.
    */
   const answeringRoute =
     (route: RouteHandler): RouteHandler =>
     async (url, body, signal, req, res) => {
-      const isAuthRoute = url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/");
-      if (isAuthRoute) authRouteRuns(res);
+      authRouteRuns(res);
       try {
         try {
           const result = await route(url, body, signal, req, res);
           if (res.headersSent || res.writableEnded) return;
           return sendJson(res, 200, result ?? { ok: true });
         } finally {
-          if (isAuthRoute) publishIfIdentitiesChanged();
+          publishIfIdentitiesChanged();
         }
       } catch (error) {
         return answerHostFailure(req, res, url, error);
@@ -8775,6 +8785,9 @@ export const createEngine = async (
       poller.noteOpen([...refs.values()]);
       return wireIdentities(host, asked, await prIdentities([...refs.values()]));
     },
+    readAs,
+    search,
+    recents,
     presence: (window, hints) => {
       if (hints !== null) {
         // With one stored identity they are ignored (spec §12) and the window's hints are
@@ -8805,13 +8818,22 @@ export const createEngine = async (
           });
       }
     },
+    browse,
+    accountCount: () => {
+      // One signed in whose entry isn't written yet is an account too.
+      const signedIn = account.state().kind === "signed-out" ? 0 : 1;
+      return Math.max(census().stored.length, signedIn);
+    },
+    canAct: (key) => {
+      const [userId] = userIdsOfKeys([key], host);
+      return census().acting.some((identity) => identity.userId === userId);
+    },
     usageAccounts: () => accountIdentities(account),
     revision: () => account.revision(),
     errorAccount: () => errorAccountOf(account),
     reportedAccount: account,
     unreachable,
     hostRoute: (key) => answeringRoute(hostRoutes[key]),
-    boot,
     snapshot: hostSnapshot,
     launchOutcome,
     startedIn,

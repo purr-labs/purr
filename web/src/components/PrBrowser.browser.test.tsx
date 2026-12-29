@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import type { BrowsePayload, BrowsePrRow } from "@purr/api-types";
+import type { BrowsePrRow } from "@purr/api-types";
 import { ChromeClient } from "../../../.smoke/cdp.mjs";
 import { launchKey, recentPrsKey } from "../queries.ts";
 
@@ -19,6 +19,7 @@ import { useUi } from "../store.ts";
 import { PrBrowser } from "./PrBrowser.tsx";
 import { OpenTabRevisionsProvider } from "./PrRevisionProvider.tsx";
 import { seedAuth, launchAnswer } from "../test/hosts.ts";
+import { listsFetch, heldRecents, type FoundRows } from "../test/lists.ts";
 
 const stylesDir = join(dirname(__filename), "..", "styles");
 const sheet = (name: string, layer: string): string =>
@@ -153,20 +154,21 @@ const renderBrowser = async (as?: string[]): Promise<void> => {
   useUi.setState({
     tabGroups: [{ id: "g", name: "Triage", color: "blue", collapsed: false, keys: ["L9"] }],
   });
-  const payload: BrowsePayload = {
+  const payload: FoundRows = {
     rows: [row(1, "PR One"), row(2, "PR Two")].map((pr) => ({ ...pr, ...(as ? { as } : {}) })),
     total: 2,
-    viewer: "octo",
     remote: { status: "ok" },
     ...(as ? { sources: as.map((identityKey) => ({ identityKey, status: "ok" })) } : {}),
   };
   vi.stubGlobal(
     "fetch",
-    vi.fn((path: string) =>
-      Promise.resolve(
-        new Response(path.includes("/api/prs/browse") ? JSON.stringify(payload) : "{}", {
-          headers: { "Content-Type": "application/json" },
-        }),
+    vi.fn(
+      listsFetch((path: string) =>
+        Promise.resolve(
+          new Response(path.includes("/api/lists/browse") ? JSON.stringify(payload) : "{}", {
+            headers: { "Content-Type": "application/json" },
+          }),
+        ),
       ),
     ),
   );
@@ -184,7 +186,7 @@ const renderBrowser = async (as?: string[]): Promise<void> => {
     seedAuth(makeAuth({ identities }));
   }
   client.setQueryData(launchKey, launchAnswer());
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   render(
     <QueryClientProvider client={client}>
       <OpenTabRevisionsProvider>

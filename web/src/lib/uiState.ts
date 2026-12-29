@@ -46,8 +46,10 @@ import type {
   PrIdentity,
   PrInvolvement,
   PrLocated,
+  PrScopesPayload,
   ProviderCapabilities,
   RabbitHolePlacement,
+  ScopePayload,
   SearchMode,
   UiStatePayload,
   WhitespaceMode,
@@ -250,9 +252,10 @@ export interface SessionUiState {
   /**
    * The PR finder's remembered scope chip, per selector variant (`inline` is the
    * landing's search box, `dialog` the Cmd-K palette — they are used for different
-   * things, so one shared memory would fight itself). Values are the `scope=` wire
-   * form (`repo:owner/name` | `user:owner`); `lib/finderScope.ts` re-parses them,
-   * so an unusable one simply does not apply. Only an EXPLICIT choice is stored —
+   * things, so one shared memory would fight itself). Values are the server's own
+   * names (`ScopePayload.scope`), an older purr's among them: the server says what
+   * each stands for now (`queries/scopes.ts`), and one it can't read simply does
+   * not apply. Only an EXPLICIT choice is stored —
    * the derived initial scope is not a choice.
    *
    * The PR dashboard (`PrBrowser.tsx`) shares THIS SAME chip with the landing's
@@ -429,10 +432,33 @@ const asInspector = (value: unknown): InspectorState | undefined => {
 const isCapabilities = (value: unknown): value is ProviderCapabilities =>
   isRecord(value) && PROVIDER_CAPABILITY_NAMES.every((name) => typeof value[name] === "boolean");
 
+/** A scope the server made, as a saved tab holds it. */
+const asScope = (value: unknown): ScopePayload | undefined => {
+  if (!isRecord(value)) return undefined;
+  const { scope, kind, label, repoPath } = value;
+  if (typeof scope !== "string" || typeof label !== "string") return undefined;
+  if (kind !== "all" && kind !== "repo" && kind !== "owner") return undefined;
+  const wider = asScope(value.wider);
+  return {
+    scope,
+    kind,
+    label,
+    ...(wider === undefined ? {} : { wider }),
+    ...(typeof repoPath === "string" ? { repoPath } : {}),
+  };
+};
+
+const asScopes = (value: unknown): PrScopesPayload | undefined => {
+  if (!isRecord(value)) return undefined;
+  const repo = asScope(value.repo);
+  const owner = asScope(value.owner);
+  return repo === undefined || owner === undefined ? undefined : { repo, owner };
+};
+
 /**
  * A saved tab: the PR's locator (never parsed), with its repo path, name, owner and number
- * (display and the finder's scope only) when the server had said them, what its provider offers
- * on it, and the provider's name. A tab a link opened and closed before its session answered is
+ * (display and the finder's search only) when the server had said them, its scopes, what its
+ * provider offers on it, and the provider's name. A tab a link opened and closed before its session answered is
  * saved by its locator alone, and loads like any other.
  */
 const asPrRef = (value: unknown): PrTab | undefined => {
@@ -458,10 +484,12 @@ const asPrRef = (value: unknown): PrTab | undefined => {
     typeof number === "number" &&
     Number.isInteger(number) &&
     number > 0;
+  const scopes = asScopes(value.scopes);
   return {
     ...(typeof host === "string" && host !== "" ? { host } : {}),
     locator,
     ...(described ? { repoPath, repoName, repoOwner, number } : {}),
+    ...(scopes === undefined ? {} : { scopes }),
     ...(typeof needsAccount === "boolean" ? { needsAccount } : {}),
     ...(typeof subjectsKey === "string" && subjectsKey !== "" ? { subjectsKey } : {}),
     ...(typeof webLinks === "boolean" ? { webLinks } : {}),
@@ -609,7 +637,7 @@ export const asCollapsedStackKeys = (value: unknown): readonly string[] | undefi
 
 /**
  * A per-variant map of scope strings. Only the SHAPE is checked here; each
- * value's meaning is re-validated by `parseScopeParam` at the point of use.
+ * value's meaning is the server's to read (`useRememberedScope`).
  */
 const asFinderScopes = (
   value: unknown,
@@ -1162,9 +1190,22 @@ const changedOnly = (
   return out;
 };
 
+/** `bucket` with its tabs as they are saved: the server adds each one's scopes to every read. */
+const withSavedTabs = (bucket: Record<string, unknown>): Record<string, unknown> =>
+  Array.isArray(bucket.tabs)
+    ? {
+        ...bucket,
+        tabs: bucket.tabs.map((tab: unknown) => {
+          if (!isRecord(tab)) return tab;
+          const { scopes: _added, ...saved } = tab;
+          return saved;
+        }),
+      }
+    : bucket;
+
 /** Records a patch for THIS instance's session (the open-tab strip). */
 export const persistSession = (patch: Partial<SessionUiState>): void => {
-  const changed = changedOnly(cache.session, patch);
+  const changed = changedOnly(withSavedTabs(cache.session), withSavedTabs(patch));
   if (Object.keys(changed).length === 0) return;
   cache = { ...cache, session: { ...cache.session, ...changed } };
   pendingSession = { ...pendingSession, ...changed };

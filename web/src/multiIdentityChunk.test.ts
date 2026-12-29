@@ -29,6 +29,7 @@ import { queryClient } from "./queryClient.ts";
 import { setIdentityMenuOpenFor, settleIdentityAnswer, useUi } from "./store.ts";
 import { launchKey, recentPrsKey } from "./queries.ts";
 import { GITHUB_CAPABILITIES, makeAuth, resetUi, stubResizeObserver } from "./test/fixtures.tsx";
+import { listsFetch, heldRecents } from "./test/lists.ts";
 
 // A PR route is scoped only when its segment names a provider (holds a `:`), so this
 // locator carries one; the client never reads what it names.
@@ -380,25 +381,27 @@ describe("multi-identity UI lazy chunk isolation", () => {
     let sources: unknown;
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string) =>
-        Promise.resolve(
-          new Response(
-            path.startsWith("/api/prs/browse")
-              ? JSON.stringify({
-                  rows: [browseRow],
-                  total: 1,
-                  viewer: "octo",
-                  remote: { status: "ok" },
-                  ...(sources === undefined ? {} : { sources }),
-                })
-              : "{}",
+      vi.fn(
+        listsFetch((path: string) =>
+          Promise.resolve(
+            new Response(
+              path.startsWith("/api/lists/browse")
+                ? JSON.stringify({
+                    rows: [browseRow],
+                    total: 1,
+                    viewer: "octo",
+                    remote: { status: "ok" },
+                    ...(sources === undefined ? {} : { sources }),
+                  })
+                : "{}",
+            ),
           ),
         ),
       ),
     );
     seedAuth(makeAuth());
     queryClient.setQueryData(launchKey, launchAnswer());
-    queryClient.setQueryData(recentPrsKey(), { prs: [] });
+    queryClient.setQueryData(recentPrsKey(), heldRecents());
     const { unmount } = render(
       createElement(
         QueryClientProvider,
@@ -421,7 +424,7 @@ describe("multi-identity UI lazy chunk isolation", () => {
     ];
     queryClient.clear();
     queryClient.setQueryData(launchKey, launchAnswer());
-    queryClient.setQueryData(recentPrsKey(), { prs: [] });
+    queryClient.setQueryData(recentPrsKey(), heldRecents());
     render(
       createElement(
         QueryClientProvider,

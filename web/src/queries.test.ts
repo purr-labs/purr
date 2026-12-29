@@ -35,7 +35,7 @@ import {
 import type { SearchParams } from "./queries.ts";
 import { useUi } from "./store.ts";
 import { SupersededAnswer } from "./lib/adoption.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "./test/hosts.ts";
+import { resetAccountRevisionForTests, setAccountRevision, TEST_HOST } from "./test/hosts.ts";
 import { ensureActing, installPrScope } from "./queries/acting.ts";
 import { enqueue, resetReviewQueue, type WriteOutcome } from "./lib/reviewQueue.ts";
 
@@ -799,7 +799,7 @@ describe("a global account change across identities", () => {
     const intentOutcome = queued(home);
     const generation = reviewGeneration(home);
     await setAccountRevision("rev-2");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mutation()).toBe(true);
     expect(intentOutcome()).toBeNull();
@@ -816,7 +816,7 @@ describe("a global account change across identities", () => {
     const outOutcome = queued(work);
     const intentOutcome = queued(work);
     await setAccountRevision("rev-2");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mutation()).toBe(false);
     expect(intentOutcome()).toMatchObject({ kind: "refused", code: "account-changed" });

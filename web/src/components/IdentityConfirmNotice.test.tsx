@@ -12,9 +12,9 @@ import {
   resetAccountRevisionForTests,
   seedAuth,
   setAccountRevision,
+  accountRevision,
 } from "../test/hosts.ts";
 import { heldHostsKey } from "../queries/keys.ts";
-import { getAccountRevision } from "../lib/hostRevisions.ts";
 import { installPrScope } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
 import { settleIdentityConfirmation, useUi } from "../store.ts";
@@ -255,7 +255,7 @@ describe("the first write while unconfirmed", () => {
       return writes === 1 ? unconfirmed() : json(200, { done: true });
     });
     mount();
-    const write = post("/api/thing", { a: 1 });
+    const write = post("/api/hosts/github.com/thing", { a: 1 });
 
     expect(await within(await screen.findByRole("dialog")).findByText(COPY)).toBeTruthy();
     fireEvent.click(within(dialog()).getByRole("button", { name: "Keep" }));
@@ -263,7 +263,7 @@ describe("the first write while unconfirmed", () => {
     await expect(write).resolves.toEqual({ done: true });
     expect(callsTo("/api/hosts/github.com/auth/confirm")).toHaveLength(1);
     expect(callsTo("/api/hosts/github.com/auth/confirm")[0]!.body).toEqual({ identityKey: "1" });
-    const sent = callsTo("/api/thing");
+    const sent = callsTo("/api/hosts/github.com/thing");
     expect(sent).toHaveLength(2);
     expect(sent[1]).toMatchObject({ method: "POST", body: { a: 1 }, revision: "rev.1" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -276,20 +276,20 @@ describe("the first write while unconfirmed", () => {
         : unconfirmed(),
     );
     mount();
-    const write = post("/api/thing", { a: 1 });
+    const write = post("/api/hosts/github.com/thing", { a: 1 });
     fireEvent.click(
       within(await screen.findByRole("dialog")).getByRole("button", { name: "Keep" }),
     );
 
     await expect(write).rejects.toBeInstanceOf(ApiError);
-    expect(callsTo("/api/thing")).toHaveLength(2);
+    expect(callsTo("/api/hosts/github.com/thing")).toHaveLength(2);
     expect(useUi.getState().pendingConfirmation).toBeNull();
   });
 
   it("an account change while the dialog is open closes it and discards the write", async () => {
     stubFetch(() => unconfirmed());
     mount();
-    const write = post("/api/thing", { a: 1 });
+    const write = post("/api/hosts/github.com/thing", { a: 1 });
     await screen.findByRole("dialog");
 
     auth = authPayload({ revision: "rev.2" });
@@ -297,7 +297,7 @@ describe("the first write while unconfirmed", () => {
 
     await expect(write).rejects.toBeInstanceOf(DiscardedResponseError);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(callsTo("/api/thing")).toHaveLength(1);
+    expect(callsTo("/api/hosts/github.com/thing")).toHaveLength(1);
   });
 
   it("a write whose account changed by the time Keep is done is discarded, never sent as the new one", async () => {
@@ -307,26 +307,28 @@ describe("the first write while unconfirmed", () => {
         auth = authPayload({ revision: "rev.2" });
         return json(200, authPayload({ confirmed: true }));
       }
-      if (callsTo("/api/thing").length === 1) return unconfirmed();
+      if (callsTo("/api/hosts/github.com/thing").length === 1) return unconfirmed();
       return json(409, { message: "account changed", code: "account-changed" }, "rev.2");
     });
     mount();
-    const write = post("/api/thing", { a: 1 });
+    const write = post("/api/hosts/github.com/thing", { a: 1 });
     write.catch(() => {});
     fireEvent.click(
       within(await screen.findByRole("dialog")).getByRole("button", { name: "Keep" }),
     );
     await waitFor(() => expect(useUi.getState().pendingConfirmation).toBeNull());
-    expect(getAccountRevision()).toBe("rev.2");
+    expect(accountRevision()).toBe("rev.2");
 
     await expect(write).rejects.toBeInstanceOf(DiscardedResponseError);
-    expect(callsTo("/api/thing").map(({ revision }) => revision)).toEqual(["rev.1"]);
+    expect(callsTo("/api/hosts/github.com/thing").map(({ revision }) => revision)).toEqual([
+      "rev.1",
+    ]);
   });
 
   it("Choose another discards the write and opens Settings", async () => {
     stubFetch(() => unconfirmed());
     mount();
-    const write = post("/api/thing", { a: 1 });
+    const write = post("/api/hosts/github.com/thing", { a: 1 });
     fireEvent.click(
       within(await screen.findByRole("dialog")).getByRole("button", { name: "Choose another" }),
     );
@@ -334,7 +336,7 @@ describe("the first write while unconfirmed", () => {
     await expect(write).rejects.toBeInstanceOf(DiscardedResponseError);
     expect(useUi.getState().activeModal).toBe("settings");
     expect(callsTo("/api/hosts/github.com/auth/confirm")).toHaveLength(0);
-    expect(callsTo("/api/thing")).toHaveLength(1);
+    expect(callsTo("/api/hosts/github.com/thing")).toHaveLength(1);
   });
 
   it("a failed confirm shows its error and keeps the write pending; closing discards it", async () => {
@@ -345,7 +347,7 @@ describe("the first write while unconfirmed", () => {
     );
     mount();
     let settled = false;
-    const write = post("/api/thing", { a: 1 }).finally(() => {
+    const write = post("/api/hosts/github.com/thing", { a: 1 }).finally(() => {
       settled = true;
     });
     fireEvent.click(
@@ -357,7 +359,7 @@ describe("the first write while unconfirmed", () => {
 
     fireEvent.click(within(dialog()).getByRole("button", { name: "Close" }));
     await expect(write).rejects.toBeInstanceOf(DiscardedResponseError);
-    expect(callsTo("/api/thing")).toHaveLength(1);
+    expect(callsTo("/api/hosts/github.com/thing")).toHaveLength(1);
   });
 
   it("two concurrent writes share one dialog and one confirm", async () => {
@@ -370,15 +372,15 @@ describe("the first write while unconfirmed", () => {
       return unconfirmed();
     });
     mount();
-    const first = post("/api/one", {});
-    const second = post("/api/two", {});
+    const first = post("/api/hosts/github.com/one", {});
+    const second = post("/api/hosts/github.com/two", {});
     await waitFor(() => expect(refused.size).toBe(2));
     expect(await screen.findAllByRole("dialog")).toHaveLength(1);
 
     fireEvent.click(within(dialog()).getByRole("button", { name: "Keep" }));
 
-    await expect(first).resolves.toEqual({ url: "/api/one" });
-    await expect(second).resolves.toEqual({ url: "/api/two" });
+    await expect(first).resolves.toEqual({ url: "/api/hosts/github.com/one" });
+    await expect(second).resolves.toEqual({ url: "/api/hosts/github.com/two" });
     expect(callsTo("/api/hosts/github.com/auth/confirm")).toHaveLength(1);
   });
 });
@@ -463,13 +465,13 @@ describe("a PR write whose tab identity is unconfirmed", () => {
       return unconfirmed(rev);
     });
     mount();
-    const global = post("/api/thing", {});
+    const global = post("/api/hosts/github.com/thing", {});
     await screen.findByRole("dialog");
     const prWrite = post(`${PR}/review/comments`, { body: "hi" });
     await waitFor(() => expect(refused.size).toBe(2));
     expect(within(dialog()).getByText(COPY)).toBeTruthy();
     fireEvent.click(within(dialog()).getByRole("button", { name: "Keep" }));
-    await expect(global).resolves.toEqual({ url: "/api/thing" });
+    await expect(global).resolves.toEqual({ url: "/api/hosts/github.com/thing" });
 
     expect(
       await within(await screen.findByRole("dialog")).findByText(
@@ -531,7 +533,7 @@ describe("a PR write whose tab identity is unconfirmed", () => {
     );
     mount();
 
-    const globalWrite = post("/api/thing", {});
+    const globalWrite = post("/api/hosts/github.com/thing", {});
     await screen.findByRole("dialog");
     const prWrite = post(`${PR}/review/comments`, { body: "hi" });
     await waitFor(() => expect(refused.size).toBe(2));

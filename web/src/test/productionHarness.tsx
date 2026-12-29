@@ -8,13 +8,15 @@ import { act } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { vi } from "vitest";
 import type { PrActingPayload, PrRefPayload } from "@purr/api-types";
-import { getAccountRevision, heldHosts } from "../lib/hostRevisions.ts";
+import { heldHosts } from "../lib/hostRevisions.ts";
 import { queryClient } from "../queryClient.ts";
 import { closeTab, prKey } from "../queries.ts";
 import { heldHostsKey } from "../queries/keys.ts";
 import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 import { ensureActing, installPrScope } from "../queries/acting.ts";
 import { onTabClose } from "../store.ts";
+import { accountRevision } from "./hosts.ts";
+import { listsFetch } from "./lists.ts";
 
 export interface DeferredRequest {
   url: string;
@@ -71,7 +73,7 @@ export const ACTING_PATH = /^\/api\/pr\/[^/]+\/acting(?:\?|$)/;
  * PR's keys are the very strings they were before tabs had identities.
  */
 export const singleIdentityActing = (): Response => {
-  const revision = getAccountRevision();
+  const revision = accountRevision();
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a test that never set a revision has none to name
   const body = {
     identityKey: null,
@@ -195,7 +197,7 @@ export const createProductionHarness = (clientOverride?: QueryClient): Productio
     return promise;
   });
 
-  vi.stubGlobal("fetch", mockFetch);
+  vi.stubGlobal("fetch", listsFetch(mockFetch));
 
   const network: NetworkController = {
     respond: (route, handler) => {

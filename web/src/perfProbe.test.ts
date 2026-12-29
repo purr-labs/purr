@@ -33,7 +33,7 @@ describe("perfProbe", () => {
 
   it("length checkpoint still sees a forbidden request after 500 records", () => {
     const p = createPerfProbe(new QueryClient());
-    for (let i = 0; i < 500; i++) recordRequest("GET", "/api/activity");
+    for (let i = 0; i < 500; i++) recordRequest("GET", "/api/lists/activity");
     const cp = p.requests().length;
     recordRequest("GET", "/api/pr/S42/session");
     expect(
@@ -179,7 +179,7 @@ describe("perfProbe", () => {
     expect(normalizeRoute("/api/pr/S42/status")).toBe("status");
     expect(normalizeRoute("/api/pr/S42/checks")).toBe("checks");
     expect(normalizeRoute("/api/pr/S42/annotations")).toBe("annotations");
-    expect(normalizeRoute("/api/activity?prs=octo%2Fsmoke%2342")).toBe("activity");
+    expect(normalizeRoute("/api/lists/activity?prs=octo%2Fsmoke%2342")).toBe("lists/activity");
     expect(normalizeRoute("/api/hosts")).toBe("hosts");
     expect(normalizeRoute("/api/launch")).toBe("launch");
     expect(normalizeRoute("/api/hosts/github.com/auth/token")).toBe("hosts/github.com/auth/token");
@@ -198,9 +198,9 @@ describe("perfProbe", () => {
     expect(isForbidden({ method: "POST", route: normalizeRoute("/api/pr/S42/diff/bulk") })).toBe(
       true,
     );
-    expect(isForbidden({ method: "GET", route: normalizeRoute("/api/activity?prs=...") })).toBe(
-      false,
-    );
+    expect(
+      isForbidden({ method: "GET", route: normalizeRoute("/api/lists/activity?prs=...") }),
+    ).toBe(false);
     expect(isForbidden({ method: "GET", route: normalizeRoute("/api/hosts") })).toBe(false);
   });
 

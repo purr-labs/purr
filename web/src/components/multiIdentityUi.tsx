@@ -139,6 +139,7 @@ import {
   useForgetRemembered,
   useSwitchActing,
 } from "../queries/acting.ts";
+import { rereadLists } from "../queries/browsePrs.ts";
 import { browsePrefix, prKey } from "../queries/keys.ts";
 import {
   dismissDiscoveryHint,
@@ -1981,7 +1982,8 @@ const useIdentityActions = (host: string | undefined) => {
     },
   });
   const tryAgain = async (): Promise<void> => {
-    if (await keychain.retry()) await client.invalidateQueries({ queryKey: browsePrefix });
+    const lists = browsePrefix();
+    if (await keychain.retry()) await rereadLists(client, lists);
   };
   const mutation = useMutation({
     mutationKey: LOAD_KEY,
@@ -1989,7 +1991,7 @@ const useIdentityActions = (host: string | undefined) => {
       post<AuthPayload>(authPath(host, "identities/load"), { identityKey }),
     // The account the click was made under: an answer for another one says nothing here (the
     // check `useAuthMutation` makes for the other auth writes).
-    onMutate: () => ({ revision: revisionNow() }),
+    onMutate: () => ({ revision: revisionNow(), lists: browsePrefix() }),
     onSuccess: async (answer, { identityKey, login, onLoaded }, context) => {
       if (context?.revision !== revisionNow()) return;
       const up =
@@ -2007,7 +2009,7 @@ const useIdentityActions = (host: string | undefined) => {
       } else {
         onLoaded?.();
       }
-      await client.invalidateQueries({ queryKey: browsePrefix });
+      await rereadLists(client, context.lists);
     },
     onError: (error, { login }) => {
       if (error instanceof DiscardedResponseError) return;

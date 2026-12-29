@@ -1,9 +1,9 @@
 // Server wiring of reach (PR 4c-1, Task 8; spec §7, §8.1, §12; AGENTS.md §6): the persisted
 // reach store is opened lazily once and only with two identities that can act; stored SAML
-// "needs authorising" orgs reach `GET /api/auth` and `GET …/acting` with a validated
+// "needs authorising" orgs reach `GET /api/hosts/<host>` and `GET …/acting` with a validated
 // `${HostProfile.web}/orgs/<login>/sso` link (never a URL from a header), with no freshness
 // gate; any successful PR or routing read clears the owner and tells the tabs; "Check again"
-// (`POST /api/auth/identities/reach-refresh`) may build a non-live identity; a GraphQL-200 SAML
+// (`POST /api/hosts/<host>/auth/identities/reach-refresh`) may build a non-live identity; a GraphQL-200 SAML
 // refusal answers `sso-required` only with two identities; persisted reach from an earlier
 // server routes a non-live owner with no credential read before the bind.
 
@@ -40,6 +40,7 @@ import { commitFile, initRepo, siblingPrUrl, startPrServer } from "./helpers/prS
 import { openEvents, waitForEvent, type SseClient } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
+import { authOf } from "./helpers/serverReads.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 
@@ -192,7 +193,7 @@ const start = async (
   return { ...started, ...hooksOf(started.server), root, base, head, origin, pr2 };
 };
 
-void test("live reach refresh surfaces /orgs/<login>/sso for named SAML orgs and url null for unnamed org ids in GET /api/auth, even after 48 hours", async (t) => {
+void test("live reach refresh surfaces /orgs/<login>/sso for named SAML orgs and url null for unnamed org ids in GET /api/hosts/<host>, even after 48 hours", async (t) => {
   const s = await start(t, "purr-reach-server-auth-", {
     answer: (gh) => {
       // GitHub withholds two SAML orgs from octocat's org list; one id names an org.
@@ -216,7 +217,7 @@ void test("live reach refresh surfaces /orgs/<login>/sso for named SAML orgs and
     { id: "101", org: "acme", url: "https://github.com/orgs/acme/sso" },
     { id: "102", org: null, url: null },
   ];
-  const auth = await bodyOf<AuthPayload>(await fetch(`${s.origin}/api/auth`));
+  const auth = await authOf(s.origin);
   assert.deepEqual(identityOf(auth, octocat.userId).needsAuthorising, expected);
   assert.ok(!("needsAuthorising" in identityOf(auth, hubot.userId)), "hubot has nothing to show");
   assert.deepEqual(reachRequestsAs(s.gh, hubot.login), [], "hubot is not live: never refreshed");
@@ -229,7 +230,7 @@ void test("live reach refresh surfaces /orgs/<login>/sso for named SAML orgs and
     { ...stored, refreshedAt: new Date(Date.now() - 3 * DAY).toISOString() },
     Date.now(),
   );
-  const later = await bodyOf<AuthPayload>(await fetch(`${s.origin}/api/auth`));
+  const later = await authOf(s.origin);
   assert.deepEqual(identityOf(later, octocat.userId).needsAuthorising, expected);
 
   // A replaced credential's entries are not shown.
@@ -242,7 +243,7 @@ void test("live reach refresh surfaces /orgs/<login>/sso for named SAML orgs and
     },
     Date.now(),
   );
-  const replaced = await bodyOf<AuthPayload>(await fetch(`${s.origin}/api/auth`));
+  const replaced = await authOf(s.origin);
   assert.ok(!("needsAuthorising" in identityOf(replaced, octocat.userId)));
   assert.equal(s.reachCalls.filter((c) => c === "open").length, 1, "the store opened once");
 });
@@ -269,7 +270,7 @@ void test("needsAuthorising never uses an untrusted host or raw URL from x-githu
   assert.deepEqual(acting.needsAuthorising, [
     keyed({ userId: octocat.userId, login: octocat.login, ...sso }),
   ]);
-  const auth = await bodyOf<AuthPayload>(await fetch(`${s.origin}/api/auth`));
+  const auth = await authOf(s.origin);
   assert.deepEqual(identityOf(auth, octocat.userId).needsAuthorising, [sso]);
   const text = JSON.stringify({ acting, auth });
   assert.ok(!text.includes("evil") && !text.includes("authorization_request"), text);
@@ -458,7 +459,7 @@ void test("a read that finishes after its identity's generation moved records no
   assert.ok(!visibleTo.includes(hubot.userId), "octocat's late answer is never hubot's");
 });
 
-void test("POST /api/auth/identities/reach-refresh builds a non-live identity on click, updates reach, and publishes pr-acting", async (t) => {
+void test("POST /api/hosts/<host>/auth/identities/reach-refresh builds a non-live identity on click, updates reach, and publishes pr-acting", async (t) => {
   const s = await start(t, "purr-reach-server-check-again-", {
     seed: (reach) => {
       reach.setRefreshed(octocat.userId, snapshotOf(octocat.userId, HOUR), Date.now());
@@ -482,7 +483,7 @@ void test("POST /api/auth/identities/reach-refresh builds a non-live identity on
   t.after(() => events.close());
 
   const post = (body: unknown, revision = s.gh.account.revision()) =>
-    fetch(`${s.origin}/api/auth/identities/reach-refresh`, {
+    fetch(`${s.origin}/api/hosts/github.com/auth/identities/reach-refresh`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": revision },
       body: JSON.stringify(body),
@@ -520,7 +521,7 @@ void test("removing a stored identity drops its reach record while two or more i
     },
   });
   const remove = (userId: string) =>
-    fetch(`${s.origin}/api/auth/identities/remove`, {
+    fetch(`${s.origin}/api/hosts/github.com/auth/identities/remove`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
       body: JSON.stringify({ identityKey: keyOf(userId) }),
@@ -556,7 +557,7 @@ void test("removing a stored identity drops its reach record while two or more i
   });
   await lone.identities.contextFor(asHubot).account.ready;
   assert.equal(lone.identities.canActNow(hubot.userId, "not-signed-out"), false);
-  const removed = await fetch(`${lone.origin}/api/auth/identities/remove`, {
+  const removed = await fetch(`${lone.origin}/api/hosts/github.com/auth/identities/remove`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": lone.gh.account.revision() },
     body: JSON.stringify({ identityKey: keyOf(hubot.userId) }),
@@ -591,7 +592,7 @@ void test("GraphQL 200 SAML FORBIDDEN answers 403 sso-required with /orgs/<owner
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(actingEventsFor(events, 2).length, 1);
   assert.equal(actingEventsFor(events, 1).length, 1, "PR 1 is under octo too");
-  const auth = await bodyOf<AuthPayload>(await fetch(`${s.origin}/api/auth`));
+  const auth = await authOf(s.origin);
   assert.deepEqual(identityOf(auth, octocat.userId).needsAuthorising, [
     { org: "octo", url: "https://github.com/orgs/octo/sso" },
   ]);
@@ -643,7 +644,7 @@ void test("a SAML challenge with a URL on a PR route keeps its own answer and is
   assert.equal(body.url, challenge, "the host-checked challenge URL is kept");
   await eventually(() => s.reachCalls.includes("setRefreshed"), "the surprise refresh");
   await s.gh.idle();
-  const auth = await bodyOf<AuthPayload>(await fetch(`${s.origin}/api/auth`));
+  const auth = await authOf(s.origin);
   assert.deepEqual(identityOf(auth, octocat.userId).needsAuthorising, [
     { org: "octo", url: "https://github.com/orgs/octo/sso" },
   ]);
@@ -746,11 +747,11 @@ void test("one identity: auth and acting answers carry no needsAuthorising and t
     },
   });
   const origin = new URL(s.pr).origin;
-  const auth = await bodyOf<AuthPayload>(await fetch(`${origin}/api/auth`));
+  const auth = await authOf(origin);
   assert.ok(auth.identities.every((i) => !("needsAuthorising" in i)));
   const acting = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`));
   assert.ok(!("needsAuthorising" in acting));
-  const refreshed = await fetch(`${origin}/api/auth/identities/reach-refresh`, {
+  const refreshed = await fetch(`${origin}/api/hosts/github.com/auth/identities/reach-refresh`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ identityKey: keyOf("U_octocat") }),

@@ -23,6 +23,7 @@ import { useAuth } from "../queries.ts";
 import { authPath, useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
 import { AccountsContext, useSettingsHost } from "../queries/hosts.ts";
 import { rereadActing } from "../queries/acting.ts";
+import { rereadLists } from "../queries/browsePrs.ts";
 import { browsePrefix } from "../queries/keys.ts";
 import { authIdentityKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { SOURCE_NAME } from "../lib/identitySource.ts";
@@ -268,15 +269,12 @@ const IdentityRow = ({ host, identity }: IdentityOnHost): ReactNode => {
               // Tabs the removed identity served are re-routed on the server:
               // idle ones learn it now, not at their next write. The PR lists
               // ask again too: the removed identity's rows leave them.
-              () =>
-                remove
+              () => {
+                const lists = browsePrefix();
+                return remove
                   .mutateAsync()
-                  .then(() =>
-                    Promise.all([
-                      rereadActing(),
-                      client.invalidateQueries({ queryKey: browsePrefix }),
-                    ]),
-                  ),
+                  .then(() => Promise.all([rereadActing(), rereadLists(client, lists)]));
+              },
               "Failed to disconnect",
             )
           }

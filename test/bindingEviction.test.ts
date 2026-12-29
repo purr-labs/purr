@@ -34,6 +34,7 @@ import {
 import { legacyKey } from "../src/providers/github/prKeys.ts";
 import { viewedTarget } from "./helpers/viewedTarget.ts";
 import { githubKey } from "./helpers/changeKeys.ts";
+import { askIdentities } from "./helpers/serverReads.ts";
 
 type Started = Awaited<ReturnType<typeof startWith>>;
 
@@ -214,7 +215,7 @@ void test("an owed Viewed record survives eviction and reopen", async (t) => {
   await eventually(() => !existsSync(recordFile), "the reopen settles the owed sync");
 });
 
-/** The identity read the tab strip's batch sends (`/api/prs/identity`). */
+/** The identity read the tab strip's batch sends (`/api/lists/identity`). */
 const isIdentityRead = (request: FakeRecordedRequest): boolean =>
   queryOf(request).includes("PrIdentityFields");
 
@@ -262,9 +263,7 @@ void test("a late poll result for an evicted PR lands as no one's: its binding s
   const gate = s.gh.respondWhenGated("PrIdentityFields", identityAnswer(3, s.head.oid, "hubot"), {
     as: hubot.login,
   });
-  const strip = fetch(
-    `${new URL(s.pr).origin}/api/prs/identity?prs=${encodeURIComponent(locatorOf(ref))}`,
-  );
+  const strip = askIdentities(new URL(s.pr).origin, [locatorOf(ref)]);
   await gate.reached();
   // The tab closes: PR 3 is evicted while hubot's read is in flight.
   await show(s, 2, []);

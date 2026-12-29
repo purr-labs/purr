@@ -95,27 +95,22 @@ export const sendJson = <T>(res: ServerResponse, status: number, payload: Settle
  */
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
 
-export const readBody = async (req: IncomingMessage): Promise<unknown> => {
+/** The JSON of a request's body, of at most `maxBytes`. */
+export const readBody = async (
+  req: IncomingMessage,
+  maxBytes: number = MAX_BODY_BYTES,
+): Promise<unknown> => {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
     total += buffer.byteLength;
-    if (total > MAX_BODY_BYTES) {
-      // Keep draining instead of throwing straight out of the loop: abandoning
-      // a half-read request body makes the client see a socket reset rather
-      // than the 400 we're about to send. `resume()` discards the rest without
-      // buffering it, so the cap still holds.
-      req.resume();
-      await new Promise<void>((resolve) => {
-        req.once("end", resolve);
-        req.once("close", resolve);
-        req.once("error", resolve);
-      });
-      throw new BadRequest("request body is too large");
-    }
-    chunks.push(buffer);
+    // What is over the limit is read to its end and dropped: leaving the loop would close the
+    // socket under a client still sending, which then never sees the 400.
+    if (total > maxBytes) chunks.length = 0;
+    else chunks.push(buffer);
   }
+  if (total > maxBytes) throw new BadRequest("request body is too large");
   if (!chunks.length) return {};
   try {
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));

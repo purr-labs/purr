@@ -13,20 +13,13 @@ import { fileIdentityReach, IDENTITY_REACH_FILE } from "../src/reach.ts";
 import { asHubot, eventually, hubot, startWith } from "./helpers/multiAccountServer.ts";
 import { openEvents } from "./helpers/sseClient.ts";
 import { builtIdentityKey } from "./helpers/builtKeys.ts";
+import { authOf } from "./helpers/serverReads.ts";
 
 const mona = { login: "mona", userId: "U_mona" };
 const asMona = { userId: mona.userId };
 
 /** An identity's key on the served host, as the wire names it. */
 const keyOf = (userId: string): string => builtIdentityKey("github.com", userId);
-
-const authOf = async (origin: string): Promise<AuthPayload> => {
-  const response = await fetch(`${origin}/api/auth`);
-  const text = await response.text();
-  assert.equal(response.status, 200, text);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
-  return JSON.parse(text) as AuthPayload;
-};
 
 const statusOf = (auth: AuthPayload, userId: string): string | undefined =>
   auth.identities.find((identity) => identity.identityKey === keyOf(userId))?.status;
@@ -113,9 +106,14 @@ void test("Load builds the only identity that can act while the default is signe
   assert.equal(census.severalStored, true);
   assert.equal(census.severalActing, false);
 
-  const loaded = await post(origin, "/api/auth/identities/load", s.gh.account.revision(), {
-    identityKey: keyOf(hubot.userId),
-  });
+  const loaded = await post(
+    origin,
+    "/api/hosts/github.com/auth/identities/load",
+    s.gh.account.revision(),
+    {
+      identityKey: keyOf(hubot.userId),
+    },
+  );
   assert.equal(loaded.status, 200, await loaded.clone().text());
   const hubotCtx = s.identities.liveFor(asHubot);
   assert.ok(hubotCtx, "hubot's context was built");
@@ -134,9 +132,14 @@ void test("removing a stored identity that needs sign-in tells every window to r
 
   const events = await openEvents(origin);
   t.after(() => events.close());
-  const removed = await post(origin, "/api/auth/identities/remove", s.gh.account.revision(), {
-    identityKey: keyOf(mona.userId),
-  });
+  const removed = await post(
+    origin,
+    "/api/hosts/github.com/auth/identities/remove",
+    s.gh.account.revision(),
+    {
+      identityKey: keyOf(mona.userId),
+    },
+  );
   assert.equal(removed.status, 200, await removed.clone().text());
   await eventually(
     () => events.events.some((e) => e.name === "auth-changed"),
@@ -151,17 +154,27 @@ void test("nothing is published when nothing in the auth answer changed", async 
   const events = await openEvents(origin);
   t.after(() => events.close());
   // The same label again: an auth route runs, the answer is unchanged.
-  const same = await post(origin, "/api/auth/identities/profile", s.gh.account.revision(), {
-    identityKey: keyOf(hubot.userId),
-    color: s.gh.account.identities().find((i) => i.userId === hubot.userId)?.color,
-  });
+  const same = await post(
+    origin,
+    "/api/hosts/github.com/auth/identities/profile",
+    s.gh.account.revision(),
+    {
+      identityKey: keyOf(hubot.userId),
+      color: s.gh.account.identities().find((i) => i.userId === hubot.userId)?.color,
+    },
+  );
   assert.equal(same.status, 200, await same.clone().text());
   // A real change after it is the barrier: events arrive in order, so one event means the
   // unchanged answer published none.
-  const label = await post(origin, "/api/auth/identities/profile", s.gh.account.revision(), {
-    identityKey: keyOf(hubot.userId),
-    label: "Work",
-  });
+  const label = await post(
+    origin,
+    "/api/hosts/github.com/auth/identities/profile",
+    s.gh.account.revision(),
+    {
+      identityKey: keyOf(hubot.userId),
+      label: "Work",
+    },
+  );
   assert.equal(label.status, 200, await label.clone().text());
   await eventually(
     () => events.events.some((e) => e.name === "auth-changed"),
@@ -217,7 +230,7 @@ void test("with one identity left acting, Check again checks it; one that needs 
   const before = s.gh.requests().length;
   const checked = await post(
     origin,
-    "/api/auth/identities/reach-refresh",
+    "/api/hosts/github.com/auth/identities/reach-refresh",
     s.gh.account.revision(),
     {
       identityKey: keyOf(octocat.userId),
@@ -227,7 +240,7 @@ void test("with one identity left acting, Check again checks it; one that needs 
   assert.ok(s.gh.requests().length > before, "the check read octocat's reach");
   const refused = await post(
     origin,
-    "/api/auth/identities/reach-refresh",
+    "/api/hosts/github.com/auth/identities/reach-refresh",
     s.gh.account.revision(),
     {
       identityKey: keyOf(hubot.userId),

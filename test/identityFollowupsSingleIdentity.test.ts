@@ -1,7 +1,7 @@
 // One identity sees no keychain or rename follow-up change (PR 4c-2a, Task A1; spec §12).
 // Recorded on the base (`feat/reach`, `3b1489a4`) before the follow-ups exist, and run
 // unchanged by every later task:
-//   - a differing viewer login (a review read, `GET /api/boot`) writes neither `settings.json`
+//   - a differing viewer login (a review read, the dashboard's list) writes neither `settings.json`
 //     nor `fingerprints.json`, publishes no `pr-acting`, and leaves the auth login alone;
 //   - `GET …/acting` answers exactly `identityKey, login, label, color, revision, notice,
 //     choices, scopes`;
@@ -22,6 +22,7 @@ import {
   startSingleIdentity,
   type SingleIdentity,
 } from "./helpers/multiAccountServer.ts";
+import { authOf, browseOf, identitiesOf } from "./helpers/serverReads.ts";
 
 /** The identities as the wire names them: by their identity keys. */
 const OCTOCAT_KEY = "github:github.com:U_octocat";
@@ -61,9 +62,6 @@ const getJson = async (
   return { status: res.status, body: asRecord(await res.text()) };
 };
 
-/** GitHub answers `viewer { login }` as this, which differs from the stored login `octocat`. */
-const ANSWERED_LOGIN = "author";
-
 const assertQuiet = async (
   s: SingleIdentity,
   writes: { settings: number; fingerprints: number },
@@ -77,8 +75,8 @@ const assertQuiet = async (
     [],
     "a pr-acting event was published",
   );
-  const auth = await getJson(`${new URL(s.pr).origin}/api/auth`);
-  assert.equal(auth.body.login, "octocat", "the auth login changed");
+  const auth = await authOf(new URL(s.pr).origin);
+  assert.equal(auth.login, "octocat", "the auth login changed");
   const stored = s.gh.account.settings.get().identities ?? [];
   assert.deepEqual(
     stored.map((identity) => identity.login),
@@ -105,15 +103,17 @@ void test("one identity: a review read whose viewer login differs writes neither
   await assertQuiet(s, writes, events);
 });
 
-void test("one identity: GET /api/boot whose viewer login differs (getViewerLogin) writes nothing and publishes nothing", async (t) => {
+void test("one identity: a list of the dashboard whose viewer login differs (getViewerLogin) writes nothing and publishes nothing", async (t) => {
   const s = await startSingleIdentity(t, "purr-followups-single-boot-");
   const origin = new URL(s.pr).origin;
   const events = await openEvents(origin);
   t.after(() => events.close());
   const writes = watchWrites(s);
-  const boot = await getJson(`${origin}/api/boot`);
-  assert.equal(boot.status, 200);
-  assert.equal(boot.body.viewer, ANSWERED_LOGIN, "boot reports the login GitHub answered");
+  await browseOf(origin);
+  const asked = s.gh
+    .requests()
+    .filter((request) => /viewer\s*\{\s*id login/.test(JSON.stringify(request.body ?? "")));
+  assert.equal(asked.length, 1, "the list asked who the viewer is");
   await assertQuiet(s, writes, events);
 });
 
@@ -184,7 +184,12 @@ const keychainRefusedAnswers = async (s: SingleIdentity): Promise<string[]> => {
     const { revision: _revision, ...rest } = body;
     seen.push(`${label} → ${status} ${JSON.stringify(rest)} keychainReads=${reads() - before}`);
   };
-  await answer("GET auth", `${origin}/api/auth`);
+  const before = reads();
+  const { revision: _revision, identities, ...auth } = await authOf(origin);
+  const listed = identities.map(({ revision: _read, ...identity }) => identity);
+  seen.push(
+    `GET auth → 200 ${JSON.stringify({ ...auth, identities: listed })} keychainReads=${reads() - before}`,
+  );
   await answer("GET acting", `${s.pr}/acting`);
   await answer("GET acting named", `${s.pr}/acting`, { "x-purr-identity": OCTOCAT_KEY });
   await answer("GET acting via", `${s.pr}/acting?via=${encodeURIComponent(OCTOCAT_KEY)}`);
@@ -249,7 +254,7 @@ void test("a second identity that needs sign-in: the same hold", async (t) => {
   const writes = watchWrites(quiet);
   await getJson(`${quiet.pr}/session`);
   await getJson(`${quiet.pr}/review`);
-  await getJson(`${origin}/api/boot`);
+  await browseOf(origin);
   await quiet.gh.idle();
   assert.deepEqual(writes, { settings: 0, fingerprints: 0 });
   assert.deepEqual(
@@ -329,29 +334,23 @@ void test("one identity: PUT /api/presence carrying acting changes no binding, b
   assert.deepEqual(acting.body.choices, []);
 });
 
-const identityBatch = (s: SingleIdentity) =>
-  fetch(`${new URL(s.pr).origin}/api/prs/identity?prs=${encodeURIComponent(TAB_KEY)}`);
-
-/** The signed-out tab strip batch: saved fallbacks, remote status "error", no retry time, no GraphQL. */
+/** The signed-out tab strip batch: saved fallbacks, remote status "error", no time to try again, no GraphQL. */
 const assertHeldBatch = async (s: SingleIdentity): Promise<void> => {
   const graphql = (): number => s.gh.requests().filter((r) => r.endpoint === "graphql").length;
   const before = graphql();
-  const res = await identityBatch(s);
-  assert.equal(res.status, 200);
-  const body = asRecord(await res.text());
-  assert.deepEqual(Object.keys(body).toSorted(), ["identities", "nextAttemptAt", "remote"]);
-  assert.equal(body.nextAttemptAt, null);
-  assert.equal(asRecord(JSON.stringify(body.remote)).status, "error");
-  const identities = asRecord(JSON.stringify(body.identities));
+  const batch = await identitiesOf(new URL(s.pr).origin, [TAB_KEY]);
+  assert.deepEqual(batch.hosts, [
+    { host: "github.com", status: "ok", remote: { status: "error", remaining: null } },
+  ]);
   assert.ok(
-    Object.keys(identities).every((key) => key === TAB_KEY),
+    Object.keys(batch.titles).every((key) => key === TAB_KEY),
     "only the asked tab is answered",
   );
   await s.gh.idle();
   assert.equal(graphql() - before, 0, "a GraphQL call was sent");
 };
 
-void test("one identity signed out: GET /api/prs/identity answers saved fallbacks, remote.status error, nextAttemptAt null, and sends no GraphQL", async (t) => {
+void test("one identity signed out: POST /api/lists/identity answers saved fallbacks, remote.status error, no nextAttemptAt, and sends no GraphQL", async (t) => {
   const s = await startSingleIdentity(t, "purr-followups-single-batch-");
   await refuseKeychain(s);
   await assertHeldBatch(s);

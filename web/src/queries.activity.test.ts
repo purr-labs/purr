@@ -3,12 +3,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import type { ReactNode } from "react";
-import type { PrRefPayload, PrStatusPayload } from "@purr/api-types";
+import type { PrActivityPayload, PrRefPayload, PrStatusPayload } from "@purr/api-types";
 
 import { useActivity } from "./queries.ts";
 import { activityQuery } from "./queries/activity.ts";
 import { statusQuery } from "./queries/status.ts";
 import { resetUi } from "./test/fixtures.tsx";
+import { heldActivity, listsFetch } from "./test/lists.ts";
 import { useUi } from "./store.ts";
 
 const prA: PrRefPayload = {
@@ -54,7 +55,7 @@ describe("useActivity follows the active tab and window visibility", () => {
           headers: { "content-type": "application/json" },
         }),
     );
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", listsFetch(fetchMock));
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     wrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children);
@@ -154,7 +155,7 @@ describe("useActivity follows the active tab and window visibility", () => {
     }
   });
   it("the active PR's status landing asks again while its activity is untracked, and only then", async () => {
-    const tracked = {
+    const tracked: Record<string, PrActivityPayload> = {
       L105: {
         updatedAt: "2026-09-01T00:00:00Z",
         headOid: "abc",
@@ -180,7 +181,7 @@ describe("useActivity follows the active tab and window visibility", () => {
     });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     await waitFor(() =>
-      expect(client.getQueryData(activityQuery([prA]).queryKey)).toEqual(tracked),
+      expect(client.getQueryData(activityQuery([prA]).queryKey)).toEqual(heldActivity(tracked)),
     );
 
     // Tracked now: the next status answer leaves activity to its interval.

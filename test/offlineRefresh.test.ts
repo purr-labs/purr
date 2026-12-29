@@ -28,8 +28,9 @@ import { defaultConnectivity, resetForTests as resetConnectivity } from "../src/
 import { setGitLauncherForTests, GitError } from "../src/git.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
-import type { ConnectivityPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
+import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 import { builtLocator } from "./helpers/builtKeys.ts";
+import { connectivityOf } from "./helpers/serverReads.ts";
 import { prApiPath } from "@purr/api-types";
 
 const git = (dir: string, ...args: string[]): string =>
@@ -160,7 +161,7 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   assert.equal(refreshBody.offline, true);
 
   // 3. The failed rebuild flipped connectivity — no waiting on the poller.
-  const connectivity = await json<ConnectivityPayload>(await fetch(`${base}/api/connectivity`));
+  const connectivity = await connectivityOf(base);
   assert.equal(connectivity.online, false);
 
   // 4. The OLD session still serves — the PR is not stranded.
@@ -295,7 +296,7 @@ void test("POST refresh failing on git fetch network error flips connectivity of
 
   // 4. Assert isOnline() is false and indicator endpoint reports offline
   assert.equal(defaultConnectivity.isOnline(), false);
-  const conn = await json<ConnectivityPayload>(await fetch(`${base}/api/connectivity`));
+  const conn = await connectivityOf(base);
   assert.equal(conn.online, false);
 });
 

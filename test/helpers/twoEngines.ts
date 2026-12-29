@@ -38,7 +38,7 @@ import { resetForTests as resetViewedSync } from "../../src/viewedSync.ts";
 import { loadWhitespaceMode } from "../../src/whitespaceMode.ts";
 import { builtLocator } from "./builtKeys.ts";
 import { withEnv } from "./env.ts";
-import { fakeGitHub, type FakeGitHub } from "./fakeGitHub.ts";
+import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./fakeGitHub.ts";
 import type { FakeRecordedRequest } from "./fakeGitHubEngine.ts";
 import {
   answerReviews,
@@ -164,8 +164,9 @@ export const githubOn = (
   host: Host,
   head: string,
   login: string = LOGINS[host],
+  options: Partial<FakeGitHubOptions> = {},
 ): FakeGitHub => {
-  const gh = fakeGitHub(t, { host, login, token: tokenOn(host), defaultDeny: true });
+  const gh = fakeGitHub(t, { host, login, token: tokenOn(host), ...options, defaultDeny: true });
   answerReviews(gh);
   gh.respondAlways("viewer{login}", reviewReadAnswer(login));
   answerRoutingByDefault(gh);
@@ -249,6 +250,8 @@ export interface TwoEnginesOptions {
   order?: "as-listed" | "reversed";
   /** One login on both hosts, as well as the one user id. */
   sameLogin?: boolean;
+  /** The accounts a host has beside its first, which `checkTokens` knows nothing of. */
+  github?: Partial<Record<Host, Partial<FakeGitHubOptions>>>;
   /** `PURR_POLL_INTERVAL_MS`: ten minutes by default, so nothing polls by itself. */
   pollIntervalMs?: number;
   /** The hosts the server has an engine for: both by default. */
@@ -347,6 +350,7 @@ export const startTwoEngines = async (
     budget,
     order = "as-listed",
     sameLogin = false,
+    github,
     pollIntervalMs = 600_000,
     hosts = HOSTS,
     top,
@@ -383,7 +387,9 @@ export const startTwoEngines = async (
   resetProcess();
 
   for (const host of HOSTS) cpSync(bare, originOf(root, host), { recursive: true });
-  const fakes = eachHost((host) => githubOn(t, host, head, sameLogin ? "octocat" : undefined));
+  const fakes = eachHost((host) =>
+    githubOn(t, host, head, sameLogin ? "octocat" : undefined, github?.[host]),
+  );
   gh = fakes;
   const scope = createDisposerScope();
   const storage = createStorageJanitor({ scope });

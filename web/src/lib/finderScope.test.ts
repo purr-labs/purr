@@ -1,141 +1,114 @@
 import { describe, expect, it } from "vitest";
-import type { FinderScope } from "@purr/api-types";
+import { ALL_SCOPE, type PrScopesPayload } from "@purr/api-types";
 
 import {
   initialScope,
   inScope,
   loadRememberedScope,
   menuRepos,
-  parseScopeParam,
   rememberScope,
-  repoScopeOf,
-  repoScopeOfRef,
   scopeLabel,
-  scopeParam,
-  scopeRepo,
+  scopeMenuChoices,
   widen,
 } from "./finderScope.ts";
 import { persistSession, readSession } from "./uiState.ts";
+import { OTHER_HOST } from "../test/hosts.ts";
+import { ownerScope, repoScope } from "../test/scopes.ts";
 
-const PURR: FinderScope = { kind: "repo", owner: "faux-org", repo: "demo" };
-const OWNER: FinderScope = { kind: "owner", owner: "faux-org" };
-const ALL: FinderScope = { kind: "global" };
+const DEMO = repoScope("faux-org/demo");
+const OWNER = ownerScope("faux-org");
 
-describe("scope params and labels", () => {
-  it("round-trips through the wire form the server parses", () => {
-    for (const scope of [PURR, OWNER, ALL]) {
-      expect(parseScopeParam(scopeParam(scope))).toEqual(scope);
-    }
-    expect(scopeParam(PURR)).toBe("repo:faux-org/demo");
-    expect(scopeParam(OWNER)).toBe("user:faux-org");
-    expect(scopeParam(ALL)).toBe("all");
-  });
+const pr = (
+  nameWithOwner: string,
+  on: { host?: string; several?: boolean } = {},
+): { scopes: PrScopesPayload } => ({
+  scopes: {
+    repo: repoScope(nameWithOwner, on),
+    owner: ownerScope(nameWithOwner.slice(0, nameWithOwner.indexOf("/")), on),
+  },
+});
 
-  it("refuses a scope purr could never turn into a gh argument", () => {
-    expect(parseScopeParam("repo:../x")).toEqual(ALL);
-    expect(parseScopeParam("repo:-flag/repo")).toEqual(ALL);
-    expect(parseScopeParam("user:..")).toEqual(ALL);
-    expect(parseScopeParam("")).toEqual(ALL);
-    expect(parseScopeParam(null)).toEqual(ALL);
-    expect(repoScopeOf("a/b/c")).toBeNull();
-    expect(repoScopeOf("just-a-name")).toBeNull();
-    expect(repoScopeOf(null)).toBeNull();
-  });
-
-  it("labels only a narrowed scope — global shows no chip at all", () => {
-    expect(scopeLabel(PURR)).toBe("faux-org/demo");
+describe("what the chip says", () => {
+  it("labels only a narrowed scope — everything shows no chip at all", () => {
+    expect(scopeLabel(DEMO)).toBe("faux-org/demo");
     expect(scopeLabel(OWNER)).toBe("faux-org");
-    expect(scopeLabel(ALL)).toBeNull();
+    expect(scopeLabel(ALL_SCOPE)).toBeNull();
   });
 
-  it("only a repo scope names a repo a bare number can scope to", () => {
-    expect(scopeRepo(PURR)).toBe("faux-org/demo");
-    expect(scopeRepo(OWNER)).toBeNull();
-    expect(scopeRepo(ALL)).toBeNull();
-  });
-
-  it("canonicalizes case, since GitHub names are case-insensitive", () => {
-    expect(repoScopeOf("Faux-org/Demo")).toEqual(PURR);
-    expect(repoScopeOf("FAUX-ORG/DEMO")).toEqual(PURR);
-    expect(parseScopeParam("REPO:Faux-org/Demo")).toEqual(PURR);
+  it("names the server once purr has several", () => {
+    const named = repoScope("octo/smoke", { host: OTHER_HOST, several: true });
+    expect(scopeLabel(named)).toBe("octo/smoke · ghe.example.com");
   });
 });
 
 describe("the widen state machine", () => {
-  it("walks repo → owner → global and stops", () => {
-    expect(widen(PURR)).toEqual(OWNER);
-    expect(widen(OWNER)).toEqual(ALL);
-    expect(widen(ALL)).toEqual(ALL);
+  it("Backspace widens to the owner on the same server, then to everything", () => {
+    for (const on of [{}, { host: OTHER_HOST, several: true }]) {
+      const repo = repoScope("faux-org/demo", on);
+      const owner = widen(repo);
+      expect(owner).toEqual(ownerScope("faux-org", on));
+      expect(widen(owner)).toEqual(ALL_SCOPE);
+    }
+    expect(widen(ALL_SCOPE)).toEqual(ALL_SCOPE);
   });
-});
-
-const pr = (owner: string, repo: string): { repoOwner: string; repoName: string } => ({
-  repoOwner: owner,
-  repoName: repo,
 });
 
 describe("inScope, the hard filter", () => {
   it("keeps only the chip's repo under a repo scope", () => {
-    expect(inScope(PURR, pr("faux-org", "demo"))).toBe(true);
-    expect(inScope(PURR, pr("faux-org", "other"))).toBe(false);
-    expect(inScope(PURR, pr("someone", "purr"))).toBe(false);
-    // A candidate that arrived un-canonicalized still matches.
-    expect(inScope(PURR, pr("Faux-org", "Demo"))).toBe(true);
+    expect(inScope(DEMO, pr("faux-org/demo"))).toBe(true);
+    expect(inScope(DEMO, pr("faux-org/other"))).toBe(false);
+    expect(inScope(DEMO, pr("someone/demo"))).toBe(false);
+    // However the provider spells the name.
+    expect(inScope(DEMO, pr("Faux-org/Demo"))).toBe(true);
   });
 
   it("keeps every repo of the owner under an owner scope", () => {
-    expect(inScope(OWNER, pr("faux-org", "demo"))).toBe(true);
-    expect(inScope(OWNER, pr("faux-org", "anything"))).toBe(true);
-    expect(inScope(OWNER, pr("someone", "purr"))).toBe(false);
+    expect(inScope(OWNER, pr("faux-org/demo"))).toBe(true);
+    expect(inScope(OWNER, pr("faux-org/anything"))).toBe(true);
+    expect(inScope(OWNER, pr("someone/demo"))).toBe(false);
   });
 
-  it("keeps everything globally", () => {
-    expect(inScope(ALL, pr("anyone", "anything"))).toBe(true);
+  it("keeps nothing of another server's repo or owner of the same name", () => {
+    const elsewhere = pr("faux-org/demo", { host: OTHER_HOST });
+    expect(inScope(DEMO, elsewhere)).toBe(false);
+    expect(inScope(OWNER, elsewhere)).toBe(false);
+    expect(inScope(ALL_SCOPE, elsewhere)).toBe(true);
+  });
+
+  it("keeps a change on no server under everything alone", () => {
+    expect(inScope(ALL_SCOPE, {})).toBe(true);
+    expect(inScope(OWNER, {})).toBe(false);
+    expect(inScope(DEMO, {})).toBe(false);
   });
 });
 
 describe("initialScope precedence", () => {
+  const recent = pr("other/tools");
+
   it("prefers the PR the selector opened over, even to an explicit choice", () => {
-    expect(
-      initialScope({
-        currentPr: pr("cli", "cli"),
-        remembered: PURR,
-        startedInRepo: "faux-org/demo",
-        recent: pr("other", "tools"),
-      }),
-    ).toEqual({ kind: "repo", owner: "cli", repo: "cli" });
+    const over = { currentPr: pr("cli/cli"), startedIn: DEMO, recent };
+    expect(initialScope({ ...over, remembered: DEMO })).toEqual(repoScope("cli/cli"));
+    // It needs no remembered choice, so it doesn't wait for one.
+    expect(initialScope({ ...over, remembered: undefined })).toEqual(repoScope("cli/cli"));
+  });
+
+  it("opens over a change on no server under everything, the one scope that has it", () => {
+    expect(initialScope({ currentPr: {}, remembered: DEMO })).toEqual(ALL_SCOPE);
   });
 
   it("then the remembered choice, which beats the derived defaults", () => {
-    expect(
-      initialScope({
-        remembered: OWNER,
-        startedInRepo: "faux-org/demo",
-        recent: pr("other", "tools"),
-      }),
-    ).toEqual(OWNER);
+    expect(initialScope({ remembered: OWNER, startedIn: DEMO, recent })).toEqual(OWNER);
   });
 
-  it("then gh's resolved base repo, then the last active repo, then global", () => {
-    expect(initialScope({ startedInRepo: "faux-org/demo", recent: pr("other", "tools") })).toEqual(
-      PURR,
-    );
-    expect(initialScope({ recent: pr("Other", "Tools") })).toEqual({
-      kind: "repo",
-      owner: "other",
-      repo: "tools",
-    });
-    expect(initialScope({})).toEqual(ALL);
+  it("is not known while the remembered choice is still being read", () => {
+    expect(initialScope({ remembered: undefined, startedIn: DEMO, recent })).toBeNull();
   });
 
-  it("skips a source it cannot use rather than falling all the way through", () => {
-    // An unusable starting repo must not shadow the next candidate.
-    expect(initialScope({ currentPr: null, startedInRepo: "faux-org/demo" })).toEqual(PURR);
-    expect(initialScope({ startedInRepo: "nonsense", recent: pr("other", "tools") })).toEqual({
-      kind: "repo",
-      owner: "other",
-      repo: "tools",
-    });
+  it("then the repo purr was started in, then the last active repo, then everything", () => {
+    expect(initialScope({ remembered: null, startedIn: DEMO, recent })).toEqual(DEMO);
+    expect(initialScope({ remembered: null, startedIn: null, recent })).toEqual(recent.scopes.repo);
+    expect(initialScope({ remembered: null, recent: {} })).toEqual(ALL_SCOPE);
+    expect(initialScope({ remembered: null })).toEqual(ALL_SCOPE);
   });
 });
 
@@ -146,22 +119,20 @@ describe("remembering an explicit choice", () => {
   // between cases (see src/test/setup.ts).
 
   it("remembers per variant, so ⌘K and the landing do not fight", () => {
-    rememberScope("dialog", PURR);
+    rememberScope("dialog", DEMO);
     rememberScope("inline", OWNER);
-    expect(loadRememberedScope("dialog")).toEqual(PURR);
-    expect(loadRememberedScope("inline")).toEqual(OWNER);
+    expect(loadRememberedScope("dialog")).toBe(DEMO.scope);
+    expect(loadRememberedScope("inline")).toBe(OWNER.scope);
   });
 
-  it("writes through the global uiState schema, in the scope= wire form", () => {
-    rememberScope("inline", PURR);
-    // The stored value is what the server's own `scope=` parser accepts, so
-    // there is exactly one spelling of a scope across client and server.
-    expect(readSession().finderScope).toEqual({ inline: "repo:faux-org/demo" });
+  it("stores the server's own name of it, whatever the label says", () => {
+    rememberScope("inline", DEMO);
+    expect(readSession().finderScope).toEqual({ inline: "repo:github.com/faux-org/demo" });
     // A second variant patches the same key rather than replacing it.
     rememberScope("dialog", OWNER);
     expect(readSession().finderScope).toEqual({
-      inline: "repo:faux-org/demo",
-      dialog: "user:faux-org",
+      inline: "repo:github.com/faux-org/demo",
+      dialog: "owner:github.com/faux-org",
     });
   });
 
@@ -170,70 +141,50 @@ describe("remembering an explicit choice", () => {
     expect(loadRememberedScope("dialog")).toBeNull();
   });
 
-  it("treats global as nothing to remember — it is the fallback, not a choice", () => {
-    rememberScope("inline", PURR);
-    rememberScope("inline", ALL);
+  it("treats everything as nothing to remember — it is the fallback, not a choice", () => {
+    rememberScope("inline", DEMO);
+    rememberScope("inline", ALL_SCOPE);
     expect(loadRememberedScope("inline")).toBeNull();
   });
 
-  it("ignores a stored scope it cannot use, falling back to the derived default", () => {
-    // The state file is hand-editable, so a garbage value has to degrade rather
-    // than propagate: `null` here means "nothing remembered", and
-    // `initialScope` then applies the repo purr was started in exactly as if nothing was stored.
-    persistSession({ finderScope: { inline: "repo:../etc/passwd" } });
-    expect(loadRememberedScope("inline")).toBeNull();
-    expect(
-      initialScope({ remembered: loadRememberedScope("inline"), startedInRepo: "o/r" }),
-    ).toEqual({
-      kind: "repo",
-      owner: "o",
-      repo: "r",
-    });
+  it("hands on what an older purr stored as it is, for the server to read", () => {
+    persistSession({ finderScope: { inline: "repo:faux-org/demo" } });
+    expect(loadRememberedScope("inline")).toBe("repo:faux-org/demo");
   });
 });
 
-describe("the chip menu's repo list", () => {
+describe("the chip menu", () => {
   it("puts open tabs first, then recents, MRU, deduped and capped", () => {
-    const tabs = [
-      {
-        locator: "L1",
-        repoPath: "faux-org/demo",
-        repoName: "demo",
-        repoOwner: "faux-org",
-        number: 1,
-      },
-      {
-        locator: "L2",
-        repoPath: "faux-org/demo",
-        repoName: "demo",
-        repoOwner: "faux-org",
-        number: 2,
-      },
-    ];
-    const recents = [pr("Faux-org", "Demo"), pr("other", "tools")];
-    expect(menuRepos(tabs, recents)).toEqual([
-      PURR,
-      { kind: "repo", owner: "other", repo: "tools" },
-    ]);
+    const tabs = [pr("faux-org/demo"), pr("faux-org/demo")];
+    const recents = [pr("Faux-org/Demo"), {}, pr("other/tools")];
+    expect(menuRepos(tabs, recents)).toEqual([DEMO, repoScope("other/tools")]);
 
-    const many = Array.from({ length: 20 }, (_unused, index) => pr("o", `r${index}`));
+    const many = Array.from({ length: 20 }, (_unused, index) => pr(`o/r${index}`));
     expect(menuRepos([], many)).toHaveLength(8);
   });
-});
 
-describe("a repo whose display path has more than two parts", () => {
-  // The display path is the provider's spelling, never split: the owner and name the server sent
-  // are what the chip narrows to and filters by.
-  const nested = { repoPath: "group/sub/tools", repoOwner: "group/sub", repoName: "tools" };
-
-  it("narrows to the owner and name the server sent", () => {
-    expect(repoScopeOfRef(nested)).toEqual({ kind: "repo", owner: "group/sub", repo: "tools" });
-    expect(inScope({ kind: "repo", owner: "group/sub", repo: "tools" }, nested)).toBe(true);
-    expect(inScope({ kind: "owner", owner: "group/sub" }, nested)).toBe(true);
-    expect(inScope({ kind: "owner", owner: "group" }, nested)).toBe(false);
+  it("offers one name on two servers as two repos", () => {
+    const here = pr("octo/smoke", { several: true });
+    const there = pr("octo/smoke", { host: OTHER_HOST, several: true });
+    expect(menuRepos([here], [there]).map(({ label }) => label)).toEqual([
+      "octo/smoke · github.com",
+      "octo/smoke · ghe.example.com",
+    ]);
   });
 
-  it("offers it in the chip menu", () => {
-    expect(menuRepos([], [nested])).toEqual([{ kind: "repo", owner: "group/sub", repo: "tools" }]);
+  it("offers the chip's owner after the repos, and everything last", () => {
+    const chosen: string[] = [];
+    const choose = ({ scope }: { scope: string }): void => void chosen.push(scope);
+    const choices = scopeMenuChoices(DEMO, [pr("other/tools")], [], choose);
+    expect(choices.map(({ label }) => label)).toEqual([
+      "other/tools",
+      "faux-org (all repos)",
+      "Everywhere",
+    ]);
+    for (const choice of choices) choice.run();
+    expect(chosen).toEqual([repoScope("other/tools").scope, OWNER.scope, "all"]);
+    expect(scopeMenuChoices(OWNER, [], [], choose).map(({ label }) => label)).toEqual([
+      "Everywhere",
+    ]);
   });
 });

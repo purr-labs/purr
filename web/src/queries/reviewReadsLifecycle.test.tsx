@@ -9,7 +9,7 @@ import { sessionQuery } from "./session.ts";
 import { markElsewhere, elsewhere, holdDuring } from "./snapshot.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
 import { closeTab, useUi } from "../store.ts";
-import { resetAccountRevisionForTests } from "../test/hosts.ts";
+import { resetAccountRevisionForTests, TEST_HOST } from "../test/hosts.ts";
 let h: ProductionHarness;
 let off: (() => void) | undefined;
 beforeEach(() => {
@@ -58,7 +58,7 @@ it("own Refresh does not leave a paused session claim without a timer", async ()
     pending: null,
     timeline: [],
   }));
-  h.network.respond("/api/activity", () => ({}));
+  h.network.respond("/api/lists/activity", () => ({}));
   const refreshing = refreshPr(pr, true);
   await h.advance(100);
   await refreshing;
@@ -67,7 +67,7 @@ it("own Refresh does not leave a paused session claim without a timer", async ()
 });
 it("account reset keeps tabs and clears notice without removing retained session", async () => {
   markElsewhere(pr, "A");
-  await handleAccountRevisionChange();
+  await handleAccountRevisionChange(TEST_HOST);
   await h.advance(0);
   expect(useUi.getState().tabs).toEqual([pr]);
   expect(h.client.getQueryData(sessionQuery(pr).queryKey)).toBeDefined();
@@ -104,7 +104,7 @@ it("a transient session failure after own Refresh recovers on focus without new 
     pending: null,
     timeline: [],
   }));
-  h.network.respond("/api/activity", () => ({}));
+  h.network.respond("/api/lists/activity", () => ({}));
   const refreshing = refreshPr(pr, true);
   await h.advance(100);
   await refreshing;

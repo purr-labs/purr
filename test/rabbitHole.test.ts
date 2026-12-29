@@ -489,7 +489,7 @@ void test("Go & Rust: language-agnostic down & up value flow", async () => {
   assert.ok(allEdges(rsUp, "up").some((e) => e.kind === "alias" && e.targetSymbol === "raw"));
 });
 
-void test("GET /api/pr/:owner/:repo/:number/rabbit-hole & /api/repos/:owner/:repo/rabbit-hole: ROUTE_SCOPES, diff.state, footprints, below, round-tripping & 503", async (t) => {
+void test("GET /api/pr/:owner/:repo/:number/rabbit-hole & /api/hosts/<host>/repos/:owner/:repo/rabbit-hole: ROUTE_SCOPES, diff.state, footprints, below, round-tripping & 503", async (t) => {
   assert.deepEqual(routeScopeParams("GET rabbit-hole"), ["query.scope"]);
 
   const root = tmpDir(t, "purr-rabbithole-route-");
@@ -686,9 +686,9 @@ void test("GET /api/pr/:owner/:repo/:number/rabbit-hole & /api/repos/:owner/:rep
   assert.ok(appCaller);
   assert.equal(appCaller.targetSymbol, "val");
 
-  // 3. Repo route `/api/repos/:owner/:repo/rabbit-hole` with `diffOid` & JSON `returnTo`
+  // 3. Repo route `/api/hosts/<host>/repos/:owner/:repo/rabbit-hole` with `diffOid` & JSON `returnTo`
   const repoRes = await fetch(
-    `${baseUrl}/api/repos/octo/rhsmoke/rabbit-hole?rev=${headOid}&diffOid=${headOid}&path=src%2Fapp.ts&line=3&column=29&direction=down`,
+    `${baseUrl}/api/hosts/github.com/repos/octo/rhsmoke/rabbit-hole?rev=${headOid}&diffOid=${headOid}&path=src%2Fapp.ts&line=3&column=29&direction=down`,
   );
   assert.equal(repoRes.status, 200, await repoRes.clone().text());
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
@@ -4332,7 +4332,7 @@ void test("Call-site file cap (> 16 callers) emits honest truncations and suppor
   const baseUrl = `http://127.0.0.1:${address.port}`;
 
   // Wait for repo registration via startServer? Wait: repos route needs the repo registered or cloned via state.
-  // Check if /api/repos/octo/rhcap resolves from PURR_STATE_DIR or PR session:
+  // Check if /api/hosts/<host>/repos/octo/rhcap resolves from PURR_STATE_DIR or PR session:
   git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
   writeStateFile(stateDir, "octo/rhcap", 1, {
     approved: {},

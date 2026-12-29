@@ -32,7 +32,35 @@
           "repoName": "smoke",
           "repoOwner": "octo",
           "number": 1,
-          "host": "github.com"
+          "host": "github.com",
+          "scopes": {
+            "repo": {
+              "scope": "repo:github.com/octo/smoke",
+              "kind": "repo",
+              "label": "octo/smoke",
+              "wider": {
+                "scope": "owner:github.com/octo",
+                "kind": "owner",
+                "label": "octo",
+                "wider": {
+                  "scope": "all",
+                  "kind": "all",
+                  "label": "Everywhere"
+                }
+              },
+              "repoPath": "octo/smoke"
+            },
+            "owner": {
+              "scope": "owner:github.com/octo",
+              "kind": "owner",
+              "label": "octo",
+              "wider": {
+                "scope": "all",
+                "kind": "all",
+                "label": "Everywhere"
+              }
+            }
+          }
         },
         {
           "locator": "github:github.com:octo/smoke#2",
@@ -40,7 +68,35 @@
           "repoName": "smoke",
           "repoOwner": "octo",
           "number": 2,
-          "host": "github.com"
+          "host": "github.com",
+          "scopes": {
+            "repo": {
+              "scope": "repo:github.com/octo/smoke",
+              "kind": "repo",
+              "label": "octo/smoke",
+              "wider": {
+                "scope": "owner:github.com/octo",
+                "kind": "owner",
+                "label": "octo",
+                "wider": {
+                  "scope": "all",
+                  "kind": "all",
+                  "label": "Everywhere"
+                }
+              },
+              "repoPath": "octo/smoke"
+            },
+            "owner": {
+              "scope": "owner:github.com/octo",
+              "kind": "owner",
+              "label": "octo",
+              "wider": {
+                "scope": "all",
+                "kind": "all",
+                "label": "Everywhere"
+              }
+            }
+          }
         }
       ],
       "activeTab": "github:github.com:octo/smoke#2",
@@ -352,6 +408,34 @@
         "repoPath": "octo/smoke",
         "repoName": "smoke",
         "repoOwner": "octo",
+        "scopes": {
+          "repo": {
+            "scope": "repo:github.com/octo/smoke",
+            "kind": "repo",
+            "label": "octo/smoke",
+            "wider": {
+              "scope": "owner:github.com/octo",
+              "kind": "owner",
+              "label": "octo",
+              "wider": {
+                "scope": "all",
+                "kind": "all",
+                "label": "Everywhere"
+              }
+            },
+            "repoPath": "octo/smoke"
+          },
+          "owner": {
+            "scope": "owner:github.com/octo",
+            "kind": "owner",
+            "label": "octo",
+            "wider": {
+              "scope": "all",
+              "kind": "all",
+              "label": "Everywhere"
+            }
+          }
+        },
         "number": 1,
         "subjectsKey": "github",
         "webLinks": true,

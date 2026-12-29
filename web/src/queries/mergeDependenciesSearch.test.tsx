@@ -1136,7 +1136,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
 
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: mergeBoxKey(pr) });
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: mergeOperationsKey(pr) });
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: browsePrefix });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: browsePrefix() });
     });
   });
 

@@ -13,6 +13,7 @@ import { fixtureRef, makeFile, makeMarks, makeSession, resetUi } from "../test/f
 import { movePointerOnto, slideUnderPointer } from "../test/pointer.ts";
 import { toggleChangedSymbolsMenu } from "./ChangedSymbolsMenu.tsx";
 import { JumpBar } from "./JumpBar.tsx";
+import { TEST_HOST } from "../test/hosts.ts";
 
 const sym = (
   kind: OutlineSymbol["kind"],
@@ -163,7 +164,7 @@ describe("ChangedSymbolsMenu breadcrumb segment and menu (§2)", () => {
   const path = "src/review/scheduler.ts";
 
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.clear();
     resetUi({
       pr: fixtureRef,

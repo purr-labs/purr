@@ -8,10 +8,9 @@ import type {
   ActingChoice,
   ActingNeedsAuthorisingPayload,
   AuthPayload,
-  BrowsePayload,
+  BrowsePrRow,
   PrActingPayload,
   PrActivityPayload,
-  PrIdentitiesPayload,
   PrIdentity,
   PrRefPayload,
   PrStack,
@@ -23,6 +22,8 @@ import type {
 } from "@purr/api-types";
 
 import { normalizeHost } from "../../account/hostProfile.ts";
+import type { PrIdentities } from "../../prIdentity.ts";
+import { prScopes } from "../../scopes.ts";
 import { identityKey } from "./identityKeys.ts";
 import {
   GITHUB_PROVIDER,
@@ -38,13 +39,15 @@ export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & 
 
 /**
  * `ref` as the wire names it: `{ host, locator, repoPath, repoName, repoOwner, number }` in place of
- * its owner and repo, every other field kept, with what any GitHub PR carries but how it is served. Undefined when no
- * locator names it (`locator`): an answer leaves such a ref out rather than send a PR the client
- * could not address or compare.
+ * its owner and repo, every other field kept, with what any GitHub PR carries but how it is served.
+ * Its `scopes` are labelled with the server when purr has `several`. Undefined when no locator
+ * names it (`locator`): an answer leaves such a ref out rather than send a PR the client could not
+ * address or compare.
  */
 export const githubWireName = <T extends PrKeyRef>(
   host: string,
   ref: T,
+  names: { several: boolean },
 ): (WireOf<T> & { host: string; subjectsKey: string; webLinks: true }) | undefined => {
   const located = locator(host, ref);
   if (located === undefined) return undefined;
@@ -56,6 +59,7 @@ export const githubWireName = <T extends PrKeyRef>(
     repoPath: `${owner}/${repo}`,
     repoName: repo,
     repoOwner: owner,
+    scopes: prScopes(host, ref, names),
     number,
     ...rest,
     // GitHub's subjects say who "you" are on a GitHub PR, and it has web pages on the configured
@@ -73,15 +77,20 @@ export const githubWireName = <T extends PrKeyRef>(
 export const githubWireRef = <T extends PrKeyRef>(
   host: string,
   ref: T,
+  names: { several: boolean },
 ): (WireOf<T> & { needsAccount: true; subjectsKey: string; webLinks: true }) | undefined => {
-  const named = githubWireName(host, ref);
+  const named = githubWireName(host, ref, names);
   return named === undefined ? undefined : { ...named, needsAccount: true };
 };
 
 /** Each of `refs` on the wire (`githubWireRef`), in order, leaving out any no locator names. */
-export const githubWireRefs = <T extends PrKeyRef>(host: string, refs: readonly T[]): WireOf<T>[] =>
+export const githubWireRefs = <T extends PrKeyRef>(
+  host: string,
+  refs: readonly T[],
+  names: { several: boolean },
+): WireOf<T>[] =>
   refs.flatMap((ref) => {
-    const wired = githubWireRef(host, ref);
+    const wired = githubWireRef(host, ref, names);
     return wired === undefined ? [] : [wired];
   });
 
@@ -126,21 +135,20 @@ const withWireStack = <T extends { stack?: S | null }, S, W>(
 
 /** One located PR the client asked about: the locator it sent and the ref it names. */
 export interface AskedPr {
-  /** What the request named the PR by: its locator, or a text reference as sent (`?refs=`). */
+  /** What the request named the PR by: its locator, or a text reference as sent. */
   locator: string;
   ref: PrKeyRef;
 }
 
 /**
- * `GET /api/prs/identity`'s answer for the PRs `asked`: keyed (and `inaccessible` listed) by the
- * locators the client sent, each full stack on the wire. The server's own answer is keyed by
- * `legacyKey`; a key no asked PR has is left out.
+ * What is known of the PRs `asked` at a glance, keyed as the client named each, each full stack on
+ * the wire. The server's own answer is keyed by `legacyKey`; a key no asked PR has is left out.
  */
 export const wireIdentities = (
   host: string,
   asked: readonly AskedPr[],
-  payload: PrIdentitiesPayload<PrStackRead>,
-): PrIdentitiesPayload => {
+  { identities: read, remote }: PrIdentities<PrStackRead>,
+): PrIdentities<PrStack> => {
   // Every spelling asked for one PR (a locator, a text reference, a case variant) gets its answer.
   const byKey = new Map<string, AskedPr[]>();
   for (const pr of asked) {
@@ -148,7 +156,7 @@ export const wireIdentities = (
     byKey.set(key, [...(byKey.get(key) ?? []), pr]);
   }
   const identities: Record<string, PrIdentity> = {};
-  for (const [key, identity] of Object.entries(payload.identities)) {
+  for (const [key, identity] of Object.entries(read)) {
     for (const pr of byKey.get(key) ?? []) {
       identities[pr.locator] = withWireStack<PrIdentity<PrStackRead>, PrStackRead, PrStack>(
         identity,
@@ -156,21 +164,10 @@ export const wireIdentities = (
       );
     }
   }
-  const { inaccessible, ...rest } = payload;
-  return {
-    ...rest,
-    identities,
-    ...(inaccessible === undefined
-      ? {}
-      : {
-          inaccessible: inaccessible.flatMap((key) =>
-            (byKey.get(key) ?? []).map((pr) => pr.locator),
-          ),
-        }),
-  };
+  return { identities, remote };
 };
 
-/** One `GET /api/activity` entry for `ref`, its stack on the wire. */
+/** What was last observed on `ref`, its stack on the wire. */
 export const wireActivity = (
   host: string,
   ref: PrKeyRef,
@@ -239,14 +236,17 @@ const keyedIdentities = <T extends { identityKey: string }>(
     return keyed === undefined ? [] : [keyed];
   });
 
-/** `GET /api/prs/browse`'s answer: each row located and its stack keyed. Sources and `as`/`via` are already keyed. */
-export const browseWithKeys = (
+/** A browse answer: each row located and its stack keyed. Sources and `as`/`via` are already keyed. */
+export const browseWithKeys = <
+  P extends { rows: readonly BrowsePrRow<PrKeyRef, PrStackSummaryRead>[] },
+>(
   host: string,
-  payload: BrowsePayload<PrKeyRef, PrStackSummaryRead>,
-): BrowsePayload => ({
+  payload: P,
+  names: { several: boolean },
+): Omit<P, "rows"> & { rows: BrowsePrRow[] } => ({
   ...payload,
   rows: payload.rows.flatMap((row) => {
-    const wired = githubWireRef(host, row);
+    const wired = githubWireRef(host, row, names);
     return wired === undefined
       ? []
       : [
@@ -257,7 +257,7 @@ export const browseWithKeys = (
   }),
 });
 
-/** An auth answer (and so the boot's), each stored identity keyed. `you` holds logins: as given. */
+/** An auth answer, each stored identity keyed. `you` holds logins: as given. */
 export const authWithKeys = <T extends AuthPayload>(
   host: string,
   payload: AuthPayloadRead<T>,

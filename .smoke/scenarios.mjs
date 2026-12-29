@@ -160,7 +160,7 @@ const demoTourShows = (language, done) =>
 const demoFollowsOffer = (language) =>
   demoCheck(
     `the tab shows the change the server offers for ${language}`,
-    `${DEMO_JSON}("/api/boot").then(({ localChanges }) =>
+    `${DEMO_JSON}("/api/launch").then(({ localChanges }) =>
       localChanges.find((offer) => offer.scenario?.language === ${JSON.stringify(language)})?.ref.locator ===
         ${DEMO_PR})`,
   );
@@ -1756,14 +1756,19 @@ export const scenarios = [
           const poll = async () => {
             const chip = document.querySelector("[data-identity-login]")?.textContent ?? null;
             if (rows().some((label) => label.includes("PR 77 read as hubot")) && chip === "hubot") {
-              const res = await fetch("/api/prs/identity?prs=" + encodeURIComponent("octo/smoke#42,octo/smoke#77"));
+              const [key42, key77] = ${JSON.stringify([PR, PR_77].map((pr) => `github:github.com:${pr}`))};
+              const res = await fetch("/api/lists/identity", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ prs: [key42, key77], refs: [] }),
+              });
               const body = await res.json();
-              const t42 = body.identities["octo/smoke#42"]?.title ?? null;
-              const t77 = body.identities["octo/smoke#77"]?.title ?? null;
-              const inaccessible = body.inaccessible ?? [];
-              if (t42 !== "PR 42 read as hubot" || t77 !== "PR 77 read as hubot" || inaccessible.length > 0)
+              const titleOf = (key) =>
+                body.identities.find(({ locator }) => locator === key)?.identity.title ?? null;
+              const [t42, t77] = [titleOf(key42), titleOf(key77)];
+              if (t42 !== "PR 42 read as hubot" || t77 !== "PR 77 read as hubot")
                 return reject(new Error("strip identities: " + JSON.stringify(body)));
-              return resolve({ chip, rows: rows(), t42, t77, inaccessible });
+              return resolve({ chip, rows: rows(), t42, t77 });
             }
             if (++polls > 200)
               return reject(new Error("no hubot strip entry for #77: " + JSON.stringify({ chip, rows: rows() })));

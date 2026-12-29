@@ -1527,17 +1527,21 @@ export const createSessionManager = (
   };
 };
 
-/**
- * Merges saved purr sessions with the cwd repo's open PRs into the
- * `/api/prs/recent` list. Open PRs come first (they carry titles and
- * freshness); saved sessions for other PRs follow, deduplicated by ref.
- */
-export const mergeRecentPrs = (
+/** The pull requests opened before on one server. */
+export interface RecentPrs {
+  /** The cwd repo's open PRs: they carry titles and freshness. */
+  cwd: RecentPr<PrRef>[];
+  /** Saved sessions for other PRs, deduplicated by ref, in the order given. */
+  saved: { pr: RecentPr<PrRef>; lastInteractionAt: string }[];
+}
+
+/** Saved purr sessions beside the cwd repo's open PRs. */
+export const splitRecentPrs = (
   sessions: SessionSummary[],
   cwdRepo: string | null,
   openPrs: { number: number; title: string; updatedAt: string; headRefName?: string }[],
-): RecentPr<PrRef>[] => {
-  const recents: RecentPr<PrRef>[] = [];
+): RecentPrs => {
+  const cwd: RecentPr<PrRef>[] = [];
   const seen = new Set<string>();
   if (cwdRepo) {
     const [owner, repo] = cwdRepo.split("/");
@@ -1545,7 +1549,7 @@ export const mergeRecentPrs = (
       for (const pr of openPrs) {
         const ref = makePrRef(owner, repo, pr.number);
         if (!ref) continue; // a malformed repo name never becomes an entry
-        recents.push({
+        cwd.push({
           ...ref,
           title: pr.title,
           ...(pr.headRefName === undefined ? {} : { branch: pr.headRefName }),
@@ -1556,17 +1560,27 @@ export const mergeRecentPrs = (
       }
     }
   }
-  for (const saved of sessions) {
-    const [owner, repo] = saved.repo.split("/");
+  const saved: RecentPrs["saved"] = [];
+  for (const session of sessions) {
+    const [owner, repo] = session.repo.split("/");
     if (!owner || !repo) continue;
-    const ref = makePrRef(owner, repo, saved.pr);
+    const ref = makePrRef(owner, repo, session.pr);
     if (!ref || seen.has(legacyKey(ref))) continue;
     seen.add(legacyKey(ref));
     // The title as of this session's last build (see `review.ts#buildSession`,
     // which is the only place purr ever learns it for a repo that isn't the
     // cwd's) — omitted, not faked, when the session predates that or was
     // never successfully built.
-    recents.push({ ...ref, ...(saved.title ? { title: saved.title } : {}), source: "session" });
+    saved.push({
+      pr: { ...ref, ...(session.title ? { title: session.title } : {}), source: "session" },
+      lastInteractionAt: session.lastInteractionAt ?? "",
+    });
   }
-  return recents;
+  return { cwd, saved };
+};
+
+/** `splitRecentPrs` as one list, the cwd repo's first. */
+export const mergeRecentPrs = (...given: Parameters<typeof splitRecentPrs>): RecentPr<PrRef>[] => {
+  const { cwd, saved } = splitRecentPrs(...given);
+  return [...cwd, ...saved.map(({ pr }) => pr)];
 };

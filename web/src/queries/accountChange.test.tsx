@@ -1,5 +1,5 @@
 import { previousGithubData } from "./account.ts";
-import { getClientEpoch } from "./clientEpoch.ts";
+import { getHostEpoch } from "./clientEpoch.ts";
 import { runDescriptionMutation } from "./sessionMutations.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import React, { StrictMode } from "react";
@@ -17,6 +17,7 @@ import {
   seedAuth,
   setAccountRevision,
   launchAnswer,
+  TEST_HOST,
 } from "../test/hosts.ts";
 import { queryClient } from "../queryClient.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
@@ -44,14 +45,16 @@ import {
 import { addReviewer, openPr } from "../actions.ts";
 import { useUi } from "../store.ts";
 import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";
+import { scoped } from "../test/scopes.ts";
 import { Toolbar } from "../components/Toolbar.tsx";
 import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 import { App, useSessionErrorEscape } from "../App.tsx";
 import { resetReviewDemandForTests } from "../lib/reviewDemand.ts";
+import { heldIdentities } from "../test/lists.ts";
 
 describe("account changes, query cache invalidation, and tab survival", () => {
   let harness: ProductionHarness;
-  const prA: PrRefPayload = {
+  const prA: PrRefPayload = scoped({
     locator: "L1",
     repoPath: "octo/purr",
     repoName: "purr",
@@ -60,7 +63,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     needsAccount: true,
     subjectsKey: "github",
     webLinks: true,
-  };
+  });
   const prB: PrRefPayload = {
     locator: "L12",
     repoPath: "octo/widgets",
@@ -105,7 +108,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
   const changeAccount = async (rev = "rev-B"): Promise<void> => {
     await act(async () => {
       await setAccountRevision(rev);
-      await handleAccountRevisionChange();
+      await handleAccountRevisionChange(TEST_HOST);
     });
     await harness.advance(0);
   };
@@ -169,7 +172,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
 
     // SWITCH ACCOUNT REVISION to rev-B
     await setAccountRevision("rev-B");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
 
     // A. Tabs survive and tab identities are not wiped
     expect(useUi.getState().tabs).toHaveLength(2);
@@ -238,7 +241,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
 
     // Switch account to rev-B
     await setAccountRevision("rev-B");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
     // The default-served PR re-reads its acting answer and moves to rev-B.
     await harness.advance(0);
 
@@ -338,15 +341,18 @@ describe("account changes, query cache invalidation, and tab survival", () => {
   it("identity observer refreshes store while retaining tabs on revision", async () => {
     openPr(prA, { title: "old title", state: "OPEN", asOf: "2026-01-01T00:00:00Z" });
     const key = prA.locator;
-    seed(identityQuery("prs", key), {
-      identities: { [key]: { title: "old title", state: "OPEN", asOf: "2026-01-01T00:00:00Z" } },
-      nextAttemptAt: null,
-    });
+    seed(
+      identityQuery(key),
+      heldIdentities({
+        identities: { [key]: { title: "old title", state: "OPEN", asOf: "2026-01-01T00:00:00Z" } },
+        nextAttemptAt: null,
+      }),
+    );
     renderHook(() => useTabIdentities(useUi((s) => s.tabs)), { wrapper: harness.wrapper });
     await harness.advance(0);
     await changeAccount("rev-B");
 
-    const req = harness.network.pending("/api/prs/identity").at(-1);
+    const req = harness.network.pending("/api/lists/identity").at(-1);
     expect(req).toBeDefined();
     req!.resolve(
       {
@@ -383,7 +389,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
 
   it("identity-only header links on the configured enterprise origin", () => {
     seedAuth(makeAuth({ host: "ghe.example:8443", webOrigin: "https://ghe.example:8443" }));
-    openPr(prA, { title: "Enterprise PR", state: "OPEN", asOf: "2026-01-01T00:00:00Z" });
+    const pr = { ...prA, host: "ghe.example:8443" };
+    openPr(pr, { title: "Enterprise PR", state: "OPEN", asOf: "2026-01-01T00:00:00Z" });
     const { unmount } = render(<Toolbar />, { wrapper: harness.wrapper });
     const href = screen.getByRole("link", { name: /Enterprise PR/ }).getAttribute("href");
     unmount();
@@ -491,7 +498,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     void write.catch(() => {});
     await harness.advance(0);
     await setAccountRevision("rev-B");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
     response.resolve({ body: "draft" });
     // The write's own answer is its outcome; only its content, the old binding's, is dropped.
     await expect(write).resolves.toEqual({ body: "draft" });
@@ -508,7 +515,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     expect(client.getQueryData(mergeDef.queryKey)).toBeDefined();
 
     await setAccountRevision("rev-B");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
 
     expect(client.getQueryData(revDef.queryKey)).toBeUndefined();
     expect(client.getQueryData(mergeDef.queryKey)).toBeUndefined();
@@ -521,7 +528,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     seed(sessionDef, initialSession);
 
     await setAccountRevision("rev-B");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
     // The default-served PR re-reads its acting answer and moves to rev-B.
     await harness.advance(0);
 
@@ -552,7 +559,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     expect(client.getQueryData(localDef.queryKey)).toBeDefined();
 
     await setAccountRevision("rev-B");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
 
     expect(client.getQueryData(localDef.queryKey)).toEqual({ text: "local" });
   });
@@ -564,7 +571,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     expect(Object.keys(useUi.getState().identities)).toHaveLength(2);
 
     await setAccountRevision("rev-B");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
 
     expect(useUi.getState().tabs).toHaveLength(2);
     expect(Object.keys(useUi.getState().identities)).toHaveLength(2);
@@ -613,7 +620,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
       gcTime: 10,
     });
     harness.client.setQueryData(def.queryKey, makeReview());
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
     await harness.advance(25);
     expect(
       harness.client.getQueryCache().find({ queryKey: def.queryKey, exact: true }),
@@ -653,14 +660,14 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     seed(launchQuery(), launchAnswer());
     const def = reviewQuery(prA);
     seed(def, makeReview());
-    const before = getClientEpoch();
+    const before = getHostEpoch(TEST_HOST);
     const { unmount } = render(<App />, { wrapper: harness.wrapper });
     await harness.advance(0);
     await act(async () => {
       await setAccountRevision("rev-B");
     });
     await harness.advance(0);
-    expect.soft(getClientEpoch()).toBe(before + 1);
+    expect.soft(getHostEpoch(TEST_HOST)).toBe(before + 1);
     expect(harness.client.getQueryData(def.queryKey)).toBeUndefined();
     unmount();
   });
@@ -723,16 +730,16 @@ describe("account changes, query cache invalidation, and tab survival", () => {
   });
 
   it("without a mounted App there is no account subscription side effect", async () => {
-    const a = getClientEpoch();
+    const a = getHostEpoch(TEST_HOST);
     await setAccountRevision("rev-B");
-    expect(getClientEpoch()).toBe(a);
+    expect(getHostEpoch(TEST_HOST)).toBe(a);
   });
 
   it.each([false, true])(
     "App StrictMode=%s transitions once and unsubscribes on unmount",
     async (strict) => {
       seed(launchQuery(), launchAnswer());
-      const before = getClientEpoch();
+      const before = getHostEpoch(TEST_HOST);
       const { unmount } = render(
         strict ? (
           <StrictMode>
@@ -746,19 +753,19 @@ describe("account changes, query cache invalidation, and tab survival", () => {
         },
       );
       await harness.advance(0);
-      expect(getClientEpoch()).toBe(before);
+      expect(getHostEpoch(TEST_HOST)).toBe(before);
 
       await act(async () => {
         await setAccountRevision("rev-B");
       });
       await harness.advance(0);
-      expect(getClientEpoch()).toBe(before + 1);
+      expect(getHostEpoch(TEST_HOST)).toBe(before + 1);
 
       await setAccountRevision("rev-B");
-      expect(getClientEpoch()).toBe(before + 1);
+      expect(getHostEpoch(TEST_HOST)).toBe(before + 1);
       unmount();
       await setAccountRevision("rev-C");
-      expect(getClientEpoch()).toBe(before + 1);
+      expect(getHostEpoch(TEST_HOST)).toBe(before + 1);
     },
   );
 
@@ -767,17 +774,17 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     harness = createProductionHarness(queryClient);
     await setAccountRevision("rev-A");
     seed(launchQuery(), launchAnswer());
-    const before = getClientEpoch();
+    const before = getHostEpoch(TEST_HOST);
     const { unmount } = render(<App />, { wrapper: harness.wrapper });
     await harness.advance(0);
     await act(async () => {
       await setAccountRevision("rev-B");
     });
     await harness.advance(0);
-    expect(getClientEpoch()).toBe(before + 1);
+    expect(getHostEpoch(TEST_HOST)).toBe(before + 1);
     unmount();
     await setAccountRevision("rev-C");
-    expect(getClientEpoch()).toBe(before + 1);
+    expect(getHostEpoch(TEST_HOST)).toBe(before + 1);
   });
 
   it("a real optimistic reviewer action does not relabel retained A checks as B", async () => {
@@ -785,7 +792,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     const def = checksQuery(prA);
     seed(def, makeChecksPayload({ prState: "OPEN" }));
     await setAccountRevision("rev-B");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
     // The default-served PR re-reads its acting answer and moves to rev-B.
     await harness.advance(0);
 
@@ -834,7 +841,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     const def = checksQuery(prA);
     seed(def, makeChecksPayload({ prState: "OPEN" }));
     await setAccountRevision("rev-B");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
     // The default-served PR re-reads its acting answer and moves to rev-B.
     await harness.advance(0);
 
@@ -868,7 +875,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     const def = checksQuery(prA);
     seed(def, makeChecksPayload({ prState: "OPEN" }));
     await setAccountRevision("rev-B");
-    await handleAccountRevisionChange();
+    await handleAccountRevisionChange(TEST_HOST);
     // The default-served PR re-reads its acting answer and moves to rev-B.
     await harness.advance(0);
 

@@ -16,7 +16,6 @@ import {
   CLIENT_PROTOCOL_HEADER,
   DEMO_PROVIDER,
   type BlobPayload,
-  type BootPayload,
   type CodeMove,
   type DefinitionPayload,
   type DemoTourPayload,
@@ -39,6 +38,7 @@ import { fetchWithoutClient } from "./helpers/currentClient.ts";
 import { getBuilderEnv } from "./helpers/fixtureGit.ts";
 import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { launchOf } from "./helpers/serverReads.ts";
 
 /** A `GET blob` answer within the file view's size limit. */
 type ShownBlob = Extract<BlobPayload, { content: string }>;
@@ -93,7 +93,7 @@ const open = async (t: TestContext, scenario: string): Promise<Opened> => {
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const boot = await answer<BootPayload>(await fetch(`${base}/api/boot`), "boot");
+  const boot = await launchOf(base);
   const offers = boot.localChanges.filter((offer) => offer.tour);
   const offer = offers.find((o) => o.scenario?.id === scenario);
   assert.ok(

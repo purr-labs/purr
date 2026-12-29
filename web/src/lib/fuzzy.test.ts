@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 
+import { ALL_SCOPE } from "@purr/api-types";
+
+import { ownerScope, repoScope, scoped } from "../test/scopes.ts";
 import { rankPrs, scorePr, scorePrScoped, type FuzzyPr } from "./fuzzy.ts";
 
 /** A candidate; its owner and name follow a given `owner/name` path unless given themselves. */
 const pr = (overrides: Partial<FuzzyPr> = {}): FuzzyPr => {
   const repoPath = overrides.repoPath ?? "faux-org/demo";
-  return {
+  return scoped({
     repoPath,
     repoName: repoPath.slice(repoPath.indexOf("/") + 1),
     repoOwner: repoPath.slice(0, repoPath.indexOf("/")),
@@ -13,7 +16,7 @@ const pr = (overrides: Partial<FuzzyPr> = {}): FuzzyPr => {
     title: "Theme switcher with system mode",
     branch: "theme-switch",
     ...overrides,
-  };
+  });
 };
 
 describe("scorePr", () => {
@@ -117,11 +120,11 @@ describe("scorePr", () => {
       branch: "alice-dev",
     });
 
-    expect(scorePr("alice-dev", byAuthor, "global")).toBe(16);
+    expect(scorePr("alice-dev", byAuthor, "all")).toBe(16);
     expect(scorePr("alice-dev", byAuthor, "owner")).toBe(16);
     expect(scorePr("alice-dev", byAuthor, "repo")).toBe(16);
-    expect(scorePr("alice-dev", byBranch, "global")).toBeGreaterThan(
-      scorePr("alice-dev", byAuthor, "global"),
+    expect(scorePr("alice-dev", byBranch, "all")).toBeGreaterThan(
+      scorePr("alice-dev", byAuthor, "all"),
     );
   });
 });
@@ -220,16 +223,16 @@ describe("rankPrs with slash queries (try both, scoped wins)", () => {
   });
 
   it("ranks a scoped match above a plain-only match when both hit", () => {
-    // "demo/theme": scoped hits `scoped` (repo demo + title theme); plain hits
+    // "demo/theme": scoped hits `inRepo` (repo demo + title theme); plain hits
     // `plainOnly` via its branch literally containing "demo/theme".
-    const scoped = pr({ number: 1, title: "Theme switcher" });
+    const inRepo = pr({ number: 1, title: "Theme switcher" });
     const plainOnly = pr({
       repoPath: "other/tools",
       number: 2,
       title: "Misc",
       branch: "demo/theme-port",
     });
-    expect(rankPrs("demo/theme", [plainOnly, scoped])).toEqual([scoped, plainOnly]);
+    expect(rankPrs("demo/theme", [plainOnly, inRepo])).toEqual([inRepo, plainOnly]);
   });
 
   it("dedupes by identity: one PR matched both ways ranks once", () => {
@@ -350,8 +353,8 @@ describe("rankPrs bands and tiers", () => {
 });
 
 describe("rankPrs under a scope chip", () => {
-  const REPO = { kind: "repo", owner: "faux-org", repo: "demo" } as const;
-  const OWNER = { kind: "owner", owner: "faux-org" } as const;
+  const REPO = repoScope("faux-org/demo");
+  const OWNER = ownerScope("faux-org");
 
   it("scope is a HARD filter — out-of-scope candidates are gone, not demoted", () => {
     const mine = pr({ number: 1 });
@@ -361,7 +364,7 @@ describe("rankPrs under a scope chip", () => {
 
     expect(rankPrs("", all, undefined, { scope: REPO })).toEqual([mine]);
     expect(rankPrs("", all, undefined, { scope: OWNER })).toEqual([mine, sibling]);
-    expect(rankPrs("", all, undefined, { scope: { kind: "global" } })).toEqual(all);
+    expect(rankPrs("", all, undefined, { scope: ALL_SCOPE })).toEqual(all);
     // No scope option at all behaves exactly as before the chip existed.
     expect(rankPrs("", all)).toEqual(all);
   });
@@ -382,9 +385,7 @@ describe("rankPrs under a scope chip", () => {
     const titled = pr({ number: 2, title: "demo internals", branch: "x" });
     expect(rankPrs("demo", [plain, titled], undefined, { scope: REPO })).toEqual([titled]);
     // Globally, "demo" matches both — via the repo name.
-    expect(rankPrs("demo", [plain, titled], undefined, { scope: { kind: "global" } })).toHaveLength(
-      2,
-    );
+    expect(rankPrs("demo", [plain, titled], undefined, { scope: ALL_SCOPE })).toHaveLength(2);
   });
 
   it("inside a repo a slash is a literal branch character, not a repo fragment", () => {
@@ -415,9 +416,7 @@ describe("rankPrs under a scope chip", () => {
       other,
     ]);
     // Untouched where the repo half still carries information.
-    expect(rankPrs("demo/theme", [themed], undefined, { scope: { kind: "global" } })).toEqual([
-      themed,
-    ]);
+    expect(rankPrs("demo/theme", [themed], undefined, { scope: ALL_SCOPE })).toEqual([themed]);
   });
 
   it("inside an owner the repo NAME still discriminates but the owner does not", () => {

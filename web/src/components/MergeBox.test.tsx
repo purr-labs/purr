@@ -1556,7 +1556,7 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
         if (url.endsWith("/checks")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve(makeChecksPayload()) });
         }
-        if (url.includes("/api/activity")) {
+        if (url.includes("/api/lists/activity")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
@@ -1670,7 +1670,7 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
         if (url.endsWith("/checks")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve(makeChecksPayload()) });
         }
-        if (url.includes("/api/activity")) {
+        if (url.includes("/api/lists/activity")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
@@ -1746,7 +1746,7 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
         if (url.endsWith("/checks")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve(makeChecksPayload()) });
         }
-        if (url.includes("/api/activity")) {
+        if (url.includes("/api/lists/activity")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
@@ -1893,7 +1893,7 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
         if (url.endsWith("/checks")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve(makeChecksPayload()) });
         }
-        if (url.includes("/api/activity")) {
+        if (url.includes("/api/lists/activity")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });

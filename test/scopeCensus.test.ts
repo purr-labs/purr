@@ -13,19 +13,24 @@ import { serverSources } from "./helpers/serverSources.ts";
 
 /**
  * Every global route, as the server declares it: a `"<METHOD> /api/…"` route key, or a
- * `…_PATH` pattern over `/api/…`.
+ * `…_PATH` pattern over `/api/…`; and each route of one host, under `/api/hosts/<host>/`: a
+ * `"<METHOD> <tail>"` key or a `…_TAIL` pattern of the table they are found in.
  */
 const declaredGlobalRoutes = (): string[] => {
-  const source = serverSources()
-    .map((file) => file.source)
-    .join("\n");
+  const files = serverSources();
+  const source = files.map((file) => file.source).join("\n");
   const keys = [...source.matchAll(/"((?:GET|POST|PUT|PATCH|DELETE) \/api\/[^"]*)"/g)].map(
     (match) => match[1] ?? "",
   );
   const patterns = [...source.matchAll(/^(?:export )?const (\w+_PATH) = \/\^\\\/api\\\//gm)].map(
     (match) => match[1] ?? "",
   );
-  return [...new Set([...keys, ...patterns])].toSorted();
+  const ofOneHost = files.find(({ file }) => file === "hostRouteTable.ts")?.source ?? "";
+  const tails = [
+    ...ofOneHost.matchAll(/^ +"((?:GET|POST|PUT|PATCH|DELETE) [^"]*)",$/gm),
+    ...ofOneHost.matchAll(/^(?:export )?const (\w+_TAIL) = /gm),
+  ].map((match) => match[1] ?? "");
+  return [...new Set([...keys, ...patterns, ...tails])].toSorted();
 };
 
 /**
@@ -36,48 +41,44 @@ const PR_IMAGES = ["GET asset/<token>", "POST asset-urls"] as const;
 
 /** A global read derived from a PR, and the scoped tails (under `/api/pr/<change>/`) serving it. */
 const PR_DERIVED: Record<string, readonly string[]> = {
-  USER_PATH: ["GET user/<login>"],
-  REPOS_PATH: ["GET repo/<owner>/<repo>/<tail>", "POST repo/<owner>/<repo>/<tail>"],
+  USER_TAIL: ["GET user/<login>"],
+  REPOS_TAIL: ["GET repo/<owner>/<repo>/<tail>", "POST repo/<owner>/<repo>/<tail>"],
 };
 
 /** Every other global route, and why it reads nothing for one PR. */
 const NOT_PR_DERIVED: Record<string, string> = {
-  "DELETE /api/auth/device": "account",
-  "GET /api/auth": "account",
-  "GET /api/auth/gh-accounts": "account",
-  "POST /api/auth/confirm": "account",
-  "POST /api/auth/device": "account",
-  "POST /api/auth/gh": "account",
-  "POST /api/auth/identities/activate": "account",
-  "POST /api/auth/identities/load": "account",
-  "POST /api/auth/identities/profile": "account: an identity's own profile",
-  "POST /api/auth/identities/reach-refresh": "account",
-  "POST /api/auth/identities/remove": "account",
-  "POST /api/auth/keychain-retry": "account",
-  "POST /api/auth/sign-out": "account",
-  "POST /api/auth/token": "account",
-  "GET /api/boot": "the app's start",
+  "DELETE auth/device": "account",
+  "GET auth/gh-accounts": "account",
+  "POST auth/confirm": "account",
+  "POST auth/device": "account",
+  "POST auth/gh": "account",
+  "POST auth/identities/activate": "account",
+  "POST auth/identities/load": "account",
+  "POST auth/identities/profile": "account: an identity's own profile",
+  "POST auth/identities/reach-refresh": "account",
+  "POST auth/identities/remove": "account",
+  "POST auth/keychain-retry": "account",
+  "POST auth/sign-out": "account",
+  "POST auth/token": "account",
   "GET /api/launch": "the app's start",
   "GET /api/hosts": "every server's accounts and network state",
-  HOST_PATH: "one server's accounts, or a path above (`PR_DERIVED`) of the server it names",
-  "GET /api/connectivity": "the app's network state",
+  HOST_PATH: "one server's accounts, or a tail (`…_TAIL`, `auth/…`) of the server it names",
   "GET /api/events": "the event stream; each event names its change",
   "GET /api/mermaid-frame": "the diagram renderer's static document",
-  "GET /api/activity": "a list: each entry answers by its own change",
-  "GET /api/prs/identity": "a list: each entry answers by its own change",
-  "GET /api/prs/browse": "a list across PRs",
-  "GET /api/prs/recent": "a list across PRs",
-  "GET /api/prs/search": "a list across PRs",
+  "POST /api/lists/browse": "a list across PRs",
+  "POST /api/lists/search": "a list across PRs",
+  "GET /api/lists/recent": "a list across PRs",
+  "GET /api/lists/activity": "a list: each entry answers by its own change",
+  "POST /api/lists/identity": "a list: each entry answers by its own change",
   "POST /api/pr/open": "names a change; reads none of it",
   "POST /api/prs/resolve": "names a change; reads none of it",
+  "POST /api/scopes/resolve": "names a list's scope; reads nothing of any PR",
   "PUT /api/presence": "the windows' tabs",
   "GET /api/storage": "storage on disk",
   "POST /api/storage/cleanup": "storage on disk",
-  "POST /api/storage/gc": "storage on disk",
   "PUT /api/storage/policy": "storage on disk",
-  CLONE_PATH: "storage on disk: a repository's clone",
-  REPO_CLONE_PATH: "storage on disk: a repository's clone",
-  STORED_CLONE_PATH: "storage on disk: one clone of its listing",
+  REPO_CLONE_TAIL: "storage on disk: a repository's clone",
+  STORED_CLONE_TAIL: "storage on disk: one clone of its listing",
   "GET /api/ui-state": "app state",
   "PUT /api/ui-state/global": "app state",
   "PUT /api/ui-state/session": "app state",

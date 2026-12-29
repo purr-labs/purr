@@ -1,4 +1,4 @@
-// GET /api/prs/browse, exercised at the HTTP level (the wiring test.
+// POST /api/lists/browse, exercised at the HTTP level (the wiring test.
 // browse.test.ts's unit tests never actually drive) — same lightweight
 // pattern as userProfileRoute.test.ts: `startServer({ initial: null })`, no
 // PR session, no git scratch repo, just a recording fake `gh`.
@@ -10,15 +10,13 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 
-import type { BrowsePayload } from "@purr/api-types";
+import type { PrInvolvement } from "@purr/api-types";
 
 import { startServer } from "../src/server.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { claim, accepted, storeIn } from "./helpers/mergeOpFixtures.ts";
-
-// oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
-const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+import { browseOf, remoteOf } from "./helpers/serverReads.ts";
 
 const startTestServer = async (fake: FakeGitHub) => {
   const server = await startServer({
@@ -79,7 +77,7 @@ const getSearchCalls = (fake: FakeGitHub) =>
 
 /* ---------------------------------------------------------- happy path */
 
-void test("GET /api/prs/browse returns rows, total, viewer and an ok remote status", async (t) => {
+void test("POST /api/lists/browse returns rows, total, stamps and an ok remote status", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   withHealthyBudget(t, gh);
   gh.respondWhen(
@@ -91,19 +89,23 @@ void test("GET /api/prs/browse returns rows, total, viewer and an ok remote stat
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const response = await fetch(`${base}/api/prs/browse`);
-  assert.equal(response.status, 200);
-  const payload = await json<BrowsePayload>(response);
-  assert.equal(payload.viewer, "octocat");
+  const payload = await browseOf(base);
   assert.equal(payload.total, 1);
   assert.equal(payload.rows[0]?.number, 7);
   // `remaining` rides even the happy path — the in-band `rateLimit` this
   // fixture's search response carries (see `searchResponse` above).
-  assert.deepEqual(payload.remote, { status: "ok", remaining: 4900 });
-  assert.ok(!("sources" in payload), "one stored identity's answer lists no sources");
+  assert.deepEqual(remoteOf(payload), { status: "ok", remaining: 4900 });
+  assert.deepEqual(payload.sources, [], "one stored identity's answer lists no sources");
+  assert.deepEqual(payload.stamps, [
+    {
+      host: "github.com",
+      identityKey: "github:github.com:U_octocat",
+      revision: gh.account.revision(),
+    },
+  ]);
 });
 
-void test("GET /api/prs/browse round-trips a row's stack membership over HTTP", async (t) => {
+void test("POST /api/lists/browse round-trips a row's stack membership over HTTP", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   withHealthyBudget(t, gh);
   gh.respondWhen(
@@ -127,8 +129,7 @@ void test("GET /api/prs/browse round-trips a row's stack membership over HTTP", 
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const response = await fetch(`${base}/api/prs/browse`);
-  const payload = await json<BrowsePayload>(response);
+  const payload = await browseOf(base);
   assert.deepEqual(payload.rows[0]?.stack, {
     number: 131,
     size: 6,
@@ -152,7 +153,7 @@ void test("each involvement filter reaches gh as its own qualifier", async (t) =
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const cases: [string, string][] = [
+  const cases: [PrInvolvement, string][] = [
     ["author", "author:@me"],
     ["assignee", "assignee:@me"],
     ["review-requested", "review-requested:@me"],
@@ -161,7 +162,7 @@ void test("each involvement filter reaches gh as its own qualifier", async (t) =
     ["reviewed-by", "reviewed-by:@me"],
   ];
   for (const [filter] of cases) {
-    await fetch(`${base}/api/prs/browse?filter=${filter}`);
+    await browseOf(base, { filter });
   }
   const searchCalls = getSearchCalls(gh);
   assert.equal(searchCalls.length, 6);
@@ -182,7 +183,11 @@ void test("an unrecognized filter degrades to the default (involves), not a 400"
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const response = await fetch(`${base}/api/prs/browse?filter=bogus`);
+  const response = await fetch(`${base}/api/lists/browse`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ scope: "all", filter: "bogus", state: "open", sort: "updated-desc" }),
+  });
   assert.equal(response.status, 200);
   const searchCalls = getSearchCalls(gh);
   assert.match(graphqlBody(searchCalls[0]?.body).q, /involves:@me/);
@@ -202,9 +207,9 @@ void test("a repeat of the same (scope, filter, state, sort) is a cache hit — 
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  await fetch(`${base}/api/prs/browse?filter=author`);
+  await browseOf(base, { filter: "author" });
   const afterFirst = getSearchCalls(gh).length;
-  await fetch(`${base}/api/prs/browse?filter=author`);
+  await browseOf(base, { filter: "author" });
   const afterSecond = getSearchCalls(gh).length;
   assert.equal(afterFirst, 1);
   assert.equal(afterSecond, 1, "the second request must not spawn another gh call");
@@ -221,7 +226,7 @@ void test("a repeat of the same (scope, filter, state, sort) is a cache hit — 
 
 /* --------------------------------------------------------------- load more */
 
-void test("load-more (after=) passes the cursor through and always spawns", async (t) => {
+void test("load-more (next) passes the cursor through and always spawns", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   withHealthyBudget(t, gh);
   gh.respondWhen(
@@ -234,9 +239,9 @@ void test("load-more (after=) passes the cursor through and always spawns", asyn
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const first = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
-  assert.equal(first.cursor, "CURSOR2");
-  await fetch(`${base}/api/prs/browse?after=${first.cursor}`);
+  const first = await browseOf(base);
+  assert.ok(first.next, "GitHub has more");
+  await browseOf(base, { next: first.next });
 
   const searchCalls = getSearchCalls(gh);
   assert.equal(searchCalls.length, 2, "the second (paged) fetch is never a cache hit");
@@ -263,12 +268,10 @@ void test("a refused reservation answers 'budget' and spawns nothing", async (t)
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const response = await fetch(`${base}/api/prs/browse`);
-  assert.equal(response.status, 200);
-  const payload = await json<BrowsePayload>(response);
-  assert.ok(payload.remote.nextAttemptAt);
-  delete payload.remote.nextAttemptAt;
-  assert.deepEqual(payload.remote, {
+  const payload = await browseOf(base);
+  assert.ok(remoteOf(payload).nextAttemptAt);
+  const { nextAttemptAt: _nextAttemptAt, ...remote } = remoteOf(payload);
+  assert.deepEqual(remote, {
     status: "budget",
     resetAt: "2099-01-01T01:00:00.000Z",
     remaining: 150,
@@ -297,9 +300,9 @@ void test("only the Created filter's own opt-in requests reviewThreads", async (
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  await fetch(`${base}/api/prs/browse?filter=author&unresolved=1`);
-  await fetch(`${base}/api/prs/browse?filter=author`);
-  await fetch(`${base}/api/prs/browse?filter=involves&unresolved=1`);
+  await browseOf(base, { filter: "author", unresolvedThreads: true });
+  await browseOf(base, { filter: "author" });
+  await browseOf(base, { unresolvedThreads: true });
 
   const searchCalls = getSearchCalls(gh);
   assert.equal(searchCalls.length, 3);
@@ -309,19 +312,21 @@ void test("only the Created filter's own opt-in requests reviewThreads", async (
   assert.deepEqual(
     hasThreads,
     [true, false, false],
-    "only filter=author WITH unresolved=1 asks for reviewThreads",
+    "only filter=author WITH unresolvedThreads asks for reviewThreads",
   );
 });
 
 /* ------------------------------------------------------------- same-origin */
 
-void test("GET /api/prs/browse rejects a cross-origin request", async (t) => {
+void test("POST /api/lists/browse rejects a cross-origin request", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const response = await fetch(`${base}/api/prs/browse`, {
-    headers: { origin: "https://evil.example" },
+  const response = await fetch(`${base}/api/lists/browse`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: "https://evil.example" },
+    body: JSON.stringify({ scope: "all", filter: "involves", state: "open", sort: "updated-desc" }),
   });
   assert.equal(response.status, 403);
 });
@@ -351,7 +356,7 @@ void test("browse: an ok answer under account A is not served under B", async (t
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const res1 = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  const res1 = await browseOf(base);
   assert.equal(getSearchCalls(gh).length, 1);
   assert.equal(res1.rows[0]?.number, 1);
 
@@ -360,7 +365,7 @@ void test("browse: an ok answer under account A is not served under B", async (t
   gh.account.advance(60_000);
   await gh.account.lease();
 
-  const res2 = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  const res2 = await browseOf(base);
   assert.equal(getSearchCalls(gh).length, 2, "account switch must drop browse cache");
   assert.equal(res2.rows[0]?.number, 1);
 });
@@ -378,12 +383,12 @@ void test("browse: a signed-out answer is not served after sign-in", async (t) =
   t.after(() => server.close());
 
   await gh.account.signOut();
-  const signedOut = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
-  assert.equal(signedOut.remote.status, "error");
+  const signedOut = await browseOf(base);
+  assert.equal(remoteOf(signedOut).status, "error");
 
   await gh.account.useGh(null);
-  const signedIn = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
-  assert.equal(signedIn.remote.status, "ok", "the signed-out answer must not outlive sign-in");
+  const signedIn = await browseOf(base);
+  assert.equal(remoteOf(signedIn).status, "ok", "the signed-out answer must not outlive sign-in");
   assert.equal(signedIn.rows.length, 1);
 });
 
@@ -400,12 +405,12 @@ void test("browse: the first page is re-read after an own merge settles", async 
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const res1 = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  const res1 = await browseOf(base);
   assert.equal(getSearchCalls(gh).length, 1);
   assert.equal(res1.rows[0]?.number, 1);
 
   // Repeating request hits cache
-  const resCached = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  const resCached = await browseOf(base);
   assert.equal(getSearchCalls(gh).length, 1);
   assert.equal(resCached.rows[0]?.number, 1);
 
@@ -423,7 +428,7 @@ void test("browse: the first page is re-read after an own merge settles", async 
   await server.mergeOps.publishChanged("faux-org/demo#1");
 
   // Next request must re-read first page because own merge settled
-  const res2 = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  const res2 = await browseOf(base);
   assert.equal(
     getSearchCalls(gh).length,
     2,
@@ -443,14 +448,14 @@ void test("browse: an own merge of unknown server does not re-read the first pag
   gh.respondAlways("search(query:$q", searchResponse([prNode(1)]));
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
-  await fetch(`${base}/api/prs/browse`);
+  await browseOf(base);
 
   const opStore = storeIn(stateDir);
   const opId = opStore.newOpId();
   await opStore.writeClaim("faux-org/demo#1", opId, claim({ host: undefined }));
   await server.mergeOps.publishChanged("faux-org/demo#1");
 
-  const again = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  const again = await browseOf(base);
   assert.equal(again.rows[0]?.number, 1);
   assert.equal(getSearchCalls(gh).length, 1, "it says nothing about this host's pull requests");
 });
@@ -462,16 +467,16 @@ void test("browse: repeated signed-out reads in same generation are never cached
   t.after(() => server.close());
 
   await gh.account.signOut();
-  const res1 = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
-  assert.equal(res1.remote.status, "error");
-  assert.ok(res1.remote.code);
+  const res1 = await browseOf(base);
+  assert.equal(remoteOf(res1).status, "error");
+  assert.ok(remoteOf(res1).code);
 
-  const res2 = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
-  assert.equal(res2.remote.status, "error");
-  assert.ok(res2.remote.code);
+  const res2 = await browseOf(base);
+  assert.equal(remoteOf(res2).status, "error");
+  assert.ok(remoteOf(res2).code);
 });
 
-void test("GET /api/prs/browse with authors= and q= composes all qualifiers + literal text with first: 25", async (t) => {
+void test("POST /api/lists/browse with authors and q composes all qualifiers + literal text with first: 25", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   withHealthyBudget(t, gh);
   gh.respondAlways(
@@ -483,11 +488,14 @@ void test("GET /api/prs/browse with authors= and q= composes all qualifiers + li
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const response = await fetch(
-    `${base}/api/prs/browse?scope=repo%3Afaux-org%2Fdemo&filter=involves&state=closed&recentlyClosed=1&sort=created-desc&authors=alice,-invalid,bob&q=session+cache+repo%3Ax%2Fy`,
-  );
-  assert.equal(response.status, 200);
-  const payload = await json<BrowsePayload>(response);
+  const payload = await browseOf(base, {
+    scope: "repo:github.com/faux-org/demo",
+    state: "closed",
+    recentlyClosed: true,
+    sort: "created-desc",
+    authors: ["alice", "-invalid", "bob"],
+    q: "session cache repo:x/y",
+  });
   assert.equal(payload.rows[0]?.number, 42);
   assert.equal(payload.rows[0]?.searchRank, 0);
 
@@ -506,7 +514,7 @@ void test("GET /api/prs/browse with authors= and q= composes all qualifiers + li
   );
 });
 
-void test("GET /api/prs/browse tags Bot authors with authorIsBot and translates bot filters to author:app/<slug>", async (t) => {
+void test("POST /api/lists/browse tags Bot authors with authorIsBot and translates bot filters to author:app/<slug>", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   withHealthyBudget(t, gh);
   gh.respondAlways(
@@ -527,11 +535,10 @@ void test("GET /api/prs/browse tags Bot authors with authorIsBot and translates 
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const response = await fetch(
-    `${base}/api/prs/browse?scope=repo%3Afaux-org%2Fdemo&authors=dependabot%5Bbot%5D,app%2Frenovate`,
-  );
-  assert.equal(response.status, 200);
-  const payload = await json<BrowsePayload>(response);
+  const payload = await browseOf(base, {
+    scope: "repo:github.com/faux-org/demo",
+    authors: ["dependabot[bot]", "app/renovate"],
+  });
   assert.equal(payload.rows[0]?.author, "dependabot");
   assert.equal(payload.rows[0]?.authorIsBot, true);
   assert.equal(payload.rows[1]?.author, "alice");
@@ -557,25 +564,29 @@ void test("browse: rate-limited reservation preserves resetAt and sets nextAttem
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const res = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
-  assert.equal(res.remote.status, "rate-limited");
-  assert.equal(res.remote.resetAt, resetAt);
-  assert.equal(res.remote.nextAttemptAt, resetAt);
+  const res = await browseOf(base);
+  assert.equal(remoteOf(res).status, "rate-limited");
+  assert.equal(remoteOf(res).resetAt, resetAt);
+  assert.equal(remoteOf(res).nextAttemptAt, resetAt);
 });
 
-void test("browse: later pages with after cursor attach nextAttemptAt on degraded outcomes", async (t) => {
+void test("browse: later pages (next) attach nextAttemptAt on degraded outcomes", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondAlways(
     "viewer { id login }",
     JSON.stringify({ data: { viewer: { id: "U_octocat", login: "octocat" } } }),
   );
-  const resetAt = new Date(Date.now() + 65_000).toISOString();
-  gh.github.budget.markExhausted("graphql", resetAt);
+  gh.respondWhen("search(query:$q", searchResponse([prNode(1)], { endCursor: "CURSOR2" }));
 
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
-  const res = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse?after=cursor123`));
-  assert.equal(res.remote.status, "rate-limited");
-  assert.equal(res.remote.nextAttemptAt, resetAt);
+  const { next } = await browseOf(base);
+  assert.ok(next, "GitHub has more");
+  const resetAt = new Date(Date.now() + 65_000).toISOString();
+  gh.github.budget.markExhausted("graphql", resetAt);
+
+  const res = await browseOf(base, { next });
+  assert.equal(remoteOf(res).status, "rate-limited");
+  assert.equal(remoteOf(res).nextAttemptAt, resetAt);
 });

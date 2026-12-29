@@ -4,8 +4,14 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { AuthPayload } from "@purr/api-types";
 import { SignInOptions } from "./SignInOptions.tsx";
 
-import { getAccountRevision } from "../lib/hostRevisions.ts";
-import { hostsAnswer, isHostsUrl, readyHost, seedAuth, setAccountRevision } from "../test/hosts.ts";
+import {
+  hostsAnswer,
+  isHostsUrl,
+  readyHost,
+  seedAuth,
+  setAccountRevision,
+  accountRevision,
+} from "../test/hosts.ts";
 import { useUi } from "../store.ts";
 import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 
@@ -172,7 +178,7 @@ describe("SignInOptions", () => {
     });
     // The retry is an auth mutation: its new revision is adopted, not discarded.
     await waitFor(() => {
-      expect(getAccountRevision()).toBe("rev.2");
+      expect(accountRevision()).toBe("rev.2");
     });
     expect(screen.queryByText(/Response discarded/)).toBeNull();
   });

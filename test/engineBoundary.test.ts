@@ -17,6 +17,8 @@ const TOP = [
   "installRoutes.ts",
   "launch.ts",
   "localChanges.ts",
+  "mergedLists.ts",
+  "retiredRoutes.ts",
   "server.ts",
 ];
 
@@ -188,7 +190,8 @@ void test("the server reaches an engine through `Engine` alone", () => {
   // reads one spelling of a PR.
   assert.deepEqual(
     taken
-      .filter(({ from, type }) => !type && OF_ONE_HOST.some((start) => from.startsWith(start)))
+      .filter(({ from, type }) => !type && !TOP.includes(from))
+      .filter(({ from }) => OF_ONE_HOST.some((start) => from.startsWith(start)))
       .map(({ from, name }) => ({ from, name })),
     [{ from: "providers/github/prKeys.ts", name: "legacyKey" }],
   );

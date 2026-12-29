@@ -40,11 +40,12 @@ export const launchQuery = (): QueryDef<LaunchPayload, DefaultError, typeof laun
 export const useLaunch = <T>(select: (answer: LaunchPayload) => T): UseQueryResult<T> =>
   useQuery({ ...launchQuery(), select });
 
-const startedInRepoOf = ({ currentRepo }: LaunchPayload): string | null =>
-  currentRepo?.nameWithOwner ?? null;
+const startedInRepoOf = ({ currentRepo }: LaunchPayload): LaunchPayload["currentRepo"] =>
+  currentRepo;
 
 /** Reactive: the repo of the directory purr was started in; null until it is known. */
-export const useStartedInRepo = (): string | null => useLaunch(startedInRepoOf).data ?? null;
+export const useStartedInRepo = (): LaunchPayload["currentRepo"] =>
+  useLaunch(startedInRepoOf).data ?? null;
 
 /**
  * Asks again, the servers with it. A read under way may have been answered before what is told of
@@ -52,11 +53,13 @@ export const useStartedInRepo = (): string | null => useLaunch(startedInRepoOf).
  * with nothing awaited before the next read starts, so that whoever waits for the old one gets the
  * new one's answer: neither what was held before nor a cancellation.
  * Only while a view reads it: otherwise nothing would ask again.
+ *
+ * Resolves once that read has ended, a failed one too; at once when none was started.
  */
-export const rereadLaunch = (): void => {
+export const rereadLaunch = (): Promise<void> => {
   void queryClient.cancelQueries(
     { queryKey: launchKey, type: "active" },
     { silent: true, revert: false },
   );
-  void queryClient.invalidateQueries({ queryKey: launchKey });
+  return queryClient.invalidateQueries({ queryKey: launchKey });
 };

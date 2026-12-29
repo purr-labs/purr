@@ -41,6 +41,7 @@ import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./helpers/f
 import { eventually, hubot, pullRequest, queryOf } from "./helpers/multiAccountServer.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
+import { activityOf, identitiesOf as tabTitlesOf } from "./helpers/serverReads.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   checkTokensOf,
@@ -73,8 +74,14 @@ const bareEngine = (host: string, ended: string[] = []): SlotEngine => ({
   noteOpen: () => {},
   activity: () => ({}),
   identity: () => assert.fail("asked"),
+  readAs: () => assert.fail("asked"),
+  search: () => assert.fail("asked"),
+  recents: () => assert.fail("asked"),
   presence: () => {},
   whitespaceModeChanged: () => {},
+  browse: () => assert.fail("asked"),
+  accountCount: () => 0,
+  canAct: () => false,
   usageAccounts: () => [],
   close: () => void ended.push(`${host} close`),
   detach: () => void ended.push(`${host} detach`),
@@ -923,40 +930,37 @@ void test("with two servers, one of them loading, purr does not act as if there 
   const { base, server } = two;
   const refusals = async (): Promise<unknown[]> => {
     const answers = [
-      await fetch(`${base}/api/boot`),
-      await fetch(`${base}/api/auth`),
-      await fetch(`${base}/api/user/octocat`),
-      await fetch(`${base}/api/storage/clone/octo/smoke`),
       await post(`${base}/api/pr/open`, { ref: "octo/smoke#1" }),
       await post(`${base}/api/prs/resolve`, { text: "octo/smoke#1" }),
-      await fetch(`${base}/api/prs/identity?refs=${encodeURIComponent("octo/smoke#1")}`),
       await fetch(`${base}/api/ui-state`),
     ];
     return await Promise.all(
       answers.map(async (res) => {
-        const { code, refusal, identities } = await bodyOf(res);
-        return [res.status, code ?? refusal ?? identities, res.headers.get(ACCOUNT)];
+        const { code, refusal } = await bodyOf(res);
+        return [res.status, code ?? refusal, res.headers.get(ACCOUNT)];
       }),
     );
   };
   const loading = await refusals();
   assert.deepEqual(loading, [
-    ...Array.from({ length: 4 }, () => [501, "several-hosts", null]),
     [400, undefined, null],
     [200, "unresolved", null],
-    [200, {}, null],
     [200, undefined, null],
   ]);
   assert.throws(() => server.mergeOps, /several hosts/);
 
   // A tab batch is answered for the server that is ready, and asked again soon for the other.
-  const both = encodeURIComponent(`${two.locator(DOTCOM)},${two.locator(GHE)}`);
-  const batch = await bodyOf(await fetch(`${base}/api/prs/identity?prs=${both}`));
-  assert.deepEqual(Object.keys(batch.identities ?? {}), [two.locator(DOTCOM)]);
-  assert.deepEqual(batch.remote, { status: "error", remaining: null });
-  assert.equal(typeof batch.nextAttemptAt, "string");
-  const activity = await bodyOf(await fetch(`${base}/api/activity?prs=${both}`));
-  assert.deepEqual(Object.keys(activity), [two.locator(DOTCOM)]);
+  const both = [two.locator(DOTCOM), two.locator(GHE)];
+  const batch = await tabTitlesOf(base, both);
+  assert.deepEqual(Object.keys(batch.titles), [two.locator(DOTCOM)]);
+  assert.deepEqual(
+    batch.hosts.map(({ host, status, retryAfterMs }) => [host, status, retryAfterMs]),
+    [
+      [DOTCOM, "ok", undefined],
+      [GHE, "loading", 2000],
+    ],
+  );
+  assert.deepEqual(Object.keys(await activityOf(base, both)), [two.locator(DOTCOM)]);
   assert.equal((await fetch(`${base}/api/usage`)).status, 200);
 
   await open();

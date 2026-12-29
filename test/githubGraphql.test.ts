@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import type { BrowsePayload } from "@purr/api-types";
 import { RateLimitedError } from "../src/github.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { browseOf, remoteOf } from "./helpers/serverReads.ts";
 
 void test("graphql resolves partial data when usable returns true", async (t) => {
   const gh = fakeGitHub(t);
@@ -208,12 +208,9 @@ void test("browse returns its rate-limited response shape for a 403 x-ratelimit-
   const address = server.address();
   assert.ok(address && typeof address !== "string");
 
-  const res = await fetch(`http://127.0.0.1:${address.port}/api/prs/browse`);
-  assert.equal(res.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- parsed browse payload
-  const body = (await res.json()) as BrowsePayload;
-  assert.equal(body.remote.status, "rate-limited");
-  assert.equal(body.remote.resetAt, new Date(1788348292 * 1000).toISOString());
+  const body = await browseOf(`http://127.0.0.1:${address.port}`);
+  assert.equal(remoteOf(body).status, "rate-limited");
+  assert.equal(remoteOf(body).resetAt, new Date(1788348292 * 1000).toISOString());
   assert.equal(body.rows.length, 0);
 });
 

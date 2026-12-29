@@ -15,6 +15,7 @@ import { reviewQuery, useReview } from "./review.ts";
 import { mutateNotesQuery, notesQuery, useNotes } from "./notes.ts";
 import { elsewhere } from "./snapshot.ts";
 import { renameNote, updatePrDescription, getPrDescription } from "../actions.ts";
+import { TEST_HOST } from "../test/hosts.ts";
 
 const wrapper = ({ children }: { children: ReactNode }) =>
   createElement(QueryClientProvider, { client: queryClient }, children);
@@ -27,7 +28,7 @@ const notesResponse = (notes: unknown[]) =>
 
 describe("review and notes write behavior", () => {
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.clear();
     resetUi({ pr: fixtureRef, scope: "head" });
     vi.restoreAllMocks();
@@ -391,7 +392,7 @@ describe("review and notes write behavior", () => {
     const reading = getPrDescription();
     void reading.catch(() => {});
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.setQueryData(
       sessionQuery(fixtureRef).queryKey,
       makeSession({ pr: { ...makeSession().pr, body: "new-epoch" } }),

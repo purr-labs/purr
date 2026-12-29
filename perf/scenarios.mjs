@@ -1156,7 +1156,7 @@ export const SCENARIOS = [
       await evaluate(`(async () => {
         ${HELPERS}
         await until(
-          () => window.__purrPerf.requests(${cpFocus}).some((r) => r.route === "activity"),
+          () => window.__purrPerf.requests(${cpFocus}).some((r) => r.route === "lists/activity"),
           5000,
         );
       })()`);
@@ -1181,7 +1181,7 @@ export const SCENARIOS = [
       await evaluate(`(async () => {
         ${HELPERS}
         await until(
-          () => window.__purrPerf.requests(${cpOnline}).some((r) => r.route === "activity"),
+          () => window.__purrPerf.requests(${cpOnline}).some((r) => r.route === "lists/activity"),
           5000,
         );
       })()`);

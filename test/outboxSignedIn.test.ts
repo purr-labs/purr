@@ -5,7 +5,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import type { ConnectivityPayload, OutboxSyncResult, ReviewPayload } from "@purr/api-types";
+import type { OutboxSyncResult, ReviewPayload } from "@purr/api-types";
 import {
   addEntry,
   loadOutbox,
@@ -28,6 +28,7 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { createInMemorySecretStore } from "./helpers/accountFakes.ts";
+import { connectivityOf } from "./helpers/serverReads.ts";
 
 const octocatOwner = { host: "github.com", userId: "U_octocat", login: "octocat" };
 const hubotOwner = { host: "github.com", userId: hubot.userId, login: hubot.login };
@@ -114,9 +115,7 @@ void test("an entry owned by another signed-in identity is not held and names it
   );
 
   // All three wait to sync, and showing them read no credential: hubot has no context.
-  const connectivity = await bodyOf<ConnectivityPayload>(
-    await fetch(`${new URL(s.pr).origin}/api/connectivity`),
-  );
+  const connectivity = await connectivityOf(new URL(s.pr).origin);
   assert.equal(connectivity.outboxCount, 3);
   assert.equal(s.identities.live().length, 1);
 });
@@ -137,9 +136,7 @@ void test("an entry owned by an identity that is not signed in is held", async (
       ["ghost", 1],
     ],
   );
-  const connectivity = await bodyOf<ConnectivityPayload>(
-    await fetch(`${new URL(s.pr1).origin}/api/connectivity`),
-  );
+  const connectivity = await connectivityOf(new URL(s.pr1).origin);
   assert.equal(connectivity.outboxCount, 0);
 });
 
@@ -283,9 +280,7 @@ void test("one identity booting offline keeps its entries held until it is verif
     review.heldOutbox?.map((group) => [group.owner?.login ?? null, group.count]),
     [["octocat", 1]],
   );
-  const connectivity = await bodyOf<ConnectivityPayload>(
-    await fetch(`${new URL(s.pr).origin}/api/connectivity`),
-  );
+  const connectivity = await connectivityOf(new URL(s.pr).origin);
   assert.equal(connectivity.outboxCount, 0);
 });
 
@@ -341,9 +336,7 @@ void test("a stale signed-out context does not hold the entries of the user the 
   assert.deepEqual(postsOf(s.gh), [hubot.login]);
   s.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
   queue(hubotOwner, "from hubot");
-  const connectivity = await bodyOf<ConnectivityPayload>(
-    await fetch(`${new URL(s.pr1).origin}/api/connectivity`),
-  );
+  const connectivity = await connectivityOf(new URL(s.pr1).origin);
   assert.equal(connectivity.outboxCount, 1, "hubot's entry waits to sync, not held");
 });
 

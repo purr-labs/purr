@@ -1,7 +1,6 @@
 import {
   BINDING_INCARNATION_HEADER,
   GLOBAL_AI_ROUTES,
-  GLOBAL_ASSET_URLS_ROUTE,
   parsePrApiPath,
   type PrLocated,
 } from "@purr/api-types";
@@ -189,9 +188,10 @@ export class DiscardedResponseError extends Error {
  * (header and payload must agree) and never moves its server's. `authMutation`
  * changes a server's accounts. `install` is no account's: what the server is
  * told of the window, what a locator or a link names, the clones on this
- * machine, whether usage is reported, who answers AI questions, and the
- * snapshots of the servers, which say every account's revision themselves
- * (`adoptHosts`).
+ * machine, what of usage is reported, who answers AI questions, the snapshots
+ * of the servers, which say every account's revision themselves
+ * (`adoptHosts`), and the lists over every server, which say the accounts each
+ * was read as (`readParts`).
  */
 export type AdoptionKind = "authMutation" | "acting" | "install" | "normal";
 
@@ -201,10 +201,12 @@ export type AdoptionResult =
   | { decision: "discard"; message: string }
   | { decision: "pass" };
 
+/**
+ * Every path that names no server by design, with those of who answers AI questions
+ * (`GLOBAL_AI_ROUTES`): any other has to (`assertNamesServer`).
+ */
 const INSTALL_PATH =
-  /^\/api\/(?:launch|hosts(?:\/[^/]+(?:\/retry)?)?|pr\/open|prs\/resolve|whitespace-mode|storage(?:\/policy|\/cleanup|\/gc)?|ui-state(?:\/.+)?)$/;
-/** The setting is the install's, but what would be reported, which a read shows, is the accounts'. */
-const USAGE_WRITE_PATH = /^\/api\/usage(?:\/notice)?$/;
+  /^\/api\/(?:launch|presence|hosts(?:\/[^/]+(?:\/retry)?)?|lists\/[^/]+|pr\/open|prs\/resolve|scopes\/resolve|asset-urls|whitespace-mode|storage(?:\/policy|\/cleanup)?|ui-state(?:\/.+)?|usage(?:\/notice)?)$/;
 
 /** `/api/hosts/<host>/<tail>`: a route of one server's own. */
 const HOST_PATH = /^\/api\/hosts\/([^/]+)\/(.+)$/;
@@ -225,10 +227,19 @@ const hostPathOf = (path: string): { host: string; tail: string } | null => {
     : { host: decodeURIComponent(segment), tail };
 };
 
-export const pathKindOf = (path: string, isNonGet = false): AdoptionKind => {
+/**
+ * Refuses a path that should say which server it is of and doesn't: its answer could be any
+ * server's, so no account could be checked for it.
+ */
+const assertNamesServer = (path: string, kind: AdoptionKind): void => {
+  const pathname = pathnameOf(path);
+  if (kind === "install" || hostPathOf(path) !== null || parsePrApiPath(pathname) !== null) return;
+  throw new Error(`${pathname} names no server`);
+};
+
+export const pathKindOf = (path: string): AdoptionKind => {
   const pathname = pathnameOf(path);
   if (INSTALL_PATH.test(pathname) || pathname.startsWith(GLOBAL_AI_ROUTES)) return "install";
-  if (isNonGet && USAGE_WRITE_PATH.test(pathname)) return "install";
   const tail = hostPathOf(path)?.tail;
   // Which accounts gh has is read, and changes none.
   if (tail?.startsWith("auth/") && tail !== "auth/gh-accounts") return "authMutation";
@@ -548,7 +559,8 @@ const executeFetch = async (
   const method = (options?.method ?? "GET").toUpperCase();
   const isNonGet = method !== "GET" && method !== "HEAD";
   const isRead = isRetryableScopedRead(path, isNonGet);
-  const pathKind = pathKindOf(path, isNonGet);
+  const pathKind = pathKindOf(path);
+  assertNamesServer(path, pathKind);
   const pr = pathKind === "install" ? null : scopedPrOf(path);
   const hostNow = (): string | null =>
     pr !== null ? pr.resolver.hostOf(pr.key) : (hostPathOf(path)?.host ?? soleHostName());
@@ -645,8 +657,7 @@ const executeFetch = async (
   if (identity !== null) {
     headers["X-Purr-Identity"] = identity;
   }
-  // A route that takes no account is never told one.
-  if (isNonGet && accountHeader !== null && pathnameOf(path) !== GLOBAL_ASSET_URLS_ROUTE) {
+  if (isNonGet && accountHeader !== null) {
     headers["X-Purr-Account"] = accountHeader;
     if (requestIncarnation !== null) headers[BINDING_INCARNATION_HEADER] = requestIncarnation;
   }

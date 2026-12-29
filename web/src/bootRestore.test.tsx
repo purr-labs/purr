@@ -16,6 +16,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { PrRefPayload, UiStatePayload } from "@purr/api-types";
 import { hostsAnswer, isHostsUrl, readyHost, launchAnswer, opens } from "./test/hosts.ts";
+import { repoScope } from "./test/scopes.ts";
+import { heldRecents } from "./test/lists.ts";
 
 const prA: PrRefPayload = {
   locator: "L7",
@@ -140,7 +142,7 @@ const bootApp = async (
     launchKey,
     launchAnswer(options.initialPr ? { launch: opens(options.initialPr) } : {}),
   );
-  client.setQueryData(recentPrsKey(), { prs: [] });
+  client.setQueryData(recentPrsKey(), heldRecents());
   if (options.linkedRef && options.linkedOverWire) {
     const answer = JSON.stringify(
       options.linkRefused
@@ -527,7 +529,7 @@ describe("what wins the active tab", () => {
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
-      client.setQueryData(recentPrsKey(), { prs: [] });
+      client.setQueryData(recentPrsKey(), heldRecents());
       for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
       let answerLaunch: () => void = () => undefined;
       const launchAnswered = new Promise<void>((resolve) => {
@@ -775,7 +777,7 @@ describe("what wins the active tab", () => {
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
-      client.setQueryData(recentPrsKey(), { prs: [] });
+      client.setQueryData(recentPrsKey(), heldRecents());
       for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
       // `/api/hosts` gets a real auth payload: the identity banner reads its
       // `identities` list, which a session body does not have.
@@ -833,7 +835,7 @@ describe("what wins the active tab", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(recentPrsKey(), heldRecents());
     for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
     vi.stubGlobal(
       "fetch",
@@ -970,15 +972,15 @@ describe("restoring the navigation model's state", () => {
       prs: {},
     });
     const { loadRememberedScope } = await import("./lib/finderScope.ts");
-    expect(loadRememberedScope("inline")).toEqual({ kind: "repo", owner: "octo", repo: "mine" });
+    expect(loadRememberedScope("inline")).toBe("repo:octo/mine");
   });
 
   it("remembers a finder chip into the session bucket, leaving `global` alone", async () => {
     await bootStore({ global: {}, session: {}, prs: {} });
     const { rememberScope } = await import("./lib/finderScope.ts");
     const uiState = await import("./lib/uiState.ts");
-    rememberScope("inline", { kind: "repo", owner: "octo", repo: "mine" });
-    expect(uiState.readSession().finderScope).toEqual({ inline: "repo:octo/mine" });
+    rememberScope("inline", repoScope("octo/mine"));
+    expect(uiState.readSession().finderScope).toEqual({ inline: "repo:github.com/octo/mine" });
     // Nothing lands in the bucket every other instance reads.
     expect(uiState.readGlobal()).not.toHaveProperty("finderScope");
   });

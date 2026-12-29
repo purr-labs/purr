@@ -373,14 +373,14 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
   assert.equal(await nextOf(`${pr}/commit/next?oid=${midOid}`), headOid);
   assert.equal(await nextOf(`${pr}/commit/next?oid=${headOid}`), null);
   assert.equal(
-    await nextOf(`${base}/api/repos/octo/blamesmoke/commits/${headOid}/next`),
+    await nextOf(`${base}/api/hosts/github.com/repos/octo/blamesmoke/commits/${headOid}/next`),
     null,
     "the repository route walks toward the clone's HEAD",
   );
 
   // Repository-scoped routes
   const repoBlobRes = await fetch(
-    `${base}/api/repos/octo/blamesmoke/blob?path=src%2Fapp.ts&rev=${headOid}`,
+    `${base}/api/hosts/github.com/repos/octo/blamesmoke/blob?path=src%2Fapp.ts&rev=${headOid}`,
   );
   assert.equal(repoBlobRes.status, 200);
   const repoBlob = await json<ShownBlob>(repoBlobRes);
@@ -388,30 +388,35 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
 
   // Path traversal, NUL, and empty paths in blob route are rejected with 400
   const nulBlob = await fetch(
-    `${base}/api/repos/octo/blamesmoke/blob?path=src%2Fapp.ts%00evil&rev=${headOid}`,
+    `${base}/api/hosts/github.com/repos/octo/blamesmoke/blob?path=src%2Fapp.ts%00evil&rev=${headOid}`,
   );
   assert.equal(nulBlob.status, 400);
   const traversalBlob = await fetch(
-    `${base}/api/repos/octo/blamesmoke/blob?path=a%2F..%2Fb&rev=${headOid}`,
+    `${base}/api/hosts/github.com/repos/octo/blamesmoke/blob?path=a%2F..%2Fb&rev=${headOid}`,
   );
   assert.equal(traversalBlob.status, 400);
-  const emptyBlob = await fetch(`${base}/api/repos/octo/blamesmoke/blob?path=&rev=${headOid}`);
+  const emptyBlob = await fetch(
+    `${base}/api/hosts/github.com/repos/octo/blamesmoke/blob?path=&rev=${headOid}`,
+  );
   assert.equal(emptyBlob.status, 400);
 
-  const repoCommitRes = await fetch(`${base}/api/repos/octo/blamesmoke/commits/${headOid}`);
+  const repoCommitRes = await fetch(
+    `${base}/api/hosts/github.com/repos/octo/blamesmoke/commits/${headOid}`,
+  );
   assert.equal(repoCommitRes.status, 200);
   const repoCommit = await json<CommitDetailPayload>(repoCommitRes);
   assert.equal(repoCommit.subject, "edit line two");
 
   const repoCommitDiffRes = await fetch(
-    `${base}/api/repos/octo/blamesmoke/commits/${headOid}/diff`,
+    `${base}/api/hosts/github.com/repos/octo/blamesmoke/commits/${headOid}/diff`,
   );
   assert.equal(repoCommitDiffRes.status, 200);
   const repoCommitDiff = await json<DiffResponse>(repoCommitDiffRes);
   assert.equal(repoCommitDiff.files.length, 1);
 
   // Blame before this change: a commit, a file it has, a line inside it.
-  const before = (query: string) => fetch(`${base}/api/repos/octo/blamesmoke/line-before?${query}`);
+  const before = (query: string) =>
+    fetch(`${base}/api/hosts/github.com/repos/octo/blamesmoke/line-before?${query}`);
   const lineBefore = await before(`rev=${headOid}&path=src%2Fapp.ts&line=2`);
   assert.equal(lineBefore.status, 200);
   assert.equal((await json<{ kind: string; parent: string }>(lineBefore)).parent, midOid);

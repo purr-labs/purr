@@ -1,7 +1,6 @@
 // The routes that say which server they are of. `/api/hosts/<host>/…` reaches the one server its
-// path names, through the handlers the unqualified routes have; `GET /api/launch` and
-// `GET /api/hosts` say how every server is now. Those two wait for no server and for nothing of
-// GitHub's, so a page has them while a server is still loading.
+// path names; `GET /api/launch` and `GET /api/hosts` say how every server is now. Those two wait
+// for no server and for nothing of GitHub's, so a page has them while a server is still loading.
 
 import type {
   HistoryPolicy,
@@ -15,9 +14,10 @@ import type {
 import { isValidHost, normalizeHost } from "./account/hostProfile.ts";
 import type { Engine, EngineRequest } from "./engine.ts";
 import type { EventBroker } from "./events.ts";
-import { hostTailRoute } from "./hostRouteTable.ts";
+import { hostRouteKey, isHostPattern } from "./hostRouteTable.ts";
 import type { HostSlots } from "./hostSlots.ts";
 import { sendJson, type RouteHandler } from "./http.ts";
+import { namedRepoScope } from "./scopes.ts";
 
 /** What a path under `/api/hosts/` names. */
 export type HostPath =
@@ -103,7 +103,10 @@ export const createHostRoutes = ({
   const currentRepo = (): LaunchPayload["currentRepo"] => {
     const found = slots.ready().flatMap((engine) => {
       const nameWithOwner = engine.startedIn();
-      return nameWithOwner === null ? [] : [{ host: engine.host, nameWithOwner }];
+      if (nameWithOwner === null) return [];
+      const { host } = engine;
+      const scope = namedRepoScope(host, nameWithOwner, { several: slots.only() === undefined });
+      return [{ host, nameWithOwner, scope }];
     });
     return found.length === 1 ? (found[0] ?? null) : null;
   };
@@ -178,16 +181,12 @@ export const createHostRoutes = ({
         sendJson(res, 200, only(host));
         return true;
       }
-      const route = tail === null ? null : hostTailRoute(req.method, tail);
-      if (route === null) return false;
+      if (tail === null) return false;
+      const key = hostRouteKey(req.method, tail);
+      if (key === null && !isHostPattern(req.method, tail)) return false;
       const engine = await slots.whenReady(host, abandoned);
-      // The engine reads the path its unqualified route has: one handler serves both.
-      const unqualified = new URL(url);
-      unqualified.pathname = route.pathname;
-      if (route.key === undefined) {
-        return await engine.servePattern({ ...request, url: unqualified }, body);
-      }
-      await engine.hostRoute(route.key)(unqualified, body, abandoned, req, res);
+      if (key === null) return await engine.servePattern(request, tail, body);
+      await engine.hostRoute(key)(url, body, abandoned, req, res);
       return true;
     },
     changed,

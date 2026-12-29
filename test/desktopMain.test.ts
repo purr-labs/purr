@@ -104,7 +104,7 @@ exit 1
     });
   });
 
-  const res = await fetch(`http://127.0.0.1:${port}/api/boot`);
+  const res = await fetch(`http://127.0.0.1:${port}/api/launch`);
   assert.equal(res.status, 200);
   const boot: unknown = await res.json();
   assert.ok(typeof boot === "object" && boot !== null && "currentRepo" in boot);

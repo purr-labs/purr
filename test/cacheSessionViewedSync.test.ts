@@ -423,12 +423,12 @@ const setupUnconfirmedServer = async (t: TestContext, prefix: string) => {
   return { gh, s, head, commits };
 };
 
-void test("2c: replacing sole unconfirmed identity via POST /api/auth/token rebinds tab and reconciles owed Viewed marks", async (t) => {
+void test("2c: replacing sole unconfirmed identity via POST /api/hosts/<host>/auth/token rebinds tab and reconciles owed Viewed marks", async (t) => {
   const { gh, s, head, commits } = await setupUnconfirmedServer(t, "vs-2c-token-");
   const baseUrl = new URL(s.pr).origin;
 
-  // User clicks "Choose another" and signs in with a PAT via POST /api/auth/token.
-  const signIn = await fetch(`${baseUrl}/api/auth/token`, {
+  // User clicks "Choose another" and signs in with a PAT via POST /api/hosts/<host>/auth/token.
+  const signIn = await fetch(`${baseUrl}/api/hosts/github.com/auth/token`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

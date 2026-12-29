@@ -15,7 +15,7 @@ import {
   pathKindOf,
   setUnconfirmedWriteHandler,
 } from "./api.ts";
-import { getAccountRevision, onAccountRevisionChange } from "./lib/hostRevisions.ts";
+import { onAccountRevisionChange } from "./lib/hostRevisions.ts";
 import { hostsQuery, rereadHost } from "./queries/hosts.ts";
 import { launchQuery } from "./queries/launch.ts";
 import { queryClient } from "./queryClient.ts";
@@ -27,6 +27,7 @@ import {
   loadingHost,
   resetAccountRevisionForTests,
   setAccountRevision,
+  accountRevision,
 } from "./test/hosts.ts";
 
 const respond = (
@@ -79,12 +80,12 @@ describe("api transport", () => {
     // What was held stands for a cancelled read (TanStack Query's `revert`).
     await expect(read).resolves.toMatchObject({ hosts: [{ revision: "rev-1" }] });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(getAccountRevision()).toBe("rev-1");
+    expect(accountRevision()).toBe("rev-1");
   });
 
   it("resolves a 204 with no body to undefined", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(204, null)));
-    await expect(send("POST", "/api/x", {})).resolves.toBeUndefined();
+    await expect(send("POST", "/api/hosts/github.com/x", {})).resolves.toBeUndefined();
   });
 
   it("apiBytes returns Uint8Array of bytes from response", async () => {
@@ -98,7 +99,7 @@ describe("api transport", () => {
         }),
       ),
     );
-    const bytes = await apiBytes("/api/raw");
+    const bytes = await apiBytes("/api/hosts/github.com/raw");
     expect(bytes).toEqual(raw);
   });
 
@@ -112,7 +113,7 @@ describe("api transport", () => {
         }),
       ),
     );
-    await expect(apiBytes("/api/raw")).rejects.toThrow(ApiError);
+    await expect(apiBytes("/api/hosts/github.com/raw")).rejects.toThrow(ApiError);
   });
 
   it("keeps the whole error body on ApiError.payload", async () => {
@@ -123,7 +124,7 @@ describe("api transport", () => {
       operation: { opId: "op1" },
     };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(409, JSON.stringify(body))));
-    const error = await api("/api/x").catch((caught: unknown) => caught);
+    const error = await api("/api/hosts/github.com/x").catch((caught: unknown) => caught);
     if (!(error instanceof ApiError)) throw new Error("expected an ApiError");
     expect(error.code).toBe("confirm_changed");
     expect(error.payload).toEqual(body);
@@ -152,20 +153,24 @@ describe("api transport", () => {
         "fetch",
         vi.fn(async () => refusal()),
       );
-      await expect(api("/api/x")).rejects.toBeInstanceOf(ApiError);
+      await expect(api("/api/hosts/github.com/x")).rejects.toBeInstanceOf(ApiError);
       await expect(
         send("POST", "/api/hosts/github.com/auth/confirm", { identityKey: "1" }),
       ).rejects.toBeInstanceOf(ApiError);
       expect(ask).not.toHaveBeenCalled();
 
-      await expect(send("POST", "/api/x", {})).rejects.toBeInstanceOf(DiscardedResponseError);
+      await expect(send("POST", "/api/hosts/github.com/x", {})).rejects.toBeInstanceOf(
+        DiscardedResponseError,
+      );
       expect(ask).toHaveBeenCalledTimes(1);
     });
 
     it("fails closed with the refusal when nothing can ask", async () => {
       const fetchMock = vi.fn(async () => refusal());
       vi.stubGlobal("fetch", fetchMock);
-      const error = await send("POST", "/api/x", {}).catch((caught: unknown) => caught);
+      const error = await send("POST", "/api/hosts/github.com/x", {}).catch(
+        (caught: unknown) => caught,
+      );
       if (!(error instanceof ApiError)) throw new Error("expected an ApiError");
       expect(error.code).toBe("account-unconfirmed");
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -181,7 +186,7 @@ describe("api transport", () => {
       const fetchMock = vi.fn(() => response.promise);
       vi.stubGlobal("fetch", fetchMock);
 
-      const write = send("POST", "/api/x", {});
+      const write = send("POST", "/api/hosts/github.com/x", {});
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
       await setAccountRevision("rev.2");
       response.resolve(refusal());
@@ -200,7 +205,9 @@ describe("api transport", () => {
       const fetchMock = vi.fn(async () => refusal("rev.1"));
       vi.stubGlobal("fetch", fetchMock);
 
-      await expect(send("POST", "/api/x", {})).rejects.toBeInstanceOf(DiscardedResponseError);
+      await expect(send("POST", "/api/hosts/github.com/x", {})).rejects.toBeInstanceOf(
+        DiscardedResponseError,
+      );
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
   });
@@ -229,7 +236,7 @@ describe("api transport", () => {
       return Promise.resolve(true);
     });
     try {
-      const write = send("POST", "/api/thing", { a: 1 });
+      const write = send("POST", "/api/hosts/github.com/thing", { a: 1 });
       write.catch(() => {});
       await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
       expect(sent).toEqual(["rev-1"]);
@@ -248,7 +255,9 @@ describe("api transport", () => {
       snapshotId: "snap-new",
     };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(409, JSON.stringify(body))));
-    const error = await api("/api/diff?snapshot=snap-old").catch((caught: unknown) => caught);
+    const error = await api("/api/hosts/github.com/diff?snapshot=snap-old").catch(
+      (caught: unknown) => caught,
+    );
     expect(error).toBeInstanceOf(SnapshotChangedError);
     if (!(error instanceof SnapshotChangedError)) throw new Error("expected SnapshotChangedError");
     expect(error.requested).toBe("snap-old");
@@ -266,7 +275,7 @@ describe("api transport", () => {
           respond(200, JSON.stringify(launchAnswer(hostsAnswerAs("rev-boot-1")))),
         );
       }
-      events.push(`fetch:mutation:${opts?.method}:${getAccountRevision()}`);
+      events.push(`fetch:mutation:${opts?.method}:${accountRevision()}`);
       return Promise.resolve(
         respond(200, JSON.stringify({ ok: true }), {
           "x-purr-account": "rev-boot-1",
@@ -276,10 +285,10 @@ describe("api transport", () => {
     vi.stubGlobal("fetch", mockFetch);
 
     await queryClient.fetchQuery(launchQuery());
-    events.push(`revision:${getAccountRevision()}`);
+    events.push(`revision:${accountRevision()}`);
 
     // Mutation runs
-    await send("POST", "/api/mutate", { test: true });
+    await send("POST", "/api/hosts/github.com/mutate", { test: true });
 
     // Verify spy order: the launch sets revision before mutation
     expect(events).toEqual([
@@ -320,7 +329,7 @@ describe("api transport", () => {
     vi.stubGlobal("fetch", mockFetch);
 
     // Request starts under revision A
-    const reqPromise = api("/api/data");
+    const reqPromise = api("/api/hosts/github.com/data");
 
     // While in flight, revision changes to B
     await setAccountRevision("rev-B");
@@ -336,7 +345,7 @@ describe("api transport", () => {
     await expect(reqPromise).rejects.toThrow();
 
     // Store revision remains B!
-    expect(getAccountRevision()).toBe("rev-B");
+    expect(accountRevision()).toBe("rev-B");
   });
 
   it("concurrent triggers share one read of the server's accounts", async () => {
@@ -360,24 +369,24 @@ describe("api transport", () => {
     vi.stubGlobal("fetch", mockFetch);
 
     // Fire two queries concurrently that see the new revision
-    const p1 = api("/api/query1").catch(() => {});
-    const p2 = api("/api/query2").catch(() => {});
+    const p1 = api("/api/hosts/github.com/query1").catch(() => {});
+    const p2 = api("/api/hosts/github.com/query2").catch(() => {});
 
     await Promise.all([p1, p2]);
 
     // Exactly ONE read of the accounts was made
     expect(authFetchCount).toBe(1);
-    expect(getAccountRevision()).toBe("rev-B");
+    expect(accountRevision()).toBe("rev-B");
   });
 
-  it("an identity GET resolving before /api/launch -> no discard, no removal", async () => {
+  it("a read resolving before /api/launch -> no discard, no removal", async () => {
     let removalFired = false;
     const unsubscribe = onAccountRevisionChange(() => {
       removalFired = true;
     });
 
     const mockFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes("/api/prs/identity")) {
+      if (url.includes("/identity")) {
         return Promise.resolve(
           respond(200, JSON.stringify({ identities: { "octo/smoke#1": { title: "PR" } } }), {
             "x-purr-account": "rev-boot-1",
@@ -388,16 +397,16 @@ describe("api transport", () => {
     });
     vi.stubGlobal("fetch", mockFetch);
 
-    // Identity GET resolves BEFORE /api/launch has been called (currentRevision is null)
-    expect(getAccountRevision()).toBeNull();
+    // The read resolves BEFORE /api/launch has been called (currentRevision is null)
+    expect(accountRevision()).toBeNull();
     const result = await api<{ identities: Record<string, unknown> }>(
-      "/api/prs/identity?prs=octo/smoke#1",
+      "/api/hosts/github.com/identity?prs=octo/smoke#1",
     );
 
     // No discard:
     expect(result.identities["octo/smoke#1"]).toBeDefined();
     // Adopted as bootstrap:
-    expect(getAccountRevision()).toBe("rev-boot-1");
+    expect(accountRevision()).toBe("rev-boot-1");
     // No removal listener fired (previous was null):
     expect(removalFired).toBe(false);
 
@@ -422,10 +431,10 @@ describe("api transport", () => {
     });
     vi.stubGlobal("fetch", mockFetch);
 
-    await expect(api("/api/failing")).rejects.toThrow();
+    await expect(api("/api/hosts/github.com/failing")).rejects.toThrow();
 
     expect(authFetchCount).toBe(1);
-    expect(getAccountRevision()).toBe("rev-B");
+    expect(accountRevision()).toBe("rev-B");
   });
 
   it("auth mutations wait for a re-read of their server under way while GET /api/hosts and /api/launch do not", async () => {
@@ -500,15 +509,19 @@ describe("api transport", () => {
       expect(pathKindOf("/api/hosts")).toBe("install");
       expect(pathKindOf("http://localhost/api/hosts/github.com")).toBe("install");
       expect(pathKindOf("/api/hosts/github.com/retry")).toBe("install");
+      expect(pathKindOf("/api/scopes/resolve")).toBe("install");
+      expect(pathKindOf("/api/lists/browse")).toBe("install");
       expect(pathKindOf("/api/storage")).toBe("install");
-      expect(pathKindOf("/api/storage/cleanup", true)).toBe("install");
-      expect(pathKindOf("/api/hosts/github.com/storage/clones/an-id/deepen", true)).toBe("normal");
+      expect(pathKindOf("/api/storage/cleanup")).toBe("install");
+      expect(pathKindOf("/api/hosts/github.com/storage/clones/an-id/deepen")).toBe("normal");
       expect(pathKindOf("/api/hosts/github.com/repos/octo/purr/clone")).toBe("normal");
       expect(pathKindOf("/api/ai/provider")).toBe("install");
-      expect(pathKindOf("/api/ai/settings", true)).toBe("install");
+      expect(pathKindOf("/api/ai/settings")).toBe("install");
       expect(pathKindOf("/api/pr/github.com~octo~purr~1/ai/conversations")).toBe("normal");
-      expect(pathKindOf("/api/usage")).toBe("normal");
-      expect(pathKindOf("/api/usage", true)).toBe("install");
+      expect(pathKindOf("/api/usage")).toBe("install");
+      expect(pathKindOf("/api/usage/notice")).toBe("install");
+      expect(pathKindOf("/api/asset-urls")).toBe("install");
+      expect(pathKindOf("/api/hosts/github.com/usage")).toBe("normal");
       expect(pathKindOf("/api/hosts/github.com/user/mona")).toBe("normal");
       expect(pathKindOf("/api/hosts/github.com/auth/gh-accounts")).toBe("normal");
       expect(pathKindOf("/api/hosts/github.com/auth/token")).toBe("authMutation");
@@ -527,6 +540,29 @@ describe("api transport", () => {
       expect(pathKindOf("/api/prefix/api/launch")).toBe("normal");
       expect(pathKindOf("/api/prefix/api/hosts")).toBe("normal");
     });
+  });
+
+  it("a path that should name a server and doesn't is refused, and never sent", async () => {
+    const fetched = vi.fn((_path: string) => Promise.resolve(respond(200, "{}")));
+    vi.stubGlobal("fetch", fetched);
+    for (const path of ["/api/activity?prs=L1", "/api/repos/octo/purr/clone", "/api/prs/recent"]) {
+      // oxlint-disable-next-line no-await-in-loop -- one after the other
+      await expect(api(path)).rejects.toThrow(/names no server/);
+    }
+    expect(fetched).not.toHaveBeenCalled();
+    for (const path of [
+      "/api/lists/recent",
+      "/api/presence",
+      "/api/ui-state/global",
+      "/api/usage",
+      "/api/asset-urls",
+      "/api/pr/L1/status",
+      "/api/hosts/github.com/repos/octo/purr/clone",
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop -- one after the other
+      await api(path);
+    }
+    expect(fetched).toHaveBeenCalledTimes(7);
   });
 
   describe("adoptionOf table", () => {
@@ -613,7 +649,7 @@ describe("api transport", () => {
 
   describe("apiNdjson adoption", () => {
     it("null/null adopt: adopts revision when both request and current are null", async () => {
-      expect(getAccountRevision()).toBeNull();
+      expect(accountRevision()).toBeNull();
       vi.stubGlobal(
         "fetch",
         vi.fn().mockResolvedValue(
@@ -624,13 +660,13 @@ describe("api transport", () => {
       );
       const records = [];
       for await (const r of apiNdjson<{ kind: string }>(
-        "/api/stream",
+        "/api/hosts/github.com/stream",
         new AbortController().signal,
       )) {
         records.push(r);
       }
       expect(records.length).toBe(2);
-      expect(getAccountRevision()).toBe("rev-stream-1");
+      expect(accountRevision()).toBe("rev-stream-1");
     });
 
     it("consistent: request, response, and current match: passes without discard", async () => {
@@ -645,18 +681,18 @@ describe("api transport", () => {
       );
       const records = [];
       for await (const r of apiNdjson<{ kind: string }>(
-        "/api/stream",
+        "/api/hosts/github.com/stream",
         new AbortController().signal,
       )) {
         records.push(r);
       }
       expect(records.length).toBe(2);
-      expect(getAccountRevision()).toBe("rev-1");
+      expect(accountRevision()).toBe("rev-1");
     });
 
     it("in-flight revision set while request started null: discards under normal policy", async () => {
       resetAccountRevisionForTests();
-      expect(getAccountRevision()).toBeNull();
+      expect(accountRevision()).toBeNull();
 
       let resolveFetch!: (res: Response) => void;
       const fetchPromise = new Promise<Response>((resolve) => {
@@ -665,7 +701,10 @@ describe("api transport", () => {
       vi.stubGlobal("fetch", vi.fn().mockReturnValue(fetchPromise));
 
       // Stream request starts with requestRevision = null
-      const generator = apiNdjson<{ kind: string }>("/api/stream", new AbortController().signal);
+      const generator = apiNdjson<{ kind: string }>(
+        "/api/hosts/github.com/stream",
+        new AbortController().signal,
+      );
       const consumePromise = (async () => {
         for await (const record of generator) {
           void record;
@@ -685,7 +724,7 @@ describe("api transport", () => {
       // Under the unified "normal" policy, requestRev (null) !== currentRev ("rev-1"),
       // so this is discarded. This is the deliberate one-policy choice.
       await expect(consumePromise).rejects.toThrow(DiscardedResponseError);
-      expect(getAccountRevision()).toBe("rev-1");
+      expect(accountRevision()).toBe("rev-1");
     });
 
     it("request !== current with response === request: discards without resync", async () => {
@@ -706,7 +745,10 @@ describe("api transport", () => {
       });
       vi.stubGlobal("fetch", mockFetch);
 
-      const generator = apiNdjson<{ kind: string }>("/api/stream", new AbortController().signal);
+      const generator = apiNdjson<{ kind: string }>(
+        "/api/hosts/github.com/stream",
+        new AbortController().signal,
+      );
       const consumePromise = (async () => {
         for await (const record of generator) {
           void record;
@@ -723,7 +765,7 @@ describe("api transport", () => {
 
       await expect(consumePromise).rejects.toThrow(DiscardedResponseError);
       expect(authCalled).toBe(false);
-      expect(getAccountRevision()).toBe("rev-new");
+      expect(accountRevision()).toBe("rev-new");
     });
 
     it("discard uses standard message text", async () => {
@@ -736,7 +778,10 @@ describe("api transport", () => {
           }),
         ),
       );
-      const generator = apiNdjson<{ kind: string }>("/api/stream", new AbortController().signal);
+      const generator = apiNdjson<{ kind: string }>(
+        "/api/hosts/github.com/stream",
+        new AbortController().signal,
+      );
       await expect(async () => {
         for await (const record of generator) {
           void record;

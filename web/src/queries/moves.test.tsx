@@ -22,13 +22,14 @@ import {
   useMovedSinceReview,
   useMoves,
 } from "./moves.ts";
+import { TEST_HOST } from "../test/hosts.ts";
 
 const wrapper = ({ children }: { children: ReactNode }) =>
   createElement(QueryClientProvider, { client: queryClient }, children);
 
 describe("moves family query definitions and scope comparison", () => {
   beforeEach(() => {
-    nextEpoch();
+    nextEpoch(TEST_HOST);
     queryClient.clear();
     resetUi({ pr: fixtureRef, scope: "head" });
     vi.restoreAllMocks();

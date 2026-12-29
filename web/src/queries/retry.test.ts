@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { useQuery, MutationObserver } from "@tanstack/react-query";
-import { prApiPath, type PrIdentitiesPayload } from "@purr/api-types";
+import { prApiPath } from "@purr/api-types";
 import {
   createProductionHarness,
   singleIdentityActing,
@@ -13,6 +13,7 @@ import { sessionQuery } from "./session.ts";
 import { rangeViewQuery } from "./range.ts";
 import { marksQuery } from "./marks.ts";
 import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import type { KnownPrs } from "../test/lists.ts";
 import { ApiError, send } from "../api.ts";
 
 describe("Native query retry & recovery policy", () => {
@@ -30,7 +31,7 @@ describe("Native query retry & recovery policy", () => {
     let attempts = 0;
     let mode: "fail" | "recover" | "signedOut" = "fail";
 
-    const recoverPayload: PrIdentitiesPayload = {
+    const recoverPayload: KnownPrs = {
       identities: {
         L7: {
           title: "Recovered",
@@ -42,13 +43,13 @@ describe("Native query retry & recovery policy", () => {
       nextAttemptAt: new Date(Date.now() + 300_000).toISOString(), // 5 minutes
     };
 
-    const signedOutPayload: PrIdentitiesPayload = {
+    const signedOutPayload: KnownPrs = {
       identities: {},
       remote: { status: "offline" },
       nextAttemptAt: null, // Paused
     };
 
-    harness.network.respond("/api/prs/identity", () => {
+    harness.network.respond("/api/lists/identity", () => {
       attempts++;
       if (mode === "fail") {
         throw new ApiError("GitHub 500 error", 500);
@@ -59,7 +60,7 @@ describe("Native query retry & recovery policy", () => {
       return signedOutPayload;
     });
 
-    const identDef = identityQuery("prs", "L7");
+    const identDef = identityQuery("L7");
     const { result } = renderHook(() => useQuery(identDef), { wrapper: harness.wrapper });
 
     // Initial attempt (1) + 3 transient retries (2, 3, 4) at 1s, 2s, 4s = 7s
@@ -76,13 +77,13 @@ describe("Native query retry & recovery policy", () => {
     await harness.advance(1);
     expect(attempts).toBe(5);
     expect(result.current.status).toBe("success");
-    expect(result.current.data?.identities.L7?.title).toBe("Recovered");
+    expect(result.current.data?.rows[0]?.identity.title).toBe("Recovered");
 
     // Next attempt comes from live interval (computeIdentityInterval = 300s)
     mode = "signedOut";
     await harness.advance(300_000);
     expect(attempts).toBe(6);
-    expect(result.current.data?.remote.status).toBe("offline");
+    expect(result.current.data?.hosts[0]?.remote?.status).toBe("offline");
 
     // nextAttemptAt: null pauses interval; policy does not poll. Advance by 10 minutes
     await harness.advance(600_000);
@@ -484,7 +485,7 @@ describe("Native query retry & recovery policy", () => {
 
   it("live identity respects server deadline longer than scheduler clamp", async () => {
     let calls = 0;
-    harness.network.respond("/api/prs/identity", () => {
+    harness.network.respond("/api/lists/identity", () => {
       calls++;
       return {
         identities: {},
@@ -492,7 +493,7 @@ describe("Native query retry & recovery policy", () => {
         nextAttemptAt: new Date(Date.now() + 1_200_000).toISOString(),
       };
     });
-    const { unmount } = renderHook(() => useQuery(identityQuery("prs", "L1")), {
+    const { unmount } = renderHook(() => useQuery(identityQuery("L1")), {
       wrapper: harness.wrapper,
     });
     await harness.advance(0);
@@ -556,12 +557,12 @@ describe("Native query retry & recovery policy", () => {
 
   it.each(["POST", "PATCH", "DELETE"])("%s mutation transport is not retried", async (method) => {
     let calls = 0;
-    harness.network.respond("/api/review-mutation", () => {
+    harness.network.respond("/api/hosts/github.com/review-mutation", () => {
       calls++;
       return { ok: false, status: 500, json: async () => ({ error: "fail" }) };
     });
     const mutation = new MutationObserver(harness.client, {
-      mutationFn: () => send(method, "/api/review-mutation"),
+      mutationFn: () => send(method, "/api/hosts/github.com/review-mutation"),
     });
     const done = mutation.mutate().catch(() => {});
     await harness.advance(0);
@@ -606,11 +607,11 @@ describe("Native query retry & recovery policy", () => {
 
   it("real identity terminal 404 stays terminal across retry horizons", async () => {
     let calls = 0;
-    harness.network.respond("/api/prs/identity", () => {
+    harness.network.respond("/api/lists/identity", () => {
       calls++;
       return { ok: false, status: 404, json: async () => ({ error: "missing" }) };
     });
-    const { unmount } = renderHook(() => useQuery(identityQuery("prs", "L1")), {
+    const { unmount } = renderHook(() => useQuery(identityQuery("L1")), {
       wrapper: harness.wrapper,
     });
     await harness.advance(0);

@@ -2606,8 +2606,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     };
 
     /**
-     * The authenticated viewer's login, for `BootPayload.viewer` and the
-     * dashboard's `courtOf` heuristic. Null on ANY failure (unauthenticated,
+     * The authenticated viewer's login. Null on ANY failure (unauthenticated,
      * offline, a budget refusal, an unexpected shape) rather than throwing — a
      * request path that needs `viewer` degrades to the "auth broken" empty
      * state (§3.7 of the design doc) instead of 500ing.

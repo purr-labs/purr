@@ -1,5 +1,5 @@
 // The merged browse list (PR 5b, Task B1; spec §4, §11, §8.1 step 3): with two or more
-// identities that can act, `GET /api/prs/browse` reads every live identity's own list through its
+// identities that can act, `POST /api/lists/browse` reads every live identity's own list through its
 // own context (budget, cache, rate-limit hold), merges the rows once (`mergeBrowsePages`), lists
 // every acting candidate in `sources`, keeps a degraded identity's last good page, and marks a
 // first-page row's `via` only when every other identity's list was read now and reaches past it.
@@ -11,7 +11,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type {
-  BrowsePayload,
+  ListsBrowsePayload,
   BrowsePrRow,
   BrowseSource,
   FinderScope,
@@ -31,12 +31,15 @@ import {
   type SourceRead,
 } from "../src/browseMerged.ts";
 import { createWeakOwnerMemo } from "../src/cache.ts";
+import { ListChangedError } from "../src/errorAnswers.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { actingCandidates, type IdentityContext } from "../src/identityContexts.ts";
+import { createGrace } from "../src/grace.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeAnswer, FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { asHubot, hubot, startWith } from "./helpers/multiAccountServer.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { browseOf, remoteOf } from "./helpers/serverReads.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const carol = { login: "carol", userId: "U_carol" };
@@ -130,7 +133,10 @@ const answerSearches = (gh: FakeGitHub, pages: Record<string, FakeAnswer>): void
 
 const SCOPE: FinderScope = { kind: "repo", owner: "octo", repo: "smoke" };
 
-const REQUEST: MergedBrowseRequest = {
+/** A request without its wait, which `setup` starts for each. */
+type Asked = Omit<MergedBrowseRequest, "grace">;
+
+const REQUEST: Asked = {
   scope: SCOPE,
   filter: "involves",
   state: "open",
@@ -139,7 +145,7 @@ const REQUEST: MergedBrowseRequest = {
 
 interface Harness {
   gh: FakeGitHub;
-  merged: ReturnType<typeof createMergedBrowser>;
+  merged: (request: Asked) => ReturnType<ReturnType<typeof createMergedBrowser>>;
   clock: { advance: (ms: number) => void; now: () => number };
   ctxOf: (userId: string) => IdentityContext;
   /** Every user the merged browser looked up a context for. */
@@ -188,12 +194,11 @@ const setup = async (
     loaded: opts.loaded ?? ((ctx) => gh.identities.loaded(ctx)),
     browserOf,
     identityKeyOf: key,
-    graceMs: opts.graceMs ?? 1_000,
     now,
   });
   return {
     gh,
-    merged,
+    merged: (request) => merged({ ...request, grace: createGrace(opts.graceMs ?? 1_000) }),
     clock: { advance: (ms) => (time += ms), now },
     lookedUp,
     hidden,
@@ -497,7 +502,7 @@ void test("a context whose first load has not settled reports loading with retry
 
 // ---- Load more (I6, R2, R3) ------------------------------------------------------------------
 
-void test("Load more waits for every source in the cursor and reads only those; a forged cursor reads the first page", async (t) => {
+void test("Load more waits for every source in the cursor and reads only those; a forged cursor is refused", async (t) => {
   const h = await setup(t, {
     others: [hubot, carol],
     live: [hubot.userId, carol.userId],
@@ -510,7 +515,7 @@ void test("Load more waits for every source in the cursor and reads only those; 
   });
   const first = await h.merged(REQUEST);
   assert.ok(first.cursor);
-  assert.deepEqual(decodeBrowseCursor(first.cursor), {
+  assert.deepEqual(decodeBrowseCursor(first.cursor, 3), {
     [octocat.userId]: "C_octo_1",
     [hubot.userId]: "C_hubot_1",
   });
@@ -543,17 +548,8 @@ void test("Load more waits for every source in the cursor and reads only those; 
   assert.equal(page.total, 2);
 
   const searches = h.gh.requests().filter(isSearch).length;
-  const forged = await h.merged({ ...REQUEST, after: "not-a-cursor" });
-  assert.deepEqual(
-    forged.sources.map((s) => s.status),
-    ["ok", "ok", "ok"],
-  );
-  assert.equal(
-    h.gh.requests().filter(isSearch).length,
-    searches,
-    "the first page came from caches",
-  );
-  assert.deepEqual(numbersOf(forged.rows), [1, 2, 3]);
+  await assert.rejects(h.merged({ ...REQUEST, after: "not-a-cursor" }), ListChangedError);
+  assert.equal(h.gh.requests().filter(isSearch).length, searches, "it never becomes a first page");
 });
 
 void test("hubot refused on Load more keeps its incoming cursor; the next Load more with hubot ok continues where it was", async (t) => {
@@ -572,7 +568,7 @@ void test("hubot refused on Load more keeps its incoming cursor; the next Load m
   const refused = await h.merged({ ...REQUEST, after: first.cursor });
   assert.equal(sourceOf(refused.sources, hubot.userId).status, "budget");
   assert.deepEqual(numbersOf(refused.rows), [3]);
-  assert.deepEqual(decodeBrowseCursor(refused.cursor), {
+  assert.deepEqual(decodeBrowseCursor(refused.cursor ?? "", 2), {
     [octocat.userId]: "C_octo_2",
     [hubot.userId]: "C_hubot_1",
   });
@@ -583,7 +579,10 @@ void test("hubot refused on Load more keeps its incoming cursor; the next Load m
   starve(h.ctxOf(octocat.userId));
   const bothRefused = await h.merged({ ...REQUEST, after: refused.cursor });
   assert.deepEqual(bothRefused.rows, []);
-  assert.deepEqual(decodeBrowseCursor(bothRefused.cursor), decodeBrowseCursor(refused.cursor));
+  assert.deepEqual(
+    decodeBrowseCursor(bothRefused.cursor ?? "", 2),
+    decodeBrowseCursor(refused.cursor ?? "", 2),
+  );
   assert.ok(bothRefused.total > 0);
   assert.equal(bothRefused.totalExact, false);
   feed(h.ctxOf(octocat.userId));
@@ -981,16 +980,17 @@ void test("a text search ignores a cursor: it is a first page", async (t) => {
   assert.deepEqual(rowOf(answer.rows, 1).via, [key(octocat.userId)], "first-page rows decide");
 });
 
-void test("Load more: a cursor naming no candidate reads the first page; an unselected or not-live source drops its cursor; a source with nothing left does not make remote ok", async (t) => {
+void test("Load more: a cursor naming no candidate is refused; an unselected or not-live source drops its cursor; a source with nothing left does not make remote ok", async (t) => {
   const h = await setup(t);
   answerSearches(h.gh, {
     octocat: searchPage([{ number: 1, updatedAgo: HOUR }], { cursor: "C_octo_1" }),
     hubot: searchPage([{ number: 2, updatedAgo: HOUR }], { cursor: "C_hubot_1" }),
   });
   const first = await h.merged(REQUEST);
-  const unknown = await h.merged({ ...REQUEST, after: encodeBrowseCursor({ U_gone: "C" }) });
-  assert.deepEqual(numbersOf(unknown.rows), [1, 2], "a cursor naming no candidate is a first page");
-  assert.equal(unknown.cursor, first.cursor, "the first page's own cursor");
+  await assert.rejects(
+    h.merged({ ...REQUEST, after: encodeBrowseCursor({ U_gone: "C" }) }),
+    ListChangedError,
+  );
 
   answerSearches(h.gh, {
     octocat: searchPage([{ number: 3, updatedAgo: 2 * HOUR }], { cursor: "C_octo_2" }),
@@ -1002,12 +1002,14 @@ void test("Load more: a cursor naming no candidate reads the first page; an unse
     after: first.cursor,
   });
   assert.equal(sourceOf(onlyOctocat.sources, hubot.userId).status, "unselected");
-  assert.deepEqual(decodeBrowseCursor(onlyOctocat.cursor), { [octocat.userId]: "C_octo_2" });
+  assert.deepEqual(decodeBrowseCursor(onlyOctocat.cursor ?? "", 2), {
+    [octocat.userId]: "C_octo_2",
+  });
 
   h.hidden.add(hubot.userId);
   const notLive = await h.merged({ ...REQUEST, after: first.cursor });
   assert.equal(sourceOf(notLive.sources, hubot.userId).status, "not-live");
-  assert.deepEqual(decodeBrowseCursor(notLive.cursor), { [octocat.userId]: "C_octo_2" });
+  assert.deepEqual(decodeBrowseCursor(notLive.cursor ?? "", 2), { [octocat.userId]: "C_octo_2" });
   h.hidden.clear();
 
   // Only hubot has more; it is refused, so the Load more is degraded, as with one identity.
@@ -1061,26 +1063,24 @@ void test("merged text search: searchRank is the smallest per-source rank; only 
 
 void test("the composite cursor round-trips and refuses anything out of bounds", () => {
   const cursors = { U_octocat: "Y3Vyc29yOjUw", U_hubot: "Y3Vyc29yOjEw" };
-  assert.deepEqual(decodeBrowseCursor(encodeBrowseCursor(cursors)), cursors);
-  assert.equal(decodeBrowseCursor(undefined), null);
-  assert.equal(decodeBrowseCursor("not-a-cursor"), null);
-  assert.equal(decodeBrowseCursor(Buffer.from("[1,2]").toString("base64url")), null);
-  const tooMany = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`U_${i}`, "c"]));
-  assert.equal(decodeBrowseCursor(encodeBrowseCursor(tooMany)), null);
-  assert.equal(decodeBrowseCursor(encodeBrowseCursor({ U_a: "c".repeat(257) })), null);
-  assert.equal(decodeBrowseCursor(encodeBrowseCursor({ "U a": "c" })), null);
-  assert.equal(decodeBrowseCursor(encodeBrowseCursor({ U_a: "" })), null);
+  assert.deepEqual(decodeBrowseCursor(encodeBrowseCursor(cursors), 2), cursors);
+  for (const raw of ["", "not-a-cursor", Buffer.from("[1,2]").toString("base64url")]) {
+    assert.equal(decodeBrowseCursor(raw, 2), null, raw);
+  }
+  const place = (length: number): string => encodeBrowseCursor({ U_a: "c".repeat(length) });
+  assert.deepEqual(decodeBrowseCursor(place(512), 1), { U_a: "c".repeat(512) });
+  assert.equal(decodeBrowseCursor(place(513), 1), null);
+  assert.equal(decodeBrowseCursor(encodeBrowseCursor({ "U a": "c" }), 1), null);
+  assert.equal(decodeBrowseCursor(encodeBrowseCursor({ U_a: "" }), 1), null);
+  // Longer than the accounts there are can need: refused before it is read.
+  const long = encodeBrowseCursor(
+    Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`U_${i}`, "c".repeat(512)])),
+  );
+  assert.equal(Object.keys(decodeBrowseCursor(long, 12) ?? {}).length, 12);
+  assert.equal(decodeBrowseCursor(long, 1), null);
 });
 
 // ---- the route ------------------------------------------------------------------------------------
-
-const getBrowse = async (pr: string, query: string): Promise<BrowsePayload> => {
-  const res = await fetch(`${new URL(pr).origin}/api/prs/browse?${query}`);
-  const text = await res.text();
-  assert.equal(res.status, 200, text);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
-  return JSON.parse(text) as BrowsePayload;
-};
 
 const routePages = {
   octocat: searchPage([
@@ -1098,10 +1098,10 @@ void test("the route: two live identities answer one merged page with sources an
   const s = await startWith(t, "purr-browse-merged-route-", { others: [hubot] });
   await s.identities.contextFor(asHubot).account.ready;
   answerSearches(s.gh, routePages);
-  const page = await getBrowse(s.pr, "filter=involves");
+  const page = await browseOf(new URL(s.pr).origin);
   assert.ok(!("as" in page), "a merged answer carries no page-level as");
   assert.deepEqual(
-    page.sources?.map((source) => [source.identityKey, source.status]),
+    page.sources.map((source) => [source.identityKey, source.status]),
     [
       [key(octocat.userId), "ok"],
       [key(hubot.userId), "ok"],
@@ -1109,20 +1109,22 @@ void test("the route: two live identities answer one merged page with sources an
   );
   assert.deepEqual(numbersOf(page.rows), [1, 2, 3]);
   assert.deepEqual(rowOf(page.rows, 2).as, [key(octocat.userId), key(hubot.userId)]);
-  assert.equal(page.viewer, "octocat");
   await s.gh.idle();
   assert.equal(searchesAs(s.gh, "octocat").length, 1);
   assert.equal(searchesAs(s.gh, "hubot").length, 1);
 });
 
-void test("the route: filter=all keeps 1 GitHub search, returns sources, omits via, and supports org/repo-aware selection and explicit ?identities=", async (t) => {
+void test("the route: filter=all keeps 1 GitHub search, returns sources, omits via, and supports org/repo-aware selection and the accounts named", async (t) => {
   const s = await startWith(t, "purr-browse-merged-all-", { others: [hubot] });
   await s.identities.contextFor(asHubot).account.ready;
   answerSearches(s.gh, routePages);
-  const page = await getBrowse(s.pr, "filter=all&scope=repo:octo/smoke");
+  const page = await browseOf(new URL(s.pr).origin, {
+    filter: "all",
+    scope: "repo:github.com/octo/smoke",
+  });
   assert.ok(!("as" in page), "no page-level as on the All page (B2)");
   assert.deepEqual(
-    page.sources?.map((source) => [source.identityKey, source.status]),
+    page.sources.map((source) => [source.identityKey, source.status]),
     [
       [key(octocat.userId), "ok"],
       [key(hubot.userId), "unselected"],
@@ -1136,13 +1138,14 @@ void test("the route: filter=all keeps 1 GitHub search, returns sources, omits v
   assert.equal(searchesAs(s.gh, "octocat").length, 1);
   assert.equal(searchesAs(s.gh, "hubot").length, 0);
 
-  // Explicit ?identities=U_hubot switches All to hubot with 1 search.
-  const hubotPage = await getBrowse(
-    s.pr,
-    `filter=all&scope=repo:octo/smoke&identities=${encodeURIComponent(key(hubot.userId))}`,
-  );
+  // Naming hubot switches All to hubot with 1 search.
+  const hubotPage = await browseOf(new URL(s.pr).origin, {
+    filter: "all",
+    scope: "repo:github.com/octo/smoke",
+    identities: [key(hubot.userId)],
+  });
   assert.deepEqual(
-    hubotPage.sources?.map((source) => [source.identityKey, source.status]),
+    hubotPage.sources.map((source) => [source.identityKey, source.status]),
     [
       [key(octocat.userId), "unselected"],
       [key(hubot.userId), "ok"],
@@ -1294,9 +1297,12 @@ void test("pickAllBrowseIdentity ignores reach that is too old or from a replace
 void test("the route: filter=all marks unloaded non-chosen identities as not-live without building them", async (t) => {
   const s = await startWith(t, "purr-browse-merged-all-notlive-", { others: [hubot] });
   answerSearches(s.gh, routePages);
-  const page = await getBrowse(s.pr, "filter=all&scope=repo:octo/smoke");
+  const page = await browseOf(new URL(s.pr).origin, {
+    filter: "all",
+    scope: "repo:github.com/octo/smoke",
+  });
   assert.deepEqual(
-    page.sources?.map((source) => [source.identityKey, source.status]),
+    page.sources.map((source) => [source.identityKey, source.status]),
     [
       [key(octocat.userId), "ok"],
       [key(hubot.userId), "not-live"],
@@ -1307,8 +1313,8 @@ void test("the route: filter=all marks unloaded non-chosen identities as not-liv
   assert.equal(searchesAs(s.gh, "hubot").length, 0);
 });
 
-const statusesOf = (page: BrowsePayload): (readonly [string, string])[] | undefined =>
-  page.sources?.map((source) => [source.identityKey, source.status] as const);
+const statusesOf = (page: ListsBrowsePayload): (readonly [string, string])[] =>
+  page.sources.map((source) => [source.identityKey, source.status] as const);
 
 void test("the route: with the default signed out, browse serves through the one identity left (explicit, involvement and All), listing the default as signed out", async (t) => {
   epoch = Date.now();
@@ -1324,13 +1330,13 @@ void test("the route: with the default signed out, browse serves through the one
     [key(hubot.userId), "ok"],
   ];
 
-  const explicit = await getBrowse(
-    s.pr,
-    `filter=involves&identities=${encodeURIComponent(key(hubot.userId))}`,
-  );
+  const explicit = await browseOf(new URL(s.pr).origin, { identities: [key(hubot.userId)] });
   assert.deepEqual(numbersOf(explicit.rows), [2, 3]);
   assert.deepEqual(statusesOf(explicit), expected);
-  const all = await getBrowse(s.pr, "filter=all&scope=repo:octo/smoke");
+  const all = await browseOf(new URL(s.pr).origin, {
+    filter: "all",
+    scope: "repo:github.com/octo/smoke",
+  });
   assert.deepEqual(numbersOf(all.rows), [2, 3]);
   assert.deepEqual(statusesOf(all), expected);
   await s.gh.idle();
@@ -1349,10 +1355,11 @@ void test("the route: with only the default able to act, the answer still lists 
   await hubotCtx.account.lease().catch(() => null);
   assert.equal(hubotCtx.account.state().kind, "signed-out");
 
-  const page = await getBrowse(
-    s.pr,
-    `filter=all&scope=repo:octo/smoke&identities=${encodeURIComponent(key(hubot.userId))}`,
-  );
+  const page = await browseOf(new URL(s.pr).origin, {
+    filter: "all",
+    scope: "repo:github.com/octo/smoke",
+    identities: [key(hubot.userId)],
+  });
   assert.deepEqual(numbersOf(page.rows), [1, 2]);
   assert.deepEqual(statusesOf(page), [
     [key(octocat.userId), "ok"],
@@ -1365,9 +1372,9 @@ void test("the route: with only the default able to act, the answer still lists 
   s.gh.account.ghLogout(octocat.login);
   s.gh.account.advance(TTL);
   await s.gh.account.lease().catch(() => null);
-  const nobody = await getBrowse(s.pr, "filter=involves");
+  const nobody = await browseOf(new URL(s.pr).origin);
   assert.deepEqual(nobody.rows, []);
-  assert.equal(nobody.remote.status, "error");
+  assert.equal(remoteOf(nobody).status, "error");
   assert.deepEqual(statusesOf(nobody), [
     [key(octocat.userId), "signed-out"],
     [key(hubot.userId), "signed-out"],
@@ -1378,7 +1385,7 @@ void test("the route: hubot not live answers not-live with no request as hubot a
   epoch = Date.now();
   const s = await startWith(t, "purr-browse-merged-load-", { others: [hubot] });
   answerSearches(s.gh, routePages);
-  const before = await getBrowse(s.pr, "filter=involves");
+  const before = await browseOf(new URL(s.pr).origin);
   assert.equal(sourceOf(before.sources ?? [], hubot.userId).status, "not-live");
   assert.deepEqual(numbersOf(before.rows), [1, 2]);
   await s.gh.idle();
@@ -1387,7 +1394,7 @@ void test("the route: hubot not live answers not-live with no request as hubot a
   assert.deepEqual(s.identities.live(), [s.identities.default], "a credential was read");
 
   const origin = new URL(s.pr).origin;
-  const stale = await fetch(`${origin}/api/auth/identities/load`, {
+  const stale = await fetch(`${origin}/api/hosts/github.com/auth/identities/load`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": "stale-revision" },
     body: JSON.stringify({ identityKey: key(hubot.userId) }),
@@ -1395,14 +1402,14 @@ void test("the route: hubot not live answers not-live with no request as hubot a
   assert.equal(stale.status, 409);
   assert.equal(s.identities.liveFor(asHubot), null, "a stale Load built hubot's context");
 
-  const unknown = await fetch(`${origin}/api/auth/identities/load`, {
+  const unknown = await fetch(`${origin}/api/hosts/github.com/auth/identities/load`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
     body: JSON.stringify({ identityKey: key("U_nobody") }),
   });
   assert.equal(unknown.status, 409, "an identity that is not stored reads as an account change");
 
-  const loaded = await fetch(`${origin}/api/auth/identities/load`, {
+  const loaded = await fetch(`${origin}/api/hosts/github.com/auth/identities/load`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
     body: JSON.stringify({ identityKey: key(hubot.userId) }),
@@ -1413,7 +1420,7 @@ void test("the route: hubot not live answers not-live with no request as hubot a
   assert.ok(typeof auth === "object" && auth !== null && "identities" in auth, "an auth answer");
   assert.ok(s.identities.liveFor(asHubot), "Load built hubot's context");
 
-  const after = await getBrowse(s.pr, "filter=involves");
+  const after = await browseOf(new URL(s.pr).origin);
   assert.equal(sourceOf(after.sources ?? [], hubot.userId).status, "ok");
   assert.deepEqual(numbersOf(after.rows), [1, 2, 3]);
 });

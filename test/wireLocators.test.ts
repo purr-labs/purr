@@ -24,6 +24,7 @@ import type { PrKeyRef } from "../src/providers/github/prKeys.ts";
 import { startSingleIdentity } from "./helpers/multiAccountServer.ts";
 import { isRecord } from "../src/moveService.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { browseOf, recentsOf, searchOf } from "./helpers/serverReads.ts";
 
 const searchAnswer = JSON.stringify({
   data: {
@@ -44,23 +45,16 @@ const searchAnswer = JSON.stringify({
   },
 });
 
-const rowsOf = async (url: string, field: "rows" | "prs"): Promise<Record<string, unknown>[]> => {
-  const res = await fetch(url);
-  const text = await res.text();
-  assert.equal(res.status, 200, text);
-  const body: unknown = JSON.parse(text);
-  assert.ok(isRecord(body));
-  const rows = body[field];
-  assert.ok(Array.isArray(rows));
-  return rows.filter(isRecord);
-};
+/** The rows as the wire has them: what the type leaves out is looked for too. */
+const listed = (rows: readonly object[]): Record<string, unknown>[] =>
+  rows.map((row) => ({ ...row }));
 
 void test("browse, search and recent rows carry their locator", async (t) => {
   const s = await startSingleIdentity(t, "purr-wire-locators-");
   const origin = new URL(s.pr).origin;
   s.gh.respondAlways("search(query:$q", searchAnswer);
-  const browse = await rowsOf(`${origin}/api/prs/browse?filter=involves`, "rows");
-  const search = await rowsOf(`${origin}/api/prs/search?q=widget&scope=all`, "prs");
+  const browse = listed((await browseOf(origin)).rows);
+  const search = listed((await searchOf(origin, "widget")).prs);
   for (const rows of [browse, search]) {
     const row = rows.find((r) => r.number === 4);
     assert.ok(row, JSON.stringify(rows));
@@ -70,7 +64,7 @@ void test("browse, search and recent rows carry their locator", async (t) => {
     search.every((r) => typeof r.locator === "string"),
     JSON.stringify(search),
   );
-  const recent = await rowsOf(`${origin}/api/prs/recent`, "prs");
+  const recent = listed((await recentsOf(origin)).prs);
   assert.ok(recent.length > 0, "the open PR is a recent");
   for (const row of recent) {
     assert.ok(!("owner" in row) && !("repo" in row), JSON.stringify(row));
@@ -88,8 +82,8 @@ void test("a list row no locator can name is left out", async (t) => {
   answer.data.search.nodes = [...nodes, { ...nodes[0], number: 1234567890, title: "far" }];
   answer.data.search.issueCount = 2;
   s.gh.respondAlways("search(query:$q", JSON.stringify(answer));
-  const browse = await rowsOf(`${origin}/api/prs/browse?filter=involves`, "rows");
-  const search = await rowsOf(`${origin}/api/prs/search?q=widget&scope=all`, "prs");
+  const browse = listed((await browseOf(origin)).rows);
+  const search = listed((await searchOf(origin, "widget")).prs);
   for (const rows of [browse, search]) {
     assert.ok(!rows.some((r) => r.number === 1234567890), JSON.stringify(rows));
     assert.equal(rows.find((r) => r.number === 4)?.locator, "github:github.com:octo/smoke#4");
@@ -237,26 +231,32 @@ const browseRow = (
 void test("the browse answer locates each row and keys its stack, its sources already keyed", () => {
   const host = "ghe.example:8443";
   const sources = [{ identityKey: `github:${host}:U_a`, status: "ok" as const }];
-  const browse = browseWithKeys(host, {
-    rows: [
-      browseRow({
-        owner: "Octo",
-        repo: "Smoke",
-        number: 4,
-        stack: { number: 9, size: 2, position: 2, baseRefName: "main" },
-      }),
-      browseRow({ owner: "octo", repo: "smoke", number: 1234567890 }),
-    ],
-    total: 2,
-    viewer: null,
-    remote: { status: "ok", remaining: null },
-    sources,
-  });
+  const browse = browseWithKeys(
+    host,
+    {
+      rows: [
+        browseRow({
+          owner: "Octo",
+          repo: "Smoke",
+          number: 4,
+          stack: { number: 9, size: 2, position: 2, baseRefName: "main" },
+        }),
+        browseRow({ owner: "octo", repo: "smoke", number: 1234567890 }),
+      ],
+      total: 2,
+      viewer: null,
+      remote: { status: "ok", remaining: null },
+      sources,
+    },
+    { several: true },
+  );
   assert.equal(browse.rows.length, 1, "a row no locator names is left out");
   const [row] = browse.rows;
   assert.equal(row?.locator, `github:${host}:octo/smoke#4`);
   assert.equal(row?.repoPath, "Octo/Smoke", "the repo as the provider spells it, for display");
   assert.equal(row?.repoName, "Smoke");
+  assert.equal(row?.scopes?.repo.scope, `repo:${host}/octo/smoke`);
+  assert.equal(row?.scopes?.repo.label, `octo/smoke · ${host}`, "one of several servers");
   assert.ok(row && !("owner" in row) && !("repo" in row), JSON.stringify(row));
   assert.equal(row?.stack?.key, `github:${host}:octo/smoke/stack:9`);
   assert.deepEqual(browse.sources, sources, "sources go out as given");

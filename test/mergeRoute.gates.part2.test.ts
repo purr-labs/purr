@@ -31,6 +31,7 @@ import {
   respondStatusRefetches,
   asyncSubmitBody,
 } from "./helpers/mergeRouteFixture.ts";
+import { connectivityOf } from "./helpers/serverReads.ts";
 
 /* ------------------------------------------- step 1: 400, before connectivity */
 
@@ -112,9 +113,7 @@ void test("a merge is never outboxed while offline", async (t) => {
   const { pr, headOid } = await openFixture(t);
   reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
   assert.equal((await postJson(`${pr}/merge`, mergeBody(headOid))).status, 503);
-  const outbox = await json<{ outboxCount: number }>(
-    await fetch(`${pr.slice(0, pr.indexOf("/api/"))}/api/connectivity`),
-  );
+  const outbox = await connectivityOf(pr.slice(0, pr.indexOf("/api/")));
   assert.equal(outbox.outboxCount, 0, "the merge must not be queued for replay");
 });
 

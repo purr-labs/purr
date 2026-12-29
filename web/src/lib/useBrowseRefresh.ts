@@ -19,7 +19,12 @@
 // the interval THAT SAME fetch was scheduled under.
 
 import { useEffect, useState } from "react";
-import { BROWSE_BUDGET_FLOOR, DEGRADED_REMOTE_STATUSES, type BrowseSource } from "@purr/api-types";
+import {
+  BROWSE_BUDGET_FLOOR,
+  DEGRADED_REMOTE_STATUSES,
+  type BrowseSource,
+  type ListHost,
+} from "@purr/api-types";
 
 /** True while the document is visible AND the window holds focus — the
  * "someone is actually looking at this" signal a background poll should
@@ -81,21 +86,37 @@ export const isBudgetPauseOnly = (
     (source) => source.status === "budget" || !DEGRADED_REMOTE_STATUSES.has(source.status),
   );
 
+/** The shortest of the waits that are known; undefined when none is. */
+export const soonest = (waits: readonly (number | undefined)[]): number | undefined => {
+  const known = waits.filter((wait) => wait !== undefined);
+  return known.length === 0 ? undefined : Math.min(...known);
+};
+
 /**
  * The smallest `retryAfterMs` among a merged answer's "loading" sources (1000 after a grace
  * miss, 5000 while a context's first load, possibly a keychain prompt, has not settled), or
  * undefined when none is loading. The server names when each late source will have landed.
  */
-export const loadingRetryMs = (
-  sources: readonly BrowseSource[] | undefined,
-): number | undefined => {
-  let soonest: number | undefined;
-  for (const source of sources ?? []) {
-    if (source.status !== "loading" || source.retryAfterMs === undefined) continue;
-    soonest = soonest === undefined ? source.retryAfterMs : Math.min(soonest, source.retryAfterMs);
-  }
-  return soonest;
-};
+export const loadingRetryMs = (sources: readonly BrowseSource[] | undefined): number | undefined =>
+  soonest(
+    (sources ?? []).map(({ status, retryAfterMs }) =>
+      status === "loading" ? retryAfterMs : undefined,
+    ),
+  );
+
+/** When to ask again for the servers of several that gave nothing: they load, or failed. */
+export const hostsRetryMs = (hosts: readonly ListHost[] | undefined): number | undefined =>
+  soonest((hosts ?? []).map(({ retryAfterMs }) => retryAfterMs));
+
+/**
+ * The wait `retryMs` reads from a query's answer, while that is its last word: after a read that
+ * failed the answer still held is an older one, and its wait is over. Undefined for none.
+ */
+export const answeredRetryMs = <D>(
+  { state }: { state: { status: string; data: D | undefined } },
+  retryMs: (answer: D) => number | undefined,
+): number | undefined =>
+  state.status === "success" && state.data !== undefined ? retryMs(state.data) : undefined;
 
 /**
  * `false` (no auto-refresh) unless the tab is visible+focused, the last
@@ -108,8 +129,13 @@ export const browseRefetchInterval = (
   lastRemoteStatus: string | undefined,
   lastRemaining: number | null | undefined,
   lastSources?: readonly BrowseSource[],
+  lastHosts?: readonly ListHost[],
 ): number | false => {
   if (!activeAndFocused) return false;
+  // A server that gave nothing says when to ask it again, whatever became of the others' reads;
+  // theirs are answered from the server's own cache for 60 s, as below.
+  const absent = hostsRetryMs(lastHosts);
+  if (absent !== undefined) return Math.min(absent, loadingRetryMs(lastSources) ?? absent);
   if (lastRemoteStatus !== undefined && DEGRADED_REMOTE_STATUSES.has(lastRemoteStatus)) {
     return false;
   }

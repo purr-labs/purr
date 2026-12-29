@@ -32,6 +32,7 @@ import { startServer } from "../src/server.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { scopesOf } from "./helpers/wireKeys.ts";
 import { isSubjectMissingError } from "../src/errorAnswers.ts";
 import { GitHubApiError, SubjectNotFoundError } from "../src/githubErrors.ts";
 import { setGitLauncherForTests, GitError } from "../src/git.ts";
@@ -606,6 +607,7 @@ void test("a tab strip saved by the earlier desktop app at / is adopted as the d
         repoPath: "o/r",
         repoName: "r",
         repoOwner: "o",
+        scopes: scopesOf("o", "r"),
         number: 1,
       },
     ],
@@ -658,6 +660,7 @@ void test("when both / and desktop exist, the desktop server returns the desktop
         repoPath: "o/current",
         repoName: "current",
         repoOwner: "o",
+        scopes: scopesOf("o", "current"),
         number: 2,
       },
     ],
@@ -705,6 +708,7 @@ void test("a pre-per-instance file's global tabs are adopted as this instance's 
           repoPath: "o/r",
           repoName: "r",
           repoOwner: "o",
+          scopes: scopesOf("o", "r"),
           number: 1,
         },
       ],

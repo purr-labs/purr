@@ -1,4 +1,4 @@
-// GET /api/repos/:owner/:repo/definition and GET /api/repos/:owner/:repo/search:
+// GET /api/hosts/<host>/repos/:owner/:repo/definition and GET /api/hosts/<host>/repos/:owner/:repo/search:
 // the repo-scoped twins of the PR routes, driven through the real server
 // against a clone with no PR session open (the commit view and repo blob
 // pane outside a PR). Definition lookups use real outlines; search reads the
@@ -149,7 +149,12 @@ const setUp = async (
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  return { fixture, repoUrl: `${base}/api/repos/octo/reposmoke`, base, highlightService };
+  return {
+    fixture,
+    repoUrl: `${base}/api/hosts/github.com/repos/octo/reposmoke`,
+    base,
+    highlightService,
+  };
 };
 
 const query = (params: Record<string, string | number>): string =>
@@ -169,7 +174,7 @@ const candidateAt = (
 ): DefinitionCandidate | undefined =>
   payload.candidates.find((c) => c.path === path && c.line === line);
 
-void test("GET /api/repos/.../definition looks up definitions at any commit, outside a PR", async (t) => {
+void test("GET /api/hosts/<host>/repos/.../definition looks up definitions at any commit, outside a PR", async (t) => {
   const { fixture, repoUrl, base, highlightService } = await setUp(t);
   const { dir, c1, c2 } = fixture;
   const definition = async (params: Record<string, string | number>): Promise<Response> =>
@@ -278,7 +283,9 @@ void test("GET /api/repos/.../definition looks up definitions at any commit, out
     400,
     "parent that isn't c1's",
   );
-  const unknownRepo = await fetch(`${base}/api/repos/octo/no-such-repo/definition?${query(good)}`);
+  const unknownRepo = await fetch(
+    `${base}/api/hosts/github.com/repos/octo/no-such-repo/definition?${query(good)}`,
+  );
   assert.equal(unknownRepo.status, 404);
 
   // 7. A stopped outline service is transient: 503 outline_unavailable, as on the PR route.
@@ -288,7 +295,7 @@ void test("GET /api/repos/.../definition looks up definitions at any commit, out
   assert.equal((await json<{ code: string }>(unavailable)).code, "outline_unavailable");
 });
 
-void test("GET /api/repos/.../definition maps an outline outage to 503, as the PR route does", async (t) => {
+void test("GET /api/hosts/<host>/repos/.../definition maps an outline outage to 503, as the PR route does", async (t) => {
   const { fixture, repoUrl } = await setUp(t, {
     outlineFor: () => Promise.reject(new OutlineUnavailableError("simulated outage")),
   });
@@ -308,7 +315,7 @@ void test("GET /api/repos/.../definition maps an outline outage to 503, as the P
 const where = (response: SearchResponse): string[] =>
   response.results.map((r) => `${r.path}:${r.line}:${r.kind}`).toSorted();
 
-void test("GET /api/repos/.../search searches a commit's diff, context and tree", async (t) => {
+void test("GET /api/hosts/<host>/repos/.../search searches a commit's diff, context and tree", async (t) => {
   const { fixture, repoUrl } = await setUp(t);
   const { dir, c0, c1, merge, side } = fixture;
   const search = (params: Record<string, string | number>): Promise<Response> =>
@@ -416,7 +423,7 @@ void test("GET /api/repos/.../search searches a commit's diff, context and tree"
   assert.match((await json<{ error: string }>(invalid)).error, /^invalid regex/);
 });
 
-void test("GET /api/repos/.../commits/:oid/symbols, /lines, and /raw serve commit outlines, formatting runs, line slices, and raw blobs", async (t) => {
+void test("GET /api/hosts/<host>/repos/.../commits/:oid/symbols, /lines, and /raw serve commit outlines, formatting runs, line slices, and raw blobs", async (t) => {
   const { fixture, repoUrl } = await setUp(t);
   const { dir, c0, c1, c2 } = fixture;
 
