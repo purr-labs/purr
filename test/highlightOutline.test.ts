@@ -305,6 +305,7 @@ void test("two-message protocol: handleJob posts the lines reply inside onLines 
     warmGrammars: async () => undefined,
     highlightLines: async () => ["<span>plain</span>"],
     extractOutline: async () => [],
+    extractBlocks: async () => null,
     resolve: async () => null,
     classifyFormatting: async () => null,
     highlightAndOutline: async (_text, _language, onLines) => {

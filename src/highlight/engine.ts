@@ -13,7 +13,7 @@ import {
   type Tree,
 } from "web-tree-sitter";
 
-import type { LineRun, OutlineSymbol } from "@purr/api-types";
+import type { CodeBlock, LineRun, OutlineSymbol } from "@purr/api-types";
 import {
   escapeHtml,
   hasColorCandidate,
@@ -24,6 +24,8 @@ import {
   type RoleClass,
 } from "@purr/highlight";
 
+import { extractBlocks } from "../blocks/extract.ts";
+import { blockQueryForGrammar } from "../blocks/queries.ts";
 import { classifyFormattingRuns, formattingGrammarForLanguage } from "./formatting.ts";
 import { extractOutline, type OutlineWithBindings } from "../symbols/extract.ts";
 import {
@@ -93,6 +95,7 @@ export interface HighlightEngine {
     onLines: (lines: string[] | null) => void | Promise<void>,
   ): Promise<OutlineWithBindings | null>;
   extractOutline(text: string, language: string | null): Promise<OutlineWithBindings | null>;
+  extractBlocks(text: string, language: string | null): Promise<CodeBlock[] | null>;
   resolve(
     text: string,
     language: string | null,
@@ -137,6 +140,7 @@ interface LoadedGrammar {
   injectionsQuery?: Query;
   outlineQuery?: Query | null;
   localsQuery?: Query | null;
+  blocksQuery?: Query | null;
 }
 
 const createParseCallback =
@@ -1026,6 +1030,17 @@ export const createEngine = ({
     }
   };
 
+  /** Compiled on first use, as the outline query is, so a broken one fails only blocks. */
+  const getBlocksQuery = (grammar: LoadedGrammar, source: string): Query | null => {
+    if (grammar.blocksQuery !== undefined) return grammar.blocksQuery;
+    try {
+      grammar.blocksQuery = new Query(grammar.lang, source);
+    } catch {
+      grammar.blocksQuery = null;
+    }
+    return grammar.blocksQuery;
+  };
+
   const runHighlightAndOutline = async (
     code: string,
     rawLines: readonly string[],
@@ -1295,6 +1310,29 @@ export const createEngine = ({
       if (!tree) return null;
       try {
         return extractOutlineFromRoot(hostGrammar, tree.rootNode, long !== null);
+      } finally {
+        tree.delete();
+      }
+    },
+    extractBlocks: async (text: string, language: string | null): Promise<CodeBlock[] | null> => {
+      if (!language || text.length > MAX_HIGHLIGHT_CHARS) return null;
+      const grammarId = grammarForLanguage(language);
+      const source = grammarId && blockQueryForGrammar(grammarId);
+      if (!grammarId || !source) return null;
+
+      const hostGrammar = await loadGrammar(grammarId);
+      const blocksQuery = getBlocksQuery(hostGrammar, source);
+      if (!blocksQuery) return null;
+
+      // A line too long to parse is left out of the input, so its blocks would be wrong.
+      const { input, long } = prepareInput(text);
+      if (long) return null;
+      const parser = await getParser();
+      parser.setLanguage(hostGrammar.lang);
+      const tree = parser.parse(createParseCallback(input));
+      if (!tree) return null;
+      try {
+        return extractBlocks(blocksQuery.matches(tree.rootNode), tree.rootNode, grammarId);
       } finally {
         tree.delete();
       }

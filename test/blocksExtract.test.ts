@@ -1,0 +1,553 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+
+import type { CodeBlock } from "@purr/api-types";
+
+import { MAX_BLOCK_DEPTH, MAX_BLOCKS } from "../src/blocks/extract.ts";
+import { hasBlocksForLanguage } from "../src/blocks/queries.ts";
+import { createEngine } from "../src/highlight/engine.ts";
+import { MAX_HIGHLIGHT_LINE } from "../src/highlight/policy.ts";
+
+const engine = createEngine({ grammarsDir: join(process.cwd(), "grammars", "dist") });
+
+const blocksOf = async (language: string, code: string | string[]): Promise<CodeBlock[]> => {
+  const text = Array.isArray(code) ? code.join("\n") : code;
+  const blocks = await engine.extractBlocks(text, language);
+  assert.ok(blocks, "expected blocks");
+  return blocks;
+};
+
+/** `kind start-close` per block, indented by depth. */
+const outlineOf = (blocks: CodeBlock[]): string => {
+  const depths: number[] = [];
+  return blocks
+    .map((block) => {
+      const depth = block.parent === null ? 0 : depths[block.parent]! + 1;
+      depths.push(depth);
+      return `${"  ".repeat(depth)}${block.kind} ${block.start.line}-${block.close}`;
+    })
+    .join("\n");
+};
+
+const nestedIfs = (depth: number): string =>
+  "if (a) {\n".repeat(depth) + "go();\n" + "}\n".repeat(depth);
+
+void test("typescript: if / else if / else are siblings that know what they follow", async () => {
+  const blocks = await blocksOf("typescript", [
+    "function f(a: number) {",
+    "  if (a > 1) {",
+    "    one();",
+    "  } else if (a > 0) {",
+    "    two();",
+    "  } else {",
+    "    three();",
+    "  }",
+    "}",
+  ]);
+  assert.equal(outlineOf(blocks), "function 1-9\n  if 2-4\n  else 4-6\n  else 6-8");
+  assert.equal(blocks[2]!.elseOf, 1);
+  assert.equal(blocks[3]!.elseOf, 2);
+  assert.equal(blocks[0]!.named, true);
+  assert.deepEqual(blocks[2]!.start, { line: 4, column: 4 });
+  assert.deepEqual(blocks[2]!.openerEnd, { line: 4, column: 21 });
+});
+
+void test("a multi-line opener ends at its bracket", async () => {
+  const [block] = await blocksOf("typescript", "if (\n  a &&\n  b\n) {\n  go();\n}\n");
+  assert.deepEqual(
+    [block!.start, block!.openerEnd, block!.close],
+    [{ line: 1, column: 0 }, { line: 4, column: 3 }, 6],
+  );
+});
+
+void test("brackets are found after emoji, tabs and CRLF", async () => {
+  const [block] = await blocksOf("typescript", 'if (x === "👩‍💻") {\r\n\tgo();\r\n}\r\n');
+  assert.deepEqual(block!.marks, [
+    { line: 1, column: 'if (x === "👩‍💻") '.length, length: 1 },
+    { line: 3, column: 0, length: 1 },
+  ]);
+});
+
+void test("callbacks: a braced body and a multi-line expression body", async () => {
+  const blocks = await blocksOf("typescript", [
+    "items.forEach((x) => {",
+    "  use(x);",
+    "});",
+    "items.map((x) =>",
+    "  x + 1,",
+    ");",
+    "items.map((x) => (",
+    "  x[0]",
+    "));",
+    "items.map((x) => x[",
+    "  0",
+    "]);",
+  ]);
+  assert.equal(outlineOf(blocks), "callback 1-3\ncallback 4-5\ncallback 7-9\ncallback 10-12");
+  assert.deepEqual(blocks[1]!.openerEnd, { line: 4, column: 16 });
+  assert.equal(blocks[1]!.marks, undefined);
+  assert.deepEqual(blocks[2]!.openerEnd, { line: 7, column: 16 });
+  assert.equal(blocks[2]!.marks, undefined);
+  assert.equal(blocks[3]!.marks, undefined);
+  assert.equal(blocks[0]!.named, undefined);
+});
+
+void test("a callback that returns a literal is not bracketed by it", async () => {
+  const blocks = await blocksOf("typescript", ["items.map((x) => [", "  x,", "]);"]);
+  assert.equal(outlineOf(blocks), "callback 1-3\n  array 1-3");
+  assert.equal(blocks[0]!.marks, undefined);
+  assert.deepEqual(blocks[0]!.openerEnd, { line: 1, column: 16 });
+});
+
+void test("nested callbacks", async () => {
+  const blocks = await blocksOf("typescript", [
+    'describe("a", () => {',
+    '  test("b", async function () {',
+    "    go();",
+    "  });",
+    "});",
+  ]);
+  assert.equal(outlineOf(blocks), "callback 1-5\n  callback 2-4");
+});
+
+void test("a function bound to a name is named", async () => {
+  const blocks = await blocksOf("typescript", [
+    "export const f = async () => {",
+    "  go();",
+    "};",
+    "const o = {",
+    "  g: () => {",
+    "    go();",
+    "  },",
+    "  h() {",
+    "    go();",
+    "  },",
+    "};",
+    "class A {",
+    "  i = () => {",
+    "    go();",
+    "  };",
+    "}",
+    "exports.j = function () {",
+    "  go();",
+    "};",
+    "run(function k() {",
+    "  go();",
+    "});",
+  ]);
+  assert.equal(
+    outlineOf(blocks),
+    "function 1-3\nobject 4-11\n  method 5-7\n  method 8-10\nclass 12-16\n  method 13-15\nfunction 17-19\nfunction 20-22",
+  );
+  assert.deepEqual(
+    blocks.filter((b) => b.named).map((b) => b.start.line),
+    [1, 5, 8, 13, 17, 20],
+  );
+  assert.deepEqual(blocks[0]!.start, { line: 1, column: 7 });
+});
+
+void test("one-line blocks are left out", async () => {
+  const blocks = await blocksOf("typescript", [
+    "if (a) { go(); } else { stop(); }",
+    "items.map((x) => { return x; });",
+    "const o = { a: 1 };",
+    "if (a)",
+    "  go();",
+  ]);
+  assert.deepEqual(blocks, []);
+});
+
+void test("an else after a one-line branch follows nothing", async () => {
+  const blocks = await blocksOf("typescript", ["if (a) { go(); } else {", "  stop();", "}"]);
+  assert.equal(outlineOf(blocks), "else 1-3");
+  assert.equal(blocks[0]!.elseOf, undefined);
+});
+
+void test("a comment after a closing brace is not part of the block", async () => {
+  const blocks = await blocksOf("typescript", [
+    "if (a) {",
+    "  go();",
+    "} // why",
+    "else {",
+    "  stop();",
+    "}",
+    "function f() {} // nothing",
+    "// here",
+  ]);
+  assert.equal(outlineOf(blocks), "if 1-3\nelse 4-6");
+  assert.equal(blocks[1]!.elseOf, 0);
+});
+
+void test("try / catch / finally", async () => {
+  const blocks = await blocksOf("typescript", [
+    "try {",
+    "  go();",
+    "} catch (e) {",
+    "  report(e);",
+    "} finally {",
+    "  done();",
+    "}",
+  ]);
+  assert.equal(outlineOf(blocks), "try 1-3\ncatch 3-5\nfinally 5-7");
+  assert.equal(blocks[1]!.elseOf, undefined);
+});
+
+void test("switch with case and default", async () => {
+  const blocks = await blocksOf("typescript", [
+    "switch (x) {",
+    '  case "a":',
+    '  case "b": // why',
+    "    one();",
+    "    break;",
+    '  case "c": {',
+    "    two();",
+    "  }",
+    '  case "d": {',
+    "    two();",
+    "  } break;",
+    "  default:",
+    "    three();",
+    "}",
+  ]);
+  assert.equal(outlineOf(blocks), "switch 1-14\n  case 3-5\n  case 6-8\n  case 9-11\n  case 12-13");
+  assert.deepEqual(blocks[1]!.openerEnd, { line: 3, column: 11 });
+  assert.equal(blocks[1]!.marks, undefined);
+  assert.deepEqual(blocks[2]!.openerEnd, { line: 6, column: 13 });
+  assert.ok(blocks[2]!.marks);
+  assert.equal(blocks[3]!.marks, undefined);
+});
+
+void test("for, while, do", async () => {
+  const blocks = await blocksOf("typescript", [
+    "for (let i = 0; i < n; i++) {",
+    "  go();",
+    "}",
+    "for (const x of xs) {",
+    "  go();",
+    "}",
+    "while (a) {",
+    "  go();",
+    "}",
+    "do {",
+    "  go();",
+    "} while (a);",
+  ]);
+  assert.equal(outlineOf(blocks), "loop 1-3\nloop 4-6\nloop 7-9\nloop 10-12");
+});
+
+void test("class, namespace, multi-line object and array", async () => {
+  const blocks = await blocksOf("typescript", [
+    "namespace N {",
+    "  @dec()",
+    "  export abstract class A {",
+    "    x = [",
+    "      {",
+    "        a: 1,",
+    "      },",
+    "    ];",
+    "  }",
+    "}",
+    "@dec()",
+    "class B {",
+    "  y = 1;",
+    "}",
+  ]);
+  assert.equal(
+    outlineOf(blocks),
+    "namespace 1-10\n  class 3-9\n    array 4-8\n      object 5-7\nclass 12-14",
+  );
+  assert.equal(blocks[0]!.named, undefined);
+});
+
+void test("jsx: elements with matching tags, marked at their tags", async () => {
+  const blocks = await blocksOf("tsx", [
+    "const v = (",
+    '  <div className="a">',
+    "    <ui.Box>",
+    "      hi",
+    "    </ui.Box>",
+    "    <img",
+    '      src="x"',
+    "    />",
+    "  </div>",
+    ");",
+  ]);
+  assert.equal(outlineOf(blocks), "element 2-9\n  element 3-5");
+  assert.deepEqual(blocks[0]!.openerEnd, { line: 2, column: 21 });
+  assert.deepEqual(blocks[0]!.marks, [
+    { line: 2, column: 2, length: "<div".length },
+    { line: 9, column: 2, length: "</div>".length },
+  ]);
+  assert.deepEqual(blocks[1]!.marks, [
+    { line: 3, column: 4, length: "<ui.Box>".length },
+    { line: 5, column: 4, length: "</ui.Box>".length },
+  ]);
+});
+
+void test("jsx: a mismatched pair is left out", async () => {
+  const blocks = await blocksOf("tsx", [
+    "const v = (",
+    "  <div>",
+    "    <a>",
+    "      hi",
+    "    </b>",
+    "  </div>",
+    ");",
+  ]);
+  assert.equal(outlineOf(blocks), "element 2-6");
+});
+
+void test("jsx: fragments", async () => {
+  const [block] = await blocksOf("tsx", ["const v = (", "  <>", "    hi", "  </>", ");"]);
+  assert.equal(block!.kind, "element");
+  assert.deepEqual(block!.marks, [
+    { line: 2, column: 2, length: 2 },
+    { line: 4, column: 2, length: 3 },
+  ]);
+});
+
+void test("an empty body is left out", async () => {
+  const blocks = await blocksOf("typescript", [
+    "function f() {",
+    "}",
+    "const o = {",
+    "};",
+    "try {",
+    "  go();",
+    "} catch {",
+    "  // nothing to do",
+    "}",
+  ]);
+  assert.equal(outlineOf(blocks), "try 5-7\ncatch 7-9");
+});
+
+void test("python: def and elif", async () => {
+  const blocks = await blocksOf("python", [
+    "class A:",
+    "    def f(self, a):  # why",
+    "        # first",
+    "        if a > 1:",
+    "            one()",
+    "        elif a > 0:",
+    "            two()",
+    "        else:",
+    "            three()",
+  ]);
+  assert.equal(
+    outlineOf(blocks),
+    "class 1-9\n  method 2-9\n    if 4-5\n    else 6-7\n    else 8-9",
+  );
+  assert.equal(blocks[1]!.named, true);
+  assert.deepEqual(blocks[1]!.openerEnd, { line: 2, column: 19 });
+  assert.equal(blocks[1]!.marks, undefined);
+  assert.equal(blocks[3]!.elseOf, 2);
+  assert.equal(blocks[4]!.elseOf, 3);
+});
+
+void test("python: an else after a one-line elif follows nothing", async () => {
+  const blocks = await blocksOf("python", [
+    "if a:",
+    "    one()",
+    "elif b: two()",
+    "else:",
+    "    three()",
+  ]);
+  assert.equal(outlineOf(blocks), "if 1-2\nelse 4-5");
+  assert.equal(blocks[1]!.elseOf, undefined);
+});
+
+void test("python: for … else and while", async () => {
+  const blocks = await blocksOf("python", [
+    "for x in xs:",
+    "    go()",
+    "else:",
+    "    stop()",
+    "while x:",
+    "    go()",
+  ]);
+  assert.equal(outlineOf(blocks), "loop 1-2\nelse 3-4\nloop 5-6");
+  assert.equal(blocks[1]!.elseOf, 0);
+});
+
+void test("python: try / except / else / finally", async () => {
+  const blocks = await blocksOf("python", [
+    "try:",
+    "    go()",
+    "except ValueError as e:",
+    "    report(e)",
+    "else:",
+    "    ok()",
+    "finally:",
+    "    done()",
+  ]);
+  assert.equal(outlineOf(blocks), "try 1-2\ncatch 3-4\nelse 5-6\nfinally 7-8");
+  assert.equal(blocks[2]!.elseOf, 0);
+});
+
+void test("python: match", async () => {
+  const blocks = await blocksOf("python", [
+    "match v:",
+    "    case 1:",
+    "        one()",
+    "    case _:",
+    "        two()",
+  ]);
+  assert.equal(outlineOf(blocks), "switch 1-5\n  case 2-3\n  case 4-5");
+});
+
+void test("python: a decorated function starts at def", async () => {
+  const blocks = await blocksOf("python", [
+    "@cache",
+    "async def f():",
+    "    return {",
+    "        1: 2,",
+    "    }",
+  ]);
+  assert.equal(outlineOf(blocks), "function 2-5\n  object 3-5");
+});
+
+void test("go: func, method and func literal", async () => {
+  const blocks = await blocksOf("go", [
+    "package p",
+    "func f() {",
+    "\tg := func() {",
+    "\t\tgo1()",
+    "\t}",
+    "\trun(func() {",
+    "\t\tgo1()",
+    "\t})",
+    "}",
+    "func (s *S) m() {",
+    "\tx := []T{",
+    "\t\t{",
+    "\t\t\ta: 1,",
+    "\t\t},",
+    "\t}",
+    "\ty := T{",
+    "\t\ta: 1,",
+    "\t}",
+    "}",
+  ]);
+  assert.equal(
+    outlineOf(blocks),
+    "function 2-9\n  function 3-5\n  callback 6-8\nmethod 10-19\n  array 11-15\n    object 12-14\n  object 16-18",
+  );
+});
+
+void test("go: if / else if / else, for", async () => {
+  const blocks = await blocksOf("go", [
+    "package p",
+    "func f() {",
+    "\tif a {",
+    "\t\tone()",
+    "\t} else if b {",
+    "\t\ttwo()",
+    "\t} else {",
+    "\t\tthree()",
+    "\t}",
+    "\tfor i := 0; i < n; i++ {",
+    "\t\tone()",
+    "\t}",
+    "}",
+  ]);
+  assert.equal(outlineOf(blocks), "function 2-13\n  if 3-5\n  else 5-7\n  else 7-9\n  loop 10-12");
+  assert.equal(blocks[2]!.elseOf, 1);
+  assert.equal(blocks[3]!.elseOf, 2);
+});
+
+void test("go: switch and select", async () => {
+  const blocks = await blocksOf("go", [
+    "package p",
+    "func f() {",
+    "\tswitch x {",
+    "\tcase 1:",
+    "\t\tone()",
+    "\tdefault:",
+    "\t\ttwo()",
+    "\t}",
+    "\tswitch y := x.(type) {",
+    "\tcase int:",
+    "\t\tone(y)",
+    "\t}",
+    "\tselect {",
+    "\tcase <-c:",
+    "\t\tone()",
+    "",
+    "\t}",
+    "}",
+  ]);
+  assert.equal(
+    outlineOf(blocks),
+    "function 2-18\n  switch 3-8\n    case 4-5\n    case 6-7\n  switch 9-12\n    case 10-11\n  switch 13-17\n    case 14-15",
+  );
+  assert.deepEqual(blocks[1]!.marks, [
+    { line: 3, column: 10, length: 1 },
+    { line: 8, column: 1, length: 1 },
+  ]);
+});
+
+void test("javascript", async () => {
+  const blocks = await blocksOf("javascript", [
+    "class A {",
+    "  f = () => {",
+    "    return <p>",
+    "      hi",
+    "    </p>;",
+    "  };",
+    "}",
+  ]);
+  assert.equal(outlineOf(blocks), "class 1-7\n  method 2-6\n    element 3-5");
+});
+
+void test("jsx", async () => {
+  const blocks = await blocksOf("jsx", [
+    "function App() {",
+    "  return (",
+    "    <ul>",
+    "      {xs.map((x) => (",
+    "        <li key={x}>",
+    "          {x}",
+    "        </li>",
+    "      ))}",
+    "    </ul>",
+    "  );",
+    "}",
+  ]);
+  assert.equal(
+    outlineOf(blocks),
+    "function 1-11\n  element 3-9\n    callback 4-8\n      element 5-7",
+  );
+});
+
+void test("20 levels are all kept", async () => {
+  const blocks = await blocksOf("typescript", nestedIfs(20));
+  assert.equal(blocks.length, 20);
+  assert.equal(blocks[19]!.parent, 18);
+});
+
+void test("too many blocks give none", async () => {
+  const code = (count: number): string => "if (a) {\nb()}\n".repeat(count);
+  assert.equal((await blocksOf("typescript", code(MAX_BLOCKS))).length, MAX_BLOCKS);
+  assert.equal(await engine.extractBlocks(code(MAX_BLOCKS + 1), "typescript"), null);
+});
+
+void test("too much nesting gives none", async () => {
+  assert.equal((await blocksOf("typescript", nestedIfs(MAX_BLOCK_DEPTH))).length, MAX_BLOCK_DEPTH);
+  assert.equal(await engine.extractBlocks(nestedIfs(MAX_BLOCK_DEPTH + 1), "typescript"), null);
+});
+
+void test("a line too long to parse gives none", async () => {
+  const code = `if (a) {\n  go("${"x".repeat(MAX_HIGHLIGHT_LINE - 8)}");\n}\n`;
+  assert.equal(code.split("\n")[1]!.length, MAX_HIGHLIGHT_LINE + 1);
+  assert.equal(await engine.extractBlocks(code, "typescript"), null);
+});
+
+void test("a language without a block query has none", async () => {
+  assert.equal(await engine.extractBlocks("def f\n  go\nend\n", "ruby"), null);
+  assert.equal(await engine.extractBlocks("x", null), null);
+  assert.equal(hasBlocksForLanguage("ruby"), false);
+  for (const language of ["typescript", "tsx", "javascript", "jsx", "python", "go"]) {
+    assert.equal(hasBlocksForLanguage(language), true, language);
+  }
+});

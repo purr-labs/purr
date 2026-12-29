@@ -1,0 +1,82 @@
+; What JavaScript and TypeScript share.
+; @block.<kind> is the node the block starts at, @body the node that holds its brackets (or its
+; body, when it has none). Of two patterns with the same body, the one that starts first wins,
+; then the one written later.
+
+(arrow_function body: (_) @body) @block.callback
+(function_expression body: (_) @body) @block.callback
+(generator_function body: (_) @body) @block.callback
+
+(function_expression name: (_) @name body: (_) @body) @block.function
+(generator_function name: (_) @name body: (_) @body) @block.function
+(function_declaration name: (_) @name body: (_) @body) @block.function
+(generator_function_declaration name: (_) @name body: (_) @body) @block.function
+(method_definition name: (_) @name body: (_) @body) @block.method
+
+; A function bound to a name starts at the name, or at `const` for the first one declared.
+(variable_declarator
+  name: (identifier) @name
+  value: [
+    (arrow_function body: (_) @body)
+    (function_expression body: (_) @body)
+    (generator_function body: (_) @body)
+  ]) @block.function
+(lexical_declaration
+  .
+  (variable_declarator
+    name: (identifier) @name
+    value: [
+      (arrow_function body: (_) @body)
+      (function_expression body: (_) @body)
+      (generator_function body: (_) @body)
+    ])) @block.function
+(variable_declaration
+  .
+  (variable_declarator
+    name: (identifier) @name
+    value: [
+      (arrow_function body: (_) @body)
+      (function_expression body: (_) @body)
+      (generator_function body: (_) @body)
+    ])) @block.function
+(assignment_expression
+  left: (_) @name
+  right: [
+    (arrow_function body: (_) @body)
+    (function_expression body: (_) @body)
+    (generator_function body: (_) @body)
+  ]) @block.function
+(pair
+  key: (_) @name
+  value: [
+    (arrow_function body: (_) @body)
+    (function_expression body: (_) @body)
+    (generator_function body: (_) @body)
+  ]) @block.method
+
+(if_statement consequence: (statement_block) @body) @block.if
+(if_statement
+  consequence: (statement_block)? @else.of
+  alternative: (else_clause (statement_block) @body) @block.else)
+(if_statement
+  consequence: (statement_block)? @else.of
+  alternative: (else_clause (if_statement consequence: (statement_block) @body)) @block.else)
+
+(for_statement body: (statement_block) @body) @block.loop
+(for_in_statement body: (statement_block) @body) @block.loop
+(while_statement body: (statement_block) @body) @block.loop
+(do_statement body: (statement_block) @body) @block.loop
+
+(try_statement body: (statement_block) @body) @block.try
+(catch_clause body: (statement_block) @body) @block.catch
+(finally_clause body: (statement_block) @body) @block.finally
+
+(switch_statement body: (switch_body) @body) @block.switch
+(switch_case ":" . (_) @body) @block.case
+(switch_default ":" . (_) @body) @block.case
+
+(class_declaration body: (class_body) @body) @block.class
+(class body: (class_body) @body) @block.class
+
+(object) @block.object @body
+(array) @block.array @body

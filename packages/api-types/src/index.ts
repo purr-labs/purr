@@ -500,6 +500,55 @@ export interface HighlightPayload {
   lines: string[] | null;
 }
 
+export type BlockKind =
+  | "function"
+  | "method"
+  | "callback"
+  | "if"
+  | "else"
+  | "loop"
+  | "try"
+  | "catch"
+  | "finally"
+  | "switch"
+  | "case"
+  | "class"
+  | "namespace"
+  | "object"
+  | "array"
+  | "element";
+
+/** Lines are 1-based; columns and lengths are UTF-16 units in the line's text. */
+export interface BlockMark {
+  line: number;
+  column: number;
+  length: number;
+}
+
+export interface CodeBlock {
+  kind: BlockKind;
+  /** The opener, from its first character to just after its opening bracket, `:` or `=>`. */
+  start: { line: number; column: number };
+  openerEnd: { line: number; column: number };
+  /** The closer's line; for a block without brackets, its last line. */
+  close: number;
+  /** Index of the enclosing block, or null. Parents come before children. */
+  parent: number | null;
+  /** A function or method with a name of its own. */
+  named?: true;
+  /** For an `else`, `else if` or `elif`: the branch it follows. */
+  elseOf?: number;
+  /** The two brackets or tags; absent for blocks without them. */
+  marks?: [BlockMark, BlockMark];
+}
+
+/** The blocks of one blob. `blocks: null` when there are none to give. Never changes. */
+export interface BlocksPayload {
+  blob: string;
+  language: string | null;
+  blocks: CodeBlock[] | null;
+}
+
 /** Most sides one POST …/highlight/bulk may ask for. */
 export const MAX_HIGHLIGHT_BULK_SIDES = 40;
 
