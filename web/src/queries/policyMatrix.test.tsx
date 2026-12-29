@@ -43,6 +43,7 @@ import {
   diffSnippetQuery,
   excerptQuery,
 } from "./diff.ts";
+import { blocksDisabledQuery, blocksQuery, repoBlocksQuery } from "./blocks.ts";
 import {
   highlightBulkQuery,
   highlightDisabledQuery,
@@ -535,6 +536,18 @@ const entries: PolicyEntry[] = [
   {
     name: "highlightBulkQuery",
     def: highlightBulkQuery(fixtureRef, [{ blob: "blob", rev: "rev", path: "src/file.ts" }]),
+  },
+  {
+    name: "blocksQuery",
+    def: blocksQuery(fixtureRef, "blob", "rev", "src/file.ts"),
+  },
+  {
+    name: "repoBlocksQuery",
+    scoped: (scope) => repoBlocksQuery(scope, "octo/purr", "blob", "rev", "src/file.ts"),
+  },
+  {
+    name: "blocksDisabledQuery",
+    def: blocksDisabledQuery(),
   },
   {
     name: "repoHighlightQuery",

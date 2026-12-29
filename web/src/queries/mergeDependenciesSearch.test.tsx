@@ -52,6 +52,7 @@ import { commitDetailQuery, commitDiffQuery, nextCommitQuery } from "./commits.t
 import { notesQuery } from "./notes.ts";
 import { commitChecksQuery } from "./commitChecks.ts";
 import { lineHistoryQuery, lineHistoryStepQuery } from "./lineHistory.ts";
+import { blocksQuery } from "./blocks.ts";
 import { highlightQuery } from "./highlight.ts";
 
 // 4e definitions and accessors
@@ -418,6 +419,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       coveredRoutes.add(sessionQuery(fixtureRef).meta?.route ?? "");
       coveredRoutes.add(highlightQuery(fixtureRef, "b", "r", "p").meta?.route ?? "");
       coveredRoutes.add("POST highlight/bulk");
+      coveredRoutes.add(blocksQuery(fixtureRef, "b", "r", "p").meta?.route ?? "");
       coveredRoutes.add("GET raw");
       // Starts a conversation: a mutation, so no query definition names it.
       coveredRoutes.add("POST ai/conversations");

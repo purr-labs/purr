@@ -12,6 +12,7 @@ import {
   type DiffResponse,
   type FileSymbolsPayload,
   type HighlightBulkPayload,
+  type BlocksPayload,
   type HighlightPayload,
   type HighlightSnippetsBody,
   type HighlightSnippetsPayload,
@@ -40,6 +41,7 @@ import {
   UnknownHighlightRevError,
   type createHighlightSides,
   type HighlightKnownRevs,
+  type HighlightSide,
 } from "./highlightSides.ts";
 import * as marks from "./marks.ts";
 import type { MoveService } from "./moveService.ts";
@@ -194,28 +196,22 @@ export const createChangeSymbols = ({
     };
   };
 
-  const highlightOneSide = async (
-    dir: string,
+  /** The one side a request names, as `read` answers for it. */
+  const readOneSide = async <T>(
     url: URL,
-    change?: SessionOnHost,
-  ): Promise<HighlightPayload> => {
+    change: SessionOnHost | undefined,
+    read: (side: HighlightSide, knownRevs?: HighlightKnownRevs) => Promise<(T | null)[]>,
+  ): Promise<T> => {
     const path = requireRepoPath(url.searchParams.get("path"));
     const rev = requireString(url.searchParams.get("rev"), "rev");
-    const priority: HighlightPriority =
-      url.searchParams.get("priority") === "background" ? "background" : "foreground";
     if (change) {
       const { session, host } = change;
       await ensureScopeRevs(session, [rev], host.scopeDeps(session));
       rememberSessionShapes(session);
     }
-    let side: HighlightPayload | null | undefined;
+    let side: T | null | undefined;
     try {
-      [side] = await highlightSides.highlight(
-        dir,
-        [{ rev, path }],
-        priority,
-        knownHighlightRevs(change),
-      );
+      [side] = await read({ rev, path }, knownHighlightRevs(change));
     } catch (error) {
       if (error instanceof UnknownHighlightRevError) throw new BadRequest(error.message);
       throw error;
@@ -223,6 +219,24 @@ export const createChangeSymbols = ({
     if (!side) throw new NotFound(`file not found: ${path} at ${rev}`);
     return side;
   };
+
+  const highlightOneSide = (
+    dir: string,
+    url: URL,
+    change?: SessionOnHost,
+  ): Promise<HighlightPayload> => {
+    const priority: HighlightPriority =
+      url.searchParams.get("priority") === "background" ? "background" : "foreground";
+    return readOneSide(url, change, (side, knownRevs) =>
+      highlightSides.highlight(dir, [side], priority, knownRevs),
+    );
+  };
+
+  /** Blocks wait for highlighting, so they are always read in the background. */
+  const blocksOneSide = (dir: string, url: URL, change?: SessionOnHost): Promise<BlocksPayload> =>
+    readOneSide(url, change, (side, knownRevs) =>
+      highlightSides.blocks(dir, [side], "background", knownRevs),
+    );
 
   const highlightBulkSides = async (
     dir: string,
@@ -1027,6 +1041,9 @@ export const createChangeSymbols = ({
     "GET highlight": (entry, url): Promise<HighlightPayload> =>
       highlightOneSide(entry.session.dir, url, entry),
 
+    "GET blocks": (entry, url): Promise<BlocksPayload> =>
+      blocksOneSide(entry.session.dir, url, entry),
+
     // Many sides in one request (the idle prefetch's batch), validated as the
     // GET validates one.
     "POST highlight/bulk": (entry, _url, body): Promise<HighlightBulkPayload> =>
@@ -1101,6 +1118,7 @@ export const createChangeSymbols = ({
     rememberDiffResponses,
     rememberSearchBlobs,
     highlightOneSide,
+    blocksOneSide,
     highlightBulkSides,
     highlightSnippetsRoute,
     buildFileSymbolsPayload,

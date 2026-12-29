@@ -276,6 +276,12 @@
     "local": true
   },
   {
+    "key": "GET blocks",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
     "key": "POST highlight/bulk",
     "needs": [],
     "github": true,

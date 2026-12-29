@@ -75,6 +75,8 @@ import {
   fileBlameKey,
   fileBlamePrefix,
   highlightBulkKey,
+  blocksKey,
+  repoBlocksKey,
   highlightKey,
   highlightPrefix,
   highlightSnippetKey,
@@ -1834,6 +1836,20 @@ describe("matchers table test across all keys.ts exports", () => {
       expectedScope: null,
     },
     {
+      name: "blocksKey",
+      key: blocksKey(pr, "b", "r", "p"),
+      expectedArea: "blocks",
+      expectedPr: "L42",
+      expectedScope: null,
+    },
+    {
+      name: "repoBlocksKey",
+      key: repoBlocksKey(GLOBAL_READ_SCOPE, "o/r", "b", "r", "p"),
+      expectedArea: "blocks",
+      expectedPr: null,
+      expectedScope: null,
+    },
+    {
       name: "commentAnchorKey",
       key: commentAnchorKey(
         pr,
@@ -3030,6 +3046,11 @@ describe("every decoder round-trips every accessor output", () => {
       name: "highlightKey",
       key: highlightKey(pr, "b", "r", "p"),
       expected: { family: "highlight", prKey: "L42", scope: null, snapshotId: null },
+    },
+    {
+      name: "blocksKey",
+      key: blocksKey(pr, "b", "r", "p"),
+      expected: { family: "blocks", prKey: "L42", scope: null, snapshotId: null },
     },
 
     // Disabled

@@ -92,6 +92,9 @@
   "GET highlight": {
     "quiet": true
   },
+  "GET blocks": {
+    "quiet": true
+  },
   "POST highlight/bulk": {
     "quiet": true
   },

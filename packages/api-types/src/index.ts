@@ -6504,6 +6504,7 @@ export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
   "GET history",
   "GET blob",
   "GET highlight",
+  "GET blocks",
   "POST highlight/bulk",
   "GET symbols",
   "GET commit",

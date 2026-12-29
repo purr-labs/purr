@@ -509,6 +509,7 @@ export const CHANGE_ROUTES = {
   "GET linemap": {},
   "GET lines": { quiet: true },
   "GET highlight": { quiet: true },
+  "GET blocks": { quiet: true },
   "POST highlight/bulk": { quiet: true },
   "POST highlight/snippets": {},
   "GET symbols": {},

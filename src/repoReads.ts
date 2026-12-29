@@ -130,6 +130,10 @@ export const createRepoReads = ({
       return sendJson(res, 200, await repoRead.highlightOneSide(dir, url));
     }
 
+    if (tail === "blocks") {
+      return sendJson(res, 200, await repoRead.blocksOneSide(dir, url));
+    }
+
     if (tail === "definition") {
       const payload = await repoRead.repoDefinitionRoute(dir, url, requestSignal(res));
       if (res.headersSent || res.writableEnded) return;

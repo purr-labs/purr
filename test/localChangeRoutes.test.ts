@@ -1336,6 +1336,11 @@ const changeRouteRequests = (
     check: (body) => assert.ok(body),
   },
   {
+    route: "GET blocks",
+    tail: `/blocks?path=a.ts&rev=${head}`,
+    check: (body) => assert.ok(body),
+  },
+  {
     route: "POST highlight/bulk",
     tail: "/highlight/bulk",
     init: sent("POST", { sides: [{ rev: head, path: "a.ts" }] }),

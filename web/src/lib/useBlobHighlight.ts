@@ -74,26 +74,43 @@ export const lineHtml = (
 
 type BlobHighlightQuery = ReturnType<typeof highlightQuery> | ReturnType<typeof repoHighlightQuery>;
 
-/** Which query answers a side's highlighting where the caller is: the PR's route, or `repo`'s. */
-const useHighlightRoute = (): ((
-  side: HighlightSide,
-  repo?: HighlightRepoRef | null,
-  priority?: HighlightRequestPriority,
-) => BlobHighlightQuery | null) => {
+/**
+ * Which route answers for a side where the caller is: the open PR's own when `repo` is its repo
+ * (and no commit tab is in front of it), else `repo`'s at the reading scope. Null when neither can.
+ */
+export const useSideRoute = () => {
   const scope = useCodeReadScope();
   const pr = useUi((state) => state.pr);
   const activeCommit = useUi((state) => state.activeCommit);
   const inCommitTab = activeCommit !== null;
   return useCallback(
-    (side, repo, priority) => {
+    (side: HighlightSide, repo?: HighlightRepoRef | null) => {
       if (side.rev === "" || side.path === "") return null;
-      if (!inCommitTab && pr !== null && (!repo || isPrRepo(pr, repo.repoPath))) {
-        return highlightQuery(pr, side.blob, side.rev, side.path, priority);
-      }
+      if (!inCommitTab && pr !== null && (!repo || isPrRepo(pr, repo.repoPath))) return { pr };
       if (!repo || repo.repoPath === "") return null;
-      return repoHighlightQuery(scope, repo.repoPath, side.blob, side.rev, side.path, priority);
+      return { pr: null, scope, repoPath: repo.repoPath };
     },
     [inCommitTab, pr?.locator, scope],
+  );
+};
+
+/** Which query answers a side's highlighting where the caller is. */
+const useHighlightRoute = (): ((
+  side: HighlightSide,
+  repo?: HighlightRepoRef | null,
+  priority?: HighlightRequestPriority,
+) => BlobHighlightQuery | null) => {
+  const routeOf = useSideRoute();
+  return useCallback(
+    (side, repo, priority) => {
+      const route = routeOf(side, repo);
+      if (!route) return null;
+      const { blob, rev, path } = side;
+      return route.pr
+        ? highlightQuery(route.pr, blob, rev, path, priority)
+        : repoHighlightQuery(route.scope, route.repoPath, blob, rev, path, priority);
+    },
+    [routeOf],
   );
 };
 
@@ -117,6 +134,24 @@ export const usePreloadBlobHighlight = (): ((
   );
 };
 
+/**
+ * `value`, a render late when it arrives for the same `targetKey`. The query store notifies
+ * synchronously, and the swap re-renders every mounted row of the file (and re-parses each changed
+ * cell's HTML). Mid-scroll, that blocking render landed in the frame of the chunk mount that
+ * fetched it. Deferred, the rows re-render in a transition instead: in interruptible slices, after
+ * the render that received the data. A mount with the data already cached still gets it on its
+ * first render.
+ *
+ * Only the arrival for the SAME target is deferred: a different target (another file, another
+ * scope or revision) takes its own value at once, because a deferred one would hand the new rows
+ * the previous target's.
+ */
+export const useDeferredArrival = <T>(targetKey: string, value: T): T => {
+  const current = useMemo(() => ({ targetKey, value }), [targetKey, value]);
+  const deferred = useDeferredValue(current);
+  return deferred.targetKey === targetKey ? deferred.value : value;
+};
+
 export const useBlobHighlight = (
   side: HighlightSide | null,
   repo?: HighlightRepoRef | null,
@@ -138,17 +173,6 @@ export const useBlobHighlight = (
   );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const query = useQuery(options as UseQueryOptions<HighlightPayload | null>);
-  // Deferred: the query store notifies synchronously, and the swap re-renders
-  // every mounted row of the file (and re-parses each changed cell's HTML).
-  // Mid-scroll, that blocking render landed in the frame of the chunk mount
-  // that fetched it. Deferred, the rows re-render in a transition instead: in
-  // interruptible slices, after the render that received the data. A mount
-  // with the highlighting already cached still gets it on its first render.
-  //
-  // Only the arrival for the SAME target is deferred: a different target
-  // (another file, another scope or revision) takes its own lines at once,
-  // because a deferred value would hand the new rows the previous target's
-  // markup.
   const targetKey = side ? `${side.blob}\0${side.rev}\0${side.path}` : "";
   const data = query.data;
   // A payload for another blob (the rev moved on before the diff did) is not
@@ -161,9 +185,7 @@ export const useBlobHighlight = (
     typeof data?.blob === "string" &&
     (side.blob === "" || data.blob === side.blob);
   const lines = matchesBlob ? (data?.lines ?? NONE) : NONE;
-  const current = useMemo(() => ({ targetKey, lines }), [targetKey, lines]);
-  const deferred = useDeferredValue(current);
-  return deferred.targetKey === targetKey ? deferred.lines : lines;
+  return useDeferredArrival(targetKey, lines);
 };
 
 export interface UseFileHighlightOptions {

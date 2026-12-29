@@ -169,6 +169,7 @@ export type KeyArea =
   | "storage"
   | "usage"
   | "highlight"
+  | "blocks"
   | "symbols"
   | "comment-anchor"
   | "raw"
@@ -237,6 +238,7 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   storage: "storage",
   usage: "usage",
   highlight: "highlight",
+  blocks: "blocks",
   symbols: "symbols",
   "comment-anchor": "comment-anchor",
   raw: "raw",
@@ -314,9 +316,10 @@ export const keyPr = (queryKey: readonly unknown[]): string | null => {
   if (first === "pr") {
     candidate = queryKey[1];
   } else if (first === "global") {
-    // `["global", "highlight", <locator>, …]`; `"snippet"` and `"none"` are the two fixed
-    // segments that stand where a locator would.
-    if (keyArea(queryKey) === "highlight" && queryKey[2] !== "snippet") {
+    // `["global", "highlight" | "blocks", <locator>, …]`; `"snippet"` and `"none"` are the two
+    // fixed segments that stand where a locator would.
+    const area = keyArea(queryKey);
+    if ((area === "highlight" && queryKey[2] !== "snippet") || area === "blocks") {
       candidate = queryKey[2];
     } else {
       return null;
@@ -1873,6 +1876,15 @@ export const highlightBulkKey = (
     accountSegment(host === null ? null : defaultRevisionOf(host)),
   ] as const;
 };
+export const blocksKey = (pr: PrLocated | string, blob: string, rev: string, path: string) =>
+  ["global", "blocks", prKey(pr), blob, rev, path] as const;
+export const repoBlocksKey = (
+  scope: ReadScope,
+  repoPath: string,
+  blob: string,
+  rev: string,
+  path: string,
+) => [...scopedRepoPrefix(scope, repoPath), "blocks", blob, rev, path] as const;
 export const repoHighlightKey = (
   scope: ReadScope,
   repoPath: string,
@@ -2010,6 +2022,7 @@ export const lineBeforeDisabledKey = () => ["pr", "none", "lineBefore"] as const
 export const nextCommitDisabledKey = () => ["pr", "none", "nextCommit"] as const;
 export const commentAnchorDisabledKey = () => ["pr", "none", "comment-anchor"] as const;
 export const highlightDisabledKey = () => ["global", "highlight", "none"] as const;
+export const blocksDisabledKey = () => ["global", "blocks", "none"] as const;
 export const symbolsDisabledKey = (
   snapshotId = "none",
   scope = "head",
