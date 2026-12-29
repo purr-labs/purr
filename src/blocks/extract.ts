@@ -2,13 +2,14 @@ import type { Node, QueryMatch } from "web-tree-sitter";
 
 import type { BlockKind, BlockMark, CodeBlock } from "@purr/api-types";
 import type { GrammarId } from "../highlight/policy.ts";
+import { isDamaged, parseDamage } from "./parseErrors.ts";
 
 /** Bumped whenever the blocks of some file can differ. Guarded by `test/blocksVersion.test.ts`. */
 export const BLOCKS_VERSION = "v1";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "a4a52a7eb486f2dc8aaa48375d461eb46ffa154098a13d045a5cc5a43a15a944";
+  "8e7854b35da87f34f93925a463ba852f9d8daf4660fe32f984ab28425c386756";
 
 /** A file past either limit has no blocks at all, rather than some of them. */
 export const MAX_BLOCKS = 20_000;
@@ -138,6 +139,11 @@ const branchesFollowed = (
     let branch: string | undefined;
     for (const child of statement.children) {
       if (!child) continue;
+      if (child.isError || child.isMissing) {
+        // What could not be read may have been a branch.
+        branch = undefined;
+        continue;
+      }
       const key = elses.get(child.id);
       if (key !== undefined) {
         if (branch !== undefined) follows.set(key, branch);
@@ -230,15 +236,19 @@ const blockOf = (
 };
 
 /**
- * The blocks a block query matched, outermost first, or null past a limit. The query's captures are
- * `@block.<kind>`, `@body`, `@name`, `@else.in` (the statement an `else` is part of), `@open.tag`,
- * `@close.tag` and `@self.tag`.
+ * The blocks a block query matched, outermost first, or null past a limit or when a parse error puts
+ * the whole file in doubt. A block an error could make wrong is left out, and what it held moves to
+ * the nearest block left around it. The query's captures are `@block.<kind>`, `@body`, `@name`,
+ * `@else.in` (the statement an `else` is part of), `@open.tag`, `@close.tag` and `@self.tag`.
  */
 export const extractBlocks = (
   matches: QueryMatch[],
-  _root: Node,
-  _grammar: GrammarId,
+  root: Node,
+  grammar: GrammarId,
 ): CodeBlock[] | null => {
+  const damage = parseDamage(root, grammar);
+  if (damage.rejected) return null;
+
   const candidates = new Map<string, Candidate>();
   const literalBodies = new Set<number>();
   const statements = new Map<number, Node>();
@@ -296,7 +306,11 @@ export const extractBlocks = (
   const found: Found[] = [];
   for (const [key, candidate] of candidates) {
     const block = blockOf(key, candidate, literalBodies);
-    if (block) found.push(block);
+    if (!block) continue;
+    // An error before the block on its first line may be part of how it opens.
+    const from = Math.min(candidate.node.startIndex, block.from - block.block.start.column);
+    const to = Math.max(candidate.node.endIndex, block.to);
+    if (!isDamaged(damage, from, to)) found.push(block);
   }
   if (found.length > MAX_BLOCKS) return null;
   found.sort((a, b) => a.from - b.from || b.to - a.to);

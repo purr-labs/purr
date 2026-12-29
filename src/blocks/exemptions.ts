@@ -1,0 +1,87 @@
+import type { Node } from "web-tree-sitter";
+
+import type { GrammarId } from "../highlight/policy.ts";
+
+/**
+ * Whether an ERROR node is a known gap in the grammar, in code that is right. It is given its
+ * parent and its place there: a node asked for its neighbours searches the tree for itself. It goes
+ * by the types of nodes, never by their text, which can be made to look like anything.
+ */
+export type Exemption = (error: Node, parent: Node, index: number) => boolean;
+
+const typesOf = (node: Node): string => node.children.map((c) => c.type).join(" ");
+
+/** `import("…")` */
+const isImportCall = (node: Node | undefined): boolean =>
+  node?.type === "call_expression" &&
+  !node.hasError &&
+  typesOf(node) === "import arguments" &&
+  typesOf(node.lastChild!) === "( string )";
+
+/** Whether `node` ends in `<typeof import("…")`, which the grammar reads as a comparison. */
+const endsInTypeofImport = (node: Node | undefined): boolean => {
+  let parent = node;
+  for (let last = parent?.lastChild; last; parent = last, last = last.lastChild) {
+    if (last.type !== "unary_expression" || parent?.type !== "binary_expression") continue;
+    const operator = parent.child(parent.childCount - 2);
+    return (
+      operator?.type === "<" &&
+      typesOf(last) === "typeof call_expression" &&
+      isImportCall(last.lastChild!)
+    );
+  }
+  return false;
+};
+
+const isEmptyParameters = (node: Node | undefined): boolean =>
+  node?.type === "formal_parameters" && typesOf(node) === "( )";
+
+/**
+ * `load<typeof import("…")>()`: the error is the `>()`, or only the `()`, with or without its `;`,
+ * when the statement after it was read as part of the comparison.
+ */
+const typeofImportArgument: Exemption = (error, parent, index) => {
+  const siblings = parent.children;
+  const types = typesOf(error);
+  if (types === "> formal_parameters") {
+    return isEmptyParameters(error.children[1]) && endsInTypeofImport(siblings[index - 1]);
+  }
+  const next = siblings[index + 1];
+  const ended =
+    types === "formal_parameters ;" ||
+    (types === "formal_parameters" &&
+      next !== undefined &&
+      next.startPosition.row > error.endPosition.row);
+  return (
+    ended &&
+    isEmptyParameters(error.children[0]) &&
+    siblings[index - 1]?.type === ">" &&
+    endsInTypeofImport(siblings[index - 2])
+  );
+};
+
+/** `x: import("…").Name[]` or `["key"]`: the error is all of the type before the bracket. */
+const importType: Exemption = (error, parent, index) => {
+  const member = error.children[0];
+  return (
+    parent.type === "type_annotation" &&
+    parent.children[index - 1]?.type === ":" &&
+    parent.children[index + 1]?.type === "tuple_type" &&
+    typesOf(error) === "member_expression" &&
+    typesOf(member!) === "call_expression . property_identifier" &&
+    isImportCall(member!.children[0])
+  );
+};
+
+/** `<p>Salt & pepper</p>`: the error is the `&` and the words after it. */
+const ampersandInText: Exemption = (error, parent, index) =>
+  parent.children[index - 1]?.type === "jsx_text" &&
+  parent.type === "jsx_element" &&
+  error.children.every((c, i) => c.type === (i === 0 ? "&" : "identifier"));
+
+/** Only these errors are left out of the reckoning; any other counts. */
+export const EXEMPTIONS: Partial<Record<GrammarId, readonly Exemption[]>> = {
+  typescript: [importType, typeofImportArgument],
+  tsx: [importType, typeofImportArgument, ampersandInText],
+  javascript: [ampersandInText],
+};

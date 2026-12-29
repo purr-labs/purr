@@ -1,0 +1,196 @@
+// Lends tools from a workshop: who has what, what is late, and what is broken.
+
+type Condition = "good" | "worn" | "broken";
+
+interface Tool {
+  id: string;
+  name: string;
+  condition: Condition;
+  parts: string[];
+}
+
+interface Loan {
+  toolId: string;
+  borrower: string;
+  days: number;
+  returned: boolean;
+}
+
+interface Store {
+  read(key: string): Promise<string | null>;
+  write(key: string, value: string): Promise<void>;
+}
+
+namespace Limits {
+  export const days = 14;
+  export const perPerson = (borrower: string): number => {
+    if (borrower.startsWith("staff:")) {
+      return 10;
+    }
+    return 3;
+  };
+}
+
+const describeCondition = (condition: Condition): string => {
+  switch (condition) {
+    case "good":
+      return "ready to lend";
+    case "worn": {
+      const advice = "check it first";
+      return advice;
+    }
+    default:
+      return "not to be lent";
+  }
+};
+
+export class LendingDesk {
+  private readonly tools = new Map<string, Tool>();
+  private readonly loans: Loan[] = [];
+  private listeners: ((loan: Loan) => void)[] = [];
+
+  constructor(private readonly store: Store) {
+    this.listeners.push((loan) => {
+      if (loan.returned) {
+        console.log(`${loan.toolId} is back`);
+      }
+    });
+  }
+
+  onChange = (listener: (loan: Loan) => void): (() => void) => {
+    this.listeners.push(listener);
+    return () => {
+      this.listeners = this.listeners.filter((other) => {
+        return other !== listener;
+      });
+    };
+  };
+
+  async load(): Promise<number> {
+    let count = 0;
+    const saved = await this.store.read("tools");
+    if (saved !== null) {
+      for (const line of saved.split("\n")) {
+        const [id, name, condition] = line.split("|");
+        if (id && name) {
+          try {
+            const known = parseCondition(condition ?? "");
+            if (known === "broken") {
+              console.warn(`${name} needs repair`);
+            } else if (known === "worn") {
+              console.info(`${name} is worn`);
+            } else {
+              count += 1;
+            }
+            this.tools.set(id, {
+              id,
+              name,
+              condition: known,
+              parts: [],
+            });
+          } catch (error) {
+            while (count > 0) {
+              count -= 1;
+            }
+            throw error;
+          } finally {
+            console.debug("read a line");
+          }
+        }
+      }
+    }
+    return count;
+  }
+
+  lend(toolId: string, borrower: string): Loan | null {
+    const tool = this.tools.get(toolId);
+    if (!tool) {
+      return null;
+    }
+    const open = this.loans.filter((loan) => {
+      return loan.borrower === borrower && !loan.returned;
+    });
+    if (open.length >= Limits.perPerson(borrower)) {
+      return null;
+    } else if (tool.condition === "broken") {
+      return null;
+    }
+    const loan = {
+      toolId,
+      borrower,
+      days: 0,
+      returned: false,
+    };
+    this.loans.push(loan);
+    this.listeners.forEach((listener) => {
+      listener(loan);
+    });
+    return loan;
+  }
+
+  report(): string[] {
+    const lines: string[] = [];
+    for (let i = 0; i < this.loans.length; i++) {
+      const loan = this.loans[i];
+      if (!loan) {
+        continue;
+      }
+      switch (loan.returned) {
+        case true:
+          if (loan.days > Limits.days) {
+            lines.push(`${loan.toolId}: came back late`);
+          } else {
+            lines.push(`${loan.toolId}: came back`);
+          }
+          break;
+        case false:
+          do {
+            lines.push(`${loan.toolId}: out for ${loan.days} days`);
+            loan.days += 1;
+          } while (loan.days < 1);
+          break;
+      }
+    }
+    return lines;
+  }
+
+  async save(): Promise<void> {
+    const rows = [...this.tools.values()].map((tool) =>
+      [
+        tool.id,
+        tool.name,
+        describeCondition(tool.condition),
+      ].join("|"),
+    );
+    await this.store.write("tools", rows.join("\n"));
+  }
+}
+
+function parseCondition(text: string): Condition {
+  const known: Record<string, Condition> = {
+    good: "good",
+    worn: "worn",
+    broken: "broken",
+  };
+  const found = known[text];
+  if (found === undefined) {
+    throw new Error(`no such condition: ${text}`);
+  }
+  return found;
+}
+
+export const memoryStore = (): Store => {
+  const values = new Map<string, string>();
+  return {
+    read: async (key) => {
+      return values.get(key) ?? null;
+    },
+    async write(key, value) {
+      if (value === "") {
+        values.delete(key);
+      } else {
+        values.set(key, value);
+      }
+    },
+  };
+};

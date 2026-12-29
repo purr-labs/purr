@@ -1,0 +1,179 @@
+"""Reads recipes written as plain text, one step to a line."""
+
+import re
+from dataclasses import dataclass, field
+
+UNITS = {
+    "g": 1,
+    "kg": 1000,
+    "spoon": 15,
+}
+
+AMOUNT = re.compile(r"(\d+)\s*(g|kg|spoon)\b")
+
+
+class RecipeError(Exception):
+    def __init__(self, line, reason):
+        super().__init__(reason)
+        self.line = line
+
+
+@dataclass
+class Step:
+    text: str
+    minutes: int = 0
+    amounts: list = field(default_factory=list)
+
+    def is_slow(self):
+        if self.minutes > 30:
+            return True
+        return False
+
+
+class Recipe:
+    def __init__(self, title):
+        self.title = title
+        self.steps = []
+        self.notes = {}
+
+    @property
+    def minutes(self):
+        total = 0
+        for step in self.steps:
+            total += step.minutes
+        return total
+
+    def add(self, step):
+        if not step.text:
+            raise ValueError("an empty step")
+        elif step.minutes < 0:
+            raise ValueError("a step into the past")
+        else:
+            self.steps.append(step)
+        return self
+
+    def shopping(self):
+        needed = {}
+        for step in self.steps:
+            for amount, unit, name in step.amounts:
+                if unit in UNITS:
+                    grams = amount * UNITS[unit]
+                    if name in needed:
+                        needed[name] += grams
+                    else:
+                        needed[name] = grams
+                else:
+                    needed.setdefault(name, 0)
+        return needed
+
+
+class Reader:
+    def __init__(self, lines, strict=False):
+        self.lines = lines
+        self.strict = strict
+        self.at = 0
+
+    def __iter__(self):
+        while self.at < len(self.lines):
+            line = self.lines[self.at]
+            self.at += 1
+            if line.startswith("#"):
+                continue
+            yield line.rstrip()
+
+    def read(self):
+        recipe = None
+        for line in self:
+            if recipe is None:
+                if line:
+                    recipe = Recipe(line)
+                continue
+            try:
+                step = self.read_step(line)
+            except RecipeError as error:
+                if self.strict:
+                    raise
+                recipe.notes[error.line] = str(error)
+            except ValueError:
+                recipe.notes[self.at] = "not a step"
+            else:
+                if step is not None:
+                    recipe.add(step)
+            finally:
+                self.report()
+        return recipe
+
+    def read_step(self, line):
+        kind, _, rest = line.partition(" ")
+        match kind:
+            case "-":
+                minutes = 0
+                for word in rest.split():
+                    if word.endswith("min"):
+                        try:
+                            minutes += int(word[:-3])
+                        except ValueError:
+                            raise RecipeError(self.at, "how long?")
+                return Step(
+                    rest,
+                    minutes,
+                    read_amounts(rest),
+                )
+            case "note":
+                return None
+            case _:
+                if rest:
+                    raise RecipeError(self.at, "unknown step")
+                return None
+
+    def report(self):
+        def plural(count):
+            if count == 1:
+                return "line"
+            return "lines"
+
+        print(self.at, plural(self.at))
+
+
+def read_amounts(text):
+    found = []
+    for match in AMOUNT.finditer(text):
+        amount, unit = match.groups()
+        after = text[match.end():].split()
+        if after:
+            found.append((int(amount), unit, after[0]))
+        else:
+            break
+    return found
+
+
+def longest(recipes):
+    slow = [
+        recipe
+        for recipe in recipes
+        if recipe.minutes > 60
+    ]
+    slow.sort(
+        key=lambda recipe: (
+            recipe.minutes,
+            recipe.title,
+        )
+    )
+    for recipe in slow:
+        if recipe.title:
+            return recipe
+    else:
+        return None
+
+
+def main(paths):
+    recipes = []
+    for path in paths:
+        with open(path) as file:
+            reader = Reader(file.readlines())
+            recipe = reader.read()
+            if recipe:
+                recipes.append(recipe)
+    best = longest(recipes)
+    if best:
+        print(best.title)

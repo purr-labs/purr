@@ -1,0 +1,182 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+
+interface Dish {
+  id: string;
+  name: string;
+  price: number;
+  tags: string[];
+  soldOut?: boolean;
+}
+
+interface Section {
+  title: string;
+  dishes: Dish[];
+}
+
+interface MenuProps {
+  sections: Section[];
+  onOrder: (dish: Dish, count: number) => void;
+  footer?: ReactNode;
+}
+
+const formatPrice = (price: number): string => {
+  if (price === 0) {
+    return "free";
+  }
+  return `${(price / 100).toFixed(2)} €`;
+};
+
+const matches = (dish: Dish, words: string[]): boolean =>
+  words.every((word) => {
+    for (const tag of dish.tags) {
+      if (tag.includes(word)) {
+        return true;
+      }
+    }
+    return dish.name.toLowerCase().includes(word);
+  });
+
+function Counter({ value, onChange }: { value: number; onChange: (value: number) => void }) {
+  return (
+    <span className="counter">
+      <button
+        type="button"
+        disabled={value === 0}
+        onClick={() => {
+          if (value > 0) {
+            onChange(value - 1);
+          }
+        }}
+      >
+        less
+      </button>
+      <output>{value}</output>
+      <button type="button" onClick={() => onChange(value + 1)}>
+        more
+      </button>
+    </span>
+  );
+}
+
+function DishRow({ dish, onOrder }: { dish: Dish; onOrder: MenuProps["onOrder"] }) {
+  const [count, setCount] = useState(0);
+  const [note, setNote] = useState("");
+
+  useEffect(() => {
+    if (dish.soldOut) {
+      setCount(0);
+    } else {
+      setNote("");
+    }
+    return () => {
+      setNote("gone");
+    };
+  }, [dish]);
+
+  return (
+    <li className={dish.soldOut ? "sold-out" : undefined}>
+      <h3>{dish.name}</h3>
+      <p>
+        {formatPrice(dish.price)}
+        {note !== "" && (
+          <em>
+            {note}
+          </em>
+        )}
+      </p>
+      {dish.soldOut ? (
+        <p>
+          Come back tomorrow
+        </p>
+      ) : (
+        <div>
+          <Counter
+            value={count}
+            onChange={(next) => {
+              setCount(next);
+            }}
+          />
+          <button
+            type="submit"
+            onClick={() => {
+              switch (count) {
+                case 0:
+                  setNote("how many?");
+                  break;
+                default:
+                  onOrder(dish, count);
+              }
+            }}
+          >
+            Order
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+export function Menu({ sections, onOrder, footer }: MenuProps) {
+  const [search, setSearch] = useState("");
+  const words = useMemo(() => {
+    return search
+      .toLowerCase()
+      .split(" ")
+      .filter((word) => word !== "");
+  }, [search]);
+
+  const shown = sections
+    .map((section) => {
+      const dishes = section.dishes.filter((dish) => matches(dish, words));
+      return {
+        ...section,
+        dishes,
+      };
+    })
+    .filter((section) => section.dishes.length > 0);
+
+  if (sections.length === 0) {
+    return (
+      <p>
+        The kitchen is closed.
+      </p>
+    );
+  }
+
+  return (
+    <main>
+      <header>
+        <input
+          type="search"
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value);
+          }}
+        />
+      </header>
+      {shown.map((section) => (
+        <section key={section.title}>
+          <h2>{section.title}</h2>
+          <ul>
+            {section.dishes.map((dish) => {
+              if (dish.price < 0) {
+                return null;
+              }
+              return (
+                <DishRow key={dish.id} dish={dish} onOrder={onOrder} />
+              );
+            })}
+          </ul>
+        </section>
+      ))}
+      {footer ? (
+        <>
+          <hr />
+          <footer>
+            {footer}
+          </footer>
+        </>
+      ) : null}
+    </main>
+  );
+}
