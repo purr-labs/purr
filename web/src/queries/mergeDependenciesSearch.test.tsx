@@ -179,7 +179,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       {
         name: "aiPlacesQuery",
         route: "POST ai/places",
-        def: aiPlacesQuery({ ref: fixtureRef, incarnation: null }, "snap-1", {
+        def: aiPlacesQuery({ ref: fixtureRef, incarnation: null }, "snap-1", "r1", {
           places: [],
           how: "exact",
         }),

@@ -2315,3 +2315,18 @@ describe("held images in the rendered diff", () => {
     expect(line.unifiedHtml).toContain(marker(A));
   });
 });
+
+it("a range over removed and added rendered lines says where both end", () => {
+  const base = "- old item 1\n- old item 2\n- old item 3\n";
+  const head = "- new item 1\n- new item 2\n- new item 3\n";
+  const file = makeDiffFile(base, head);
+  const model = buildMarkdownDiff({ file, baseText: base, headText: head });
+  expect(resolveRenderedCommentTarget(model, file, "RIGHT", 1, 3)).toEqual({
+    side: "RIGHT",
+    line: 3,
+    startLine: 1,
+    startSide: "LEFT",
+    rightStartLine: 1,
+    leftEndLine: 3,
+  });
+});

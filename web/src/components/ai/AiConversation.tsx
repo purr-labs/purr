@@ -1,18 +1,24 @@
 // An AI conversation as one scrolling column and a box to go on with, whatever the feature: what
 // it is about and where it shows are the feature's (`AskPanel.tsx`).
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { sva } from "styled-system/css";
-import { MAX_AI_QUESTION_CHARS, type AiConversation, type AiTurn } from "@purr/api-types";
+import { useEffect, useRef, type ReactNode, type Ref } from "react";
+import { css, sva } from "styled-system/css";
+import type { AiConversation, AiTurn } from "@purr/api-types";
 
-import { Button, Notice, Text } from "@/ui";
-import { viewStateOf } from "../../lib/aiPlaces.ts";
-import { useSession } from "../../queries.ts";
-import { aiErrorText, useAiTurnRuns, useReplyToAi, type AiOwner } from "../../queries/ai.ts";
-import { ButtonProgress } from "../Spinner.tsx";
+import { Button, Notice } from "@/ui";
+import type { PrTab } from "../../lib/prRef.ts";
+import {
+  aiErrorText,
+  useAiReady,
+  useAiTurnRuns,
+  useAiViewState,
+  useSeenAi,
+  type AiOwner,
+} from "../../queries/ai.ts";
 import { AiTurnView } from "./AiTurn.tsx";
+import { QuestionBox } from "./QuestionBox.tsx";
 
 const conversationRecipe = sva({
-  slots: ["turns", "reply", "input", "send"],
+  slots: ["turns"],
   base: {
     turns: {
       flex: "[1]",
@@ -25,113 +31,82 @@ const conversationRecipe = sva({
       flexDirection: "column",
       gap: "6",
     },
-    reply: {
-      flex: "none",
-      display: "flex",
-      flexDirection: "column",
-      gap: "3",
-      paddingBlock: "4",
-      paddingInline: "5",
-      borderTopWidth: "1px",
-      borderTopStyle: "solid",
-      borderTopColor: "hairline",
-    },
-    input: {
-      width: "full",
-      paddingBlock: "3",
-      paddingInline: "4",
-      borderWidth: "1px",
-      borderStyle: "solid",
-      borderColor: "border",
-      borderRadius: "control",
-      background: "bg",
-      color: "text",
-      font: "[inherit]",
-      fontSize: "body",
-      resize: "vertical",
-    },
-    send: {
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "flex-end",
-      gap: "3",
-    },
   },
 });
 
 const classes = conversationRecipe();
 
-const ReplyBox = ({
+const noticeClass = css({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  gap: "3",
+  overflowWrap: "anywhere",
+});
+
+/** Why it does not simply go on, and what can be done instead. */
+const Stands = ({ why, children }: { why: string; children: ReactNode }): ReactNode => (
+  <Notice>
+    <div className={noticeClass}>
+      <span role="status">{why}</span>
+      {children}
+    </div>
+  </Notice>
+);
+
+/** The box to go on with, which waits for `last` to end. */
+const FollowUp = ({
   owner,
-  conversation,
+  pr,
+  conversation: { id, scope },
+  isCurrent,
   last,
+  boxRef,
 }: {
   owner: AiOwner;
-  conversation: string;
-  /** The turn a reply comes after. */
+  pr: PrTab;
+  conversation: AiConversation;
+  isCurrent: boolean;
   last: AiTurn;
-}): ReactNode => {
-  const running = useAiTurnRuns(owner, conversation, last);
-  const [text, setText] = useState("");
-  const reply = useReplyToAi(owner, conversation);
-  // Asked again with the same id while it is the same question: it may have got there.
-  const asked = useRef({ text: "", start: "" });
-  const question = text.trim();
-  const canSend = question !== "" && !running && !reply.isPending;
-  const ask = (): void => {
-    if (!canSend) return;
-    if (asked.current.text !== question) {
-      asked.current = { text: question, start: crypto.randomUUID() };
-    }
-    reply.mutate(asked.current, {
-      onSuccess: () => {
-        asked.current = { text: "", start: "" };
-        setText("");
-      },
-    });
-  };
-  const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-    event.preventDefault();
-    ask();
-  };
-  return (
-    <div className={classes.reply}>
-      {reply.error && (
-        <Text as="div" size="caption" tone="danger" role="alert">
-          {aiErrorText(reply.error)}
-        </Text>
-      )}
-      <textarea
-        className={classes.input}
-        aria-label="Ask a follow-up question"
-        placeholder="Ask a follow-up question"
-        rows={2}
-        maxLength={MAX_AI_QUESTION_CHARS}
-        value={text}
-        readOnly={reply.isPending}
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={onKeyDown}
-      />
-      <div className={classes.send}>
-        <Button variant="primary" size="sm" disabled={!canSend} onClick={ask}>
-          <ButtonProgress busy={reply.isPending} idleLabel="Ask" busyLabel="Asking…" />
-        </Button>
-      </div>
-    </div>
-  );
-};
+  boxRef: Ref<HTMLTextAreaElement> | undefined;
+}): ReactNode => (
+  <QuestionBox
+    owner={owner}
+    pr={pr}
+    conversation={id}
+    scope={scope}
+    isCurrent={isCurrent}
+    isBusy={useAiTurnRuns(owner, id, last)}
+    inputRef={boxRef}
+  />
+);
 
 export const AiConversationView = ({
   owner,
+  pr,
   conversation,
+  again,
+  hint,
+  boxRef,
 }: {
   owner: AiOwner;
+  pr: PrTab;
   conversation: AiConversation;
+  /** How to ask the same once more, for one that is over or about an earlier version. */
+  again: (isOlder: boolean) => ReactNode;
+  /** Said under the last answer. */
+  hint?: ReactNode;
+  boxRef?: Ref<HTMLTextAreaElement>;
 }): ReactNode => {
-  const session = useSession().data;
-  const { turns, over } = conversation;
+  const isReady = useAiReady();
+  const { id, turns, over, isNew, canGoOn } = conversation;
+  const { state, error, lookAgain } = useAiViewState(owner, conversation);
   const last = turns.at(-1);
+  const { mutate: see } = useSeenAi(owner);
+  const unseen = isNew ? last?.id : undefined;
+  useEffect(() => {
+    if (unseen !== undefined) see({ conversation: id, turn: unseen });
+  }, [see, id, unseen]);
   // A question just asked is brought to the top; coming back to a conversation moves nothing.
   const seen = useRef(last?.id);
   const lastTurn = useRef<HTMLDivElement>(null);
@@ -142,22 +117,43 @@ export const AiConversationView = ({
   }, [last]);
   return (
     <>
-      {session && viewStateOf(session, conversation) === "older" && (
-        <Notice role="status">
-          This is about an earlier version of the change. Select the lines again to ask about the
-          current one.
-        </Notice>
+      {state === "older" && (
+        <Stands why="This is about an earlier version of the change.">
+          {over === null && isReady && again(true)}
+        </Stands>
+      )}
+      {error !== null && (
+        <Stands
+          why={`Couldn’t check whether this is about the current version. ${aiErrorText(error)}`}
+        >
+          <Button size="sm" onClick={lookAgain}>
+            Try again
+          </Button>
+        </Stands>
       )}
       <div className={classes.turns} data-ai-turns="">
         {turns.map((turn) => (
           <div key={turn.id} ref={turn === last ? lastTurn : undefined}>
-            <AiTurnView owner={owner} conversation={conversation} turn={turn} />
+            <AiTurnView
+              owner={owner}
+              conversation={conversation}
+              turn={turn}
+              canGoOn={turn === last && canGoOn && isReady}
+            />
           </div>
         ))}
+        {hint}
       </div>
-      {over !== null && <Notice role="status">{over}</Notice>}
-      {over === null && last !== undefined && (
-        <ReplyBox owner={owner} conversation={conversation.id} last={last} />
+      {over !== null && <Stands why={over}>{isReady && again(state === "older")}</Stands>}
+      {over === null && isReady && last !== undefined && (
+        <FollowUp
+          owner={owner}
+          pr={pr}
+          conversation={conversation}
+          isCurrent={state === "same"}
+          last={last}
+          boxRef={boxRef}
+        />
       )}
     </>
   );

@@ -12,7 +12,7 @@ import {
   createAiConversations,
   type AiConversations,
   type ConversationOwner,
-  type ReplyRequest,
+  type FollowUpRequest,
   type StartRequest,
 } from "../../src/ai/conversations.ts";
 import type { Feature, FeatureContext } from "../../src/ai/features/feature.ts";
@@ -122,6 +122,7 @@ export const world = (
     saved?: (files: SavedConversations) => SavedConversations;
     whyNot?: (provider: string) => string | null;
     now?: () => number;
+    isShown?: (change: string) => boolean;
   } = {},
 ) => {
   closing(t);
@@ -141,6 +142,7 @@ export const world = (
     provider: async ({ provider }) => asked[provider]?.provider ?? null,
     whyNot: options.whyNot ?? (() => null),
     saved: options.saved?.(files) ?? files,
+    isShown: options.isShown ?? (() => true),
     ...(options.ceilings ? { ceilings: options.ceilings } : {}),
     ...(options.now ? { now: options.now } : {}),
   });
@@ -152,7 +154,7 @@ export const world = (
     feature: "line",
     subject: { path: "src/a.ts", line: 2 },
     // Its own: the same question of the same view would join the one being answered.
-    view: { snapshotId: `snapshot-${String(starts)}`, resolution: "resolution", scope: null },
+    view: { snapshotId: "snapshot", resolution: `resolution-${String(starts)}`, scope: null },
     open: async () => repo.dir,
     prepare: async () => ({ repo, title: "Two is 2", description: "", follow }),
     ...changes,
@@ -161,7 +163,7 @@ export const world = (
     main = answerer;
   };
   /** Asks more in a conversation. */
-  const askMore = (conversation: string, changes: Partial<ReplyRequest> = {}) =>
+  const askMore = (conversation: string, changes: Partial<FollowUpRequest> = {}) =>
     conversations.reply(owner, conversation, {
       start: newStart(),
       text: "And?",

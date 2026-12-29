@@ -60,6 +60,7 @@ import {
   CornerUpRight,
   FileCode,
   FileText,
+  ListPlus,
   PenLine,
   SmilePlus,
   Trash2,
@@ -493,6 +494,67 @@ const cardBtnRowClass = css({
   paddingTop: "3",
 });
 
+/*
+ * The buttons of a comment box that asks AI too. Half of a split diff beside two open panels has no
+ * room for them all by their full names, so a narrow box says them shorter, on the same one row.
+ */
+const askingButtonsClass = css({
+  containerType: "inline-size",
+  containerName: "composer-buttons",
+});
+
+// Takes the free room of its row, so the other buttons are at the right end of theirs.
+const askButtonsClass = css({ flex: "[1 0 auto]" });
+
+const githubButtonsClass = css({
+  flexWrap: "wrap",
+  "@container composer-buttons (max-width: 560px)": { gap: "3" },
+});
+
+/** Beside the buttons while there is room, and on a line above them when there is not. */
+const composerActingClass = css({
+  display: "flex",
+  flex: "[1 1 0]",
+  minWidth: "[5rem]",
+  justifyContent: "flex-end",
+  _empty: { display: "none" },
+  "@container composer-buttons (max-width: 640px)": { order: "[-1]", flex: "[1 0 100%]" },
+});
+
+/** What a narrow box leaves out of a button's name; a screen reader still says all of it. */
+const longNameClass = css({
+  "@container composer-buttons (max-width: 560px)": { srOnly: true },
+});
+
+const shortNameClass = css({
+  "@container composer-buttons (max-width: 560px)": {
+    display: "inline-block",
+    _firstLetter: { textTransform: "uppercase" },
+  },
+});
+
+/** The icon for a name a narrow box leaves out: as tall as the name, so the button is too. */
+const narrowIconClass = css({
+  display: "none",
+  height: "[1lh]",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- an icon needs less room at its sides than a name
+  marginInline: "-2",
+  "@container composer-buttons (max-width: 560px)": { display: "inline-flex" },
+});
+
+// Cancel is the last to lose its name: only beside "Review comment" is there no room for it.
+const cancelNameClass = css({
+  "@container composer-buttons (max-width: 390px)": { srOnly: true },
+});
+
+const cancelIconClass = css({
+  display: "none",
+  height: "[1lh]",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- an icon needs less room at its sides than a name
+  marginInline: "-2",
+  "@container composer-buttons (max-width: 390px)": { display: "inline-flex" },
+});
+
 const fileThreadsBlockClass = css({
   paddingBlock: "4",
   paddingInline: "5",
@@ -823,10 +885,17 @@ import { focusEditor } from "../lib/editorFocus.ts";
 import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
 import { useRepoFileBlame } from "../queries/blame.ts";
 import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
-import { askAbout } from "../ask.ts";
+import { addFromComposer, askFromComposer, explain } from "../ask.ts";
 import { useAiReady } from "../queries/ai.ts";
 import type { ReadScope } from "../lib/prRef.ts";
-import { commitContent, revsAt, rowsRead, RowRevsContext } from "../lib/rowRevs.ts";
+import {
+  commitContent,
+  isSameRevs,
+  revsAt,
+  rowsRead,
+  RowRevsContext,
+  type SideRevs,
+} from "../lib/rowRevs.ts";
 import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
@@ -981,7 +1050,7 @@ import {
   replyKey,
   useInflight,
 } from "../lib/inflight.ts";
-import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
+import { inSelection, selectionAnchor, type LineSelection } from "../lib/lineSelection.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { displayPrefsChange, displayPrefsKey, useDisplayPrefs } from "../lib/displayPrefs.ts";
@@ -2856,8 +2925,11 @@ const LineComposer = ({
   const path = target.path;
   const anchorKey = pr ? commentKey(pr, path ?? "", target.side, target.line) : null;
   const posting = useInflight(anchorKey);
-  /** WHICH button is posting — purely for the label, like the review bar's `submitting`. */
-  const [mode, setMode] = useState<CommentMode | null>(null);
+  /** WHICH button is sending — purely for the label, like the review bar's `submitting`. */
+  const [mode, setMode] = useState<CommentMode | "ask" | null>(null);
+  // A draft shown elsewhere has no diff to lead back to, and a commit's own tab no pull request.
+  const isInCommit = useContext(DiffSurfaceContext).kind === "commit";
+  const asksAi = useAiReady() && onDone === undefined && !isInCommit;
   // The diff this composer sits in: its rows are numbered in the SCOPE's
   // blobs, and the comment posts at the PR head's line — or, for content head
   // no longer has, at an earlier PR commit that has it (`resolveCommentAnchor`).
@@ -2911,9 +2983,10 @@ const LineComposer = ({
       scope,
       oldPath: effectiveOldPath,
       ...(anchored.rightStartLine !== undefined ? { rightStartLine: anchored.rightStartLine } : {}),
+      ...(anchored.leftEndLine !== undefined ? { leftEndLine: anchored.leftEndLine } : {}),
       ...(anchored.revs !== undefined ? { revs: anchored.revs } : {}),
     }),
-    [scope, effectiveOldPath, anchored.rightStartLine, anchored.revs],
+    [scope, effectiveOldPath, anchored.rightStartLine, anchored.leftEndLine, anchored.revs],
   );
   const draft = useComposerDraft(draftKey, mention.textareaRef, {
     meta: savedMeta ?? rowMeta,
@@ -2923,6 +2996,31 @@ const LineComposer = ({
   // An in-flight image upload blocks submission too: the body still holds the
   // upload's `![Uploading …]()` placeholder until it settles.
   const busy = posting || attach.uploading;
+  /** A comment button's name, without `lead` where the row has to hold the AI buttons as well. */
+  const commentName = (lead: string, rest: string): ReactNode =>
+    asksAi ? (
+      <span>
+        <span className={longNameClass}>{lead}</span> <span className={shortNameClass}>{rest}</span>
+      </span>
+    ) : (
+      `${lead} ${rest}`
+    );
+  /** What is typed goes to AI, now or once the tab's question is sent; never to GitHub. */
+  const toAi = async (
+    label: "ask" | null,
+    send: (typed: string) => string | null | Promise<string | null>,
+  ): Promise<void> => {
+    if (!writable || (anchorKey !== null && isInflight(anchorKey))) return;
+    const typed = mention.textareaRef.current?.value.trim() ?? "";
+    setMode(label);
+    setFailure(null);
+    draft.submitting(typed);
+    try {
+      setFailure(await send(typed));
+    } finally {
+      setMode(null);
+    }
+  };
   // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
   const writable = useUi(selectDescribedPr) !== null;
   const finishClose = onDone ?? closeComposer;
@@ -2945,7 +3043,7 @@ const LineComposer = ({
       draft.submitting(body);
       const outcome = await addCommentAt(anchorFile, anchored, body, chosen, scope);
       // The action closes the composer it was written in when its own draft was still here.
-      if (!outcome.posted) setFailure(outcome.reason);
+      if (!outcome.posted) setFailure(`${outcome.reason} Your comment is still here as a draft.`);
       else if (outcome.closes) onDone?.();
     } finally {
       setMode(null);
@@ -3033,7 +3131,7 @@ const LineComposer = ({
       </header>
       <SuggestionAnchorProvider value={anchor}>
         <MarkdownEditor
-          placeholder="Leave a comment…"
+          placeholder={asksAi ? "Leave a comment, or ask AI about this…" : "Leave a comment…"}
           autoFocus={!pinVisit || takesFocusOnMount(draftKey, true)}
           readOnly={busy}
           defaultValue={draft.initial}
@@ -3059,44 +3157,79 @@ const LineComposer = ({
       {submitRefusal !== null && <div className={composerNoteClass}>{submitRefusal}</div>}
       {failure !== null && (
         <div className={composerErrorClass} role="alert">
-          {failure} Your comment is still here as a draft.
+          {failure}
         </div>
       )}
-      <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
-        <ActingAs pr={pr} />
-        <Button onClick={cancelComposer} disabled={busy}>
-          Cancel
-        </Button>
-        <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
-          <Button
-            variant={reviewOffered ? "default" : "primary"}
-            onClick={() => void save("single")}
-            disabled={busy || singleRefusal !== null || !writable}
-            aria-busy={busy || undefined}
-          >
-            <ButtonProgress
-              busy={mode === "single"}
-              idleLabel="Add single comment"
-              busyLabel="Posting…"
-            />
-          </Button>
-        </Tooltip>
-        {reviewOffered && (
-          <Tooltip content={shortcutText("editor.submit")}>
+      <HStack
+        gap="4"
+        justify="end"
+        className={cx(wrapRowClass, cardBtnRowClass, asksAi && askingButtonsClass)}
+      >
+        {asksAi && (
+          <HStack gap="2" className={askButtonsClass}>
             <Button
-              variant="primary"
-              onClick={() => void save("review")}
-              disabled={busy || reviewRefusal !== null || !writable}
+              onClick={() => void toAi("ask", (typed) => askFromComposer(anchored, typed, scope))}
+              disabled={busy || !writable}
+              aria-busy={mode === "ask" || undefined}
+            >
+              <ButtonProgress busy={mode === "ask"} idleLabel="Ask AI" busyLabel="Asking…" />
+            </Button>
+            <Tooltip content="Add these lines to a question in the Ask AI tab">
+              <Button
+                variant="ghost"
+                onClick={() => void toAi(null, (typed) => addFromComposer(anchored, typed, scope))}
+                disabled={busy || !writable}
+              >
+                <ListPlus size={16} className={narrowIconClass} aria-hidden="true" />
+                <span className={longNameClass}>Add to question</span>
+              </Button>
+            </Tooltip>
+          </HStack>
+        )}
+        {asksAi && (
+          <span className={composerActingClass}>
+            <ActingAs pr={pr} />
+          </span>
+        )}
+        <HStack gap="4" justify="end" className={githubButtonsClass}>
+          {!asksAi && <ActingAs pr={pr} />}
+          <Button onClick={cancelComposer} disabled={busy}>
+            <X size={16} className={cancelIconClass} aria-hidden="true" />
+            <span className={cancelNameClass}>Cancel</span>
+          </Button>
+          <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
+            <Button
+              variant={reviewOffered ? "default" : "primary"}
+              onClick={() => void save("single")}
+              disabled={busy || singleRefusal !== null || !writable}
               aria-busy={busy || undefined}
             >
               <ButtonProgress
-                busy={mode === "review"}
-                idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
+                busy={mode === "single"}
+                idleLabel={commentName("Add single", "comment")}
                 busyLabel="Posting…"
               />
             </Button>
           </Tooltip>
-        )}
+          {reviewOffered && (
+            <Tooltip content={shortcutText("editor.submit")}>
+              <Button
+                variant="primary"
+                onClick={() => void save("review")}
+                disabled={busy || reviewRefusal !== null || !writable}
+                aria-busy={busy || undefined}
+              >
+                <ButtonProgress
+                  busy={mode === "review"}
+                  idleLabel={
+                    hasPendingReview ? commentName("Add", "review comment") : "Start a review"
+                  }
+                  busyLabel="Posting…"
+                />
+              </Button>
+            </Tooltip>
+          )}
+        </HStack>
       </HStack>
     </div>
   );
@@ -4644,11 +4777,12 @@ const CommentButton = ({
   line: number;
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
+  const label = useAiReady() ? "Comment or ask AI" : "Comment on this line";
   return (
-    <Tooltip content={withShortcut("Comment on this line", "pr.commentLine")}>
+    <Tooltip content={withShortcut(label, "pr.commentLine")}>
       <button
         className="comment-button"
-        aria-label="Comment on this line"
+        aria-label={label}
         onClick={(event) => {
           event.stopPropagation();
           openComposer(side, line, path, panelId);
@@ -5981,7 +6115,7 @@ const HunkHead = ({
                   const lines = changedLinesOf(hunk);
                   if (lines === null) return;
                   const revs = { left: rowRevs.left, right: rowRevs.right };
-                  askAbout({ places: [{ path, ...lines, revs }], from: "hunk" }, null, sliceScope);
+                  explain({ places: [{ path, ...lines, revs }], from: "hunk" }, sliceScope);
                 }}
               >
                 Explain
@@ -12168,7 +12302,18 @@ const buildComposerTarget = (
     }
     return activeSelection ? selectionAnchor(activeSelection) : { side, line };
   };
-  const target: ComposerTarget = { path: path ?? "", ...placed() };
+  /** The versions a selection counts in; null when they are not known, or not what placed it. */
+  const versionsOf = (selection: LineSelection): SideRevs | null => {
+    const { revs = null } = selection;
+    // Rendered rows say which lines are meant, and they are those of the version shown.
+    const isPlaced = model?.commentTarget === undefined || isSameRevs(revs, model.revs);
+    return isPlaced ? revs : null;
+  };
+  const target: ComposerTarget = {
+    path: path ?? "",
+    ...placed(),
+    ...(activeSelection ? { selectedRevs: versionsOf(activeSelection) } : {}),
+  };
   return {
     ...target,
     ...draftKeyOnRow(target, model?.placedDrafts?.(), useUi.getState().drafts),

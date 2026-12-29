@@ -22,6 +22,7 @@
 
 import { create } from "zustand";
 import type {
+  AiAskedPlace,
   BlobOutline,
   CommitRefPayload,
   PrIdentity,
@@ -108,6 +109,7 @@ import {
   type TourProgress,
   type TourStepId,
 } from "./lib/demoTour.ts";
+import { EMPTY_ASK, type AskState } from "./lib/askDrafts.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import type { SideRevs } from "./lib/rowRevs.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
@@ -176,6 +178,8 @@ export interface ComposerTarget {
   startSide?: Side;
   /** Present for a cross-side LEFT -> RIGHT comment: the first selected RIGHT line for RIGHT-only fallback. */
   rightStartLine?: number;
+  /** Present when the LEFT part of such a range has more lines than `startLine`: the last one. */
+  leftEndLine?: number;
   /**
    * The revs of the rows the composer was opened on (`DiffResponse.revs`),
    * recorded when it first renders: its line is numbered in those rows'
@@ -183,6 +187,11 @@ export interface ComposerTarget {
    * renumber it. The comment's anchor is resolved from these.
    */
   revs?: DraftRevs;
+  /**
+   * The versions its lines were selected in, when they were: a push may lie in between. Null when
+   * those are not known, or not one: which lines the reader meant cannot be told then.
+   */
+  selectedRevs?: SideRevs | null;
   /**
    * Optional canonical draft key when resuming a blob-mapped draft in a scope
    * whose mapped coordinates differ from the original authoring anchor.
@@ -193,6 +202,22 @@ export interface ComposerTarget {
    */
   panelId?: string;
 }
+
+/** The lines a comment box is about, as a question to AI names them; null when it cannot. */
+export const placeOfComposer = (target: ComposerTarget): AiAskedPlace | null => {
+  const { path, side, line, startLine = line, startSide = side } = target;
+  if (target.selectedRevs === null) return null;
+  const revs = target.selectedRevs ?? target.revs;
+  const isBoth = startSide === "LEFT" && side === "RIGHT";
+  const first = isBoth ? (target.rightStartLine ?? line) : startLine;
+  const range = { from: Math.min(first, line), to: Math.max(first, line) };
+  return {
+    path: path ?? "",
+    ...(isBoth ? { left: { from: startLine, to: target.leftEndLine ?? startLine } } : {}),
+    ...(side === "LEFT" ? { left: range } : { right: range }),
+    ...(revs ? { revs: { left: revs.left, right: revs.right } } : {}),
+  };
+};
 
 /** Text typed in a note form: its label and its details (a comment has no label). */
 export interface UnfinishedNote {
@@ -558,9 +583,6 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   navCursor: null,
 });
 
-/** A section Settings can be opened at. */
-export type SettingsSection = "ai";
-
 /** The three modal overlays `UiState.activeModal` can name — see its own doc. */
 export type ModalKind = "selector" | "settings" | "help";
 
@@ -753,8 +775,6 @@ export interface UiState extends PrSnapshot {
   selectorCommandMode: boolean;
   /** Transient initial tab for `Help` when opened via `openHelpTab`. */
   helpInitialTab: HelpTab | null;
-  /** The section Settings opens at; null for its top. */
-  settingsSection: SettingsSection | null;
   /** Review navigation's pending reveal, restore pin and restore (see their types). */
   revealRequest: RevealRequest | null;
   restorePin: RestorePin | null;
@@ -818,6 +838,11 @@ export interface UiState extends PrSnapshot {
   searches: SearchTabs;
   /** Bumped by each request to open search, so an open panel takes focus; switching tabs doesn't. */
   searchFocusNonce: number;
+  /**
+   * What each tab asks AI, by locator and then by the account the tab is read as ("" without
+   * one), whose questions another account does not see. Session-only: it goes with the tab.
+   */
+  asks: Readonly<Record<string, Readonly<Record<string, AskState>>>>;
   /** Whether the sessions dropdown is open — transient, global like the PR selector. */
   sessionsMenuOpen: boolean;
   /**
@@ -1289,7 +1314,6 @@ export const useUi = create<UiState>(() => ({
   selectorInitialQuery: "",
   selectorCommandMode: false,
   helpInitialTab: null,
-  settingsSection: null,
   revealRequest: null,
   restorePin: null,
   restoreIntent: null,
@@ -1301,6 +1325,7 @@ export const useUi = create<UiState>(() => ({
   drawerTarget: null,
   notesPanelOpen: false,
   searches: {},
+  asks: {},
   searchFocusNonce: 0,
   find: {},
   occurrence: null,
@@ -1545,7 +1570,6 @@ export const openTab = (
         selectorInitialQuery: "",
         selectorCommandMode: false,
         helpInitialTab: null,
-        settingsSection: null,
         modalOpener: null,
         modalOpenerFallback: null,
         lastReviewRef: mergedPr,
@@ -1601,7 +1625,6 @@ export const openTab = (
       selectorInitialQuery: "",
       selectorCommandMode: false,
       helpInitialTab: null,
-      settingsSection: null,
       modalOpener: null,
       modalOpenerFallback: null,
       find: {},
@@ -1687,11 +1710,13 @@ const closeTabsInternal = (
   const stash = { ...state.stash };
   const identities = { ...state.identities };
   const tabActing = { ...state.tabActing };
+  const asks = { ...state.asks };
   let nextRouteVia: Record<string, readonly string[]> | null = null;
   for (const key of closeKeys) {
     delete stash[key];
     delete identities[key];
     delete tabActing[key];
+    delete asks[key];
     if (key in state.tabRouteVia) {
       nextRouteVia ??= { ...state.tabRouteVia };
       delete nextRouteVia[key];
@@ -1721,6 +1746,7 @@ const closeTabsInternal = (
       tabActing,
       tabRouteVia,
       searches,
+      asks,
       tabGroups: nextTabGroups,
       lastReviewRef,
     };
@@ -1736,6 +1762,7 @@ const closeTabsInternal = (
       tabActing,
       tabRouteVia,
       searches,
+      asks,
       tabGroups: nextTabGroups,
       pr: null,
       lastReviewRef: null,
@@ -1757,6 +1784,7 @@ const closeTabsInternal = (
     tabActing,
     tabRouteVia,
     searches,
+    asks,
     tabGroups: nextTabGroups,
     pr: next,
     lastReviewRef: next,
@@ -3336,6 +3364,27 @@ export const setInspectorTab = (
   });
 };
 
+/** What `account` asks AI in the tab `locator`. */
+export const selectAsk = (state: UiState, locator: string, account: string): AskState =>
+  state.asks[locator]?.[account] ?? EMPTY_ASK;
+
+/** Changes that; nothing for a tab closed meanwhile. */
+export const updateAsk = (
+  locator: string,
+  account: string,
+  change: (state: AskState) => AskState,
+): void => {
+  useUi.setState((state) => {
+    if (state.pr?.locator !== locator && !state.tabs.some((tab) => tab.locator === locator)) {
+      return state;
+    }
+    const before = selectAsk(state, locator, account);
+    const after = change(before);
+    if (after === before) return state;
+    return { asks: { ...state.asks, [locator]: { ...state.asks[locator], [account]: after } } };
+  });
+};
+
 /**
  * Toggles the Inspector open/closed, preserving or restoring its tab.
  */
@@ -3391,7 +3440,6 @@ export const openExclusiveModal = (
     readonly selectorInitialQuery?: string;
     readonly selectorCommandMode?: boolean;
     readonly helpInitialTab?: HelpTab | null;
-    readonly settingsSection?: SettingsSection;
   },
 ): void =>
   useUi.setState((state) => {
@@ -3405,7 +3453,6 @@ export const openExclusiveModal = (
       selectorInitialQuery,
       selectorCommandMode,
       helpInitialTab: which === "help" ? (options?.helpInitialTab ?? null) : null,
-      settingsSection: which === "settings" ? (options?.settingsSection ?? null) : null,
     };
     if (state.activeModal !== null) return modalPatch;
     const opener = document.activeElement;
@@ -3648,7 +3695,6 @@ export const closeActiveModal = (): void =>
       selectorInitialQuery: "",
       selectorCommandMode: false,
       helpInitialTab: null,
-      settingsSection: null,
       modalOpener: null,
       modalOpenerFallback: null,
     };

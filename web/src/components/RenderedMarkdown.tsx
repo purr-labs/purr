@@ -8,7 +8,7 @@ import {
   type ComponentPropsWithoutRef,
   type ReactNode,
 } from "react";
-import { markdownBlock, type MarkdownRendered } from "../markdown.ts";
+import { markdownBlock, type MarkdownFence, type MarkdownRendered } from "../markdown.ts";
 import type { ContentSource } from "@purr/api-types";
 import { useFootnoteBlock } from "../lib/useFootnoteBlock.ts";
 import { goToFileLine, openPrFromText, viewFileAtCommit } from "../actions.ts";
@@ -115,6 +115,8 @@ export const handleMarkdownImageClick = (e: React.MouseEvent<HTMLElement>): void
   }
 };
 
+const NO_FENCES: readonly MarkdownFence[] = [];
+
 /**
  * The rendered-markdown element itself, split out so its
  * `dangerouslySetInnerHTML` object is memoized on `text`: an inline
@@ -134,6 +136,7 @@ export const RenderedMarkdown = ({
   onToggleTask,
   labelVideoLinks = false,
   sourceBlocks = false,
+  unfinished = false,
   codeLinks,
   withCompare,
   ...rest
@@ -150,6 +153,8 @@ export const RenderedMarkdown = ({
   labelVideoLinks?: boolean;
   /** Mark each block with its source lines (`MarkdownBlockOptions`); artifacts only. */
   sourceBlocks?: boolean;
+  /** `text` is still being written: its links lead nowhere yet, and its code has no colours. */
+  unfinished?: boolean;
   /** Where inline code leads, by its text; code with an entry reads and works as a link. */
   codeLinks?: ReadonlyMap<string, () => void> | undefined;
   /**
@@ -172,6 +177,7 @@ export const RenderedMarkdown = ({
         labelVideoLinks,
         recognizeCompare,
         sourceBlocks,
+        unfinished,
       }),
     [
       text,
@@ -182,6 +188,7 @@ export const RenderedMarkdown = ({
       labelVideoLinks,
       recognizeCompare,
       sourceBlocks,
+      unfinished,
     ],
     incarnation,
     source,
@@ -189,7 +196,12 @@ export const RenderedMarkdown = ({
   const { rendered, retryImage, settled } = minted;
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const localRef = useRef<HTMLDivElement | null>(null);
-  const fenceHighlighters = useFenceHighlight(localRef, rendered.fences, html);
+  const fenceHighlighters = useFenceHighlight(
+    localRef,
+    // Each piece of it would be asked for in full.
+    unfinished ? NO_FENCES : rendered.fences,
+    html,
+  );
   const imageNotices = useMarkdownImages(localRef, html, minted);
 
   const setRefs = useCallback(

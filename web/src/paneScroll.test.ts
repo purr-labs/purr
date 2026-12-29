@@ -82,7 +82,10 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     writes: 1,
     scrolls: "an AI conversation's own list, to the question just asked",
   },
-  "components/SettingsAi.tsx": { writes: 1, scrolls: "the Settings sheet, opened at AI" },
+  "components/ai/QuestionList.tsx": {
+    writes: 1,
+    scrolls: "the list of questions asked, back to where it was before one was opened",
+  },
   "components/RabbitHole.tsx": {
     writes: 2,
     scrolls: "the Rabbit Hole explorer's own tree list and code preview scrollers",

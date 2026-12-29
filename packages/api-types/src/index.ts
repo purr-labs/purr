@@ -5753,9 +5753,12 @@ export interface AiAnsweredBy {
 
 export interface AiTurn {
   id: string;
-  /** What the reader asked; null when they only gave a subject, and the feature asks. */
+  /**
+   * What the reader asked; null when they only gave a subject, and the feature asks, or had the
+   * answer before go on.
+   */
   question: string | null;
-  /** What this turn brought to look at; the first one's is the conversation's. */
+  /** What this turn brought to look at, null for nothing; the first one's is the conversation's. */
   subject: unknown;
   answeredBy: AiAnsweredBy;
   state: AiTurnState;
@@ -5777,13 +5780,18 @@ export interface AiConversationSummary extends AiView {
   id: string;
   feature: string;
   subject: unknown;
+  /** The versions it is about, which its places are of unless they name others. */
+  revs: { left: string; right: string };
   /** Who answers: as its last turn has it. */
   answeredBy: AiAnsweredBy;
   /** What it began with; null when the reader only gave lines, and the feature asked. */
   question: string | null;
   /** How its last turn ended; null while that runs. */
   last: AiOutcome | null;
-  /** Whether that ended since the reader last saw it (`POST ai/conversations/:id/seen`). */
+  /**
+   * Whether that ended since the reader last saw it (`POST ai/conversations/:id/seen`); never for
+   * one they stopped.
+   */
   isNew: boolean;
   /** When it was last asked something. */
   usedAt: number;
@@ -5801,13 +5809,18 @@ export interface AiConversationsPayload {
 /** `GET ai/conversations/:id`: the whole conversation at one moment. */
 export interface AiConversation extends Omit<AiConversationSummary, "running"> {
   turns: AiTurn[];
+  /** Whether a limit stopped the last answer, and it can go on (`AiGoOnBody`). */
+  canGoOn: boolean;
+  /** Whether the last answer is a short one, which more can be asked of (`AiMoreBody`). */
+  canAskMore: boolean;
 }
 
 /** `POST ai/conversations?snapshot=`. */
 export interface AiStartBody {
   /**
    * The page's id for this start: repeating it answers the same turn, never a second one, for as
-   * long as the conversation is kept, also across a restart. When it cannot be told whether it is
+   * long as the conversation is kept, also across a restart, and whichever `?snapshot=` shows the
+   * same view by then. When it cannot be told whether it is
    * one of those, the request fails and nothing is asked. Once the conversation is deleted it is
    * refused (`ai-conversation-gone`), for as long as this server remembers it: past its latest 1000
    * such starts, and across a restart, it is a new start. Of the ids that began nothing, since the
@@ -5883,13 +5896,37 @@ export interface AiPlacesPayload {
 /** The longest question a reader may ask. */
 export const MAX_AI_QUESTION_CHARS = 20_000;
 
-/** `POST ai/conversations/:id/turns`. */
-export interface AiReplyBody {
+/** What the Ask feature is asked of lines that come without a question. */
+export const AI_EXPLAIN_LINES = "Explain these lines.";
+
+/** What asks it for more than the short explanation it gives of those. */
+export const AI_MORE_DETAIL = "More detail";
+
+/** `POST ai/conversations/:id/turns`: one more question, or more of the last answer. */
+export type AiReplyBody = AiFollowUpBody | AiGoOnBody | AiMoreBody;
+
+export interface AiFollowUpBody {
   /** As `AiStartBody.start`. */
   start: string;
   text: string;
   /** What else of the change it is about, in the shape of the feature's own subject. */
   subject?: unknown;
+}
+
+/** Has an answer that a limit stopped go on, this time without one on its steps, time or tokens. */
+export interface AiGoOnBody {
+  /** As `AiStartBody.start`. */
+  start: string;
+  /** The turn that was stopped, which is the conversation's last. */
+  goOn: string;
+}
+
+/** Asks for more than a short answer said, in the words its feature has for that. */
+export interface AiMoreBody {
+  /** As `AiStartBody.start`. */
+  start: string;
+  /** The turn with that answer, which is the conversation's last. */
+  moreOn: string;
 }
 
 /** `POST ai/conversations/:id/seen`: the reader saw how `turn` ended. */
@@ -6033,6 +6070,8 @@ export interface AiSettingsPayload {
 export interface AiChosenPayload {
   /** Null when AI is not set up. */
   provider: { id: AiProviderId; name: string } | null;
+  /** Whether any question is saved here, of any change: without either there is nothing to show. */
+  hasSaved: boolean;
 }
 
 /** `PUT /api/ai/settings`: what it leaves out stays. */
@@ -6092,6 +6131,11 @@ export type AiRefusalCode =
   | "ai-view-changed"
   /** No such conversation or turn on this change, any more. */
   | "ai-conversation-gone"
+  /**
+   * Its change, account, answerer or purr itself went while it was prepared, so it began nothing;
+   * what the start id began before, if anything, is still there.
+   */
+  | "ai-interrupted"
   /** It takes no more replies (`AiConversationSummary.over`). */
   | "ai-conversation-over"
   | "ai-version-gone"
@@ -6105,6 +6149,8 @@ export type AiRefusalCode =
   | "ai-busy"
   /** The start id was used for something else. */
   | "ai-start-reused"
+  /** It could not be written down first, so it was not asked: it could be paid for twice. */
+  | "ai-not-saved"
   /** `?after=` is past the turn's last record: read the conversation again. */
   | "ai-unknown-position"
   /** The system's keychain did not let purr read or save a key. */

@@ -130,6 +130,7 @@ export interface DraftMeta {
   readonly scope?: string;
   readonly oldPath?: string | null;
   readonly rightStartLine?: number;
+  readonly leftEndLine?: number;
   readonly revs?: DraftRevs;
   /**
    * Reply and edit drafts only: the user id of the identity the draft belongs
@@ -313,6 +314,9 @@ const asDraftRevs = (value: unknown): DraftRevs | undefined => {
   return { left, right, leftCommit, ...(named ? { leftPath } : {}) };
 };
 
+const asLineNumber = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : undefined;
+
 export const asDraftMetaMap = (
   value: unknown,
   validDrafts?: Readonly<Record<string, string>>,
@@ -325,18 +329,15 @@ export const asDraftMetaMap = (
     const scope = typeof raw.scope === "string" && raw.scope.length > 0 ? raw.scope : undefined;
     const oldPath =
       raw.oldPath === null || typeof raw.oldPath === "string" ? raw.oldPath : undefined;
-    const rightStartLine =
-      typeof raw.rightStartLine === "number" &&
-      Number.isSafeInteger(raw.rightStartLine) &&
-      raw.rightStartLine >= 1
-        ? raw.rightStartLine
-        : undefined;
+    const rightStartLine = asLineNumber(raw.rightStartLine);
+    const leftEndLine = asLineNumber(raw.leftEndLine);
     const revs = asDraftRevs(raw.revs);
     const owner = typeof raw.owner === "string" && raw.owner.length > 0 ? raw.owner : undefined;
     if (
       scope === undefined &&
       oldPath === undefined &&
       rightStartLine === undefined &&
+      leftEndLine === undefined &&
       revs === undefined &&
       owner === undefined
     ) {
@@ -346,6 +347,7 @@ export const asDraftMetaMap = (
       ...(scope !== undefined ? { scope } : {}),
       ...(oldPath !== undefined ? { oldPath } : {}),
       ...(rightStartLine !== undefined ? { rightStartLine } : {}),
+      ...(leftEndLine !== undefined ? { leftEndLine } : {}),
       ...(revs !== undefined ? { revs } : {}),
       ...(owner !== undefined ? { owner } : {}),
     };
@@ -582,6 +584,7 @@ export interface PlacedLineDraft {
   readonly startLine: number | null;
   readonly startSide?: Side;
   readonly rightStartLine?: number;
+  readonly leftEndLine?: number;
   readonly rangeLines: readonly number[];
 }
 
@@ -720,6 +723,7 @@ export const placeLineDrafts = (
         ...(entry.meta?.rightStartLine !== undefined
           ? { rightStartLine: entry.meta.rightStartLine }
           : {}),
+        ...(entry.meta?.leftEndLine !== undefined ? { leftEndLine: entry.meta.leftEndLine } : {}),
         rangeLines,
       };
       const bucket = groups.get(key);
@@ -778,6 +782,9 @@ export const placeLineDrafts = (
       startLine: placedStart ?? null,
       ...(placedStartSide ? { startSide: placedStartSide } : {}),
       ...(placedRightStart !== undefined ? { rightStartLine: placedRightStart } : {}),
+      ...(placedStartSide && entry.meta?.leftEndLine !== undefined
+        ? { leftEndLine: entry.meta.leftEndLine }
+        : {}),
       rangeLines: placed.rangeLines,
     };
     const bucket = groups.get(endKey);

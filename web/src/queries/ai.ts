@@ -4,10 +4,10 @@
 import { createContext, useContext, useMemo } from "react";
 import {
   experimental_streamedQuery,
-  hashKey,
   keepPreviousData,
   useMutation,
   useMutationState,
+  useQueries,
   useQuery,
   useQueryClient,
   type DefaultError,
@@ -19,15 +19,20 @@ import {
 } from "@tanstack/react-query";
 import {
   prApiPath,
+  type AiAskedPlace,
   type AiChosenPayload,
   type AiConversation,
   type AiConversationsPayload,
+  type AiDeletedPayload,
+  type AiFollowed,
   type AiKeyBody,
   type AiOptionsBody,
   type AiOptionsPayload,
   type AiPlacesBody,
   type AiPlacesPayload,
   type AiProviderId,
+  type AiReplyBody,
+  type AiSeenBody,
   type AiSettingsBody,
   type AiSettingsPayload,
   type AiStartBody,
@@ -37,7 +42,9 @@ import {
   type AiTurn,
   type AiTurnRecord,
   type AiVendor,
+  type AiView,
   type PrLocated,
+  type SessionPayload,
 } from "@purr/api-types";
 
 import {
@@ -57,7 +64,10 @@ import {
   withRecord,
   type AiTranscript,
 } from "../lib/aiTranscript.ts";
+import { viewResolutionOf, viewStateOf } from "../lib/aiPlaces.ts";
+import { sentAs } from "../lib/askDrafts.ts";
 import { pageSecret } from "../lib/pageSecret.ts";
+import { HEAD_SCOPE } from "../lib/scope.ts";
 import { queryClient } from "../queryClient.ts";
 import { defineQuery, type QueryDef, type StreamDef } from "./define.ts";
 import {
@@ -67,16 +77,19 @@ import {
   aiOptionsOfKey,
   aiPlacesKey,
   aiProviderKey,
+  aiReplyKey,
   aiSettingsKey,
   aiSettingsWriteKey,
   aiStartKey,
   aiTurnKey,
   aiTurnsOfKey,
+  isAiPlacesKeyOf,
   isAiReadKey,
   isArea,
   keyPr,
   prKey,
 } from "./keys.ts";
+import { useSession } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 
 /* ---------------------------------------------------------------- settings */
@@ -271,9 +284,52 @@ const aiConversationsQuery = (
     queryFn: ({ signal }) => api<AiConversationsPayload>(conversationsPath(owner.ref), { signal }),
   });
 
-/** The change's conversations, the last used last. */
-export const useAiConversations = (owner: AiOwner): UseQueryResult<AiConversationsPayload> =>
-  useQuery(aiConversationsQuery(owner));
+// oxlint-disable-next-line purr/query-definitions -- the observer of no PR: never fetches
+const NO_CONVERSATIONS = {
+  queryKey: aiConversationsKey("none", null),
+  subscribed: false,
+  queryFn: (): Promise<AiConversationsPayload> => Promise.reject(new Error("no PR")),
+};
+
+/**
+ * The conversations of `feature` in `ref`, the last used last, once its binding is known. Not
+ * asked for while there can be none: AI is not set up, and nothing is saved from when it was.
+ */
+export const useAiConversations = (
+  feature: string,
+  ref: PrLocated | null,
+  incarnation: string | null | undefined,
+): UseQueryResult<AiConversationsPayload> => {
+  const chosen = useAiProvider().data;
+  const canBeAny = chosen !== undefined && (chosen.provider !== null || chosen.hasSaved);
+  return useQuery({
+    ...(ref ? aiConversationsQuery({ ref, incarnation: incarnation ?? null }) : NO_CONVERSATIONS),
+    enabled: ref !== null && incarnation !== undefined && canBeAny && pageSecret() !== null,
+    select: ({ conversations }) => ({
+      conversations: conversations.filter((one) => one.feature === feature),
+    }),
+  });
+};
+
+/**
+ * Whether there is anything to do with `feature` in `ref`: ask, or read what was asked before.
+ * Null while that is not known.
+ */
+export const useAiOffered = (
+  feature: string,
+  ref: PrLocated | null,
+  incarnation: string | null | undefined,
+): boolean | null => {
+  const isReady = useAiReady();
+  const chosen = useAiProvider().data;
+  const saved = useAiConversations(feature, ref, incarnation).data?.conversations;
+  if (isReady) return true;
+  if (pageSecret() === null) return false;
+  if (chosen === undefined) return null;
+  if (chosen.provider !== null) return true;
+  if (!chosen.hasSaved) return false;
+  return saved === undefined ? null : saved.length > 0;
+};
 
 const aiConversationQuery = (
   owner: AiOwner,
@@ -321,6 +377,10 @@ export const rereadAiConversations = async (locator?: string): Promise<void> => 
   await queryClient.invalidateQueries(shown);
 };
 
+/** Looks again for the places of `ref` in what its ranges show: one of them became another view. */
+export const rereadAiPlaces = (ref: PrLocated): Promise<void> =>
+  queryClient.invalidateQueries({ predicate: ({ queryKey }) => isAiPlacesKeyOf(ref, queryKey) });
+
 /** A turn's records after `after`, reading the conversation again once it ends or is gone. */
 async function* recordsAfter(
   client: QueryClient,
@@ -341,13 +401,22 @@ async function* recordsAfter(
   }
 }
 
+/** Whether purr has no such conversation: it was deleted, or, asked about a turn, none runs. */
+export const isConversationGone = (error: Error | null): boolean =>
+  error instanceof ApiError && error.code === "ai-conversation-gone";
+
 /** Whether purr itself said no, and so did nothing; any other failure can have come after it did. */
 export const isRefused = (error: Error): boolean =>
   error instanceof ApiError && (error.status < 500 || error.code !== undefined);
 
 /** What to tell the reader of a request that failed: purr's own words, if it answered at all. */
-export const aiErrorText = (error: Error): string =>
-  error instanceof ApiError ? error.message : "The connection to purr was lost.";
+export const aiErrorText = (error: Error): string => {
+  if (isViewChanged(error))
+    return "The pull request was refreshed meanwhile, so nothing was asked.";
+  return error instanceof ApiError || error instanceof NotAskedError
+    ? error.message
+    : "The connection to purr was lost.";
+};
 
 /** How often a turn whose stream was cut is followed again before the reader is asked. */
 const FOLLOW_AGAIN = 5;
@@ -392,7 +461,8 @@ export const useAiTurn = (owner: AiOwner, conversation: string, turn: AiTurn): F
   const transcript = data !== undefined && data.seq > read.seq ? data : read;
   return {
     transcript,
-    error: transcript.outcome === null ? error : null,
+    // A turn that is not there to follow any more is read with its conversation (`recordsAfter`).
+    error: transcript.outcome === null && !isConversationGone(error) ? error : null,
     followAgain: () => void refetch(),
   };
 };
@@ -410,10 +480,11 @@ export const useAiTurnRuns = (owner: AiOwner, conversation: string, turn: AiTurn
   return turn.state !== "ended" && !ended;
 };
 
-/** Lines of any version of the change, looked for in the one shown. */
+/** Lines of any version of the change, looked for in the one shown, `resolution`. */
 export const aiPlacesQuery = (
   { ref, incarnation }: AiOwner,
   snapshotId: string,
+  resolution: string,
   asked: AiPlacesBody,
 ): QueryDef<AiPlacesPayload, DefaultError, ReturnType<typeof aiPlacesKey>> =>
   defineQuery({
@@ -421,7 +492,9 @@ export const aiPlacesQuery = (
     account: "viewer",
     route: "POST ai/places",
     snapshotId,
-    queryKey: aiPlacesKey(ref, incarnation, snapshotId, asked),
+    // What a range shows can move under one snapshot (`rereadAiPlaces`), also while nobody looks.
+    refetchOnMount: true,
+    queryKey: aiPlacesKey(ref, incarnation, snapshotId, resolution, asked),
     queryFn: ({ signal }) =>
       snapshotApi<AiPlacesPayload>(ref, `${prApiPath(ref)}/ai/places`, snapshotId, {
         method: "POST",
@@ -430,23 +503,221 @@ export const aiPlacesQuery = (
       }),
   });
 
+/**
+ * The view `scope` shows, as the server tells it: what this page knows of a range that it has not
+ * loaded. That of the whole change, once the commits of `scope` left it.
+ */
+const aiViewQuery = (
+  owner: AiOwner,
+  snapshotId: string,
+  scope: string | null,
+): ReturnType<typeof aiPlacesQuery> =>
+  aiPlacesQuery(owner, snapshotId, "", {
+    places: [],
+    how: "nearest",
+    orWhole: true,
+    ...(scope === null ? {} : { scope }),
+  });
+
+export type AiViewState = ReturnType<typeof viewStateOf>;
+
+const stateIn = (view: AiView, now: AiPlacesPayload | undefined): AiViewState => {
+  if (now === undefined) return "unknown";
+  return now.view.resolution === view.resolution ? "same" : "older";
+};
+
+export interface AiViewRead {
+  state: AiViewState;
+  /** Why it is unknown, once the server could not tell. */
+  error: Error | null;
+  lookAgain: () => void;
+}
+
+/** `viewStateOf`, asking the server about a range this page has not loaded. */
+export const useAiViewState = (owner: AiOwner, view: AiView | null): AiViewRead => {
+  const session = useSession().data;
+  const snapshotId = session?.snapshotId;
+  const state = session === undefined || view === null ? "unknown" : viewStateOf(session, view);
+  const isAsked = state === "unknown" && view !== null && snapshotId !== undefined;
+  const { data, error, refetch } = useQuery({
+    ...aiViewQuery(owner, snapshotId ?? "", view?.scope ?? null),
+    enabled: isAsked,
+  });
+  return {
+    // What was read before says nothing once it could not be read again.
+    state: isAsked ? stateIn(view, error === null ? data : undefined) : state,
+    error: isAsked ? error : null,
+    lookAgain: () => void refetch(),
+  };
+};
+
+/** The same for a click, from what was read by now. */
+export const aiViewStateNow = (
+  owner: AiOwner,
+  session: SessionPayload,
+  view: AiView,
+): AiViewState => {
+  const state = viewStateOf(session, view);
+  if (state !== "unknown" || session.snapshotId === undefined) return state;
+  const { queryKey } = aiViewQuery(owner, session.snapshotId, view.scope);
+  const read = queryClient.getQueryState(queryKey);
+  const isCurrent = read?.status === "success" && !read.isInvalidated;
+  return stateIn(view, isCurrent ? read.data : undefined);
+};
+
+/** The view `scope` shows now, for a question about it. */
+export const aiViewShown = async (
+  owner: AiOwner,
+  session: SessionPayload | undefined,
+  scope: string,
+): Promise<AiView> => {
+  const snapshotId = session?.snapshotId;
+  if (session === undefined || snapshotId === undefined) {
+    throw new NotAskedError("This pull request is still loading. Try again in a moment.");
+  }
+  const resolution = viewResolutionOf(session, scope);
+  if (resolution !== "") return { snapshotId, resolution, scope };
+  try {
+    // Read anew: a range's view can become another one while the snapshot is the same.
+    const query = { ...aiViewQuery(owner, snapshotId, scope), staleTime: 0 };
+    return (await queryClient.fetchQuery(query)).view;
+  } catch (error) {
+    throw error instanceof Error ? new NotAskedError(aiErrorText(error)) : error;
+  }
+};
+
+/** Where a place of a question is now, as far as that is known. */
+export interface FoundPlace {
+  followed: AiFollowed | undefined;
+  /** What it is found in: the scope it was looked for in, or the whole change without that one. */
+  scope: string;
+  /** Why it is not known. */
+  error: Error | null;
+  lookAgain: () => void;
+}
+
+/**
+ * Where each of `places` is in what `scope` shows now. Each is asked about by itself, so that one
+ * more leaves the others as they are.
+ */
+export const useFollowedPlaces = (
+  owner: AiOwner,
+  places: readonly AiAskedPlace[],
+  { scope, isShown }: { scope: string; isShown: boolean },
+): readonly FoundPlace[] => {
+  const session = useSession().data;
+  const snapshotId = session?.snapshotId;
+  return useQueries({
+    queries: places.map((place) => ({
+      ...aiPlacesQuery(
+        owner,
+        snapshotId ?? "",
+        session === undefined ? "" : viewResolutionOf(session, scope),
+        {
+          places: [place],
+          how: "exact",
+          orWhole: true,
+          ...(scope === HEAD_SCOPE ? {} : { scope }),
+        },
+      ),
+      enabled: isShown && snapshotId !== undefined,
+    })),
+    combine: (found) =>
+      found.map(({ data, error, refetch }) => ({
+        followed: error === null ? data?.places[0] : undefined,
+        scope: data?.view.scope ?? HEAD_SCOPE,
+        error,
+        lookAgain: () => void refetch(),
+      })),
+  });
+};
+
+/**
+ * Where the code `places` were asked about is now, an edited part of it standing for what took its
+ * place, in what `scope` shows or, once its commits left the change, in all of it.
+ */
+export const usePlacesNow = (
+  { ref, incarnation }: AiOwner,
+  places: AiAskedPlace[],
+  scope: string | null,
+): UseQueryResult<AiPlacesPayload> => {
+  const session = useSession().data;
+  const snapshotId = session?.snapshotId;
+  return useQuery({
+    ...aiPlacesQuery(
+      { ref, incarnation },
+      snapshotId ?? "",
+      session === undefined ? "" : viewResolutionOf(session, scope ?? HEAD_SCOPE),
+      { places, how: "nearest", orWhole: true, ...(scope === null ? {} : { scope }) },
+    ),
+    enabled: snapshotId !== undefined,
+  });
+};
+
 /* ------------------------------------------------------------------ writes */
+
+/** What was not even sent, and why, in words for the reader. */
+export class NotAskedError extends Error {}
 
 export interface AiStart {
   owner: AiOwner;
   binding: WriteBinding;
   snapshotId: string;
   body: AiStartBody;
+  /** What it was asked with, which is what shows how it goes. */
+  from: "explain" | "question" | "comment" | "again";
+  /** What was in the box it was asked from (`askedBy`). */
+  draft?: string;
 }
+
+export interface AiReply {
+  owner: AiOwner;
+  binding: WriteBinding;
+  conversation: string;
+  body: AiReplyBody;
+  /** As `AiStart.draft`; an answer that goes on was asked in no box. */
+  draft?: string;
+}
+
+/** A start or a reply under way, or that failed: one that got its answer is not kept. */
+interface Asked {
+  body: { start: string };
+}
+
+/** Whether it was refused for good: the same start id would be, however often it is sent. */
+export const isSpent = (error: unknown): boolean =>
+  error instanceof ApiError &&
+  (error.code === "ai-conversation-gone" || error.code === "ai-start-reused");
+
+/** Sends `asked`. One that fails is kept, for whoever shows how it goes to say so. */
+const sendAsked = async <A extends Asked>(
+  options: MutationOptions<AiStarted, Error, A> & { mutationKey: readonly unknown[] },
+  asked: A,
+): Promise<AiStarted> => {
+  const cache = queryClient.getMutationCache();
+  const question = sentAs(null, asked.body);
+  const { mutationKey } = options;
+  // Of the same question only the last try counts.
+  for (const one of cache.findAll({ mutationKey, exact: true, status: "error" })) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to `options`
+    const variables = one.state.variables as A | undefined;
+    if (variables && sentAs(null, variables.body) === question) cache.remove(one);
+  }
+  const mutation = cache.build(queryClient, {
+    ...options,
+    networkMode: "always",
+    gcTime: Number.POSITIVE_INFINITY,
+  });
+  const started = await mutation.execute(asked);
+  cache.remove(mutation);
+  return started;
+};
 
 const startMutation = ({
   ref,
   incarnation,
-}: AiOwner): MutationOptions<AiStarted, Error, AiStart> => ({
+}: AiOwner): MutationOptions<AiStarted, Error, AiStart> & { mutationKey: readonly unknown[] } => ({
   mutationKey: aiStartKey(ref, incarnation),
-  networkMode: "always",
-  // One after the other: the last one asked for is then the last one listed.
-  scope: { id: JSON.stringify(aiStartKey(ref, incarnation)) },
   mutationFn: ({ owner, snapshotId, body, binding }) =>
     post<AiStarted>(
       `${conversationsPath(owner.ref)}?snapshot=${encodeURIComponent(snapshotId)}`,
@@ -467,87 +738,69 @@ const startMutation = ({
   },
 });
 
-/** What a start asks, whatever its id. */
-const questionOf = ({ snapshotId, body }: AiStart): string =>
-  hashKey([snapshotId, { ...body, start: "" }]);
+/** Starts a conversation; the answer says which. How it goes is `useLastAsked`. */
+export const startAiConversation = (start: AiStart): Promise<AiStarted> =>
+  sendAsked(startMutation(start.owner), start);
 
-/**
- * Starts a conversation. Sent again after no answer came, the same `start` costs nothing more
- * (`AiStartBody.start`), so what is asked again while its first request is under way takes that
- * one's id: a second click is then never paid for, however fast the first is answered. How it goes
- * is `useLastAiStart`.
- */
-export const startAiConversation = (start: AiStart): void => {
-  const cache = queryClient.getMutationCache();
-  const mutationKey = aiStartKey(start.owner.ref, start.owner.incarnation);
-  const same = cache
-    .findAll({ mutationKey, exact: true, status: "pending" })
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to `startMutation`
-    .map(({ state }) => state.variables as AiStart | undefined)
-    .find((pending) => pending !== undefined && questionOf(pending) === questionOf(start));
-  const id = same?.body.start ?? start.body.start;
-  cache
-    .build(queryClient, startMutation(start.owner))
-    .execute({ ...start, body: { ...start.body, start: id } })
-    .catch(() => {});
+/** Asks a question in a conversation; done once its turn is there to follow. */
+export const replyToAi = (reply: AiReply): Promise<AiStarted> => {
+  const { owner, conversation } = reply;
+  return sendAsked<AiReply>(
+    {
+      mutationKey: aiReplyKey(owner.ref, owner.incarnation, conversation),
+      mutationFn: ({ body, binding }) =>
+        post<AiStarted>(`${conversationsPath(owner.ref)}/${conversation}/turns`, body, binding),
+      onSettled: () => refreshConversation(queryClient, owner, conversation),
+    },
+    reply,
+  );
 };
 
 /** Whether a start was refused because the page showed another view than the one served by now. */
 export const isViewChanged = (error: Error | null): boolean =>
   isSnapshotChangedError(error) || (error instanceof ApiError && error.code === "ai-view-changed");
 
-/** Forgets the starts of `feature` that failed. */
-export const dismissAiStart = (owner: AiOwner, feature: string): void => {
+/** Forgets the starts from `from` that failed. */
+export const dismissAiStart = (owner: AiOwner, from: AiStart["from"]): void => {
   const cache = queryClient.getMutationCache();
   const mutationKey = aiStartKey(owner.ref, owner.incarnation);
   for (const mutation of cache.findAll({ mutationKey, exact: true, status: "error" })) {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to `startMutation`
-    const start = mutation.state.variables as AiStart | undefined;
-    if (start?.body.feature === feature) cache.remove(mutation);
+    if ((mutation.state.variables as AiStart | undefined)?.from === from) cache.remove(mutation);
   }
 };
 
-export interface AiStartState {
-  status: "idle" | "pending" | "success" | "error";
+export interface AskedState<A> {
+  asked: A;
+  /** Why it was not answered; null while it is under way. */
   error: Error | null;
-  start: AiStart | undefined;
-  /** What it began. */
-  started: AiStarted | undefined;
 }
 
-/** The last conversation of `feature` this page asked to start; null when it asked for none. */
-export const useLastAiStart = (owner: AiOwner, feature: string): AiStartState | null => {
-  const starts = useMutationState({
-    filters: { mutationKey: aiStartKey(owner.ref, owner.incarnation), exact: true },
-    select: ({ state }): AiStartState => ({
-      status: state.status,
-      error: state.error,
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to `startMutation`
-      start: state.variables as AiStart | undefined,
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
-      started: state.data as AiStarted | undefined,
-    }),
-  });
-  return starts.findLast(({ start }) => start?.body.feature === feature) ?? null;
-};
+const useLastAsked = <A extends Asked>(
+  mutationKey: readonly unknown[],
+  isOne: (asked: A) => boolean,
+): AskedState<A> | null =>
+  useMutationState({
+    filters: { mutationKey, exact: true },
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the caller's key says what it is of
+    select: ({ state }) => ({ asked: state.variables as A | undefined, error: state.error }),
+  }).findLast((one): one is AskedState<A> => one.asked !== undefined && isOne(one.asked)) ?? null;
 
-/** Asks a question in a conversation; done once its turn is there to follow. */
-export const useReplyToAi = (
+/** The last start from `from` that is under way or failed. */
+export const useLastAiStart = (owner: AiOwner, from: AiStart["from"]): AskedState<AiStart> | null =>
+  useLastAsked<AiStart>(aiStartKey(owner.ref, owner.incarnation), (start) => start.from === from);
+
+/** The same of what was asked in the box of `conversation`, or in a new question's without one. */
+export const useLastAskedIn = (
   owner: AiOwner,
-  conversation: string,
-): UseMutationResult<AiStarted, Error, { start: string; text: string }> => {
-  const client = useQueryClient();
-  return useMutation({
-    networkMode: "always",
-    mutationFn: (body) =>
-      post<AiStarted>(
-        `${conversationsPath(owner.ref)}/${conversation}/turns`,
-        body,
-        captureWriteBinding(prKey(owner.ref)),
-      ),
-    onSettled: () => refreshConversation(client, owner, conversation),
-  });
-};
+  conversation: string | null,
+): AskedState<AiStart | AiReply> | null =>
+  useLastAsked<AiStart | AiReply>(
+    conversation === null
+      ? aiStartKey(owner.ref, owner.incarnation)
+      : aiReplyKey(owner.ref, owner.incarnation, conversation),
+    (asked) => asked.draft !== undefined,
+  );
 
 /** Asks a turn to stop; its stream says when it has. */
 export const useStopAiTurn = (
@@ -562,4 +815,76 @@ export const useStopAiTurn = (
         {},
         captureWriteBinding(prKey(owner.ref)),
       ),
+  });
+
+/** Says that the reader saw how a turn ended. */
+export const useSeenAi = ({
+  ref,
+  incarnation,
+}: AiOwner): UseMutationResult<unknown, Error, AiStarted> => {
+  const client = useQueryClient();
+  return useMutation({
+    networkMode: "always",
+    mutationFn: ({ conversation, turn }) =>
+      post(
+        `${conversationsPath(ref)}/${conversation}/seen`,
+        { turn } satisfies AiSeenBody,
+        captureWriteBinding(prKey(ref)),
+      ),
+    onSuccess: () =>
+      client.invalidateQueries({ queryKey: aiConversationsKey(ref, incarnation), exact: true }),
+  });
+};
+
+/** Takes conversations `are` true of out of the list, at once and then as it is read again. */
+const forget = async (
+  client: QueryClient,
+  { ref, incarnation }: AiOwner,
+  are: (id: string) => boolean,
+): Promise<void> => {
+  const list = { queryKey: aiConversationsKey(ref, incarnation), exact: true };
+  // One being read may be from before.
+  await client.cancelQueries(list);
+  client.setQueryData<AiConversationsPayload>(
+    list.queryKey,
+    (read) => read && { conversations: read.conversations.filter(({ id }) => !are(id)) },
+  );
+  void client.invalidateQueries(list);
+};
+
+/** Deletes a conversation of the change, stopping what runs in it. */
+export const useDeleteAiConversation = (
+  owner: AiOwner,
+): UseMutationResult<unknown, Error, string> => {
+  const client = useQueryClient();
+  return useMutation({
+    networkMode: "always",
+    mutationFn: (id) =>
+      send(
+        "DELETE",
+        `${conversationsPath(owner.ref)}/${id}`,
+        {},
+        captureWriteBinding(prKey(owner.ref)),
+      ),
+    onSuccess: (_, deleted) => forget(client, owner, (id) => id === deleted),
+  });
+};
+
+/** Deletes all of the change's. */
+export const useDeleteAllAi = (owner: AiOwner): UseMutationResult<unknown, Error, void> => {
+  const client = useQueryClient();
+  return useMutation({
+    networkMode: "always",
+    mutationFn: () =>
+      send("DELETE", conversationsPath(owner.ref), {}, captureWriteBinding(prKey(owner.ref))),
+    onSuccess: () => forget(client, owner, () => true),
+  });
+};
+
+/** Deletes those of every change; the answer says which could not be. */
+export const useDeleteEverySavedQuestion = (): UseMutationResult<AiDeletedPayload, Error, void> =>
+  useMutation({
+    networkMode: "always",
+    mutationFn: () => send<AiDeletedPayload>("DELETE", "/api/ai/conversations"),
+    onSettled: () => void rereadAiConversations(),
   });

@@ -238,6 +238,9 @@ export const commentKey = (ref: PrTab, path: string, side: Side, line: number): 
 export const fileCommentKey = (ref: PrTab, path: string): string =>
   `comment:${ref.locator}:${path}:file`;
 
+/** One question to AI, by the start id it goes by (`AskState.sent`): a second click is the first. */
+export const askAiKey = (start: string): string => `askAi:${start}`;
+
 /** A new conversation (issue) comment — at most one per PR at a time. */
 export const conversationCommentKey = (ref: PrTab): string => `conversationComment:${ref.locator}`;
 

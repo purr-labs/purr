@@ -114,6 +114,17 @@ void test("what is written is read back, by its change and account alone", (t) =
   }
 });
 
+void test("whether anything is saved at all is known without opening a file", (t) => {
+  const { store, dir } = world(t);
+  assert.equal(store.hasAny(), false, "nor is a folder made to look");
+  assert.throws(() => readdirSync(dir), /ENOENT/);
+  store.write(PR, conversationOf(1));
+  assert.equal(store.hasAny(), true);
+  // What is left is the folder and its mark.
+  store.remove(PR, idOf(1));
+  assert.equal(store.hasAny(), false);
+});
+
 void test("a row has the first question, and who answered last and how that ended", (t) => {
   const { store } = world(t);
   const answeredBy = { ...turnOf().answeredBy, modelName: "Haiku" };
@@ -212,7 +223,7 @@ void test("a purr that died between two files", (t) => {
   const stuck = pathOf(2, ".head.json");
   rmSync(stuck);
   mkdirSync(stuck);
-  assert.throws(() => store.remove(PR, idOf(2)));
+  store.remove(PR, idOf(2));
   assert.equal(store.read(PR, idOf(2)), null);
   rmSync(stuck, { recursive: true });
   // After it removed the conversation, before its head.
@@ -315,6 +326,43 @@ void test("what cannot be deleted is said to be", (t) => {
   } finally {
     chmodSync(folder, 0o700);
   }
+});
+
+void test("a conversation is saved, and deleted, whatever becomes of its head", (t) => {
+  const { store, ids, pathOf } = world(t);
+  const errors = logged(t);
+  store.write(PR, conversationOf(1));
+  const stuck = pathOf(1, ".head.json");
+  rmSync(stuck);
+  mkdirSync(stuck);
+  store.write(PR, conversationOf(1, { usedAt: 9 }));
+  assert.equal(store.read(PR, idOf(1))?.usedAt, 9);
+  assert.match(errors(), /could not write the head/);
+  // Nor when it cannot even be made.
+  let reads = 0;
+  const failing = {
+    ...conversationOf(1, { usedAt: 10 }),
+    get seen(): string | null {
+      reads += 1;
+      if (reads > 1) throw new Error("EIO");
+      return null;
+    },
+  };
+  store.write(PR, failing);
+  assert.equal(reads, 2);
+  assert.equal(store.read(PR, idOf(1))?.usedAt, 10);
+  // One that is to stay does.
+  store.removeAll(PR, new Set([idOf(1)]));
+  assert.ok(store.read(PR, idOf(1)));
+  // One that cannot go does not keep the others, whichever comes first.
+  store.write(PR, conversationOf(2));
+  store.write(PR, conversationOf(3));
+  const folder = join(pathOf(1), "..");
+  const [first = ""] = readdirSync(folder).filter((name) => !name.endsWith(".head.json"));
+  rmSync(join(folder, first));
+  mkdirSync(join(folder, first));
+  assert.throws(() => store.removeAll(PR));
+  assert.deepEqual(ids(), []);
 });
 
 void test("a damaged file goes with all the others", (t) => {

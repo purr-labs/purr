@@ -10,7 +10,6 @@ import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { resetUndoStack } from "../lib/undoStack.ts";
 import { resetUndoIntentToken } from "../lib/undoToken.ts";
 import { authKey } from "../queries.ts";
-import { AiReadyContext } from "../queries/ai.ts";
 import { useUi } from "../store.ts";
 import { fixtureRef, resetUi, GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 import { Keybar } from "./Keybar.tsx";
@@ -126,22 +125,13 @@ describe("Keybar", () => {
       inspector: { open: false, tab: "convo" },
       showKeybar: true,
     });
-    const { unmount } = renderWithClient(
-      <AiReadyContext value={true}>
-        <Keybar />
-      </AiReadyContext>,
-    );
+    renderWithClient(<Keybar />);
     const bar = getKeybar();
     expect(bar.querySelector("[data-keybar-context]")?.textContent).toBe("Selection");
 
     for (const item of keybarItems("diffSelection")) {
       expect(within(bar).getByText(item.label)).toBeTruthy();
     }
-    unmount();
-    // Asking AI is offered to whoever set it up.
-    renderWithClient(<Keybar />);
-    expect(within(getKeybar()).queryByText("Explain")).toBeNull();
-    expect(within(getKeybar()).getByText("Comment")).toBeTruthy();
   });
 
   it("renders Inbox items when Inbox tab is active or [data-inbox-panel] has focus", () => {

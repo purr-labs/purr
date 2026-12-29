@@ -51,6 +51,22 @@ void test("of a last answer that is too long by itself its end is told", () => {
   assert.ok(told.length < MAX_RETOLD_CHARS);
 });
 
+void test("of a question that is too long its end is told too, where the reader's own words are", () => {
+  const prompt = `The change is titled: X\n${"code ".repeat(25_000)}\n${"w".repeat(20_000)} Why?`;
+  for (const said of [
+    [{ prompt, answer: "" }],
+    [
+      { prompt, answer: "So far." },
+      { prompt: "Go on.", answer: "More." },
+    ],
+  ]) {
+    const told = retold(said, "Go on.");
+    assert.match(told, /Question:\nThe change is titled: X\n/);
+    assert.match(told, /\nw{20000} Why\?\n/);
+    assert.ok(told.length < MAX_RETOLD_CHARS + 200);
+  }
+});
+
 void test("what was said in a turn is its text and what it saved for the reader", () => {
   const records: AiTurnRecord[] = [
     { seq: 1, kind: "activity", id: "call-1", tool: "read_file", label: "a.ts", state: "done" },

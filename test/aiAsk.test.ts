@@ -5,7 +5,13 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { MAX_AI_PLACES, MAX_AI_QUESTION_CHARS, type AiAskedPlace } from "@purr/api-types";
+import {
+  AI_EXPLAIN_LINES,
+  AI_MORE_DETAIL,
+  MAX_AI_PLACES,
+  MAX_AI_QUESTION_CHARS,
+  type AiAskedPlace,
+} from "@purr/api-types";
 
 import { ask } from "../src/ai/features/ask.ts";
 import { placesIn } from "../src/ai/places.ts";
@@ -140,6 +146,24 @@ void test("a question is asked about the lines, not an explanation", async (t) =
   assert.ok(prompt.endsWith(`\n\n${question}`));
   assert.doesNotMatch(prompt, /Explain/);
   assert.match(await asked(repo, [right("src/long.ts", 50)]), /\n\nExplain these lines\.$/);
+});
+
+void test("the words of the button for more are those the model is told of", async (t) => {
+  const repo = change(t);
+  const reading = ask.read({ places: [right("src/long.ts", 50)] });
+  const { instructions } = await reading.begin(contextOf(repo), null);
+  assert.ok(instructions.includes(`"${AI_MORE_DETAIL}"`));
+  assert.equal(ask.more?.text, AI_MORE_DETAIL);
+});
+
+void test("only lines without a question are explained in short", () => {
+  const isShort = (question: string | null) => ask.more?.isShort(question);
+  assert.deepEqual([null, AI_EXPLAIN_LINES, "Is it safe?", AI_MORE_DETAIL].map(isShort), [
+    true,
+    true,
+    false,
+    false,
+  ]);
 });
 
 void test("both sides of a place are quoted, each as it was", async (t) => {

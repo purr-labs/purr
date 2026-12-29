@@ -17,6 +17,7 @@ import {
   type AiPlacesPayload,
   type AiSettingsPayload,
   type AiStarted,
+  type DiffResponse,
 } from "@purr/api-types";
 import { z } from "zod";
 
@@ -83,6 +84,13 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
   const first = await recordsOf(await page.stream(started));
   assert.equal(text(first), "1\tline1\n2\tline2 was 1\tline1");
   assert.equal(ai.opened[0]?.instructions.includes('"'), true);
+  const isNew = async () =>
+    (await ok<AiConversationsPayload>(await page.send("GET", ""))).conversations[0]?.isNew;
+  assert.equal(await isNew(), true);
+  const seen = `/${started.conversation}/seen`;
+  assert.equal((await page.send("POST", seen, {})).status, 400);
+  assert.equal((await page.send("POST", seen, { turn: started.turn })).status, 200);
+  assert.equal(await isNew(), false);
 
   const reply = await ok<AiStarted>(
     await page.send("POST", `/${started.conversation}/turns`, { start: newStart(), text: "Why?" }),
@@ -110,6 +118,7 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
       snapshotId: page.session.snapshotId,
       resolution: page.session.identities?.head,
       scope: null,
+      revs: { left: page.session.base, right: page.session.head },
       over: null,
       running: reply.turn,
     },
@@ -130,13 +139,6 @@ void test("a PR's conversation: start, follow, reply, read, stop, delete", async
       ["Why?", "ended"],
     ],
   );
-  const isNew = async () =>
-    (await ok<AiConversationsPayload>(await page.send("GET", ""))).conversations[0]?.isNew;
-  assert.equal(await isNew(), true);
-  const seen = `/${started.conversation}/seen`;
-  assert.equal((await page.send("POST", seen, {})).status, 400);
-  assert.equal((await page.send("POST", seen, { turn: reply.turn })).status, 200);
-  assert.equal(await isNew(), false);
   assert.equal((await page.send("DELETE", `/${started.conversation}`)).status, 200);
   await refusedAs(await page.send("GET", `/${started.conversation}`), 404, "ai-conversation-gone");
 });
@@ -256,7 +258,15 @@ void test("a request that is not well formed is refused before anything is read"
   }
   await refusedAs(await send("POST", at, asking({ feature: "none" })), 404, "ai-unknown-feature");
   const { conversation } = await page.start();
-  for (const body of [{ start: newStart(), text: "  " }, { start: newStart() }, null]) {
+  for (const body of [
+    { start: newStart(), text: "  " },
+    { start: newStart() },
+    { start: newStart(), goOn: 7 },
+    { start: newStart(), goOn: "x", text: "Why?" },
+    { start: newStart(), moreOn: 7 },
+    { start: newStart(), moreOn: "x", text: "Why?" },
+    null,
+  ]) {
     assert.equal((await send("POST", `/${conversation}/turns`, body)).status, 400);
   }
   assert.equal(ai.prompts.length, 1);
@@ -385,6 +395,23 @@ void test("a commit's parent is the same version by either name", async (t) => {
   }));
   const place = { ...line, revs: { left: s.base.oid, right: next.oid } };
   assert.deepEqual(await page.found(...places), [{ place }, { place }]);
+});
+
+void test("a question names its versions as the rows of its view do", async (t) => {
+  const { s, show, push } = await askable(t, hello, hello);
+  await push("new\nline1\nline2\n", [s.head]);
+  const page = await show();
+  const subject = { places: [] };
+  for (const scope of [undefined, s.head.oid]) {
+    const resolution = scope && { resolution: page.session.identities?.commits[scope] };
+    const asked = { feature: "ask", subject, question: "Why?", scope, ...resolution };
+    const { conversation } = await page.start(asked);
+    const of = `path=file.txt${scope === undefined ? "" : `&commit=${scope}`}`;
+    const { revs } = await ok<DiffResponse>(await fetch(`${s.pr}/diff${page.at}&${of}`));
+    const read = await ok<AiConversation>(await page.send("GET", `/${conversation}`));
+    assert.ok(revs);
+    assert.deepEqual(read.revs, { left: revs.left, right: revs.right });
+  }
 });
 
 void test("a page may name no version that is not of this pull request", async (t) => {
@@ -652,7 +679,7 @@ void test("a pull request is let go though a follow-up of it is still prepared, 
   const reply = page.send("POST", `/${started.conversation}/turns`, asked);
   await reading.promise;
   await owners.release(githubKey(legacyKey(s.ref)));
-  await refusedAs(await reply, 404, "ai-conversation-gone");
+  await refusedAs(await reply, 409, "ai-interrupted");
   assert.equal(ai.prompts.length, 1);
   answerBuildAs(s.gh, s.ref.number, s.head.oid, "octocat");
   const again = await pageOf(s.pr, s.server);
@@ -802,7 +829,7 @@ void test("a local change's conversation needs no account, and goes with its own
   assert.deepEqual(kept?.last, { turn: reply.turn, outcome: "stopped" });
   await eventually(() => ai.closed === 1, "the model let go");
   // Opened again, it has them.
-  await refusedAs(await waiting, 404, "ai-conversation-gone");
+  await refusedAs(await waiting, 409, "ai-interrupted");
   const again = await ok<AiConversationsPayload>(await page.send("GET", ""));
   assert.deepEqual(
     again.conversations.map(({ id, last, running }) => [id, last, running]),
@@ -851,7 +878,7 @@ void test("setting up a key: from nobody to an answer, and the key is never seen
   };
   const before = await told<AiSettingsPayload>(await send("GET", "settings"));
   assert.equal(before.provider, null);
-  assert.deepEqual(await told(await send("GET", "provider")), { provider: null });
+  assert.deepEqual(await told(await send("GET", "provider")), { provider: null, hasSaved: false });
   await refusedAs(await page.send("POST", page.at, page.asking()), 409, "ai-not-set-up");
 
   const saved = await told<AiSettingsPayload>(
@@ -860,6 +887,7 @@ void test("setting up a key: from nobody to an answer, and the key is never seen
   assert.equal(saved.provider, "anthropic");
   assert.deepEqual(await told(await send("GET", "provider")), {
     provider: { id: "anthropic", name: "Anthropic" },
+    hasSaved: false,
   });
   assert.deepEqual(
     await told(
@@ -878,6 +906,7 @@ void test("setting up a key: from nobody to an answer, and the key is never seen
   assert.equal(end?.kind === "end" && end.outcome, "failed");
   said.push(JSON.stringify([records, failed]));
 
+  assert.partialDeepStrictEqual(await told(await send("GET", "provider")), { hasSaved: true });
   // Removing it stops what it is answering. All it answered stays to be read, and says why not more.
   const streaming = await page.stream(await page.start());
   await eventually(() => api.requests.length === 4, "the last question sent");

@@ -14,6 +14,7 @@ import type { AiConversations } from "./conversations.ts";
 import type { OpenChanges } from "./openChanges.ts";
 import { AiRefusedError } from "./refusal.ts";
 import { keyBodyOf, optionsBodyOf, testBodyOf, settingsBodyOf, vendorBodyOf } from "./routes.ts";
+import type { SavedConversations } from "./saved.ts";
 import type { AiSettings } from "./settings.ts";
 
 export interface AiInstallDeps {
@@ -22,6 +23,7 @@ export interface AiInstallDeps {
   /** Ends the conversations whose key was replaced or removed (`ChangeConversations.sweep`). */
   readonly sweep: () => void;
   readonly conversations: Pick<AiConversations, "removeEverything">;
+  readonly saved: Pick<SavedConversations, "hasAny">;
   readonly openChanges: Pick<OpenChanges, "here">;
   readonly events: Pick<EventBroker, "publishAiChanged">;
 }
@@ -30,6 +32,7 @@ export const createAiInstallRoutes = ({
   settings,
   sweep,
   conversations,
+  saved,
   openChanges,
   events,
 }: AiInstallDeps): Readonly<Record<string, RouteHandler>> => {
@@ -40,6 +43,7 @@ export const createAiInstallRoutes = ({
   return {
     "GET /api/ai/provider": async (): Promise<AiChosenPayload> => ({
       provider: aiSettings().chosen(),
+      hasSaved: saved.hasAny(),
     }),
 
     "GET /api/ai/settings": async (): Promise<AiSettingsPayload> => await aiSettings().payload(),

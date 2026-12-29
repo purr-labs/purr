@@ -880,6 +880,7 @@ const initialUi = (): Partial<UiState> => ({
   modalOpenerFallback: null,
   notesPanelOpen: false,
   searches: {},
+  asks: {},
   searchFocusNonce: 0,
   find: {},
   occurrence: null,

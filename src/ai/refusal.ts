@@ -10,6 +10,10 @@ const REFUSALS: Readonly<Record<AiRefusalCode, { status: number; message: string
   "ai-unknown-feature": { status: 404, message: "purr has no such AI feature" },
   "ai-view-changed": { status: 409, message: "The change moved on; look at it again and retry" },
   "ai-conversation-gone": { status: 404, message: "This conversation has ended" },
+  "ai-interrupted": {
+    status: 409,
+    message: "This was interrupted, so nothing new was asked. Try again.",
+  },
   "ai-conversation-over": { status: 409, message: "This conversation takes no more replies" },
   "ai-version-gone": {
     status: 409,
@@ -25,6 +29,11 @@ const REFUSALS: Readonly<Record<AiRefusalCode, { status: number; message: string
   "ai-question-too-long": { status: 413, message: "This question is too long" },
   "ai-busy": { status: 429, message: "Too many AI answers are in progress" },
   "ai-start-reused": { status: 409, message: "This start id was used for another question" },
+  "ai-not-saved": {
+    status: 507,
+    message:
+      "purr could not save this question, so it was not asked. Check that the disk has room, then try again.",
+  },
   "ai-keychain": {
     status: 503,
     message: "The system's keychain did not let purr use the API key. Unlock it and try again",

@@ -1,5 +1,12 @@
 // Asking about a change: some lines of it, in one file or several, or all of it.
-import type { AiAskedPlace, AiAskSubject, AiLines, DiffHunk } from "@purr/api-types";
+import {
+  AI_EXPLAIN_LINES,
+  AI_MORE_DETAIL,
+  type AiAskedPlace,
+  type AiAskSubject,
+  type AiLines,
+  type DiffHunk,
+} from "@purr/api-types";
 import { z } from "zod";
 
 import { BadRequest } from "../../scope.ts";
@@ -23,19 +30,35 @@ const INSTRUCTIONS = `
 You help someone who is reviewing a pull request. They ask about lines of it, or about all of it,
 and want to understand it well enough to review it.
 
-When they ask a question, answer that question first and directly. When they give lines and no
-question, explain them: start with what the code does and, where it is part of the change, what
-changed and what that is for. Then say what a reviewer would not see from the lines alone: who calls
-it, what it relies on, what else has to hold, and anything that looks wrong or risky. Leave out what
-is plain from reading the lines.
+When they ask a question, answer that question first and directly, in as few sentences as it takes.
+
+When they give lines and no question, explain them in this shape and with nothing else, at most 80
+words in all:
+
+**Why:** the problem this solves or what it makes possible, in one or two sentences. Take it from what
+the author wrote or from the rest of the change. When neither says, give the likeliest reason and
+begin it with "Probably". For lines the change leaves as they are, say what they are there for.
+
+**What it does:** how things behave now that they did not before, in one to three short sentences. No
+walk through the lines.
+
+**Check:** only for a problem you found in the code: something that looks wrong, or a case these lines
+miss. One sentence each, two at most. What turned out fine is no problem. Without one, leave this
+part out and do not mention it.
+
+They can read the code, and they can ask for more. Leave out what the lines say by themselves, lists
+of callers, and what you looked at to find out.
+
+When they then ask for "${AI_MORE_DETAIL}", say what a reviewer would not see from the lines alone:
+who calls this, what it relies on, what else has to hold, and the cases it misses. A few short points,
+the most important first, at most 250 words, with nothing you said already.
 
 You have the repository before and after the change, and what the change does to each file, through
-tools that only read. Look up what you need: definitions, callers, tests. Say what you read there
-and not what you suppose; when you could not find something out, say so.
+tools that only read. Look up what you need: definitions, callers, tests. Rely on what you
+read there and not on what you suppose; when you could not find out something that matters, say so.
 
 Write markdown for a narrow panel: short paragraphs, lists where they help, small code blocks, no
-tables, no images, no heading above the answer. Keep it as short as the question allows; a few
-lines of simple code need a few sentences. When you point at code, write its path and line in
+tables, no images, no heading above the answer. When you point at code, write its path and line in
 backticks, like \`src/app/main.ts:42\` or \`src/app/main.ts:42-50\`, with the path from the
 repository's root and line numbers as they are after the change (before it, for code the change
 removed).
@@ -210,7 +233,7 @@ export const ask = defineFeature({
         `The change is titled: ${title}`,
         ...described(description),
         ...about,
-        question ?? "Explain these lines.",
+        question ?? AI_EXPLAIN_LINES,
       ].join("\n\n"),
     };
   },
@@ -219,6 +242,10 @@ export const ask = defineFeature({
     const about = await quote(repo, places, signal);
     return { subject: { places, ...rest }, prompt: [...about, question].join("\n\n") };
   },
-  limits: { steps: 40, ms: 5 * 60_000, chars: 300_000, tokens: 300_000, turns: 30 },
+  limits: { steps: 100, ms: 5 * 60_000, chars: 300_000, tokens: 300_000, turns: 30 },
   unwatched: "runs-on",
+  more: {
+    text: AI_MORE_DETAIL,
+    isShort: (question) => question === null || question === AI_EXPLAIN_LINES,
+  },
 });

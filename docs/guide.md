@@ -529,7 +529,7 @@ with the merge box at the foot of it.
 Keys: `j`/`k` files (or folder-view sections), `[`/`]` scopes (All changes,
 Since my review, then each commit), `r` reviewed, `n`/`p` unreviewed changes,
 `u` undo, `v` split/unified, `f` single file/folder view, `s` search, `x`
-context, `c` comment, `l` note line, `a` explain with AI (once set up), `/` filter, `d` conversation pane, `i`
+context, `c` comment, `l` note line, `/` filter, `d` conversation pane, `i`
 review inbox, `⌘K` PR selector,
 `⌥⇧↑`/`⌥⇧↓` move the focused session, `⌘,` settings, `⌘↵` review bar, `?` help.
 Single-key bindings ignore ⌘/Ctrl/⌥ chords (⌘C copies; AltGr-typed characters
@@ -537,12 +537,36 @@ still work).
 
 ## Asking AI about code
 
-purr can have code explained while you review: select lines and press `a`, or
-choose **Explain** above a hunk. The answer appears in the Inspector's Explain
-tab. The model reads the rest of the repository as it needs to, at the versions
-under review. Places it names in the code become links into the diff or the
-file, where purr finds them. You can ask follow-up questions, and stop an answer
-at any time. An answer goes on while you look at something else.
+purr can answer questions about the pull request while you review it:
+
+- **From the comment box.** Select lines as you would to comment on them, type
+  your question and choose **Ask AI** instead of commenting. With nothing typed,
+  the lines are explained. ⌘↵ always comments.
+- **From a hunk.** **Explain** above a hunk explains it.
+- **From the Inspector's Ask AI tab.** Type a question about the pull request as
+  a whole, or bring lines to it: **Add to question** in the comment box puts the
+  lines in it, up to 20 places in any of its files.
+
+The command palette has "Explain selected lines with AI" too.
+
+An explanation is short: why the lines are there, what they do, and what to check
+if the model found a problem. **More detail** under it asks for the rest, such as
+who calls the code and which cases it misses.
+
+The answer appears in the Ask AI tab. The model reads the rest of the repository
+as it needs to, at the versions under review, and what the pull request changes
+in other files. Places it names in the code become links into the diff or the
+file, where purr finds them. You can ask follow-up questions, add lines to them
+in the same way, and stop an answer at any time.
+
+To keep a runaway answer from costing you, purr stops one after 100 steps (a file
+read or a search each count as one), 5 minutes or 300,000 tokens. **Keep going**
+has it go on from there without those limits, for as long as a purr window has
+the pull request open.
+
+The tab lists the questions you asked in the pull request, with a mark on those
+whose answer you have not seen. An answer goes on while you look at something
+else, and up to four can be written at the same time.
 
 It is off until you set it up in Settings → AI, with one of:
 
@@ -557,6 +581,11 @@ It is off until you set it up in Settings → AI, with one of:
   for a Test. Anthropic's default here, Claude Opus 5.6, needs Anthropic to keep
   requests for 30 days. If your organization has zero data retention, choose
   another model, unless Anthropic agreed to this one with you.
+
+Each has its **Model** and **Effort** in Settings → AI. An agent uses its own
+settings until you choose there, and purr's choice does not change them. An agent
+that does not tell purr which models it has gets no such choice: set the model in
+the command that starts it.
 
 A conversation goes on with the one it started with. Choosing another, or
 turning AI off, is about the conversations you start after it.
@@ -575,15 +604,20 @@ purr's address, so AI works only on a page opened by the app, by `purr` itself,
 or from the link it prints in the terminal. A page opened at the bare address
 does everything else.
 
-Conversations are saved on your computer, in `ai/conversations/` under the folder
-described in [State](#state), so they are there after a restart. purr deletes them
-a week after the pull request was last open in one of its tabs, and it keeps the
-latest 100 of each pull request. Closing the pull request in every window stops
-an answer that is still being written.
+Questions and answers are saved on your computer, in `ai/conversations/` under
+the folder described in [State](#state), so they are there after a restart. purr
+deletes them about a week after the pull request was last open in one of its
+tabs, and it keeps the latest 100 of each pull request and 100 MB in all. You can
+delete one, or all of a pull request, in the Ask AI tab, and every saved one in
+Settings → AI. That last one leaves those of a pull request that is open in
+another running purr, and says so.
+Closing the pull request in every window stops an answer that is still being
+written.
 
 After a push, a conversation about the earlier version says so. It still answers
 questions about it, for as long as git keeps that version in purr's copy of the
-repository.
+repository. **Ask again about the current code** asks the same in a new
+conversation, about the same lines where they are now.
 
 ## State
 
@@ -737,14 +771,18 @@ reviews, its badge drops the `?` for the rest of that session.
 
 ### Storage lifecycle
 
-Two very different classes of data live on disk, and purr treats them
-oppositely.
+Different classes of data live on disk, and purr treats them differently.
 
-**Kept forever, no matter what:** everything under `$XDG_STATE_HOME/purr/` —
-review state, the offline outbox, durable UI state. None of it is ever
-auto-deleted; there is no code path that even enumerates that directory for
-deletion. A 1,000-PR history over several years is a few MB — cheaper than one
+**Kept forever, no matter what:** everything under `$XDG_STATE_HOME/purr/` but
+the questions you asked AI — review state, the offline outbox, durable UI state.
+None of it is ever auto-deleted; there is no code path that even enumerates that
+directory for deletion. A 1,000-PR history over several years is a few MB — cheaper than one
 bare clone.
+
+**Deleted after about a week:** questions asked of AI and their answers, in
+`ai/conversations/` there. The week begins when their pull request is closed in
+purr's last window, and opening it again ends it; see
+[Asking AI about code](#asking-ai-about-code).
 
 **Reclaimed automatically:** the bare auto-clone cache under
 `$XDG_CACHE_HOME/purr/repos/` and `_clones/`. It is the only thing that grows

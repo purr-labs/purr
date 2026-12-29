@@ -68,6 +68,7 @@ export interface ReviewModel {
     startLine?: number;
     startSide?: Side;
     rightStartLine?: number;
+    leftEndLine?: number;
   };
   /** Where the file's saved line drafts stand on these rows, as of the call. */
   placedDrafts?: () => DraftPlacements;

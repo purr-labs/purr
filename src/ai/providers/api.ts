@@ -207,6 +207,8 @@ const openSession = (
   async function* turn({
     prompt,
     signal,
+    isUnlimited = false,
+    mayAskMore = () => true,
   }: Parameters<ProviderSession["turn"]>[0]): AsyncGenerator<ProviderEvent> {
     const abortController = new AbortController();
     const abort = (): void => abortController.abort();
@@ -252,8 +254,10 @@ const openSession = (
             },
       // A round cut off at its longest would be cut off again.
       agentLoopStrategy: combineStrategies([
-        maxIterations(MAX_ROUNDS),
+        ...(isUnlimited ? [] : [maxIterations(MAX_ROUNDS)]),
         untilFinishReason(["length"]),
+        // Asked after an answer that is whole, too, which called no tool and needs no more.
+        ({ lastTurnToolCallCount }) => lastTurnToolCallCount === 0 || mayAskMore(),
       ]),
       // Each tool checks its input and says what is wrong with it.
       repairToolInput: false,

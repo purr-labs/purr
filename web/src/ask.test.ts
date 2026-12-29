@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { askAbout, runExplain } from "./ask.ts";
+import { filterPaletteCommands } from "./lib/commandPalette.ts";
 import { aiProviderKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi, type UiState } from "./store.ts";
@@ -94,9 +95,37 @@ describe("runExplain", () => {
     expect(useUi.getState().toast).not.toBeNull();
   });
 
-  it("asks nothing, and shows how to set it up, without AI", async () => {
+  it("asks nothing, and says what to do first, without AI", async () => {
     expect(await explain({ focusLine: "RIGHT:12" }, false)).toEqual([]);
-    expect(useUi.getState().inspector).toEqual({ open: true, tab: "ask" });
+    expect(useUi.getState().toast).toMatchObject({ message: "Set AI up in Settings first" });
+    expect(useUi.getState().inspector.open).toBe(false);
+  });
+});
+
+describe("the palette's command", () => {
+  const GATE = {
+    activeModal: null,
+    drawerOpen: false,
+    lightboxOpen: false,
+    prReady: true,
+    hasPr: true,
+    inCommitTab: false,
+    activePanelKind: undefined,
+  };
+  const found = () => filterPaletteCommands("explain", GATE).find(({ id }) => id === "ai.explain");
+
+  it("is there once AI is set up, and asks", async () => {
+    showRows("src/widget.ts");
+    await explain({ focusLine: "RIGHT:12" }, false);
+    expect(found()).toBeUndefined();
+    queryClient.setQueryData(aiProviderKey(), CLAUDE);
+    expect(found()?.title).toBe("Explain selected lines with AI");
+    expect(found()?.chordsText()).toEqual([]);
+    void found()?.run();
+    await vi.waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(1));
+    useUi.setState({ focusLine: null });
+    void found()?.run();
+    expect(useUi.getState().toast?.message).toBe("Click a line first");
   });
 });
 
@@ -105,8 +134,8 @@ describe("askAbout", () => {
     showRows("src/widget.ts");
     await explain({ focusLine: "RIGHT:12" });
     const places = [{ path: "src/widget.ts", left: { from: 1, to: 2 }, right: { from: 1, to: 3 } }];
-    askAbout({ places }, "Why?");
-    askAbout({ places: [] }, "What is risky here?");
+    await askAbout({ places }, "Why?");
+    await askAbout({ places: [] }, "What is risky here?");
     await vi.waitFor(() => expect(server.of("POST", "conversations")).toHaveLength(3));
     expect(
       server.of("POST", "conversations").map(({ body }) => [body.subject, body.question]),

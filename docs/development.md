@@ -229,15 +229,20 @@ a draft by hand.
 ### AI features
 
 A feature is one definition in `src/ai/features/` (what it is asked about, the
-instructions, the tools and result types it has, its limits), listed in
-`src/launch.ts`, and its own UI. The rest knows no feature: `providers/` and
+instructions, the tools and result types it has, its limits, which questions it
+answers in short and how a reader gets more), listed in `src/launch.ts`, and its own UI. The rest knows no feature: `providers/` and
 `agents/` run one turn, `tools/` reads the repository at the conversation's
 revisions, and `conversations.ts` owns turns, limits, Stop and what followers
-get. In the web app `queries/ai.ts` starts, follows, replies and stops, and
+get. `saved.ts` keeps conversations on disk, and `openChanges.ts` tells which
+pull requests are open here, which decides when the saved ones go.
+`answerer.ts` is who answers: a provider with its model and effort, one value in
+settings, in what starts a conversation and on every turn.
+
+In the web app `queries/ai.ts` starts, follows, replies and stops, and
 `components/ai/AiConversation.tsx` shows a conversation as text, whatever the
 feature. It leaves out structured results (`defineResult`): a feature that has
 them draws them itself from the same transcript (`useAiTurn`).
-`ask.ts` and `AskPanel.tsx` are the first pair.
+`features/ask.ts` and `AskPanel.tsx` are the first pair.
 
 `src/changeConversations.ts` serves the AI routes of a change, whichever provider
 has it, and `src/ai/installRoutes.ts` those that are about none.

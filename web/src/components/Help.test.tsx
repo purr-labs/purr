@@ -47,9 +47,6 @@ import {
   resetUi,
   testRef,
 } from "../test/fixtures.tsx";
-import { CLAUDE } from "../test/aiFixtures.ts";
-import { AiReadyContext } from "../queries/ai.ts";
-import { aiProviderKey } from "../queries/keys.ts";
 import {
   bootKey,
   diffKey,
@@ -76,6 +73,8 @@ import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { PrBrowser } from "./PrBrowser.tsx";
 import { PrSelector } from "./PrSelector.tsx";
 import { Help, RULES } from "./Help.tsx";
+import { CLAUDE } from "../test/aiFixtures.ts";
+import { aiProviderKey } from "../queries/keys.ts";
 import { CachedAuthContext, WebOriginContext } from "../queries/auth.ts";
 import {
   buildHelpSections,
@@ -93,13 +92,11 @@ const HELP_CAPABILITIES = capabilitiesWith(
   ),
 );
 /** What Help documents with `HELP_CAPABILITIES`: every key the tests below must cover. */
-const SECTIONS = buildHelpSections(HELP_CAPABILITIES, { aiReady: true });
+const SECTIONS = buildHelpSections(HELP_CAPABILITIES);
 /** Help as the app root renders it: under the cached auth answer, the host's column. */
-const HelpWithAuth = ({ aiReady = true }: { aiReady?: boolean }): ReactElement => (
+const HelpWithAuth = (): ReactElement => (
   <CachedAuthContext.Provider value={makeAuth({ capabilities: HELP_CAPABILITIES })}>
-    <AiReadyContext value={aiReady}>
-      <Help />
-    </AiReadyContext>
+    <Help />
   </CachedAuthContext.Provider>
 );
 
@@ -251,12 +248,6 @@ describe("Help content", () => {
     }
   });
 
-  it("says nothing of AI until it is set up", () => {
-    useUi.setState({ activeModal: "help" });
-    render(<HelpWithAuth aiReady={false} />);
-    expect(screen.queryByText(/ask AI/)).toBeNull();
-  });
-
   it("states the review rules next to the keymap", () => {
     useUi.setState({ activeModal: "help" });
     render(<Help />);
@@ -401,6 +392,9 @@ describe("Global bindings", () => {
   it("pruned bare keys (m, a, w) do not trigger hidden actions", async () => {
     const fetchSpy = vi.fn<(url: string) => Promise<never>>(() => new Promise(() => {}));
     await bootApp();
+    // Not even with AI set up and a line to ask about.
+    queryClient.setQueryData(aiProviderKey(), CLAUDE);
+    useUi.setState({ scope: "head", path: "a.ts", focusLine: "RIGHT:5" });
     fireEvent.keyDown(document.body, { key: "d" });
     expect(useUi.getState().conversationOpen).toBe(false);
     vi.stubGlobal("fetch", fetchSpy);
@@ -408,6 +402,8 @@ describe("Global bindings", () => {
     fireEvent.keyDown(document.body, { key: "a" });
     fireEvent.keyDown(document.body, { key: "w" });
     expect(useUi.getState().conversationOpen).toBe(false);
+    expect(useUi.getState().inspector.tab).not.toBe("ask");
+    expect(useUi.getState().toast).toBeNull();
     expect(useUi.getState().hideWhitespace).toBe(false);
     expect(fetchSpy.mock.calls.filter(([url]) => url.includes("/reviewed/bulk"))).toHaveLength(0);
     expect(fetchSpy.mock.calls.filter(([url]) => url.includes("/whitespace-mode"))).toHaveLength(0);
@@ -1090,30 +1086,6 @@ describe("Comments bindings", () => {
     expect(useUi.getState().noteForm).toBeNull();
     fireEvent.keyDown(document.body, { key: "l" });
     expect(useUi.getState().noteForm).not.toBeNull();
-  });
-
-  it("a explains the focused line with AI, once that is set up", async () => {
-    covers("a");
-    await bootApp();
-    useUi.setState({ scope: "head", path: "a.ts", focusLine: "RIGHT:5" });
-    fireEvent.keyDown(document.body, { key: "a" });
-    expect(useUi.getState().inspector.tab).not.toBe("ask");
-    queryClient.setQueryData(aiProviderKey(), CLAUDE);
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "snap-1" }));
-    // The rows the line is of, which say what version it is of.
-    const pane = document.createElement("div");
-    pane.dataset.panelId = useUi.getState().panels.active;
-    const rows = document.createElement("table");
-    Object.assign(rows.dataset, { path: "a.ts", revLeft: "base-sha", revRight: "head-sha" });
-    rows.insertRow().dataset.rightKey = "RIGHT:5";
-    pane.append(rows);
-    document.body.append(pane);
-    // Held down it asks once: what repeats is not another press.
-    fireEvent.keyDown(document.body, { key: "a", repeat: true });
-    expect(useUi.getState().inspector.tab).not.toBe("ask");
-    fireEvent.keyDown(document.body, { key: "a" });
-    expect(useUi.getState().inspector).toEqual({ open: true, tab: "ask" });
-    pane.remove();
   });
 });
 

@@ -1,14 +1,14 @@
 // Conversations that outlive the purr they were had in. A second engine on the same folder is purr
 // started again; a copy of the folder is what one that was killed left.
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, readdirSync } from "node:fs";
+import { chmodSync, cpSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { AiProviderId, AiStarted } from "@purr/api-types";
 
-import type { ReplyRequest, StartRequest } from "../src/ai/conversations.ts";
+import type { FollowUpRequest, StartRequest } from "../src/ai/conversations.ts";
 import { ProviderError, type ProviderEvent } from "../src/ai/providers/provider.ts";
 import { tryLock } from "../src/prLock.ts";
 import type { SavedConversations } from "../src/ai/saved.ts";
@@ -141,27 +141,258 @@ void test("a running answer is saved now and then, and only when something was a
   assert.equal(writes, 4, "as it ends");
 });
 
-void test("a disk that takes nothing does not end an answer, and is logged once", async (t) => {
-  const logged = t.mock.method(console, "error", () => {});
-  let isFull = true;
-  const { askMore, conversations, files, owner, request } = world(t, [hello], {
-    saved: (kept) => ({
-      ...kept,
+/** A store on a disk that is full while `isFull`. */
+const onDisk = (): {
+  isFull: boolean;
+  saved: (files: SavedConversations) => SavedConversations;
+} => {
+  const disk = {
+    isFull: false,
+    saved: (files: SavedConversations): SavedConversations => ({
+      ...files,
       write: (...given) => {
-        if (isFull) throw Object.assign(new Error("secret"), { code: "ENOSPC" });
-        kept.write(...given);
+        if (disk.isFull) throw Object.assign(new Error("secret"), { code: "ENOSPC" });
+        files.write(...given);
       },
     }),
-  });
+  };
+  return disk;
+};
+
+void test("a disk that takes nothing does not end an answer, and is logged once", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const more = Promise.withResolvers<void>();
+  const disk = onDisk();
+  const { askMore, conversations, files, owner, request } = world(
+    t,
+    [
+      async function* () {
+        yield says("a");
+        await more.promise;
+        yield says("b");
+      },
+      hello,
+    ],
+    { saved: disk.saved, ceilings: { savingMs: 10 } },
+  );
   const started = await conversations.start(request());
   const { records, ended } = watch(conversations, owner, started);
+  disk.isFull = true;
+  await until(() => logged.mock.callCount() > 0, "a save that failed");
+  more.resolve();
   await ended;
   assert.equal(outcomeOf(records), "done");
   assert.equal(logged.mock.callCount(), 1);
   assert.doesNotMatch(String(logged.mock.calls[0]?.arguments), /secret/);
-  isFull = false;
+  disk.isFull = false;
   await watch(conversations, owner, await askMore(started.conversation)).ended;
   assert.equal(files.read(owner.saved, started.conversation)?.turns.length, 2);
+});
+
+void test("what cannot be saved is not asked: it could be paid for again after a restart", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const before = await quit(t);
+  const { conversation } = before.started;
+  const disk = onDisk();
+  const { ai, askMore, conversations, files, owner, request } = world(t, [hello, hello, hello], {
+    after: before,
+    saved: disk.saved,
+  });
+  const refused = refusal("ai-not-saved");
+  disk.isFull = true;
+  const start = request();
+  await assert.rejects(conversations.start(start), refused);
+  // A follow-up of one that is in no memory, and then of one that is.
+  const reply = { start: newStart(), text: "And?" };
+  await assert.rejects(askMore(conversation, reply), refused);
+  assert.equal(conversations.list(owner).length, 1);
+  assert.equal(conversations.read(owner, conversation).turns.length, 1);
+  await until(() => ai.closed === 2, "both models let go");
+  disk.isFull = false;
+  const followUp = await askMore(conversation, reply);
+  await watch(conversations, owner, followUp).ended;
+  assert.equal(ai.prompts.length, 1);
+  const { usedAt } = conversations.read(owner, conversation);
+  disk.isFull = true;
+  const another = { start: newStart(), text: "Still?" };
+  await assert.rejects(askMore(conversation, another), refused);
+  const { turns, ...now } = conversations.read(owner, conversation);
+  assert.deepEqual([turns.length, now.last, now.usedAt], [2, "done", usedAt]);
+  assert.equal(ai.prompts.length, 1);
+  // The same ids ask once there is room.
+  disk.isFull = false;
+  await watch(conversations, owner, await askMore(conversation, another)).ended;
+  assert.equal(files.read(owner.saved, conversation)?.turns.length, 3);
+  await watch(conversations, owner, await conversations.start(start)).ended;
+  assert.equal(ai.prompts.length, 3);
+});
+
+void test("a click that joins a question is not taken when that cannot be saved", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const disk = onDisk();
+  const first = world(t, [talksUntilStopped], { saved: disk.saved });
+  const { ai, conversations, request } = first;
+  const asked = request();
+  const started = await conversations.start(asked);
+  const click = request({ view: asked.view });
+  disk.isFull = true;
+  await assert.rejects(conversations.start(click), refusal("ai-not-saved"));
+  disk.isFull = false;
+  assert.deepEqual(await conversations.start(click), started);
+  assert.equal(ai.prompts.length, 1);
+  // It is known by that id also when purr is killed now.
+  const later = world(t, [hello], { after: killed(t, first) });
+  assert.deepEqual(await later.conversations.start(click), started);
+});
+
+void test("a start whose conversation does not open for a while is not told that it is gone", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  t.mock.method(console, "error", () => {});
+  const { ai, conversations, dir, owner, request } = world(t, [hello, hello], {
+    ceilings: { conversations: 1 },
+  });
+  const asked = request();
+  const started = await conversations.start(asked);
+  await watch(conversations, owner, started).ended;
+  // It leaves memory for another, and its head is not written yet.
+  await watch(conversations, owner, await conversations.start(request())).ended;
+  assert.deepEqual(inMemory(conversations, owner).includes(started.conversation), false);
+  const paths = readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .filter((path) => path.includes(started.conversation))
+    .map((path) => join(dir, path));
+  const file = paths.find((path) => !path.endsWith(".head.json"))!;
+  rmSync(paths.find((path) => path.endsWith(".head.json"))!);
+  chmodSync(file, 0);
+  await assert.rejects(conversations.start(asked), /could not read a saved/);
+  chmodSync(file, 0o600);
+  const content = readFileSync(file, "utf8");
+  writeFileSync(file, "damaged");
+  await assert.rejects(conversations.start(asked), /could not read a saved/);
+  writeFileSync(file, content);
+  assert.deepEqual(await conversations.start(asked), started);
+  assert.equal(ai.prompts.length, 2);
+  conversations.remove(owner, started.conversation);
+  await assert.rejects(conversations.start(asked), refusal("ai-conversation-gone"));
+});
+
+void test("a start sent again while its change is let go is not told that it is gone", async (t) => {
+  const { ai, conversations, owner, repo, request } = world(t, [hello, hello], {
+    ceilings: { conversations: 1, standingMs: 5 },
+  });
+  const asked = request();
+  const started = await conversations.start(asked);
+  await watch(conversations, owner, started).ended;
+  await watch(conversations, owner, await conversations.start(request())).ended;
+  assert.ok(!inMemory(conversations, owner).includes(started.conversation));
+  const interrupted = refusal("ai-interrupted");
+  const hanging = { ...asked, open: () => new Promise<never>(() => {}) };
+  // The change goes to another purr, or is closed.
+  let refused = assert.rejects(conversations.start(hanging), interrupted);
+  await sleep(5);
+  conversations.releasing(owner.saved.change);
+  await refused;
+  // Its binding is over while it opens, whatever that says of it, or was before.
+  refused = assert.rejects(conversations.start(hanging), interrupted);
+  await sleep(5);
+  owner.standing = false;
+  await refused;
+  await assert.rejects(conversations.start(asked), interrupted);
+  owner.standing = true;
+  const lapses = async () => {
+    owner.standing = false;
+    return repo.dir;
+  };
+  const reply = { start: newStart(), text: "And?", open: lapses };
+  await assert.rejects(conversations.reply(owner, started.conversation, reply), interrupted);
+  await assert.rejects(conversations.reply(owner, started.conversation, reply), interrupted);
+  owner.standing = true;
+  assert.deepEqual(await conversations.start(asked), started);
+  assert.equal(ai.prompts.length, 2);
+});
+
+void test("an answer that reached a limit goes on from its file too", async (t) => {
+  const endless: Script = async function* ({ call, signal }) {
+    yield says("So far.");
+    while (!signal.aborted) await call("list_dir", { side: "after" });
+  };
+  const { ai, conversations, owner, repo, request } = world(t, [endless, hello, hello], {
+    ceilings: { conversations: 1 },
+    features: [lineFeature({ limits: { steps: 1 } })],
+  });
+  const { conversation, turn } = await conversations.start(request());
+  await watch(conversations, owner, { conversation, turn }).ended;
+  await watch(conversations, owner, await conversations.start(request())).ended;
+  assert.ok(!inMemory(conversations, owner).includes(conversation));
+  const goOn = { start: newStart(), goOn: turn, open: async () => repo.dir };
+  const more = await conversations.reply(owner, conversation, goOn);
+  const { records, ended } = watch(conversations, owner, more);
+  await ended;
+  assert.equal(outcomeOf(records), "done");
+  // The new session is told what was said before.
+  assert.equal(ai.opened.at(-1)?.said?.[0]?.answer, "So far.");
+});
+
+void test("a follow-up of a damaged conversation is not told that it is gone", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const before = await quit(t);
+  const { askMore, dir } = world(t, [hello], { after: before });
+  const { conversation } = before.started;
+  const name = readdirSync(dir, { recursive: true, encoding: "utf8" }).find((path) =>
+    path.endsWith(`${conversation}.json`),
+  );
+  writeFileSync(join(dir, name!), "damaged");
+  await assert.rejects(askMore(conversation), /could not read a saved/);
+});
+
+void test("of all that are deleted, one that cannot be keeps none of the others", async (t) => {
+  let stuck = "";
+  let isOnce = false;
+  const { ai, conversations, files, owner, request } = world(
+    t,
+    [talksUntilStopped, talksUntilStopped],
+    {
+      saved: (kept) => {
+        const remove: SavedConversations["remove"] = (by_, id) => {
+          if (id === stuck) {
+            if (isOnce) stuck = "";
+            throw new Error("in use");
+          }
+          kept.remove(by_, id);
+        };
+        return {
+          ...kept,
+          remove,
+          removeAll: (whose, but) => {
+            for (const { id } of kept.list(whose)) if (!but?.has(id)) remove(whose, id);
+          },
+        };
+      },
+    },
+  );
+  const first = await conversations.start(request());
+  const second = await conversations.start(request());
+  stuck = first.conversation;
+  assert.throws(() => conversations.removeAll(owner), /in use/);
+  await until(() => ai.closed === 1, "the model of the one that went");
+  await sleep(5);
+  const left = [first.conversation];
+  assert.deepEqual(
+    files.list(owner.saved).map(({ id }) => id),
+    left,
+  );
+  assert.deepEqual(
+    conversations.list(owner).map(({ id }) => id),
+    left,
+  );
+  assert.notEqual(second.conversation, stuck);
+  // Nor is it deleted behind the back of its answer when it can be a moment later.
+  isOnce = true;
+  assert.throws(() => conversations.removeAll(owner), /in use/);
+  assert.equal(stuck, "");
+  assert.ok(files.read(owner.saved, first.conversation));
+  assert.equal(conversations.read(owner, first.conversation).turns[0]?.state, "running");
+  conversations.removeAll(owner);
+  assert.deepEqual(files.list(owner.saved), []);
 });
 
 void test("another command answers the next question, told what was said to the one before", async (t) => {
@@ -267,7 +498,7 @@ void test("another account sees none of them, and they are there when the first 
   // Nor does the first, through a binding that is over.
   assert.deepEqual(conversations.list(owner), []);
   assert.throws(() => conversations.read(owner, conversation), gone);
-  await assert.rejects(askMore(conversation), gone);
+  await assert.rejects(askMore(conversation), refusal("ai-interrupted"));
 
   const back = ownerOf(owner.saved.change);
   await until(() => conversations.list(back)[0]?.last === "stopped", "it stopped");
@@ -480,8 +711,12 @@ void test("a model that never lets go keeps no change, and what it says later is
       async function* () {
         yield says("Hello");
         await later.promise;
-        yield says(" too late");
-        said.resolve();
+        try {
+          yield says(" too late");
+        } finally {
+          // Also once nobody listens to it any more, and it is told so.
+          said.resolve();
+        }
       },
     ],
     { ceilings: { closeMs: 30, savingMs: 5, running: 1 } },
@@ -569,11 +804,11 @@ void test("what is still prepared for a change is given up before that is let go
   const ready = Promise.withResolvers<void>();
   const hanging = () => new Promise<never>(() => {});
   const { prepare } = request();
-  const gone = refusal("ai-conversation-gone");
+  const interrupted = refusal("ai-interrupted");
   const refused = [
-    assert.rejects(askMore(conversation, { open: hanging }), gone),
-    assert.rejects(conversations.start(request({ open: hanging })), gone),
-    assert.rejects(conversations.start(request({ prepare: hanging })), gone),
+    assert.rejects(askMore(conversation, { open: hanging }), interrupted),
+    assert.rejects(conversations.start(request({ open: hanging })), interrupted),
+    assert.rejects(conversations.start(request({ prepare: hanging })), interrupted),
   ];
   const others = conversations.start(
     request({
@@ -612,10 +847,10 @@ void test("what was given up while the change opened reads none of its files aft
   await watch(conversations, owner, { conversation, turn }).ended;
   const opened = Promise.withResolvers<string>();
   const open = () => opened.promise;
-  const gone = refusal("ai-conversation-gone");
+  const interrupted = refusal("ai-interrupted");
   const refused = [
-    assert.rejects(askMore(conversation, { open }), gone),
-    assert.rejects(conversations.start(request({ open })), gone),
+    assert.rejects(askMore(conversation, { open }), interrupted),
+    assert.rejects(conversations.start(request({ open })), interrupted),
   ];
   await conversations.release(owner.saved.change);
   await Promise.all(refused);
@@ -730,10 +965,12 @@ void test("results go on being numbered, and turns counted, where they were", as
 });
 
 void test("an answer is new until it was seen, and the next one again", async (t) => {
-  const { askMore, conversations, dir, owner, repo, request } = world(t, [
-    hello,
-    talksUntilStopped,
-  ]);
+  const goOn = Promise.withResolvers<void>();
+  const waits: Script = async function* () {
+    yield says("Hello");
+    await goOn.promise;
+  };
+  const { askMore, conversations, dir, owner, repo, request } = world(t, [hello, waits]);
   const { conversation, turn } = await conversations.start(request());
   const isNew = () => conversations.list(owner)[0]?.isNew;
   await watch(conversations, owner, { conversation, turn }).ended;
@@ -745,7 +982,7 @@ void test("an answer is new until it was seen, and the next one again", async (t
   conversations.seen(owner, conversation, turn);
   assert.equal(isNew(), false, "nothing ended yet");
   const { ended } = watch(conversations, owner, next);
-  conversations.stop(owner, conversation, next.turn);
+  goOn.resolve();
   await ended;
   assert.equal(isNew(), true, "what was seen was it running");
   await conversations.close();
@@ -761,6 +998,18 @@ void test("an answer is new until it was seen, and the next one again", async (t
   assert.equal(later.conversations.list(owner)[0]?.isNew, false, "nor does that make it new");
   const again = world(t, [hello], { after });
   assert.equal(again.conversations.list(owner)[0]?.isNew, false);
+});
+
+void test("an answer the reader stopped is not new", async (t) => {
+  const { conversations, dir, owner, repo, request } = world(t, [talksUntilStopped]);
+  const started = await conversations.start(request());
+  const { ended } = watch(conversations, owner, started);
+  conversations.stop(owner, started.conversation, started.turn);
+  await ended;
+  assert.equal(conversations.list(owner)[0]?.isNew, false);
+  await conversations.close();
+  const later = world(t, [hello], { after: { repo, dir } });
+  assert.equal(later.conversations.list(owner)[0]?.isNew, false);
 });
 
 void test("what is deleted is gone from the files, and a failure to deletes nothing", async (t) => {
@@ -817,7 +1066,7 @@ void test("deleting stops a follow-up that is being prepared for a saved one", a
         return repo.dir;
       },
     }),
-    refusal("ai-conversation-gone"),
+    refusal("ai-interrupted"),
   );
   await reading.promise;
   conversations.remove(owner, conversation);
@@ -855,7 +1104,7 @@ void test("a conversation keeps who answers it, whoever is chosen by then", asyn
 void test("a follow-up to a saved one finds its lines in the versions that was about", async (t) => {
   const before = await quit(t);
   const { ai, askMore, conversations, owner, repo } = world(t, [hello], { after: before });
-  const more: ReplyRequest["more"] = {
+  const more: FollowUpRequest["more"] = {
     subject: { path: "src/a.ts", line: 1 },
     follow: async (places, of) => {
       assert.deepEqual(of, repo);

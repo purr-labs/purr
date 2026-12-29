@@ -3,12 +3,15 @@ import { FileStack, MessageCircleQuestion, Route, X } from "lucide-react";
 import { css, cx, sva } from "styled-system/css";
 
 import { Button, IconButton, Kbd, Text, Tooltip } from "@/ui";
+import { ASK, useOpenQuestion } from "../ask.ts";
 import { shouldShowInboxQueueHint } from "../lib/discovery.ts";
 import { resolveDrafts } from "../lib/drafts.ts";
 import { inboxProgress } from "../lib/inbox.ts";
+import type { PrTab } from "../lib/prRef.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { useNotes, useReview, useSession } from "../queries.ts";
-import { useAiReady } from "../queries/ai.ts";
+import { usePrIncarnation } from "../queries/acting.ts";
+import { useAiConversations, useAiOffered } from "../queries/ai.ts";
 import { useArtifactsNewest } from "../queries/artifacts.ts";
 import { prKey } from "../queries/keys.ts";
 import { useCapability } from "../queries/session.ts";
@@ -27,7 +30,7 @@ const LazyRabbitHoleInspectorPanel = lazy(() =>
 const LazyAskPanel = lazy(() => import("./ai/AskPanel.tsx").then((m) => ({ default: m.AskPanel })));
 
 const inspectorRecipe = sva({
-  slots: ["insp", "strip", "icontabs", "stripAction", "tab", "badge", "badgeQuiet", "rabbitDot"],
+  slots: ["insp", "strip", "icontabs", "stripAction", "tab", "badge", "badgeQuiet", "dot"],
   base: {
     insp: {
       flex: "none",
@@ -112,7 +115,7 @@ const inspectorRecipe = sva({
     badgeQuiet: {
       background: "text.muted",
     },
-    rabbitDot: {
+    dot: {
       position: "absolute",
       top: "1",
       right: "1",
@@ -190,22 +193,27 @@ const ArtifactsTab = ({ selected }: { selected: boolean }): ReactNode => {
   );
 };
 
-/** The Explain tab: there once AI is set up, or while it says how to. */
-const AskTab = ({ selected }: { selected: boolean }): ReactNode =>
-  useAiReady() || selected ? (
-    <Tooltip content="Explain — answers about lines you ask AI about">
+/** The Ask AI tab. Its dot is an answer that ended and is not what the tab shows. */
+const AskTab = ({ pr, selected }: { pr: PrTab; selected: boolean }): ReactNode => {
+  const questions = useAiConversations(ASK, pr, usePrIncarnation(pr)).data?.conversations ?? [];
+  const open = useOpenQuestion(pr);
+  const hasNew = questions.some(({ id, isNew }) => isNew && !(selected && id === open));
+  return (
+    <Tooltip content="Ask AI — questions about this PR and their answers">
       <button
         type="button"
         role="tab"
         aria-selected={selected}
-        aria-label="Explain"
+        aria-label={hasNew ? "Ask AI, new answer" : "Ask AI"}
         className={inspectorClasses.tab}
         onClick={() => setInspectorTab("ask")}
       >
         <MessageCircleQuestion size={16} aria-hidden="true" />
+        {hasNew && <span className={inspectorClasses.dot} data-ask-dot="" aria-hidden="true" />}
       </button>
     </Tooltip>
-  ) : null;
+  );
+};
 
 export interface InspectorProps {
   width?: number;
@@ -215,10 +223,14 @@ export interface InspectorProps {
 export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode => {
   const storedTab: InspectorTab = useUi((state) => state.inspector.tab);
   const artifactsOffered = useCapability("artifacts");
-  // A tab left on Artifacts shows Conversation for a PR whose provider has none.
-  const activeTab: InspectorTab =
-    storedTab === "artifacts" && !artifactsOffered ? "convo" : storedTab;
   const pr = useUi((state) => state.pr);
+  const aiOffered = useAiOffered(ASK, pr, usePrIncarnation(pr));
+  // A tab left on Artifacts shows Conversation for a PR whose provider has none, and one left on
+  // Ask AI for a PR without a question once AI is off.
+  const isGone =
+    (storedTab === "artifacts" && !artifactsOffered) ||
+    (storedTab === "ask" && aiOffered === false);
+  const activeTab: InspectorTab = isGone ? "convo" : storedTab;
   const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
   const dismissedHints = useUi((state) => state.dismissedHints);
   const drafts = useUi((state) => state.drafts);
@@ -329,7 +341,7 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
               <Route size={16} aria-hidden="true" />
               {hasRabbitHole && (
                 <span
-                  className={inspectorClasses.rabbitDot}
+                  className={inspectorClasses.dot}
                   data-rabbit-active-dot=""
                   aria-hidden="true"
                 />
@@ -337,7 +349,9 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
             </button>
           </Tooltip>
           {artifactsOffered && <ArtifactsTab selected={activeTab === "artifacts"} />}
-          <AskTab selected={activeTab === "ask"} />
+          {pr && (aiOffered || activeTab === "ask") && (
+            <AskTab pr={pr} selected={activeTab === "ask"} />
+          )}
         </div>
         {activeTab === "convo" && (
           <div className={inspectorClasses.stripAction}>

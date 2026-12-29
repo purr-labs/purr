@@ -1,12 +1,13 @@
 // One turn of an AI conversation, whatever the feature: the question, what the model looked at and
-// said, in order, and how it ended. While it is being written, only what no longer changes is
-// shown, so nothing already read moves.
+// said, in order, and how it ended. While it is being written only its last block changes, so
+// nothing above it moves.
 import { memo, useDeferredValue, useMemo, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { css } from "styled-system/css";
 import type { AiConversation, AiOutcome, AiTurn } from "@purr/api-types";
 
 import { Button, Flex, Stack, Text } from "@/ui";
+import { keepGoing } from "../../ask.ts";
 import { destinationOf } from "../../lib/aiPlaces.ts";
 import type { AiActivity, AiEntry, AiUsage } from "../../lib/aiTranscript.ts";
 import { markdownBlocks } from "../../markdown.ts";
@@ -17,6 +18,7 @@ import { useUi } from "../../store.ts";
 import { failureToast } from "../../actions.ts";
 import { RenderedMarkdown } from "../RenderedMarkdown.tsx";
 import { LoadingLine } from "../Spinner.tsx";
+import { AskOn } from "./AskOn.tsx";
 
 type CodeLinks = ReadonlyMap<string, () => void>;
 
@@ -76,10 +78,12 @@ const placesClass = css({
 
 const Block = memo(function Block({
   text,
+  unfinished,
   incarnation,
   codeLinks,
 }: {
   text: string;
+  unfinished: boolean;
   incarnation: string | null;
   codeLinks: CodeLinks;
 }): ReactNode {
@@ -88,6 +92,7 @@ const Block = memo(function Block({
       className="comment-body"
       source="unpublished"
       text={text}
+      unfinished={unfinished}
       incarnation={incarnation}
       codeLinks={codeLinks}
     />
@@ -105,11 +110,13 @@ const Said = ({
   incarnation: string | null;
   codeLinks: CodeLinks;
 }): ReactNode => {
-  const shown = useDeferredValue(text);
-  const blocks = useMemo(() => markdownBlocks(shown, whole), [shown, whole]);
+  // As one, so that what is shown is not taken for all of it before the rest is there.
+  const said = useMemo(() => ({ text, whole }), [text, whole]);
+  const shown = useDeferredValue(said);
+  const blocks = useMemo(() => markdownBlocks(shown.text, shown.whole), [shown]);
   return blocks.map((block, index) => (
     // oxlint-disable-next-line react/no-array-index-key -- blocks are only ever added at the end
-    <Block key={index} text={block} incarnation={incarnation} codeLinks={codeLinks} />
+    <Block key={index} {...block} incarnation={incarnation} codeLinks={codeLinks} />
   ));
 };
 
@@ -179,10 +186,13 @@ export const AiTurnView = ({
   owner,
   conversation,
   turn,
+  canGoOn,
 }: {
   owner: AiOwner;
   conversation: AiConversation;
   turn: AiTurn;
+  /** Whether this is the last answer, and the server says that it can go on. */
+  canGoOn: boolean;
 }): ReactNode => {
   const { transcript, error, followAgain } = useAiTurn(owner, conversation.id, turn);
   const stop = useStopAiTurn(owner, conversation.id);
@@ -278,6 +288,13 @@ export const AiTurnView = ({
         <Text as="div" size="caption" tone="muted">
           {[ended, name, modelName, effortName, usage && tokens(usage)].filter(Boolean).join(" · ")}
         </Text>
+      )}
+      {!running && canGoOn && (
+        <AskOn
+          label="Keep going"
+          note="It can go on without a limit on steps, time or tokens."
+          ask={() => keepGoing(conversation.id, turn.id)}
+        />
       )}
     </Stack>
   );

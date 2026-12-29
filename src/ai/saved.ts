@@ -101,26 +101,30 @@ export interface SavedLeft {
 }
 
 export interface SavedConversations {
+  /** Whether there is any, whoever's and of whichever change. */
+  hasAny: () => boolean;
   /** The least recently used first, without those that do not open or are damaged. */
   list: (owner: SavedOwner) => SavedHead[];
   /** Null when there is none, or none that can be read; throws when its file does not open. */
   read: (owner: SavedOwner, id: string) => SavedConversation | null;
+  /** Whether it was not deleted. Throws when it was not and cannot be read, now or at all. */
+  isThere: (owner: SavedOwner, id: string) => boolean;
   /**
    * The turn that start id `start` began or joined, null when there is none. Throws when that is
    * not known, since a file does not open: to ask again could be to pay again.
    */
   begunBy: (owner: SavedOwner, start: string) => SavedStart | null;
-  /** Throws when it cannot. */
+  /** Throws when it cannot. Its head, which can be made again, does not count. */
   write: (owner: SavedOwner, conversation: SavedConversation) => void;
   /**
    * Deletes those of `change` used longest ago, whoever asked, while there are more than it may
    * keep: but none that `mayGo` refuses, which it is asked right before.
    */
   trim: (change: string, mayGo: (id: string) => boolean) => void;
-  /** This and the next two throw when something is left. */
+  /** This and the next two throw when something is left; none keeps what else can go. */
   remove: (owner: SavedOwner, id: string) => void;
-  /** All that `owner` asked in its change. */
-  removeAll: (owner: SavedOwner) => void;
+  /** All that `owner` asked in its change, `but` for some. */
+  removeAll: (owner: SavedOwner, but?: ReadonlySet<string>) => void;
   /** All that anybody asked in `change`. */
   removeChange: (change: string) => void;
   /** Says that `change` is open here, or was until now: its week has not begun. */
@@ -444,11 +448,7 @@ export const createSavedConversations = (options: {
       const made = headOf(conversation, of);
       if (made === null) continue;
       heads.push(made);
-      try {
-        writeJson(join(folder, `${id}${HEAD}`), made);
-      } catch (error) {
-        complain("could not write the head of", path, error);
-      }
+      writeHead(folder, id, () => made);
     }
     return heads;
   };
@@ -497,9 +497,24 @@ export const createSavedConversations = (options: {
     return null;
   };
 
+  /** Deleted is one whose file is: a head left alone goes when they are listed (`headsIn`). */
   const removeIn = (folder: string, id: string): void => {
     removeFile(join(folder, `${id}${FULL}`));
-    removeFile(join(folder, `${id}${HEAD}`));
+    const head = join(folder, `${id}${HEAD}`);
+    try {
+      removeFile(head);
+    } catch (error) {
+      complain("could not remove", head, error);
+    }
+  };
+
+  const writeHead = (folder: string, id: string, make: () => SavedHead | null): void => {
+    const path = join(folder, `${id}${HEAD}`);
+    try {
+      writeJson(path, make());
+    } catch (error) {
+      complain("could not write the head", path, error);
+    }
   };
 
   const accountFoldersIn = (folder: string): string[] =>
@@ -654,11 +669,22 @@ export const createSavedConversations = (options: {
   };
 
   return {
+    hasAny: () =>
+      changeFolders().some((folder) =>
+        accountFoldersIn(folder).some((ofAccount) => idsIn(ofAccount).length > 0),
+      ),
     list: (owner) => headsIn(accountFolder(owner)).toSorted(byUse),
     read: (owner, id) => {
       const conversation = ID.test(id) ? readIn(accountFolder(owner), id) : null;
       if (conversation === null || conversation === "later") return null;
       return { ...conversation, turns: conversation.turns.map(settled) };
+    },
+    isThere: (owner, id) => {
+      const folder = accountFolder(owner);
+      if (!ID.test(id) || stateOf(join(folder, `${id}${FULL}`)) === null) return false;
+      const conversation = readIn(folder, id);
+      if (conversation === null || conversation === "later") throw unreadable();
+      return true;
     },
     begunBy,
     write: (owner, conversation) => {
@@ -671,8 +697,7 @@ export const createSavedConversations = (options: {
         writeJson(join(changeFolder, MARK), { change: owner.change, closedAt: null });
       }
       writeJson(path, conversation);
-      const head = headOf(conversation, stateOf(path) ?? "");
-      writeJson(join(folder, `${id}${HEAD}`), head);
+      writeHead(folder, id, () => headOf(conversation, stateOf(path) ?? ""));
     },
     trim: (change, mayGo) => {
       const all = accountFoldersIn(folderOf(change))
@@ -689,11 +714,18 @@ export const createSavedConversations = (options: {
     remove: (owner, id) => {
       if (ID.test(id)) removeIn(accountFolder(owner), id);
     },
-    removeAll: (owner) => {
+    removeAll: (owner, but) => {
       const folder = accountFolder(owner);
+      const failures: unknown[] = [];
       for (const id of idsIn(folder)) {
-        if (tryReadIn(folder, id) !== "later") removeIn(folder, id);
+        if (but?.has(id)) continue;
+        try {
+          if (tryReadIn(folder, id) !== "later") removeIn(folder, id);
+        } catch (error) {
+          failures.push(error);
+        }
       }
+      if (failures.length > 0) throw failures[0];
     },
     removeChange: (change) => discard(setAside(folderOf(change))),
     opened,

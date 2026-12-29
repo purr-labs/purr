@@ -2,13 +2,18 @@
 // turns whose records a test sends when it likes.
 import {
   AI_AGENTS,
+  AI_MORE_DETAIL,
   AI_VENDORS,
   type AiAnsweredBy,
+  type AiAskedPlace,
   type AiConversation,
   type AiChosenPayload,
+  type AiFollowed,
+  type AiPlacesPayload,
   type AiOptionsPayload,
   type AiPart,
   type AiSettingsPayload,
+  type AiTurn,
   type AiTurnRecord,
 } from "@purr/api-types";
 import { vi } from "vitest";
@@ -18,7 +23,13 @@ import { makeSession } from "./fixtures.tsx";
 /** Makes this page one that purr opened. */
 export const openedByPurr = (): void => localStorage.setItem("purr.page", "s".repeat(43));
 
-export const CLAUDE: AiChosenPayload = { provider: { id: "claude-code", name: "Claude Code" } };
+export const CLAUDE: AiChosenPayload = {
+  provider: { id: "claude-code", name: "Claude Code" },
+  hasSaved: false,
+};
+
+/** What purr says of who answers while AI is not set up. */
+export const NOBODY: AiChosenPayload = { provider: null, hasSaved: false };
 
 export const makeAiSettings = (over: Partial<AiSettingsPayload> = {}): AiSettingsPayload => ({
   provider: null,
@@ -88,11 +99,14 @@ export const makeConversation = (over: Partial<AiConversation> = {}): AiConversa
   snapshotId: "s",
   scope: null,
   resolution: makeSession().identities.head,
+  revs: { left: "a".repeat(40), right: "b".repeat(40) },
+  canGoOn: false,
+  canAskMore: false,
   turns: [],
   ...over,
 });
 
-type Sent = AiPart | { kind: "end"; outcome: "done" | "stopped" | "failed" };
+type Sent = AiPart | { kind: "end"; outcome: "done" | "stopped" | "limit" | "failed" };
 
 export interface Asked {
   method: string;
@@ -103,6 +117,7 @@ export interface Asked {
     text?: string;
     question?: string;
     subject?: unknown;
+    places?: readonly AiAskedPlace[];
     [field: string]: unknown;
   };
 }
@@ -111,14 +126,23 @@ export interface FakeAiServer {
   asked: Asked[];
   /** What was asked with `method`, by the end of its path. */
   of: (method: string, end: string) => Asked[];
+  /** The last used last. */
+  conversations: AiConversation[];
+  /** The last of them; setting it leaves only that one. */
   conversation: AiConversation | null;
   provider: AiChosenPayload;
   settings: AiSettingsPayload;
   options: AiOptionsPayload;
+  /** What `places` answers of each place: as it was asked, unless a test knows better. */
+  follow: (place: AiAskedPlace) => AiFollowed;
+  /** The view they are found in. */
+  view: AiPlacesPayload["view"];
   /** Answers the next request to `path` with `response` (or fails to), in place of its own. */
   next: (path: string, response: () => Response | Promise<Response>) => void;
-  /** Adds records to the running turn; whoever follows it gets them. */
+  /** Adds records to the running turn of the last conversation; whoever follows it gets them. */
   send: (...parts: Sent[]) => void;
+  /** The same of the conversation `id`. */
+  sendTo: (id: string, ...parts: Sent[]) => void;
   /** Cuts whoever follows: the stream closes early, or, with an `error`, breaks. */
   cut: (error?: Error) => void;
 }
@@ -127,7 +151,7 @@ const json = (body: unknown, status = 200): Response => Response.json(body, { st
 
 /** Puts it behind `fetch`. */
 export const fakeAiServer = (): FakeAiServer => {
-  let followers: ReadableStreamDefaultController<Uint8Array>[] = [];
+  let followers: { of: AiTurn; to: ReadableStreamDefaultController<Uint8Array> }[] = [];
   const replaced: { path: string; response: () => Response | Promise<Response> }[] = [];
   const line = (record: AiTurnRecord): Uint8Array =>
     new TextEncoder().encode(`${JSON.stringify(record)}\n`);
@@ -136,65 +160,113 @@ export const fakeAiServer = (): FakeAiServer => {
     asked: [],
     of: (method, end) =>
       server.asked.filter((one) => one.method === method && one.path.split("?")[0]?.endsWith(end)),
-    conversation: null,
+    conversations: [],
+    get conversation() {
+      return server.conversations.at(-1) ?? null;
+    },
+    set conversation(only) {
+      server.conversations = only === null ? [] : [only];
+    },
     provider: CLAUDE,
     settings: makeAiSettings(),
     options: makeAiOptions(),
+    follow: (place) => ({ place }),
+    view: { snapshotId: "snap-1", resolution: "head-identity", scope: null },
     next: (path, response) => void replaced.push({ path, response }),
-    send: (...parts) => {
-      const turn = server.conversation?.turns.at(-1);
-      if (turn === undefined) throw new Error("no turn runs");
+    send: (...parts) => server.sendTo(server.conversation?.id ?? "", ...parts),
+    sendTo: (id, ...parts) => {
+      const conversation = server.conversations.find((one) => one.id === id);
+      const turn = conversation?.turns.at(-1);
+      if (conversation === undefined || turn === undefined) throw new Error("no turn runs");
       for (const part of parts) {
         const record: AiTurnRecord = { ...part, seq: turn.lastSeq + 1 };
         turn.records = [...turn.records, record];
         turn.lastSeq = record.seq;
-        if (record.kind === "end") turn.state = "ended";
-        for (const follower of followers) {
-          follower.enqueue(line(record));
-          if (record.kind === "end") follower.close();
+        if (record.kind === "end") {
+          turn.state = "ended";
+          conversation.last = record.outcome;
+          conversation.isNew = true;
+          conversation.canGoOn = record.outcome === "limit";
+          conversation.canAskMore = record.outcome === "done" && turn.question === null;
         }
-        if (record.kind === "end") followers = [];
+        for (const { of, to } of followers) {
+          if (of !== turn) continue;
+          to.enqueue(line(record));
+          if (record.kind === "end") to.close();
+        }
+        if (record.kind === "end") followers = followers.filter(({ of }) => of !== turn);
       }
     },
     cut: (error) => {
-      for (const follower of followers) {
-        if (error === undefined) follower.close();
-        else follower.error(error);
+      for (const { to } of followers) {
+        if (error === undefined) to.close();
+        else to.error(error);
       }
       followers = [];
     },
   };
 
-  const startTurn = (question: string | null, subject: unknown): Response => {
-    const { conversation } = server;
-    if (conversation === null) throw new Error("no conversation");
+  const startTurn = (
+    conversation: AiConversation,
+    question: string | null,
+    subject: unknown,
+  ): Response => {
     const id = `t${String(conversation.turns.length + 1)}`;
-    server.conversation = {
-      ...conversation,
-      turns: [
-        ...conversation.turns,
-        { id, question, subject, answeredBy: BY_CLAUDE, state: "running", records: [], lastSeq: 0 },
-      ],
-    };
+    conversation.last = null;
+    conversation.isNew = false;
+    conversation.canGoOn = false;
+    conversation.canAskMore = false;
+    conversation.turns = [
+      ...conversation.turns,
+      { id, question, subject, answeredBy: BY_CLAUDE, state: "running", records: [], lastSeq: 0 },
+    ];
     return json({ conversation: conversation.id, turn: id });
   };
 
   const answer = ({ method, path, body }: Asked): Response => {
     const [route = "", query = ""] = path.split("?");
-    const { conversation } = server;
     if (route === "provider") return json(server.provider);
     if (route === "settings" || route === "key") return json(server.settings);
     if (route === "options") return json(server.options);
     if (route === "test") return json({ ok: true });
     if (route === "conversations" && method === "POST") {
-      server.conversation = makeConversation({ subject: body.subject });
-      return startTurn(body.question ?? null, body.subject);
+      const id = `c${String(server.conversations.length + 1)}`;
+      const question = body.question ?? null;
+      const started = makeConversation({ id, subject: body.subject, question });
+      server.conversations = [...server.conversations, started];
+      return startTurn(started, body.question ?? null, body.subject);
+    }
+    if (route === "conversations" && method === "DELETE") {
+      server.conversations = [];
+      return json({ left: 0, unread: 0 });
     }
     if (route === "conversations") {
-      return json({ conversations: conversation === null ? [] : [conversation] });
+      const conversations = server.conversations.map(({ turns, ...one }) => {
+        const last = turns.at(-1);
+        return { ...one, running: last && last.state !== "ended" ? last.id : null };
+      });
+      return json({ conversations });
     }
-    if (conversation === null) return json({ error: "gone", code: "ai-conversation-gone" }, 404);
-    if (route.endsWith("/turns")) return startTurn(body.text ?? null, null);
+    if (route === "places") {
+      return json({ view: server.view, places: (body.places ?? []).map(server.follow) });
+    }
+    const conversation = server.conversations.find(({ id }) => id === route.split("/")[1]);
+    if (conversation === undefined)
+      return json({ error: "gone", code: "ai-conversation-gone" }, 404);
+    if (route.endsWith("/seen")) {
+      conversation.isNew = false;
+      return json({});
+    }
+    if (method === "DELETE") {
+      server.conversations = server.conversations.filter((one) => one !== conversation);
+      return json({});
+    }
+    if (route.endsWith("/turns"))
+      return startTurn(
+        conversation,
+        body.moreOn === undefined ? (body.text ?? null) : AI_MORE_DETAIL,
+        body.subject ?? null,
+      );
     if (route.endsWith("/stop")) {
       conversation.turns.at(-1)!.state = "stopping";
       return json({});
@@ -209,10 +281,10 @@ export const fakeAiServer = (): FakeAiServer => {
               if (record.seq > after) controller.enqueue(line(record));
             }
             if (turn.state === "ended") controller.close();
-            else followers.push(controller);
+            else followers.push({ of: turn, to: controller });
           },
           cancel: () => {
-            followers = [];
+            followers = followers.filter(({ of }) => of !== turn);
           },
         }),
       );
