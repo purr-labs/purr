@@ -13,6 +13,20 @@ const limited = (resetAt: string): ApiError =>
   });
 
 describe("defineQuery & production defaults factory", () => {
+  it("a numeric retry lowers how often a passing failure is retried, and nothing else", () => {
+    const { retry } = defineQuery({
+      class: "snapshot",
+      account: "local",
+      queryKey: ["test", "once"] as const,
+      retry: 1,
+      queryFn: () => Promise.resolve("once"),
+    });
+    if (typeof retry !== "function") throw new Error("expected a retry function");
+    const passing = new NetworkError("down");
+    expect([retry(0, passing), retry(1, passing)]).toEqual([true, false]);
+    expect(retry(0, new ApiError("no such file", 404))).toBe(false);
+  });
+
   it("each class derives its options", () => {
     const snapshot = defineQuery({
       class: "snapshot",

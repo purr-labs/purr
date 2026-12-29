@@ -105,9 +105,11 @@ export function defineQuery(
   };
 
   const customRetry = restDef.retry;
+  // A number lowers how many times a passing failure is retried.
+  const quickRetries = typeof customRetry === "number" ? customRetry : QUICK_RETRY_COUNT;
   const retry = (count: number, error: DefaultError): boolean =>
     (typeof customRetry === "function" && !isTransientError(error) && customRetry(count, error)) ||
-    (count < QUICK_RETRY_COUNT && isQuickRetryable(error) && !terminal(error));
+    (count < quickRetries && isQuickRetryable(error) && !terminal(error));
 
   const resolved: UndefinedInitialDataOptions<unknown, DefaultError, unknown> = {
     refetchInterval: defaultRefetchInterval,

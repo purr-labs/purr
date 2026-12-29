@@ -36,12 +36,13 @@ const both = { left: ["x"], right: ["y"] };
 /** Every URL asked for; each side's blocks are answered for the blob `blobFor` names. */
 const stubFetch = (
   blobFor: (rev: string) => string = (rev) => (rev === "left-rev" ? "old-blob" : "new-blob"),
-  status = 200,
+  statusFor: (url: string) => number = () => 200,
 ): string[] => {
   const urls: string[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string) => {
+      const status = statusFor(input);
       urls.push(input);
       const rev = new URL(input, "http://x").searchParams.get("rev") ?? "";
       const body =
@@ -61,7 +62,11 @@ interface Props {
 }
 const ready: Props = { highlighted: both, placeholder: false, enabled: true };
 
-const render = (initial: Props, client = new QueryClient()) => {
+/** A client that retries at once, so a test need not wait out the delay. */
+const newClient = (): QueryClient =>
+  new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+
+const render = (initial: Props, client = newClient()) => {
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
   return renderHook(
@@ -145,15 +150,29 @@ describe("useFileBlocks", () => {
     expect(urls.every((url) => url.includes("/api/repos/octo/purr/blocks?"))).toBe(true);
   });
 
-  it("does not ask again for a failed file: not on remount, focus or re-enabling", async () => {
-    const urls = stubFetch(undefined, 500);
+  it("asks once more after a failure, and the blocks arrive", async () => {
+    const failed = new Set<string>();
+    const urls = stubFetch(undefined, (url) => {
+      if (failed.has(url)) return 200;
+      failed.add(url);
+      return 503;
+    });
     resetUi({ pr: fixtureRef });
-    const client = new QueryClient();
+    const hook = render(ready);
+    await waitFor(() => expect(hook.result.current).toEqual({ left: [block], right: [block] }));
+    expect(failed.size).toBe(2);
+    expect(urls).toHaveLength(4);
+  });
+
+  it("gives a file two tries: none on remount, focus or re-enabling", async () => {
+    const urls = stubFetch(undefined, () => 503);
+    resetUi({ pr: fixtureRef });
+    const client = newClient();
     client.mount();
     const first = render(ready, client);
     await waitFor(() => expect(client.isFetching()).toBe(0));
     await settle();
-    expect(urls).toHaveLength(2);
+    expect(urls).toHaveLength(4);
     first.rerender({ ...ready, placeholder: true });
     first.rerender(ready);
     await settle();
@@ -165,7 +184,7 @@ describe("useFileBlocks", () => {
     });
     await settle();
     expect(second.result.current).toEqual(none);
-    expect(urls).toHaveLength(2);
+    expect(urls).toHaveLength(4);
     client.unmount();
   });
 

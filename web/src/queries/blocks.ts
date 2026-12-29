@@ -8,11 +8,12 @@ import { scopedRepoApi } from "./repoRead.ts";
 import { type ReadScope } from "../lib/prRef.ts";
 
 /**
- * A file that crashes the parser costs the server a worker each time it is asked for, so a failed
- * request is not made again while the failure is cached: no retry, and disabled once failed.
+ * A file that crashes the parser costs the server a worker each time it is asked for, and the
+ * server gives up on one after its second error. So a passing failure gets one retry, and a query
+ * that still failed is disabled: nothing asks again while the failure is cached.
  */
-const ONCE = {
-  retry: false,
+const TWO_TRIES = {
+  retry: 1,
   enabled: (query: Query<any, any, any, any>): boolean => query.state.status !== "error",
 } as const;
 
@@ -30,7 +31,7 @@ export const blocksQuery = (
     account: "local",
     route: "GET blocks",
     queryKey: blocksKey(pr, blob, rev, path),
-    ...ONCE,
+    ...TWO_TRIES,
     queryFn: ({ signal }) =>
       api<BlocksPayload>(`${prApiPath(pr)}/blocks?${blocksParams(rev, path)}`, { signal }),
   });
@@ -46,7 +47,7 @@ export const repoBlocksQuery = (
     class: "snapshot",
     account: "local",
     queryKey: repoBlocksKey(scope, repoPath, blob, rev, path),
-    ...ONCE,
+    ...TWO_TRIES,
     queryFn: ({ signal }) =>
       scopedRepoApi<BlocksPayload>(scope, repoPath, `/blocks?${blocksParams(rev, path)}`, {
         signal,

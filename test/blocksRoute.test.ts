@@ -9,7 +9,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
-import { HighlightService } from "../src/highlightService.ts";
+import { BlocksUnavailableError, HighlightService } from "../src/highlightService.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { prApiPath, type BlocksPayload } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
@@ -163,5 +163,15 @@ void test("GET .../blocks and its repo twin answer a file's blocks, in the backg
     assert.equal((await ask(prefix, `rev=${headOid}&path=..%2Fsecret.ts`)).status, 400);
     assert.equal((await ask(prefix, `rev=${headOid}&path=`)).status, 400);
     assert.equal((await ask(prefix, at("src/missing.ts"))).status, 404);
+  }
+
+  // Blocks that could not be worked out this time are worth asking for again.
+  blocks.mock.mockImplementation(() =>
+    Promise.reject(new BlocksUnavailableError("simulated outage")),
+  );
+  for (const prefix of [pr, repoUrl]) {
+    const res = await ask(prefix, at("src/app.ts"));
+    assert.equal(res.status, 503, await res.clone().text());
+    assert.deepEqual(await res.json(), { error: "simulated outage", code: "blocks_unavailable" });
   }
 });

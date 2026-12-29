@@ -29,7 +29,7 @@ import * as diffSearch from "./diffSearch.ts";
 import { StorageDisabledError } from "./storage.ts";
 import { LaneBusyError } from "./fetchQueue.ts";
 import { StaleScopeError, MoveNotFoundError } from "./moveService.ts";
-import { OutlineUnavailableError } from "./highlightService.ts";
+import { BlocksUnavailableError, OutlineUnavailableError } from "./highlightService.ts";
 import { ChangeRefusedError } from "./providers/dispatch.ts";
 import {
   LocalChangeNeedsRecoveryError,
@@ -384,6 +384,9 @@ export const answerFailure = (
   }
   if (error instanceof OutlineUnavailableError) {
     return sendJson(res, 503, { error: message, code: "outline_unavailable" });
+  }
+  if (error instanceof BlocksUnavailableError) {
+    return sendJson(res, 503, { error: message, code: "blocks_unavailable" });
   }
   if (error instanceof LaneBusyError) {
     return sendJson(res, 503, {
