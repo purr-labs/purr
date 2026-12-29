@@ -60,6 +60,7 @@ import {
   CornerUpRight,
   FileCode,
   FileText,
+  ListPlus,
   PenLine,
   SmilePlus,
   Trash2,
@@ -493,8 +494,66 @@ const cardBtnRowClass = css({
   paddingTop: "3",
 });
 
-// At the right end of its row: that of the buttons that ask AI, or one of its own below them.
-const githubButtonsClass = css({ flex: "auto", flexWrap: "wrap" });
+/*
+ * The buttons of a comment box that asks AI too. Half of a split diff beside two open panels has no
+ * room for them all by their full names, so a narrow box says them shorter, on the same one row.
+ */
+const askingButtonsClass = css({
+  containerType: "inline-size",
+  containerName: "composer-buttons",
+});
+
+// Takes the free room of its row, so the other buttons are at the right end of theirs.
+const askButtonsClass = css({ flex: "[1 0 auto]" });
+
+const githubButtonsClass = css({
+  flexWrap: "wrap",
+  "@container composer-buttons (max-width: 560px)": { gap: "3" },
+});
+
+/** Beside the buttons while there is room, and on a line above them when there is not. */
+const composerActingClass = css({
+  display: "flex",
+  flex: "[1 1 0]",
+  minWidth: "[5rem]",
+  justifyContent: "flex-end",
+  _empty: { display: "none" },
+  "@container composer-buttons (max-width: 640px)": { order: "[-1]", flex: "[1 0 100%]" },
+});
+
+/** What a narrow box leaves out of a button's name; a screen reader still says all of it. */
+const longNameClass = css({
+  "@container composer-buttons (max-width: 560px)": { srOnly: true },
+});
+
+const shortNameClass = css({
+  "@container composer-buttons (max-width: 560px)": {
+    display: "inline-block",
+    _firstLetter: { textTransform: "uppercase" },
+  },
+});
+
+/** The icon for a name a narrow box leaves out: as tall as the name, so the button is too. */
+const narrowIconClass = css({
+  display: "none",
+  height: "[1lh]",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- an icon needs less room at its sides than a name
+  marginInline: "-2",
+  "@container composer-buttons (max-width: 560px)": { display: "inline-flex" },
+});
+
+// Cancel is the last to lose its name: only beside "Review comment" is there no room for it.
+const cancelNameClass = css({
+  "@container composer-buttons (max-width: 390px)": { srOnly: true },
+});
+
+const cancelIconClass = css({
+  display: "none",
+  height: "[1lh]",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- an icon needs less room at its sides than a name
+  marginInline: "-2",
+  "@container composer-buttons (max-width: 390px)": { display: "inline-flex" },
+});
 
 const fileThreadsBlockClass = css({
   paddingBlock: "4",
@@ -2937,6 +2996,15 @@ const LineComposer = ({
   // An in-flight image upload blocks submission too: the body still holds the
   // upload's `![Uploading …]()` placeholder until it settles.
   const busy = posting || attach.uploading;
+  /** A comment button's name, without `lead` where the row has to hold the AI buttons as well. */
+  const commentName = (lead: string, rest: string): ReactNode =>
+    asksAi ? (
+      <span>
+        <span className={longNameClass}>{lead}</span> <span className={shortNameClass}>{rest}</span>
+      </span>
+    ) : (
+      `${lead} ${rest}`
+    );
   /** What is typed goes to AI, now or once the tab's question is sent; never to GitHub. */
   const toAi = async (
     label: "ask" | null,
@@ -3092,9 +3160,13 @@ const LineComposer = ({
           {failure}
         </div>
       )}
-      <HStack gap="4" justify="start" className={cx(wrapRowClass, cardBtnRowClass)}>
+      <HStack
+        gap="4"
+        justify="end"
+        className={cx(wrapRowClass, cardBtnRowClass, asksAi && askingButtonsClass)}
+      >
         {asksAi && (
-          <HStack gap="2">
+          <HStack gap="2" className={askButtonsClass}>
             <Button
               onClick={() => void toAi("ask", (typed) => askFromComposer(anchored, typed, scope))}
               disabled={busy || !writable}
@@ -3102,19 +3174,25 @@ const LineComposer = ({
             >
               <ButtonProgress busy={mode === "ask"} idleLabel="Ask AI" busyLabel="Asking…" />
             </Button>
-            <Button
-              variant="ghost"
-              onClick={() => void toAi(null, (typed) => addFromComposer(anchored, typed, scope))}
-              disabled={busy || !writable}
-            >
-              Add to question
-            </Button>
+            <Tooltip content="Add these lines to a question in the Ask AI tab">
+              <Button
+                variant="ghost"
+                onClick={() => void toAi(null, (typed) => addFromComposer(anchored, typed, scope))}
+                disabled={busy || !writable}
+              >
+                <ListPlus size={16} className={narrowIconClass} aria-hidden="true" />
+                <span className={longNameClass}>Add to question</span>
+              </Button>
+            </Tooltip>
           </HStack>
         )}
-        <HStack gap="4" justify="end" className={githubButtonsClass}>
+        <span className={composerActingClass}>
           <ActingAs pr={pr} />
+        </span>
+        <HStack gap="4" justify="end" className={githubButtonsClass}>
           <Button onClick={cancelComposer} disabled={busy}>
-            Cancel
+            <X size={16} className={cancelIconClass} aria-hidden="true" />
+            <span className={cancelNameClass}>Cancel</span>
           </Button>
           <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
             <Button
@@ -3125,7 +3203,7 @@ const LineComposer = ({
             >
               <ButtonProgress
                 busy={mode === "single"}
-                idleLabel="Add single comment"
+                idleLabel={commentName("Add single", "comment")}
                 busyLabel="Posting…"
               />
             </Button>
@@ -3140,7 +3218,9 @@ const LineComposer = ({
               >
                 <ButtonProgress
                   busy={mode === "review"}
-                  idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
+                  idleLabel={
+                    hasPendingReview ? commentName("Add", "review comment") : "Start a review"
+                  }
                   busyLabel="Posting…"
                 />
               </Button>

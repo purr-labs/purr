@@ -151,6 +151,17 @@ describe("the box", () => {
     ]);
   });
 
+  // A narrow box shows shorter names (a container query, which no test here can lay out). What a
+  // screen reader says, and what a comment button is called without AI, stay whole.
+  it.each([true, false])("keeps the full names of its buttons, with AI: %s", async (ready) => {
+    show(ready);
+    await openBox();
+    const names = ["Cancel", "Add single comment", "Start a review"];
+    for (const name of ready ? ["Ask AI", "Add to question", ...names] : names) {
+      expect(button(name).textContent).toBe(name);
+    }
+  });
+
   it("does not ask in a commit's own tab, nor from a draft shown elsewhere", () => {
     const target: ComposerTarget = { path: PATH, side: "RIGHT", line: 2 };
     const options = { client: queryClient, session: makeSession({ snapshotId: "snap-1" }) };
