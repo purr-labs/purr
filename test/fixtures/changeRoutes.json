@@ -216,6 +216,12 @@
     "local": true
   },
   {
+    "key": "GET same-edits",
+    "needs": [],
+    "github": true,
+    "local": true
+  },
+  {
     "key": "POST diff/bulk",
     "needs": [],
     "github": true,

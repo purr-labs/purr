@@ -1284,6 +1284,11 @@ const changeRouteRequests = (
     check: (body) => assert.match(JSON.stringify(body), /a\.ts/),
   },
   {
+    route: "GET same-edits",
+    tail: "/same-edits?path=a.ts",
+    check: (body) => assert.match(JSON.stringify(body), /"swaps":\[\]/),
+  },
+  {
     route: "POST diff/bulk",
     tail: "/diff/bulk",
     init: sent("POST", { paths: ["a.ts"], context: 3 }),

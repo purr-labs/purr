@@ -1,0 +1,144 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import type { DiffLine } from "@purr/api-types";
+import { commonSwaps, compareEdit, editsOf, swapsOf, type Edit } from "../src/sameEdit.ts";
+
+/** An edit from `old` to `now`, lines given with `\n` between them. */
+const edit = (old: string, now: string): Edit => ({
+  path: "a.ts",
+  before: null,
+  after: null,
+  removed: old === "" ? [] : old.split("\n"),
+  added: now === "" ? [] : now.split("\n"),
+  hasLineEndChange: false,
+});
+
+const swapped = (old: string, now: string): Record<string, string> | null => {
+  const swaps = swapsOf(edit(old, now));
+  return swaps && Object.fromEntries(swaps);
+};
+
+void test("an edit that only swaps names says which", () => {
+  assert.deepEqual(swapped("const a = getUser(id);", "const a = getAccount(id);"), {
+    getUser: "getAccount",
+  });
+  assert.deepEqual(swapped("from x import Old, Other\nOld()", "from x import New, Other\nNew()"), {
+    Old: "New",
+  });
+  // In a string, a comment and a language nobody parses here, all the same.
+  assert.deepEqual(swapped('import "./user-page"; # user', 'import "./account-page"; # account'), {
+    user: "account",
+  });
+  assert.deepEqual(swapped("straße.größe", "straße.länge"), { größe: "länge" });
+});
+
+void test("an edit that does anything else is no swap of names", () => {
+  for (const [old, now] of [
+    ["a(b)", "a(b)"],
+    ["wait(10)", "wait(20)"],
+    ["x = true", "x = false"],
+    ["x = None", "x = y"],
+    ["let x = 1", "const x = 1"],
+    ["a == b", "a != b"],
+    ["foo(a)", "bar(a, b)"],
+    ["foo(a)", " bar(a)"],
+    ["foo( a)", "bar(a)"],
+    ["foo(a, b)", "bar(\n  a, b)"],
+    ["", "bar()"],
+    ["foo()", ""],
+    ["px10", "10px"],
+  ] as const) {
+    assert.equal(swapped(old, now), null, `${old} → ${now}`);
+  }
+});
+
+void test("a name swapped in one place and not in the next is no swap", () => {
+  assert.equal(swapped("foo(foo)", "bar(foo)"), null);
+  assert.equal(swapped("foo(1)\nfoo(2)", "bar(1)\nbaz(2)"), null);
+});
+
+void test("two names that trade places or become one are no swap", () => {
+  assert.equal(swapped("copy(from_, to)", "copy(to, from_)"), null);
+  assert.equal(swapped("add(a, b)", "add(b, b)"), null);
+  assert.equal(swapped("add(a, b)", "add(c, c)"), null);
+});
+
+void test("another edit is the same, near, or has nothing to do with it", () => {
+  const swaps = new Map([
+    ["getUser", "getAccount"],
+    ["User", "Account"],
+  ]);
+  const kind = (old: string, now: string) => compareEdit(edit(old, now), swaps);
+  assert.equal(kind("x(getUser())", "x(getAccount())"), "same");
+  assert.equal(kind("getUser(): User", "getAccount(): Account"), "same");
+  assert.equal(kind("getUser(): User", "getAccount(): User"), "near");
+  assert.equal(kind("getUser(1)", "getAccount(2)"), "near");
+  assert.equal(kind("  getUser()", "getAccount()"), "near");
+  assert.equal(kind("f(getUser(), y)", "f(\n  getAccount(), y)"), "near");
+  assert.equal(kind("getUser()\nold()", "getAccount()"), "near");
+  // It had the new name already: the two may not mean the same there.
+  assert.equal(kind("getUser() ?? getAccount()", "getAccount() ?? getAccount()"), "near");
+  assert.equal(kind("getUsers()", "getAccounts()"), null);
+  assert.equal(kind("getUser()", ""), null);
+  assert.equal(kind("getUser(1)", "getUser(2)"), null);
+});
+
+void test("the names of several edits are taken together, without those that are not clear", () => {
+  const names = (...edits: [string, string][]) => {
+    const swaps = commonSwaps(edits.map(([old, now]) => edit(old, now)));
+    return swaps && Object.fromEntries(swaps);
+  };
+  assert.deepEqual(names(["A()", "B()"], ["x = 1", "x = 2"], ["c.d", "c.e"]), { A: "B", d: "e" });
+  assert.deepEqual(names(["A()", "B()"], ["A()", "C()"], ["d", "e"]), { d: "e" });
+  assert.equal(names(["x = 1", "x = 2"]), null);
+  assert.equal(names(["a b c d e f g", "h i j k l m n"]), null);
+});
+
+void test("an edit is one run of changed lines, on both sides of it", () => {
+  const line = (type: DiffLine["type"], number: number, text: string): DiffLine => ({
+    type,
+    oldNumber: type === "add" || type === "meta" ? null : number,
+    newNumber: type === "del" || type === "meta" ? null : number,
+    text,
+  });
+  const file = {
+    path: "b.ts",
+    oldPath: "a.ts",
+    hunks: [
+      {
+        header: "",
+        oldStart: 1,
+        newStart: 1,
+        lines: [
+          line("context", 1, "one"),
+          line("del", 2, "two"),
+          line("add", 2, "2"),
+          line("del", 3, "three"),
+          line("add", 3, "3"),
+          line("context", 4, "four"),
+          line("add", 5, "five"),
+          line("meta", 0, "No newline at end of file"),
+        ],
+      },
+    ],
+  };
+  assert.deepEqual(editsOf(file), [
+    {
+      path: "b.ts",
+      before: { start: 2, end: 3 },
+      after: { start: 2, end: 3 },
+      removed: ["two", "three"],
+      added: ["2", "3"],
+      hasLineEndChange: false,
+    },
+    {
+      path: "b.ts",
+      before: null,
+      after: { start: 5, end: 5 },
+      removed: [],
+      added: ["five"],
+      hasLineEndChange: true,
+    },
+  ]);
+});

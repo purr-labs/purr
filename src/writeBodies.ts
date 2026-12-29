@@ -332,7 +332,8 @@ export const asSubmitBody = (body: unknown): SubmitBody => {
   };
 };
 
-const MAX_MARK_CHANGES = 1000;
+/** Two for each of the places one edit was made in (`MAX_SAME_EDITS`). */
+const MAX_MARK_CHANGES = 20_000;
 
 export const asMarkChange = (item: unknown, index?: number): MarkChange => {
   const prefix = index !== undefined ? `changes[${index}].` : "";
@@ -349,6 +350,26 @@ export const asMarkChange = (item: unknown, index?: number): MarkChange => {
   }
   const on = requireBoolean(item.on, `${prefix}on`);
   return { path, side, start, end, on };
+};
+
+/** Refuses lines that one batch both marks and unmarks. */
+const refuseContradictions = (changes: readonly MarkChange[]): void => {
+  const bySide = Map.groupBy(changes, ({ path, side }) => `${side}\0${path}`);
+  for (const own of bySide.values()) {
+    // The furthest range so far that marks, and the furthest that unmarks: a range overlaps one
+    // before it of the other kind only when it overlaps that kind's furthest.
+    const furthest = new Map<boolean, MarkChange>();
+    for (const change of own.toSorted((a, b) => a.start - b.start)) {
+      const other = furthest.get(!change.on);
+      if (other !== undefined && other.end >= change.start) {
+        throw new BadRequest(
+          `changes contain contradictory overlapping operations on ${change.path} (${change.side}:${change.start}..${change.end})`,
+        );
+      }
+      const same = furthest.get(change.on);
+      if (same === undefined || same.end < change.end) furthest.set(change.on, change);
+    }
+  }
 };
 
 export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
@@ -386,21 +407,7 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
       changes.push(asMarkChange(body.changes[i], i));
     }
 
-    // Reject contradictory overlapping on/off operations in one batch
-    for (let i = 0; i < changes.length; i++) {
-      for (let j = i + 1; j < changes.length; j++) {
-        const c1 = changes[i]!;
-        const c2 = changes[j]!;
-        if (c1.path === c2.path && c1.side === c2.side) {
-          const overlaps = Math.max(c1.start, c2.start) <= Math.min(c1.end, c2.end);
-          if (overlaps && c1.on !== c2.on) {
-            throw new BadRequest(
-              `changes contain contradictory overlapping operations on ${c1.path} (${c1.side}:${c1.start}..${c1.end})`,
-            );
-          }
-        }
-      }
-    }
+    refuseContradictions(changes);
   }
 
   let files: { path: string; reviewed: boolean }[] | undefined;

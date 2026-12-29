@@ -425,6 +425,46 @@ export interface DiffShapePayload {
   files: DiffShapeFile[];
 }
 
+/** Lines of a file, both ends included. */
+export interface LineRange {
+  start: number;
+  end: number;
+}
+
+/** A name a change replaces by another one. */
+export interface NameSwap {
+  from: string;
+  to: string;
+}
+
+/** One run of changed lines in a file: the ones it removes and the ones it adds. */
+export interface SameEditPlace {
+  /** As `DiffFile.path`, or its old path when it is gone. */
+  path: string;
+  /** The removed lines, by their old numbers. */
+  before: LineRange | null;
+  /** The added lines, by their new numbers. */
+  after: LineRange | null;
+  /** The first line that differs, on both sides, cut when it is long. */
+  was: string | null;
+  now: string | null;
+}
+
+/**
+ * `GET same-edits?scope=&path=&lines=`: where else the change does what it does in these lines of
+ * `path`, or in all of it. Only what is not reviewed yet is in it.
+ */
+export interface SameEditsPayload {
+  /** The versions the places are of, which a write of them must name. */
+  revs: { left: string; right: string };
+  /** The names swapped there; empty when that is not all it does, and then so is the rest. */
+  swaps: NameSwap[];
+  /** The places that swap these names, or some of them, and do nothing else. */
+  same: SameEditPlace[];
+  /** Those that swap one of them and do something else too. */
+  near: SameEditPlace[];
+}
+
 /** Most paths one POST …/diff/bulk may ask for. */
 export const MAX_DIFF_BULK_PATHS = 40;
 
@@ -6443,6 +6483,7 @@ export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
   "GET patch",
   "POST diff/bulk",
   "GET shape",
+  "GET same-edits",
   "GET moves",
   "GET moves/compare",
   "GET moves/since-review",
