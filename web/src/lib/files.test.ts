@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FileView } from "@purr/api-types";
 
 import {
+  compilePathFilter,
   defaultSortDirection,
   directoryOf,
   EMPTY_FILE_FILTER,
@@ -113,6 +114,60 @@ describe("matchesPathQuery", () => {
     expect(matchesPathQuery(path, { query: "Actions", caseSensitive: true })).toBe(true);
     expect(matchesPathQuery(path, { query: "s/c/a", caseSensitive: true })).toBe(false);
     expect(matchesPathQuery(path, { query: "s/c/A", caseSensitive: true })).toBe(true);
+  });
+
+  describe("words with !", () => {
+    const paths = [
+      "src/agentHostTerminalManager.ts",
+      "src/files.ts",
+      "src/files.test.ts",
+      "test/e2e/files.ts",
+      "src/__snapshots__/files.snap",
+    ];
+    const shown = (query: string, caseSensitive = false): string[] =>
+      paths.filter((one) => matchesPathQuery(one, { query, caseSensitive }));
+
+    it("hide the paths that contain the word, not those that have its letters in order", () => {
+      expect(matchesPathQuery("src/agentHostTerminalManager.ts", "test")).toBe(false);
+      expect(matchesPathQuery("the/last/one.ts", "test")).toBe(true);
+      expect(matchesPathQuery("the/last/one.ts", "!test")).toBe(true);
+      expect(shown("!test")).toEqual([
+        "src/agentHostTerminalManager.ts",
+        "src/files.ts",
+        "src/__snapshots__/files.snap",
+      ]);
+    });
+
+    it("keep their slashes", () => {
+      expect(shown("!test/e2e")).toEqual(paths.filter((one) => one !== "test/e2e/files.ts"));
+    });
+
+    it("work together with each other and with the words to find", () => {
+      expect(shown("files !test !snap")).toEqual(["src/files.ts"]);
+      expect(shown("!snap src/files !test")).toEqual(["src/files.ts"]);
+    });
+
+    it("follow the case rule of the filter", () => {
+      expect(shown("!TERMINAL")).not.toContain("src/agentHostTerminalManager.ts");
+      expect(shown("!TERMINAL", true)).toContain("src/agentHostTerminalManager.ts");
+      expect(shown("!Terminal", true)).not.toContain("src/agentHostTerminalManager.ts");
+    });
+
+    it("are nothing without a word", () => {
+      expect(shown("!")).toEqual(paths);
+      expect(shown("! files.snap")).toEqual(["src/__snapshots__/files.snap"]);
+      expect(compilePathFilter("!").active).toBe(false);
+    });
+
+    it("say nothing in a regex", () => {
+      expect(matchesPathQuery("src/a.ts", { query: "!test", regex: true })).toBe(false);
+      expect(matchesPathQuery("a/!test.ts", { query: "!test", regex: true })).toBe(true);
+    });
+
+    it("mark only what was found", () => {
+      expect(matchPathSpans("src/files.ts", "files !test")).toEqual([{ start: 4, end: 9 }]);
+      expect(matchPathSpans("src/files.ts", "!test")).toEqual([]);
+    });
   });
 
   describe("regex mode", () => {

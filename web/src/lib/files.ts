@@ -302,6 +302,8 @@ const alignShardsToSegments = (
  *   whole path, and a multi-shard query aligns across segments via
  *   `alignShardsToSegments`). Both `test` and `spans` read from one alignment
  *   pass so whether a path matches and which characters matched never disagree.
+ *   A word that starts with `!` hides the paths that contain the rest of it, slashes included, as
+ *   plain text: matched in order as well, its letters would hide paths that never say it.
  * - `regex: true`: a single JS `RegExp` (via `@purr/search-query`'s
  *   `compileSearchRegex`, same engine as Search/Find) serves both `test` and
  *   `spans`. Slashes stay unescaped; zero-width assertions (`^(?!test/)`) match
@@ -345,11 +347,27 @@ export const compilePathFilter = (input: PathFilterInput): CompiledPathFilter =>
     }
   }
 
-  const trimmed = query.trim();
-  if (!trimmed) return INACTIVE_PATH_FILTER;
-  const normalizedQuery = caseSensitive ? trimmed : foldCase(trimmed);
-  const shards = normalizedQuery.split(/[\s/]+/).filter(Boolean);
-  if (shards.length === 0) return INACTIVE_PATH_FILTER;
+  const words = (caseSensitive ? query : foldCase(query)).split(/\s+/).filter(Boolean);
+  const hidden = words
+    .filter((word) => word.startsWith("!") && word !== "!")
+    .map((word) => word.slice(1));
+  const shards = words
+    .filter((word) => !word.startsWith("!"))
+    .flatMap((word) => word.split("/"))
+    .filter(Boolean);
+  if (shards.length === 0 && hidden.length === 0) return INACTIVE_PATH_FILTER;
+  const isHidden = (path: string): boolean => {
+    const norm = caseSensitive ? path : foldCase(path);
+    return hidden.some((word) => norm.includes(word));
+  };
+  if (shards.length === 0) {
+    return {
+      active: true,
+      error: null,
+      test: (path: string) => !isHidden(path),
+      spans: () => EMPTY_MATCH_SPANS,
+    };
+  }
   const firstShard = shards[0]!;
 
   const matchFuzzy =
@@ -387,7 +405,7 @@ export const compilePathFilter = (input: PathFilterInput): CompiledPathFilter =>
   return {
     active: true,
     error: null,
-    test: (path: string) => matchFuzzy(path) !== null,
+    test: (path: string) => !isHidden(path) && matchFuzzy(path) !== null,
     spans: (path: string) => matchFuzzy(path) ?? EMPTY_MATCH_SPANS,
   };
 };
