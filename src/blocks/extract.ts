@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v1";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "65eaa84dddfaa625eba551b596f35216794ec7c24757a116ef5b389a2b4ad907";
+  "9de357522c14fda01c9e200b47c048ca54b1adfb4ad12c43b7984209c073ff22";
 
 /** A file past either limit has no blocks at all, rather than some of them. */
 export const MAX_BLOCKS = 20_000;
@@ -168,11 +168,15 @@ const branchesFollowed = (
   return follows;
 };
 
-/** `<name`, or the whole tag when nothing but `>` follows the name. */
+/**
+ * `<name`, or the whole tag when nothing but `>` follows the name. Only the `<` or `</` when that
+ * would run over a line break.
+ */
 const tagMark = (tag: BlockSyntaxNode): BlockMark => {
   const name = tag.childForFieldName("name");
-  const end = name && name.endIndex + 1 < tag.endIndex ? name.endIndex : tag.endIndex;
-  return { ...positionOf(tag.startPosition), length: end - tag.startIndex };
+  let end = name && name.endIndex + 1 < tag.endIndex ? name : tag;
+  if (end.endPosition.row !== tag.startPosition.row) end = tag.firstChild ?? tag;
+  return { ...positionOf(tag.startPosition), length: end.endIndex - tag.startIndex };
 };
 
 /** The block a candidate makes, or null when it has no body or fits on one line. */
@@ -205,7 +209,7 @@ const blockOf = (
     openerEnd = name.endPosition;
     last = slash;
     marks = [
-      { ...positionOf(selfTag.startPosition), length: name.endIndex - selfTag.startIndex },
+      tagMark(selfTag),
       { ...positionOf(slash.startPosition), length: slash.endIndex - slash.startIndex },
     ];
   } else {

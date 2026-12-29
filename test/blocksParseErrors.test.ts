@@ -198,7 +198,7 @@ class A {
   }
 }
 `;
-  assert.equal(await outline("typescript", code), "class 6-13\n  method 10-12");
+  assert.equal(await outline("typescript", code), "class 6-13\n  method 7-9\n  method 10-12");
 });
 
 void test("an error in a decorator drops the class", async () => {

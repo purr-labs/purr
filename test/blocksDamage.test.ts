@@ -104,6 +104,16 @@ const parserFor = async (language: string): Promise<Parser> => {
 const nameOf = ({ kind, start }: CodeBlock, column = start.column): string =>
   `${kind === "method" ? "function" : kind} ${start.line}:${column}`;
 
+/** The marks that are not inside their line, in the text the blocks are of. */
+const strayMarks = (text: string, blocks: CodeBlock[]): string[] => {
+  const lines = text.split("\n");
+  return blocks.flatMap(({ marks = [] }) =>
+    marks
+      .filter(({ line, column, length }) => column + length > (lines[line - 1] ?? "").length)
+      .map(({ line, column, length }) => `mark ${line}:${column}+${length}`),
+  );
+};
+
 const depthOf = (blocks: CodeBlock[]): number => {
   const depths: number[] = [];
   for (const { parent } of blocks) depths.push(parent === null ? 1 : depths[parent]! + 1);
@@ -119,6 +129,7 @@ for (const { file, language, damages } of FIXTURES) {
     whole.delete();
     const original = (await engine.extractBlocks(text, language))!;
     assert.ok(depthOf(original) >= 5, "the fixture must nest five deep");
+    assert.deepEqual(strayMarks(text, original), []);
     const closes = new Map(original.map((block) => [nameOf(block), block.close]));
 
     const wrong: string[] = [];
@@ -140,6 +151,7 @@ for (const { file, language, damages } of FIXTURES) {
         const line = text.slice(0, at).split("\n").length;
         const column = at - (text.lastIndexOf("\n", at - 1) + 1);
         const blocks = await engine.extractBlocks(damaged, language);
+        wrong.push(...strayMarks(damaged, blocks ?? []));
         for (const block of blocks ?? []) {
           keptInDamaged++;
           // What follows the damage on its line has moved along it.
@@ -166,6 +178,18 @@ for (const { file, language, damages } of FIXTURES) {
     parser.delete();
   });
 }
+
+void test("menu.tsx: a line break anywhere in a tag leaves every mark inside its line", async () => {
+  const text = fixture("menu.tsx");
+  let marked = 0;
+  for (const { index } of text.matchAll(/(?<=<\/?)(?=[\w>])|(?<=<\/?\w+)(?=[\s/>])/g)) {
+    const broken = `${text.slice(0, index)}\n${text.slice(index)}`;
+    const blocks = (await engine.extractBlocks(broken, "tsx")) ?? [];
+    marked += blocks.filter((block) => block.kind === "element" && block.marks).length;
+    assert.deepEqual(strayMarks(broken, blocks), [], `line break at ${index}`);
+  }
+  assert.ok(marked > 0);
+});
 
 const OURS = "<<<<<<< HEAD";
 const BETWEEN = "=======";
@@ -226,6 +250,7 @@ for (const { file, language } of FIXTURES) {
         ].filter((side) => side !== null);
 
         const blocks = await engine.extractBlocks(`${text.join("\n")}\n`, language);
+        wrong.push(...strayMarks(text.join("\n"), blocks ?? []));
         conflicts++;
         for (const block of blocks ?? []) {
           // The sides that have both ends of the block.

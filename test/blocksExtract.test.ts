@@ -108,7 +108,84 @@ void test("nested callbacks", async () => {
     "  });",
     "});",
   ]);
-  assert.equal(outlineOf(blocks), "callback 1-5\n  callback 2-4");
+  assert.equal(outlineOf(blocks), "namespace 1-5\n  callback 2-4");
+});
+
+void test("the callback of a suite is a namespace, however the suite is written", async () => {
+  const kindOf = async (callee: string): Promise<string> => {
+    const code = `${callee}("a", () => {\n  go();\n});\n`;
+    return outlineOf(await blocksOf("typescript", code));
+  };
+  for (const callee of [
+    "describe",
+    "suite",
+    "describe.only",
+    "describe.skip",
+    "suite.only",
+    "describe.concurrent.only",
+    "describe.each([1, 2])",
+    "describe.each`a | b`",
+    "describe.only.each([1, 2])",
+    "describe.concurrent.only.each([1, 2])",
+    "describe.skipIf(slow)",
+    "test.describe",
+    "test.describe.serial",
+    "test.describe.serial.only",
+  ]) {
+    assert.equal(await kindOf(callee), "namespace 1-3", callee);
+  }
+  for (const callee of [
+    "it",
+    "test",
+    "test.only",
+    "test.each([1, 2])",
+    "suite.add",
+    "describe.each",
+    "page.describe",
+    "run.suite.only",
+    "make(describe)",
+  ]) {
+    assert.equal(await kindOf(callee), "callback 1-3", callee);
+  }
+});
+
+void test("only the callback a suite is given is a namespace", async () => {
+  for (const language of ["typescript", "tsx", "javascript", "jsx"]) {
+    const blocks = await blocksOf(language, [
+      "describe.each(rows.map((row) => {",
+      "  return row;",
+      '}))("a", { timeout: 1 }, function suite() {',
+      "  beforeEach(() => {",
+      "    go();",
+      "  });",
+      "  rows.forEach((row) => {",
+      "    it(row, () => {",
+      "      go();",
+      "    });",
+      "  });",
+      "});",
+    ]);
+    assert.equal(
+      outlineOf(blocks),
+      "callback 1-3\nnamespace 3-12\n  callback 4-6\n  callback 7-11\n    callback 8-10",
+      language,
+    );
+    assert.equal(blocks[1]!.named, undefined);
+  }
+});
+
+void test("a method can be named like a keyword", async () => {
+  const names = ["if", "while", "switch", "with"];
+  const methods = names.flatMap((name) => [`  ${name}() {`, "    run();", "  }"]);
+  for (const language of ["typescript", "tsx", "javascript"]) {
+    const blocks = await blocksOf(language, ["class Filter {", ...methods, "}"]);
+    assert.equal(
+      outlineOf(blocks),
+      "class 1-14\n  method 2-4\n  method 5-7\n  method 8-10\n  method 11-13",
+      language,
+    );
+    assert.ok(blocks.slice(1).every((block) => block.named));
+  }
 });
 
 void test("a function bound to a name is named", async () => {
@@ -312,6 +389,22 @@ void test("jsx: fragments", async () => {
   ]);
 });
 
+void test("jsx: a tag whose name is on several lines is marked at its bracket", async () => {
+  const markedIn = async (code: string): Promise<(string | undefined)[] | undefined> => {
+    const [block] = await blocksOf("tsx", code);
+    const lines = code.split("\n");
+    return block!.marks?.map(({ line, column, length }) => {
+      assert.ok(column + length <= lines[line - 1]!.length, code);
+      return lines[line - 1]!.slice(column, column + length);
+    });
+  };
+  assert.deepEqual(await markedIn("const x = <Foo.\nBar\n   onClick={start}\n/>"), ["<", "/>"]);
+  assert.deepEqual(await markedIn("const x = <Foo.\nBar>\n  a\n</Foo.\nBar>;"), ["<", "</"]);
+  assert.deepEqual(await markedIn("const x = <Foo.Bar>\n  a\n</\nFoo.Bar>;"), ["<Foo.Bar>", "</"]);
+  assert.deepEqual(await markedIn("const x = <\nFoo a>\n  a\n</Foo\n>;"), ["<", "</Foo"]);
+  assert.deepEqual(await markedIn("const x = <\n>\n  a\n</\n>;"), ["<", "</"]);
+});
+
 void test("jsx: a self-closing element on one line is left out", async () => {
   const blocks = await blocksOf("tsx", ["const v = (", "  <p>", "    <br />", "  </p>", ");"]);
   assert.equal(outlineOf(blocks), "element 2-4");
@@ -330,6 +423,22 @@ void test("an empty body is left out", async () => {
     "}",
   ]);
   assert.equal(outlineOf(blocks), "try 5-7\ncatch 7-9");
+});
+
+void test("python: a declaration without a body is left out, over several lines too", async () => {
+  const open = async (lines: string[]): Promise<string> =>
+    outlineOf(await blocksOf("python", lines));
+  assert.equal(await open(["if (", "    ok", "):", "else:", "    work()"]), "else 4-5");
+  assert.equal(await open(["def f(", "    x,", "):", "def g():", "    return 3"]), "function 4-5");
+  for (const opener of ["def f(", "class A(", "while (", "with (", "match ("]) {
+    assert.equal(await open([opener, "    x", "):", "    # nothing", "y = 1"]), "", opener);
+  }
+  assert.equal(await open(["for x in (", "    y", "):", "z = 1"]), "");
+  assert.equal(
+    await open(["match x:", "    case (", "        1", "    ):", "    case 2:", "        go()"]),
+    "switch 1-6\n  case 5-6",
+  );
+  assert.equal(await open(["run(lambda x:", "    x", ")"]), "callback 1-2");
 });
 
 void test("python: def and elif", async () => {
