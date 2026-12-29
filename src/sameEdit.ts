@@ -73,13 +73,15 @@ const spanOf = (numbers: readonly (number | null)[]): LineRange | null => {
 
 /** A name, with the marks and joiners a letter can have. */
 const NAME = /[\p{ID_Start}_$][\p{ID_Continue}$\u200c\u200d]*/uy;
-const NUMBER = /\p{N}[\p{ID_Continue}$\u200c\u200d]*/uy;
-/** `\n`, `\u{41}` and `&lt;` are values, each a whole. */
-const ESCAPE = /\\(?:\p{ID_Continue}+(?:\{[^{}]*\})?|.)|&(?:#\w+|lt|gt|amp|quot|apos|nbsp);/uy;
+/** `10`, `0xff`, `1.5f` and `1.e3`, each a whole, and with it a name it may only touch (`0..n`). */
+const NUMBER = /\p{N}[\p{ID_Continue}$.\u200c\u200d]*/uy;
+/** `\n`, `\u{41}`, `&lt;`, `#fff` and the end of `/x/gi` are values, each a whole. */
+const ESCAPE =
+  /\\(?:\p{ID_Continue}+(?:\{[^{}]*\})?|.)|&#?[\p{L}\p{N}]+;|#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})(?!\p{ID_Continue})|\/[dgimnsuvxy]+(?!\p{ID_Continue})/iuy;
 /** `%d`, `%-8.*lf`, `%(name)s`, in quotes, with the letters after it: which are its own is not clear. */
-const FORMAT = /%(?:\([^()]*\))?[-+ #*.$\d]*\p{ID_Continue}+/uy;
-/** An escape, an entity or a format, as `wordsOf` cuts them. */
-const isValue = (word: string): boolean => word.length > 1 && /^[\\&%]/.test(word);
+const FORMAT = /%(?:\([^()]*\))?[-+ #'*.$\d]*\p{ID_Continue}+/uy;
+/** Whether `wordsOf` cut `word` as one of these three. */
+const isValue = (word: string): boolean => word.length > 1 && /^[\p{N}\\&#/%]/u.test(word);
 const QUOTES = "\"'`";
 
 /**
@@ -142,8 +144,9 @@ asc desc string str number integer decimal size_t usize isize`.split(/\s+/),
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: words of SQL and of functions
 const CHOICES: ReadonlySet<string> = new Set(
-  `all any some every none select insert update delete union intersect except inner outer left right
-full cross natural min max sum avg count first last primary unique foreign cascade restrict commit
+  `all any some every none unknown never distinct select insert replace upsert merge update delete get
+post put patch head options group order partition union intersect except inner outer left right full
+cross natural eq ne neq lt lte le gt gte ge min max sum avg count first last primary unique foreign cascade restrict commit
 rollback grant revoke true false on off yes no`.split(/\s+/),
 );
 /** `i32`, `uint8_t`, `float64`. */

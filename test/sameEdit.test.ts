@@ -70,6 +70,17 @@ void test("an edit that does anything else is no swap of names", () => {
     ['"%-8ld"', '"%-8lu"'],
     ['"total: %ldms"', '"total: %lldms"'],
     ['"% le"', '"% lf"'],
+    ['"%\'ld"', '"%\'lld"'],
+    ["ttl = 1.e3;", "ttl = 1.e6;"],
+    ["x = 1.f;", "x = 1.L;"],
+    ["color: #fff;", "color: #ccc;"],
+    ["/admin/g.test(x)", "/admin/gi.test(x)"],
+    ["&ldquo;x", "&rdquo;x"],
+    ["SELECT ALL a", "SELECT DISTINCT a"],
+    ["GROUP BY a", "ORDER BY a"],
+    ["INSERT INTO a", "REPLACE INTO a"],
+    ["x: any", "x: unknown"],
+    ["x: unknown", "x: never"],
     ['"%(name)s"', '"%(name)d"'],
     ['"{:d}"', '"{:x}"'],
     ["x = 'a'", "x = 'b'"],
@@ -130,7 +141,8 @@ void test("another edit is the same, near, or has nothing to do with it", () => 
   assert.equal(kind("pair(getUser(), getAccount())", "pair(getAccount(), getUser())"), "near");
   assert.equal(kind("x = getUser ?? getAccount;", "  x = getAccount ?? getUser;"), "near");
   assert.equal(kind("x = getUser ?? getAccount;", "x =\n  getAccount ?? getUser;"), "near");
-  assert.equal(kind("on = &getUser;", "on = &getAccount;"), "same");
+  assert.equal(kind("on(&getUser);", "on(&getAccount);"), "same");
+  assert.equal(kind("on = &getUser;", "on = &getAccount;"), "near");
   // The other name is still there, in quotes.
   assert.equal(kind('getUser("User")', 'getAccount("User")'), "near");
   assert.equal(kind("getUser('\uFFFD')", "getAccount('\uFFFD')"), "near");
@@ -164,6 +176,8 @@ void test("a name that is part of a value is listed to look at", () => {
   const kind = (old: string, now: string) => compareEdit(edit(old, now), swaps);
   assert.equal(kind('print("id\\nuser")', 'print("id\\naccount")'), "near");
   assert.equal(kind("use app\\models\\user;", "use app\\models\\account;"), "near");
+  const flag = swapsOf(edit("map(i => i.id)", "map(g => g.id)"))!;
+  assert.equal(compareEdit(edit("/admin/i.test(x)", "/admin/g.test(x)"), flag), "near");
   assert.equal(kind('user("100% done")', 'account("100% done")'), "same");
 });
 
