@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { blockTable, PINNABLE_KINDS } from "./blockTable.ts";
 
-/** `openerEnd` is the line the opener ends on. */
+/** A block with brackets. `openerEnd` is the line the opener ends on. */
 const block = (
   kind: BlockKind,
   start: number,
@@ -16,7 +16,17 @@ const block = (
   openerEnd: { line: openerEnd, column: 1 },
   close,
   parent,
+  marks: [
+    { line: openerEnd, column: 0, length: 1 },
+    { line: close, column: 0, length: 1 },
+  ],
 });
+
+/** A block without brackets, as in Python or a `case`: its last line is ordinary code. */
+const bare = (...args: Parameters<typeof block>): CodeBlock => {
+  const { marks: _, ...rest } = block(...args);
+  return rest;
+};
 
 const scopes = (blocks: CodeBlock[], lines: number[]) =>
   lines.map((line) => blockTable(blocks).scopeAt(line));
@@ -62,12 +72,53 @@ describe("scopeAt", () => {
     expect(scopes(blocks, [3, 6])).toEqual([1, 2]);
   });
 
-  it("gives a block every line of its opener", () => {
+  it("gives a block the lines of its opener after a block inside it closes", () => {
     // }, (
     //   b,
     // ) => {
     const blocks = [block("function", 1, 9, null, 5), block("callback", 2, 3, 0)];
-    expect(scopes(blocks, [3, 4, 5])).toEqual([0, 0, 0]);
+    expect(scopes(blocks, [3, 4, 5])).toEqual([1, 0, 0]);
+  });
+
+  it("gives the block whose opener ends on a line, over an outer one closing there", () => {
+    //   run((a,
+    //     b) => { go(a, b); }) }
+    const blocks = [block("function", 1, 3), block("callback", 2, 3, 0, 3)];
+    expect(scopes(blocks, [3])).toEqual([1]);
+  });
+
+  it("gives a block inside an opener its own lines", () => {
+    // function f(
+    //   opts = {
+    //     a: 1,
+    //   },
+    // ) {
+    const blocks = [block("function", 1, 7, null, 5), block("object", 2, 4, 0)];
+    expect(scopes(blocks, [1, 2, 3, 4, 5])).toEqual([0, 1, 1, 1, 0]);
+  });
+
+  it("gives the innermost block on the last line of blocks without brackets", () => {
+    // def f():
+    //     for x in y:
+    //         if x:
+    //             g(x)
+    const blocks = [bare("function", 1, 4), bare("loop", 2, 4, 0), bare("if", 3, 4, 1)];
+    expect(scopes(blocks, [4, 5])).toEqual([2, null]);
+    expect(paths(blocks, [4])).toEqual([[0, 1, 2]]);
+  });
+
+  it("gives the innermost block on the last line of a `case`", () => {
+    // case 1:
+    //   if (a)
+    //     b();   <- ends the `if` and the `case`
+    const blocks = [block("switch", 1, 5), bare("case", 2, 4, 0), bare("if", 3, 4, 1)];
+    expect(scopes(blocks, [4, 5])).toEqual([2, 0]);
+  });
+
+  it("gives the block whose bracket closes where one without brackets also ends", () => {
+    // case 1: if (a) { ... }  <- the `}` ends the `case` too
+    const blocks = [bare("case", 1, 4), block("if", 2, 4, 0)];
+    expect(scopes(blocks, [4])).toEqual([1]);
   });
 });
 
@@ -129,15 +180,27 @@ const isWithin = (blocks: CodeBlock[], inner: number, outer: number): boolean =>
 
 const bruteScope = (blocks: CodeBlock[], line: number): number | null => {
   const all = blocks.map((_, index) => index);
+  const covers = (i: number) => blocks[i]!.start.line <= line && line <= blocks[i]!.close;
+  const insideOpener = (inner: number, outer: number) => {
+    const { start } = blocks[inner]!;
+    const { openerEnd } = blocks[outer]!;
+    const before =
+      start.line < openerEnd.line ||
+      (start.line === openerEnd.line && start.column < openerEnd.column);
+    return inner !== outer && before && isWithin(blocks, inner, outer);
+  };
   const opened = all.filter(
-    (i) => blocks[i]!.start.line <= line && line <= blocks[i]!.openerEnd.line,
+    (i) =>
+      blocks[i]!.start.line <= line &&
+      line <= blocks[i]!.openerEnd.line &&
+      !all.some((j) => insideOpener(j, i) && covers(j)),
   );
   if (opened.length > 0) {
     const innermost = opened.filter((i) => !opened.some((j) => j !== i && isWithin(blocks, j, i)));
     // Side by side, the one opening after the other closed is the later one.
     return innermost.at(-1)!;
   }
-  const closed = all.filter((i) => blocks[i]!.close === line);
+  const closed = all.filter((i) => blocks[i]!.marks?.[1].line === line);
   if (closed.length > 0) {
     return closed.toSorted((a, b) => depthOf(blocks, a) - depthOf(blocks, b))[0]!;
   }
@@ -216,7 +279,12 @@ const randomBlocks = (seed: number): CodeBlock[] => {
       const close = Math.min(to, at + 1 + below(depth === 0 ? 20 : 8));
       const openerEnd = below(4) === 0 ? at + below(close - at + 1) : at;
       const index = blocks.length;
-      blocks.push(block(KINDS[below(KINDS.length)]!, at, close, parent, openerEnd));
+      const make = below(3) === 0 ? bare : block;
+      const made = make(KINDS[below(KINDS.length)]!, at, close, parent, openerEnd);
+      // Whether a block inside this one, on its opener's last line, is still inside the opener.
+      made.start.column = 50;
+      made.openerEnd.column = below(2) === 0 ? 1 : 100;
+      blocks.push(made);
       if (depth < 8) fill(at, close, index, depth + 1);
       at = close + below(3);
     }
@@ -233,7 +301,8 @@ describe("against looking at every block", () => {
       const start = 1 + level * 3 - (level % 3 === 2 ? 3 : 0);
       const close = 130 - level * 3 + (level % 4 === 1 ? 3 : 0);
       const kind = KINDS[level % KINDS.length]!;
-      blocks.push(block(kind, start, close, level === 0 ? null : level - 1, start + (level % 2)));
+      const make = level % 5 === 4 ? bare : block;
+      blocks.push(make(kind, start, close, level === 0 ? null : level - 1, start + (level % 2)));
     }
     expectSameAsBrute(blocks);
   });

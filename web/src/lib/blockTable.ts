@@ -7,7 +7,8 @@ export interface BlockTable {
   readonly blocks: readonly CodeBlock[];
   /**
    * The block the scope line shows for `line`, or null: the innermost one opened there, else the
-   * outermost one closed there, else the innermost around it.
+   * outermost one whose closing bracket is there, else the innermost around it. An opener's lines
+   * open its block, except those of a block inside it.
    */
   scopeAt(line: number): number | null;
   /** The pinnable blocks containing `line`, outermost first, one for each opening line. */
@@ -61,9 +62,14 @@ const build = (blocks: readonly CodeBlock[]): BlockTable => {
   const paths = pathsOf(blocks);
   const closing = new Map<number, number>();
   const edges = new Set<number>();
-  for (const [index, { start, openerEnd, close }] of blocks.entries()) {
-    // Parents come first, so this keeps the outermost.
-    if (!closing.has(close)) closing.set(close, index);
+  for (const [index, { start, openerEnd, close, marks }] of blocks.entries()) {
+    // Without a closing bracket, a block's last line is ordinary code.
+    const closer = marks?.[1].line;
+    if (closer !== undefined) {
+      // Parents come first, so this keeps the outermost.
+      if (!closing.has(closer)) closing.set(closer, index);
+      edges.add(closer).add(closer + 1);
+    }
     edges
       .add(start.line)
       .add(openerEnd.line + 1)
@@ -81,19 +87,21 @@ const build = (blocks: readonly CodeBlock[]): BlockTable => {
   const closeOf = (index: number) => blocks[index]!.close;
   const scopes: (number | null)[] = [];
   const pins: (Path | null)[] = [];
+  /** How far down the blocks inside each block reach, of those started so far. */
+  const reach: number[] = [];
   let next = 0;
   for (const line of lines) {
     for (; next < blocks.length && blocks[next]!.start.line <= line; next++) {
       openers.push(next);
       around.push(next);
+      const { parent, close } = blocks[next]!;
+      if (parent !== null) reach[parent] = Math.max(reach[parent] ?? 0, close);
       if (PINNABLE_KINDS.has(blocks[next]!.kind)) pinned.push(next);
     }
-    scopes.push(
-      latest(openers, line, openerEndOf) ??
-        closing.get(line) ??
-        latest(around, line, closeOf) ??
-        null,
-    );
+    const opener = latest(openers, line, openerEndOf);
+    // A block inside this opener, on a line it doesn't open itself, has the line.
+    const opened = opener !== undefined && (reach[opener] ?? 0) < line ? opener : undefined;
+    scopes.push(opened ?? closing.get(line) ?? latest(around, line, closeOf) ?? null);
     const pin = latest(pinned, line, closeOf);
     pins.push(pin === undefined ? null : paths[pin]!);
   }
