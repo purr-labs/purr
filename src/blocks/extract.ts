@@ -8,7 +8,7 @@ export const BLOCKS_VERSION = "v1";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "1628a48d67208bf6a9dcf875ffaed34d702b6c7f50eb6c063440fe4188875301";
+  "65eaa84dddfaa625eba551b596f35216794ec7c24757a116ef5b389a2b4ad907";
 
 /** A file past either limit has no blocks at all, rather than some of them. */
 export const MAX_BLOCKS = 20_000;
@@ -18,6 +18,12 @@ export const MAX_BLOCK_DEPTH = 200;
  * searched. A block is rarely more than a few nodes deep, which leaves room for MAX_BLOCK_DEPTH.
  */
 export const MAX_SYNTAX_DEPTH = 1_000;
+/**
+ * Matching also costs about the depths of all the nodes added up, so a wide tree under a deep one
+ * is as slow as any. The largest sum here is 2.4 million (web/src/actions.test.ts, 418 KB;
+ * DiffPane.tsx, 456 KB, has 1.3 million); this is ten times that.
+ */
+export const MAX_SYNTAX_DEPTH_SUM = 25_000_000;
 
 interface Candidate {
   kind: BlockKind;
@@ -105,15 +111,18 @@ export const isTooDeep = (root: BlockSyntaxNode): boolean => {
   const cursor = root.walk();
   try {
     let depth = 0;
+    let sum = 0;
     for (;;) {
       if (cursor.gotoFirstChild()) {
         if (++depth > MAX_SYNTAX_DEPTH) return true;
-        continue;
+      } else {
+        while (!cursor.gotoNextSibling()) {
+          if (!cursor.gotoParent()) return false;
+          depth--;
+        }
       }
-      while (!cursor.gotoNextSibling()) {
-        if (!cursor.gotoParent()) return false;
-        depth--;
-      }
+      sum += depth;
+      if (sum > MAX_SYNTAX_DEPTH_SUM) return true;
     }
   } finally {
     cursor.delete();

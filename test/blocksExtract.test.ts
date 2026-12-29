@@ -628,6 +628,14 @@ void test("a tree too deep to search in time gives none", async () => {
   assert.equal(await engine.extractBlocks(chain(MAX_SYNTAX_DEPTH), "typescript"), null);
 });
 
+void test("too much deep code in all gives none, however shallow each part", async () => {
+  // Parentheses make no blocks, and no node here is past the depth limit.
+  const wide = (items: number): string =>
+    `if (a) {\n  b();\n}\nx = ${"(".repeat(900)}f(\n${"y,\n".repeat(items)})${")".repeat(900)};\n`;
+  assert.equal((await blocksOf("typescript", wide(1_000))).length, 1);
+  assert.equal(await engine.extractBlocks(wide(20_000), "typescript"), null);
+});
+
 void test("a line too long to parse gives none", async () => {
   const code = `if (a) {\n  go("${"x".repeat(MAX_HIGHLIGHT_LINE - 8)}");\n}\n`;
   assert.equal(code.split("\n")[1]!.length, MAX_HIGHLIGHT_LINE + 1);
