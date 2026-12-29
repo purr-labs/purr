@@ -56,11 +56,9 @@
 
 (if_statement consequence: (statement_block) @body) @block.if
 (if_statement
-  consequence: (statement_block)? @else.of
-  alternative: (else_clause (statement_block) @body) @block.else)
+  alternative: (else_clause (statement_block) @body) @block.else) @else.in
 (if_statement
-  consequence: (statement_block)? @else.of
-  alternative: (else_clause (if_statement consequence: (statement_block) @body)) @block.else)
+  alternative: (else_clause (if_statement consequence: (statement_block) @body)) @block.else) @else.in
 
 (for_statement body: (statement_block) @body) @block.loop
 (for_in_statement body: (statement_block) @body) @block.loop

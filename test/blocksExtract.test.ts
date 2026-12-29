@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import type { CodeBlock } from "@purr/api-types";
 
-import { MAX_BLOCK_DEPTH, MAX_BLOCKS } from "../src/blocks/extract.ts";
+import { MAX_BLOCK_DEPTH, MAX_BLOCKS, MAX_SYNTAX_DEPTH } from "../src/blocks/extract.ts";
 import { hasBlocksForLanguage } from "../src/blocks/queries.ts";
 import { createEngine } from "../src/highlight/engine.ts";
 import { MAX_HIGHLIGHT_LINE } from "../src/highlight/policy.ts";
@@ -273,7 +273,12 @@ void test("jsx: elements with matching tags, marked at their tags", async () => 
     "  </div>",
     ");",
   ]);
-  assert.equal(outlineOf(blocks), "element 2-9\n  element 3-5");
+  assert.equal(outlineOf(blocks), "element 2-9\n  element 3-5\n  element 6-8");
+  assert.deepEqual(blocks[2]!.openerEnd, { line: 6, column: 8 });
+  assert.deepEqual(blocks[2]!.marks, [
+    { line: 6, column: 4, length: "<img".length },
+    { line: 8, column: 4, length: "/>".length },
+  ]);
   assert.deepEqual(blocks[0]!.openerEnd, { line: 2, column: 21 });
   assert.deepEqual(blocks[0]!.marks, [
     { line: 2, column: 2, length: "<div".length },
@@ -305,6 +310,11 @@ void test("jsx: fragments", async () => {
     { line: 2, column: 2, length: 2 },
     { line: 4, column: 2, length: 3 },
   ]);
+});
+
+void test("jsx: a self-closing element on one line is left out", async () => {
+  const blocks = await blocksOf("tsx", ["const v = (", "  <p>", "    <br />", "  </p>", ");"]);
+  assert.equal(outlineOf(blocks), "element 2-4");
 });
 
 void test("an empty body is left out", async () => {
@@ -435,6 +445,81 @@ void test("go: func, method and func literal", async () => {
   );
 });
 
+void test("python: a long chain of elif is worked out in time", async () => {
+  const branches = 2000;
+  const blocks = await blocksOf("python", [
+    "if a:",
+    "    one()",
+    ..."elif b:\n    two()\n".repeat(branches).trimEnd().split("\n"),
+    "else:",
+    "    three()",
+  ]);
+  assert.equal(blocks.length, branches + 2);
+  assert.deepEqual(
+    blocks.map((block) => block.elseOf),
+    blocks.map((_, index) => (index === 0 ? undefined : index - 1)),
+  );
+});
+
+void test("python: an else after one-line excepts still follows the try", async () => {
+  const blocks = await blocksOf("python", [
+    "try:",
+    "    go()",
+    "except A: pass",
+    "except B:",
+    "    stop()",
+    "except C: pass",
+    "else:",
+    "    ok()",
+  ]);
+  assert.equal(outlineOf(blocks), "try 1-2\ncatch 4-5\nelse 7-8");
+  assert.equal(blocks[2]!.elseOf, 0);
+});
+
+void test("go: braces that are a whole case are its brackets", async () => {
+  const blocks = await blocksOf("go", [
+    "package p",
+    "func f() {",
+    "\tswitch x {",
+    "\tcase 1: {",
+    "\t\tone()",
+    "\t}",
+    "\tcase 2: {",
+    "\t\ttwo()",
+    "\t}",
+    "\t\tthree()",
+    "\t}",
+    "}",
+  ]);
+  assert.equal(outlineOf(blocks), "function 2-12\n  switch 3-11\n    case 4-6\n    case 7-10");
+  assert.deepEqual(blocks[2]!.openerEnd, { line: 4, column: 10 });
+  assert.deepEqual(blocks[2]!.marks, [
+    { line: 4, column: 9, length: 1 },
+    { line: 6, column: 1, length: 1 },
+  ]);
+  assert.deepEqual(blocks[3]!.openerEnd, { line: 7, column: 8 });
+  assert.equal(blocks[3]!.marks, undefined);
+});
+
+void test("go: a func literal assigned to a name is named", async () => {
+  const blocks = await blocksOf("go", [
+    "package p",
+    "func f() {",
+    "\th = func() {",
+    "\t\tone()",
+    "\t}",
+    "\ts.h = func() {",
+    "\t\tone()",
+    "\t}",
+    "}",
+  ]);
+  assert.equal(outlineOf(blocks), "function 2-9\n  function 3-5\n  function 6-8");
+  assert.deepEqual(
+    blocks.map((block) => block.named),
+    [true, true, true],
+  );
+});
+
 void test("go: if / else if / else, for", async () => {
   const blocks = await blocksOf("go", [
     "package p",
@@ -535,6 +620,12 @@ void test("too many blocks give none", async () => {
 void test("too much nesting gives none", async () => {
   assert.equal((await blocksOf("typescript", nestedIfs(MAX_BLOCK_DEPTH))).length, MAX_BLOCK_DEPTH);
   assert.equal(await engine.extractBlocks(nestedIfs(MAX_BLOCK_DEPTH + 1), "typescript"), null);
+});
+
+void test("a tree too deep to search in time gives none", async () => {
+  const chain = (terms: number): string => `if (a) {\n  b();\n}\nx = 1${" +\n1".repeat(terms)};\n`;
+  assert.equal((await blocksOf("typescript", chain(MAX_SYNTAX_DEPTH / 2))).length, 1);
+  assert.equal(await engine.extractBlocks(chain(MAX_SYNTAX_DEPTH), "typescript"), null);
 });
 
 void test("a line too long to parse gives none", async () => {

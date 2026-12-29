@@ -11,16 +11,17 @@
 (var_spec
   name: (identifier) @name
   value: (expression_list . (func_literal body: (block) @body) .)) @block.function
+(assignment_statement
+  left: (expression_list . (_) @name .)
+  right: (expression_list . (func_literal body: (block) @body) .)) @block.function
 
 (if_statement consequence: (block) @body) @block.if
 (if_statement
-  consequence: (block) @else.of
   "else" @block.else
-  alternative: (block) @body)
+  alternative: (block) @body) @else.in
 (if_statement
-  consequence: (block) @else.of
   "else" @block.else
-  alternative: (if_statement consequence: (block) @body))
+  alternative: (if_statement consequence: (block) @body)) @else.in
 
 (for_statement body: (block) @body) @block.loop
 

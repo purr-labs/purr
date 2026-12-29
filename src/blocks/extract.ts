@@ -8,11 +8,16 @@ export const BLOCKS_VERSION = "v1";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "fc760c8b982ed84873be249eb50b391bcd5290f0076ecc07109c5fcc1f7caca5";
+  "a4a52a7eb486f2dc8aaa48375d461eb46ffa154098a13d045a5cc5a43a15a944";
 
 /** A file past either limit has no blocks at all, rather than some of them. */
 export const MAX_BLOCKS = 20_000;
 export const MAX_BLOCK_DEPTH = 200;
+/**
+ * Matching a query takes time with the square of how deep the tree goes, so a deeper one is not
+ * searched. A block is rarely more than a few nodes deep, which leaves room for MAX_BLOCK_DEPTH.
+ */
+export const MAX_SYNTAX_DEPTH = 1_000;
 
 interface Candidate {
   kind: BlockKind;
@@ -21,6 +26,7 @@ interface Candidate {
   named: boolean;
   openTag: Node | undefined;
   closeTag: Node | undefined;
+  selfTag: Node | undefined;
   pattern: number;
 }
 
@@ -81,10 +87,67 @@ const isEmpty = (body: Node, open: Node, close: Node): boolean =>
     (c) => c && c.startIndex >= open.endIndex && c.endIndex <= close.startIndex,
   );
 
+/** The `:` or `=>` before `body`, past any comments. */
 const tokenBefore = (body: Node): Node | null => {
-  let previous = body.previousSibling;
-  while (previous?.isExtra) previous = previous.previousSibling;
+  // The siblings are read once: each step of `previousSibling` searches for the node again.
+  const siblings = body.parent?.children ?? [];
+  let index = siblings.findIndex((c) => c?.id === body.id) - 1;
+  while (siblings[index]?.isExtra) index--;
+  const previous = siblings[index];
   return previous && (previous.type === ":" || previous.type === "=>") ? previous : null;
+};
+
+export const isTooDeep = (root: Node): boolean => {
+  const cursor = root.walk();
+  try {
+    let depth = 0;
+    for (;;) {
+      if (cursor.gotoFirstChild()) {
+        if (++depth > MAX_SYNTAX_DEPTH) return true;
+        continue;
+      }
+      while (!cursor.gotoNextSibling()) {
+        if (!cursor.gotoParent()) return false;
+        depth--;
+      }
+    }
+  } finally {
+    cursor.delete();
+  }
+};
+
+/** A `case` body can be a wrapper around the braces that are all of it. */
+const unwrapBraces = (body: Node): Node => {
+  if (body.childCount === 0) return body;
+  const parts = body.children.filter((c) => c && !c.isExtra);
+  return parts.length === 1 && parts[0]!.firstChild?.type === "{" ? parts[0]! : body;
+};
+
+/**
+ * What each `else` follows: the branch before it among its statement's children. One walk over
+ * each statement, so a long chain costs no more than its length. A `catch` is not a branch an
+ * `else` is the alternative to.
+ */
+const branchesFollowed = (
+  statements: Iterable<Node>,
+  elses: ReadonlyMap<number, string>,
+  catches: ReadonlySet<number>,
+): Map<string, string> => {
+  const follows = new Map<string, string>();
+  for (const statement of statements) {
+    let branch: string | undefined;
+    for (const child of statement.children) {
+      if (!child) continue;
+      const key = elses.get(child.id);
+      if (key !== undefined) {
+        if (branch !== undefined) follows.set(key, branch);
+        branch = key;
+      } else if (child.isNamed && !child.isExtra && !catches.has(child.id)) {
+        branch = bodyKey(child, false);
+      }
+    }
+  }
+  return follows;
 };
 
 /** `<name`, or the whole tag when nothing but `>` follows the name. */
@@ -100,8 +163,12 @@ const blockOf = (
   candidate: Candidate,
   literalBodies: ReadonlySet<number>,
 ): Found | null => {
-  const { kind, node, body, openTag, closeTag } = candidate;
+  const { kind, node, body, openTag, closeTag, selfTag } = candidate;
   const start = startOf(node);
+  // Most candidates fit on one line: leave them before looking any further.
+  // (A `case` runs past its body, and an `else` can be just the keyword before it.)
+  const extent = kind === "case" || !body ? node : body;
+  if (extent.endPosition.row <= start.startPosition.row) return null;
   let openerEnd: Node["endPosition"];
   let last: Node;
   let marks: [BlockMark, BlockMark] | undefined;
@@ -113,11 +180,23 @@ const blockOf = (
     openerEnd = openTag.endPosition;
     last = closeTag;
     marks = [tagMark(openTag), tagMark(closeTag)];
+  } else if (selfTag) {
+    const name = selfTag.childForFieldName("name");
+    const slash = lastPart(selfTag);
+    if (!name || !slash) return null;
+    openerEnd = name.endPosition;
+    last = slash;
+    marks = [
+      { ...positionOf(selfTag.startPosition), length: name.endIndex - selfTag.startIndex },
+      { ...positionOf(slash.startPosition), length: slash.endIndex - slash.startIndex },
+    ];
   } else {
     if (!body) return null;
     let brackets = !isLiteral(kind) && literalBodies.has(body.id) ? null : bracketsOf(body, node);
     // A `case` whose braces are only part of it opens at its `:`.
-    if (kind === "case" && body.endIndex !== node.endIndex) brackets = null;
+    if (kind === "case" && brackets && brackets.close.endIndex !== lastToken(node).endIndex) {
+      brackets = null;
+    }
     if (brackets) {
       const { open, close } = brackets;
       if (isEmpty(body, open, close)) return null;
@@ -152,8 +231,8 @@ const blockOf = (
 
 /**
  * The blocks a block query matched, outermost first, or null past a limit. The query's captures are
- * `@block.<kind>`, `@body`, `@name`, `@else.of` (a branch an `else` follows), `@open.tag` and
- * `@close.tag`.
+ * `@block.<kind>`, `@body`, `@name`, `@else.in` (the statement an `else` is part of), `@open.tag`,
+ * `@close.tag` and `@self.tag`.
  */
 export const extractBlocks = (
   matches: QueryMatch[],
@@ -162,8 +241,10 @@ export const extractBlocks = (
 ): CodeBlock[] | null => {
   const candidates = new Map<string, Candidate>();
   const literalBodies = new Set<number>();
-  /** For each `else`, by its body: the body of the last branch before it. */
-  const follows = new Map<string, Node>();
+  const statements = new Map<number, Node>();
+  /** The key of each `else` clause, by the clause's node. */
+  const elses = new Map<number, string>();
+  const catches = new Set<number>();
 
   for (const match of matches) {
     let kind: BlockKind | undefined;
@@ -181,13 +262,17 @@ export const extractBlocks = (
     if (!kind || !node) continue;
     let body: Node | null | undefined = captures.body;
     while (body?.isExtra) body = body.nextSibling;
+    if (kind === "case" && body) body = unwrapBraces(body);
     const literal = isLiteral(kind);
     if (literal && body) literalBodies.add(body.id);
     const key = body ? bodyKey(body, literal) : `tag${node.id}`;
 
-    const branch = captures["else.of"];
-    const known = follows.get(key);
-    if (branch && (!known || branch.startIndex > known.startIndex)) follows.set(key, branch);
+    const statement = captures["else.in"];
+    if (statement) {
+      statements.set(statement.id, statement);
+      elses.set(node.id, key);
+    }
+    if (kind === "catch") catches.add(node.id);
 
     const other = candidates.get(key);
     if (
@@ -202,6 +287,7 @@ export const extractBlocks = (
         named: captures.name !== undefined,
         openTag: captures["open.tag"],
         closeTag: captures["close.tag"],
+        selfTag: captures["self.tag"],
         pattern: match.patternIndex,
       });
     }
@@ -216,6 +302,7 @@ export const extractBlocks = (
   found.sort((a, b) => a.from - b.from || b.to - a.to);
 
   const indexByKey = new Map(found.map(({ key }, index) => [key, index]));
+  const follows = branchesFollowed(statements.values(), elses, catches);
   const open: { index: number; to: number; depth: number }[] = [];
   for (const [index, { block, to, key }] of found.entries()) {
     while (open.length > 0 && open.at(-1)!.to < to) open.pop();
@@ -226,7 +313,7 @@ export const extractBlocks = (
     open.push({ index, to, depth });
 
     const branch = follows.get(key);
-    const elseOf = branch && indexByKey.get(bodyKey(branch, false));
+    const elseOf = branch === undefined ? undefined : indexByKey.get(branch);
     if (elseOf !== undefined) block.elseOf = elseOf;
   }
   return found.map(({ block }) => block);

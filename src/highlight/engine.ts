@@ -24,7 +24,7 @@ import {
   type RoleClass,
 } from "@purr/highlight";
 
-import { extractBlocks } from "../blocks/extract.ts";
+import { extractBlocks, isTooDeep } from "../blocks/extract.ts";
 import { blockQueryForGrammar } from "../blocks/queries.ts";
 import { classifyFormattingRuns, formattingGrammarForLanguage } from "./formatting.ts";
 import { extractOutline, type OutlineWithBindings } from "../symbols/extract.ts";
@@ -1332,6 +1332,7 @@ export const createEngine = ({
       const tree = parser.parse(createParseCallback(input));
       if (!tree) return null;
       try {
+        if (isTooDeep(tree.rootNode)) return null;
         return extractBlocks(blocksQuery.matches(tree.rootNode), tree.rootNode, grammarId);
       } finally {
         tree.delete();

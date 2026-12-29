@@ -12,34 +12,23 @@
 
 (class_definition body: (block) @body) @block.class
 
-; An else follows the last of the branches captured for it.
+; @else.in is the statement whose branches an else is one of.
 (if_statement consequence: (block) @body) @block.if
 (if_statement
-  consequence: (block) @else.of
-  alternative: (elif_clause consequence: (block) @body) @block.else)
+  alternative: (elif_clause consequence: (block) @body) @block.else) @else.in
 (if_statement
-  alternative: (elif_clause consequence: (block) @else.of)
-  alternative: (elif_clause consequence: (block) @body) @block.else)
-(if_statement
-  consequence: (block) @else.of
-  alternative: (else_clause body: (block) @body) @block.else)
-(if_statement
-  alternative: (elif_clause consequence: (block) @else.of)
-  alternative: (else_clause body: (block) @body) @block.else)
+  alternative: (else_clause body: (block) @body) @block.else) @else.in
 
 (for_statement body: (block) @body) @block.loop
 (while_statement body: (block) @body) @block.loop
 (for_statement
-  body: (block) @else.of
-  alternative: (else_clause body: (block) @body) @block.else)
+  alternative: (else_clause body: (block) @body) @block.else) @else.in
 (while_statement
-  body: (block) @else.of
-  alternative: (else_clause body: (block) @body) @block.else)
+  alternative: (else_clause body: (block) @body) @block.else) @else.in
 
 (try_statement body: (block) @body) @block.try
 (try_statement
-  body: (block) @else.of
-  (else_clause body: (block) @body) @block.else)
+  (else_clause body: (block) @body) @block.else) @else.in
 (except_clause (block) @body) @block.catch
 (finally_clause (block) @body) @block.finally
 
