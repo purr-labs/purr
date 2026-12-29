@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import type { WalkFile, WalkPlace, WalkStop } from "@purr/api-types";
+import type { AiView, WalkFile, WalkPlace, WalkStop } from "@purr/api-types";
 
 import { resultsIn } from "../src/ai/conversations.ts";
 import { walkthrough } from "../src/ai/features/walkthrough.ts";
@@ -11,12 +11,13 @@ import type { RepoSides } from "../src/ai/tools/repo.ts";
 import type { ToolAnswer } from "../src/ai/tools/tool.ts";
 import { rawDiffOrNull } from "../src/git.ts";
 import { changedLinesOf } from "../src/marks.ts";
+import { MAX_SAME_EDITS } from "../src/sameEditService.ts";
 import { shownDiffFiles } from "../src/shownDiff.ts";
 import { layOut } from "../src/walkthrough/layout.ts";
 import { piecesOf } from "../src/walkthrough/pieces.ts";
 import { restOf } from "../src/walkthrough/rest.ts";
 import { savedIn } from "../src/walkthrough/saved.ts";
-import { changeOf, file, numbered, type Files } from "./helpers/aiChange.ts";
+import { changeOf, file, historyOf, numbered, type Files } from "./helpers/aiChange.ts";
 import { newStart, outcomeOf, refusal, watch, world } from "./helpers/aiWorld.ts";
 import { aborted, says, type Script, type ScriptedTurn } from "./helpers/fakeAi.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -28,16 +29,21 @@ const walked = async (
   t: TestContext,
   repo: RepoSides,
   scripts: Script[],
-  options: Omit<NonNullable<Parameters<typeof world>[2]>, "after"> & { description?: string } = {},
+  options: Omit<NonNullable<Parameters<typeof world>[2]>, "after"> & {
+    description?: string;
+    /** What of the change it is; null for all of it. */
+    scope?: AiView["scope"];
+  } = {},
 ) => {
-  const { description = "", ...rest } = options;
+  const { description = "", scope = null, ...rest } = options;
   const after = { repo, dir: tmpDir(t, "purr-walk-saved-") };
   const made = world(t, scripts, { features: [walkthrough], ...rest, after });
   const { conversations, owner, request } = made;
-  const { prepare } = request();
+  const { prepare, view } = request();
   const started = await conversations.start(
     request({
       ...ALL,
+      view: { ...view, scope },
       prepare: async (signal) => ({ ...(await prepare(signal)), description }),
     }),
   );
@@ -206,7 +212,7 @@ void test("stops are saved with the lines they get, and the model is told what i
   assert.deepEqual(value, [
     "Saved as add_stop-1. Not placed yet: pieces 4, 5.",
     "Saved as add_part-2.",
-    "Saved as add_stop-3. Every changed line is placed.",
+    "Saved as add_stop-3. Nothing is left to place.",
   ]);
   const { parts, stops } = await laidOut(repo, [{ records }]);
   await coversAll(repo, stops);
@@ -335,6 +341,19 @@ void test("nonsense is refused with what is wrong, and saves nothing", async (t)
     [
       withSaid({ sentence: { say: "so ".repeat(31), at: at("src/a.ts", 10) } }),
       /At most 30 words: a sentence/,
+    ],
+    [
+      withSaid({ test: { change: at("src/same.ts", 1), asserted: at("src/a.test.ts", 3) } }),
+      /^test: lines 1-1 of src\/same\.ts are not among the changed lines this stop gets/,
+    ],
+    [
+      // Of this file, but of a piece this stop does not have.
+      withSaid({ test: { change: at("src/a.ts", 100), asserted: at("src/a.test.ts", 3) } }),
+      /^test: lines 100-100 of src\/a\.ts are not among/,
+    ],
+    [
+      withSaid({ test: { change: at("src/a.ts", 10), asserted: at("src/a.ts", 10) } }),
+      /^test: the change and the assertion are the same lines/,
     ],
     [{ part: 1, title: "Names", swaps: [{ from: "getUser", to: "getAccount" }] }, /No place/],
   ];
@@ -495,7 +514,10 @@ void test("what the diff is too long for is named, and read in parts", async (t)
     }
   });
   const [prompt = ""] = ai.prompts;
-  assert.match(prompt, /read these with read_pieces:\nlong\.ts \(piece 2: 9000 changed lines\)/);
+  assert.match(
+    prompt,
+    /Not shown for want of room\. [^\n]*\nlong\.ts \(piece 2: 9000 changed lines\)/,
+  );
   assert.match(prompt, /== z\.ts\n\[piece 3\]/);
   assert.ok(prompt.length < 10_000);
   assert.deepEqual(value.parts, [
@@ -511,7 +533,323 @@ void test("what the diff is too long for is named, and read in parts", async (t)
 void test("a change without a changed line is not walked through", async (t) => {
   const lines = file(numbered(20));
   const repo = changeOf(t, { "a.ts": lines }, { "a.ts": null, "b.ts": lines });
-  await assert.rejects(walked(t, repo, []), /nothing to walk through/);
+  await assert.rejects(
+    walked(t, repo, []),
+    /^Error: Only renames, file modes or binary files changed\. There are no lines to walk through\.$/,
+  );
+  await assert.rejects(walked(t, { ...repo, after: repo.before }, []), /Nothing changed here/);
+});
+
+/** Goes on in what `first` left, in a purr started anew, and gives what the model was asked. */
+const promptAfter = async (
+  t: TestContext,
+  repo: RepoSides,
+  first: Awaited<ReturnType<typeof walked>>,
+  write: (call: ScriptedTurn["call"]) => Promise<void> = async () => {},
+): Promise<string> => {
+  await first.conversations.close();
+  const script: Script = async function* ({ call }) {
+    await write(call);
+    yield says("done");
+  };
+  const later = world(t, [script], {
+    after: { repo, dir: first.dir },
+    features: [walkthrough],
+  });
+  const { conversation, turn } = first.started;
+  const goOn = { start: newStart(), goOn: turn, open: async () => repo.dir };
+  const more = await later.conversations.reply(later.owner, conversation, goOn);
+  const { records, ended } = watch(later.conversations, later.owner, more);
+  await ended;
+  assert.equal(outcomeOf(records), "done");
+  return later.ai.prompts[0] ?? "";
+};
+
+/** Runs `write`, then does nothing useful until a limit stops it. */
+const untilLimit = (write: (call: ScriptedTurn["call"]) => Promise<void> = async () => {}) =>
+  async function* ({ call, signal }) {
+    await write(call);
+    while (!signal.aborted) await call("changed_files", {});
+    await aborted(signal);
+    yield says("");
+  } satisfies Script;
+
+/** Every line of a tool's answer that comes in parts. */
+const allOf = async (call: ScriptedTurn["call"], tool: string, input: object = {}) => {
+  const lines: string[] = [];
+  for (let from = 1; ;) {
+    const its = taken(await call(tool, { ...input, from })).split("\n");
+    const next = /and from: (\d+)\.\]$/.exec(its.at(-1) ?? "")?.[1];
+    lines.push(...(next === undefined ? its : its.slice(0, -1)));
+    if (next === undefined) return lines;
+    from = Number(next);
+  }
+};
+
+void test("however many files and however long their names, a prompt has an end, and what is not in it can be listed", async (t) => {
+  const folder = ["a", "b", "c", "d"].map((letter) => letter.repeat(220)).join("/");
+  const paths = Array.from({ length: 1000 }, (_, index) => `${folder}/${String(index)}.ts`);
+  const all = (text: string): Files => Object.fromEntries(paths.map((path) => [path, text]));
+  const repo = changeOf(t, all("one\n"), all("two\n"));
+  const first = await walked(t, repo, [untilLimit()], { ceilings: { steps: 2 } });
+  let listed: string[] = [];
+  const prompts = [
+    first.ai.prompts[0] ?? "",
+    await promptAfter(t, repo, first, async (call) => {
+      listed = await allOf(call, "list_unplaced");
+    }),
+  ];
+  for (const prompt of prompts) {
+    assert.ok(prompt.length < 200_000, `${String(prompt.length)} characters`);
+    assert.match(prompt, /\[piece 100\]/);
+    assert.match(prompt, /Not shown for want of room/);
+  }
+  assert.deepEqual(
+    listed.map((line) => line.replace(`${folder}/`, "")),
+    paths
+      .map((path) => path.replace(`${folder}/`, ""))
+      .toSorted()
+      .flatMap((name, index) =>
+        ["before", "after"].map((side) => `piece ${String(index + 1)} of ${name}: ${side} 1`),
+      ),
+  );
+});
+
+void test("whatever is free of a piece that is placed in part can be known after a restart", async (t) => {
+  const repo = changeOf(
+    t,
+    { "a.ts": file(["one"]) },
+    {
+      "long.ts": file(numbered(9000, "a rather long line of text, number")),
+      "short.ts": file(numbered(41)),
+    },
+  );
+  const evens = (path: string, piece: number) => ({
+    path,
+    pieces: Array.from({ length: 20 }, (_, index) => index * 2 + 2).map((line) => ({
+      piece,
+      after: { from: line, to: line },
+    })),
+  });
+  const first = await walked(
+    t,
+    repo,
+    [
+      untilLimit(async (call) => {
+        const files = [evens("long.ts", 1), evens("short.ts", 2)];
+        taken(await call("add_stop", { part: 1, title: "Every other line", files }));
+      }),
+    ],
+    { ceilings: { steps: 3 } },
+  );
+  let listed: string[] = [];
+  const prompt = await promptAfter(t, repo, first, async (call) => {
+    listed = await allOf(call, "list_unplaced");
+  });
+  const odd = Array.from({ length: 20 }, (_, index) => String(index * 2 + 1)).join(", ");
+  assert.ok(
+    prompt.includes(
+      `[piece 2, of which are free: after ${odd} and 1 more, which list_unplaced has]`,
+    ),
+  );
+  assert.match(prompt, /list_unplaced has all that are left, each with its free lines:\nlong\.ts/);
+  assert.deepEqual(listed, [
+    `piece 1 of long.ts: after ${odd}`,
+    "piece 1 of long.ts: after 41-9000",
+    `piece 2 of short.ts: after ${odd}`,
+    "piece 2 of short.ts: after 41",
+  ]);
+});
+
+void test("what is still to be placed is listed in parts that an answer has room for", async (t) => {
+  const lines = numbered(3000);
+  const changed = lines.map((line, index) => (index % 2 === 0 ? `${line}!` : line));
+  const repo = changeOf(t, { "a.ts": file(lines) }, { "a.ts": file(changed) });
+  const [, list] = walkthrough.tools(repo);
+  const page = async (from: number): Promise<string[]> => {
+    const answer = await list!.call({ from }, new AbortController().signal, 1000);
+    const { text } = answer.settle!([]);
+    assert.ok(text.length <= 1000);
+    return text.split("\n");
+  };
+  const numbers: number[] = [];
+  for (let from = 1; from > 0;) {
+    const its = await page(from);
+    from = Number(/from: (\d+)\.\]$/.exec(its.at(-1) ?? "")?.[1] ?? 0);
+    for (const line of from > 0 ? its.slice(0, -1) : its) {
+      const after = /^piece 1 of a\.ts: after (.*)$/.exec(line)?.[1];
+      numbers.push(...(after?.split(", ") ?? []).map(Number));
+    }
+  }
+  assert.deepEqual(
+    numbers,
+    lines.flatMap((_, index) => (index % 2 === 0 ? [index + 1] : [])),
+  );
+});
+
+void test("only what the whole change starts from says that a file is generated", async (t) => {
+  const { dir, oids } = historyOf(t, [
+    { "src/pay.ts": file(["const fee = 1;"]), "src/a.ts": file(["one"]), "bun.lock": file(["1"]) },
+    { ".gitattributes": file(["src/pay.ts linguist-generated"]) },
+    { "src/pay.ts": file(["const fee = 100;"]), "src/a.ts": file(["two"]), "bun.lock": "2\n" },
+  ]);
+  const repo = { dir, before: oids[1]!, after: oids[2]! };
+  const asked = async (scope: AiView["scope"]): Promise<string[]> => {
+    const script = untilLimit(async (call) => {
+      taken(await call("add_stop", stop("One is two", { "src/a.ts": [2] })));
+    });
+    const first = await walked(t, repo, [script], { ceilings: { steps: 3 }, scope });
+    return [first.ai.prompts[0] ?? "", await promptAfter(t, repo, first)];
+  };
+  for (const prompt of await asked(`commit:${repo.after}`)) {
+    assert.match(prompt, /== src\/pay\.ts\n\[piece 3\]\n[^]*const fee = 100;/);
+    assert.doesNotMatch(prompt, /marked as generated|== bun\.lock/);
+  }
+  const [start = "", later = ""] = await asked(null);
+  assert.match(start, /\nsrc\/pay\.ts \(piece 3: 2 changed lines\): Files marked as generated/);
+  assert.match(later, /Nothing is left to place/);
+});
+
+void test("what to do first fits what the model is shown", async (t) => {
+  const asked = async (after: Files) => {
+    const repo = changeOf(t, { "a.ts": file(["one"]), "bun.lock": file(["one"]) }, after);
+    const first = await walked(t, repo, [untilLimit()], { ceilings: { steps: 1 } });
+    const { instructions = "" } = first.ai.opened[0] ?? {};
+    assert.doesNotMatch(instructions, /first message/);
+    return [first.ai.prompts[0] ?? "", await promptAfter(t, repo, first)];
+  };
+  const long = file(numbered(9000, "a rather long line of text, number"));
+  const cases: [after: Files, does: RegExp, not: RegExp][] = [
+    [{ "a.ts": file(["two"]) }, /no search and no reading/, /read_pieces/],
+    [{ "a.ts": file(["two"]), "long.ts": long }, /if the diff above is enough/, /no reading/],
+    [{ "long.ts": long }, /read what you need to decide these two with read_pieces/, /no reading/],
+    [
+      { "bun.lock": file(["two"]) },
+      /\nbun\.lock \(piece 1: 2 changed lines\): Lockfiles[^]*save nothing and finish/,
+      /is waiting|no reading/,
+    ],
+  ];
+  for (const [after, does, not] of cases) {
+    for (const prompt of await asked(after)) {
+      assert.match(prompt, does);
+      assert.doesNotMatch(prompt, not);
+    }
+  }
+});
+
+void test("naming a large piece a thousand times costs what naming it once does", async (t) => {
+  const repo = changeOf(t, { "a.ts": file(["one"]) }, { "big.ts": file(numbered(100_000)) });
+  const pieces = Array.from({ length: 1000 }, () => ({ piece: 1 }));
+  const parts = pieces.map((one) => ({ ...one, after: { from: 1, to: 99_999 } }));
+  const { value, records } = await whileWriting(t, repo, async (call) => {
+    const start = performance.now();
+    const answers = [
+      await call("add_stop", {
+        part: 1,
+        title: "Most",
+        files: [{ path: "big.ts", pieces: parts }],
+      }),
+      await call("add_stop", { part: 1, title: "All", files: [{ path: "big.ts", pieces }] }),
+    ];
+    return { answers, ms: performance.now() - start };
+  });
+  assert.deepEqual(value.answers.map(taken), [
+    "Saved as add_stop-1. Not placed yet: pieces 1.",
+    "Saved as add_stop-2. Nothing is left to place.",
+  ]);
+  // A hundred times what it takes: a line looked at once for each name takes far longer.
+  assert.ok(value.ms < 10_000, `${String(value.ms)} ms`);
+  const { stops } = await laidOut(repo, [{ records }]);
+  assert.deepEqual(
+    stops.map(({ files }) => files[0]?.lines.after),
+    [[{ start: 1, end: 99_999 }], [{ start: 100_000, end: 100_000 }]],
+  );
+});
+
+void test("the lines a piece is split by can overlap and come in any order", async (t) => {
+  const repo = changeOf(t, { "a.ts": file(["one"]) }, { "b.ts": file(numbered(20)) });
+  const ranges = [
+    [15, 30],
+    [2, 4],
+    [3, 6],
+    [9, 9],
+    [2, 2],
+  ] as const;
+  const pieces = ranges.map(([from, to]) => ({ piece: 1, after: { from, to } }));
+  const { records } = await whileWriting(t, repo, async (call) =>
+    taken(await call("add_stop", { part: 1, title: "Some", files: [{ path: "b.ts", pieces }] })),
+  );
+  const { stops } = await laidOut(repo, [{ records }]);
+  assert.deepEqual(stops[0]?.files[0]?.lines.after, [
+    { start: 2, end: 6 },
+    { start: 9, end: 9 },
+    { start: 15, end: 20 },
+  ]);
+  await coversAll(repo, stops);
+});
+
+/** A call of `name` on every other line. */
+const calls = (name: string, count: number): string =>
+  file(Array.from({ length: count }, (_, index) => `${name}(${String(index)});\n`));
+
+void test("a name that is also a value in quotes is not swapped with the others unseen", async (t) => {
+  const uses = (name: string, value: string): string =>
+    file([`${name}(1);`, "", `${name}(2);`, "", `const is = role === "${value}";`]);
+  const repo = changeOf(
+    t,
+    { "a.ts": uses("getUser", "getUser") },
+    { "a.ts": uses("getAccount", "getAccount") },
+  );
+  const { records } = await whileWriting(t, repo, async (call) =>
+    taken(
+      await call("add_stop", {
+        part: 1,
+        title: "Users are accounts",
+        swaps: [{ from: "getUser", to: "getAccount" }],
+      }),
+    ),
+  );
+  const { stops } = await laidOut(repo, [{ records }]);
+  assert.deepEqual(
+    stops.map(({ kind, files }) => [kind, files[0]?.lines.after.map(({ start }) => start)]),
+    [
+      ["near", [5]],
+      ["same", [1, 3]],
+    ],
+  );
+  await coversAll(repo, stops);
+});
+
+void test("the places of one edit are counted after those that are taken, and those over are told", async (t) => {
+  const count = MAX_SAME_EDITS + 2;
+  const repo = changeOf(
+    t,
+    { "a.ts": calls("getUser", count) },
+    { "a.ts": calls("getAccount", count) },
+  );
+  const swaps = {
+    part: 1,
+    title: "Users are accounts",
+    swaps: [{ from: "getUser", to: "getAccount" }],
+  };
+  const range = { from: 1, to: 2 * MAX_SAME_EDITS };
+  const pieces = [{ piece: 1, before: range, after: range }];
+  const most = { part: 1, title: "Most", files: [{ path: "a.ts", pieces }] };
+  const after = async (first: object): Promise<string[]> => {
+    const { value } = await whileWriting(t, repo, async (call) => [
+      taken(await call("add_stop", first)),
+      taken(await call("add_stop", swaps)),
+    ]);
+    return value;
+  };
+  const rest =
+    "Saved as add_stop-2. 2 places swap these names and nothing else. Nothing is left to place.";
+  assert.equal((await after(most))[1], rest);
+  assert.deepEqual(await after(swaps), [
+    "Saved as add_stop-1. 10000 places swap these names and nothing else. 2 more did not fit and " +
+      "are in no stop yet: give the same swaps again for them. Not placed yet: pieces 1.",
+    rest,
+  ]);
 });
 
 /** A timeline of `small`, with a place in both its stops. */
@@ -569,6 +907,15 @@ void test("a picture is saved when it can be drawn and the reader finds their pl
       timeline({ spans: [asks, reads, { ...spells, at: reads?.at }] }),
       /"spells it" and "reads 10" open the same lines/,
     ],
+    // The same lines, cut in other ways.
+    ...[
+      [at("src/a.ts", 9), at("src/a.ts", 10, 11)],
+      [at("src/a.ts", 9, 11), at("src/a.ts", 9, 11)],
+      [at("src/a.ts", 10, 11), at("src/a.ts", 9, 10)],
+    ].map((cut): [input: unknown, why: RegExp] => [
+      timeline({ spans: [asks, reads, { ...spells, at: cut }] }),
+      /open the same lines[^]*Fewer than two things/,
+    ]),
     [timeline({ spans: [asks, reads, { ...spells, at: undefined }] }), /Fewer than two things/],
     [timeline({ spans: [{ ...asks, isOutside: true }, reads, spells] }), /outside the repository/],
     [timeline({ spans: [asks, reads, { ...spells, at: [at("src/z.ts", 99)] }] }), /no line 99/],

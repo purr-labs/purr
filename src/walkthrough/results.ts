@@ -9,10 +9,14 @@ import { placeProblem } from "../ai/places.ts";
 import type { RepoSides } from "../ai/tools/repo.ts";
 import { answered, refused, type ResultRecord, type ToolAnswer } from "../ai/tools/tool.ts";
 import { mapBounded } from "../mapBounded.ts";
+import { mergeIntervals } from "../marks.ts";
 import { compareEdit, editsOf, MAX_SWAPS, swapList, swapsOf, type Edit } from "../sameEdit.ts";
-import { claimLines, freeLines, takenIn, type Claim, type Taken } from "./claims.ts";
+import { MAX_SAME_EDITS } from "../sameEditService.ts";
+import { claimLines, freeLines, type Claim, type Taken } from "./claims.ts";
+import { placedSwaps } from "./group.ts";
 import {
   drawingOf,
+  keyOf,
   meet,
   nameOf,
   openersIn,
@@ -26,6 +30,7 @@ import {
   leftText,
   nameOn,
   piecesOf,
+  takenBy,
   type Piece,
   type PiecedChange,
   type PiecedFile,
@@ -125,43 +130,46 @@ const placeProblems = async (
   return problems.filter((problem) => problem !== null);
 };
 
-/** The lines of `change` with those the saved stops have, each with the first that claimed it. */
-export const takenBy = (
-  { files }: PiecedChange,
-  claims: readonly Pick<Claim, "title" | "files">[],
-): Taken => {
-  const taken = takenIn(files);
-  for (const { title, files: its } of claims) {
-    for (const { path, lines } of its) claimLines(taken, { path, lines, by: title });
-  }
-  return taken;
-};
-
 const isNone = ({ before, after }: WalkLines): boolean => before.length + after.length === 0;
 
-/** What of `ranges` is inside `among`; all of it without one. */
+/** What of `ranges`, which are in order, is inside `among`; each of both is looked at once. */
 const within = (
   ranges: WalkLines["before"],
-  among: { from: number; to: number } | undefined,
-): WalkLines["before"] =>
-  among === undefined
-    ? []
-    : ranges.flatMap((range) => {
-        const [start, end] = [Math.max(range.start, among.from), Math.min(range.end, among.to)];
-        return start <= end ? [{ start, end }] : [];
-      });
+  among: readonly { from: number; to: number }[],
+): WalkLines["before"] => {
+  const merged = mergeIntervals(among.map(({ from, to }) => [from, to]));
+  let first = 0;
+  return ranges.flatMap((range) => {
+    while ((merged[first]?.[1] ?? Infinity) < range.start) first += 1;
+    const inside: WalkLines["before"] = [];
+    for (let index = first; (merged[index]?.[0] ?? Infinity) <= range.end; index++) {
+      const [from, to] = merged[index]!;
+      inside.push({ start: Math.max(range.start, from), end: Math.min(range.end, to) });
+    }
+    return inside;
+  });
+};
 
-type PieceIn = FileIn["pieces"][number];
-
-const linesOf = ({ lines }: Piece, { before, after }: PieceIn): WalkLines =>
-  before === undefined && after === undefined
+/** The changed lines of `piece` that `asked` names, all that a stop says of that piece. */
+const linesOf = ({ lines }: Piece, asked: FileIn["pieces"]): WalkLines =>
+  asked.some(({ before, after }) => before === undefined && after === undefined)
     ? lines
-    : { before: within(lines.before, before), after: within(lines.after, after) };
+    : {
+        before: within(
+          lines.before,
+          asked.flatMap(({ before }) => before ?? []),
+        ),
+        after: within(
+          lines.after,
+          asked.flatMap(({ after }) => after ?? []),
+        ),
+      };
 
 /** A file of a stop, with the changed lines it asks for. */
 interface WantedFile {
   file: PiecedFile;
   said: FileIn;
+  /** Each piece once, however often the stop names it. */
   pieces: { number: number; lines: WalkLines }[];
 }
 
@@ -170,7 +178,7 @@ const wantedIn = (
   { pieces, byPath }: PiecedChange,
   said: FileIn,
 ): { wanted: WantedFile | null; problems: string[] } => {
-  const { path, look } = said;
+  const { path, look, test } = said;
   const file = byPath.get(path);
   if (file === undefined) {
     return {
@@ -180,14 +188,13 @@ const wantedIn = (
   }
   const problems: string[] = [];
   const wanted: WantedFile["pieces"] = [];
-  for (const one of said.pieces) {
-    const { piece: number } = one;
+  for (const [number, asked] of Map.groupBy(said.pieces, ({ piece }) => piece)) {
     const piece = pieces[number - 1];
     if (piece === undefined) problems.push(`There is no piece ${String(number)}.`);
     else if (piece.path !== path) {
       problems.push(`Piece ${String(number)} is of ${piece.path}, not ${path}.`);
     } else {
-      const lines = linesOf(piece, one);
+      const lines = linesOf(piece, asked);
       if (!isNone(lines)) wanted.push({ number, lines });
       else problems.push(`Nothing in the given lines of piece ${String(number)} is changed.`);
     }
@@ -197,15 +204,19 @@ const wantedIn = (
       `look: lines ${String(look.from)}-${String(look.to)} of ${look.path} are not in the diff of ${path}. Give lines that are.`,
     );
   }
+  if (test && keyOf([test.change]) === keyOf([test.asserted])) {
+    problems.push("test: the change and the assertion are the same lines. Give both, or no test.");
+  }
   return { wanted: { file, said, pieces: wanted }, problems };
 };
 
 /** Takes what is free of `wanted`; what is wrong when one of its pieces has nothing left. */
 const claimed = (
   taken: Taken,
-  { file: { path }, said, pieces }: WantedFile,
+  { file, said, pieces }: WantedFile,
   by: string,
 ): { file: SavedStop["files"][number] } | { problems: string[] } => {
+  const { path } = file;
   const lines = {
     before: pieces.flatMap((piece) => piece.lines.before),
     after: pieces.flatMap((piece) => piece.lines.after),
@@ -221,8 +232,12 @@ const claimed = (
     });
     return { problems };
   }
-  claimLines(taken, { path, lines: free.lines, by });
   const { look, sentence, check, test } = said;
+  if (test && !placesOf(file, free.lines).some((place) => meet(place, test.change))) {
+    const problem = `test: lines ${String(test.change.from)}-${String(test.change.to)} of ${test.change.path} are not among the changed lines this stop gets of ${path}. Give some that are, or no test.`;
+    return { problems: [problem] };
+  }
+  claimLines(taken, { path, lines: free.lines, by });
   return {
     file: {
       path,
@@ -234,6 +249,17 @@ const claimed = (
     },
   };
 };
+
+/** `lines` of `file` as places. */
+const placesOf = (file: PiecedFile, lines: WalkLines): WalkPlace[] =>
+  (["before", "after"] as const).flatMap((side) =>
+    lines[side].map(({ start, end }) => ({
+      path: nameOn(side, file),
+      side,
+      from: start,
+      to: end,
+    })),
+  );
 
 type Settle = (saved: readonly ResultRecord[]) => ToolAnswer;
 
@@ -252,9 +278,12 @@ const settleFiles = async (
     const problem = `More than ${String(MAX_PIECES)} pieces are in this stop. Make it several.`;
     return () => refusedFor([problem]);
   }
+  // Then each changed line is looked at once, whatever the stop names.
+  if (new Set(files.map(({ path }) => path)).size < files.length) {
+    return () => refusedFor(["A file is in this stop twice. Put its pieces together."]);
+  }
   const change = await piecesOf(repo, signal);
   const each = files.map((file) => wantedIn(change, file));
-  const isTwice = new Set(files.map(({ path }) => path)).size < files.length;
   const named = files.flatMap(({ look, sentence, check, test }) => [
     look,
     sentence?.at,
@@ -263,7 +292,6 @@ const settleFiles = async (
     test?.asserted,
   ]);
   const wrong = [
-    ...(isTwice ? ["A file is in this stop twice. Put its pieces together."] : []),
     ...each.flatMap(({ problems }) => problems),
     ...(await placeProblems(repo, named, signal)),
   ];
@@ -297,8 +325,6 @@ const settleFiles = async (
 
 /** The title of the places that have the new names, and are not the very same edit. */
 const NEAR_TITLE = "Places where the edit is not quite the same";
-/** The most places in one stop. */
-const MAX_PLACES = 10_000;
 
 /** How long places are compared before other requests get their turn. */
 const TURN_MS = 20;
@@ -337,25 +363,6 @@ const editsWith = async (
     }
   }
   return found;
-};
-
-/**
- * The swaps to compare places by, as those of `compared` have them that do nothing else: only so
- * are they known to be of names. One in quotes can be a value, so it counts only where all are.
- */
-const swapsIn = (
-  compared: readonly Compared[],
-  asked: readonly { from: string; to: string }[],
-): ReadonlyMap<string, string> | null => {
-  const wanted = new Map(asked.map(({ from, to }) => [from, to]));
-  const clean = compared.flatMap(({ swaps }) =>
-    swaps !== null && swapList(swaps).every(({ from, to }) => wanted.get(from) === to)
-      ? [[...swaps]]
-      : [],
-  );
-  const plain = clean.filter((swaps) => swaps.every(([from]) => wanted.has(from)));
-  const swaps = new Map((plain.length > 0 ? plain : clean).flat());
-  return swaps.size > 0 ? swaps : null;
 };
 
 /** Whether no stop has a line of `edit`. */
@@ -397,18 +404,25 @@ const settleSwaps = async (
   const turn = createTurns(signal);
   const names = asked.map(({ from }) => from);
   const compared = await editsWith(change, names, turn);
-  const swaps = swapsIn(compared, asked);
+  const swaps = placedSwaps(
+    compared.map((one) => one.swaps),
+    new Map(asked.map(({ from, to }) => [from, to])),
+  );
   const found = { same: [] as Edit[], near: [] as Edit[] };
-  for (const { edit } of swaps === null ? [] : compared) {
+  for (const { edit } of compared) {
     await turn();
-    const kind = swaps && compareEdit(edit, swaps);
-    if (kind !== null && found[kind].length < MAX_PLACES) found[kind].push(edit);
+    const kind = compareEdit(edit, swaps);
+    if (kind !== null) found[kind].push(edit);
   }
   return (saved) => {
     const taken = takenBy(change, savedIn(saved).claims);
     const freeOf = (all: readonly Edit[]): Edit[] => all.filter((edit) => isFree(taken, edit));
-    const [same, near] = [freeOf(found.same), freeOf(found.near)];
-    if (swaps === null || same.length < 2) {
+    const [allSame, allNear] = [freeOf(found.same), freeOf(found.near)];
+    // Both are one record, which has to fit in an answer.
+    const same = allSame.slice(0, MAX_SAME_EDITS);
+    const near = allNear.slice(0, MAX_SAME_EDITS - same.length);
+    const over = allSame.length + allNear.length - same.length - near.length;
+    if (same.length < 2) {
       return refusedFor([
         `${same.length === 0 ? "No place" : "Only one place"} that is not in a stop swaps these names and nothing else. Give the pieces as files.`,
       ]);
@@ -426,7 +440,11 @@ const settleSwaps = async (
         : near.length === 1
           ? " 1 other is not quite the same edit, and is in a stop before them."
           : ` ${String(near.length)} others are not quite the same edit, and are in a stop before them.`;
-    const told = `${String(same.length)} places swap these names and nothing else.${others}`;
+    const more =
+      over === 0
+        ? ""
+        : ` ${String(over)} more did not fit and are in no stop yet: give the same swaps again for them.`;
+    const told = `${String(same.length)} places swap these names and nothing else.${others}${more}`;
     const data: SavedStops = { part: of, stops };
     return { ...answered(`${told} ${leftText(change, taken)}`), data };
   };
@@ -460,21 +478,6 @@ const addStop = defineResult({
       : await settleSwaps(stop, swaps, repo, signal),
 });
 
-/** The lines `claim` has, as places. */
-const placesOf = ({ byPath }: PiecedChange, { files }: Claim): WalkPlace[] =>
-  files.flatMap(({ path, lines }) => {
-    const file = byPath.get(path);
-    if (file === undefined) return [];
-    return (["before", "after"] as const).flatMap((side) =>
-      lines[side].map(({ start, end }) => ({
-        path: nameOn(side, file),
-        side,
-        from: start,
-        to: end,
-      })),
-    );
-  });
-
 const addPicture = defineResult({
   type: "add_picture",
   version: SAVED.add_picture.version,
@@ -493,7 +496,11 @@ const addPicture = defineResult({
       }
       const problems = [...wrong];
       const isIn = (stop: Claim): boolean =>
-        placesOf(change, stop).some((place) => opened.some((one) => meet(one, place)));
+        stop.files.some(({ path, lines }) => {
+          const file = change.byPath.get(path);
+          const places = file === undefined ? [] : placesOf(file, lines);
+          return places.some((place) => opened.some((one) => meet(one, place)));
+        });
       if (!isIn(first)) {
         problems.push(
           `Nothing in it opens changed lines of the first stop, "${first.title}", so the reader would not find themselves in it. Give that stop its place in the picture, or leave the picture out.`,

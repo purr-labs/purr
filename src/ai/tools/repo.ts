@@ -21,6 +21,8 @@ export interface RepoSides {
   dir: string;
   before: string;
   after: string;
+  /** Whether `before` is where the whole change starts, and not a commit of it. */
+  isWhole?: boolean;
 }
 
 /** The most lines one `read_file` answers. */

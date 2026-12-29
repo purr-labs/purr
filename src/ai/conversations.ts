@@ -264,6 +264,14 @@ const LASTING_FAILURES: readonly string[] = ["no-model", "no-effort"];
 export const resultsIn = (turns: readonly { records: readonly AiTurnRecord[] }[]): ResultRecord[] =>
   turns.flatMap(({ records }) => records.filter((record) => record.kind === "result"));
 
+/** The sides a conversation reads, which began on `view`. */
+const sidesOf = (view: AiView, { dir, before, after }: RepoSides): RepoSides => ({
+  dir,
+  before,
+  after,
+  isWhole: view.scope === null,
+});
+
 /** The highest number that the id of a result in `turns` ends with; 0 without one. */
 const lastNumberIn = (turns: readonly Turn[]): number =>
   resultsIn(turns).reduce((last, { id }) => Math.max(last, Number(/\d+$/.exec(id)?.[0] ?? 0)), 0);
@@ -1207,9 +1215,10 @@ export const createAiConversations = (options: {
         const { scope = request.view.scope, ...context } = await request.prepare(signal);
         const view: AiView = { ...request.view, scope };
         const { find } = context;
+        const repo = sidesOf(view, context.repo);
         const follow = async (places: readonly AiAskedPlace[]) => allFound(await find(places));
         const opening = await beginFeature(
-          { ...context, isPart: view.scope !== null, about: owner.about, follow, signal },
+          { ...context, repo, isPart: view.scope !== null, about: owner.about, follow, signal },
           question,
         );
         const { instructions, prompt, subject = given } = opening;
@@ -1220,7 +1229,7 @@ export const createAiConversations = (options: {
             feature,
             subject,
             view,
-            repo: context.repo,
+            repo,
             limits: limitsOf(feature),
             instructions,
             // `providerOf` refuses when there is none.
@@ -1284,7 +1293,7 @@ export const createAiConversations = (options: {
       seen,
       usedAt,
       turns,
-      repo: { dir, ...sides },
+      repo: sidesOf(view, { dir, ...sides }),
       limits: limitsOf(feature),
       answerer: by,
       provider: await providerOf(by),

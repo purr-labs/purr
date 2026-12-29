@@ -4,8 +4,16 @@
 import { z } from "zod";
 
 import { BadRequest } from "../../scope.ts";
-import { piecesOf, readPieces, restOfChange, wholeChange } from "../../walkthrough/pieces.ts";
-import { takenBy, walkthroughResults } from "../../walkthrough/results.ts";
+import {
+  piecesOf,
+  pieceTools,
+  takenBy,
+  unplacedText,
+  wholeChange,
+  type PiecedChange,
+  type Shown,
+} from "../../walkthrough/pieces.ts";
+import { walkthroughResults } from "../../walkthrough/results.ts";
 import { savedIn, WALKTHROUGH, type SavedWalk } from "../../walkthrough/saved.ts";
 import { defineFeature } from "./feature.ts";
 
@@ -98,15 +106,21 @@ WORDS. Simple, short, concrete. Say what happens, not what is "handled", "ensure
 "leveraged". No dashes between clauses, no lists of three for rhythm, no praise. Someone who learned
 English at school should get it at the first reading.
 
-HOW. The diff is in the question, so decide the first part and its first stop at once and save them;
-the reader waits for that. Your first message holds these two calls and nothing else, no search and
-no reading. What the diff was too long for is named there: read it with read_pieces before you place
-it. Look things up in the repository only when you need them for a claim, a check or a picture. Then
-save the other stops in order, several calls at a time if you can. After each, you are told which
-pieces are not placed yet. Add the picture of a part after its stops. The reader sees it from the
-first stop on and must find where they are in it, so the first stop has a place in it, and so have
-most of the others. Decide about the picture of every part before you finish. Finish when every
-piece is placed. Your last message is one word: done.
+HOW. The question has the diff, or the part of it that is still to be placed, and says what to do
+first. What there was no room for is named there: read it with read_pieces before you place it. Look
+things up in the repository only when you need them for a claim, a check or a picture.
+- The reader goes through the stops of a part in the order they are saved, and a stop gets only
+  lines that no stop has yet. Calls you send together can be saved in any order. So send together
+  only what may come in any order, such as a part and its first stop, or the next stops of two
+  parts. Send a stop that must come after another, such as swaps after the places that matter by
+  themselves, once that one is saved.
+- After each stop you are told which pieces are not placed yet. list_unplaced has them with their
+  free lines, also of a piece that is placed in part.
+- Add the picture of a part after its stops. The reader sees it from the first stop on and must find
+  where they are in it, so the first stop has a place in it, and so have most of the others. Decide
+  about the picture of every part before you finish.
+- Finish when nothing is left to place. What purr sets aside or adds by itself needs no stop. Your
+  last message is one word: done.
 `.trim();
 
 /** The most characters of what is saved that the model is told again. */
@@ -133,41 +147,58 @@ const savedText = ({ claims, parts }: SavedWalk): string => {
     : `[The first are left out.]\n${text.slice(-MAX_SAVED_CHARS)}`;
 };
 
+/** What to do first, by what the prompt has of the lines that are to be placed. */
+const howToBegin = ({ hasDiff, isCut }: Shown): string => {
+  if (!hasDiff && !isCut) {
+    return "Nothing has to be placed: purr shows all of these files by itself. If the change is about one of them, read it and give it a part and a stop. If not, save nothing and finish.";
+  }
+  const wait = "The reader is waiting for the first part and its first stop";
+  if (!isCut) {
+    return `Write the walkthrough. ${wait}, and you have all of the diff that is to be placed: your first message holds the calls that save these two and nothing else, no search and no reading.`;
+  }
+  return hasDiff
+    ? `Write the walkthrough. ${wait}: save these two first if the diff above is enough to decide them. If it is not, read what you need for that with read_pieces, and then save them before anything else.`
+    : `Write the walkthrough. ${wait}: read what you need to decide these two with read_pieces, and then save them before anything else.`;
+};
+
+/** What the model is asked while nothing is saved. */
+const openingOf = (change: PiecedChange): string => {
+  const shown = wholeChange(change);
+  return [...shown.texts, howToBegin(shown)].join("\n\n");
+};
+
 export const walkthrough = defineFeature({
   id: WALKTHROUGH,
   subject: z.strictObject({ about: z.literal("all") }),
   begin: async ({ repo, signal }) => {
     const change = await piecesOf(repo, signal);
     if (change.pieces.length === 0) {
-      throw new BadRequest("No line changed here, so there is nothing to walk through.");
+      throw new BadRequest(
+        change.lineless.length > 0
+          ? "Only renames, file modes or binary files changed. There are no lines to walk through."
+          : "Nothing changed here, so there is nothing to walk through.",
+      );
     }
-    return {
-      instructions: INSTRUCTIONS,
-      prompt: [
-        ...wholeChange(change),
-        "Write the walkthrough. Save the first part and its first stop as soon as you know them: the reader is waiting for those.",
-      ].join("\n\n"),
-    };
+    return { instructions: INSTRUCTIONS, prompt: openingOf(change) };
   },
   goOn: async ({ repo, saved, signal }) => {
     const change = await piecesOf(repo, signal);
     const walk = savedIn(saved);
-    const left = restOfChange(change, takenBy(change, walk.claims));
+    if (walk.claims.length + walk.parts.length === 0) {
+      return `You were stopped before you saved anything.\n\n${openingOf(change)}`;
+    }
+    const left = unplacedText(change, takenBy(change, walk.claims));
+    const isDone = left.texts.length === 0;
     return [
       "You were stopped before the walkthrough was finished. The reader has what you saved, so do not save it again.",
       `<saved>\n${savedText(walk)}\n</saved>`,
-      ...(left.length > 0
-        ? [
-            "What follows is all that no stop has yet.",
-            ...left,
-            "Go on: save the stops for these pieces, in a part there is or in a new one. Then add the picture of a part that should have one and has none.",
-          ]
-        : [
-            "Every changed line is placed. Add the picture of a part that should have one and has none, and finish.",
-          ]),
+      ...(isDone
+        ? ["Nothing is left to place."]
+        : ["What follows is all that no stop has yet.", ...left.texts]),
+      `Go on${isDone ? "" : ": save the stops for these pieces, in a part there is or in a new one"}. Give a part its title and problem if they are not saved yet, and add the picture of a part that should have one and has none. Then finish.`,
     ].join("\n\n");
   },
   results: walkthroughResults,
-  tools: (repo) => [readPieces(repo)],
+  tools: pieceTools,
   unwatched: "runs-on",
 });

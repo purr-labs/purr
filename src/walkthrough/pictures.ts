@@ -3,6 +3,7 @@
 // opens code opens lines of its own, and that the reader finds their place in it.
 import type { WalkDrawing, WalkPlace } from "@purr/api-types";
 import { z } from "zod";
+import { mergeIntervals } from "../marks.ts";
 
 /** Lines of a file on one side, as the model names them. */
 export const placeIn: z.ZodType<WalkPlace> = z
@@ -211,6 +212,14 @@ export const meet = (one: WalkPlace, other: WalkPlace): boolean =>
   one.from <= other.to &&
   other.from <= one.to;
 
+/** The lines of `places`, the same text for the same lines however they are cut. */
+export const keyOf = (places: readonly WalkPlace[]): string =>
+  JSON.stringify(
+    [...Map.groupBy(places, ({ path, side }) => JSON.stringify([path, side]))]
+      .map(([file, its]) => [file, mergeIntervals(its.map(({ from, to }) => [from, to]))] as const)
+      .toSorted(([one], [other]) => (one < other ? -1 : 1)),
+  );
+
 /** What is wrong with `picture` by itself, in words for the model. */
 export const pictureProblems = (picture: PictureIn): string[] => {
   const problems = shapeProblems(picture);
@@ -221,10 +230,7 @@ export const pictureProblems = (picture: PictureIn): string[] => {
         problems.push(`"${text}" is outside the repository: give the line that uses it.`);
       continue;
     }
-    const key = places
-      .map(({ path, side, from, to }) => JSON.stringify([path, side, from, to]))
-      .toSorted()
-      .join();
+    const key = keyOf(places);
     const other = seen.get(key);
     if (other !== undefined) {
       problems.push(

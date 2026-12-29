@@ -613,7 +613,7 @@ void test("a follow-up may bring more of the change to talk about", async (t) =>
   };
   await watch(conversations, owner, await reply(about(1, { more }))).ended;
   await watch(conversations, owner, await reply({ start: newStart(), text: "Why?" })).ended;
-  assert.deepEqual(seen, [repo]);
+  assert.deepEqual(seen, [{ ...repo, isWhole: true }]);
   assert.deepEqual(ai.prompts.slice(1), ["About src/a.ts:3: And?", "Why?"]);
   const { subject, turns } = conversations.read(owner, conversation);
   const first = { path: "src/a.ts", line: 2 };
