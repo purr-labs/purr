@@ -26,8 +26,15 @@ describe("classifyFinderInput", () => {
       kind: "pr",
       text: "o/r#7",
       fromUrl: false,
+      bare: true,
     });
-    expect(classifyFinderInput(" 7 ", on(GITHUB))).toMatchObject({ kind: "pr" });
+    expect(classifyFinderInput(" 7 ", on(GITHUB))).toMatchObject({ kind: "pr", bare: true });
+    // Named in full, even as the repository a bare number would be on: it doesn't depend on that.
+    expect(classifyFinderInput("o/r#7", on(GITHUB))).toEqual({
+      kind: "pr",
+      text: "o/r#7",
+      fromUrl: false,
+    });
   });
 
   it("reads qualified refs even before the origin is known", () => {

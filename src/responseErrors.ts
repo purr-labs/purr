@@ -21,6 +21,7 @@ import { DisposedError } from "./cache.ts";
 import { BindingGoneError } from "./scopedReadGuard.ts";
 import {
   IdentityChangedError,
+  IdentityLoadingError,
   IdentityNotSignedInError,
   IdentitySignedOutError,
   IdentityUnansweredError,
@@ -169,6 +170,10 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
   // A scoped read whose PR has no live binding, or whose binding ended before it answered.
   if (error instanceof BindingGoneError) {
     return { message: error.message, code: "binding-gone", status: 409 };
+  }
+  // Its account is still following another purr's change: the same request may be sent again.
+  if (error instanceof IdentityLoadingError) {
+    return { message: error.message, code: "identity-loading", status: 503 };
   }
   // A switch to an identity that cannot serve now: nothing moved.
   if (error instanceof IdentityNotSignedInError) {

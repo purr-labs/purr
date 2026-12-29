@@ -2607,9 +2607,11 @@ export interface ScopePayload {
   wider?: ScopePayload;
   /**
    * A repository's `owner/repo`, in lower case: what a bare `#42` typed under it is read on, as
-   * text, and what a typed name is compared with to offer it.
+   * text, and what a typed name is compared with to offer it. Absent while it is `unserved`.
    */
   repoPath?: string;
+  /** Purr doesn't have its server now, so nothing typed under it names a PR. */
+  unserved?: true;
 }
 
 /** The scopes a PR is in beside everything: its repository's and that one's owner's. */
@@ -3435,6 +3437,8 @@ export interface HostEntry {
  * (that one): the servers as they are now. It waits for none and asks GitHub nothing.
  */
 export interface HostsPayload {
+  /** The server process that answers, as the event stream names it (`hello`). */
+  bootId: string;
   /**
    * Grows with every change of what the servers and the launch show, in this server process: of
    * two answers the one with the lower number is the older, and never replaces the other.
@@ -3465,6 +3469,7 @@ export type LaunchOutcomePayload =
  * `hosts-changed` event says when to read it again. Reading it changes nothing.
  */
 export interface LaunchPayload {
+  bootId: HostsPayload["bootId"];
   /** `HostsPayload.seq`, for all but `localChanges`, which are read after it. */
   seq: number;
   hosts: HostEntry[];
@@ -3568,8 +3573,17 @@ export interface OpenPrResult {
   ref: PrRefPayload;
 }
 
+/**
+ * The finder's chip that text naming a PR depends on (`ScopePayload.scope`): a bare number under
+ * it, or words. Refused as `unserved-host` when purr doesn't have the chip's server. Not sent with
+ * a URL or an `owner/repo#N` typed in full, which name a PR whatever the chip is.
+ */
+export interface TypedUnder {
+  scope?: string;
+}
+
 /** `POST /api/prs/resolve`'s body: text naming a PR, as a person pasted or typed it. */
-export interface PrResolveBody {
+export interface PrResolveBody extends TypedUnder {
   text: string;
 }
 

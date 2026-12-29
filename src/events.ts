@@ -35,7 +35,7 @@ import { wireMergeOp } from "./providers/github/wireKeys.ts";
 import type { ChangeRef } from "./providers/dispatch.ts";
 import type { MergeOperationRead } from "./mergeOps.ts";
 
-/** This server process's id, sent as each event stream opens (`hello`). */
+/** This server process's id: each event stream opens with it (`hello`), each snapshot has it. */
 export const BOOT_ID = randomUUID();
 
 /**

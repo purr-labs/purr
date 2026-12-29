@@ -17,6 +17,7 @@ import {
   bootFixture,
 } from "./fixture.mjs";
 import { fullPrefetchMatchesObservedView } from "./prefetchAuthority.mjs";
+import { queriesKeptTooLong } from "./queryLifetimes.mjs";
 
 /** The fixture PR's locator (the server's name for it), as a hash `pr=` value. */
 const locatorOf = (number) => `github:github.com:octo/smoke#${number}`;
@@ -27,6 +28,13 @@ const hashFor = ({ file, dir }) =>
 const ARTIFACT_HASH = `#pr=${encodeURIComponent(locatorOf(ARTIFACT_PR))}&file=${encodeURIComponent(BIG_FILE)}&view=split`;
 /** The Inspector's minimum width (`INSPECTOR_WIDTH_MIN` in `web/src/App.tsx`). */
 const INSPECTOR_MIN_PX = 280;
+
+/**
+ * The answers the page keeps for good, by exact key, one entry each. The chip a finder is narrowed
+ * to is read once a window, so that a finder opened long after lists at once instead of asking the
+ * server what its chip stands for. The fixture's reader never chose one: its key names none.
+ */
+const KEPT_FOR_GOOD = [["global", "saved-scope", ""]];
 
 /**
  * In-page helpers, prepended to every scenario body. The context setting
@@ -825,7 +833,7 @@ export const SCENARIOS = [
         });
       };
 
-      // Precondition check: assert all gcTimes are 1500ms
+      // Precondition check: every query but KEPT_FOR_GOOD has the short lifetime
       await evaluate(`(async () => {
         ${HELPERS}
         await until(() => pane());
@@ -853,9 +861,14 @@ export const SCENARIOS = [
           await wait(100);
         }
         await until(() => window.__purrPerf);
-        const gcs = window.__purrPerf.gcTimes();
-        for (const gc of gcs) {
-          if (gc !== 1500) throw new Error("Precondition failed: gcTime " + gc + " !== 1500");
+        const queriesKeptTooLong = ${queriesKeptTooLong.toString()};
+        const tooLong = queriesKeptTooLong(
+          window.__purrPerf.entries(),
+          window.__purrPerf.gcTimes(),
+          ${JSON.stringify({ gcMs: 1500, kept: KEPT_FOR_GOOD })},
+        );
+        if (tooLong.length > 0) {
+          throw new Error("Precondition failed: gcTime !== 1500: " + tooLong.join(", "));
         }
         await setContext("3");
         await wait(500);

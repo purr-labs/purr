@@ -22,6 +22,7 @@ import type {
   RabbitHoleReturnContext,
   SearchMode,
   Side,
+  TypedUnder,
   WhitespaceMode,
 } from "@purr/api-types";
 
@@ -1730,9 +1731,10 @@ export type Resolution = "locator" | "pasted";
 /**
  * The PR text names (`POST /api/prs/resolve`), keyed by how it is resolved (`Resolution`) and the
  * text as given: the same text resolved both ways is two reads, each under its own network policy.
+ * Text that depends on the finder's chip is another read under each.
  */
-export const resolvePrKey = (as: Resolution, text: string) =>
-  ["global", "resolve-pr", as, text] as const;
+export const resolvePrKey = (as: Resolution, text: string, { scope }: TypedUnder = {}) =>
+  ["global", "resolve-pr", as, text, ...(scope === undefined ? [] : [scope])] as const;
 /** The scope a remembered chip stands for (`POST /api/scopes/resolve`), by what was stored. */
 export const savedScopeKey = (saved: string) => ["global", "saved-scope", saved] as const;
 export const launchKey = ["global", "launch"] as const;

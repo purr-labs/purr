@@ -19,7 +19,7 @@ import { delimiter, join } from "node:path";
 import type { HostEntry, HostsPayload, LaunchPayload } from "@purr/api-types";
 
 import { fingerprint } from "../src/account/fingerprints.ts";
-import { EventBroker } from "../src/events.ts";
+import { BOOT_ID, EventBroker } from "../src/events.ts";
 import { slotOf, type HostSource } from "../src/hostSource.ts";
 import { storageRoot } from "../src/hostStorage.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
@@ -443,7 +443,9 @@ void test("the launch answer does not wait for a server that is loading", async 
   assert.equal(typeof loading?.capabilities.merge, "boolean");
   assert.deepEqual((await hostsOf(two.base)).hosts, first.hosts);
   const alone = await jsonOf<HostsPayload>(await fetch(`${two.base}/api/hosts/${GHE}`));
-  assert.deepEqual(alone, { seq: first.seq, hosts: [loading] });
+  assert.deepEqual(alone, { bootId: BOOT_ID, seq: first.seq, hosts: [loading] });
+  // Each says which process it is of, as an event stream does.
+  assert.deepEqual([first.bootId, (await hostsOf(two.base)).bootId], [BOOT_ID, BOOT_ID]);
 
   // A route of the server itself waits for it.
   let answered = false;
@@ -557,8 +559,8 @@ void test("a snapshot's seq grows with everything it shows, and with nothing els
     const next = await hostsOf(base);
     assert.ok(next.seq > last.seq, `${what}: ${next.seq} after ${last.seq}`);
     assert.notDeepEqual(next.hosts, last.hosts, what);
-    const { seq, hosts } = await launchOf(base);
-    assert.deepEqual({ seq, hosts }, next, `${what}: both snapshots say one thing`);
+    const { bootId, seq, hosts } = await launchOf(base);
+    assert.deepEqual({ bootId, seq, hosts }, next, `${what}: both snapshots say one thing`);
     return (last = next);
   };
   assert.deepEqual(await hostsOf(base), last, "nothing changed");
@@ -1617,7 +1619,8 @@ void test("saved tabs from before are answered with their server and scopes", as
   writeFileSync(file, saved);
   const { base } = await startAlone(t, fakeGitHub(t, {}));
   // A tab of a server purr doesn't have says which that is.
-  const elsewhere = prScopes(onGhe, SMOKE, { several: true });
+  const elsewhere = prScopes(onGhe, SMOKE, { several: true, unserved: true });
+  assert.equal(elsewhere?.repo.unserved, true, "nothing is read under it");
   assert.equal(elsewhere?.repo.label, `octo/smoke · ${onGhe}`);
   const read = async () =>
     await jsonOf<{ global: unknown; prs: unknown; session: Record<string, unknown> }>(

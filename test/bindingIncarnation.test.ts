@@ -109,6 +109,31 @@ void test("an incarnation on the default ends once the default serves another us
   assert.equal(bindings.incarnationOf(ref), null);
 });
 
+for (const [who, reader] of [
+  ["the default's", { login: "octocat", userId: "U_octocat" }],
+  ["a pinned user's", hubot],
+] as const) {
+  void test(`an incarnation outlasts ${who} token, which the same sign-in replaced`, async (t) => {
+    const gh = fakeGitHub(t, { others: [hubot] });
+    await gh.account.ready;
+    const bindings = createSessionBindings(gh.identities, { leave: () => {} });
+    await bindings.rebind(ref, { userId: reader.userId });
+    const live = bindings.incarnationOf(ref);
+    assert.ok(live);
+    const { account } = live.ctx;
+    await account.ready;
+    const old = (await account.lease()).authorize("https://api.github.com/graphql");
+    // gh has another token for them now, which is read once the one held is due.
+    gh.account.switchTo("token_rotated", { id: reader.userId, login: reader.login });
+    gh.account.advance(60_001);
+    const token = (await account.lease()).authorize("https://api.github.com/graphql");
+    assert.deepEqual([old === token, token], [false, "token_rotated"]);
+    assert.equal(bindings.incarnationOf(ref)?.incarnation, live.incarnation);
+    await bindings.resolve(ref);
+    assert.equal(bindings.incarnationOf(ref)?.incarnation, live.incarnation);
+  });
+}
+
 void test("an incarnation from an earlier process never matches one this process gives", async (t) => {
   const gh = fakeGitHub(t, { others: [hubot] });
   await gh.account.ready;

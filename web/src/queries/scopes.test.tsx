@@ -6,7 +6,9 @@ import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { persistSession, resetUiState } from "../lib/uiState.ts";
+import { typedUnder } from "../lib/finderScope.ts";
 import { repoScope } from "../test/scopes.ts";
+import { useResolvedPr } from "./resolve.ts";
 import { prefetchRememberedScopes, useRememberedScope } from "./scopes.ts";
 
 /** The bodies the server was asked to resolve, each answered by `answer`. */
@@ -86,5 +88,41 @@ describe("remembered scopes", () => {
     result.current.retry();
     await waitFor(() => expect(result.current.scope).toEqual(repoScope("octo/purr")));
     expect(result.current.error).toBeNull();
+  });
+});
+
+describe("a number typed under a chip", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("is read again under a chip of the same name on another server", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_path: string, init?: RequestInit) => {
+        if (typeof init?.body === "string") asked.push(init.body);
+        return Response.json({ ref: null });
+      }),
+    );
+    const client = new QueryClient();
+    const chips = ["github.com", "ghe.example"].map((host) =>
+      typedUnder(repoScope("octo/purr", { host, several: true })),
+    );
+    const { rerender, result } = renderHook(
+      (chip: number) => useResolvedPr("pasted", "octo/purr#42", chips[chip]),
+      {
+        initialProps: 0,
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    rerender(1);
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(asked).toEqual(chips.map((under) => JSON.stringify({ text: "octo/purr#42", ...under })));
+    client.clear();
   });
 });

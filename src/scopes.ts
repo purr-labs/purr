@@ -58,22 +58,43 @@ export const readScope = (text: string): Scope | null => {
   return mintScope(scope) === text ? scope : null;
 };
 
-/** `scope` as the page has it. Its label names its server when purr has `several`. */
-export const scopePayload = (scope: Scope, { several }: { several: boolean }): ScopePayload => {
+/** What a scope's payload says beside the scope, by the servers purr is configured with. */
+export interface ScopeNames {
+  /** Whether a label names its server. */
+  readonly several: boolean;
+  /** Whether the scope's server is none of them. */
+  readonly unserved?: boolean;
+}
+
+/** How a scope on `host` is named, which may be of a server purr doesn't have now. */
+export const scopeNames = (
+  host: string,
+  hosts: Pick<ScopeHosts, "only" | "serves">,
+): ScopeNames => ({ several: host !== hosts.only(), unserved: !hosts.serves(host) });
+
+/** `scope` as the page has it. */
+export const scopePayload = (scope: Scope, names: ScopeNames): ScopePayload => {
   if (scope.kind === "all") return ALL_SCOPE;
+  const { several, unserved = false } = names;
   const { host } = scope;
   const owner = scope.owner.toLowerCase();
   const labelled = (name: string): string => (several ? `${name} · ${normalizeHost(host)}` : name);
   if (scope.kind === "owner") {
-    return { scope: mintScope(scope), kind: "owner", label: labelled(owner), wider: ALL_SCOPE };
+    return {
+      scope: mintScope(scope),
+      kind: "owner",
+      label: labelled(owner),
+      wider: ALL_SCOPE,
+      ...(unserved ? { unserved } : {}),
+    };
   }
   const repoPath = `${owner}/${scope.repo.toLowerCase()}`;
   return {
     scope: mintScope(scope),
     kind: "repo",
     label: labelled(repoPath),
-    wider: scopePayload({ kind: "owner", host, owner }, { several }),
-    repoPath,
+    wider: scopePayload({ kind: "owner", host, owner }, names),
+    ...(unserved ? { unserved } : { repoPath }),
   };
 };
 
@@ -81,7 +102,7 @@ export const scopePayload = (scope: Scope, { several }: { several: boolean }): S
 export const prScopes = (
   host: string,
   { owner, repo }: { readonly owner: string; readonly repo: string },
-  names: { several: boolean },
+  names: ScopeNames,
 ): PrScopesPayload | undefined =>
   isValidRepoSegment(owner) && isValidRepoSegment(repo)
     ? {
@@ -94,7 +115,7 @@ export const prScopes = (
 export const namedRepoScope = (
   host: string,
   nameWithOwner: string,
-  names: { several: boolean },
+  names: ScopeNames,
 ): ScopePayload | null => {
   const parts = splitRepoName(nameWithOwner);
   return parts === null ? null : (prScopes(host, parts, names)?.repo ?? null);
@@ -137,7 +158,7 @@ const unreadable = (): BadRequest =>
   new BadRequest("purr can't read this scope", "unreadable-scope");
 
 /**
- * What a list's `scope` asks for. Refused when it is unreadable or of a server purr isn't
+ * What a request's `scope` names. Refused when it is unreadable or of a server purr isn't
  * configured with: never taken for everything.
  */
 export const requestedScope = (raw: string, hosts: Pick<ScopeHosts, "serves">): Scope => {
@@ -170,8 +191,7 @@ export const resolveScope = async (
   if (scope !== null) {
     // One of a server purr doesn't have now is kept: it may be back at the next start. Its label
     // says which server that is.
-    const here = scope.kind === "all" || scope.host === only;
-    return scopePayload(scope, { several: !here });
+    return scope.kind === "all" ? ALL_SCOPE : scopePayload(scope, scopeNames(scope.host, hosts));
   }
   // As scopes were saved before they named their server.
   const older = parseScopeParam(saved);

@@ -137,7 +137,7 @@ import type { OperationRegistry } from "./operations.ts";
 import { planCarryOver, strandedRevisions, type CarryOverEnv } from "./carryOver.ts";
 import { computeChecksRollup } from "./checks.ts";
 import { BadRequest } from "./scope.ts";
-import { LATE_RETRY_MS, type Grace } from "./grace.ts";
+import { createGrace, LATE_RETRY_MS, type Grace, type ReadPart } from "./grace.ts";
 import type { GitHub, PullRequestListItem, AddReviewThreadInput, PrTarget } from "./github.ts";
 import {
   actingCandidates,
@@ -146,6 +146,7 @@ import {
   createSessionBindings,
   type IdentityContext,
   type IdentityContexts,
+  type AccountReading,
   type BindingIncarnation,
   IdentityChangedError,
   IdentitySignedOutError,
@@ -261,6 +262,7 @@ import {
   type PrBrowseRequest,
 } from "./browse.ts";
 import {
+  BROWSE_FANOUT_GRACE_MS,
   actingPlaces,
   createMergedBrowser,
   encodeBrowseCursor,
@@ -404,6 +406,7 @@ import {
   answerFailure,
   DeepenDisabledError,
   type ErrorAccount,
+  ListChangedError,
   OFFLINE_MESSAGE,
   OfflineError,
   OutboxConflictError,
@@ -1563,7 +1566,7 @@ const routeViaOf = (url: URL, host: string): readonly string[] | undefined => {
 
 /** The user an account serves while not signed out; null while it is signed out. */
 const servingOf = (acct: Account): string | null =>
-  acct.state().kind === "signed-out" ? null : acct.storedUserId();
+  acct.state().kind === "signed-out" ? null : acct.servedUserId();
 
 const checkRevision = (acct: Account, revision: string | undefined): void => {
   if (revision !== acct.revision()) {
@@ -2646,7 +2649,7 @@ export const createEngine = async (
     if (!identities.isLive(ctx) || ctx.account.generation() !== generation) return;
     const { severalActing, severalStored } = census();
     if (!severalActing && (!severalStored || openedIdentityReach === undefined)) return;
-    const userId = ctx.account.storedUserId();
+    const userId = ctx.account.servedUserId();
     const stored = account.identities().find((i) => i.userId === userId);
     if (stored === undefined) return;
     if (
@@ -4115,6 +4118,9 @@ export const createEngine = async (
     candidates: () => actingCandidates(identities),
     liveFor: (userId) => identities.liveFor({ userId }),
     loaded: (ctx) => identities.loaded(ctx),
+    isFollowing: (userId) => identities.isFollowing(userId),
+    readingAs: (ctx) => identities.readingAs(ctx),
+    stands: (reading) => identities.stands(reading),
     browserOf,
     identityKeyOf: (userId) => identityKey(host, userId),
   });
@@ -4126,25 +4132,44 @@ export const createEngine = async (
    * The list as each account stored here reads it, every one named in `sources`, also when only
    * one can act and it is not the default. Involvement filters merge every live acting identity's
    * list; `filter === "all"` stays at 1 GitHub search by picking one serving candidate (the one
-   * asked for, remembered choice, stored reach, or default) and reading as that one alone.
+   * asked for, remembered choice, stored reach, or default) and reading as that one alone. A
+   * further page of it is read as the one its cursor names, whatever would be picked now.
    */
   const browseAsEach = async (
     { identities: asked, ...request }: ListRequest,
     grace: Grace,
-  ): Promise<MergedBrowseOutcome> => {
+  ): Promise<ReadPart<MergedBrowseOutcome | null>> => {
     const { stored, acting } = census();
     const asksNobody = asked?.length === 0;
     if (acting.length === 0 && request.after === undefined && !asksNobody) {
       // Nobody can act: the default's own (signed-out) answer, every identity listed.
-      const { rows, total, remote, stamps } = await browseAsOnly(request, grace);
+      const read = await browseAsOnly(request, grace);
       const sources = stored.flatMap(({ userId }): BrowseSource[] => {
         const key = identityKey(host, userId);
         return key === undefined ? [] : [{ identityKey: key, status: "signed-out" }];
       });
-      return { rows, total, remote, sources, stamps };
+      return () => {
+        const answer = read();
+        if (answer === null) return null;
+        const { rows, total, remote, stamps } = answer;
+        return { rows, total, remote, sources, stamps };
+      };
     }
     if (request.filter !== "all")
       return await mergedBrowse({ ...request, identities: asked, grace });
+    const { after } = request;
+    const isFurther = after !== undefined && !request.q?.trim() && !asksNobody;
+    // The one the filter names is no pick: another filter's cursor goes no further.
+    const isNamed = asked?.length === 1 && acting.some(({ userId }) => userId === asked[0]);
+    if (isFurther && !isNamed) {
+      const canAct = (userId: string): boolean => acting.some((one) => one.userId === userId);
+      return await mergedBrowse({
+        ...request,
+        identities: Object.keys(actingPlaces(after, stored.length, canAct)),
+        singleIdentityMode: true,
+        grace,
+      });
+    }
     const chosen = asksNobody
       ? null
       : pickAllBrowseIdentity({
@@ -4166,37 +4191,52 @@ export const createEngine = async (
     });
   };
 
-  /** The user of `acct`, also while it is signed in and not written down yet. */
-  const userIdOf = (acct: Account): string | null => {
-    const state = acct.state();
-    return acct.storedUserId() ?? (state.kind === "signed-in" ? state.principal.userId : null);
+  /**
+   * Once the default account has followed another purr's change, if there was one, so that what is
+   * read as it next is read once. False when it could not by the end of `grace`, or as long after as
+   * a late account is waited for: a keychain prompt may be up, and no other account may answer.
+   */
+  const hasFollowed = async (grace?: Grace): Promise<boolean> => {
+    const following = identities.follow();
+    if (following === null) return true;
+    const own = createGrace(BROWSE_FANOUT_GRACE_MS);
+    own.answered();
+    await Promise.race([following, own.over, ...(grace === undefined ? [] : [grace.over])]);
+    return !account.behind();
   };
-  /** Whom an answer read as `acct` from now on is of: taken before anything is asked. */
-  const stampOf = (acct: Account): AnswerStamp => {
-    const userId = userIdOf(acct);
+  /** Whether the default account is signed out, and not on its way to another sign-in. */
+  const isSignedOut = (): boolean => account.state().kind === "signed-out" && !account.behind();
+
+  /** What a part read as `reading` says of whom it is of. */
+  const stampOf = ({ userId, revision }: AccountReading): AnswerStamp => {
     const key = userId === null ? undefined : identityKey(host, userId);
-    return { host, identityKey: key ?? null, revision: acct.revision() };
+    return { host, identityKey: key ?? null, revision };
   };
 
   /**
    * The list as the default account reads it alone, which nothing in it names. Its cursor does, by
    * the account's revision while its user isn't known: another account signed in since never goes
-   * on from it. A Load more that fails keeps its place.
+   * on from it. A Load more that fails keeps its place. Null for a first page whose account has
+   * changed since it was asked for; a further page then has nothing to go on from.
    */
   const browseAsOnly = async (
     { after, ...request }: PrBrowseRequest,
     grace: Grace,
-  ): Promise<Omit<MergedBrowseOutcome, "totalExact" | "sources">> => {
+  ): Promise<ReadPart<Omit<MergedBrowseOutcome, "totalExact" | "sources"> | null>> => {
+    const isFurther = after !== undefined && !request.q?.trim();
+    const outdated = (): null => {
+      if (isFurther) throw new ListChangedError();
+      return null;
+    };
+    if (!(await hasFollowed(grace))) return outdated;
     const state = account.state();
-    const userId = userIdOf(account);
     // Before the request is sent, as the merged list takes its own.
-    const stamp = stampOf(account);
-    const { revision } = stamp;
+    const reading = identities.readingAs(identities.default);
+    const { userId, revision } = reading;
     const name = userId ?? revision;
-    const place =
-      after === undefined || request.q?.trim()
-        ? undefined
-        : actingPlaces(after, 1, (named) => named === name && state.kind !== "signed-out")[name];
+    const place = isFurther
+      ? actingPlaces(after, 1, (named) => named === name && state.kind !== "signed-out")[name]
+      : undefined;
     const read = browsePrs(place === undefined ? request : { ...request, after: place }).then(
       (outcome) => {
         if (outcome.remote.status === "ok") grace.answered();
@@ -4210,43 +4250,61 @@ export const createEngine = async (
       total: 0,
       remote: state.kind === "signed-out" ? signedOutRemote() : { status: "superseded" },
     };
-    const { rows, total, cursor, remote } = await (place === undefined
-      ? Promise.race([read, grace.over.then(() => late)])
-      : read);
+    let outcome: PrBrowseOutcome;
+    try {
+      outcome = await (place === undefined
+        ? Promise.race([read, grace.over.then(() => late)])
+        : read);
+    } catch (error) {
+      // A search still waiting for its turn is dropped with its account.
+      if (identities.stands(reading)) throw error;
+      return outdated;
+    }
+    const { rows, total, cursor, remote } = outcome;
     const next = remote.status === "ok" ? cursor : place;
-    return {
-      rows,
-      total,
-      remote,
-      ...(next === undefined ? {} : { cursor: encodeBrowseCursor({ [name]: next }) }),
-      // Nobody read it where nobody was signed in, unless somebody was found to be.
-      stamps: state.kind === "signed-out" && remote.code === "signed-out" ? [] : [stamp],
+    return () => {
+      // Nobody read it where nobody is signed in.
+      if (remote.code === "signed-out" && !isFurther && isSignedOut()) {
+        return { rows: [], total: 0, remote, stamps: [] };
+      }
+      if (!identities.stands(reading)) return outdated();
+      return {
+        rows,
+        total,
+        remote,
+        ...(next === undefined ? {} : { cursor: encodeBrowseCursor({ [name]: next }) }),
+        stamps: [stampOf(reading)],
+      };
     };
   };
 
   /** One page of this host's pull requests, for a list over every host (`HostAnswers.browse`). */
   const browse: HostAnswers["browse"] = async (request, { grace, after, tagged }) => {
+    identities.followAll();
     const { identities: keys, background, ...asked } = request;
     const { stored, severalStored } = census();
     const named = severalStored || (tagged && stored.length > 0);
     const page = { ...asked, ...(after === undefined ? {} : { after }) };
     if (keys?.length === 0) {
       // Every account is another host's: nothing is asked, not even who the viewer is.
-      const { sources } = named
-        ? await browseAsEach({ ...page, identities: [] }, grace)
-        : { sources: [] };
-      return { rows: [], total: 0, sources, stamps: [] };
+      const read = named ? await browseAsEach({ ...page, identities: [] }, grace) : null;
+      return () => ({ rows: [], total: 0, sources: read?.()?.sources ?? [], stamps: [] });
     }
     const userIds = keys && userIdsOfKeys(keys, host);
-    const { stamps, ...list } = named
+    const read = named
       ? await browseAsEach({ ...page, background, identities: userIds }, grace)
       : // The budget floor is a rule of several accounts; the only one reads all the same.
-        { ...(await browseAsOnly(page, grace)), sources: [] };
+        await browseAsOnly(page, grace);
     // Who the viewer is, is learned with the list, and is part of what is waited for.
     await (after === undefined ? Promise.race([viewerLogin(), grace.over]) : viewerLogin());
-    return {
-      ...browseWithKeys(host, list, { several: several() }),
-      stamps: stamps.map((stamp) => ({ ...stamp, host })),
+    return () => {
+      const answer = read();
+      if (answer === null) return null;
+      const { stamps, ...list } = { sources: [], ...answer };
+      return {
+        ...browseWithKeys(host, list, { several: several() }),
+        stamps: stamps.map((stamp) => ({ ...stamp, host })),
+      };
     };
   };
 
@@ -4255,13 +4313,24 @@ export const createEngine = async (
    * stamped also where nobody is signed in: saved sessions are listed there too.
    */
   const search: HostAnswers["search"] = async (query, scope, { grace, signal }) => {
+    if (!(await hasFollowed(grace))) return () => null;
     const signedOut = account.state().kind === "signed-out";
-    const stamps = [stampOf(account)];
+    const reading = identities.readingAs(identities.default);
     const read = searchPrs({ query, scope, signal }).then(({ prs, remote }) => {
       if (!DEGRADED_REMOTE_STATUSES.has(remote.status) && remote.status !== "superseded") {
         grace.answered();
       }
-      return { prs: githubWireRefs(host, prs, { several: several() }), remote, stamps };
+      const found = {
+        prs: githubWireRefs(host, prs, { several: several() }),
+        remote,
+        stamps: [stampOf(reading)],
+      };
+      return () => (identities.stands(reading) ? found : null);
+    });
+    const answered = read.catch((error: unknown) => {
+      // As in the inbox: dropped with its account.
+      if (identities.stands(reading)) throw error;
+      return () => null;
     });
     // As in the inbox: that nobody is signed in is known by the time another host's wait is over.
     const late = {
@@ -4271,33 +4340,51 @@ export const createEngine = async (
         : ({ status: "loading", retryAfterMs: LATE_RETRY_MS } as const),
       stamps: [],
     };
-    return await Promise.race([read, grace.over.then(() => late)]);
+    return await Promise.race([answered, grace.over.then(() => () => late)]);
   };
 
   /** The host's pull requests opened before (`HostAnswers.recents`), stamped as `search` is. */
   const recents: HostAnswers["recents"] = async () => {
-    const stamps = [stampOf(account)];
+    if (!(await hasFollowed())) return () => null;
+    const reading = identities.readingAs(identities.default);
     const names = { several: several() };
     const { cwd, saved } = await cachedRecents.split();
-    return {
+    const opened = {
       cwd: githubWireRefs(host, cwd, names),
       saved: saved.flatMap(({ pr, lastInteractionAt }) =>
         githubWireRefs(host, [pr], names).map((wired) => ({ pr: wired, lastInteractionAt })),
       ),
-      stamps,
+      stamps: [stampOf(reading)],
     };
+    return () => (identities.stands(reading) ? opened : null);
   };
 
   /** Whom each PR is read as: the account its tab is served by (`HostAnswers.readAs`). */
   const readAs: HostAnswers["readAs"] = (asked) => {
-    const as: Record<string, string> = {};
-    const stamps = new Map<string, AnswerStamp>();
+    if (asked.length > 0) identities.followAll();
+    const byContext = new Map<IdentityContext, { reading: AccountReading; locators: string[] }>();
     for (const { locator, ref } of asked) {
-      const stamp = stampOf(bindings.contextOf(ref).account);
-      if (stamp.identityKey !== null) as[locator] = stamp.identityKey;
-      stamps.set(stamp.revision, stamp);
+      const ctx = bindings.contextOf(ref);
+      const known = byContext.get(ctx) ?? { reading: identities.readingAs(ctx), locators: [] };
+      byContext.set(ctx, known);
+      known.locators.push(locator);
     }
-    return { as, stamps: [...stamps.values()] };
+    return () => {
+      const as: Record<string, string> = {};
+      const stamps: AnswerStamp[] = [];
+      const moved = new Set<string>();
+      for (const { reading, locators } of byContext.values()) {
+        if (!identities.stands(reading)) {
+          for (const locator of locators) moved.add(locator);
+          continue;
+        }
+        const stamp = stampOf(reading);
+        stamps.push(stamp);
+        if (stamp.identityKey === null) continue;
+        for (const locator of locators) as[locator] = stamp.identityKey;
+      }
+      return { as, stamps, moved };
+    };
   };
 
   // The tab strip's boot batch (`POST /api/lists/identity`): ONE gh call for every
@@ -7836,14 +7923,18 @@ export const createEngine = async (
   /** A stored identity's account as it is now (`HostAuthPayload`), which loads nothing. */
   const identityRevision = (userId: string): { revision: string | null; loading?: true } => {
     const ctx = identities.liveFor({ userId });
-    if (ctx === null) return { revision: null };
+    if (ctx === null) {
+      return { revision: null, ...(identities.isFollowing(userId) ? { loading: true } : {}) };
+    }
     const revision = ctx.account.revision();
     return identities.loaded(ctx) ? { revision } : { revision, loading: true };
   };
 
   const hostSnapshot = (): EngineSnapshot => {
     // Another purr stores accounts in the same settings, which tell no one: they are noticed as
-    // the page asks, when its window is looked at again.
+    // the page asks, when its window is looked at again. The accounts follow a change of theirs
+    // meanwhile, and the pages are told once they have: this answer waits for nothing.
+    identities.followAll();
     publishIfIdentitiesChanged();
     const { identities: stored, ...auth } = authRead();
     return {

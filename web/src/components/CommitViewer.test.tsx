@@ -1867,6 +1867,8 @@ it("uses canonical .jumpbar/.jb-actions/.jb-context-seg classes, keeps tr.hunk-h
   };
 
   let movesFetchCount = 0;
+  // The view asks again by itself while the analysis runs: it ends once the test saw it running.
+  const analysed = Promise.withResolvers<void>();
   vi.stubGlobal(
     "fetch",
     vi.fn().mockImplementation(async (input: string | URL | Request) => {
@@ -1875,6 +1877,7 @@ it("uses canonical .jumpbar/.jb-actions/.jb-context-seg classes, keeps tr.hunk-h
       if (parsed.pathname.endsWith("/moves")) {
         movesFetchCount += 1;
         const complete = movesFetchCount >= 2;
+        if (complete) await analysed.promise;
         return {
           status: 200,
           ok: true,
@@ -1932,7 +1935,7 @@ it("uses canonical .jumpbar/.jb-actions/.jb-context-seg classes, keeps tr.hunk-h
   globalThis.IntersectionObserver = FakeIO as unknown as typeof IntersectionObserver;
 
   try {
-    const { container } = renderWithData(<CommitViewer commit={tab} />);
+    const { container } = renderWithData(<CommitViewer commit={tab} />, { client: queryClient });
 
     // 1. File bar & its semantic controls (Bug #1)
     const fileBar = await waitFor(() => {
@@ -1980,6 +1983,7 @@ it("uses canonical .jumpbar/.jb-actions/.jb-context-seg classes, keeps tr.hunk-h
     // 3. Phase A starts incomplete ("Move analysis is still running…"), then SSE `move-index-updated` (number: 0)
     //    transitions it to `complete: true` and clears the spinner (Bug #3)
     await screen.findByText(/Move analysis is still running/i);
+    analysed.resolve();
     act(() => {
       handleMoveIndexUpdated(
         JSON.stringify({
@@ -2013,6 +2017,7 @@ it("uses canonical .jumpbar/.jb-actions/.jb-context-seg classes, keeps tr.hunk-h
     expect(stickyHead?.textContent).toContain("function bigScope()");
   } finally {
     globalThis.IntersectionObserver = OriginalIO;
+    queryClient.clear();
   }
 });
 

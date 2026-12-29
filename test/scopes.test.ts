@@ -3,7 +3,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import type { FinderScope, PrResolveResult } from "@purr/api-types";
+import { ALL_SCOPE, type FinderScope, type PrResolveResult } from "@purr/api-types";
 import {
   formatScopeParam,
   mintScope,
@@ -181,7 +181,13 @@ void test("whoever asked and left is not waited for", async () => {
 
 void test("a saved scope of a server purr no longer has says which one", async () => {
   const answered = await resolveScope({ saved: mintScope(smoke(GHE)) }, having(ONE), signal);
-  assert.deepEqual(answered, scopePayload(smoke(GHE), { several: true }));
+  assert.deepEqual(answered, scopePayload(smoke(GHE), { several: true, unserved: true }));
+  // Nothing is read on it, its owner's or its own: no name is left to read a number on.
+  const { unserved, label, repoPath, wider } = "dropped" in answered ? ALL_SCOPE : answered;
+  assert.deepEqual(
+    [unserved, label, repoPath, wider?.unserved, wider?.label, wider?.wider],
+    [true, `octo/smoke · ${GHE}`, undefined, true, `octo · ${GHE}`, ALL_SCOPE],
+  );
 });
 
 /* ------------------------------------------------------------- over HTTP */
@@ -243,6 +249,47 @@ void test("a scope purr can't read is refused, not searched everywhere", async (
       "unserved-host",
       GHE,
     ]);
+  }
+  assert.equal(gh[DOTCOM].requests().length, before, "nothing was asked of the server");
+});
+
+void test("what is typed under a chip is read on the chip's server, or refused with nothing asked", async (t) => {
+  const { ask, gh, locator } = await started(t, { hosts: ONE });
+  const before = gh[DOTCOM].requests().length;
+  const routes = [
+    ["/api/pr/open", "ref"],
+    ["/api/prs/resolve", "text"],
+  ] as const;
+  const gone = [`repo:${GHE}/octo/smoke`, `owner:${GHE}/octo`];
+  for (const [route, field] of routes) {
+    // The last is a branch's name, which would be looked up on GitHub.
+    for (const text of ["octo/smoke#1", "#1", "1", "feature"]) {
+      for (const scope of gone) {
+        const [status, body] = await ask(route, { [field]: text, scope });
+        assert.equal(status, 404, `${route}, ${text} under ${scope}`);
+        assert.deepEqual(body, {
+          error: `purr serves no server ${GHE}`,
+          code: "unserved-host",
+          host: GHE,
+        });
+      }
+    }
+    for (const scope of ["", "octo/smoke", "repo:octo/smoke", 7]) {
+      const [status] = await ask(route, { [field]: "octo/smoke#1", scope });
+      assert.equal(status, 400, `${route}, ${JSON.stringify(scope)}`);
+    }
+    // What names its server itself, and a chip purr serves.
+    for (const asked of [
+      { [field]: locator(DOTCOM), scope: gone[0] },
+      { [field]: "octo/smoke#1" },
+      { [field]: "octo/smoke#1", scope: `repo:${DOTCOM}/octo/smoke` },
+      { [field]: "octo/smoke#1", scope: "all" },
+    ]) {
+      const [status, body] = await ask(route, asked);
+      // oxlint-disable-next-line no-unsafe-type-assertion -- the route's own answer
+      const { ref } = body as PrResolveResult;
+      assert.deepEqual([status, ref?.locator], [200, locator(DOTCOM)], JSON.stringify(asked));
+    }
   }
   assert.equal(gh[DOTCOM].requests().length, before, "nothing was asked of the server");
 });

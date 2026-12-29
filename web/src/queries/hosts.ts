@@ -63,7 +63,8 @@ const waitingInterval = (
 /**
  * Every server and its accounts. The answer is stored by `adoptHosts` as it arrives, so a later
  * one stored meanwhile stands (`shareHosts`). It is the page's own server that answers, so the
- * browser's internet status pauses nothing.
+ * browser's internet status pauses nothing. Never dropped while the page is open, for the app's
+ * root reads it throughout (`PrRevisionProvider`): the accounts' revisions are held nowhere else.
  */
 export const hostsQuery = (): QueryDef<HeldHosts, DefaultError, typeof heldHostsKey> =>
   defineQuery({
@@ -71,7 +72,6 @@ export const hostsQuery = (): QueryDef<HeldHosts, DefaultError, typeof heldHosts
     account: "local",
     queryKey: heldHostsKey,
     staleTime: HOSTS_STALE_MS,
-    gcTime: Number.POSITIVE_INFINITY,
     networkMode: "always",
     refetchInterval: waitingInterval,
     structuralSharing: shareHosts,

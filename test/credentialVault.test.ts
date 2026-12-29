@@ -773,6 +773,7 @@ void test("vault store: two concurrent refreshes on two processes adopt one rota
       store,
       profile: hostProfile("github.com"),
       entryNow: () => "same",
+      credentialAt: "signed-in-1",
       now: () => 1_000_000,
       fetch: fetchStub,
       clientId: "client",
@@ -817,6 +818,7 @@ void test("vault store: an unsaved rotation survives an inaccessible vault and i
     store,
     profile: hostProfile("github.com"),
     entryNow: () => "same",
+    credentialAt: "signed-in-1",
     now: () => now,
     clientId: "client",
     fetch: async () => {

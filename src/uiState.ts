@@ -37,7 +37,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import { refFromLocator } from "./providers/github/prKeys.ts";
-import { prScopes } from "./scopes.ts";
+import { prScopes, scopeNames, type ScopeHosts } from "./scopes.ts";
 import { stateDir } from "./state.ts";
 import {
   fsImportEvidence,
@@ -432,10 +432,10 @@ export const save = (state: StoredUiState): void => {
 /**
  * `session` with each saved tab's server and scopes (`PrRefPayload`), as its locator says them: a
  * tab saved by an older purr has none, and the finder's chip filters the tabs from the first
- * paint. `only` is the only server purr has, if it has one. A tab whose locator names no GitHub
- * PR is left as it is, for the client to judge.
+ * paint. `hosts` are the servers purr has now, which a tab's may be none of. A tab whose locator
+ * names no GitHub PR is left as it is, for the client to judge.
  */
-const withTabHosts = (session: UiBucket, only: string | undefined): UiBucket => {
+const withTabHosts = (session: UiBucket, hosts: Pick<ScopeHosts, "only" | "serves">): UiBucket => {
   const { tabs } = session;
   if (!Array.isArray(tabs)) return session;
   const named = tabs.map((tab: unknown): unknown => {
@@ -443,7 +443,7 @@ const withTabHosts = (session: UiBucket, only: string | undefined): UiBucket => 
       isRecord(tab) && typeof tab.locator === "string" ? refFromLocator(tab.locator) : null;
     if (!isRecord(tab) || located === null) return tab;
     const { host, ref } = located;
-    return { ...tab, host, scopes: prScopes(host, ref, { several: host !== only }) };
+    return { ...tab, host, scopes: prScopes(host, ref, scopeNames(host, hosts)) };
   });
   return { ...session, tabs: named };
 };
@@ -457,11 +457,11 @@ const withTabHosts = (session: UiBucket, only: string | undefined): UiBucket => 
 export const buckets = (
   state: StoredUiState,
   instance: string,
-  only: string | undefined,
+  hosts: Pick<ScopeHosts, "only" | "serves">,
 ): UiStateBuckets => ({
   global: state.global,
   prs: state.prs,
-  session: withTabHosts(state.sessions[instance] ?? {}, only),
+  session: withTabHosts(state.sessions[instance] ?? {}, hosts),
 });
 
 const byteLength = (value: unknown): number => {

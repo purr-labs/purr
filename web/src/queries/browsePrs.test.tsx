@@ -15,7 +15,7 @@ import {
   TEST_HOST,
 } from "../test/hosts.ts";
 import { listsBody, stampsNow } from "../test/lists.ts";
-import { browsePrsQuery, moreBrowsePrs } from "./browsePrs.ts";
+import { browsePrsQuery, isPageOf, moreBrowsePrs } from "./browsePrs.ts";
 import { useHostsFingerprint } from "./hosts.ts";
 import type { BrowseParams } from "./keys.ts";
 
@@ -84,6 +84,28 @@ describe("the list over every server", () => {
     expect(await remoteOf(signedOut, offline)).toEqual(offline);
     expect(await remoteOf(signedOut)).toEqual(signedOut);
     expect(await remoteOf()).toEqual({ status: "skipped" });
+  });
+
+  it("a page is of the list it was asked for, which each of its parameters makes another", async () => {
+    stub(() => page());
+    const held = await queryClient.fetchQuery(browsePrsQuery(PARAMS));
+    const others: Required<BrowseParams> = {
+      scope: "github:github.com/octo",
+      filter: "author",
+      state: "closed",
+      sort: "created-desc",
+      recentlyClosed: true,
+      unresolvedThreads: true,
+      authors: ["octo"],
+      identities: ["octo"],
+      q: "octo",
+    };
+    for (const [name, value] of Object.entries(others)) {
+      expect(isPageOf(held, { ...PARAMS, [name]: value }), name).toBe(false);
+    }
+    // An account that moves leaves it the same list.
+    seedHosts(octo("octo.2"), mona);
+    expect(isPageOf(held, { ...PARAMS })).toBe(true);
   });
 
   it("a read nobody waits for any more is given up", async () => {

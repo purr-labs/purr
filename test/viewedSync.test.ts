@@ -20,7 +20,7 @@ import type { GitHub } from "../src/github.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { eventually } from "./helpers/multiAccountServer.ts";
-import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import { createInMemorySettingsStore, setActive } from "../src/account/settings.ts";
 import { AccountChangedError } from "../src/account/account.ts";
 import type { ViewedSync } from "../src/viewedSync.ts";
 import type { StoredIdentity } from "../src/account/settings.ts";
@@ -2052,4 +2052,21 @@ void test("a confirmed identity's successful push touches no owed-sync file", as
     },
   );
   assert.deepEqual(accessed, ["read", "write"]);
+});
+
+void test("a PR that moves takes the sync its account still owes with it, also once another purr made another account active", async (t) => {
+  const f = await restartFixture(
+    t,
+    [ghIdentity("octocat", { confirmed: false }), ghIdentity("hubot")],
+    "U_octocat",
+  );
+  const sync = createViewedSync({ owns: () => true, github: f.gh.github });
+  t.after(() => sync.resetForTests());
+  await f.uncheckWhileDeferred(sync);
+  assert.deepEqual(f.owedPaths(), ["file.txt"]);
+  const { account } = f.gh;
+  account.settings.set(setActive(account.settings.get(), "U_hubot"));
+  account.identities();
+  sync.forget("o/r#1");
+  assert.deepEqual(f.owedPaths(), [], "octocat's, whom the account still serves");
 });

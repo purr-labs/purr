@@ -543,7 +543,7 @@ const unreachableUnlocated = (prKey: string): never => {
 /** The identity a merge posts as: the account of the client it is submitted through. */
 const startedByOf = (gh: GitHub): { startedBy?: MergeStarter } => {
   const state = gh.account.state();
-  const userId = state.kind === "signed-in" ? state.principal.userId : gh.account.storedUserId();
+  const userId = state.kind === "signed-in" ? state.principal.userId : gh.account.servedUserId();
   return userId === null ? {} : { startedBy: { host: gh.account.host().host, userId } };
 };
 

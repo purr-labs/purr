@@ -2,7 +2,7 @@
 // credentials (a plaintext file) and the locks are the ones under `root`, shared with the test's
 // process. Started with one JSON argument, `RefreshChildOptions`.
 //
-// Its clock is past the stored credential's expiry, so it refreshes as it loads. The fake token
+// With a clock past the stored credential's expiry it refreshes as it loads. The fake token
 // endpoint creates `posted`, then answers only once `release` exists: until then the process
 // is stopped in the middle of its refresh's network call. Prints one JSON line,
 // `RefreshChildReport`, and exits.
@@ -21,6 +21,8 @@ export interface RefreshChildOptions {
   now: number;
   /** What the token endpoint answers, as JSON. */
   answer: Record<string, unknown>;
+  /** The user it switches to once it has loaded. */
+  activate?: string;
 }
 
 export interface RefreshChildReport {
@@ -46,13 +48,19 @@ export const refreshRoot = (root: string) => ({
 
 if (import.meta.main) {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the test that starts it writes it
-  const { root, now, answer } = JSON.parse(process.argv[2] ?? "{}") as RefreshChildOptions;
+  const { root, now, answer, activate } = JSON.parse(
+    process.argv[2] ?? "{}",
+  ) as RefreshChildOptions;
   const { settings, secrets, posted, release } = refreshRoot(root);
   let posts = 0;
   const account = createAccount({
     host: "github.com",
     readGhToken: async () => null,
-    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fetchViewer: async (lease) => {
+      const token = lease.authorize("https://api.github.com/graphql") ?? "";
+      const user = /^tok_u(\d)/.exec(token)?.[1] ?? "1";
+      return { id: `U_${user}`, login: `user${user}` };
+    },
     fingerprints: createInMemoryFingerprintStore(),
     now: () => now,
     settings,
@@ -68,6 +76,7 @@ if (import.meta.main) {
     },
   });
   await account.ready;
+  if (activate !== undefined) await account.activateIdentity(activate);
   const served = await account.lease().then(
     (lease) => lease.authorize("https://api.github.com/graphql"),
     () => null,

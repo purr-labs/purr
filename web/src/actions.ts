@@ -66,6 +66,7 @@ import type {
   DescriptionPayload,
   DefinitionCandidate,
   PrRefPayload,
+  TypedUnder,
 } from "@purr/api-types";
 import { commentModes, stampSchema, prApiPath } from "@purr/api-types";
 
@@ -996,13 +997,14 @@ export const openPrBackground = (
  * build failure lands in `useSessionErrorEscape` (App.tsx): toast + close
  * tab, the same escape every unopenable PR takes. Still single-flighted per
  * text so a double Enter parses once; `openTab` itself dedupes the tab.
+ * `under` is the chip the text depends on, if it does.
  */
 export const openPrFromText = (
   text: string,
-  { background = false }: { background?: boolean } = {},
+  { background = false, under = {} }: { background?: boolean; under?: TypedUnder } = {},
 ): Promise<void> =>
   runExclusive(openPrKey(text), async () => {
-    const result = await post<OpenPrResult>("/api/pr/open", { ref: text });
+    const result = await post<OpenPrResult>("/api/pr/open", { ref: text, ...under });
     if (background) openPrBackground(result.ref);
     else openPr(result.ref);
   });
@@ -1144,6 +1146,7 @@ export const openCommitSession = (
     : [...currentCommits, commitRef];
   useUi.setState((state) => ({
     activeCommit: commitRef,
+    launchTarget: "done",
     commitTabs: nextCommits,
     searches: retargetSearch(state.searches, commitRef, { sameView: true }),
     commitBlobPanelId: null,
@@ -1406,6 +1409,7 @@ export const activateCommitTab = (tab: CommitTab): void => {
   const blob = tab.blob ?? null;
   useUi.setState((state) => ({
     activeCommit: tab,
+    launchTarget: "done",
     commitBlobPanelId: blob?.id ?? null,
     commitActiveSurface: blob ? (tab.activeSurface ?? "diff") : "diff",
     lastReviewRef: currentPr ?? state.lastReviewRef,

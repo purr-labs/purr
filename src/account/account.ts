@@ -41,8 +41,9 @@ export type Source = "gh" | "app" | "token";
 export type Principal = { host: string; userId: string; login: string };
 export type Viewer = { id: string; login: string };
 /** An app credential, and the stored sign-in it was built from. */
-type AppCredentialHandle = ReturnType<typeof createAppCredential> &
-  Pick<StoredIdentity, "userId" | "credentialAt">;
+type AppCredentialHandle = ReturnType<typeof createAppCredential> & StoredSignIn;
+/** One sign-in as the settings store it: signing in again gives another `credentialAt`. */
+type StoredSignIn = Pick<StoredIdentity, "userId" | "credentialAt">;
 
 export {
   parseStoredCredential,
@@ -222,12 +223,36 @@ export interface Account {
    */
   storedUserId(): string | null;
   /**
+   * The user this account's state, revision and caches are of: the one loaded, also while the
+   * settings name another. Signed out, it is the stored one, whose sign-out that is; null while
+   * `behind()`, as the one left is served no more and the next not yet. In memory while anyone is
+   * signed in.
+   */
+  servedUserId(): string | null;
+  /**
+   * Whether another purr changed the sign-in this account serves and it has not followed: the next
+   * lease will, with a new revision, or one is loading it now (perhaps behind a keychain prompt).
+   * Settings that can't be read say nothing. Reads the settings, no credential.
+   */
+  behind(): boolean;
+  /**
+   * Whether `userId`, whom this account serves, is still stored with the sign-in it loaded (stored
+   * at all, while it is signed out), whoever is active. What was read by a sign-in that was replaced
+   * or removed is shown no more. Reads the settings, no credential.
+   */
+  signInStands(userId: string): boolean;
+  /**
    * A legacy install whose identity entry is not written yet, by the settings as they are
    * now: its signed-in user is not in `identities()` but is still the one it serves. False
    * for any account the stored identities describe. Reads no credential.
    */
   legacyUnrecorded(): boolean;
-  /** Status for Settings: the active identity is "needs-sign-in" whenever the account is signed out (any reason, including none). */
+  /**
+   * Status for Settings: the active identity is "needs-sign-in" while the account is signed out,
+   * for any reason (none included) and whoever was signed in then: one that waits for the user (a
+   * sign-out here, a refused keychain) holds for an identity another purr makes active too. Not
+   * while the account is `behind()`: it has yet to try that sign-in.
+   */
   identityStatus(userId: string): IdentityStatus;
   /** false while the active identity is unconfirmed, and from boot while settings are in a legacy gh mode not yet migrated */
   confirmed(): boolean;
@@ -265,8 +290,8 @@ export interface Account {
   retire(): void;
   /**
    * For a pinned account: whether it may be retired, by its own read of the settings. False while
-   * its identity is stored, and while the settings can't be read, so that they can't say whether
-   * it is, and this account may hold the only copy of its credential.
+   * its identity is stored, and while the settings can't be read: they can't say whether it is, and
+   * this account may hold the only copy of its credential.
    */
   retirable(): boolean;
 }
@@ -618,32 +643,24 @@ export const createAccount = (deps: {
     if (serve === "active") rememberLoaded(activeEntry());
   }
 
+  /** Whether `entry` is another sign-in than the one loaded: from another source, or made anew. */
+  function isAnotherSignIn(entry: StoredIdentity, loaded: LoadedFrom): boolean {
+    return entry.source !== loaded.source || entry.credentialAt !== loaded.credentialAt;
+  }
+
   /**
    * The default account's stored active entry is not the one it loaded: another identity, or
    * a new sign-in of the same one (a new `credentialAt`).
    */
   function activeEntryChanged(entry: StoredIdentity | null): boolean {
     if (entry === null || loadedFrom === null) return entry !== null || loadedFrom !== null;
-    return (
-      entry.userId !== loadedFrom.userId ||
-      entry.source !== loadedFrom.source ||
-      entry.credentialAt !== loadedFrom.credentialAt
-    );
+    return entry.userId !== loadedFrom.userId || isAnotherSignIn(entry, loadedFrom);
   }
 
   /** A pinned account's stored entry is not the one it loaded: it vanished, appeared or changed. */
   function pinnedEntryChanged(entry: StoredIdentity | null): boolean {
     if (entry === null || loadedFrom === null) return entry !== null || loadedFrom !== null;
-    return (
-      entry.source !== loadedFrom.source ||
-      entry.ghAccount !== loadedFrom.ghAccount ||
-      entry.credentialAt !== loadedFrom.credentialAt
-    );
-  }
-
-  /** The user id a newly read credential must answer for, when one is known. */
-  function expectedUserId(): string | null {
-    return activeEntry()?.userId ?? legacyExplicit?.userId ?? null;
+    return entry.ghAccount !== loadedFrom.ghAccount || isAnotherSignIn(entry, loadedFrom);
   }
 
   function confirmedIn(saved: AccountSettingsData): boolean {
@@ -682,24 +699,88 @@ export const createAccount = (deps: {
         saved.activeUserId === servedUserId
       );
     }
-    if (entry.userId !== servedUserId || entry.source !== state.source) return true;
-    // The same identity signed in again elsewhere: its new credential replaces the loaded one.
-    return (
-      loadedFrom !== null &&
-      loadedFrom.userId === entry.userId &&
-      loadedFrom.credentialAt !== entry.credentialAt
-    );
+    return entry.userId !== servedUserId || !signInStands(saved, servedUserId);
   }
 
-  /** Follows an account change made elsewhere with full transitions: signed out, then the new active identity loaded. */
-  async function followElsewhere(): Promise<void> {
+  /**
+   * Whether `userId`, whom this account serves, is still stored with the sign-in loaded here,
+   * whoever is active. The same identity signed in again elsewhere is not: its new credential
+   * replaces the loaded one. A refreshed pair is no new sign-in.
+   */
+  function signInStands(saved: AccountSettingsData, userId: string): boolean {
+    const entry = saved.identities?.find((i) => i.userId === userId);
+    if (!entry) return false;
+    if (state.kind === "signed-out") return true;
+    if (entry.source !== state.source) return false;
+    return loadedFrom?.userId !== userId || !isAnotherSignIn(entry, loadedFrom);
+  }
+
+  /** Generations taken by leaving a sign-in while a switch made here was loading. */
+  let generationsLeft = 0;
+  /** The generation as a switch made here counts it: what it moves by itself is no other change. */
+  const generationOfChoice = (): number => currentGeneration - generationsLeft;
+
+  /** The sign-in left is gone and the next is being read, until a transition says what it came to. */
+  let loadingNext = false;
+
+  function isBehind(): boolean {
+    if (retired || !booted) return false;
+    if (loadingNext) return true;
+    // A refused keychain waits for Try again, a pinned account's too, though its leases read it.
+    if (state.kind === "signed-out" && state.reason === "keychain") return false;
+    const { kind, data } = settingsStore.read();
+    return kind === "ok" && changedElsewhere(data);
+  }
+
+  function servedUser(): string | null {
+    if (state.kind === "signed-out") return serve === "active" && isBehind() ? null : storedUser;
+    // Signed in, and its entry is not written down yet.
+    if (storedUser === null && (legacyGh || legacyExplicit?.userId === servedUserId)) return null;
+    return servedUserId ?? storedUser;
+  }
+
+  /**
+   * Follows an account change made elsewhere with full transitions: signed out, then the new active
+   * identity loaded. False while a switch made here is loading: the choice made here is the one that
+   * counts, and following would end it. The user before is served until then, unless `saved` has their
+   * sign-in no more: that is left at once, and nothing loaded in its place.
+   */
+  async function followElsewhere(saved: AccountSettingsData): Promise<boolean> {
+    if (switchesLoading > 0) {
+      if (servedUserId !== null && !signInStands(saved, servedUserId)) {
+        // Should the switch fail, whoever is active then is loaded.
+        rememberLoaded(null);
+        generationsLeft++;
+        transition({ kind: "signed-out", reason: "none" }, null);
+      }
+      return false;
+    }
     appCredential = null;
     // A signed-out account reloads without a transition, but a pending fallback check was
     // for the entry it is leaving.
-    if (state.kind !== "signed-out") transition({ kind: "signed-out", reason: "none" }, null);
-    else dropCandidate();
-    lastReadTime = deps.now();
     const entry = activeEntry();
+    if (state.kind !== "signed-out") {
+      transition({ kind: "signed-out", reason: "none" }, null, { loadingNext: entry !== null });
+    } else {
+      dropCandidate();
+      loadingNext = entry !== null;
+    }
+    try {
+      await loadNext(entry);
+    } finally {
+      if (loadingNext) {
+        // It came to no other state, or to one nobody was told of.
+        loadingNext = false;
+        if (!retired) {
+          notifyListeners({ previous: null, next: null, generation: currentGeneration });
+        }
+      }
+    }
+    return true;
+  }
+
+  async function loadNext(entry: StoredIdentity | null): Promise<void> {
+    lastReadTime = deps.now();
     if (entry === null || entry.source === "gh") rememberLoaded(entry);
     if (entry === null) return;
     if (entry.source === "gh") {
@@ -893,7 +974,7 @@ export const createAccount = (deps: {
       currentToken = c.token; // rotation: same user, no transition
       return;
     }
-    signOutMismatch(principal, c.token, c.signedIn ? undefined : bootPart(c));
+    signOutMismatch(c.userId, principal, c.token, c.signedIn ? undefined : bootPart(c));
   }
 
   /** A boot candidate that settles before `ready` resolves is still part of boot. */
@@ -996,10 +1077,24 @@ export const createAccount = (deps: {
   }
 
   // Rule: boot (runInitialLoad) initializes state at generation 1 without bumping generation or notifying listeners.
-  function transition(next: AccountState, token: string | null, opts?: { boot?: boolean }): void {
+  // `userId`: whom an unverified token is expected to answer for, when it is known. It belongs to the
+  // load that read the token: the settings may name another user by now.
+  function transition(
+    next: AccountState,
+    token: string | null,
+    opts?: { boot?: boolean; userId?: string; loadingNext?: boolean },
+  ): void {
     // A retired account stays signed out: a load or check still running never revives it.
     if (retired) return;
+    // The credential lost its pair before its account could be served.
+    const ended = next.kind === "signed-out" ? null : appCredential?.ended();
+    if (ended) {
+      transition(signedOutAfter(ended), null, opts);
+      return;
+    }
     refusedAgain = false;
+    // A boot-style transition tells no listener, so what follows it still has to.
+    loadingNext = opts?.loadingNext === true || (loadingNext && opts?.boot === true);
     mismatchToken = null;
     dropCandidate();
     clearInFlightVerification(next, token);
@@ -1024,7 +1119,7 @@ export const createAccount = (deps: {
       next.kind === "signed-in"
         ? next.principal.userId
         : next.kind === "unverified"
-          ? expectedUserId()
+          ? (opts?.userId ?? null)
           : null;
 
     let nextPrincipal: Principal | null = null;
@@ -1041,6 +1136,7 @@ export const createAccount = (deps: {
       }
     }
     settleConfirmWaiters(next);
+    joinRefreshUnderWay();
 
     if (!isBoot) {
       for (const scoped of scopedEntries) {
@@ -1080,13 +1176,19 @@ export const createAccount = (deps: {
     settleConfirmWaiters(next);
   }
 
-  /** Signed out because the source answered for another user; that token is remembered. */
-  function signOutMismatch(other: Principal, token: string, opts?: { boot?: boolean }): void {
+  /** Signed out because the source answered for another user than `userId`; that token is remembered. */
+  function signOutMismatch(
+    userId: string,
+    other: Principal,
+    token: string,
+    opts?: { boot?: boolean },
+  ): void {
     if (state.kind === "signed-out" && state.reason === "mismatch") {
       mismatchToken = token;
       return;
     }
-    const expected = activeEntry()?.login ?? lastKnown?.login ?? other.login;
+    const entry = settingsStore.get().identities?.find((i) => i.userId === userId);
+    const expected = entry?.login ?? lastKnown?.login ?? other.login;
     appCredential = null;
     transition(
       { kind: "signed-out", reason: "mismatch", error: mismatchCopy(expected, other.login) },
@@ -1094,6 +1196,24 @@ export const createAccount = (deps: {
       opts,
     );
     mismatchToken = token;
+  }
+
+  /** A refresh replaced `token` while its user's first check ran: the new one is checked instead. */
+  async function verifyRotated(
+    source: Source,
+    token: string,
+    gen: number,
+    expected: string | null,
+  ): Promise<void> {
+    if (currentGeneration !== gen || state.kind !== "unverified") return;
+    if (currentToken === null || currentToken === token) return;
+    await verifyCandidate(source, currentToken, gen, fingerprint(currentToken), expected);
+  }
+
+  /** The token of an unverified account after a refresh; a check under way is then of this one. */
+  function setUnverifiedToken(token: string): void {
+    if (inFlightVerification?.gen === currentGeneration) inFlightVerification.token = token;
+    currentToken = token;
   }
 
   async function verifyCandidate(
@@ -1110,6 +1230,7 @@ export const createAccount = (deps: {
 
       // C1 check after await: bail out if token or generation changed while in flight
       if (currentToken !== token || currentGeneration !== gen) {
+        await verifyRotated(source, token, gen, expected);
         return;
       }
 
@@ -1125,7 +1246,7 @@ export const createAccount = (deps: {
         // persistence failure ignored
       }
       if (expected !== null && principal.userId !== expected) {
-        signOutMismatch(principal, token);
+        signOutMismatch(expected, principal, token);
         return;
       }
       transition({ kind: "signed-in", source, principal }, token);
@@ -1135,8 +1256,13 @@ export const createAccount = (deps: {
       // while purr was closed, or while the keychain refused it) is a rename, as on a read.
       announceLogin({ login: principal.login, userId: principal.userId, generation: signedIn });
     } catch (err: unknown) {
+      // GitHub refuses a token once its refresh is answered, which may not be published yet.
+      if (appCredential && appTokenChanged(appCredential)) {
+        await ownRefreshSettled(appCredential, gen);
+      }
       // C1 check after await
       if (currentToken !== token || currentGeneration !== gen) {
+        await verifyRotated(source, token, gen, expected);
         return;
       }
 
@@ -1166,16 +1292,10 @@ export const createAccount = (deps: {
             if (currentGeneration !== gen || state.kind === "signed-out") {
               return;
             }
-            if (refreshed && currentToken && currentToken !== token) {
+            if (refreshed && currentToken !== token) {
+              // Only what a refusal was answered with: a token renewed for its age may be refreshed.
               refreshedDuringVerifyToken = currentToken;
-              if (
-                inFlightVerification &&
-                inFlightVerification.gen === gen &&
-                inFlightVerification.token === token
-              ) {
-                inFlightVerification.token = currentToken;
-              }
-              await verifyCandidate(source, currentToken, gen, fingerprint(currentToken), expected);
+              await verifyRotated(source, token, gen, expected);
               return;
             }
           }
@@ -1473,7 +1593,7 @@ export const createAccount = (deps: {
     const expected = state.kind === "signed-in" ? state.principal.userId : entry.userId;
     if (known) {
       if (known.userId !== expected) {
-        signOutMismatch(known, token, opts);
+        signOutMismatch(expected, known, token, opts);
         return;
       }
       if (state.kind === "signed-in") {
@@ -1497,7 +1617,7 @@ export const createAccount = (deps: {
       startCandidate(token, entry.userId, { boot: opts?.boot === true });
       return;
     }
-    transition({ kind: "unverified", source: "gh" }, token, opts);
+    transition({ kind: "unverified", source: "gh" }, token, { ...opts, userId: entry.userId });
     startVerification("gh", token, currentGeneration, fp, entry.userId);
   }
 
@@ -1516,10 +1636,8 @@ export const createAccount = (deps: {
     return sourceOf(data.mode) === "app" && data.activeUserId === userId ? "same" : "gone";
   }
 
-  /** `credentialAt`: that of the stored entry `initial` belongs to. */
   function makeAppCredential(
-    userId: string,
-    credentialAt: string | undefined,
+    { userId, credentialAt }: StoredSignIn,
     initial: AppCredential,
   ): AppCredentialHandle {
     const credential = createAppCredential({
@@ -1531,8 +1649,11 @@ export const createAccount = (deps: {
       fetch: customFetch,
       clientId: deps.clientId,
       entryNow: () => entryNow(userId, credentialAt),
+      credentialAt,
     });
-    return { ...credential, userId, credentialAt };
+    const handle: AppCredentialHandle = { ...credential, userId, credentialAt };
+    credentials.add(handle);
+    return handle;
   }
 
   /**
@@ -1548,7 +1669,10 @@ export const createAccount = (deps: {
     transition({ kind: "signed-out", reason: "none" }, null);
   }
 
-  async function loadStoredAppCredential(opts?: { boot?: boolean }): Promise<void> {
+  const loadStoredAppCredential = (opts?: { boot?: boolean }): Promise<void> =>
+    whileLoading(() => serveStoredCredential(opts));
+
+  async function serveStoredCredential(opts?: { boot?: boolean }): Promise<void> {
     const boot = opts?.boot === true;
     const saved = served(settingsStore.get());
     const source = saved.source;
@@ -1557,11 +1681,24 @@ export const createAccount = (deps: {
       return;
     }
     const expected = saved.userId;
-    const keyName = credentialName(profile.host, expected);
-    let stored: string | null = null;
+    let credential: AppCredentialHandle | null = null;
+    let token: string | null;
     try {
-      stored = await secretStore.get(keyName);
-    } catch {
+      if (source === "app") {
+        credential = await credentialOf({
+          userId: expected,
+          credentialAt: saved.entry?.credentialAt,
+        });
+        token = credential?.current() ?? null;
+      } else {
+        token = await secretStore.get(credentialName(profile.host, expected));
+      }
+    } catch (err) {
+      if (err instanceof CredentialNeedsSignIn) {
+        rememberLoaded(saved.entry);
+        transition(signedOutAfter(err), null, { boot });
+        return;
+      }
       // Refused: retryable (Try again), and the entry is not loaded, so a later lease reads it
       // again. Already refused (a Try again refused too): the state stays as it was.
       const keychain: AccountState = { kind: "signed-out", reason: "keychain", error: copy };
@@ -1572,26 +1709,23 @@ export const createAccount = (deps: {
       return;
     }
     rememberLoaded(saved.entry);
-    if (!stored) {
+    if (!token) {
       signOutNoCredential(boot);
       return;
     }
 
-    let token = stored;
-    if (source === "app") {
-      appCredential = makeAppCredential(
-        expected,
-        saved.entry?.credentialAt,
-        parseStoredCredential(stored),
-      );
-      token = appCredential.current();
-      transition({ kind: "unverified", source }, token, { boot });
-      try {
-        await checkAndRefreshExpiry();
-        if (state.kind === "signed-out") return;
-        token = currentToken!;
-      } catch {
-        return;
+    if (credential !== null) {
+      appCredential = credential;
+      transition({ kind: "unverified", source }, token, { boot, userId: expected });
+      // A refresh already under way is `lease`'s to wait for: this runs in the step queue.
+      if (!credential.refreshing()) {
+        try {
+          await checkAndRefreshExpiry();
+          if (state.kind === "signed-out") return;
+          token = currentToken!;
+        } catch {
+          return;
+        }
       }
     }
 
@@ -1599,14 +1733,14 @@ export const createAccount = (deps: {
     const known = deps.fingerprints.get(fp);
     if (known) {
       if (known.userId !== expected) {
-        signOutMismatch(known, token, { boot });
+        signOutMismatch(expected, known, token, { boot });
         return;
       }
       transition({ kind: "signed-in", source, principal: known }, token, { boot });
       return;
     }
 
-    transition({ kind: "unverified", source }, token, { boot });
+    transition({ kind: "unverified", source }, token, { boot, userId: expected });
     startVerification(source, token, currentGeneration, fp, expected);
   }
 
@@ -1726,53 +1860,101 @@ export const createAccount = (deps: {
   }
 
   /**
-   * The settings to follow a change made elsewhere from. Null while they can't be read and this
-   * account may hold the only copy of its pair (a refresh is under way, or its save failed): the
-   * credential stays until the settings can say whether the sign-in still stands.
+   * The settings to follow a change made elsewhere from. Null while they can't be read and the
+   * sign-in served may not be left for that: this account may hold the only copy of its pair (a
+   * refresh is under way, or its save failed), or a switch made here is loading, during which
+   * nothing would be loaded in its place. It stays until the settings can say whether it still
+   * stands.
    */
   function settingsToFollow(): AccountSettingsData | null {
     const { kind, data } = settingsStore.read();
-    return kind !== "ok" && appCredential?.mayHoldOnlyCopy() ? null : data;
+    if (kind === "ok") return data;
+    return switchesLoading > 0 || appCredential?.mayHoldOnlyCopy() ? null : data;
   }
 
   /**
-   * The credentials this account refreshed whose pair may not be saved yet. One can be left while
-   * its refresh runs (a switch to another identity, or a switch that failed), and nothing else
-   * would save its pair then.
+   * The app credentials in use here, one for a sign-in at most that has a pair: the one served,
+   * those a switch is loading, and those the vault may be behind. One can be left while its
+   * refresh runs (a switch to another identity, or a switch that failed), and nothing else would
+   * save its pair then.
    */
-  // oxlint-disable-next-line purr/no-adhoc-state -- controller: refreshed credentials not known to be saved
-  const refreshedCredentials = new Set<AppCredentialHandle>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: this account's app credentials in use
+  const credentials = new Set<AppCredentialHandle>();
+  /** How many switches are loading: a credential one of them made is not served yet. */
+  let switchesLoading = 0;
+
+  async function whileLoading<T>(run: () => Promise<T>): Promise<T> {
+    // A credential no longer served is not used again: its last failure would count for this try.
+    dropUnused();
+    switchesLoading++;
+    try {
+      return await run();
+    } finally {
+      switchesLoading--;
+    }
+  }
+
+  function dropUnused(): void {
+    if (switchesLoading > 0) return;
+    for (const credential of credentials) {
+      if (credential !== appCredential && !credential.outdatesVault()) {
+        credentials.delete(credential);
+      }
+    }
+  }
 
   /** Tries again to save the pairs of credentials this account no longer serves. */
   function saveLeftCredentials(): void {
-    for (const credential of refreshedCredentials) {
-      if (!credential.mayHoldOnlyCopy()) refreshedCredentials.delete(credential);
-      else if (credential !== appCredential) void credential.retrySave();
+    dropUnused();
+    for (const credential of credentials) {
+      if (credential !== appCredential) void credential.retrySave();
     }
   }
 
+  const credentialsFor = (signIn: StoredSignIn): AppCredentialHandle[] =>
+    [...credentials].filter(
+      (c) => c.userId === signIn.userId && c.credentialAt === signIn.credentialAt,
+    );
+
+  /** The credential in use for `signIn` that has a pair, or has just lost it. */
+  function credentialInUse(signIn: StoredSignIn): AppCredentialHandle | null {
+    return credentialsFor(signIn).find((c) => c.mayHoldOnlyCopy() || c.ended() === null) ?? null;
+  }
+
   /**
-   * The credential refreshed here for the sign-in `entry` stores, while it may hold the only
-   * copy of its pair: the vault's is then used up, or about to be. Its save is tried first, so
-   * null (read the vault) is the usual answer. Waits only on that credential's own refresh and
-   * save; call it holding no lock and outside the step queue, which other requests need.
+   * The credential that serves the app sign-in `signIn`, however its user becomes active: the one
+   * in use, with the vault's pair when another process stored a newer one, else a new one with the
+   * vault's; null when the vault has none. While the vault may be behind the one in use, it is
+   * not asked. Rejects with `CredentialNeedsSignIn` when the vault's is used up. The one returned
+   * may have a refresh under way, or have just ended; this waits for neither, and holds no lock.
    */
-  async function unsavedCredentialOf(entry: StoredIdentity): Promise<AppCredentialHandle | null> {
-    for (const credential of refreshedCredentials) {
-      if (credential.userId !== entry.userId || credential.credentialAt !== entry.credentialAt) {
-        continue;
-      }
-      await credential.retrySave({ force: true });
-      if (credential.mayHoldOnlyCopy()) return credential;
+  async function credentialOf(signIn: StoredSignIn): Promise<AppCredentialHandle | null> {
+    const before = credentialInUse(signIn);
+    if (before?.mayHoldOnlyCopy()) return before;
+    const held = before?.current();
+    const raw = await secretStore.get(credentialName(profile.host, signIn.userId));
+    // Made, or refreshed, since the vault was asked: what was read may be older.
+    const now = credentialInUse(signIn);
+    if (now && (now !== before || now.mayHoldOnlyCopy() || now.current() !== held)) return now;
+    if (!raw) return null;
+    const stored = parseStoredCredential(raw);
+    if (now) {
+      now.follow(stored);
+      return now;
     }
-    return null;
+    for (const credential of credentialsFor(signIn)) {
+      const ended = credential.endOf(stored);
+      if (ended) throw ended;
+    }
+    return makeAppCredential(signIn, stored);
   }
 
   async function runTtlCheck(): Promise<void> {
     const saved = settingsToFollow();
     if (saved === null) return;
     if (changedElsewhere(saved)) {
-      await followElsewhere();
+      const hasFollowed = await followElsewhere(saved);
+      if (!hasFollowed && state.kind === "signed-out") throw new AccountChangedError();
       return;
     }
     const entry = legacyGh ? null : served(saved).entry;
@@ -1829,7 +2011,7 @@ export const createAccount = (deps: {
       currentToken,
       currentGeneration,
       fingerprint(currentToken),
-      legacyGh ? null : expectedUserId(),
+      servedUserId,
     );
   }
 
@@ -1855,6 +2037,12 @@ export const createAccount = (deps: {
       }
     }
   }
+
+  /** The state after a credential lost its pair. */
+  const signedOutAfter = ({ reason }: CredentialNeedsSignIn): AccountState =>
+    reason === "elsewhere"
+      ? { kind: "signed-out", reason: "none" }
+      : { kind: "signed-out", reason: "rejected", error: signInCopy(reason) };
 
   function clearAndSignOutRejected(error?: string): void {
     appCredential = null;
@@ -1905,6 +2093,17 @@ export const createAccount = (deps: {
     }
   }
 
+  /**
+   * A refresh that began in an earlier generation, before a switch back to its user or before
+   * their first check ended, publishes nothing by itself: this generation joins it, so its
+   * answer or refusal counts as soon as it is there.
+   */
+  function joinRefreshUnderWay(): void {
+    if (!appCredential?.refreshing()) return;
+    if (ownRefresh?.credential === appCredential && ownRefresh.gen === currentGeneration) return;
+    void refreshAppToken({ early: true }).catch(() => {});
+  }
+
   async function runAppRefresh(
     credential: AppCredentialHandle,
     gen: number,
@@ -1914,7 +2113,6 @@ export const createAccount = (deps: {
     // pair still awaiting its adoption check is checked after the refresh too.
     const heldPublished = !appTokenChanged(credential);
     let outcome: RefreshOutcome;
-    refreshedCredentials.add(credential);
     try {
       outcome = await credential.refresh();
     } catch (err) {
@@ -1930,12 +2128,7 @@ export const createAccount = (deps: {
         return false;
       }
       if (err instanceof CredentialNeedsSignIn) {
-        if (err.reason === "elsewhere") {
-          appCredential = null;
-          transition({ kind: "signed-out", reason: "none" }, null);
-        } else {
-          clearAndSignOutRejected(signInCopy(err.reason));
-        }
+        transition(signedOutAfter(err), null);
         return false;
       }
       if (err instanceof RefreshTransientError) {
@@ -1958,8 +2151,11 @@ export const createAccount = (deps: {
    * so the same user, with no viewer request. A pair read from storage is adopted instead.
    */
   function publishOwnRefresh(credential: AppCredentialHandle): void {
+    if (state.kind !== "signed-in") {
+      setUnverifiedToken(credential.current());
+      return;
+    }
     currentToken = credential.current();
-    if (state.kind !== "signed-in") return;
     try {
       deps.fingerprints.set(fingerprint(currentToken), state.principal);
     } catch {
@@ -1967,13 +2163,9 @@ export const createAccount = (deps: {
     }
   }
 
-  /** The app credential holds a token this account has not published yet. */
+  /** The app credential holds a token this account has not published yet, or none any more. */
   function appTokenChanged(credential: AppCredentialHandle): boolean {
-    try {
-      return credential.current() !== currentToken;
-    } catch {
-      return false;
-    }
+    return credential.ended() !== null || credential.current() !== currentToken;
   }
 
   /**
@@ -2010,7 +2202,7 @@ export const createAccount = (deps: {
     }
     if (next === currentToken) return true;
     if (state.kind !== "signed-in") {
-      currentToken = next;
+      setUnverifiedToken(next);
       return true;
     }
     const a = adoption;
@@ -2081,6 +2273,26 @@ export const createAccount = (deps: {
     return true;
   }
 
+  /**
+   * For a lease that waited for something: no expired token is served. A new pair that a refresh
+   * still has to save and publish is waited for, one that nobody published is adopted, and an
+   * expired pair is refreshed. Rejects when GitHub can't answer.
+   */
+  async function publishedPair(): Promise<void> {
+    if (appCredential && appTokenChanged(appCredential)) {
+      await ownRefreshSettled(appCredential, currentGeneration);
+    }
+    if (
+      appCredential &&
+      appTokenChanged(appCredential) &&
+      currentToken !== null &&
+      appCredential.tokenExpired(currentToken)
+    ) {
+      await adoptAppToken(appCredential, currentGeneration);
+    }
+    if (appCredential?.expired()) await refreshAppToken();
+  }
+
   async function checkAndRefreshExpiry(): Promise<void> {
     if (appCredential?.expired()) {
       await refreshAppToken();
@@ -2107,7 +2319,7 @@ export const createAccount = (deps: {
     if (saved === null) return false;
     if (changedElsewhere(saved)) {
       // A 401 for the identity another process replaced: follow the change, never retry.
-      await followElsewhere();
+      await followElsewhere(saved);
       return false;
     }
     if (served(saved).source === "app") {
@@ -2357,7 +2569,9 @@ export const createAccount = (deps: {
           legacyGh = false;
           legacyExplicit = null;
           appCredential =
-            source === "app" ? makeAppCredential(principal.userId, credentialAt, credential) : null;
+            source === "app"
+              ? makeAppCredential({ userId: principal.userId, credentialAt }, credential)
+              : null;
           transition({ kind: "signed-in", source, principal }, token);
         });
       },
@@ -2458,23 +2672,23 @@ export const createAccount = (deps: {
       }
       return { token: read.token, credential: null, fallback: read.pinnedFallback, stale: false };
     }
-    let credential = entry.source === "app" ? await unsavedCredentialOf(entry) : null;
-    if (credential === null) {
-      const stored = await secretStore.get(credentialName(profile.host, entry.userId));
-      if (!stored) throw new SignedOutError(`purr has no saved sign-in for @${entry.login}`);
-      if (entry.source === "token") {
-        return { token: stored, credential: null, fallback: false, stale: false };
-      }
-      credential = makeAppCredential(
-        entry.userId,
-        entry.credentialAt,
-        parseStoredCredential(stored),
-      );
+    const missing = `purr has no saved sign-in for @${entry.login}`;
+    if (entry.source === "token") {
+      const token = await secretStore.get(credentialName(profile.host, entry.userId));
+      if (!token) throw new SignedOutError(missing);
+      return { token, credential: null, fallback: false, stale: false };
     }
+    // Saved before it is used, when it can be. Waits only on this credential's own refresh and
+    // save, outside the step queue, which other requests need.
+    await credentialInUse(entry)?.retrySave({ force: true });
+    const credential = await credentialOf(entry);
+    if (!credential) throw new SignedOutError(missing);
     if (credential.expired()) {
-      refreshedCredentials.add(credential);
       try {
-        await credential.refresh();
+        const refreshed = credential.refresh();
+        // The user may be the one served here still: this account then publishes the answer too.
+        joinRefreshUnderWay();
+        await refreshed;
       } catch (err) {
         if (!opts?.allowStale || !refreshCanWorkLater(err)) throw err;
         return { token: credential.current(), credential, fallback: false, stale: true };
@@ -2644,7 +2858,10 @@ export const createAccount = (deps: {
     }
   }
 
-  async function activateIdentity(userId: string): Promise<Principal> {
+  const activateIdentity = (userId: string): Promise<Principal> =>
+    whileLoading(() => switchTo(userId));
+
+  async function switchTo(userId: string): Promise<Principal> {
     refuseIfPinned();
     secretStore.allowAgain();
     await ready;
@@ -2656,7 +2873,7 @@ export const createAccount = (deps: {
     // A pending candidate's outcome must not change the generation under this switch.
     const parked = candidate;
     dropCandidate();
-    const candidateGen = currentGeneration;
+    const candidateGen = generationOfChoice();
     // A failed switch keeps a signed-out identity's fallback check: it is retried at once.
     const unpark = (): void => {
       if (parked && !parked.signedIn && candidate === null && currentGeneration === parked.gen) {
@@ -2673,12 +2890,15 @@ export const createAccount = (deps: {
       throw err;
     }
     return await enqueueStep(async () => {
-      if (currentGeneration !== candidateGen) {
+      if (generationOfChoice() !== candidateGen) {
         throw new AccountChangedError("Account changed while switching identity");
       }
       await persistActive((saved) => {
         const current = saved.identities?.find((i) => i.userId === userId);
         if (!current) throw new AccountChangedError("That identity is no longer listed");
+        // Refused since it was loaded. A sign-in replaced elsewhere is followed at the next lease.
+        const ended = loaded.credential?.ended();
+        if (ended && ended.reason !== "elsewhere") throw ended;
         return setActive(
           upsertIdentity(saved, { ...current, login: principal.login }).data,
           userId,
@@ -2741,7 +2961,10 @@ export const createAccount = (deps: {
     }
   }
 
-  async function removeIdentity(userId: string): Promise<void> {
+  const removeIdentity = (userId: string): Promise<void> =>
+    whileLoading(() => removeAndMoveOn(userId));
+
+  async function removeAndMoveOn(userId: string): Promise<void> {
     refuseIfPinned();
     secretStore.allowAgain();
     await ready;
@@ -2776,12 +2999,12 @@ export const createAccount = (deps: {
     }
 
     const next = nextAfter(saved, userId);
-    const gen = currentGeneration;
+    const gen = generationOfChoice();
     dropCandidate();
     const outcome = next ? await prepareNext(next) : null;
     await enqueueStep(async () => {
       dropCandidate();
-      if (currentGeneration !== gen) throw changed();
+      if (generationOfChoice() !== gen) throw changed();
       await persistRemoval((cur) => {
         // Another process may have switched away from it, or removed the next identity.
         if (!isActiveIn(cur)) throw changed();
@@ -2808,7 +3031,7 @@ export const createAccount = (deps: {
       } else if (outcome.kind === "unverified") {
         const token = outcome.loaded.token;
         appCredential = outcome.loaded.credential;
-        transition({ kind: "unverified", source: next.source }, token);
+        transition({ kind: "unverified", source: next.source }, token, { userId: next.userId });
         startVerification(next.source, token, currentGeneration, fingerprint(token), next.userId);
       } else if (outcome.kind === "pending") {
         appCredential = null;
@@ -2837,19 +3060,22 @@ export const createAccount = (deps: {
       return;
     }
     // No active identity entry (a legacy install, or already signed out).
-    await enqueueStep(async () => {
-      const cur = settingsStore.get();
-      const legacySource = sourceOf(cur.mode);
-      const listed = cur.identities?.some((i) => i.userId === cur.activeUserId) === true;
-      const legacyKey =
-        (legacySource === "app" || legacySource === "token") && cur.activeUserId && !listed
-          ? cur.activeUserId
-          : null;
-      await persistRemoval((s) => ({ ...withoutActive(s), mode: "signed-out" }));
-      appCredential = null;
-      transition({ kind: "signed-out", reason: "user" }, null);
-      if (legacyKey) await deleteKeyBestEffort(legacyKey, (e) => e === undefined);
-    });
+    // Its credential is still in use while the settings are written: a failed write puts it back.
+    await whileLoading(() => enqueueStep(signOutUnlisted));
+  }
+
+  async function signOutUnlisted(): Promise<void> {
+    const cur = settingsStore.get();
+    const legacySource = sourceOf(cur.mode);
+    const listed = cur.identities?.some((i) => i.userId === cur.activeUserId) === true;
+    const legacyKey =
+      (legacySource === "app" || legacySource === "token") && cur.activeUserId && !listed
+        ? cur.activeUserId
+        : null;
+    await persistRemoval((s) => ({ ...withoutActive(s), mode: "signed-out" }));
+    appCredential = null;
+    transition({ kind: "signed-out", reason: "user" }, null);
+    if (legacyKey) await deleteKeyBestEffort(legacyKey, (e) => e === undefined);
   }
 
   async function confirm(userId: string): Promise<void> {
@@ -2905,8 +3131,9 @@ export const createAccount = (deps: {
       await ready;
       if (retired) throw new SignedOutError("Account is signed out");
       saveLeftCredentials();
-      // The app token that could not be checked, while its verified predecessor has expired.
-      let unchecked: { cred: AppCredentialHandle; gen: number } | null = null;
+      // First of all: the token of a sign-in that is served no more is neither checked nor
+      // refreshed, and what fails for it is no reason not to follow.
+      if (isBehind()) await enqueueStep(runTtlCheck);
       // A new pair held by this account's own running refresh (it is held before its save
       // and publication finish) is that refresh's answer, not a pair to adopt: join it.
       if (appCredential && appTokenChanged(appCredential)) {
@@ -2925,38 +3152,17 @@ export const createAccount = (deps: {
           try {
             await adoptAppToken(cred, gen);
           } catch {
-            // GitHub could not check it now: the verified token keeps serving until it
-            // expires, and the account stays signed in. An expired one is not sent, but a
-            // credential stored since (another sign-in) is followed below before refusing.
-            if (
-              appCredential === cred &&
-              appTokenChanged(cred) &&
-              currentToken !== null &&
-              cred.tokenExpired(currentToken)
-            ) {
-              unchecked = { cred, gen };
-            }
+            // GitHub could not check it now: the verified token keeps serving until it expires,
+            // and the account stays signed in. An expired one is not sent: `publishedPair` refuses,
+            // once a credential stored since (another sign-in) was followed.
           }
         }
       }
-      if (unchecked === null) await checkAndRefreshExpiry();
+      await checkAndRefreshExpiry();
       await enqueueStep(async () => {
         await runTtlCheck();
         await runRetryCheck();
       });
-      // Still the same credential, generation and expired token after following any stored
-      // change: the shared check answers (its saved failure during the backoff), never the
-      // expired token.
-      if (
-        unchecked !== null &&
-        appCredential === unchecked.cred &&
-        currentGeneration === unchecked.gen &&
-        appTokenChanged(unchecked.cred) &&
-        currentToken !== null &&
-        unchecked.cred.tokenExpired(currentToken)
-      ) {
-        await adoptAppToken(unchecked.cred, unchecked.gen);
-      }
       // Another process may have confirmed: settings are shared, waiters are not.
       resolveConfirmWaitersIfConfirmed();
       // A rotated token being verified: requests wait for it rather than send the old one.
@@ -2966,8 +3172,17 @@ export const createAccount = (deps: {
         throw new SignedOutError("Account is signed out");
       }
 
-      await awaitInFlightVerification();
+      // The step may have followed the settings to another credential, or waited behind others, and
+      // another account can become active during each of these waits: it is waited for as well.
+      let waitedFor: number;
+      do {
+        waitedFor = currentGeneration;
+        await awaitInFlightVerification();
+        await publishedPair();
+      } while (waitedFor !== currentGeneration);
 
+      const ended = appCredential?.ended();
+      if (ended) transition(signedOutAfter(ended), null);
       const current = currentState();
       if (current.kind === "signed-out") {
         throw new SignedOutError("Account is signed out");
@@ -3052,6 +3267,15 @@ export const createAccount = (deps: {
     storedUserId(): string | null {
       return storedUser;
     },
+    servedUserId(): string | null {
+      return servedUser();
+    },
+    behind(): boolean {
+      return isBehind();
+    },
+    signInStands(userId: string): boolean {
+      return signInStands(settingsStore.get(), userId);
+    },
     legacyUnrecorded(): boolean {
       if (serve !== "active") return false;
       const saved = settingsStore.get();
@@ -3069,7 +3293,7 @@ export const createAccount = (deps: {
     identityStatus(userId: string): IdentityStatus {
       const saved = settingsStore.get();
       if (saved.mode !== "signed-out" && saved.activeUserId === userId) {
-        return state.kind === "signed-out" ? "needs-sign-in" : "active";
+        return state.kind === "signed-out" && !isBehind() ? "needs-sign-in" : "active";
       }
       return "available";
     },
@@ -3102,8 +3326,8 @@ export const createAccount = (deps: {
     retryKeychain,
     retire,
     retirable(): boolean {
-      const saved = settingsToFollow();
-      return saved !== null && served(saved).entry === null;
+      const { kind, data } = settingsStore.read();
+      return kind === "ok" && served(data).entry === null;
     },
     credentialStorage(): "keychain" | "file" | null {
       const src = served(settingsStore.get()).source;

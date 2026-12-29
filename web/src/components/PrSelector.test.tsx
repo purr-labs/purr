@@ -33,7 +33,8 @@ import {
 import { heldRecents, heldSearch, listsFetch, stampsNow, type FoundPrs } from "../test/lists.ts";
 import { queryClient } from "../queryClient.ts";
 import { resolveScope, type ScopeHosts } from "../../../src/scopes.ts";
-import { scoped } from "../test/scopes.ts";
+import { repoScope, scoped } from "../test/scopes.ts";
+import { setLandingScope } from "../lib/landingScope.ts";
 
 const recents: RecentPr[] = [
   {
@@ -615,6 +616,107 @@ describe("PrSelector", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
+    describe("a chip of a server purr doesn't have", () => {
+      const GONE = "Search failed (purr serves no server work.example)";
+      /** What is asked beside the scope and the lists, whose search is refused. */
+      const stubGone = (): string[] => {
+        const asked = stubScopes();
+        const others = globalThis.fetch;
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (path: string, init?: RequestInit) =>
+            path === "/api/lists/search"
+              ? Response.json(
+                  { error: "purr serves no server work.example", code: "unserved-host" },
+                  { status: 404 },
+                )
+              : await others(path, init),
+          ),
+        );
+        return asked;
+      };
+
+      it.each([
+        ["repo", "dialog", "repo:work.example/private/project", "private/project · work.example"],
+        ["repo", "inline", "repo:work.example/private/project", "private/project · work.example"],
+        ["owner", "dialog", "owner:work.example/private", "private · work.example"],
+        ["owner", "inline", "owner:work.example/private", "private · work.example"],
+      ] as const)(
+        "%s, %s: opens nothing by a number or by words, and says why",
+        async (_kind, variant, saved, label) => {
+          persistSession({ finderScope: { [variant]: saved } });
+          const asked = stubGone();
+          renderSelector({ variant, webOrigin: "https://github.com" });
+          await waitFor(() => expect(chipText()).toBe(label));
+          await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(GONE));
+          asked.length = 0;
+          let offered = 0;
+          for (const text of ["#42", "42", "theme switch"]) {
+            type(text);
+            for (const row of screen.queryAllByRole("option")) {
+              offered += 1;
+              fireEvent.mouseDown(row);
+            }
+            // Past what the row's own opening would hold back.
+            // oxlint-disable-next-line no-await-in-loop -- one text after the other
+            await act(async () => await Promise.resolve());
+            fireEvent.keyDown(input(), { key: "Enter" });
+          }
+          // oxlint-disable-next-line no-promise-executor-return -- past the debounce
+          await act(async () => await new Promise((resolve) => setTimeout(resolve, 400)));
+          expect(asked).toEqual([]);
+          await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(GONE));
+          expect(offered).toBe(0);
+          expect(input().getAttribute("placeholder")).toBeNull();
+          expect(useUi.getState().pr).toBeNull();
+
+          // What names its pull request in full doesn't depend on the chip.
+          for (const text of ["cli/cli#9", "https://github.com/cli/cli/pull/9"]) {
+            type(text);
+            expect(rowTexts()[0]).toContain("Open cli/cli#9");
+          }
+          fireEvent.mouseDown(screen.getAllByRole("option")[0]!);
+          await waitFor(() => expect(asked).toEqual(["/api/prs/resolve", "/api/pr/open"]));
+          await act(async () => await Promise.resolve());
+        },
+      );
+
+      it("is told apart by the server when the chip is older than the server's restart", async () => {
+        const sent: unknown[] = [];
+        vi.stubGlobal(
+          "fetch",
+          listsFetch(
+            vi.fn(async (path: string, init?: RequestInit) => {
+              if (path === "/api/pr/open") {
+                sent.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+                return Response.json(
+                  { error: "purr serves no server work.example", code: "unserved-host" },
+                  { status: 404 },
+                );
+              }
+              return Response.json({ prs: [], remote: { status: "ok" } });
+            }),
+          ),
+        );
+        setLandingScope(repoScope("private/project", { host: "work.example" }));
+        renderSelector({ variant: "inline", recentPrs: [] });
+        const scope = "repo:work.example/private/project";
+        for (const [text, ref] of [
+          ["#42", "private/project#42"],
+          ["fix login", "fix login"],
+        ] as const) {
+          sent.length = 0;
+          type(text);
+          fireEvent.keyDown(input(), { key: "Enter" });
+          // oxlint-disable-next-line no-await-in-loop -- one after the other
+          expect((await screen.findByRole("alert")).textContent).toBe(
+            "Could not open: purr serves no server work.example",
+          );
+          expect(sent).toEqual([{ ref, scope }]);
+        }
+      });
+    });
+
     describe("a scope the server has yet to read", () => {
       it("nothing is searched while a saved scope is being resolved", async () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -984,7 +1086,16 @@ describe("PrSelector", () => {
     await waitFor(() => expect(useUi.getState().pr).toEqual(ref));
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/pr/open",
-      expect.objectContaining({ body: JSON.stringify({ ref: "other/tools#5" }) }),
+      expect.objectContaining({
+        body: JSON.stringify({ ref: "other/tools#5", scope: "repo:github.com/other/tools" }),
+      }),
+    );
+    // The row is read as the same: one question for both.
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/prs/resolve",
+      expect.objectContaining({
+        body: JSON.stringify({ text: "other/tools#5", scope: "repo:github.com/other/tools" }),
+      }),
     );
     vi.unstubAllGlobals();
   });

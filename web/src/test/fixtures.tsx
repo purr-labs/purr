@@ -797,6 +797,8 @@ const initialUi = (): Partial<UiState> => ({
   // Tests render into an already-decided route; only a real boot with a restored
   // active tab starts unsettled (see `routeSettled` in store.ts).
   routeSettled: true,
+  // As for a page a link gave its PR; one that starts on none opens what purr was started on.
+  launchTarget: "done",
   stash: {},
   scope: "head",
   path: null,
@@ -931,7 +933,11 @@ export const resetUi = (overrides: Partial<UiState> = {}): void => {
   resetReviewDemandForTests();
   resetReviewQueue();
   clearSeededReviews();
-  const state = { ...initialUi(), ...overrides };
+  const state: Partial<UiState> = {
+    ...initialUi(),
+    ...(overrides.pr === null ? { launchTarget: "wanted" } : {}),
+    ...overrides,
+  };
   // A test that overrides `fileSort` without also overriding `fileSortDirection` gets
   // that mode's own default direction, so it behaves like a real mode switch rather than
   // silently inheriting whatever direction an earlier test left on the shared store.

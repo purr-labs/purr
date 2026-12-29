@@ -56,7 +56,7 @@ void test("GET /api/hosts/<host> returns account revision and status payload", a
   assert.equal(body.credentialStorage, null);
 });
 
-void test("a switch discovered while a list is read: the list is stamped as what it was read as, the accounts say the new one", async (t) => {
+void test("a switch discovered while a list is read: the list is loading, the accounts say the new one", async (t) => {
   const gh = fakeGitHub(t);
   const revA = gh.account.revision();
 
@@ -70,11 +70,9 @@ void test("a switch discovered while a list is read: the list is stamped as what
   const { server, base } = await startTestServer(gh);
   t.after(() => void server.close());
 
-  const { stamps } = await browseOf(base);
-  assert.deepEqual(
-    stamps.map(({ revision }) => revision),
-    [revA],
-  );
+  const { rows, stamps, hosts } = await browseOf(base);
+  assert.deepEqual([rows, stamps], [[], []]);
+  assert.deepEqual(hosts, [{ host: "github.com", status: "loading", retryAfterMs: 1000 }]);
   const revB = gh.account.revision();
   assert.notEqual(revA, revB);
   const { revision, login } = await authOf(base);

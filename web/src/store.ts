@@ -584,6 +584,15 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   navCursor: null,
 });
 
+/**
+ * What has become of the PR purr was started on (`purr <pr>`):
+ * - `wanted`: it opens as soon as it can.
+ * - `late`: the window was shown before anyone could say what it is. It stays closed, unless it
+ *   turns out to have been waiting for a sign-in or for a server that could not start.
+ * - `done`: it was opened or refused, there was none, or the reader went somewhere themselves.
+ */
+export type LaunchTarget = "wanted" | "late" | "done";
+
 /** The three modal overlays `UiState.activeModal` can name — see its own doc. */
 export type ModalKind = "selector" | "settings" | "help";
 
@@ -747,6 +756,11 @@ export interface UiState extends PrSnapshot {
    * `useRoutedPr` in queries.ts.
    */
   routeSettled: boolean;
+  /**
+   * What `usePrRoute` does with the launch. Whatever takes the reader to a PR, a commit or the
+   * landing makes it `done`, in the same update; a tab purr closes itself (`dropTab`) does not.
+   */
+  launchTarget: LaunchTarget;
   /**
    * The boot location hash whose legacy `owner/repo/number` link the server is reading
    * (`routeToHash` in App.tsx), null when none is: until it is answered, nothing else routes
@@ -1217,7 +1231,7 @@ const initialPr: PrTab | null = linkedPr ?? (unresolvedLinkedPr === null ? saved
 
 /**
  * True when the tab active at boot came from the RESTORED session rather than
- * from a deep link. `usePrRoute` in App.tsx keys off this: an explicit `#pr=`
+ * from a deep link. `launchTarget` keys off this: an explicit `#pr=`
  * is the user's own destination and settles the route outright, whereas a
  * restored tab must still yield to `purr <pr>`'s pre-opened PR — which becomes
  * active while every other restored tab stays open.
@@ -1298,6 +1312,9 @@ export const useUi = create<UiState>(() => ({
   // synchronous git call on the server — would start for a PR the CLI is about
   // to override.
   routeSettled: !restoredActiveTab && unresolvedLinkedPr === null,
+  // A `#pr=` link is the reader's own destination.
+  launchTarget:
+    unresolvedLinkedPr !== null || (initialPr !== null && !restoredActiveTab) ? "done" : "wanted",
   // A boot link no restored tab is: read from the first render on, until the server answers.
   pendingLink: unresolvedLinkedPr === null ? null : location.hash,
   stash: {},
@@ -1573,6 +1590,7 @@ export const openTab = (
         : state.tabs;
       return {
         pr: mergedPr,
+        launchTarget: "done",
         tabs,
         activeCommit: null,
         commitBlobPanelId: null,
@@ -1617,6 +1635,7 @@ export const openTab = (
     }
     return {
       pr: nextRef,
+      launchTarget: "done",
       activeCommit: null,
       commitBlobPanelId: null,
       commitActiveSurface: "diff",
@@ -1776,6 +1795,7 @@ const closeTabsInternal = (
       asks,
       tabGroups: nextTabGroups,
       pr: null,
+      launchTarget: "done",
       lastReviewRef: null,
       find: {},
       occurrence: null,
@@ -1798,6 +1818,7 @@ const closeTabsInternal = (
     asks,
     tabGroups: nextTabGroups,
     pr: next,
+    launchTarget: "done",
     lastReviewRef: next,
     find: {},
     occurrence: null,
@@ -1812,6 +1833,17 @@ const closeTabsInternal = (
  */
 export const closeTab = (ref: PrTab): void => {
   useUi.setState((state) => closeTabsInternal(state, (tab) => sameKey(tab, ref)));
+};
+
+/**
+ * Closes the tab of a PR that can't be opened, as `closeTab` does. The reader went nowhere, so what
+ * purr was started on is still wanted.
+ */
+export const dropTab = (ref: PrTab): void => {
+  useUi.setState((state) => ({
+    ...closeTabsInternal(state, (tab) => sameKey(tab, ref)),
+    launchTarget: state.launchTarget,
+  }));
 };
 
 /**
@@ -2524,6 +2556,7 @@ export const showLanding = (): void => {
       : {
           stash: stashActive(state),
           pr: null,
+          launchTarget: "done",
           activeCommit: null,
           commitBlobPanelId: null,
           commitActiveSurface: "diff",
@@ -3723,6 +3756,15 @@ export const closeActiveModal = (): void =>
       modalOpenerFallback: null,
     };
   });
+
+/** Whether the reader has a dialog open, one of the three or another. */
+export const dialogOpen = (state: UiState): boolean =>
+  state.activeModal !== null ||
+  state.drawerOpen ||
+  state.lightboxImage !== null ||
+  state.moveComparisonOpen !== null ||
+  state.pendingConfirmation !== null ||
+  state.pendingIdentityQuestion !== null;
 
 /** Builds the single keyboard gate snapshot used across find, review nav, Command Palette, and workspace shortcuts. */
 export const buildShortcutGateSnapshot = (

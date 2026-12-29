@@ -3,11 +3,18 @@
 
 import { memo, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClonePayload, ConnectivityPayload, HostEntry, PrRefPayload } from "@purr/api-types";
+import {
+  prApiPath,
+  type ClonePayload,
+  type ConnectivityPayload,
+  type HostEntry,
+  type PrRefPayload,
+} from "@purr/api-types";
 
 import { refreshPr } from "./actions.ts";
+import { askDraft, editDraft, useAskDraft } from "./ask.ts";
 import { useCloneBusyRetry } from "./App.tsx";
 import { ActingAs } from "./components/ActingAs.tsx";
 import { Avatar } from "./components/Avatar.tsx";
@@ -20,17 +27,20 @@ import { BrowseIdentityFilter, IdentityTags } from "./components/multiIdentityUi
 import { OfflineIndicator, useGithubReachable } from "./components/OfflineIndicator.tsx";
 import { PrRevisionProvider } from "./components/PrRevisionProvider.tsx";
 import { RenderedMarkdown } from "./components/RenderedMarkdown.tsx";
-import { handleFormattingUpdated, handleMoveIndexUpdated } from "./lib/events.ts";
+import { NEW_QUESTION } from "./lib/askDrafts.ts";
+import { handleAiChanged, handleFormattingUpdated, handleMoveIndexUpdated } from "./lib/events.ts";
 import { presenceActingOf } from "./lib/presence.ts";
 import { hostReadScope, prReadScope } from "./lib/prRef.ts";
 import { HostReadScope, useReadScope } from "./lib/readScope.tsx";
 import { queryClient } from "./queryClient.ts";
+import { useAiConversations } from "./queries/ai.ts";
 import { useClone } from "./queries/clone.ts";
 import { prefetchHighlights } from "./queries/highlight.ts";
 import { cloneKey, repoMovesKey, repoSymbolsKey } from "./queries/keys.ts";
 import { useArmClonePoll } from "./queries/lineHistory.ts";
 import { useUserProfile } from "./queries/userProfile.ts";
 import { deleteTabGroup, openExclusiveModal, openTab, upsertTabIdentity, useUi } from "./store.ts";
+import { fakeAiServer, openedByPurr } from "./test/aiFixtures.ts";
 import {
   capabilitiesWith,
   makeConnectivity,
@@ -482,6 +492,66 @@ describe("a commit's events are its repository's, on its server", () => {
     expect(handleFormattingUpdated(event(DOTCOM, `commit:${oid}`))).toBe(false);
     expect(handleFormattingUpdated(event(GHE, `commit:${oid}`))).toBe(true);
     await waitFor(() => expect(stale(symbols)).toBe(true));
+  });
+});
+
+describe("a PR's questions to AI are of its own server", () => {
+  const PRS = [onDotcom, onGhe];
+  const wrapper = ({ children }: { children: ReactNode }): ReactNode => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+  /** The PRs whose conversations were asked for, or in, with `method` since the last look. */
+  const askedOf = (method: string): (string | undefined)[] => {
+    const { calls } = vi.mocked(fetch).mock;
+    return calls
+      .splice(0)
+      .filter(([, init]) => (init?.method ?? "GET") === method)
+      .flatMap(([input]) => {
+        const path = typeof input === "string" ? input : "";
+        const pr = PRS.find((one) => path.startsWith(`${prApiPath(one)}/ai/conversations`));
+        return path.includes("/ai/conversations") ? [pr?.locator] : [];
+      });
+  };
+
+  beforeEach(() => {
+    seedHosts(dotcom(), ghe());
+    openedByPurr();
+    fakeAiServer();
+    resetUi({ booted: true, pr: onGhe, tabs: PRS });
+    for (const pr of PRS) {
+      seedSession(queryClient, pr, makeSession({ repo: "octo/smoke", snapshotId: "snap-1" }));
+    }
+  });
+  afterEach(() => localStorage.clear());
+
+  it("an answer on one has only its questions read again", async () => {
+    const { result } = renderHook(() => PRS.map((pr) => useAiConversations("ask", pr, null)), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.every(({ isSuccess }) => isSuccess)).toBe(true));
+    expect(askedOf("GET")).toEqual(PRS.map(({ locator }) => locator));
+    for (const { locator } of PRS) {
+      await settled(() => void handleAiChanged(JSON.stringify({ locator })));
+      expect(askedOf("GET")).toEqual([locator]);
+    }
+  });
+
+  it("what is typed on one is asked there, and stands in the other's box as it was", async () => {
+    const { result } = renderHook(() => PRS.map((pr) => useAskDraft(pr, NEW_QUESTION).text), {
+      wrapper,
+    });
+    const type = (pr: PrRefPayload, text: string) =>
+      settled(() => {
+        useUi.setState({ pr });
+        editDraft(NEW_QUESTION, (draft) => ({ ...draft, text }));
+      });
+    await type(onDotcom, "Why here?");
+    await type(onGhe, "Why there?");
+    expect(result.current).toEqual(["Why here?", "Why there?"]);
+    askedOf("POST");
+    await act(() => askDraft(NEW_QUESTION));
+    expect(askedOf("POST")).toEqual([onGhe.locator]);
+    expect(result.current).toEqual(["Why here?", ""]);
   });
 });
 

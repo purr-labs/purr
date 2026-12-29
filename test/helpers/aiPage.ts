@@ -72,9 +72,13 @@ export const aiOf = (ai: FakeAi) => ({
   settings: settingsFor(ai),
 });
 
-/** A page showing a change at `path`: what it knows of the change, and what it sends. */
-export const pageOf = async (path: string, server: Server) => {
-  const opened = await fetch(`${path}/session`);
+/**
+ * A page showing a change at `path`: what it knows of the change, and what it sends. Read as the
+ * identity `as` names, or as whom the server picks.
+ */
+export const pageOf = async (path: string, server: Server, as?: string) => {
+  const named = as === undefined ? {} : { headers: { "X-Purr-Identity": as } };
+  const opened = await fetch(`${path}/session`, named);
   const session = await ok<SessionPayload>(opened);
   const secret = { [PAGE_SECRET_HEADER]: pageSecretOf(server) };
   const headers: Record<string, string> = { "content-type": "application/json", ...secret };

@@ -1,4 +1,4 @@
-// Choices stay current when identities change (PR 4b, Task 14): after every `/api/hosts/<host>/auth/*`
+// Choices stay current when identities change: after every `/api/hosts/<host>/auth/*`
 // route answers (including device-flow completion), on every account `onChange` (default and
 // pinned), and when a pinned context's first load settles, the server compares the stored
 // identities' `(userId, canAct)` list with the last one it saw and publishes `pr-acting` for

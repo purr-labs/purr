@@ -13,7 +13,7 @@ import type {
 
 import { isValidHost, normalizeHost } from "./account/hostProfile.ts";
 import type { Engine, EngineRequest } from "./engine.ts";
-import type { EventBroker } from "./events.ts";
+import { BOOT_ID, type EventBroker } from "./events.ts";
 import { hostRouteKey, isHostPattern } from "./hostRouteTable.ts";
 import type { HostSlots } from "./hostSlots.ts";
 import { sendJson, type RouteHandler } from "./http.ts";
@@ -129,12 +129,12 @@ export const createHostRoutes = ({
       shown = text;
       seq += 1;
     }
-    return { seq, ...now };
+    return { bootId: BOOT_ID, seq, ...now };
   };
   /** How one server is, numbered as the snapshot of them all is. */
   const only = (host: string): HostsPayload => {
-    const { seq: number, hosts } = taken();
-    return { seq: number, hosts: hosts.filter((entry) => entry.host === host) };
+    const { bootId, seq: number, hosts } = taken();
+    return { bootId, seq: number, hosts: hosts.filter((entry) => entry.host === host) };
   };
 
   let told = "";
@@ -159,8 +159,8 @@ export const createHostRoutes = ({
       },
 
       "GET /api/hosts": (): HostsPayload => {
-        const { seq: number, hosts } = taken();
-        return { seq: number, hosts };
+        const { bootId, seq: number, hosts } = taken();
+        return { bootId, seq: number, hosts };
       },
     },
     isSnapshot,

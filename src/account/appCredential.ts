@@ -189,8 +189,17 @@ export function createAppCredential(options: {
   saveRetryMs?: number;
   /** Reads the settings from disk; never throws. */
   entryNow: () => EntryNow;
+  /**
+   * When the sign-in was stored. Once such a sign-in is replaced or gone it doesn't come back;
+   * one stored before this was recorded (undefined) can't be told from the next.
+   */
+  credentialAt: string | undefined;
 }) {
   let pair: AppCredential | null = options.initial;
+  /** Why there is no `pair` any more. */
+  let endedBy: CredentialNeedsSignIn | null = null;
+  /** The pair GitHub refused is out of the vault. */
+  let refusedDeleted = false;
   /** The refresh token last known to be in the vault; not `pair`'s when a save failed. */
   let baseline: string | null = options.initial.refreshToken ?? null;
   /**
@@ -217,8 +226,15 @@ export function createAppCredential(options: {
   }
 
   function current(): string {
-    if (!pair) throw new CredentialNeedsSignIn();
+    if (!pair) throw endedBy ?? new CredentialNeedsSignIn();
     return pair.accessToken;
+  }
+  /** Why this credential has no pair left; null while it has one. It never gets another. */
+  function ended(): CredentialNeedsSignIn | null {
+    return endedBy;
+  }
+  function refreshing(): boolean {
+    return flight !== null;
   }
   function canRefresh(): boolean {
     return Boolean(pair?.refreshToken);
@@ -233,6 +249,21 @@ export function createAppCredential(options: {
    */
   function mayHoldOnlyCopy(): boolean {
     return isUnsaved || flight !== null;
+  }
+  /**
+   * The vault may have a pair for this sign-in that only this object knows is used up: a newer
+   * one is held here, or this one ended after sending it, and it was not deleted. No matter once
+   * the sign-in itself is over.
+   */
+  function outdatesVault(): boolean {
+    if (mayHoldOnlyCopy()) return true;
+    if (endedBy === null || sentTokens.length === 0 || refusedDeleted) return false;
+    return !(options.credentialAt !== undefined && endedElsewhere(options.entryNow()));
+  }
+  /** Why `stored`, read from the vault, serves nobody: this credential sent it, and ended. */
+  function endOf(stored: AppCredential): CredentialNeedsSignIn | null {
+    const token = stored.refreshToken;
+    return token !== undefined && sentTokens.includes(token) ? endedBy : null;
   }
   function expiresSoon(): boolean {
     return Boolean(
@@ -269,6 +300,11 @@ export function createAppCredential(options: {
     isUnsaved = false;
   }
 
+  /** Holds `stored`, read from the vault just now, if someone else put it there. */
+  function follow(stored: AppCredential): void {
+    if (isNewer(stored)) adopt(stored);
+  }
+
   /** Someone else put the vault's pair there: it is neither the one known there nor one sent. */
   function isNewer(stored: AppCredential): boolean {
     const token = stored.refreshToken;
@@ -294,9 +330,13 @@ export function createAppCredential(options: {
     lastSaveAttemptAt = options.now();
   }
 
-  function forgetPair(): void {
+  function forgetPair(reason: CredentialNeedsSignIn): CredentialNeedsSignIn {
     pair = null;
+    superseded = null;
+    baseline = null;
     isUnsaved = false;
+    endedBy = reason;
+    return reason;
   }
 
   const endedElsewhere = (entry: EntryNow): boolean => entry === "gone" || entry === "replaced";
@@ -310,12 +350,11 @@ export function createAppCredential(options: {
     // Asked before the vault is read: a sign-out counts even when the vault can't be opened.
     const entry = options.entryNow();
     if (endedElsewhere(entry)) {
-      forgetPair();
-      throw new CredentialNeedsSignIn("elsewhere");
+      throw forgetPair(new CredentialNeedsSignIn("elsewhere"));
     }
     // Perhaps signed out: writing the pair, or using it, could undo that.
     if (entry === "unknown") throw new SettingsUnreadableError();
-    if (!pair?.refreshToken) throw new CredentialNeedsSignIn();
+    if (!pair?.refreshToken) throw endedBy ?? new CredentialNeedsSignIn();
 
     let raw: string | null;
     try {
@@ -365,9 +404,10 @@ export function createAppCredential(options: {
         }
         if ("pair" in answer) {
           await save(answer.pair);
-        } else if (stored !== null) {
+        } else {
           // Best effort: the refused pair is of no use to anyone.
-          await options.store.delete(options.key).catch(() => {});
+          if (stored !== null) await options.store.delete(options.key);
+          refusedDeleted = true;
         }
         return "done";
       })
@@ -375,12 +415,10 @@ export function createAppCredential(options: {
     if (settled === "adopted") return "adopted";
     // Without the lock the settings were not asked yet, and a sign-out counts all the same.
     if (settled === "elsewhere" || (settled === null && endedElsewhere(options.entryNow()))) {
-      forgetPair();
-      throw new CredentialNeedsSignIn("elsewhere");
+      throw forgetPair(new CredentialNeedsSignIn("elsewhere"));
     }
     if ("refusal" in answer) {
-      forgetPair();
-      throw answer.refusal;
+      throw forgetPair(answer.refusal);
     }
     if (settled === null) keepUnsaved(answer.pair);
     return "held";
@@ -541,13 +579,18 @@ export function createAppCredential(options: {
   }
   return {
     current,
+    ended,
     canRefresh,
     expiresSoon,
     expired,
     tokenExpired,
     refresh,
+    refreshing,
     unsaved,
     mayHoldOnlyCopy,
+    outdatesVault,
+    endOf,
+    follow,
     retrySave,
   };
 }

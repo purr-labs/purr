@@ -57,9 +57,9 @@ import {
   staleActingOnceRead,
 } from "../queries/acting.ts";
 import { rereadAiConversations, rereadAiPlaces } from "../queries/ai.ts";
-import { severalAccounts } from "./hostRevisions.ts";
+import { processAnnounced, severalAccounts } from "./hostRevisions.ts";
 import { rereadHostAfterChange, rereadHosts } from "../queries/hosts.ts";
-import { rereadLaunch } from "../queries/launch.ts";
+import { launchIsOf, rereadLaunch } from "../queries/launch.ts";
 import { adoptMode, bumpModeGen } from "./whitespaceMode.ts";
 
 import { installOwnerListener, seeEpoch } from "./reviewOwners.ts";
@@ -701,8 +701,8 @@ export const resetBootIdForTests = (): void => {
  * changed id means the server restarted and lost the resolutions behind
  * every cached view (a line map or blame against a replayed left would be
  * refused), so the settled sessions' views are re-asked too; the
- * provisional ones already are, on every reconnect. Its accounts are others
- * than the ones held, too, until it is asked.
+ * provisional ones already are, on every reconnect. The launch, and the
+ * accounts with it, are read again unless they are this process's.
  */
 export const handleEventsHello = (data: string): void => {
   let parsed: unknown;
@@ -715,8 +715,9 @@ export const handleEventsHello = (data: string): void => {
   const bootId = String(parsed.bootId);
   const restarted = lastBootId !== null && lastBootId !== bootId;
   lastBootId = bootId;
+  processAnnounced(bootId);
+  if (!launchIsOf(bootId)) void rereadLaunch();
   if (!restarted) return;
-  void rereadLaunch();
   rereadCachedSessions({ kind: "restart" });
 };
 

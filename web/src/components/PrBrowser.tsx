@@ -140,7 +140,13 @@ import {
 } from "../lib/finderInput.ts";
 import { openInBrowser } from "../lib/openInBrowser.ts";
 import { computeBrowseGroupStatusCounts } from "../lib/groupStatus.ts";
-import { initialScope, scopeLabel, scopeMenuChoices, widen } from "../lib/finderScope.ts";
+import {
+  bareNumberRepo,
+  initialScope,
+  scopeLabel,
+  scopeMenuChoices,
+  widen,
+} from "../lib/finderScope.ts";
 import { rankPrs } from "../lib/fuzzy.ts";
 import { patHintMessage } from "../lib/patHints.ts";
 import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
@@ -158,7 +164,6 @@ import {
   type RefinementId,
   type StaleDays,
 } from "../lib/prFilters.ts";
-import { severalHosts } from "../lib/hostRevisions.ts";
 import { DEFAULT_INVOLVEMENT, INVOLVEMENT_BUTTONS } from "../lib/prInvolvement.ts";
 import { sumDiffSizes } from "../lib/diffSize.ts";
 import { prPagePath } from "../lib/prRef.ts";
@@ -2545,7 +2550,7 @@ const PrBrowserInner = (): ReactNode => {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   // The last answer whose remote status was ok: rows and `sources` together, so the degraded
   // path shows a page with the sources it was merged from.
-  const [lastGood, setLastGood] = useState<KeptPage>(EMPTY_BROWSE_PAGE);
+  const [lastGood, setLastGood] = useState<BrowseList | undefined>(undefined);
   const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<Set<string>>(() => new Set());
   const [groupingOpen, setGroupingOpen] = useState(false);
   // On from the Select button or the first row selected by keyboard, until the reader leaves it:
@@ -2804,7 +2809,9 @@ const PrBrowserInner = (): ReactNode => {
   // What stands in for a list until it answers may be another one's: that is never its last good.
   const goodPage = browse.data?.remote.status === "ok" && !otherList ? browse.data : undefined;
   useEffect(() => {
-    if (goodPage) setLastGood((last) => withLastKnown(goodPage, keptParts(last)));
+    if (goodPage) {
+      setLastGood((last) => withLastKnown(goodPage, last ? keptParts(last) : EMPTY_BROWSE_PAGE));
+    }
   }, [goodPage]);
 
   // "Load more" (design §3.5/§7): an imperative fetch per page, kept OUTSIDE
@@ -2839,11 +2846,10 @@ const PrBrowserInner = (): ReactNode => {
     // (e.g. Created's rows under Involved's pressed state). Clearing it in
     // the same effect that already resets "load more" for a key change
     // keeps both invariants next to each other instead of drifting apart.
-    // With several servers it begins with the list's own page where that is
-    // held already (the dashboard opened again, a filter taken back), or one
-    // that is late on the next poll would lose its rows. With one it stays
-    // empty until the list is read.
-    setLastGood((severalHosts() ? goodPage : undefined) ?? EMPTY_BROWSE_PAGE);
+    // It begins with the list's own page where that is held already (the
+    // dashboard opened again, a filter taken back), or a next read that fails
+    // or is late would take the rows away.
+    setLastGood(goodPage);
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the page as the list begins, no later one
   }, [
     restartPaging,
@@ -2864,10 +2870,12 @@ const PrBrowserInner = (): ReactNode => {
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- `keptParts` reads the accounts itself
     [extraPages, fingerprint],
   );
+  // Shown for its own list alone: the effect above clears it only once the new list has rendered.
   const lastGoodPage = useMemo(
-    () => keptParts(lastGood),
+    (): KeptPage =>
+      lastGood && isPageOf(lastGood, browseParams) ? keptParts(lastGood) : EMPTY_BROWSE_PAGE,
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- as above
-    [lastGood, fingerprint],
+    [lastGood, browseParams, fingerprint],
   );
   const degraded = browse.data ? DEGRADED_REMOTE_STATUSES.has(browse.data.remote.status) : false;
   // A merged answer (one with `sources`) is its own last good: the server serves each degraded
@@ -3055,7 +3063,7 @@ const PrBrowserInner = (): ReactNode => {
   const classifySearch = (text: string): FinderInput =>
     classifyFinderInput(text, {
       origins: originsOf(accounts),
-      repo: knownScope === null ? null : (scope.repoPath ?? currentRepo?.nameWithOwner),
+      repo: bareNumberRepo(knownScope, currentRepo?.nameWithOwner),
     });
   const classifiedSearch = classifySearch(trimmedSearch);
   const debouncedSearch = useDebouncedValue(trimmedSearch, 300);
