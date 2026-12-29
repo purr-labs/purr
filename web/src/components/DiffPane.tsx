@@ -3186,10 +3186,13 @@ const LineComposer = ({
             </Tooltip>
           </HStack>
         )}
-        <span className={composerActingClass}>
-          <ActingAs pr={pr} />
-        </span>
+        {asksAi && (
+          <span className={composerActingClass}>
+            <ActingAs pr={pr} />
+          </span>
+        )}
         <HStack gap="4" justify="end" className={githubButtonsClass}>
+          {!asksAi && <ActingAs pr={pr} />}
           <Button onClick={cancelComposer} disabled={busy}>
             <X size={16} className={cancelIconClass} aria-hidden="true" />
             <span className={cancelNameClass}>Cancel</span>

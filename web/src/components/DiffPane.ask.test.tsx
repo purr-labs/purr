@@ -1,7 +1,7 @@
 // Asking AI from the comment box: it stands beside commenting, and neither ever does the other.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import type { AiAskedPlace } from "@purr/api-types";
+import type { AiAskedPlace, AuthPayload } from "@purr/api-types";
 
 import { explain } from "../ask.ts";
 import { closeTab, placeOfComposer, useUi, type ComposerTarget } from "../store.ts";
@@ -11,6 +11,7 @@ import { asDraftMetaMap, composerDraftKey, resolveDrafts } from "../lib/drafts.t
 import { commentKey, runExclusive } from "../lib/inflight.ts";
 import { publishReviewModel } from "../lib/reviewModels.ts";
 import { AiReadyContext } from "../queries/ai.ts";
+import { CachedAuthContext } from "../queries/auth.ts";
 import { aiConversationKey, diffKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import {
@@ -19,7 +20,7 @@ import {
   openedByPurr,
   type FakeAiServer,
 } from "../test/aiFixtures.ts";
-import { fixtureRef, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, makeAuth, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { Composer, DiffPane, openComposer } from "./DiffPane.tsx";
 import { DraftSurfaceEditor } from "./DraftSurfaceEditor.tsx";
 
@@ -79,11 +80,13 @@ afterEach(() => {
   queryClient.clear();
 });
 
-const show = (isReady = true): void => {
+const show = (isReady = true, auth: AuthPayload | null = null): void => {
   queryClient.setQueryData(diffKey(fixtureRef, "snap-1", "head", PATH, 3, true), DIFF);
   renderWithData(
     <AiReadyContext value={isReady}>
-      <DiffPane />
+      <CachedAuthContext value={auth}>
+        <DiffPane />
+      </CachedAuthContext>
     </AiReadyContext>,
     { client: queryClient, session: makeSession({ snapshotId: "snap-1" }) },
   );
@@ -160,6 +163,17 @@ describe("the box", () => {
     for (const name of ready ? ["Ask AI", "Add to question", ...names] : names) {
       expect(button(name).textContent).toBe(name);
     }
+  });
+
+  // With AI it may take a line of its own; without, it wraps together with the buttons, as it did.
+  it.each([true, false])("says which account comments, with AI: %s", async (ready) => {
+    const [one] = makeAuth().identities ?? [];
+    const other = { ...one!, identityKey: "2", login: "octocat-work" };
+    show(ready, makeAuth({ identities: [one!, other] }));
+    await openBox();
+    const beside = button("Cancel").parentElement!;
+    expect(screen.getByText("as @octocat")).toBeTruthy();
+    expect(within(beside).queryByText("as @octocat") === null).toBe(ready);
   });
 
   it("does not ask in a commit's own tab, nor from a draft shown elsewhere", () => {
