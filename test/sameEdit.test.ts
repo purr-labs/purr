@@ -68,6 +68,8 @@ void test("an edit that does anything else is no swap of names", () => {
     ['print("%d")', 'print("%s")'],
     ['printf("%.*s", n, value)', 'printf("%.*d", n, value)'],
     ['"%-8ld"', '"%-8lu"'],
+    ['"total: %ldms"', '"total: %lldms"'],
+    ['"% le"', '"% lf"'],
     ['"%(name)s"', '"%(name)d"'],
     ['"{:d}"', '"{:x}"'],
     ["x = 'a'", "x = 'b'"],
@@ -75,6 +77,7 @@ void test("an edit that does anything else is no swap of names", () => {
     ["x = 'e\u0301'", "x = 'o\u0301'"],
     ['done ? "100% done" : ""', 'ready ? "100% done" : ""'],
     ['log(user, "\\nuser")', 'log(account, "\\nuser")'],
+    ['log(user, "\\naccount")', 'log(account, "\\naccount")'],
     ["a.next = &a;", "b.next = &a;"],
     ["a-b", "b-a"],
     ["price-tax", "price"],
@@ -156,6 +159,14 @@ void test("a name beside a hyphen or a percent sign may be part of a longer one"
   assert.deepEqual(swapped(".user-card {", ".account-card {"), { user: "account" });
 });
 
+void test("a name that is part of a value is listed to look at", () => {
+  const swaps = swapsOf(edit("user()", "account()"))!;
+  const kind = (old: string, now: string) => compareEdit(edit(old, now), swaps);
+  assert.equal(kind('print("id\\nuser")', 'print("id\\naccount")'), "near");
+  assert.equal(kind("use app\\models\\user;", "use app\\models\\account;"), "near");
+  assert.equal(kind('user("100% done")', 'account("100% done")'), "same");
+});
+
 void test("a name in quotes may be a value, so it is another one than outside of them", () => {
   const swaps = (old: string, now: string) => swapsOf(edit(old, now))!;
   const code = swaps("user()", "client()");
@@ -168,9 +179,9 @@ void test("a name in quotes may be a value, so it is another one than outside of
   assert.equal(compareEdit(edit("x = 'user'", "x = 'client'"), both), "same");
   assert.equal(compareEdit(edit("user()", "client()"), both), "same");
   const names = swaps("n()", "r()");
-  assert.equal(compareEdit(edit('x("\\n")', 'x("\\r")'), names), null);
+  assert.equal(compareEdit(edit('x("\\n")', 'x("\\r")'), names), "near");
   const hex = swaps("k('CAFE')", "k('FACE')");
-  assert.equal(compareEdit(edit('k("\\u{CAFE}")', 'k("\\u{FACE}")'), hex), null);
+  assert.equal(compareEdit(edit('k("\\u{CAFE}")', 'k("\\u{FACE}")'), hex), "near");
 });
 
 void test("the names of several edits are taken together, without those that are not clear", () => {

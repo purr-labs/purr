@@ -76,8 +76,8 @@ const NAME = /[\p{ID_Start}_$][\p{ID_Continue}$\u200c\u200d]*/uy;
 const NUMBER = /\p{N}[\p{ID_Continue}$\u200c\u200d]*/uy;
 /** `\n`, `\u{41}` and `&lt;` are values, each a whole. */
 const ESCAPE = /\\(?:\p{ID_Continue}+(?:\{[^{}]*\})?|.)|&(?:#\w+|lt|gt|amp|quot|apos|nbsp);/uy;
-/** `%d`, `%-8.*lf`, `%(name)s`, in quotes: outside of them it is a remainder. */
-const FORMAT = /%(?:\([^()]*\))?[-+#*.$\d]*(?:hh?|ll?|[Lqjzt])?[A-Za-z](?!\p{ID_Continue})/uy;
+/** `%d`, `%-8.*lf`, `%(name)s`, in quotes, with the letters after it: which are its own is not clear. */
+const FORMAT = /%(?:\([^()]*\))?[-+ #*.$\d]*\p{ID_Continue}+/uy;
 /** An escape, an entity or a format, as `wordsOf` cuts them. */
 const isValue = (word: string): boolean => word.length > 1 && /^[\\&%]/.test(word);
 const QUOTES = "\"'`";
@@ -242,13 +242,10 @@ const hasOnly = (
   swaps: ReadonlyMap<string, string>,
 ): boolean => {
   const there = new Set(old.flat());
-  const before = new Set([...there].map(bare));
   const swapped = swapList(new Map([...swaps].filter(([from]) => there.has(from))));
-  const after = new Set(now.flat().map(bare));
-  const values = [...after].filter(isValue);
-  if (swapped.some(({ to }) => before.has(to))) return false;
-  // In a value too, whose end may be the name: `\nuser`.
-  const isLeft = (name: string) => after.has(name) || values.some((value) => value.includes(name));
+  const isThere = namesIn(old);
+  const isLeft = namesIn(now);
+  if (swapped.some(({ to }) => isThere(to))) return false;
   if (swapList(swaps).some(({ from }) => isLeft(from))) return false;
   if (new Set(swapped.map(({ to }) => to)).size < swapped.length) return false;
   return old.every((words, line) => {
@@ -293,13 +290,17 @@ export const compareEdit = (
   }
   const lines = [...edit.removed, ...edit.added];
   if (lines.some((line) => line.length > MAX_LINE_CHARS)) return null;
-  const old = namesIn(edit.removed);
-  const now = namesIn(edit.added);
-  return swapList(swaps).some(({ from, to }) => old.has(from) && now.has(to)) ? "near" : null;
+  const wasThere = namesIn(edit.removed.map(wordsOf));
+  const isThere = namesIn(edit.added.map(wordsOf));
+  return swapList(swaps).some(({ from, to }) => wasThere(from) && isThere(to)) ? "near" : null;
 };
 
-const namesIn = (lines: readonly string[]): ReadonlySet<string> =>
-  new Set(lines.flatMap(wordsOf).map(bare));
+/** Whether a name is in `lines`, or may be: in a value too, as in `\nuser` and `App\User`. */
+const namesIn = (lines: readonly (readonly string[])[]): ((name: string) => boolean) => {
+  const words = new Set(lines.flat().map(bare));
+  const values = [...words].filter(isValue);
+  return (name) => words.has(name) || values.some((value) => value.includes(name));
+};
 
 /** The swaps as a reader is told of them: one that is in quotes and outside of them once. */
 export const swapList = (swaps: ReadonlyMap<string, string>): NameSwap[] => {
