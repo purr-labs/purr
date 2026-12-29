@@ -8,6 +8,7 @@ import { LucideProvider } from "lucide-react";
 import "./styles/panda.css";
 
 import { KrakenSplash } from "./components/KrakenLoader.tsx";
+import { takePageSecret } from "./lib/pageSecret.ts";
 import { installUiStateFlush, loadUiState, setUiStateErrorReporter } from "./lib/uiState.ts";
 import { queryClient } from "./queryClient.ts";
 
@@ -32,6 +33,10 @@ if (!container) throw new Error("missing element #root");
  * splash until its route settles, picking up the loop where this one is.
  */
 const start = async (): Promise<void> => {
+  // Before anything reads the address, and ahead of every other listener: a link followed in a
+  // tab that is already open changes only its hash.
+  takePageSecret();
+  window.addEventListener("hashchange", takePageSecret);
   const root = createRoot(container);
   if (window.location.hash === "#__ui-gallery") {
     const [{ UiGallery }, { initTheme }, { initColorVision }, { initIntralineStyle }] =

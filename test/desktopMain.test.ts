@@ -143,8 +143,12 @@ void test(
     const childClosed = new Promise<void>((resolve) => {
       child.on("close", () => resolve());
     });
+    const logged: string[] = [];
     createInterface({ input: child.stdout }).on("line", (line) => {
-      if (!line.startsWith(DESKTOP_MESSAGE_PREFIX)) return;
+      if (!line.startsWith(DESKTOP_MESSAGE_PREFIX)) {
+        logged.push(line);
+        return;
+      }
       messages.push(JSON.parse(line.slice(DESKTOP_MESSAGE_PREFIX.length)));
     });
 
@@ -160,6 +164,10 @@ void test(
 
     assert.equal(messages.length, 1);
     const ready = messages[0];
+    const secret = String(Reflect.get(Object(ready), "page"));
+    assert.match(secret, /^[\w-]{43}$/);
+    assert.ok(logged.length > 0);
+    assert.ok(!logged.join("\n").includes(secret), "the shell logs every other line");
     assert.ok(typeof ready === "object" && ready !== null);
     assert.equal(Reflect.get(ready, "kind"), "ready");
     const port: unknown = Reflect.get(ready, "port");

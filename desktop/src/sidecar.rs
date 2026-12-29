@@ -90,8 +90,9 @@ impl ThemePref {
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum ServerMessage {
-    /// Listening on `127.0.0.1:<port>`.
-    Ready { port: u16 },
+    /// Listening on `127.0.0.1:<port>`. `page` is the secret its page is opened
+    /// with (`src/pageSecret.ts`): never logged.
+    Ready { port: u16, page: String },
     /// Could not start; `message` is the dialog text. The server exits 1 next.
     Fatal { message: String },
     /// The user's theme choice (`light`, `dark`, or `system`), sent on start
@@ -374,12 +375,15 @@ fn watch(app: &AppHandle, stdout: ChildStdout, stderr: &thread::JoinHandle<()>) 
     for line in lossy_lines(stdout) {
         match classify_stdout_line(&line) {
             StdoutLine::Log(text) => log::info!(target: "server", "{text}"),
-            StdoutLine::Message(ServerMessage::Ready { port }) => {
+            StdoutLine::Message(ServerMessage::Ready { port, page }) => {
+                crate::redact::register(&page);
                 log::info!("server ready on port {port}");
                 app.state::<Server>().port.store(port, Ordering::SeqCst);
                 crate::allow_window_drag_for_port(app, port);
                 crate::update::on_server_ready(app);
-                let url = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("valid URL");
+                let mut url = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("valid URL");
+                // `PAGE_SECRET_PARAM` in `packages/api-types`. The page takes it out at once.
+                url.set_fragment(Some(&format!("purr-page={page}")));
                 if let Some(window) = app.get_webview_window("main") {
                     if let Err(err) = window.navigate(url) {
                         log::error!("window could not open the server: {err}");
@@ -404,7 +408,8 @@ fn watch(app: &AppHandle, stdout: ChildStdout, stderr: &thread::JoinHandle<()>) 
                 return fail(app, "purr could not start", &message);
             }
             StdoutLine::Unreadable { error, json } => {
-                log::warn!("unreadable server message ({error}): {json}");
+                // Not the message itself: it may be a `ready` with the page's secret in it.
+                log::warn!("unreadable server message ({error}), {} bytes", json.len());
             }
         }
     }
@@ -678,8 +683,13 @@ mod tests {
     #[test]
     fn a_prefixed_line_is_a_message() {
         assert_eq!(
-            classify_stdout_line("purr-desktop {\"kind\":\"ready\",\"port\":4321}"),
-            StdoutLine::Message(ServerMessage::Ready { port: 4321 })
+            classify_stdout_line(
+                "purr-desktop {\"kind\":\"ready\",\"port\":4321,\"page\":\"s3cret\"}"
+            ),
+            StdoutLine::Message(ServerMessage::Ready {
+                port: 4321,
+                page: "s3cret".into()
+            })
         );
         assert_eq!(
             classify_stdout_line(
@@ -722,7 +732,12 @@ mod tests {
 
     #[test]
     fn a_prefixed_line_that_is_not_a_message_is_unreadable() {
-        for json in ["{\"kind\":\"other\"}", "not json", "{\"kind\":\"ready\"}"] {
+        for json in [
+            "{\"kind\":\"other\"}",
+            "not json",
+            "{\"kind\":\"ready\"}",
+            "{\"kind\":\"ready\",\"port\":4321}",
+        ] {
             let line = format!("{MESSAGE_PREFIX}{json}");
             assert!(
                 matches!(
