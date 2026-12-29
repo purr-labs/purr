@@ -1673,7 +1673,7 @@ const withSlowTool = (go: Promise<void>, begun: () => void): Feature =>
     id: "line",
     subject: z.unknown(),
     begin: () => ({ instructions: "", prompt: "?" }),
-    tools: [slowTool(go, begun)],
+    tools: () => [slowTool(go, begun)],
     unwatched: "runs-on",
   });
 

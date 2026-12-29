@@ -60,7 +60,7 @@ import type {
   SavedTurn,
 } from "./saved.ts";
 import type { RepoSides } from "./tools/repo.ts";
-import { answered, refused, type Tool, type ToolAnswer } from "./tools/tool.ts";
+import { answered, refused, type ResultRecord, type Tool, type ToolAnswer } from "./tools/tool.ts";
 import { traceOf } from "./trace.ts";
 
 /** For `JSON.stringify`: an object's fields by name. */
@@ -259,6 +259,10 @@ const REVISION_GONE = new AiRefusedError("ai-version-gone").message;
 
 /** Failures of what was chosen to answer: it will not come back for this conversation. */
 const LASTING_FAILURES: readonly string[] = ["no-model", "no-effort"];
+
+/** All that was saved in `turns`, in order. */
+export const resultsIn = (turns: readonly { records: readonly AiTurnRecord[] }[]): ResultRecord[] =>
+  turns.flatMap(({ records }) => records.filter((record) => record.kind === "result"));
 
 /** The question the last answer in `turns` is to; an answer that went on has none of its own. */
 const lastAsked = (turns: readonly Pick<Turn, "question">[]): string | null =>
@@ -1062,11 +1066,15 @@ export const createAiConversations = (options: {
     conversation: ConversationState,
     { tool, result }: { tool: Tool; result: ResultType | null },
   ): Tool => {
-    const keep = (turn: Turn, { type, version }: ResultType, data: unknown): ToolAnswer => {
+    const keep = (
+      turn: Turn,
+      { type, version }: ResultType,
+      { data, text }: ToolAnswer,
+    ): ToolAnswer => {
       conversation.results += 1;
       const id = `${type}-${String(conversation.results)}`;
       const isKept = emit(conversation, turn, { kind: "result", id, type, version, data });
-      return isKept ? { ...answered(savedAs(id)), data } : OVER;
+      return isKept ? { ...answered(`${savedAs(id)} ${text}`.trim()), data } : OVER;
     };
     return {
       ...tool,
@@ -1103,13 +1111,15 @@ export const createAiConversations = (options: {
           // of its signal.
           if (!standing(conversation) || turn.state !== "running") return OVER;
           signal.throwIfAborted();
+          // Nothing is awaited from here until it is saved.
+          answer = answer.settle?.(resultsIn(conversation.turns)) ?? answer;
         } catch (error) {
           report("failed");
           // Ended here, not left to the provider: it may hand every error to the model.
           if (!signal.aborted) fail(conversation, turn, error);
           throw error;
         }
-        if (result && !answer.refused) return keep(turn, result, answer.data);
+        if (result && !answer.refused) return keep(turn, result, answer);
         report(answer.refused ? "failed" : "done");
         // Its own end may be what took the turn past its limit.
         return turn.stopping.signal.aborted ? OVER : answer;
@@ -1275,8 +1285,7 @@ export const createAiConversations = (options: {
       running: null,
       ran: Promise.resolve(),
       abandon: () => {},
-      results: turns.flatMap(({ records }) => records).filter(({ kind }) => kind === "result")
-        .length,
+      results: resultsIn(turns).length,
       changed: false,
       gone: false,
     };
@@ -1318,7 +1327,10 @@ export const createAiConversations = (options: {
           }
           const question = "goOn" in request ? null : "moreOn" in request ? more : request.text;
           const followUp = async (): Promise<FollowUp> => {
-            if (question === null) return { prompt: goOnWith(turns), subject: null };
+            if (question === null) {
+              const goOn = feature.goOn?.({ repo, saved: resultsIn(turns), signal });
+              return { prompt: (await goOn) ?? goOnWith(turns), subject: null };
+            }
             const brought = "text" in request ? request.more : undefined;
             if (brought === undefined) return { prompt: question, subject: null };
             const find = (places: readonly AiAskedPlace[], enough = signal) =>

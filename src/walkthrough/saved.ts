@@ -2,15 +2,9 @@
 // the order the model gave them. All lines are of the conversation's versions, never numbers of
 // pieces or hunks, which are of one way to cut the diff. A record that is none of these, or of a
 // later version, is left out: its lines are unplaced then, and nothing else is lost.
-import type {
-  AiTurnRecord,
-  LineRange,
-  NameSwap,
-  WalkDrawing,
-  WalkPicture,
-  WalkPlace,
-} from "@purr/api-types";
+import type { LineRange, NameSwap, WalkDrawing, WalkPicture, WalkPlace } from "@purr/api-types";
 import { z } from "zod";
+import type { ResultRecord } from "../ai/tools/tool.ts";
 import type { Claim } from "./claims.ts";
 import type { PartSaid } from "./layout.ts";
 
@@ -141,8 +135,6 @@ export interface SavedWalk {
   claims: Claim[];
   parts: PartSaid[];
 }
-
-type ResultRecord = Extract<AiTurnRecord, { kind: "result" }>;
 
 /**
  * What `results` say, those of a whole conversation in their order. A stop or picture is named

@@ -231,10 +231,11 @@ a draft by hand.
 
 A feature is one definition in `src/ai/features/` (what it is asked about, the
 instructions, the tools and result types it has, its limits, which questions it
-answers in short and how a reader gets more), listed in `src/launch.ts`, and its own UI. The rest knows no feature: `providers/` and
+answers in short and how a reader gets more, what it asks when a limit stopped it), listed in `src/launch.ts`, and its own UI. The rest knows no feature: `providers/` and
 `agents/` run one turn, `tools/` reads the repository at the conversation's
 revisions, and `conversations.ts` owns turns, limits, Stop and what followers
-get. `saved.ts` keeps conversations on disk, and `openChanges.ts` tells which
+get. A result that has to fit those saved before it is checked in the step that
+saves it (`ToolAnswer.settle`), since a model can call its tools side by side. `saved.ts` keeps conversations on disk, and `openChanges.ts` tells which
 pull requests are open here, which decides when the saved ones go.
 `about.ts` is what people said of a change, and the stack it is in, read through
 the server each time a model asks (`tools/about.ts`); `overview.ts` is what

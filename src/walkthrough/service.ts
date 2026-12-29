@@ -6,6 +6,7 @@ import type {
   WalkthroughPayload,
   WhitespaceMode,
 } from "@purr/api-types";
+import { resultsIn } from "../ai/conversations.ts";
 import {
   createPartitionedCache,
   createWeakOwnerMemo,
@@ -81,9 +82,7 @@ export const walkthroughFor = async (
 ): Promise<WalkthroughPayload> => {
   const revs = { left: scope.left, right: scope.right };
   if (conversation === null) return { revs, walkthrough: null };
-  const results = conversation.turns
-    .flatMap(({ records }) => records)
-    .filter((record) => record.kind === "result");
+  const results = resultsIn(conversation.turns);
   const outstanding =
     scope.scope.kind === "head" ? (await changedSinceReview(session)).entries : NOTHING_OPEN;
   const { rest: restCache, walks } = cachesOf(sessionScopeOf(session));

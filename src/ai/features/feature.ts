@@ -11,7 +11,14 @@ import { placeProblem, type CodePlace } from "../places.ts";
 import { aboutTools } from "../tools/about.ts";
 import { changeTools } from "../tools/change.ts";
 import { repoTools, type RepoSides } from "../tools/repo.ts";
-import { answered, defineTool, refused, type Tool } from "../tools/tool.ts";
+import {
+  answered,
+  defineTool,
+  refused,
+  type ResultRecord,
+  type Tool,
+  type ToolAnswer,
+} from "../tools/tool.ts";
 
 /** The change a conversation is about, as it stood when it started. */
 export interface FeatureContext {
@@ -83,6 +90,14 @@ export interface ResultType {
   tool(repo: RepoSides): Tool;
 }
 
+/** What a conversation that a limit stopped has, to go on from. */
+export interface GoOnContext {
+  repo: RepoSides;
+  /** All it saved, in order. */
+  saved: readonly ResultRecord[];
+  signal: AbortSignal;
+}
+
 /** How a reader gets more than a short answer. */
 export interface MoreOfShort {
   /** What is asked then, as if the reader had written it. */
@@ -95,13 +110,19 @@ export interface Feature {
   id: string;
   results: readonly ResultType[];
   /** Beside those every feature has (`toolsOf`). */
-  tools: readonly Tool[];
+  tools: (repo: RepoSides) => readonly Tool[];
   /** Below purr's own ceilings, where the feature needs less. */
   limits: Partial<ConversationLimits>;
   /** What becomes of a turn nobody follows. */
   unwatched: { stopAfterMs: number } | "runs-on";
   /** For a feature that answers some questions in short. */
   more?: MoreOfShort | undefined;
+  /**
+   * What the model is asked when the reader wants the rest of an answer that a limit stopped. It
+   * stands by itself: a model that starts again may be told only a part of what came before.
+   * Without it, the model is asked to finish what it wrote.
+   */
+  goOn?: ((context: GoOnContext) => Promise<string>) | undefined;
   /** Checks what a request says the conversation is about; a `BadRequest` when it is wrong. */
   read(subject: unknown): {
     subject: unknown;
@@ -130,17 +151,19 @@ export const defineFeature = <Subject>(definition: {
     question: string,
   ) => FollowUp<Subject> | Promise<FollowUp<Subject>>;
   results?: readonly ResultType[];
-  tools?: readonly Tool[];
+  tools?: Feature["tools"];
   limits?: Partial<ConversationLimits>;
   unwatched: Feature["unwatched"];
   more?: MoreOfShort | undefined;
+  goOn?: Feature["goOn"];
 }): Feature => ({
   id: definition.id,
   results: definition.results ?? [],
-  tools: definition.tools ?? [],
+  tools: definition.tools ?? (() => []),
   limits: definition.limits ?? {},
   unwatched: definition.unwatched,
   more: definition.more,
+  goOn: definition.goOn,
   read: (raw) => {
     const parsed = definition.subject.safeParse(raw);
     if (!parsed.success) throw new BadRequest(`subject: ${z.prettifyError(parsed.error)}`);
@@ -176,6 +199,15 @@ export const defineResult = <Data>(definition: {
   data: z.ZodType<Data>;
   /** The code places in the data, each checked to exist before it is saved. */
   places?: (data: Data) => readonly CodePlace[];
+  /**
+   * For data that has to fit what was saved before it: waits for all it needs, then gives the
+   * check (`ToolAnswer.settle`), which answers what is saved, or refuses.
+   */
+  settle?: (
+    data: Data,
+    repo: RepoSides,
+    signal: AbortSignal,
+  ) => Promise<(saved: readonly ResultRecord[]) => ToolAnswer>;
 }): ResultType => ({
   type: definition.type,
   version: definition.version,
@@ -190,7 +222,8 @@ export const defineResult = <Data>(definition: {
           const problem = await placeProblem(repo, place, signal);
           if (problem !== null) return refused(problem);
         }
-        return { ...answered(""), data };
+        const settle = await definition.settle?.(data, repo, signal);
+        return { ...answered(""), data, ...(settle ? { settle } : {}) };
       },
     }),
   }),
@@ -205,11 +238,14 @@ export const toolsOf = (
   repo: RepoSides,
   about: AboutChange,
 ): { tool: Tool; result: ResultType | null }[] => [
-  ...[...repoTools(repo), ...changeTools(repo), ...aboutTools(about, repo), ...feature.tools].map(
-    (tool) => ({
-      tool,
-      result: null,
-    }),
-  ),
+  ...[
+    ...repoTools(repo),
+    ...changeTools(repo),
+    ...aboutTools(about, repo),
+    ...feature.tools(repo),
+  ].map((tool) => ({
+    tool,
+    result: null,
+  })),
   ...feature.results.map((result) => ({ tool: result.tool(repo), result })),
 ];
