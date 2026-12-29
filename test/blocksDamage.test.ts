@@ -30,6 +30,10 @@ const PUNCTUATION: Damage[] = [
   ["colon", /:/g, cut],
 ];
 
+const ARROW: Damage = ["arrow", /=>/g, cut];
+
+const LESS_INDENTATION = "less indentation";
+
 const keywords = (words: string): Damage[] => [
   ["misspelt keyword", new RegExp(`\\b(?:${words})\\b`, "g"), misspell],
   ["missing keyword", new RegExp(`\\b(?:${words})\\b`, "g"), cut],
@@ -42,13 +46,14 @@ const FIXTURES: { file: string; language: string; damages: Damage[] }[] = [
   {
     file: "service.ts",
     language: "typescript",
-    damages: [...PUNCTUATION, ...keywords(SCRIPT_KEYWORDS)],
+    damages: [...PUNCTUATION, ARROW, ...keywords(SCRIPT_KEYWORDS)],
   },
   {
     file: "menu.tsx",
     language: "tsx",
     damages: [
       ...PUNCTUATION,
+      ARROW,
       ...keywords(SCRIPT_KEYWORDS),
       ["missing closing tag", /<\/\w*>/g, cut],
       ["missing opening tag", /<\w*>/g, cut],
@@ -64,7 +69,7 @@ const FIXTURES: { file: string; language: string; damages: Damage[] }[] = [
       ...keywords(
         "if|elif|else|for|while|in|try|except|finally|match|case|def|class|return|with|lambda",
       ),
-      ["less indentation", /^ {4,}(?=\S)/gm, (indent) => indent.slice(4)],
+      [LESS_INDENTATION, /^ {4,}(?=\S)/gm, (indent) => indent.slice(4)],
       ["more indentation", /^ {4,}(?=\S)/gm, (indent) => `${indent}    `],
     ],
   },
@@ -77,6 +82,9 @@ const FIXTURES: { file: string; language: string; damages: Damage[] }[] = [
     ],
   },
 ];
+
+const fixture = (file: string): string =>
+  readFileSync(join(process.cwd(), "test", "fixtures", "blocks", `${file}.txt`), "utf8");
 
 const parserFor = async (language: string): Promise<Parser> => {
   const grammar = grammarForLanguage(language)!;
@@ -104,10 +112,7 @@ const depthOf = (blocks: CodeBlock[]): number => {
 
 for (const { file, language, damages } of FIXTURES) {
   void test(`${file}: damage never shows a block that isn't there`, async () => {
-    const text = readFileSync(
-      join(process.cwd(), "test", "fixtures", "blocks", `${file}.txt`),
-      "utf8",
-    );
+    const text = fixture(file);
     const parser = await parserFor(language);
     const whole = parser.parse(text)!;
     assert.equal(whole.rootNode.hasError, false, "the fixture itself must parse");
@@ -143,7 +148,11 @@ for (const { file, language, damages } of FIXTURES) {
               ? block.start.column + token.length - put.length
               : block.start.column;
           const close = closes.get(nameOf(block, moved)) ?? closes.get(nameOf(block));
-          if (close === undefined || block.close > close) {
+          // A line moved out of a block does end it there, whatever error comes later.
+          const right =
+            block.close === close ||
+            (name === LESS_INDENTATION && close !== undefined && block.close < close);
+          if (!right) {
             wrong.push(
               `${file}:${line}: ${name} ${JSON.stringify(token)}: ${nameOf(block)}-${block.close}, not ${close}`,
             );
@@ -154,6 +163,87 @@ for (const { file, language, damages } of FIXTURES) {
     }
     assert.deepEqual(wrong, []);
     assert.ok(keptInDamaged > 0, "blocks away from the damage are kept");
+    parser.delete();
+  });
+}
+
+const OURS = "<<<<<<< HEAD";
+const BETWEEN = "=======";
+const THEIRS = ">>>>>>> other";
+
+/** One side of a conflict: its blocks, and the line each line of the conflicted text has in it. */
+interface Side {
+  closes: Map<string, number>;
+  lineOf: (line: number) => number | null;
+}
+
+/** What `lines` from `at` become in the other branch. */
+const CONFLICTS: [name: string, length: number, theirs: (lines: string[]) => string[]][] = [
+  ["a line that is there twice in the other branch", 1, (lines) => [...lines, ...lines]],
+  ["lines that are not in the other branch", 3, () => []],
+  ["the same lines in both", 5, (lines) => lines],
+];
+
+for (const { file, language } of FIXTURES) {
+  void test(`${file}: conflict markers never show a block that isn't there`, async () => {
+    const lines = fixture(file).trimEnd().split("\n");
+    const parser = await parserFor(language);
+
+    const sideOf = async (text: string[], lineOf: Side["lineOf"]): Promise<Side | null> => {
+      const tree = parser.parse(`${text.join("\n")}\n`)!;
+      const { hasError } = tree.rootNode;
+      tree.delete();
+      if (hasError) return null;
+      const blocks = (await engine.extractBlocks(`${text.join("\n")}\n`, language))!;
+      return { closes: new Map(blocks.map((block) => [nameOf(block), block.close])), lineOf };
+    };
+
+    const wrong: string[] = [];
+    let conflicts = 0;
+    for (const [name, length, theirsOf] of CONFLICTS) {
+      for (let i = 0; i < PLACES; i++) {
+        const at = Math.floor((i * (lines.length - length)) / PLACES);
+        const before = lines.slice(0, at);
+        const ours = lines.slice(at, at + length);
+        const theirs = theirsOf(ours);
+        const after = lines.slice(at + length);
+        const text = [...before, OURS, ...ours, BETWEEN, ...theirs, THEIRS, ...after];
+        const ourStart = at + 1;
+        const theirStart = ourStart + ours.length + 1;
+        const afterStart = theirStart + theirs.length + 1;
+
+        const sides = [
+          await sideOf([...before, ...ours, ...after], (line) => {
+            if (line <= at) return line;
+            if (line > ourStart && line < theirStart) return line - 1;
+            return line > afterStart ? line - 3 - theirs.length : null;
+          }),
+          await sideOf([...before, ...theirs, ...after], (line) => {
+            if (line <= at) return line;
+            if (line > theirStart && line < afterStart) return line - 2 - ours.length;
+            return line > afterStart ? line - 3 - ours.length : null;
+          }),
+        ].filter((side) => side !== null);
+
+        const blocks = await engine.extractBlocks(`${text.join("\n")}\n`, language);
+        conflicts++;
+        for (const block of blocks ?? []) {
+          // The sides that have both ends of the block.
+          const having = sides.filter(
+            ({ lineOf }) => lineOf(block.start.line) !== null && lineOf(block.close) !== null,
+          );
+          const right = having.every(({ closes, lineOf }) => {
+            const start = { ...block.start, line: lineOf(block.start.line)! };
+            return closes.get(nameOf({ ...block, start })) === lineOf(block.close);
+          });
+          if (having.length === 0 || !right) {
+            wrong.push(`${file}:${at + 1}: ${name}: ${nameOf(block)}-${block.close}`);
+          }
+        }
+      }
+    }
+    assert.ok(conflicts > 0);
+    assert.deepEqual(wrong, []);
     parser.delete();
   });
 }

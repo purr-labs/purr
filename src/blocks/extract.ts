@@ -9,7 +9,7 @@ export const BLOCKS_VERSION = "v1";
 
 /** SHA-256 of the files under `src/blocks/`, less this declaration. */
 export const BLOCKS_SOURCE_HASH =
-  "8e7854b35da87f34f93925a463ba852f9d8daf4660fe32f984ab28425c386756";
+  "47ab1a292b86581c8088ad2cbda724bcf5d79adb65dce30e9a74c9fce7c96b1a";
 
 /** A file past either limit has no blocks at all, rather than some of them. */
 export const MAX_BLOCKS = 20_000;
@@ -310,7 +310,9 @@ export const extractBlocks = (
     // An error before the block on its first line may be part of how it opens.
     const from = Math.min(candidate.node.startIndex, block.from - block.block.start.column);
     const to = Math.max(candidate.node.endIndex, block.to);
-    if (!isDamaged(damage, from, to)) found.push(block);
+    // The braces of a `case` don't end it: more statements can follow them.
+    const open = block.block.marks === undefined || candidate.kind === "case";
+    if (!isDamaged(damage, from, to, open)) found.push(block);
   }
   if (found.length > MAX_BLOCKS) return null;
   found.sort((a, b) => a.from - b.from || b.to - a.to);

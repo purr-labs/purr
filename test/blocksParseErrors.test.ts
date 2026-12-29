@@ -130,6 +130,75 @@ void test("python: a missing condition drops its branch", async () => {
 
 void test("a file that is one error has no blocks", async () => {
   assert.equal(await outline("python", "def g():\n    go()\nelse:\na b\nelse:\n"), "");
+  const unclosed = "?\n  # + 1\nswitch (x) {\n  case 2:\n  # + 1\n  x + 1\n  x + 1\n";
+  assert.equal(await outline("typescript", unclosed), null);
+});
+
+void test("a block that only an error ends is dropped", async () => {
+  const conflict = `def f():
+    if a:
+        one()
+<<<<<<< HEAD
+        two()
+=======
+        three()
+>>>>>>> x
+        five()
+    done()
+def g():
+    go()
+`;
+  assert.equal(await outline("python", conflict), "function 11-12");
+  // Comments between the two change nothing.
+  const commented = conflict.replace("<<<<<<<", "        # why\n# not\n<<<<<<<");
+  assert.equal(await outline("python", commented), "function 13-14");
+  const inClass = `class A:
+    def f(self):
+        go()
+<<<<<<< HEAD
+    x = 1
+=======
+    x = 2
+>>>>>>> x
+    y = 3
+class B:
+    z = 1
+`;
+  assert.equal(await outline("python", inClass), "class 10-11");
+
+  const goCase = (keyword: string, first: string, half: string): string =>
+    `package p\nfunc f() {\n\t${keyword} {\n\tcase ${first}:\n\t\ta()\n\t\t${half}\n\tcase <-d:\n\t\te()\n\t}\n}\n`;
+  assert.equal(await outline("go", goCase("switch x", "1", "if")), "case 7-8");
+  assert.equal(await outline("go", goCase("select", "<-c", "var")), "case 7-8");
+
+  const scriptCase = (body: string): string =>
+    `switch (x) {\n  case 1:${body}\n    if\n  case 2:\n    b();\n}\n`;
+  assert.equal(await outline("typescript", scriptCase("\n    a();")), "case 5-6");
+  // The braces of a case can have more after them.
+  assert.equal(await outline("typescript", scriptCase(" {\n    a();\n  }")), "case 6-7");
+});
+
+void test("a block with a closing token is kept when an error comes next", async () => {
+  const code = "if (a) {\n  go();\n}\n@@\nif (b) {\n  go();\n}\n";
+  assert.equal((await outline("typescript", code))?.split("\n")[0], "if 1-3");
+});
+
+void test("an if inside a function that lost its arrow is not a method", async () => {
+  const code = `items.push((x) {
+  if (x) {
+    go();
+  }
+});
+class A {
+  while() {
+    go();
+  }
+  then() {
+    go();
+  }
+}
+`;
+  assert.equal(await outline("typescript", code), "class 6-13\n  method 10-12");
 });
 
 void test("an error in a decorator drops the class", async () => {
@@ -205,23 +274,31 @@ void test("an else does not name a branch that was dropped", async () => {
 });
 
 void test("an else does not name the branch before an error", async () => {
-  // Branches that stay clear of the error between them, so both are kept.
-  for (const [language, code] of [
-    ["python", "if a:\n    go()\nelif b:\n    stop()\n$$\nelse:\n    wait()\n"],
-    ["python", "if a:\n    go()\nelif b:\n    stop()\n# why\n?\n# not\nelif c:\n    wait()\n"],
-  ] as const) {
-    const blocks = await engine.extractBlocks(code, language);
-    assert.deepEqual(
-      blocks?.map(({ kind, elseOf }) => [kind, elseOf]),
-      [
-        ["else", undefined],
-        ["else", undefined],
-      ],
-      code,
-    );
-    const readable = await engine.extractBlocks(code.replace(/^(?:\$\$|\?)\n/m, ""), language);
-    assert.equal(readable?.at(-1)?.elseOf, readable!.length - 2);
-  }
+  // A comment over two lines leaves both branches clear of the error between them.
+  const code = `package p
+func f() {
+	if a {
+		run()
+	} else if b {
+		stop()
+	} # /*
+	*/ else {
+		wait()
+	}
+}
+`;
+  const elseOf = async (text: string): Promise<unknown> =>
+    (await engine.extractBlocks(text, "go"))?.map((block) => [block.kind, block.elseOf]);
+  assert.deepEqual(await elseOf(code), [
+    ["else", undefined],
+    ["else", undefined],
+  ]);
+  assert.deepEqual(await elseOf(code.replace("#", "")), [
+    ["function", undefined],
+    ["if", undefined],
+    ["else", 1],
+    ["else", 2],
+  ]);
 });
 
 void test("exempt: the type import(…).Name before a bracket", async () => {
@@ -330,11 +407,15 @@ void test("thousands of errors among thousands of blocks", async () => {
 void test("a block is compared with the errors near it, not with each one", () => {
   const count = 200_000;
   // Comparing every pair would take minutes.
-  const ranges = Array.from({ length: count }, (_, i) => ({ start: i * 10, end: i * 10 + 2 }));
+  const ranges = Array.from({ length: count }, (_, i) => ({
+    after: i * 10,
+    start: i * 10,
+    end: i * 10 + 2,
+  }));
   let touched = 0;
   for (let i = 0; i < count; i++) {
-    if (isDamaged({ rejected: false, ranges }, i * 10 + 3, i * 10 + 9)) touched++;
-    if (isDamaged({ rejected: false, ranges }, i * 10 + 2, i * 10 + 9)) touched++;
+    if (isDamaged({ rejected: false, ranges }, i * 10 + 3, i * 10 + 9, false)) touched++;
+    if (isDamaged({ rejected: false, ranges }, i * 10 + 2, i * 10 + 9, false)) touched++;
   }
   assert.equal(touched, count);
 });

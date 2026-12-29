@@ -11,7 +11,9 @@
 (generator_function name: (_) @name body: (_) @body) @block.function
 (function_declaration name: (_) @name body: (_) @body) @block.function
 (generator_function_declaration name: (_) @name body: (_) @body) @block.function
-(method_definition name: (_) @name body: (_) @body) @block.method
+; `if (a) { … }` reads as a method where an error turned the braces around it into an object.
+((method_definition name: (_) @name body: (_) @body) @block.method
+  (#not-any-of? @name "if" "while" "switch" "with"))
 
 ; A function bound to a name starts at the name, or at `const` for the first one declared.
 (variable_declarator

@@ -77,6 +77,7 @@ const importType: Exemption = (error, parent, index) => {
 const ampersandInText: Exemption = (error, parent, index) =>
   parent.children[index - 1]?.type === "jsx_text" &&
   parent.type === "jsx_element" &&
+  error.childCount > 0 &&
   error.children.every((c, i) => c.type === (i === 0 ? "&" : "identifier"));
 
 /** Only these errors are left out of the reckoning; any other counts. */
