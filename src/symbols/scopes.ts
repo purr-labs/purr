@@ -6,7 +6,7 @@ import {
   nodeEndLine,
   unwrapSyntaxExpression,
 } from "./identifiers.ts";
-import { identifierAt } from "@purr/symbols";
+import { identifiersIn } from "@purr/symbols";
 import type { OutlineQueryMatch, OutlineSyntaxNode } from "./extract.ts";
 import {
   grammarForLanguage,
@@ -3227,15 +3227,12 @@ export const referencesIn = (
   for (let line = from; line <= lines.length; line++) {
     const lineText = lines[line - 1]!;
     if (lineText.length > MAX_HIGHLIGHT_LINE) continue;
-    for (let column = 0; column < lineText.length; column++) {
-      const ident = identifierAt(lineText, column);
-      if (!ident) continue;
+    for (const ident of identifiersIn(lineText)) {
       if (left-- === 0) return references;
       const resolved = resolveAt(scopeTree, { line, column: ident.start }, options);
       if (resolved.binding.kind !== "unresolved") {
         references.push({ line, column: ident.start, resolved });
       }
-      column = ident.end;
     }
   }
   return references;

@@ -14,7 +14,7 @@ import {
 } from "@purr/api-types";
 import { languageFor } from "@purr/highlight";
 import { matchSpans, parseSearchQuery } from "@purr/search-query";
-import { findUsesQuery, identifierAt } from "@purr/symbols";
+import { findUsesQuery, identifierAt, identifiersIn } from "@purr/symbols";
 import {
   MAX_DEFINITION_CANDIDATES,
   MAX_DEFINITION_FILES,
@@ -122,6 +122,32 @@ const makeOutline = (
     ...(exports !== undefined ? { exports } : {}),
   };
 };
+
+void test("identifiersIn finds what identifierAt does at every column", () => {
+  for (const line of [
+    "  const x1 = obj.#secret + 12px * $el_1 / 0x1f;",
+    "@Input() a@b; @@count = @name.empty? || save!",
+    "𝒳y = naïve(3_000, 7);",
+    "",
+    "42",
+  ]) {
+    const byColumn = new Map(
+      Array.from(line, (_, i) => identifierAt(line, i)).flatMap((ident) =>
+        ident ? [[ident.start, ident] as const] : [],
+      ),
+    );
+    assert.deepEqual([...identifiersIn(line)], [...byColumn.values()], line);
+  }
+});
+
+void test("identifiersIn reads a long number once", (t) => {
+  const line = `${"7".repeat(1900)};`;
+  const reads = t.mock.method(RegExp.prototype, "test");
+  assert.deepEqual([...identifiersIn(line)], []);
+  const count = reads.mock.callCount();
+  reads.mock.restore();
+  assert.ok(count < line.length * 4, `${count} characters tested`);
+});
 
 void test("identifierAt extracts identifiers at UTF-16 column and rejects punctuation or numeric literals", () => {
   const line = "  await this.clock.sleep(backoffDelay(attempt, 10_000, $el_1));";

@@ -1142,6 +1142,17 @@ const isRubySuffixAt = (lineText: string, suffixIndex: number): boolean => {
   return true;
 };
 
+/** Where the identifier characters from `from` on stop: `from` itself when it is none. */
+const identifierCharsEnd = (lineText: string, from: number): number => {
+  let end = from;
+  while (end < lineText.length) {
+    const next = codePointAt(lineText, end);
+    if (!next || !IDENTIFIER_CHAR_RE.test(next.cp)) break;
+    end += next.step;
+  }
+  return end;
+};
+
 /**
  * Identifies the identifier token covering `column` (0-based UTF-16 code unit
  * index) in `lineText` for client-side UI hit-testing (§3.9): supports JS/TS
@@ -1178,13 +1189,7 @@ export const identifierAt = (lineText: string, column: number): IdentifierSpan |
     start -= prev.step;
   }
 
-  let end = pos + at.step;
-  while (end < lineText.length) {
-    const next = codePointAt(lineText, end);
-    if (!next || !IDENTIFIER_CHAR_RE.test(next.cp)) break;
-    end += next.step;
-  }
-
+  let end = identifierCharsEnd(lineText, pos);
   const rawName = lineText.slice(start, end);
   if (rawName.length === 0 || DIGIT_START_RE.test(rawName)) return null;
   if (start > 0 && isPrivateHashAt(lineText, start - 1)) {
@@ -1200,6 +1205,17 @@ export const identifierAt = (lineText: string, column: number): IdentifierSpan |
   }
   const name = lineText.slice(start, end);
   return { name, start, end };
+};
+
+/** Every token `identifierAt` finds in `lineText`, in order, reading the line once. */
+export const identifiersIn = function* (lineText: string): Generator<IdentifierSpan> {
+  let column = 0;
+  while (column < lineText.length) {
+    const ident = identifierAt(lineText, column);
+    if (ident) yield ident;
+    // A number is passed whole: asked at each digit, it would be read as many times.
+    column = Math.max(ident?.end ?? identifierCharsEnd(lineText, column), column + 1);
+  }
 };
 
 /** Escapes `text` for inclusion inside a `/regex/` literal. */

@@ -34,7 +34,7 @@ export const holdAnswer = <TData, TKey extends QueryKey>(
 /**
  * Fetches `def` if its answer is missing or stale, held as above until it
  * settles or `signal` aborts. Resolves then, whatever came of it: the cache
- * has the answer or the error.
+ * has the answer or the error. A fetch that waits for the network is waited for.
  */
 export const fetchHeld = <TData, TKey extends QueryKey>(
   client: QueryClient,
@@ -47,14 +47,17 @@ export const fetchHeld = <TData, TKey extends QueryKey>(
       return;
     }
     const observer = new QueryObserver<TData, DefaultError, TData, TData, TKey>(client, def);
+    let release: (() => void) | undefined;
     const settle = (): void => {
-      release();
+      release?.();
       signal.removeEventListener("abort", settle);
       resolve();
     };
-    const release = observer.subscribe(({ fetchStatus }) => {
-      if (fetchStatus !== "fetching") settle();
-    });
+    // Told of its own start while it subscribes, before there is a release.
+    const settleIfIdle = (): void => {
+      if (release && observer.getCurrentResult().fetchStatus === "idle") settle();
+    };
+    release = observer.subscribe(settleIfIdle);
     signal.addEventListener("abort", settle);
-    if (observer.getCurrentResult().fetchStatus !== "fetching") settle();
+    settleIfIdle();
   });
