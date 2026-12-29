@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup as unmountAll,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { useRef, type ReactNode } from "react";
 import type { DefinitionPayload, DiffResponse, HighlightPayload } from "@purr/api-types";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
@@ -2028,7 +2035,8 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       fireEvent.click(screen.getByText("backoffDelay"), { metaKey: true });
       const peek = document.querySelector("[data-definition-peek]")!;
       expect(peek.textContent).toContain("src/b.ts:2");
-      expect(peek.querySelector("[data-snippet-line='2'] .hl-fn")).not.toBeNull();
+      // Only the highlighting is answered here, so the line's text is its.
+      expect(peek.querySelector("[data-snippet-line='2']")?.textContent).toContain("backoffDelay");
       await rest();
       expect(asked).toHaveLength(before);
     });
@@ -2063,6 +2071,53 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       fireEvent.keyUp(window, { key: "Meta", metaKey: false });
       await rest(0);
       expect(definitions()[0]!.signal?.aborted).toBe(true);
+    });
+
+    it("leaving a token drops the snippet it was fetching too", async () => {
+      answer = (url) =>
+        highlightUrl.test(url)
+          ? new Promise(() => {})
+          : Promise.resolve(jsonResponse(backoffCandidate("modified", "src/b.ts")));
+      fireEvent.mouseMove(screen.getByText("backoffDelay"), { metaKey: true });
+      await rest();
+      const snippet = asked.find((r) => highlightUrl.test(r.url));
+      expect(snippet?.signal?.aborted).toBe(false);
+      fireEvent.mouseMove(screen.getByText("backoffDelay"));
+      await rest(0);
+      expect(snippet?.signal?.aborted).toBe(true);
+    });
+
+    it("a token split over several elements asks once, and is dropped when the pointer leaves", async () => {
+      unmountAll();
+      renderSurface({
+        table: { "data-repo": "octo/lib", "data-commit": "c0ffee", "data-path": "src/a.ts" },
+        rows: [{ line: 4, side: "RIGHT", html: "<b>back</b><b>off</b>()" }],
+        panelId: "main",
+      });
+      answer = () => new Promise(() => {});
+      fireEvent.mouseMove(screen.getByText("back"), { metaKey: true });
+      await rest();
+      fireEvent.mouseMove(screen.getByText("back"), { metaKey: true });
+      await rest();
+      expect(columns()).toEqual(["0"]);
+      expect(definitions()[0]!.signal?.aborted).toBe(false);
+      fireEvent.mouseMove(screen.getByText("back"));
+      await rest(0);
+      expect(definitions()[0]!.signal?.aborted).toBe(true);
+    });
+
+    it("⇧ pressed and let go while ⌘ stays down fetches the token again", async () => {
+      const token = screen.getByText("backoffDelay");
+      answer = () => new Promise(() => {});
+      fireEvent.mouseMove(token, { metaKey: true });
+      await rest();
+      fireEvent.keyDown(document, { key: "Shift", metaKey: true, shiftKey: true });
+      await rest(0);
+      expect(definitions()[0]!.signal?.aborted).toBe(true);
+      fireEvent.keyUp(window, { key: "Shift", metaKey: true });
+      await rest(0);
+      expect(token.hasAttribute("data-def-hover")).toBe(true);
+      expect(columns()).toEqual(["0", "0"]);
     });
 
     it("pressing ⌘ over a token asks at once; ⌥⇧ (Trace flow) asks for no definition", async () => {

@@ -78,11 +78,11 @@ export const useCandidateFileLines = (
   };
 };
 
-/** Fetches the highlighting `useCandidateFileLines` will ask for. */
+/** Fetches the highlighting `useCandidateFileLines` will ask for, and holds it until released. */
 export const usePreloadCandidateFileLines = (): ((
   origin: CandidateOrigin,
   path: string,
-) => void) => {
+) => (() => void) | null) => {
   const scope = useUi((state) => state.scope);
   const session = useConsumerSession();
   const repoPathOf = useCandidateRepoPath();
@@ -90,7 +90,10 @@ export const usePreloadCandidateFileLines = (): ((
   return useCallback(
     (origin, path) => {
       const repoPath = repoPathOf(origin);
-      preload(candidateSide(origin, path, session, scope), repoPath ? { repoPath } : undefined);
+      return preload(
+        candidateSide(origin, path, session, scope),
+        repoPath ? { repoPath } : undefined,
+      );
     },
     [preload, repoPathOf, scope, session],
   );

@@ -9,6 +9,7 @@ import {
 import type { DefinitionPayload, PrLocated } from "@purr/api-types";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
+import { holdAnswer } from "./hold.ts";
 import {
   definitionDisabledKey,
   definitionKey,
@@ -155,27 +156,20 @@ export const useDefinition = (
   return useQuery(def);
 };
 
-export interface DefinitionPreload {
-  /** The answer, or undefined when it failed or was cancelled. */
-  answer: Promise<DefinitionPayload | undefined>;
-  /** Drops the request, unless something shown (the peek) is waiting for it too. */
-  cancel: () => void;
-}
-
-/** Fetches a lookup's answer into the cache `useDefinition` reads, before it is shown. */
-export const usePreloadDefinition = (): ((p: DefinitionParams) => DefinitionPreload | null) => {
+/**
+ * Fetches a lookup's answer into the cache `useDefinition` reads, before it is
+ * shown, and holds it until the returned release (see `holdAnswer`).
+ */
+export const usePreloadDefinition = (): ((
+  p: DefinitionParams,
+  onAnswer: (answer: DefinitionPayload) => void,
+) => (() => void) | null) => {
   const queryClient = useQueryClient();
   const queryFor = useDefinitionRoute();
   return useCallback(
-    (p) => {
+    (p, onAnswer) => {
       const def = queryFor(p);
-      if (!def) return null;
-      return {
-        answer: queryClient.fetchQuery(def).catch(() => undefined),
-        cancel: () => {
-          void queryClient.cancelQueries({ queryKey: def.queryKey, exact: true, type: "inactive" });
-        },
-      };
+      return def && holdAnswer(queryClient, def, onAnswer);
     },
     [queryClient, queryFor],
   );

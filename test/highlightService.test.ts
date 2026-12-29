@@ -1641,6 +1641,17 @@ void test("priority promotion & dedup: a foreground request for an already-queue
   );
 });
 
+/** Starts a job that reads `source`, and waits until the service has read and queued it. */
+const queued = async (start: (load: () => Promise<string>) => Promise<unknown>, source: string) => {
+  const loaded = Promise.withResolvers<void>();
+  start(() => {
+    queueMicrotask(() => loaded.resolve());
+    return Promise.resolve(source);
+  }).catch(() => undefined);
+  await loaded.promise;
+  await new Promise((r) => setImmediate(r));
+};
+
 void test("priority: a foreground highlight goes ahead of foreground outlines already queued", async (t) => {
   const harness = fakeWorkerHarness();
   harness.hold();
@@ -1650,18 +1661,6 @@ void test("priority: a foreground highlight goes ahead of foreground outlines al
     createWorker: harness.createWorker,
   });
   t.after(() => service.stop());
-  const queued = async (
-    start: (load: () => Promise<string>) => Promise<unknown>,
-    source: string,
-  ) => {
-    const loaded = Promise.withResolvers<void>();
-    start(() => {
-      queueMicrotask(() => loaded.resolve());
-      return Promise.resolve(source);
-    }).catch(() => undefined);
-    await loaded.promise;
-    await new Promise((r) => setImmediate(r));
-  };
   await queued((load) => service.highlight("running", "typescript", load), "running");
   await queued((load) => service.outline("o1", "typescript", load, "foreground"), "outline 1");
   await queued((load) => service.outline("o2", "typescript", load, "foreground"), "outline 2");
@@ -1674,4 +1673,32 @@ void test("priority: a foreground highlight goes ahead of foreground outlines al
     harness.dispatched.map((job) => job.text),
     ["running", "shown", "outline 1", "outline 2"],
   );
+});
+
+void test("priority: a foreground outline runs within a bounded number of the highlights that keep arriving", async (t) => {
+  for (const poolSize of [1, 2]) {
+    const harness = fakeWorkerHarness();
+    harness.hold();
+    const service = new HighlightService({
+      cacheDir: tmpDir(t, `purr-outline-turn-${poolSize}-`),
+      poolSize,
+      maxBackgroundSkips: 3,
+      createWorker: harness.createWorker,
+    });
+    t.after(() => service.stop());
+    let shown = 0;
+    const highlightAnother = (): Promise<void> => {
+      const source = `shown ${shown++}`;
+      return queued((load) => service.highlight(source, "typescript", load), source);
+    };
+    for (let i = 0; i < poolSize + 1; i++) await highlightAnother();
+    await queued((load) => service.outline("o", "typescript", load, "foreground"), "outline");
+    let steps = 0;
+    while (!harness.dispatched.some((job) => job.kind === "outline") && steps < 20) {
+      await highlightAnother();
+      harness.step();
+      steps++;
+    }
+    assert.equal(steps, 4, `three highlights go ahead, then the outline (pool of ${poolSize})`);
+  }
 });

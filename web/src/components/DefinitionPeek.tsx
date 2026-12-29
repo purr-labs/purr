@@ -47,11 +47,7 @@ import {
   isSelectionInCellAt,
   subscribeSettledSelection,
 } from "../lib/selectionOccurrences.ts";
-import {
-  useDefinition,
-  usePreloadDefinition,
-  type DefinitionPreload as DefinitionPreloadRequest,
-} from "../queries/definition.ts";
+import { useDefinition, usePreloadDefinition } from "../queries/definition.ts";
 import type { DefinitionParams } from "../queries.ts";
 import {
   openFindUses,
@@ -1329,11 +1325,22 @@ const lookupOfToken = (token: ResolvedCellToken): DefinitionLookup => ({
 const PRELOAD_REST_MS = 50;
 
 interface DefinitionPreloader {
-  /** Fetches what a peek at `lookup` shows, after `delayMs`, in place of the last one. */
+  /**
+   * Fetches what a peek at `lookup` shows, after `delayMs`, in place of the
+   * last one. The lookup already under way goes on.
+   */
   start: (lookup: DefinitionLookup, delayMs: number) => void;
-  /** Drops the preload, unless an open peek is waiting for its answer. */
+  /** Lets go of the preload; what an open peek waits for goes on. */
   drop: () => void;
 }
+
+const isSameLookup = (a: DefinitionLookup, b: DefinitionLookup): boolean =>
+  a.line === b.line &&
+  a.column === b.column &&
+  a.path === b.path &&
+  a.side === b.side &&
+  a.commit === b.commit &&
+  a.scope === b.scope;
 
 /**
  * Has the peek ready for a ⌘-click while ⌘ rests on a token. A component of
@@ -1347,32 +1354,40 @@ const DefinitionPreload = ({ ref }: { ref: Ref<DefinitionPreloader> }): ReactNod
   latest.current = { preloadDefinition, preloadLines };
 
   const [preloader] = useState((): DefinitionPreloader => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let running: DefinitionPreloadRequest | null = null;
+    let current: { lookup: DefinitionLookup; drop: () => void } | null = null;
     const drop = (): void => {
-      clearTimeout(timer);
-      running?.cancel();
-      running = null;
-    };
-    const run = (lookup: DefinitionLookup): void => {
-      const request = latest.current.preloadDefinition(lookup);
-      running = request;
-      void request?.answer.then((payload) => {
-        // The snippet a peek at one definition shows; a list shows its rows without waiting.
-        const only = payload?.candidates.length === 1 ? payload.candidates[0] : undefined;
-        if (only && running === request) latest.current.preloadLines(lookup, only.path);
-      });
+      current?.drop();
+      current = null;
     };
     return {
       start: (lookup, delayMs) => {
+        if (current && isSameLookup(current.lookup, lookup)) return;
         drop();
-        timer = setTimeout(() => run(lookup), delayMs);
+        const at = latest.current;
+        let release: (() => void) | null = null;
+        let releaseLines: (() => void) | null = null;
+        const timer = setTimeout(() => {
+          release = at.preloadDefinition(lookup, ({ candidates }) => {
+            // The snippet a peek at one definition shows; a list shows its rows without waiting.
+            const [only, ...others] = candidates;
+            if (only && others.length === 0) releaseLines = at.preloadLines(lookup, only.path);
+          });
+        }, delayMs);
+        current = {
+          lookup,
+          drop: () => {
+            clearTimeout(timer);
+            release?.();
+            releaseLines?.();
+          },
+        };
       },
       drop,
     };
   });
   useImperativeHandle(ref, () => preloader, [preloader]);
-  useEffect(() => () => preloader.drop(), [preloader]);
+  // Another PR, snapshot or commit is shown (or none, any more): what was held was the last one's.
+  useEffect(() => () => preloader.drop(), [preloader, preloadDefinition]);
 
   return null;
 };
@@ -1637,7 +1652,7 @@ export const useDefinitionPeek = (
 
   /** The pointer or ⌘ left the token: no click on it is coming. */
   const endHover = useCallback((): void => {
-    if (hoverRef.current !== null) preloaderRef.current?.drop();
+    preloaderRef.current?.drop();
     clearHover();
   }, [clearHover]);
 
@@ -1817,13 +1832,13 @@ export const useDefinitionPeek = (
     ): void => {
       const token = resolveTokenFromEventTarget(target, clientX, clientY);
       if (!token || !verifyTokenAtPoint(token, clientX, clientY)) {
-        if (hoverRef.current !== null) {
-          preloaderRef.current?.drop();
-          clearHoverRecord(hoverRef.current);
-          hoverRef.current = null;
-        }
+        preloaderRef.current?.drop();
+        clearHoverRecord(hoverRef.current);
+        hoverRef.current = null;
         return;
       }
+      if (preloadDelayMs === null) preloaderRef.current?.drop();
+      else preloaderRef.current?.start(lookupOfToken(token), preloadDelayMs);
       const cur = hoverRef.current;
       if (
         cur &&
@@ -1839,10 +1854,22 @@ export const useDefinitionPeek = (
         hoverRef.current = null;
       }
       hoverRef.current = applyHoverRecord(token);
-      if (preloadDelayMs === null) preloaderRef.current?.drop();
-      else preloaderRef.current?.start(lookupOfToken(token), preloadDelayMs);
     },
     [verifyTokenAtPoint],
+  );
+  /** A modifier went down or up: what the token under the resting pointer is now hovered as. */
+  const updateHoverForKeys = useCallback(
+    (event: KeyboardEvent): void => {
+      if (!isHoverModifier(event)) {
+        endHover();
+      } else if (pointerInsideRef.current && lastPointerRef.current) {
+        const { target, clientX, clientY } = lastPointerRef.current;
+        if (target instanceof Node && paneRef.current?.contains(target)) {
+          updateHoverAt(target, clientX, clientY, isPeekModifier(event) ? 0 : null);
+        }
+      }
+    },
+    [paneRef, endHover, updateHoverAt],
   );
   const callbacksRef = useRef({
     clearHover,
@@ -1851,6 +1878,7 @@ export const useDefinitionPeek = (
     openRabbitHoleForToken,
     verifyTokenAtPoint,
     updateHoverAt,
+    updateHoverForKeys,
   });
   callbacksRef.current = {
     clearHover,
@@ -1859,6 +1887,7 @@ export const useDefinitionPeek = (
     openRabbitHoleForToken,
     verifyTokenAtPoint,
     updateHoverAt,
+    updateHoverForKeys,
   };
 
   // Syncs delegated listeners to `paneRef.current` whenever the host DOM node
@@ -1931,9 +1960,7 @@ export const useDefinitionPeek = (
     };
 
     const onKeyUp = (event: KeyboardEvent): void => {
-      if (!isHoverModifier(event)) {
-        callbacksRef.current.endHover();
-      }
+      callbacksRef.current.updateHoverForKeys(event);
     };
 
     const onBlur = (): void => {
@@ -2008,16 +2035,7 @@ export const useDefinitionPeek = (
 
   useDocumentShortcuts((event: KeyboardEvent): void => {
     const pane = paneRef.current;
-    if (pane) {
-      if (!isHoverModifier(event)) {
-        endHover();
-      } else if (pointerInsideRef.current && lastPointerRef.current) {
-        const { target, clientX, clientY } = lastPointerRef.current;
-        if (target instanceof Node && pane.contains(target)) {
-          updateHoverAt(target, clientX, clientY, isPeekModifier(event) ? 0 : null);
-        }
-      }
-    }
+    if (pane) updateHoverForKeys(event);
     const isPeek = matchesShortcut(event, "pr.definitionPeek");
     const isRabbit = matchesShortcut(event, "pr.rabbitHole");
     if (!pane || (!isPeek && !isRabbit) || !activeRef.current) {

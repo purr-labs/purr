@@ -40,8 +40,8 @@ export interface DefinitionLookupDeps {
   /** Reads the UTF-8 text of `path` at `commit`, or `null` when absent or binary. */
   fileText: (commit: string, path: string) => Promise<string | null>;
   /**
-   * Which of `paths` are files at `commit`, asked of git together. Without it
-   * each is read, in order, until one is there.
+   * Which of `paths` are files at `commit`, asked of git together. Without it,
+   * or when it fails, each is read, in order, until one is there.
    * Wired to `createHighlightSides(...).present`.
    */
   filesExist?: (commit: string, paths: readonly string[]) => Promise<readonly boolean[]>;
@@ -227,7 +227,7 @@ const MAX_INHERITS_HOPS = 8;
 
 interface LanguageModuleResolverContext {
   readonly checkFileExists: (filePath: string) => Promise<boolean>;
-  /** The first of `filePaths` that is a file. */
+  /** The first of `filePaths` that is a file purr can show. */
   readonly firstExisting: (filePaths: readonly string[]) => Promise<string | null>;
   readonly getCrossOutline: (filePath: string) => Promise<ServerBlobOutline | null>;
   readonly runResolveOnFile: (
@@ -1508,20 +1508,6 @@ export const findDefinitions = async (
     return p;
   };
 
-  const firstExisting = async (filePaths: readonly string[]): Promise<string | null> => {
-    if (deps.filesExist) {
-      const present = await deps.filesExist(req.commit, filePaths);
-      return filePaths.find((_, i) => present[i]) ?? null;
-    }
-    for (const filePath of filePaths) {
-      if ((await getFileText(filePath)) !== null) return filePath;
-    }
-    return null;
-  };
-
-  const checkFileExists = async (filePath: string): Promise<boolean> =>
-    (await firstExisting([filePath])) !== null;
-
   const runResolveOnFile = (
     filePath: string,
     line: number,
@@ -1610,6 +1596,24 @@ export const findDefinitions = async (
     await loadCrossOutlines([filePath]);
     return outlineByPath.get(filePath) ?? null;
   };
+
+  /**
+   * The first of `filePaths` the file view can show: one that is binary or too
+   * large is passed over. An outline proves a file is neither, and is what is
+   * asked for next.
+   */
+  const firstExisting = async (filePaths: readonly string[]): Promise<string | null> => {
+    const present = await deps.filesExist?.(req.commit, filePaths).catch(() => undefined);
+    for (const [i, filePath] of filePaths.entries()) {
+      if (present && !present[i]) continue;
+      if (present && (await getCrossOutline(filePath)) !== null) return filePath;
+      if ((await getFileText(filePath)) !== null) return filePath;
+    }
+    return null;
+  };
+
+  const checkFileExists = async (filePath: string): Promise<boolean> =>
+    (await firstExisting([filePath])) !== null;
 
   const resolverCtx: LanguageModuleResolverContext = {
     checkFileExists,

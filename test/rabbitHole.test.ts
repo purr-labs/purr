@@ -7311,3 +7311,40 @@ void test("a Python name's uses are those of the variable it is", async () => {
     [["down", "§val = src()", []]],
   );
 });
+
+void test("a trace whose reader leaves does not spoil a definition another trace is waiting for", async (t) => {
+  const files = {
+    "src/a.ts": "export function run(job: string) {\n  send(job);\n}\n",
+    "src/b.ts": "export function send(job: string) {\n  return job;\n}\n",
+  };
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const blobMap = { "src/a.ts": "a".repeat(40), "src/b.ts": "b".repeat(40) };
+  const freshDeps = (): RabbitHoleDeps =>
+    makeMemoryDeps(files, [], { blobMap, flowCache: createRabbitHoleFlowCache(scope) });
+  const deps = freshDeps();
+  const at = { path: "src/a.ts", line: 1, column: 20, direction: "down" } as const;
+  const alone = await runStep(freshDeps(), at);
+  assert.match(JSON.stringify(alone.appearances), /src\/b\.ts/);
+
+  const leaving = new AbortController();
+  const grepping = Promise.withResolvers<void>();
+  const goOn = Promise.withResolvers<void>();
+  const slow: RabbitHoleDeps = {
+    ...deps,
+    grepFiles: async (commit, word, signal) => {
+      grepping.resolve();
+      await goOn.promise;
+      if (signal?.aborted) throw new Error("git grep was killed");
+      return deps.grepFiles(commit, word);
+    },
+  };
+  const left = runStep(slow, { ...at, signal: leaving.signal }).catch(() => null);
+  await grepping.promise;
+  const waiting = runStep(slow, at);
+  await new Promise((r) => setTimeout(r, 50));
+  leaving.abort();
+  goOn.resolve();
+  await left;
+  assert.deepEqual((await waiting).appearances, alone.appearances);
+});

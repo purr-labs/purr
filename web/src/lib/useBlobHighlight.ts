@@ -11,7 +11,6 @@ import { escapeHtml, escapeHtmlWithSwatches, languageFor } from "@purr/highlight
 import {
   useQuery,
   useQueryClient,
-  type FetchQueryOptions,
   type NotifyOnChangeProps,
   type UseQueryOptions,
 } from "@tanstack/react-query";
@@ -30,6 +29,8 @@ import {
   repoHighlightQuery,
   type HighlightRequestPriority,
 } from "../queries/highlight.ts";
+import type { QueryDef } from "../queries/define.ts";
+import { holdAnswer } from "../queries/hold.ts";
 import { useUi } from "../store.ts";
 import { fileInScope } from "./files.ts";
 import type { SessionWithRanges } from "./scope.ts";
@@ -97,18 +98,21 @@ const useHighlightRoute = (): ((
   );
 };
 
-/** Fetches a side's highlighting into the cache `useBlobHighlight` reads, before it is shown. */
+/**
+ * Fetches a side's highlighting into the cache `useBlobHighlight` reads, before
+ * it is shown, and holds it until the returned release (see `holdAnswer`).
+ */
 export const usePreloadBlobHighlight = (): ((
   side: HighlightSide,
   repo?: HighlightRepoRef | null,
-) => void) => {
+) => (() => void) | null) => {
   const queryClient = useQueryClient();
   const queryFor = useHighlightRoute();
   return useCallback(
     (side, repo) => {
       const def = queryFor(side, repo, "background");
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-      if (def) void queryClient.prefetchQuery(def as FetchQueryOptions<HighlightPayload>);
+      return def && holdAnswer(queryClient, def as QueryDef<HighlightPayload>);
     },
     [queryClient, queryFor],
   );

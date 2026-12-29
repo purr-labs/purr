@@ -586,3 +586,30 @@ void test("GET /api/hosts/<host>/repos/.../commits/:oid/symbols, /lines, and /ra
   assert.ok(cmpPayload.sourceLines.some((l) => l.includes("relocatedHelper")));
   assert.ok(cmpPayload.targetLines.some((l) => l.includes("adjusted * 2 + 1")));
 });
+
+void test("an import skips a path the file view cannot show for the next one it can name", async (t) => {
+  const { fixture, repoUrl } = await setUp(t);
+  const { dir } = fixture;
+  for (const [name, unreadable] of [
+    ["binary", "\0binary"],
+    ["huge", "x".repeat(5 * 1024 * 1024 + 1)],
+  ] as const) {
+    writeFileSync(join(dir, `src/${name}.ts`), unreadable);
+    mkdirSync(join(dir, "src", name));
+    write(dir, `src/${name}/index.ts`, [`export function ${name}Fn(): void {}`]);
+    write(dir, `src/${name}Other.ts`, ["", `export function ${name}Fn(): void {}`]);
+    write(dir, `src/${name}Use.ts`, [`import { ${name}Fn } from "./${name}";`, `${name}Fn();`]);
+  }
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "paths the file view cannot show");
+  for (const name of ["binary", "huge"]) {
+    const response = await fetch(
+      `${repoUrl}/definition?rev=HEAD&path=src/${name}Use.ts&line=2&column=0`,
+    );
+    const { candidates } = await json<DefinitionPayload>(response);
+    assert.deepEqual(
+      candidates.map((c) => [c.path, c.line, c.match]),
+      [[`src/${name}/index.ts`, 1, "import"]],
+    );
+  }
+});

@@ -1972,12 +1972,27 @@ export class HighlightService {
   }
 
   /**
-   * The next foreground job: outlines go last, since one lookup can queue
-   * dozens of them and colour or a resolve should not wait for them all.
+   * The next foreground job. Others go ahead of outlines, since one lookup can
+   * queue dozens and colour or a resolve should not wait for them all, but only
+   * `maxBackgroundSkips` times: then the outline has its turn.
    */
   private nextForegroundIndex(): number {
+    const due = this.queue.findIndex(
+      (q) =>
+        q.job.kind === "outline" &&
+        q.skipCount >= this.maxBackgroundSkips &&
+        !this.isAdoptingOutline(q),
+    );
+    if (due !== -1) return due;
     const urgent = this.queue.findIndex((q) => q.job.kind !== "outline");
     return urgent !== -1 ? urgent : this.queue.findIndex((q) => !this.isAdoptingOutline(q));
+  }
+
+  /** Counts a job that went ahead of the first foreground outline waiting. */
+  private incrementWaitingOutlineSkips(dispatched: HighlightJob): void {
+    if (dispatched.kind === "outline") return;
+    const waiting = this.queue.find((q) => q.job.kind === "outline" && !this.isAdoptingOutline(q));
+    if (waiting) waiting.skipCount += 1;
   }
 
   private incrementWaitingBackgroundSkips(): void {
@@ -2063,6 +2078,7 @@ export class HighlightService {
       if (nextBlob) {
         const dispatchedBlob = nextBlob;
         this.incrementWaitingBackgroundSkips();
+        this.incrementWaitingOutlineSkips(dispatchedBlob.job);
         slot.busy = true;
         slot.foreground = isForeground;
         slot.background = isBackground;

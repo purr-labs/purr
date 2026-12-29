@@ -4192,7 +4192,7 @@ void test("a lookup its reader gave up on parses no candidate files", async () =
   assert.deepEqual(asked, ["src/b.ts"]);
 });
 
-void test("an import's file is looked for among all the paths it can name at once, reading none of them", async () => {
+void test("an import's file is looked for among all the paths it can name at once, and reads none that has an outline", async () => {
   const text: Record<string, string> = {
     "src/a.ts": 'import { helper } from "./h";\nhelper();\n',
     "src/h/index.ts": "export function helper() {}\n",
@@ -4215,6 +4215,28 @@ void test("an import's file is looked for among all the paths it can name at onc
     },
   );
   assert.deepEqual(looked, [expandRelativeModuleCandidates("src/h")]);
+  assert.deepEqual(
+    res.candidates.map((c) => [c.path, c.line, c.match]),
+    [["src/h/index.ts", 1, "import"]],
+  );
+});
+
+void test("an import's file is looked for one path at a time when they cannot be asked for together", async () => {
+  const text: Record<string, string> = {
+    "src/a.ts": 'import { helper } from "./h";\nhelper();\n',
+    "src/h/index.ts": "export function helper() {}\n",
+  };
+  const res = await findDefinitions(
+    { commit: "c", path: "src/a.ts", line: 2, column: 0 },
+    {
+      fileText: (_c, p) => Promise.resolve(text[p] ?? null),
+      filesExist: () => Promise.reject(new Error("git failed")),
+      outlineFor: (_c, p) =>
+        Promise.resolve(
+          makeOutline(p === "src/h/index.ts" ? [makeSymbol("function", "helper", 1, 1)] : []),
+        ),
+    },
+  );
   assert.deepEqual(
     res.candidates.map((c) => [c.path, c.line, c.match]),
     [["src/h/index.ts", 1, "import"]],
