@@ -6,7 +6,7 @@ import {
 } from "@purr/api-types";
 import type { Source } from "./account.ts";
 import { storageRoot } from "../hostStorage.ts";
-import { createJsonFileStore } from "../jsonFileStore.ts";
+import { createJsonFileStore, type JsonFileRead } from "../jsonFileStore.ts";
 import { join } from "node:path";
 
 export type AccountMode = "auto" | { source: Source } | "signed-out";
@@ -147,6 +147,8 @@ export const accountSettingsPath = (host: string, env?: NodeJS.ProcessEnv): stri
 
 export interface SettingsStore {
   get(): AccountSettingsData;
+  /** `get()`, saying whether the settings could be read at all: `get()` answers "auto" either way. */
+  read(): JsonFileRead<AccountSettingsData>;
   set(data: AccountSettingsData): void;
 }
 
@@ -231,6 +233,7 @@ export const createInMemorySettingsStore = (
     get(): AccountSettingsData {
       return { ...data };
     },
+    read: () => ({ kind: "ok", data: { ...data } }),
     set(next: AccountSettingsData): void {
       data = { ...next };
     },

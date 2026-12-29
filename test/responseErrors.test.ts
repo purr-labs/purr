@@ -9,6 +9,7 @@ import {
 } from "../src/responseErrors.ts";
 import { routeScopeOf } from "../src/errorAnswers.ts";
 import { AccountChangedError, SignedOutError } from "../src/account/account.ts";
+import { SettingsUnreadableError } from "../src/account/appCredential.ts";
 import { CredentialLockBusyError } from "../src/account/credentialLock.ts";
 import { AccountNotWritableError } from "../src/githubTransport.ts";
 import {
@@ -518,6 +519,13 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
       message: "Another purr is updating your sign-in. Try again.",
     }),
   );
+});
+
+void test("settings that can't be read during a refresh answer 503: trying again can work", () => {
+  assert.deepEqual(responseError(new SettingsUnreadableError()), {
+    status: 503,
+    message: "purr can't read its settings right now. Try again.",
+  });
 });
 
 void test("a removed identity and a retired context's disposed caches answer a PR route like a changed account", () => {

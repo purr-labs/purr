@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -715,6 +716,43 @@ void test("vault store: the fencing check runs in the same synchronous block as 
   assert.equal(await store.get("github.com:U_1"), "two");
 });
 
+void test("vault store: a refresh locks its own credential, not the vault", async (t) => {
+  const r = vaultRoot(t);
+  const entered = Promise.withResolvers<void>();
+  const answered = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const first = r.store(r.fake()).refreshing("github.com:U_1", async () => {
+    entered.resolve();
+    await answered.promise;
+    events.push("first ends");
+  });
+  await entered.promise;
+  // Named by the hash of the credential's name, 32 hex digits of it.
+  const hash = createHash("sha256").update("github.com:U_1").digest("hex").slice(0, 32);
+  const locks = (): string[] => readdirSync(r.root).filter((name) => name.endsWith(".lock"));
+  assert.deepEqual(locks(), [`refresh-${hash}.lock`]);
+
+  // Another store on the same files saves, and refreshes another credential, meanwhile.
+  const waited = Promise.withResolvers<void>();
+  const other = r.store(r.fake(), {
+    lockOptions: {
+      sleep: async () => {
+        waited.resolve();
+        await first;
+      },
+    },
+  });
+  await other.exclusive(() => other.set("github.com:U_2", "two"));
+  assert.equal(await other.refreshing("github.com:U_2", async () => "ran"), "ran");
+  // A refresh of the same credential waits its turn.
+  const second = other.refreshing("github.com:U_1", async () => void events.push("second runs"));
+  await waited.promise;
+  answered.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(events, ["first ends", "second runs"]);
+  assert.deepEqual(locks(), []);
+});
+
 void test("vault store: two concurrent refreshes on two processes adopt one rotation", async (t) => {
   const r = vaultRoot(t);
   const key = "github.com:U_1";
@@ -734,6 +772,7 @@ void test("vault store: two concurrent refreshes on two processes adopt one rota
       initial,
       store,
       profile: hostProfile("github.com"),
+      entryNow: () => "same",
       now: () => 1_000_000,
       fetch: fetchStub,
       clientId: "client",
@@ -777,6 +816,7 @@ void test("vault store: an unsaved rotation survives an inaccessible vault and i
     initial,
     store,
     profile: hostProfile("github.com"),
+    entryNow: () => "same",
     now: () => now,
     clientId: "client",
     fetch: async () => {

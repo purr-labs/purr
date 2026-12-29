@@ -183,6 +183,7 @@ import {
 } from "./account/account.ts";
 import { createDeviceFlow, type DeviceFlowManager } from "./account/deviceFlow.ts";
 import { CredentialLockBusyError } from "./account/credentialLock.ts";
+import { ignoredTokenVariables } from "./account/ghSource.ts";
 import { SecretStoreError } from "./account/secrets.ts";
 import {
   AccountNotWritableError,
@@ -7306,9 +7307,21 @@ export const createEngine = async (
     return { ...payload, subjects };
   };
 
+  /** A signed-out server names the token variables that are set but not used for it. */
+  const withIgnoredTokenVariables = (payload: AuthPayloadRead): AuthPayloadRead => {
+    if (payload.state !== "signed-out") return payload;
+    const names = ignoredTokenVariables(host);
+    return names.length === 0 ? payload : { ...payload, ignoredTokenVariables: names };
+  };
+
   /** What every auth route answers: the accounts' payload, with reach's SAML warnings and you. */
   const authAnswer = (): AuthPayload =>
-    authWithKeys(host, withSubjects(withYou(withNeedsAuthorising(authAnswerOfAccounts()))));
+    authWithKeys(
+      host,
+      withIgnoredTokenVariables(
+        withSubjects(withYou(withNeedsAuthorising(authAnswerOfAccounts()))),
+      ),
+    );
 
   /** What the app opens with, of this host: its launch PR, its account and where it stands. */
   const boot = async (): Promise<EngineBoot> => {

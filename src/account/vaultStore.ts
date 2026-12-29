@@ -34,9 +34,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
 import {
+  acquireFileLock,
   acquireFileLockHandle,
   CredentialLockBusyError,
   CredentialLockLostError,
+  refreshLockPath,
   type AcquireFileLockOptions,
 } from "./credentialLock.ts";
 import { SecretStoreError, type BunSecrets, type SecretStore } from "./secretStoreTypes.ts";
@@ -142,7 +144,7 @@ interface Transaction {
  *
  * Written reason (AGENTS.md §7): the lock is not re-entrant, so `set`/`delete` must know
  * whether their caller holds it. A process-wide "held" count would let any concurrent task
- * write between a holder's read and its write (during `refreshPair`'s network call, say);
+ * write between a holder's read and its write (while the holder waits for the keychain, say);
  * `AsyncLocalStorage` is Node's standard way to bind state to an async call chain.
  */
 const transactions = new AsyncLocalStorage<Transaction>();
@@ -434,6 +436,15 @@ export const createVaultStore = (deps: {
     }
   }
 
+  async function refreshing<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const release = await acquireFileLock(refreshLockPath(lockPath, key), deps.lockOptions);
+    try {
+      return await run();
+    } finally {
+      await release();
+    }
+  }
+
   const inTransaction = (): boolean => {
     const tx = transactions.getStore();
     return tx !== undefined && tx.open && tx.lockPath === lockPath;
@@ -631,6 +642,7 @@ export const createVaultStore = (deps: {
       if (payload.owed.includes(name)) await settleOwed([name]);
     },
     exclusive,
+    refreshing,
     async migrateLegacy(names: () => readonly string[]): Promise<void> {
       candidates = names;
       await migration();

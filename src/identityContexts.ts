@@ -275,9 +275,12 @@ export const createIdentityContexts = (options: {
    * Drops a live context whose user is no longer stored; its account is retired and its scope
    * goes after the listeners (which still see the state it had). From then on nothing bound to
    * it (a client, a write's later steps) dispatches another request as the removed user.
+   * Kept when its account, reading the settings again, finds its user stored after all, or
+   * can't read them and may hold the one copy of its credential (`retirable`): the next check
+   * decides.
    */
   const retire = (userId: string, ctx: IdentityContext): void => {
-    if (pinned.get(userId) !== ctx) return;
+    if (pinned.get(userId) !== ctx || !ctx.account.retirable()) return;
     pinned.delete(userId);
     notify(retiredListeners, ctx, "retired");
     ctx.account.retire();

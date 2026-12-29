@@ -723,6 +723,7 @@ void test("boot runs the migration once, from the default account only", async (
     set: (n, v) => inner.set(n, v),
     delete: (n) => inner.delete(n),
     exclusive: (fn) => inner.exclusive(fn),
+    refreshing: (key, run) => inner.refreshing(key, run),
     allowAgain: () => inner.allowAgain(),
     async migrateLegacy(): Promise<void> {
       migrations++;

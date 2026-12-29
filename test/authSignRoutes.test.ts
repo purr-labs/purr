@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { AccountChangedError } from "../src/account/account.ts";
+import { inProcessRefreshing } from "../src/account/credentialLock.ts";
 import { SecretStoreError, type SecretStore } from "../src/account/secrets.ts";
 import { responseError } from "../src/responseErrors.ts";
 import { GitHubApiError } from "../src/githubErrors.ts";
@@ -238,6 +239,7 @@ void test("POST /api/auth/token returns 400 on SecretStoreError without secret",
   const failingSecrets: SecretStore = {
     kind: "keychain",
     allowAgain(): void {},
+    refreshing: inProcessRefreshing(),
     async get() {
       return null;
     },

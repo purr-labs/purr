@@ -116,6 +116,10 @@ export const createReachController = (deps: {
   const timers = new Map<IdentityContext, ReturnType<typeof setTimeout>>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: the single-flight refresh per user id
   const running = new Map<string, Running>();
+  /**
+   * Every context not retired. One can be kept while it is not live (the settings can't be read
+   * right then): it keeps its daily timer, and the next try finds out whether it serves again.
+   */
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: account-change subscriptions per watched context
   const watched = new Map<IdentityContext, () => void>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: the surprise cooldown, when each user's last surprise refresh started
@@ -290,7 +294,7 @@ export const createReachController = (deps: {
           // context leaves the timer to its replacement; one replaced through another context
           // of the same user still arms this context's own timer.
           if (replacedBy !== undefined && replacedBy !== entry && replacedBy.ctx === ctx) return;
-          if (!disposed && contexts.isLive(ctx)) arm(ctx, interval);
+          if (watched.has(ctx)) arm(ctx, interval);
         }),
     };
     running.set(stored.userId, entry);
@@ -303,7 +307,13 @@ export const createReachController = (deps: {
    */
   const evaluate = (ctx: IdentityContext): void => {
     clearTimer(ctx);
-    if (disposed || !contexts.isLive(ctx) || !severalActing()) return;
+    if (disposed) return;
+    // Asked first: it retires a context whose user is gone, which is then no longer watched.
+    if (!contexts.isLive(ctx)) {
+      if (watched.has(ctx)) arm(ctx, interval);
+      return;
+    }
+    if (!severalActing()) return;
     const userId = userIdOf(ctx);
     const stored = userId === null ? null : storedOf(userId);
     if (stored === null || ctx.account.state().kind !== "signed-in") return;

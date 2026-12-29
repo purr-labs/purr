@@ -1322,6 +1322,7 @@ void test("activate: settingsStore.set error deletes just-stored secret and leav
 
   const throwingSettings: SettingsStore = {
     get: () => ({ mode: "auto" }),
+    read: () => ({ kind: "ok", data: { mode: "auto" } }),
     set: () => {
       throw new Error("Disk full or settings write error");
     },

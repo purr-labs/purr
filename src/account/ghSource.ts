@@ -1,21 +1,62 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { isTenantHost } from "@purr/github-refs";
 
 const execFileAsync = promisify(execFile);
+
+/** The variables `gh` takes over a stored login, by what they say about which server they are for. */
+const ENTERPRISE_VARIABLES = ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+const GITHUB_COM_VARIABLES = ["GH_TOKEN", "GITHUB_TOKEN"];
+
+/** The token variables that are not for `host`: any Enterprise one, and github.com's elsewhere. */
+const withheldFrom = (host: string): string[] =>
+  host === "github.com" ? ENTERPRISE_VARIABLES : [...ENTERPRISE_VARIABLES, ...GITHUB_COM_VARIABLES];
+
+/**
+ * `env` as `gh` is given it when asked about `host`: without the token variables that are not
+ * for it. Names match in any case, as Windows reads them.
+ */
+export const ghEnv = (host: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv => {
+  const withheld = new Set(withheldFrom(host));
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !withheld.has(name.toUpperCase())),
+  );
+};
+
+/**
+ * The names (never the values) of the token variables set in `env` that `gh` would have used
+ * for `host` and purr withholds: github.com's on a `ghe.com` tenant, the Enterprise ones on
+ * any other server. None for github.com.
+ */
+export const ignoredTokenVariables = (
+  host: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] => {
+  if (host === "github.com") return [];
+  const set = new Set(
+    Object.entries(env)
+      .filter(([, value]) => value)
+      .map(([name]) => name.toUpperCase()),
+  );
+  const usedByGh = isTenantHost(host) ? GITHUB_COM_VARIABLES : ENTERPRISE_VARIABLES;
+  return usedByGh.filter((name) => set.has(name));
+};
 
 /**
  * One `gh auth token` read. `ghAccount` pins the read to that gh account
  * (`--user`, gh ≥ 2.40); `null` reads gh's active account. The account module
- * decides what a failed pinned read falls back to.
+ * decides what a failed pinned read falls back to. No time limit: gh may be waiting for
+ * the user to unlock a keychain or keyring.
  */
 export const readGhToken = async (
   host: string,
   ghAccount: string | null,
+  opts?: { env?: NodeJS.ProcessEnv },
 ): Promise<string | null> => {
   const args = ["auth", "token", "--hostname", host];
   if (ghAccount !== null) args.push("--user", ghAccount);
   try {
-    const { stdout } = await execFileAsync("gh", args);
+    const { stdout } = await execFileAsync("gh", args, { env: ghEnv(host, opts?.env) });
     const trimmed = stdout.trim();
     return trimmed.length > 0 ? trimmed : null;
   } catch {
@@ -50,14 +91,14 @@ export const GH_STATUS_TIMEOUT_MS = 5_000;
  */
 export const listGhAccounts = async (
   host: string,
-  opts?: { timeoutMs?: number },
+  opts?: { env?: NodeJS.ProcessEnv; timeoutMs?: number },
 ): Promise<GhAccountList> => {
   let stdout: string;
   try {
     ({ stdout } = await execFileAsync(
       "gh",
       ["auth", "status", "--hostname", host, "--json", "hosts"],
-      { timeout: opts?.timeoutMs ?? GH_STATUS_TIMEOUT_MS },
+      { env: ghEnv(host, opts?.env), timeout: opts?.timeoutMs ?? GH_STATUS_TIMEOUT_MS },
     ));
   } catch (err) {
     if (isNotFound(err)) return { accounts: [], supported: true, installed: false };

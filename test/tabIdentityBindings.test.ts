@@ -846,6 +846,10 @@ void test("the default's stored user resolves to the default context without a s
       reads += 1;
       return inner.get();
     },
+    read: () => {
+      reads += 1;
+      return inner.read();
+    },
     set: (data: Parameters<typeof inner.set>[0]) => inner.set(data),
   };
   const gh = fakeGitHub(t, { settings });

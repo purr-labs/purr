@@ -86,6 +86,33 @@ describe("SignInOptions", () => {
     );
   };
 
+  it("says which token variables purr doesn't use, under the options", () => {
+    renderOptions({ ignoredTokenVariables: ["GH_ENTERPRISE_TOKEN"] });
+    const note = screen.getByText(
+      "purr doesn't use GH_ENTERPRISE_TOKEN, because it doesn't say which server it is for.",
+    );
+    const options = screen.getByLabelText("Personal access token");
+    expect(options.compareDocumentPosition(note)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it.each([
+    [
+      ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"],
+      "purr doesn't use GH_ENTERPRISE_TOKEN or GITHUB_ENTERPRISE_TOKEN, because they don't say which server they are for.",
+    ],
+    [["GH_TOKEN"], "purr uses GH_TOKEN for github.com only."],
+    [["GITHUB_TOKEN"], "purr uses GITHUB_TOKEN for github.com only."],
+    [["GH_TOKEN", "GITHUB_TOKEN"], "purr uses GH_TOKEN and GITHUB_TOKEN for github.com only."],
+  ])("says why %j are not used", (ignoredTokenVariables, sentence) => {
+    renderOptions({ ignoredTokenVariables });
+    expect(screen.getByText(sentence)).toBeDefined();
+  });
+
+  it("says nothing about token variables when the server names none", () => {
+    renderOptions();
+    expect(screen.queryByText(/purr doesn't use/)).toBeNull();
+  });
+
   it("reason 'keychain' shows the copy and a Try again button that POSTs /api/auth/keychain-retry", async () => {
     await setAccountRevision("rev.1");
     const copy = "keychain refused (test copy)";

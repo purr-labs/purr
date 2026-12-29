@@ -346,7 +346,10 @@ const EXPECTED: StepLog[] = [
     ],
     oauth: ["refresh: new token"],
     viewer: ["octocat"],
-    secretReads: { "github.com:U_octocat": 3 },
+    // The refused read, Try again's, and the refresh's two: before its request and, since others
+    // may save during the request, again before it saves. None opens the keychain once more: the
+    // vault's key is read once per process.
+    secretReads: { "github.com:U_octocat": 4 },
     answers: [
       "GET /review?refresh=1 → 401 signed-out rev=current",
       "GET /api/auth → 200 auth signed-out/keychain/null rev=current",
