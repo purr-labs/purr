@@ -9,7 +9,7 @@ import { bootApp } from "./test/appHarness.tsx";
 import { TOUR } from "./test/demoTourFixtures.ts";
 import { capabilitiesWith, makeAuth, makeSession } from "./test/fixtures.tsx";
 import { queryClient } from "./queryClient.ts";
-import { authKey } from "./queries.ts";
+import { seedAuth } from "./test/hosts.ts";
 
 /** Whether `url` names this machine: a path on purr's own origin, or loopback. */
 const isLoopback = (url: string): boolean => {
@@ -32,9 +32,8 @@ describe("opening the demo", () => {
       provider: { demo: TOUR },
       capabilities: capabilitiesWith("batchedReview", "reactions"),
     });
-    await bootApp({ ...session, pr: { ...session.pr, author: "dana-whitfield" } }, (client) =>
-      client.setQueryData(authKey(), makeAuth()),
-    );
+    seedAuth(makeAuth());
+    await bootApp({ ...session, pr: { ...session.pr, author: "dana-whitfield" } });
     await waitFor(() => expect(document.querySelector("[data-demo-tour]")).not.toBeNull());
     // The change's people are shown, by their initials.
     await waitFor(() =>

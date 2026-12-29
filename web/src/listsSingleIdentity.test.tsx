@@ -9,7 +9,7 @@
 //   - Open sessions rows (band and popover) render no identity tag and never load the
 //     multi-identity chunk;
 //   - Waiting on you, the row court and the review-requested dot judge by the one viewer
-//     login (`boot.viewer`);
+//     login (the account's own);
 //   - the author is never among the reviewers, so the court phrasing stays "author".
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,7 +22,7 @@ import {
   type PrRefPayload,
 } from "@purr/api-types";
 
-import { activityKey, bootKey, recentPrsKey } from "./queries.ts";
+import { activityKey, launchKey, recentPrsKey } from "./queries.ts";
 import { browsePrsQuery } from "./queries/browsePrs.ts";
 import { browseKey } from "./queries/keys.ts";
 import { dotKind } from "./lib/activity.ts";
@@ -39,6 +39,7 @@ import {
   resetUi,
   stubResizeObserver,
 } from "./test/fixtures.tsx";
+import { launchAnswer, makeAuth, seedAuth } from "./test/hosts.ts";
 
 const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   locator: `L${overrides.number ?? 1}`,
@@ -93,7 +94,8 @@ const renderBrowser = (viewer: string | null = "octo"): { container: HTMLElement
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer });
+  if (viewer !== null) seedAuth(makeAuth({ login: viewer }));
+  client.setQueryData(launchKey, launchAnswer());
   client.setQueryData(recentPrsKey(), { prs: [] });
   const { container } = render(
     <QueryClientProvider client={client}>
@@ -318,7 +320,7 @@ describe("one identity: the court", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("one identity: Waiting on you and the row court use boot.viewer; the review-requested dot fires for the viewer", async () => {
+  it("one identity: Waiting on you and the row court use the account's login; the review-requested dot fires for the viewer", async () => {
     stubBrowse(() =>
       okPayload([
         row({ number: 1, title: "Mine, a draft", author: "octo", isDraft: true }),

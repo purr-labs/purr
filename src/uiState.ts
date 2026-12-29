@@ -429,15 +429,30 @@ export const save = (state: StoredUiState): void => {
 };
 
 /**
+ * `session` with each saved tab's server (`PrRefPayload.host`), as its locator says it. A tab
+ * whose locator names no GitHub PR is left as it is, for the client to judge.
+ */
+const withTabHosts = (session: UiBucket): UiBucket => {
+  const { tabs } = session;
+  if (!Array.isArray(tabs)) return session;
+  const named = tabs.map((tab: unknown): unknown => {
+    const located =
+      isRecord(tab) && typeof tab.locator === "string" ? refFromLocator(tab.locator) : null;
+    return isRecord(tab) && located !== null ? { ...tab, host: located.host } : tab;
+  });
+  return { ...session, tabs: named };
+};
+
+/**
  * The API view: the shared buckets plus THIS instance's session, without the
  * server's own bookkeeping. The client never names the instance — that would put
  * a machine-local path on the wire for it to echo back — so the resolution
- * happens here.
+ * happens here. The saved tabs' servers are the view's alone: nothing saved changes.
  */
 export const buckets = (state: StoredUiState, instance: string): UiStateBuckets => ({
   global: state.global,
   prs: state.prs,
-  session: state.sessions[instance] ?? {},
+  session: withTabHosts(state.sessions[instance] ?? {}),
 });
 
 const byteLength = (value: unknown): number => {

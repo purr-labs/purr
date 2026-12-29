@@ -3,6 +3,7 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 
+import { formattingUpdatedEventSchema, moveIndexUpdatedEventSchema } from "@purr/api-types";
 import { startServer } from "../src/server.ts";
 import { githubChangeRef } from "../src/providers/dispatch.ts";
 import { testChangeId } from "./helpers/localProvider.ts";
@@ -148,8 +149,9 @@ const onWire = <T extends Named>({ owner, repo, number, ...rest }: T) => ({
   ...rest,
 });
 
-/** A move-index event as it goes out: the locator and the repo path in place of the ref. */
+/** A move-index event as it goes out: its server, locator and repo path in place of the ref. */
 const moveOnWire = <T extends Named>({ owner, repo, number, ...rest }: T) => ({
+  host: "github.com",
   locator: `github:github.com:${owner}/${repo}#${number}`,
   repoPath: `${owner}/${repo}`,
   ...rest,
@@ -414,12 +416,12 @@ void test("a PR event goes out with its locator on the PR's host in place of its
     githubChangeRef(host, { owner: "Octo", repo: "Purr", number: 1234567890 }),
   );
   broker.publishWhitespaceModeChanged({ mode: "hidden" });
-  broker.publishAuthChanged();
+  broker.publishAuthChanged("github.com");
   const raw = await client.waitFor((chunks) => chunks.join("").includes("event: auth-changed"));
   for (const framing of [
     `event: status-changed\ndata: {"locator":"github:ghe.example:8443:octo/purr#7"}\n\n`,
     `event: whitespace-mode\ndata: {"mode":"hidden"}\n\n`,
-    `event: auth-changed\ndata: {}\n\n`,
+    `event: auth-changed\ndata: {"host":"github.com"}\n\n`,
   ]) {
     assert.ok(
       raw.includes(framing),
@@ -429,6 +431,41 @@ void test("a PR event goes out with its locator on the PR's host in place of its
   // Events go out in order, so the later auth-changed proves the unnamed PR's event was dropped.
   assert.ok(!raw.includes("1234567890"), "an event for a PR no locator names is not sent");
   assert.equal(raw.split("event: status-changed").length - 1, 1, "one status-changed event");
+});
+
+void test("an event of a commit, which has no locator, names its server", async (t) => {
+  const { url, broker } = await startTestServer(t);
+  const client = await connectSse(url);
+  t.after(() => client.close());
+  await client.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+  const commit = { owner: "Octo", repo: "Purr", number: 0 };
+  const moved = { scope: "commit:abc", base: "b", head: "h" };
+  const formatted = { scope: "commit:abc", path: "a.ts" };
+  for (const host of ["github.com", "GHE.example:8443"]) {
+    broker.publishMoveIndexUpdated(githubChangeRef(host, commit), moved);
+    broker.publishFormattingUpdated(githubChangeRef(host, commit), formatted);
+  }
+  // A local change's are on no server.
+  const local = await testChangeId("purr", 7, { owner: "octo", repo: "purr" });
+  broker.publishMoveIndexUpdated(local, moved);
+  broker.publishAuthChanged("github.com");
+  const raw = await client.waitFor((chunks) => chunks.join("").includes("event: auth-changed"));
+  const sent = [...raw.matchAll(/^event: (move-index|formatting)-updated\ndata: (.*)$/gm)].map(
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+    ([, name, data]) => [name, JSON.parse(data!) as Record<string, unknown>] as const,
+  );
+  const repoPath = "octo/purr";
+  assert.deepEqual(sent, [
+    ...["github.com", "ghe.example:8443"].flatMap((host) => [
+      ["move-index", { host, locator: null, repoPath, ...moved }],
+      ["formatting", { host, locator: null, repoPath, ...formatted }],
+    ]),
+    ["move-index", { locator: "testlocal:local:purr#7", repoPath, ...moved }],
+  ]);
+  // The client's own reading of them keeps it.
+  const [, first] = sent[0]!;
+  assert.equal(moveIndexUpdatedEventSchema.parse(first).host, "github.com");
+  assert.equal(formattingUpdatedEventSchema.parse(sent[1]![1]).host, "github.com");
 });
 
 void test("a local change's event goes out under its own locator, never re-located as GitHub's", async (t) => {
@@ -442,7 +479,7 @@ void test("a local change's event goes out under its own locator, never re-locat
   broker.publishStatusChanged(
     githubChangeRef("github.com", { owner: "octo", repo: "purr", number: 7 }),
   );
-  broker.publishAuthChanged();
+  broker.publishAuthChanged("github.com");
   const raw = await client.waitFor((chunks) => chunks.join("").includes("event: auth-changed"));
   // Each named by its locator alone: a local change's own, never re-located as GitHub's.
   for (const ref of [
@@ -481,7 +518,7 @@ void test("one broker names two hosts' changes with their own locators", async (
       acked: false,
     });
   }
-  broker.publishAuthChanged();
+  broker.publishAuthChanged("github.com");
   const raw = await client.waitFor((chunks) => chunks.join("").includes("event: auth-changed"));
   const sent = [...raw.matchAll(/^event: (status-changed|merge-operation)\ndata: (.*)$/gm)].map(
     // oxlint-disable-next-line no-unsafe-type-assertion -- test response

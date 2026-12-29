@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import {
   prApiPath,
   type AuthPayload,
-  type BootPayload,
+  type LaunchPayload,
   type NotesPayload,
   type MergeBoxPayload,
   type PrRefPayload,
@@ -34,9 +34,7 @@ import { resolvePrKey } from "./queries/keys.ts";
 import { hashPrText } from "./queries/resolve.ts";
 import { resetUiState, restoreUiStateTransport } from "./lib/uiState.ts";
 import {
-  authKey,
-  bootKey,
-  connectivityKey,
+  launchKey,
   notesKey,
   mergeBoxKey,
   recentPrsKey,
@@ -48,6 +46,7 @@ import { queryClient } from "./queryClient.ts";
 import { closeTab, setActivePanel, useUi } from "./store.ts";
 
 import { App, SessionLoadingView } from "./App.tsx";
+import { seedAuth, seedConnectivity, launchAnswer, opens } from "./test/hosts.ts";
 
 /** A second PR (with its own seeded session) for multi-tab scenarios. */
 const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
@@ -83,8 +82,7 @@ const busyAnnouncers = (): NodeListOf<Element> =>
   document.querySelectorAll('[role="status"][data-busy-announcer]');
 
 const renderApp = (
-  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy" | "localChanges"> &
-    Partial<BootPayload>,
+  said: Parameters<typeof launchAnswer>[0],
   /** The fixture PR's review — a case that needs threads (the inbox) passes its own. */
   review: ReviewPayload = emptyReview,
   /** Seeds `GET .../merge` for the fixture PR — omit and the merge box (the
@@ -96,14 +94,8 @@ const renderApp = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  if (auth) client.setQueryData(authKey(), auth);
-  client.setQueryData(bootKey(), {
-    currentRepo: null,
-    localChanges: [],
-    viewer: null,
-    historyPolicy: "eager",
-    ...boot,
-  } satisfies BootPayload);
+  if (auth) seedAuth(auth);
+  client.setQueryData(launchKey, launchAnswer(said));
   client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
@@ -130,15 +122,9 @@ const renderAppNoSessions = (): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(bootKey(), {
-    initialPr: null,
-    currentRepo: null,
-    viewer: null,
-    historyPolicy: "eager",
-    localChanges: [],
-  } satisfies BootPayload);
+  client.setQueryData(launchKey, launchAnswer());
   client.setQueryData(recentPrsKey(), { prs: [] });
-  client.setQueryData(connectivityKey, onlineConnectivity);
+  seedConnectivity(onlineConnectivity);
   for (const ref of [fixtureRef, otherRef]) {
     client.setQueryData(reviewKey(ref), emptyReview);
     client.setQueryData(notesKey(ref, "unbound"), { notes: [] } satisfies NotesPayload);
@@ -155,27 +141,27 @@ describe("App routing", () => {
   beforeEach(() => resetUi({ pr: null, booted: false }));
 
   it("shows the landing when the server pre-opened nothing", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
     expect(useUi.getState().pr).toBeNull();
   });
 
   it("navigates into the PR the server pre-opened at launch", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     expect(prTitle()).toBeDefined();
   });
 
   it("stays on the landing after closing the last tab of a deep-link boot", async () => {
-    // Booted straight into a PR via #pr= — the boot fast path never ran. It
+    // Booted straight into a PR via #pr= — what purr was started on was never applied. It
     // must not fire (and reopen the pre-opened PR) when the last tab closes.
     resetUi({ pr: fixtureRef, booted: true });
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(prTitle()).toBeDefined());
 
     act(() => closeTab(fixtureRef));
     await waitFor(() => expect(onLanding()).toBeDefined());
-    // Give a wrongly re-enabled boot query a beat to (not) reopen the PR.
+    // Give a launch wrongly applied again a beat to (not) reopen the PR.
     await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
     expect(useUi.getState().pr).toBeNull();
     expect(useUi.getState().tabs).toEqual([]);
@@ -199,7 +185,7 @@ describe("non-blocking open", () => {
     vi.stubGlobal("fetch", fetchMock);
     try {
       // Signed in on github.com: a pasted URL on that origin is a PR reference.
-      renderApp({ initialPr: null }, emptyReview, undefined, makeAuth());
+      renderApp({}, emptyReview, undefined, makeAuth());
       await waitFor(() => expect(onLanding()).toBeDefined());
       // The finder is a modal now — open it (⌘K), then paste a PR URL and
       // let Enter take the Open row. Named, not the bare role query: the
@@ -230,23 +216,17 @@ describe("non-blocking open", () => {
 
 /**
  * The hint's wording depends on the run's history policy, which rides
- * `/api/boot` — so this view needs a client with that seeded. `eager` is the
+ * `/api/launch` — so this view needs a client with that seeded. `eager` is the
  * policy under which a first open really IS a whole-repository clone.
  */
 const renderLoading = (
-  historyPolicy: BootPayload["historyPolicy"] = "eager",
+  historyPolicy: LaunchPayload["historyPolicy"] = "eager",
   pr = testRef(1, { repoPath: "slow/repo", locator: "slow-1" }),
 ): ReturnType<typeof render> => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(bootKey(), {
-    initialPr: null,
-    currentRepo: null,
-    viewer: null,
-    historyPolicy,
-    localChanges: [],
-  } satisfies BootPayload);
+  client.setQueryData(launchKey, launchAnswer({ historyPolicy }));
   return render(
     <QueryClientProvider client={client}>
       <SessionLoadingView pr={pr} />
@@ -257,7 +237,7 @@ const renderLoading = (
 describe("App before its route settles", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("shows the kraken splash while /api/boot is still deciding, not a blank screen", () => {
+  it("shows the kraken splash while /api/launch is still deciding, not a blank screen", () => {
     resetUi({ pr: null, tabs: [] });
     vi.stubGlobal(
       "fetch",
@@ -339,13 +319,7 @@ describe("SessionLoadingView (the cold-clone hint)", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: null,
-      currentRepo: null,
-      viewer: null,
-      historyPolicy: "eager",
-      localChanges: [],
-    } satisfies BootPayload);
+    client.setQueryData(launchKey, launchAnswer());
     const { rerender } = render(
       <QueryClientProvider client={client}>
         <SessionLoadingView pr={testRef(1, { repoPath: "slow/repo", locator: "slow-1" })} />
@@ -385,7 +359,7 @@ describe("selector shortcut", () => {
     // Inside a PR view — ⌘K behaves identically from the landing now that the
     // finder is dialog-only (see the case below), so there is nothing surface-
     // specific left to call out here.
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     fireEvent.keyDown(document.body, { key: "k", metaKey: true, shiftKey: true });
     expect(useUi.getState().activeModal).toBeNull();
@@ -404,7 +378,7 @@ describe("selector shortcut", () => {
    * `dialog` overlay a PR view gets.
    */
   it("opens the dialog finder from the landing on ⌘K — never an inline box", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
     expect(document.querySelector("[data-pr-selector-overlay]")).toBeNull();
     fireEvent.keyDown(document.body, { key: "k", metaKey: true });
@@ -414,7 +388,7 @@ describe("selector shortcut", () => {
   });
 
   it("opens the same dialog from the dashboard toolbar's search button", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Open a pull request" }));
     expect(useUi.getState().activeModal).toBe("selector");
@@ -427,7 +401,7 @@ describe("selector shortcut", () => {
    * opened it, which for a keyboard user is losing your place on the page.
    */
   it("restores focus to the toolbar search button once the dialog closes", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
     const searchButton = screen.getByRole("button", { name: "Open a pull request" });
     searchButton.focus();
@@ -448,7 +422,7 @@ describe("settings shortcut", () => {
   beforeEach(() => resetUi({ pr: fixtureRef, booted: false }));
 
   it("toggles Settings on plain ⌘, but leaves extra-modifier combos to the browser", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     fireEvent.keyDown(document.body, { key: ",", metaKey: true, shiftKey: true });
     expect(useUi.getState().activeModal).toBeNull();
@@ -473,7 +447,7 @@ describe("Settings and Help work with no PR open", () => {
   beforeEach(() => resetUi({ pr: null, booted: false }));
 
   it("the landing's cogwheel opens the Settings dialog", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
@@ -481,7 +455,7 @@ describe("Settings and Help work with no PR open", () => {
   });
 
   it("⌘, opens the Settings dialog from the landing", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
     fireEvent.keyDown(document.body, { key: ",", metaKey: true });
     expect(useUi.getState().activeModal).toBe("settings");
@@ -489,7 +463,7 @@ describe("Settings and Help work with no PR open", () => {
   });
 
   it("? opens Help from the landing", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
     fireEvent.keyDown(document.body, { key: "?", shiftKey: true });
     expect(useUi.getState().activeModal).toBe("help");
@@ -497,7 +471,7 @@ describe("Settings and Help work with no PR open", () => {
   });
 
   it("? opens Help while a checkbox has focus, but not while a text field does", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
     const box = document.createElement("input");
     box.type = "checkbox";
@@ -536,7 +510,7 @@ describe("only one modal overlay is ever open at a time", () => {
   });
 
   it("⌘, while the finder is open closes it and opens Settings instead of stacking", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Open a pull request" }));
     const combobox = screen.getByRole("combobox", { name: "Open a pull request" });
@@ -548,7 +522,7 @@ describe("only one modal overlay is ever open at a time", () => {
   });
 
   it("⌘K while Settings is open closes it and opens the finder instead of stacking", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(dialogs()).toHaveLength(1);
@@ -559,7 +533,7 @@ describe("only one modal overlay is ever open at a time", () => {
   });
 
   it("? while the finder is open closes it and opens Help instead of stacking", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Open a pull request" }));
     expect(useUi.getState().activeModal).toBe("selector");
@@ -591,7 +565,7 @@ describe("only one modal overlay is ever open at a time", () => {
    * still exercises the real button end to end.
    */
   it("Settings open, then opening the finder opens the finder instead of stacking", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     fireEvent.keyDown(document.body, { key: ",", metaKey: true });
     expect(useUi.getState().activeModal).toBe("settings");
@@ -620,7 +594,7 @@ describe("the finder and Help share the dismiss stack with other popovers", () =
   it("merge editor expanded + ⌘K + Escape → the finder closes, the editor stays expanded", async () => {
     resetUi({ pr: null, tabs: [], booted: false });
     resetUiState();
-    renderApp({ initialPr: fixtureRef }, emptyReview, makeMergeBox());
+    renderApp({ launch: opens(fixtureRef) }, emptyReview, makeMergeBox());
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     await waitFor(() => expect(useUi.getState().conversationOpen).toBe(true));
 
@@ -644,7 +618,7 @@ describe("the finder and Help share the dismiss stack with other popovers", () =
   });
 
   it("a hover-open tooltip + ⌘K + Escape → the finder closes, the tooltip stays open", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
 
@@ -672,7 +646,7 @@ describe("the finder and Help share the dismiss stack with other popovers", () =
   });
 
   it("Help + Escape with a tooltip open → Help closes, the tooltip stays open", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
 
@@ -756,13 +730,13 @@ describe("BusyAnnouncer mounts exactly once, in every branch", () => {
   beforeEach(() => resetUi({ pr: null, booted: false }));
 
   it("on the landing", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
     expect(busyAnnouncers()).toHaveLength(1);
   });
 
   it("in the full PR view", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     expect(busyAnnouncers()).toHaveLength(1);
   });
@@ -802,7 +776,7 @@ describe("single-key hotkeys ignore modifiers", () => {
   beforeEach(() => resetUi({ pr: fixtureRef, booted: false, focusLine: null }));
 
   it("doesn't open the comment composer for ⌘C/Ctrl+C — those are copy, not the c binding", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     act(() => useUi.setState({ focusLine: "LEFT:1" }));
 
@@ -817,7 +791,7 @@ describe("single-key hotkeys ignore modifiers", () => {
   });
 
   it("still opens help on a plain ?, which is shift+/ — shiftKey alone isn't blocked", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     expect(useUi.getState().activeModal).toBeNull();
     fireEvent.keyDown(document.body, { key: "?", shiftKey: true });
@@ -825,7 +799,7 @@ describe("single-key hotkeys ignore modifiers", () => {
   });
 
   it("leaves other modified single-key combos (⌥V, Ctrl+X…) to the browser/OS", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     expect(useUi.getState().view).toBe("unified");
     fireEvent.keyDown(document.body, { key: "v", altKey: true });
@@ -839,7 +813,7 @@ describe("single-key hotkeys ignore modifiers", () => {
   });
 
   it("still fires bindings typed via AltGr (layouts where [ or ] are AltGr combos)", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     expect(useUi.getState().view).toBe("unified");
     // AltGr on Windows reports ctrlKey+altKey plus the AltGraph modifier state
@@ -864,7 +838,7 @@ describe("hash navigation", () => {
   });
 
   it("re-routes into a PR and back to the landing on hashchange", async () => {
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(onLanding()).toBeDefined());
 
     // A link to no open tab: the server reads it as the PR it names.
@@ -885,7 +859,7 @@ describe("hash navigation", () => {
     localStorage.clear();
     history.replaceState(null, "", "#pr=L1&file=src%2Fwidget.ts");
     resetUi({ pr: fixtureRef, booted: false });
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     expect(useUi.getState().path).toBe("src/widget.ts");
 
@@ -907,7 +881,7 @@ describe("hash navigation", () => {
     localStorage.clear();
     history.replaceState(null, "", "#pr=L1&file=src%2Fwidget.ts");
     resetUi({ pr: fixtureRef, booted: false });
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     const range = `${"c".repeat(40)}..${"d".repeat(40)}`;
     seedRangeView(
@@ -924,7 +898,7 @@ describe("hash navigation", () => {
 
   it("keeps the hash on the active tab and the active panel's file", async () => {
     localStorage.clear();
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     // Boot picks the first unreviewed file in the pre-opened PR.
     await waitFor(() => expect(parseHash(location.hash).file).toBe("src/widget.ts"));
 
@@ -953,7 +927,7 @@ describe("hash navigation", () => {
     localStorage.clear();
     history.replaceState(null, "", "#pr=L1&file=src%2Fwidget.ts&dir=src");
     resetUi({ pr: fixtureRef, booted: false });
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     expect(useUi.getState().dir).toBe("src");
     expect(useUi.getState().path).toBe("src/widget.ts");
@@ -965,7 +939,7 @@ describe("hash navigation", () => {
     localStorage.clear();
     history.replaceState(null, "", "#pr=L1&file=README.md");
     resetUi({ pr: fixtureRef, booted: false });
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     expect(useUi.getState().dir).toBeNull();
     expect(useUi.getState().path).toBe("README.md");
@@ -975,7 +949,7 @@ describe("hash navigation", () => {
     localStorage.clear();
     history.replaceState(null, "", "#pr=L1&dir=nonexistent");
     resetUi({ pr: fixtureRef, booted: false });
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     expect(useUi.getState().dir).toBeNull();
     // Ordinary pick: the first unreviewed file.
@@ -1000,7 +974,7 @@ describe("hash navigation", () => {
     );
     try {
       resetUi({ pr: testRef(1, { repoPath: "bad/repo", locator: "bad-1" }), booted: false });
-      renderApp({ initialPr: null });
+      renderApp({});
       await waitFor(() => expect(useUi.getState().pr).toBeNull());
       expect(screen.getByText(/Could not open bad\/repo#1/).textContent).toContain(
         "no such pull request",
@@ -1060,7 +1034,7 @@ const cloneBusyResponse = (repo?: string): Response =>
     { status: 503, headers: { "content-type": "application/json" } },
   );
 
-/** `GET /api/storage/clone/:owner/:repo`, mid-finisher or done. */
+/** `GET /api/hosts/:host/repos/:owner/:repo/clone`, mid-finisher or done. */
 const clonePayloadFor = (finishing: boolean): unknown => ({
   repo: "octo/purr",
   state: finishing ? "deepening" : "full",
@@ -1122,7 +1096,7 @@ describe("an unreachable GitHub never destroys the tab strip", () => {
     it("says so — never `GitHub is unreachable` — and retries itself when the finisher ends", async () => {
       let finishing = true;
       const fetchSpy = vi.fn((path: string) => {
-        if (path.includes("/api/storage/clone")) {
+        if (path.includes("/repos/octo/purr/clone")) {
           return Promise.resolve(new Response(JSON.stringify(clonePayloadFor(finishing))));
         }
         if (path.includes("/session")) {
@@ -1156,7 +1130,7 @@ describe("an unreachable GitHub never destroys the tab strip", () => {
       let finishing = true;
       const clonePolls: string[] = [];
       const fetchSpy = vi.fn((path: string) => {
-        if (path.includes("/api/storage/clone")) {
+        if (path.includes("/repos/octo/purr/clone")) {
           clonePolls.push(path);
           return Promise.resolve(new Response(JSON.stringify(clonePayloadFor(finishing))));
         }
@@ -1179,7 +1153,9 @@ describe("an unreachable GitHub never destroys the tab strip", () => {
         );
         expect(useUi.getState().tabs).toEqual([linked]);
         await waitFor(() => expect(clonePolls.length).toBeGreaterThan(0));
-        expect(clonePolls.every((path) => path.includes("/octo/purr"))).toBe(true);
+        expect(new Set(clonePolls)).toEqual(
+          new Set(["/api/hosts/github.com/repos/octo/purr/clone"]),
+        );
         finishing = false;
         await waitFor(() => expect(prTitle()).toBeDefined(), { timeout: 5_000 });
         expect(useUi.getState().pr).toEqual(fixtureRef);

@@ -10,6 +10,7 @@ import "./styles/panda.css";
 import { KrakenSplash } from "./components/KrakenLoader.tsx";
 import { takePageSecret } from "./lib/pageSecret.ts";
 import { installUiStateFlush, loadUiState, setUiStateErrorReporter } from "./lib/uiState.ts";
+import { launchQuery } from "./queries/launch.ts";
 import { queryClient } from "./queryClient.ts";
 
 const container = document.getElementById("root");
@@ -59,6 +60,9 @@ const start = async (): Promise<void> => {
     return;
   }
   root.render(<KrakenSplash />);
+  // Beside the UI state, and nothing waits for it: whose answers are whose is then known as the
+  // app first asks, so what it asks is asked once.
+  void queryClient.prefetchQuery(launchQuery());
   await loadUiState();
   installUiStateFlush();
   const [

@@ -1,3 +1,4 @@
+import { resetAccountRevisionForTests } from "../test/hosts.ts";
 import { useMemo, useRef, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -84,6 +85,7 @@ describe("useFenceHighlight", () => {
   beforeEach(() => {
     nextEpoch();
     queryClient.clear();
+    resetAccountRevisionForTests();
     resetUi({ pr: fixtureRef, routeSettled: true, booted: true });
   });
 
@@ -181,7 +183,7 @@ describe("useFenceHighlight", () => {
     await waitFor(() => {
       expect(container.querySelector(".hl-keyword")?.textContent).toBe("let");
     });
-    expect(urls).toEqual(["/api/repos/octo/purr/highlight/snippets"]);
+    expect(urls).toEqual(["/api/hosts/github.com/repos/octo/purr/highlight/snippets"]);
   });
 
   it("sanitizes server HTML before writing into code.hl-fence", async () => {

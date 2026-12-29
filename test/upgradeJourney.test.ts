@@ -90,11 +90,13 @@ type Pr = { owner: string; repo: string; number: number };
 // builders (`builtKeys`); what it expects back is spelled out on its own (`wireKeys`), so the
 // journey pins the spelling too. The recordings' own helpers speak the recorded builds' shapes.
 const HOST = "github.com";
-/** A tab as this build stores and serves it: the ref's wire fields, without `needsAccount`. */
+/** A tab as this build stores it: the ref's wire fields, without `needsAccount`. */
 const tabOf = (pr: Pr, host = HOST) => {
   const { locator, repoPath, repoName, repoOwner, number } = located(pr, host);
   return { locator, repoPath, repoName, repoOwner, number };
 };
+/** The same tab as it is served: with its server beside what is stored. */
+const servedTab = (pr: Pr, host = HOST) => ({ ...tabOf(pr, host), host });
 /** `userId`'s identity key as an answer names it. */
 const keyOf = (userId: string, host = HOST): string => keyed({ userId }, host).identityKey;
 /** `userId`'s identity key as a request names it. */
@@ -593,7 +595,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
 
   // The strip saved in the shared global bucket is this instance's now.
   const ui = await call<UiState>(server, "GET", "/api/ui-state");
-  assert.deepEqual(ui.session.tabs, [tabOf(PR1), tabOf(PR2)], "both tabs are back");
+  assert.deepEqual(ui.session.tabs, [servedTab(PR1), servedTab(PR2)], "both tabs are back");
   assert.equal(ui.session.activeTab, P1);
   assert.equal(ui.session.tabActing, undefined, "no tab identities were remembered then");
   assert.equal(ui.global.tabs, undefined);
@@ -678,7 +680,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
     [["octocat", "gh"]],
   );
   const after = await call<UiState>(server, "GET", "/api/ui-state");
-  assert.deepEqual(after.session.tabs, [tabOf(PR1), tabOf(PR2)]);
+  assert.deepEqual(after.session.tabs, [servedTab(PR1), servedTab(PR2)]);
   assert.equal(after.session.activeTab, P1);
   assert.deepEqual(after.prs[P1]?.drafts, ui.prs[P1]?.drafts);
   assert.equal(after.global.theme, "dark");
@@ -709,7 +711,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
   const secondUi = await call<UiState>(second, "GET", "/api/ui-state");
   assert.deepEqual(
     secondUi.session.tabs,
-    SECOND_STRIP.tabs.map((pr) => tabOf(pr)),
+    SECOND_STRIP.tabs.map((pr) => servedTab(pr)),
   );
   assert.equal(secondUi.session.activeTab, P2);
   assert.deepEqual(
@@ -825,7 +827,7 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
   );
 
   const ui = await call<UiState>(server, "GET", "/api/ui-state");
-  assert.deepEqual(ui.session.tabs, [tabOf(PR1), tabOf(PR2), tabOf(PR3)]);
+  assert.deepEqual(ui.session.tabs, [servedTab(PR1), servedTab(PR2), servedTab(PR3)]);
   assert.equal(ui.session.activeTab, P1);
   assert.deepEqual(ui.session.tabActing, {
     [P1]: keyOf(OCTOCAT.id),
@@ -924,7 +926,7 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
   const cliAuth = await authWhen(cli, (a) => a.state === "signed-in");
   assert.equal(cliAuth.login, "octocat");
   const cliUi = await call<UiState>(cli, "GET", "/api/ui-state");
-  assert.deepEqual(cliUi.session.tabs, [tabOf(GHE_PR, GHE_HOST)]);
+  assert.deepEqual(cliUi.session.tabs, [servedTab(GHE_PR, GHE_HOST)]);
   assert.equal(cliUi.session.activeTab, GHE_P);
   assert.deepEqual(cliUi.session.tabActing, { [GHE_P]: keyOf(GHE_OCTOCAT.id, GHE_HOST) });
   assert.deepEqual(
@@ -960,7 +962,7 @@ void test("an install with locators and identity keys upgrades (F2)", async (t) 
   );
 
   const ui = await call<UiState>(server, "GET", "/api/ui-state");
-  assert.deepEqual(ui.session.tabs, [tabOf(PR1), tabOf(PR2)]);
+  assert.deepEqual(ui.session.tabs, [servedTab(PR1), servedTab(PR2)]);
   assert.equal(ui.session.activeTab, P2);
   assert.deepEqual(ui.session.tabActing, { [P1]: keyOf(OCTOCAT.id), [P2]: keyOf(HUBOT.id) });
   assert.deepEqual(ui.global.browseIdentities, [keyOf(OCTOCAT.id)]);
@@ -1057,7 +1059,11 @@ const githubAskedOfLocal = async (server: InstallServer): Promise<ChildRequest[]
 /** The local change opens, is the server's own ref with no account, and its UI state is kept. */
 const assertLocalKept = async (server: InstallServer): Promise<void> => {
   const ui = await call<UiState>(server, "GET", "/api/ui-state");
-  assert.deepEqual(ui.session.tabs, [tabOf(PR1), tabOf(PR2), LOCAL_TAB], "the mixed strip is back");
+  assert.deepEqual(
+    ui.session.tabs,
+    [servedTab(PR1), servedTab(PR2), LOCAL_TAB],
+    "the mixed strip is back",
+  );
   assert.equal(ui.session.activeTab, LOCAL);
   assert.deepEqual(ui.prs[LOCAL]?.drafts, LOCAL_DRAFT, "the local change's pending comment");
   const resolved = await call<RefAnswer>(server, "POST", "/api/prs/resolve", { text: LOCAL });
@@ -1097,7 +1103,7 @@ void test("a local change beside the upgraded install's PRs restores signed out 
   assert.equal(resolved.ref?.needsAccount, false, "the local change needs no account");
   await call(server, "GET", `${LOCAL_ROUTE}/session`);
   const ui = await call<UiState>(server, "GET", "/api/ui-state");
-  assert.deepEqual(ui.session.tabs, [tabOf(PR1), tabOf(PR2)]);
+  assert.deepEqual(ui.session.tabs, [servedTab(PR1), servedTab(PR2)]);
   await call(server, "PUT", "/api/ui-state/session", {
     tabs: [tabOf(PR1), tabOf(PR2), LOCAL_TAB],
     activeTab: LOCAL,

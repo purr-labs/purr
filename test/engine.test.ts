@@ -68,6 +68,7 @@ const sharedServices = (t: TestContext, storage?: SharedServices["storage"]): Sh
     localSubjects: {},
     prLabel: (host, { owner, repo, number }) => `${host}/${owner}/${repo}#${number}`,
     logPrefix: (host) => `${host}/`,
+    launchChanged: () => {},
   };
 };
 

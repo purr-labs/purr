@@ -4,15 +4,17 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { ReactNode } from "react";
 import type { AuthPayload } from "@purr/api-types";
 
+import { ApiError, DiscardedResponseError, post } from "../api.ts";
 import {
-  ApiError,
-  DiscardedResponseError,
-  post,
+  hostsAnswer,
+  isHostsUrl,
+  readyHost,
   resetAccountRevisionForTests,
-  resyncAuth,
+  seedAuth,
   setAccountRevision,
-} from "../api.ts";
-import { authKey } from "../queries.ts";
+} from "../test/hosts.ts";
+import { heldHostsKey } from "../queries/keys.ts";
+import { getAccountRevision } from "../lib/hostRevisions.ts";
 import { installPrScope } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
 import { settleIdentityConfirmation, useUi } from "../store.ts";
@@ -72,8 +74,8 @@ const headerOf = (init: RequestInit | undefined, name: string): string | undefin
 let calls: Call[];
 let auth: AuthPayload;
 
-/** Routes every request through `route`; GET /api/auth answers the current `auth`. */
-const stubFetch = (route: Route, beforeAuth: () => Promise<void> = async () => {}): void => {
+/** Routes every request through `route`; a read of the servers answers the current `auth`. */
+const stubFetch = (route: Route): void => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -84,9 +86,8 @@ const stubFetch = (route: Route, beforeAuth: () => Promise<void> = async () => {
         revision: headerOf(init, "X-Purr-Account"),
       };
       calls.push(call);
-      if (call.method === "GET" && url === "/api/auth") {
-        await beforeAuth();
-        return json(200, auth, auth.revision);
+      if (call.method === "GET" && isHostsUrl(url)) {
+        return json(200, hostsAnswer(readyHost(auth)), null);
       }
       return route(call);
     }),
@@ -98,7 +99,7 @@ const callsTo = (url: string): Call[] => calls.filter((call) => call.url === url
 let client: QueryClient;
 
 const mount = (data: AuthPayload = auth): void => {
-  client.setQueryData(authKey(), data);
+  seedAuth(data);
   render(
     <QueryClientProvider client={client}>
       <IdentityConfirmBanner />
@@ -134,7 +135,7 @@ describe("IdentityConfirmBanner", () => {
 
     // Another window confirmed: the live auth query is all this one sees.
     auth = authPayload({ confirmed: true });
-    await client.invalidateQueries({ queryKey: authKey() });
+    await queryClient.invalidateQueries({ queryKey: heldHostsKey });
     await waitFor(() => expect(screen.queryByText(COPY)).toBeNull());
   });
 
@@ -199,7 +200,7 @@ describe("IdentityConfirmBanner", () => {
 
   it("Keep posts confirm with the active identity's identityKey, then hides", async () => {
     stubFetch((call) => {
-      if (call.url !== "/api/auth/confirm") return json(404, {});
+      if (call.url !== "/api/hosts/github.com/auth/confirm") return json(404, {});
       auth = authPayload({ confirmed: true });
       return json(200, auth);
     });
@@ -207,14 +208,14 @@ describe("IdentityConfirmBanner", () => {
     fireEvent.click(within(screen.getByRole("status")).getByRole("button", { name: "Keep" }));
 
     await waitFor(() => expect(screen.queryByText(COPY)).toBeNull());
-    const confirms = callsTo("/api/auth/confirm");
+    const confirms = callsTo("/api/hosts/github.com/auth/confirm");
     expect(confirms).toHaveLength(1);
     expect(confirms[0]).toMatchObject({ method: "POST", body: { identityKey: "1" } });
   });
 
   it("a re-render above it leaves its Keep write's observer alone", () => {
     stubFetch(() => json(404, {}));
-    client.setQueryData(authKey(), auth);
+    seedAuth(auth);
     const tree = (): ReactNode => (
       <QueryClientProvider client={client}>
         <IdentityConfirmBanner />
@@ -248,7 +249,8 @@ describe("the first write while unconfirmed", () => {
   it("opens the dialog; Keep confirms and retries exactly once with the original revision", async () => {
     let writes = 0;
     stubFetch((call) => {
-      if (call.url === "/api/auth/confirm") return json(200, authPayload({ confirmed: true }));
+      if (call.url === "/api/hosts/github.com/auth/confirm")
+        return json(200, authPayload({ confirmed: true }));
       writes += 1;
       return writes === 1 ? unconfirmed() : json(200, { done: true });
     });
@@ -259,8 +261,8 @@ describe("the first write while unconfirmed", () => {
     fireEvent.click(within(dialog()).getByRole("button", { name: "Keep" }));
 
     await expect(write).resolves.toEqual({ done: true });
-    expect(callsTo("/api/auth/confirm")).toHaveLength(1);
-    expect(callsTo("/api/auth/confirm")[0]!.body).toEqual({ identityKey: "1" });
+    expect(callsTo("/api/hosts/github.com/auth/confirm")).toHaveLength(1);
+    expect(callsTo("/api/hosts/github.com/auth/confirm")[0]!.body).toEqual({ identityKey: "1" });
     const sent = callsTo("/api/thing");
     expect(sent).toHaveLength(2);
     expect(sent[1]).toMatchObject({ method: "POST", body: { a: 1 }, revision: "rev.1" });
@@ -269,7 +271,7 @@ describe("the first write while unconfirmed", () => {
 
   it("a second refusal after Keep fails the write instead of asking again", async () => {
     stubFetch((call) =>
-      call.url === "/api/auth/confirm"
+      call.url === "/api/hosts/github.com/auth/confirm"
         ? json(200, authPayload({ confirmed: true }))
         : unconfirmed(),
     );
@@ -298,43 +300,27 @@ describe("the first write while unconfirmed", () => {
     expect(callsTo("/api/thing")).toHaveLength(1);
   });
 
-  it("the retry carries the write's original revision, even if the account changes first", async () => {
-    // Keep lands while an auth read is in flight; that read brings rev.2,
-    // and the retry waits for it. The retry must still say rev.1, so the
-    // server refuses it rather than writing as the new account.
-    let answerAuth!: () => void;
-    const authGate = new Promise<void>((resolve) => {
-      answerAuth = resolve;
+  it("a write whose account changed by the time Keep is done is discarded, never sent as the new one", async () => {
+    // The read of the accounts that follows Keep brings rev.2, and Keep is done only then.
+    stubFetch(async (call) => {
+      if (call.url === "/api/hosts/github.com/auth/confirm") {
+        auth = authPayload({ revision: "rev.2" });
+        return json(200, authPayload({ confirmed: true }));
+      }
+      if (callsTo("/api/thing").length === 1) return unconfirmed();
+      return json(409, { message: "account changed", code: "account-changed" }, "rev.2");
     });
-    let gated = false;
-    stubFetch(
-      async (call) => {
-        if (call.url === "/api/auth/confirm") {
-          auth = authPayload({ revision: "rev.2" });
-          gated = true;
-          void resyncAuth();
-          return json(200, authPayload({ confirmed: true }));
-        }
-        if (callsTo("/api/thing").length === 1) return unconfirmed();
-        return json(409, { message: "account changed", code: "account-changed" }, "rev.2");
-      },
-      async () => {
-        if (gated) await authGate;
-      },
-    );
     mount();
     const write = post("/api/thing", { a: 1 });
+    write.catch(() => {});
     fireEvent.click(
       within(await screen.findByRole("dialog")).getByRole("button", { name: "Keep" }),
     );
     await waitFor(() => expect(useUi.getState().pendingConfirmation).toBeNull());
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    answerAuth();
+    expect(getAccountRevision()).toBe("rev.2");
 
     await expect(write).rejects.toBeInstanceOf(DiscardedResponseError);
-    const sent = callsTo("/api/thing");
-    expect(sent).toHaveLength(2);
-    expect(sent[1]!.revision).toBe("rev.1");
+    expect(callsTo("/api/thing").map(({ revision }) => revision)).toEqual(["rev.1"]);
   });
 
   it("Choose another discards the write and opens Settings", async () => {
@@ -347,13 +333,15 @@ describe("the first write while unconfirmed", () => {
 
     await expect(write).rejects.toBeInstanceOf(DiscardedResponseError);
     expect(useUi.getState().activeModal).toBe("settings");
-    expect(callsTo("/api/auth/confirm")).toHaveLength(0);
+    expect(callsTo("/api/hosts/github.com/auth/confirm")).toHaveLength(0);
     expect(callsTo("/api/thing")).toHaveLength(1);
   });
 
   it("a failed confirm shows its error and keeps the write pending; closing discards it", async () => {
     stubFetch((call) =>
-      call.url === "/api/auth/confirm" ? json(500, { error: "keychain locked" }) : unconfirmed(),
+      call.url === "/api/hosts/github.com/auth/confirm"
+        ? json(500, { error: "keychain locked" })
+        : unconfirmed(),
     );
     mount();
     let settled = false;
@@ -375,7 +363,8 @@ describe("the first write while unconfirmed", () => {
   it("two concurrent writes share one dialog and one confirm", async () => {
     const refused = new Set<string>();
     stubFetch((call) => {
-      if (call.url === "/api/auth/confirm") return json(200, authPayload({ confirmed: true }));
+      if (call.url === "/api/hosts/github.com/auth/confirm")
+        return json(200, authPayload({ confirmed: true }));
       if (refused.has(call.url)) return json(200, { url: call.url });
       refused.add(call.url);
       return unconfirmed();
@@ -390,7 +379,7 @@ describe("the first write while unconfirmed", () => {
 
     await expect(first).resolves.toEqual({ url: "/api/one" });
     await expect(second).resolves.toEqual({ url: "/api/two" });
-    expect(callsTo("/api/auth/confirm")).toHaveLength(1);
+    expect(callsTo("/api/hosts/github.com/auth/confirm")).toHaveLength(1);
   });
 });
 
@@ -424,7 +413,7 @@ describe("a PR write whose tab identity is unconfirmed", () => {
           { identityKey: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
           "rev.m",
         );
-      if (call.url === "/api/auth/confirm") return json(200, auth);
+      if (call.url === "/api/hosts/github.com/auth/confirm") return json(200, auth);
       writes += 1;
       return writes === 1 ? unconfirmed("rev.m") : json(200, { done: true }, "rev.m");
     });
@@ -442,7 +431,7 @@ describe("a PR write whose tab identity is unconfirmed", () => {
     fireEvent.click(within(dialog()).getByRole("button", { name: "Keep" }));
 
     await expect(write).resolves.toEqual({ done: true });
-    const confirm = callsTo("/api/auth/confirm");
+    const confirm = callsTo("/api/hosts/github.com/auth/confirm");
     expect(confirm).toHaveLength(1);
     // A global write: it carries the global revision, never the PR's.
     expect(confirm[0]).toMatchObject({ body: { identityKey: "2" }, revision: "rev.1" });
@@ -467,7 +456,7 @@ describe("a PR write whose tab identity is unconfirmed", () => {
           { identityKey: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
           "rev.m",
         );
-      if (call.url === "/api/auth/confirm") return json(200, auth);
+      if (call.url === "/api/hosts/github.com/auth/confirm") return json(200, auth);
       const rev = call.url.startsWith(PR) ? "rev.m" : "rev.1";
       if (refused.has(call.url)) return json(200, { url: call.url }, rev);
       refused.add(call.url);
@@ -489,7 +478,7 @@ describe("a PR write whose tab identity is unconfirmed", () => {
     ).toBeTruthy();
     fireEvent.click(within(dialog()).getByRole("button", { name: "Keep" }));
     await expect(prWrite).resolves.toEqual({ url: `${PR}/review/comments` });
-    expect(callsTo("/api/auth/confirm").map((call) => call.body)).toEqual([
+    expect(callsTo("/api/hosts/github.com/auth/confirm").map((call) => call.body)).toEqual([
       { identityKey: "1" },
       { identityKey: "2" },
     ]);
@@ -519,7 +508,7 @@ describe("a PR write whose tab identity is unconfirmed", () => {
           revision: headerOf(init, "X-Purr-Account"),
         };
         calls.push(call);
-        if (url === "/api/auth") return Promise.resolve(json(200, auth));
+        if (isHostsUrl(url)) return Promise.resolve(json(200, hostsAnswer(readyHost(auth)), null));
         if (url === `${PR}/acting`) {
           return Promise.resolve(
             json(
@@ -529,7 +518,7 @@ describe("a PR write whose tab identity is unconfirmed", () => {
             ),
           );
         }
-        if (url === "/api/auth/confirm") {
+        if (url === "/api/hosts/github.com/auth/confirm") {
           confirmCount += 1;
           if (confirmCount === 1) return firstConfirm.then(() => json(200, auth));
           return Promise.resolve(json(200, auth));

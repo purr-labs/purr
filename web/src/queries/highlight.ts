@@ -3,18 +3,17 @@ import type { HighlightBulkPayload, HighlightPayload, PrLocated } from "@purr/ap
 import { MAX_HIGHLIGHT_BULK_SIDES, prApiPath } from "@purr/api-types";
 import { api } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
-import { captureAccountFence } from "./clientEpoch.ts";
+import { captureScopeFence } from "./clientEpoch.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
   highlightBulkKey,
   highlightDisabledKey,
   highlightKey,
-  prKey,
   repoHighlightBulkKey,
   repoHighlightKey,
 } from "./keys.ts";
 import { scopedRepoApi } from "./repoRead.ts";
-import { type ReadScope } from "../lib/prRef.ts";
+import { prReadScope, type ReadScope } from "../lib/prRef.ts";
 
 export type HighlightRequestPriority = "foreground" | "background";
 
@@ -59,17 +58,17 @@ const runHighlightBulkQuery = async ({
   fetchBatch,
   sides,
   itemKey,
-  pr,
+  scope,
 }: {
   client: QueryClient;
   signal: AbortSignal;
   fetchBatch: (init: RequestInit) => Promise<HighlightBulkPayload>;
   sides: readonly { blob: string; rev: string; path: string }[];
   itemKey: (blob: string, rev: string, path: string) => QueryKey;
-  /** The PR the batch is read for, whose reset fences it; undefined for a global repo batch. */
-  pr: PrLocated | undefined;
+  /** What the batch is read under, whose reset fences it. */
+  scope: ReadScope;
 }): Promise<readonly string[]> => {
-  const current = captureAccountFence(pr === undefined ? undefined : prKey(pr));
+  const current = captureScopeFence(scope);
   const batch = await fetchBatch({
     method: "POST",
     body: JSON.stringify({
@@ -142,7 +141,7 @@ export const highlightBulkQuery = (
         client,
         signal,
         fetchBatch: (init) => api<HighlightBulkPayload>(`${prApiPath(pr)}/highlight/bulk`, init),
-        pr,
+        scope: prReadScope(pr),
         sides,
         itemKey: (blob, rev, path) => highlightKey(pr, blob, rev, path),
       }),
@@ -165,7 +164,7 @@ export const repoHighlightBulkQuery = (
         signal,
         fetchBatch: (init) =>
           scopedRepoApi<HighlightBulkPayload>(scope, repoPath, `/highlight/bulk`, init),
-        pr: scope.kind === "pr" ? scope.pr : undefined,
+        scope,
         sides,
         itemKey: (blob, rev, path) => repoHighlightKey(scope, repoPath, blob, rev, path),
       }),

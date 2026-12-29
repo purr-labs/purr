@@ -35,6 +35,9 @@ export const INSTALL_SOURCES: readonly string[] = [
   "hostSlots.ts",
 ];
 
+/** The files of `src/` the routes that name their server are found in, and all servers told of. */
+export const HOST_SOURCES: readonly string[] = ["hostRoutes.ts"];
+
 /**
  * The files of `src/` every provider's route handlers are written with: a request's admission,
  * scopes and body, its write's checks and operation id, its repo reads, and its answer.
@@ -72,6 +75,7 @@ export const serverSources = (): { readonly file: string; readonly source: strin
     ...NEUTRAL_SOURCES,
     ...LOCAL_SOURCES,
     ...INSTALL_SOURCES,
+    ...HOST_SOURCES,
     ...SHARED_SOURCES,
     ...SPLIT_SOURCES,
   ].map((file) => ({ file, source: readFileSync(join(SRC, file), "utf8") }));

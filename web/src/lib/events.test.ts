@@ -23,14 +23,14 @@ import {
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
 import { ensureActing, installPrScope } from "../queries/acting.ts";
-import { authQuery } from "../queries/auth.ts";
-import { setAccountRevision } from "../api.ts";
+import { hostsQuery } from "../queries/hosts.ts";
+import { hostsAnswerAs, setAccountRevision, launchAnswer } from "../test/hosts.ts";
 import {
   aiPlacesKey,
   artifactContentKey,
   artifactsKey,
   artifactsNewestKey,
-  bootKey,
+  launchKey,
   identityQueryKey,
   statusKey,
   symbolsKey,
@@ -854,18 +854,19 @@ describe("handleStatusChanged", () => {
     expect(client.getQueryState(content)?.isInvalidated).toBe(false);
   });
 
-  it("reads the landing data again when it offers the change, and only then", () => {
+  it("reads the landing data again when it offers the change, and only then", async () => {
     const client = newClient();
     useUi.setState({ tabs: [], pr: null });
     const offered = { ...fixtureRef, locator: "demo:local:sandbox#1" };
-    client.setQueryData(bootKey(), {
-      localChanges: [{ ref: offered, title: "Demo", tour: true }],
-    });
+    client.setQueryData(
+      launchKey,
+      launchAnswer({ localChanges: [{ ref: offered, title: "Demo", tour: true }] }),
+    );
 
     expect(handleStatusChanged(JSON.stringify({ locator: "github:octo/other#9" }))).toBe(true);
-    expect(client.getQueryState(bootKey())?.isInvalidated).toBe(false);
+    expect(client.getQueryState(launchKey)?.isInvalidated).toBe(false);
     expect(handleStatusChanged(JSON.stringify({ locator: offered.locator }))).toBe(true);
-    expect(client.getQueryState(bootKey())?.isInvalidated).toBe(true);
+    await waitFor(() => expect(client.getQueryState(launchKey)?.isInvalidated).toBe(true));
   });
 
   it("leaves a PR without an open tab alone", () => {
@@ -901,18 +902,21 @@ describe("handleAuthChanged", () => {
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
         );
         return Promise.resolve(
-          new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+          new Response(JSON.stringify(hostsAnswerAs("r")), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
         );
       }),
     );
-    const observer = new QueryObserver(queryClient, authQuery());
+    const observer = new QueryObserver(queryClient, hostsQuery());
     const unsubscribe = observer.subscribe(() => {});
     try {
-      await waitFor(() => expect(reads).toContain("/api/auth"));
+      await waitFor(() => expect(reads).toContain("/api/hosts"));
       reads.length = 0;
       useUi.setState({ activeModal: null });
-      handleAuthChanged();
-      await waitFor(() => expect(reads).toContain("/api/auth"));
+      handleAuthChanged(JSON.stringify({ host: "github.com" }));
+      await waitFor(() => expect(reads).toContain("/api/hosts/github.com"));
     } finally {
       unsubscribe();
     }
@@ -970,27 +974,26 @@ describe("handlePrActing", () => {
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
         );
         return Promise.resolve(
-          new Response(JSON.stringify({ state: "signed-out", identities: [] }), {
+          new Response(JSON.stringify(hostsAnswerAs("r")), {
             status: 200,
-            headers: { "content-type": "application/json", "x-purr-account": "r" },
+            headers: { "content-type": "application/json" },
           }),
         );
       }),
     );
-    // The auth key names the account revision the answers carry.
     await setAccountRevision("r");
-    const observer = new QueryObserver(queryClient, authQuery());
+    const observer = new QueryObserver(queryClient, hostsQuery());
     const unsubscribe = observer.subscribe(() => {});
     try {
-      await waitFor(() => expect(reads).toContain("/api/auth"));
+      await waitFor(() => expect(reads).toContain("/api/hosts"));
       reads.length = 0;
       // Settings closed: the auth answer is not asked again.
       expect(handlePrActing(JSON.stringify(fixtureRef))).toBe(true);
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(reads).not.toContain("/api/auth");
+      expect(reads).not.toContain("/api/hosts");
       useUi.setState({ activeModal: "settings" });
       expect(handlePrActing(JSON.stringify(fixtureRef))).toBe(true);
-      await waitFor(() => expect(reads).toContain("/api/auth"));
+      await waitFor(() => expect(reads).toContain("/api/hosts"));
     } finally {
       unsubscribe();
       useUi.setState({ activeModal: null });

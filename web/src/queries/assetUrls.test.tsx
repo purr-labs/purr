@@ -22,10 +22,10 @@ import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
 import { markdown, markdownFile } from "../markdown.ts";
 import { fixtureRef, makeAuth, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import { resetAccountRevisionForTests, seedAuth, setAccountRevision } from "../test/hosts.ts";
 import { actingKey, adoptActing, installPrScope } from "./acting.ts";
 import { assetUrlsQuery, useMintedRender } from "./assetUrls.ts";
-import { authKey, resolvePrKey } from "./keys.ts";
+import { resolvePrKey } from "./keys.ts";
 
 /** An image's key from its candidate URLs as written, in order (as the renderer computes it). */
 const imageKeyOfUrls = (urls: readonly string[]): string =>
@@ -108,7 +108,7 @@ const freshClient = (): QueryClient => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(authKey(), makeAuth());
+  seedAuth(makeAuth());
   return client;
 };
 

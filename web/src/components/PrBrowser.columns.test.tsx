@@ -18,8 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { BrowsePayload, BrowsePrRow } from "@purr/api-types";
-import { bootKey, recentPrsKey } from "../queries.ts";
-import { authKey } from "../queries/keys.ts";
+import { launchKey, recentPrsKey } from "../queries.ts";
 
 import { makeAuth, resetUi, stubResizeObserver } from "../test/fixtures.tsx";
 import {
@@ -29,6 +28,7 @@ import {
   fitChipCount,
 } from "../lib/browseColumns.ts";
 import { PrBrowser, colWidthRecipe } from "./PrBrowser.tsx";
+import { seedAuth, launchAnswer } from "../test/hosts.ts";
 
 /**
  * Stubs `matchMedia` so every `(min-width: Npx)`/`(max-width: Npx)` query the
@@ -117,7 +117,7 @@ const stubFetch = (payload: BrowsePayload): void => {
 };
 
 /** `currentRepo` is what decides the scope (and so whether the Repo column is
- * shown): `initialScope` falls back to a repo scope when boot names one, and
+ * shown): `initialScope` falls back to a repo scope when the launch names one, and
  * to global when it does not. */
 const renderBrowser = (
   rows: BrowsePrRow[],
@@ -127,7 +127,7 @@ const renderBrowser = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(bootKey(), { initialPr: null, currentRepo, viewer: "octo" });
+  client.setQueryData(launchKey, launchAnswer({ currentRepo }));
   client.setQueryData(recentPrsKey(), { prs: [] });
   const { container, unmount } = render(
     <QueryClientProvider client={client}>
@@ -349,9 +349,9 @@ describe("PrBrowser column model", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    seedAuth(makeAuth({ you: ["octocat", "hubot", "carol"], identities }));
+    client.setQueryData(launchKey, launchAnswer());
     client.setQueryData(recentPrsKey(), { prs: [] });
-    client.setQueryData(authKey(), makeAuth({ you: ["octocat", "hubot", "carol"], identities }));
     const { container } = render(
       <QueryClientProvider client={client}>
         <PrBrowser />
@@ -404,9 +404,9 @@ describe("PrBrowser column model", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    seedAuth(makeAuth({ you: ["octocat", "hubot", "carol"], identities }));
+    client.setQueryData(launchKey, launchAnswer());
     client.setQueryData(recentPrsKey(), { prs: [] });
-    client.setQueryData(authKey(), makeAuth({ you: ["octocat", "hubot", "carol"], identities }));
     render(
       <QueryClientProvider client={client}>
         <PrBrowser />
@@ -935,7 +935,7 @@ describe("PrBrowser row labels", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    client.setQueryData(launchKey, launchAnswer());
     client.setQueryData(recentPrsKey(), { prs: [] });
     const { container } = render(
       <QueryClientProvider client={client}>

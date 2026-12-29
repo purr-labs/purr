@@ -111,14 +111,22 @@ import { useDismissible } from "../lib/dismissStack.ts";
 import { isMacDesktopShell } from "../lib/shell.ts";
 import { relativeTime } from "../lib/time.ts";
 import { BUDGET_FLOOR } from "../lib/useBrowseRefresh.ts";
-import { DiscardedResponseError, getAccountRevision, post } from "../api.ts";
+import { DiscardedResponseError, post } from "../api.ts";
+import { defaultRevisionOf, hostNamed } from "../lib/hostRevisions.ts";
 import {
-  CachedAuthContext,
+  accountsOn,
+  hostOfIdentity,
+  shownLoginOf,
+  type Accounts,
+  type StoredIdentity,
+} from "../lib/accounts.ts";
+import {
+  authPath,
   useAuthMutation,
-  useCachedAuth,
   useKeychainRetry,
   useRefreshIdentityReach,
 } from "../queries/auth.ts";
+import { AccountsContext, useAccounts, useHostName } from "../queries/hosts.ts";
 import {
   actingKeychainRefusedOf,
   actingNeedsAuthorisingOf,
@@ -131,7 +139,7 @@ import {
   useForgetRemembered,
   useSwitchActing,
 } from "../queries/acting.ts";
-import { authKey, browsePrefix, prKey } from "../queries/keys.ts";
+import { browsePrefix, prKey } from "../queries/keys.ts";
 import {
   dismissDiscoveryHint,
   openExclusiveModal,
@@ -344,15 +352,15 @@ const IdentityDot = ({ tone }: { tone: IdentityTone | null }): ReactNode =>
     <span aria-hidden="true" data-identity-dot={tone} className={identityDotRecipe({ tone })} />
   );
 
-const NO_IDENTITIES: readonly IdentityPayload[] = [];
+const NO_IDENTITIES: readonly StoredIdentity[] = [];
 
 /**
- * The stored identities in the auth answer's order, from the cached answer (`useCachedAuth`:
- * the answer is `live`, so an enabled observer per tag or toggle would ask `GET /api/auth`
+ * Every server's stored identities in the answer's order, from the cached answer (`useAccounts`:
+ * the answer is `live`, so an enabled observer per tag or toggle would ask for the servers
  * again). The answer is already cached wherever a tag renders.
  */
-const useStoredIdentities = (): readonly IdentityPayload[] =>
-  useCachedAuth()?.identities ?? NO_IDENTITIES;
+const useStoredIdentities = (): readonly StoredIdentity[] =>
+  useAccounts()?.identities ?? NO_IDENTITIES;
 
 export type IdentityFailureReporter = (prefix: string, error: unknown) => void;
 
@@ -406,7 +414,8 @@ export const IdentityChipMenu = ({
   );
 
   if (!hasIdentityChoices(acting)) return null;
-  const { identityKey, login } = acting;
+  const { identityKey } = acting;
+  const login = shownLoginOf(storedIdentities, identityKey, acting.login);
   const activeLabel = acting.label ?? labelOf(identityKey, storedIdentities);
   const activeColor = acting.color ?? identityToneOf(identityKey, storedIdentities);
   const activeFull = fullIdentityName(login, activeLabel);
@@ -414,7 +423,7 @@ export const IdentityChipMenu = ({
     { identityKey, login, color: activeColor, label: activeLabel },
     ...acting.choices.map((c) => ({
       identityKey: c.identityKey,
-      login: c.login,
+      login: shownLoginOf(storedIdentities, c.identityKey, c.login),
       color: c.color ?? identityToneOf(c.identityKey, storedIdentities),
       label: c.label ?? labelOf(c.identityKey, storedIdentities),
     })),
@@ -839,7 +848,8 @@ const NeedsAuthorisingActions = ({
   pr: PrTab;
   entries: readonly ActingNeedsAuthorisingPayload[];
 }): ReactNode => {
-  const { refresh, busyIdentityKey, error, clearResult } = useRefreshIdentityReach();
+  const host = useHostName(pr.host);
+  const { refresh, busyIdentityKey, error, clearResult } = useRefreshIdentityReach(host);
   useEffect(() => {
     if (error === null) return;
     toast(`Couldn't check again: ${error}`);
@@ -936,7 +946,8 @@ const KeychainRefusedActions = ({
   size: ButtonSize;
   variant: ButtonVariant;
 }): ReactNode => {
-  const { retry, busy, error } = useKeychainRetry();
+  const host = useHostName(pr.host);
+  const { retry, busy, error } = useKeychainRetry(host);
   // The retry and the re-read after it: one press, one busy span.
   const [trying, setTrying] = useState(false);
   useEffect(() => {
@@ -989,9 +1000,14 @@ const withheldOrgCopy = (entry: NeedsAuthorisingOrgPayload): ReactNode =>
  * (the server refuses to check one that cannot act). Orgs the server still
  * lists after a check that landed say so.
  */
-export const IdentityReachActions = ({ identity }: { identity: IdentityPayload }): ReactNode => {
-  const client = useQueryClient();
-  const { refresh, busyIdentityKey, error } = useRefreshIdentityReach();
+export const IdentityReachActions = ({
+  host,
+  identity,
+}: {
+  host: string | undefined;
+  identity: IdentityPayload;
+}): ReactNode => {
+  const { refresh, busyIdentityKey, error } = useRefreshIdentityReach(host);
   const [stillListed, setStillListed] = useState(false);
   const orgs = identity.needsAuthorising ?? [];
   if (orgs.length === 0) return null;
@@ -1001,9 +1017,9 @@ export const IdentityReachActions = ({ identity }: { identity: IdentityPayload }
   const check = async (): Promise<void> => {
     setStillListed(false);
     if (!(await refresh(identity.identityKey))) return;
-    const reread = client
-      .getQueryData<AuthPayload>(authKey())
-      ?.identities.find((entry) => entry.identityKey === identity.identityKey);
+    const reread = hostNamed(host)?.auth?.identities.find(
+      (entry) => entry.identityKey === identity.identityKey,
+    );
     setStillListed((reread?.needsAuthorising ?? []).length > 0);
   };
   const busy = busyIdentityKey === identity.identityKey;
@@ -1113,10 +1129,12 @@ const swatchRecipe = cva({
  * on each opening, so it starts from the identity's saved values.
  */
 export const IdentityCustomizeForm = ({
+  host,
   identity,
   onClose,
   onError,
 }: {
+  host: string | undefined;
   identity: IdentityPayload;
   onClose: () => void;
   onError: (msg: string) => void;
@@ -1125,14 +1143,12 @@ export const IdentityCustomizeForm = ({
   const [colorDraft, setColorDraft] = useState<IdentityTone>(identity.color ?? "purple");
   const [busy, setBusy] = useState(false);
 
-  const saveProfile = useAuthMutation(
-    () =>
-      post<AuthPayload>("/api/auth/identities/profile", {
-        identityKey: identity.identityKey,
-        label: labelDraft.trim() || null,
-        color: colorDraft,
-      }),
-    (_previous, data) => data,
+  const saveProfile = useAuthMutation(host, () =>
+    post<AuthPayload>(authPath(host, "identities/profile"), {
+      identityKey: identity.identityKey,
+      label: labelDraft.trim() || null,
+      color: colorDraft,
+    }),
   );
 
   const handleSave = async (): Promise<void> => {
@@ -1497,10 +1513,14 @@ export const IdentityWriteSheet = ({
   const [scope, setScope] = useState<AnswerScope>("tab");
   const titleId = useId();
   const postRef = useRef<HTMLButtonElement>(null);
-  const login = acting?.login ?? null;
   const keepId = acting?.identityKey ?? null;
   const notice = acting?.notice ?? null;
   const storedIdentities = useStoredIdentities();
+  const actingLogin = acting?.login ?? null;
+  const login =
+    keepId === null || actingLogin === null
+      ? actingLogin
+      : shownLoginOf(storedIdentities, keepId, actingLogin);
   const actingLabel = acting?.label ?? (keepId !== null ? labelOf(keepId, storedIdentities) : null);
   const actingFull = login === null ? null : fullIdentityName(login, actingLabel);
   // The repo reads by its own name, from its open tab (the full path on hover); otherwise by the
@@ -1641,8 +1661,8 @@ export const IdentityWriteSheet = ({
  * `sources`, through `IdentityUiBoundary` and the lazy set, so one identity never loads it.
  */
 
-const loginOf = (identityKey: string, identities: readonly IdentityPayload[]): string =>
-  identities.find((identity) => identity.identityKey === identityKey)?.login ?? identityKey;
+const loginOf = (identityKey: string, identities: readonly StoredIdentity[]): string =>
+  identities.find((identity) => identity.identityKey === identityKey)?.shownLogin ?? identityKey;
 
 /** The login, truncated; the full login is the tag's tooltip. */
 const tagLoginClass = css({
@@ -1751,7 +1771,7 @@ const TagView = ({
   source,
 }: {
   identityKey: string;
-  identities: readonly IdentityPayload[];
+  identities: readonly StoredIdentity[];
   size: "sm" | "inherit";
   plain?: boolean;
   markOnly?: boolean;
@@ -1823,16 +1843,16 @@ interface IdentityTagsProps {
  * plain `+N` whose tooltip names them.
  */
 export const IdentityTags = (props: IdentityTagsProps): ReactNode => {
-  // The auth answer the app root observes once (`CachedAuthContext`): a row adds no observer.
-  const shared = useContext(CachedAuthContext);
-  return shared === null ? (
+  // The accounts the app root observes once (`AccountsContext`): a row adds no observer.
+  const shared = useContext(AccountsContext);
+  return shared === undefined ? (
     <IdentityTagsStandalone {...props} />
   ) : (
     <IdentityTagsView {...props} identities={shared?.identities ?? NO_IDENTITIES} />
   );
 };
 
-/** `IdentityTags` outside the app root's provider: observes the cached auth answer itself. */
+/** `IdentityTags` outside the app root's provider: observes the cached accounts itself. */
 const IdentityTagsStandalone = (props: IdentityTagsProps): ReactNode => (
   <IdentityTagsView {...props} identities={useStoredIdentities()} />
 );
@@ -1844,7 +1864,7 @@ const IdentityTagsView = ({
   markOnly = false,
   sources,
   identities,
-}: IdentityTagsProps & { identities: readonly IdentityPayload[] }): ReactNode => {
+}: IdentityTagsProps & { identities: readonly StoredIdentity[] }): ReactNode => {
   // An identity no longer stored has no login to show: draw nothing, not its raw id.
   const stored = identityKeys.filter((identityKey) =>
     identities.some((entry) => entry.identityKey === identityKey),
@@ -1934,7 +1954,8 @@ const isLoadVariables = (value: unknown): value is { identityKey: string } =>
   typeof value.identityKey === "string";
 
 /**
- * What the identity row and its prompt can do, one instance each over one shared state:
+ * What the identity row and its prompt can do for an identity of `host`, one instance per
+ * identity over one shared state:
  * - **Load** (spec §11): an explicit click, the one credential read the list ever causes. The
  *   route builds that identity's context and answers the auth payload; the list then reads again
  *   (`browsePrefix`). One `useMutation` under `LOAD_KEY`, so every Load button disables together
@@ -1946,11 +1967,12 @@ const isLoadVariables = (value: unknown): value is { identityKey: string } =>
  * - **Try again** (the keychain retry): re-reads the list; a failure, or the keychain refusing
  *   again, toasts (the second refusal with a Try again of its own).
  */
-const useIdentityActions = () => {
+const useIdentityActions = (host: string | undefined) => {
+  const revisionNow = (): string | null => (host === undefined ? null : defaultRevisionOf(host));
   const client = useQueryClient();
   // Toasted from the hook's callback, not an effect on its `error`: the toast's own Try again
   // runs after this row has unmounted (one identity can act), where an effect would never fire.
-  const keychain = useKeychainRetry({
+  const keychain = useKeychainRetry(host, {
     onError: (message) => toast(`Couldn't try again: ${message}`),
     onAnswer: (answer) => {
       if (answer.keychainRetry === true) {
@@ -1964,13 +1986,12 @@ const useIdentityActions = () => {
   const mutation = useMutation({
     mutationKey: LOAD_KEY,
     mutationFn: ({ identityKey }: { identityKey: string; login: string; onLoaded?: () => void }) =>
-      post<AuthPayload>("/api/auth/identities/load", { identityKey }),
-    // The account the click was made under: an answer for another one is not written (the
+      post<AuthPayload>(authPath(host, "identities/load"), { identityKey }),
+    // The account the click was made under: an answer for another one says nothing here (the
     // check `useAuthMutation` makes for the other auth writes).
-    onMutate: () => ({ revision: getAccountRevision() }),
+    onMutate: () => ({ revision: revisionNow() }),
     onSuccess: async (answer, { identityKey, login, onLoaded }, context) => {
-      if (context?.revision !== getAccountRevision()) return;
-      client.setQueryData(authKey(), answer);
+      if (context?.revision !== revisionNow()) return;
       const up =
         answer.identities.find((identity) => identity.identityKey === identityKey)?.status !==
         "needs-sign-in";
@@ -2066,8 +2087,6 @@ const statusGlyph = (source: BrowseSource, paused: boolean): ReactNode => {
   return null;
 };
 
-type IdentityActions = ReturnType<typeof useIdentityActions>;
-
 /** The action joined to a toggle: a `Toggle` without `pressed` (its look, no pressed state). */
 const PairAction = ({
   busy,
@@ -2100,30 +2119,29 @@ const PairAction = ({
 
 const SourceToggle = ({
   source,
-  login,
-  identities,
+  accounts,
   selected,
   onChange,
   disabled,
   singleIdentityMode,
   paused,
   offerSignIn,
-  actions,
-  keychainRetry,
 }: {
   source: BrowseSource;
-  login: string;
-  identities: readonly IdentityPayload[];
+  accounts: Accounts | null;
   selected: readonly string[] | null;
   onChange: (next: readonly string[] | null) => void;
   disabled: boolean;
   singleIdentityMode: boolean;
   paused: boolean;
   offerSignIn: boolean;
-  actions: IdentityActions;
-  keychainRetry: boolean;
 }): ReactNode => {
   const { identityKey } = source;
+  const identities = accounts?.identities ?? NO_IDENTITIES;
+  const login = loginOf(identityKey, identities);
+  const host = hostOfIdentity(accounts, identityKey);
+  const actions = useIdentityActions(host);
+  const keychainRetry = accountsOn(accounts, host)?.keychainRetry === true;
   const pressed = selected !== null && selected.includes(identityKey);
   const signedOut = source.status === "signed-out";
   const notLive = source.status === "not-live";
@@ -2229,9 +2247,7 @@ export const BrowseIdentityFilter = ({
   listRemaining?: number | null;
   readsAs?: string | null;
 }): ReactNode => {
-  const auth = useCachedAuth();
-  const identities = auth?.identities ?? NO_IDENTITIES;
-  const actions = useIdentityActions();
+  const accounts = useAccounts();
   const allToggle = (
     <Toggle
       pressed={!singleIdentityMode && selected === null}
@@ -2268,8 +2284,7 @@ export const BrowseIdentityFilter = ({
           <SourceToggle
             key={source.identityKey}
             source={source}
-            login={loginOf(source.identityKey, identities)}
-            identities={identities}
+            accounts={accounts}
             selected={selected}
             onChange={onChange}
             disabled={disabled}
@@ -2280,8 +2295,6 @@ export const BrowseIdentityFilter = ({
               source.remaining < BUDGET_FLOOR
             }
             offerSignIn={sources.length >= 3}
-            actions={actions}
-            keychainRetry={auth?.keychainRetry === true}
           />
         ))}
       </div>
@@ -2351,6 +2364,39 @@ export const BrowseStaleSourcesNotice = ({
   );
 };
 
+/** One identity of the prompt below, with Load while it isn't live. */
+const WaitingSource = ({
+  source,
+  accounts,
+}: {
+  source: BrowseSource;
+  accounts: Accounts | null;
+}): ReactNode => {
+  const { identityKey } = source;
+  const login = loginOf(identityKey, accounts?.identities ?? NO_IDENTITIES);
+  const actions = useIdentityActions(hostOfIdentity(accounts, identityKey));
+  const loadingHere = actions.loadingIdentityKeys.includes(identityKey);
+  return (
+    <>
+      <span>
+        {source.status === "not-live"
+          ? `@${login} isn't loaded yet. Load reads its saved sign-in.`
+          : `@${login} needs to sign in again.`}
+      </span>
+      {source.status === "not-live" && (
+        <Button
+          size="sm"
+          disabled={actions.loadingIdentityKeys.length > 0}
+          aria-label={loadingHere ? undefined : `Load @${login}`}
+          onClick={() => actions.load(identityKey, login)}
+        >
+          <ButtonProgress busy={loadingHere} idleLabel="Load" busyLabel="Loading…" />
+        </Button>
+      )}
+    </>
+  );
+};
+
 /**
  * What the table area shows when every selected source is not-live or signed-out: a prompt
  * naming them, with Load for each not-live one (and what it does) and a way back to all
@@ -2363,36 +2409,15 @@ export const BrowseIdentityPrompt = ({
   sources: readonly BrowseSource[];
   onShowAll: () => void;
 }): ReactNode => {
-  const identities = useStoredIdentities();
-  const actions = useIdentityActions();
+  const accounts = useAccounts();
   const waiting = sources.filter(
     (source) => source.status === "not-live" || source.status === "signed-out",
   );
   return (
     <div className={promptClass} data-identity-prompt="">
-      {waiting.map((source) => {
-        const login = loginOf(source.identityKey, identities);
-        const loadingHere = actions.loadingIdentityKeys.includes(source.identityKey);
-        return (
-          <Fragment key={source.identityKey}>
-            <span>
-              {source.status === "not-live"
-                ? `@${login} isn't loaded yet. Load reads its saved sign-in.`
-                : `@${login} needs to sign in again.`}
-            </span>
-            {source.status === "not-live" && (
-              <Button
-                size="sm"
-                disabled={actions.loadingIdentityKeys.length > 0}
-                aria-label={loadingHere ? undefined : `Load @${login}`}
-                onClick={() => actions.load(source.identityKey, login)}
-              >
-                <ButtonProgress busy={loadingHere} idleLabel="Load" busyLabel="Loading…" />
-              </Button>
-            )}
-          </Fragment>
-        );
-      })}
+      {waiting.map((source) => (
+        <WaitingSource key={source.identityKey} source={source} accounts={accounts} />
+      ))}
       <Button size="sm" onClick={onShowAll}>
         Show all identities
       </Button>

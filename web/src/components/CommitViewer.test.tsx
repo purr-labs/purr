@@ -1074,12 +1074,16 @@ describe("CommitViewer server-side syntax highlighting", () => {
 
     expect(
       requestedUrls.some((u) =>
-        u.startsWith("/api/repos/octo/purr/highlight?rev=parent-commit-sha&path=src%2Fblame.ts"),
+        u.startsWith(
+          "/api/hosts/github.com/repos/octo/purr/highlight?rev=parent-commit-sha&path=src%2Fblame.ts",
+        ),
       ),
     ).toBe(true);
     expect(
       requestedUrls.some((u) =>
-        u.startsWith(`/api/repos/octo/purr/highlight?rev=${commitRef.oid}&path=src%2Fblame.ts`),
+        u.startsWith(
+          `/api/hosts/github.com/repos/octo/purr/highlight?rev=${commitRef.oid}&path=src%2Fblame.ts`,
+        ),
       ),
     ).toBe(true);
     expect(requestedUrls.some((u) => u.includes("/api/pr/"))).toBe(false);

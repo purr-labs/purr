@@ -20,7 +20,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
-  BootPayload,
   BrowsePayload,
   BrowsePrRow,
   ChurnPayload,
@@ -48,7 +47,7 @@ import {
   testRef,
 } from "../test/fixtures.tsx";
 import {
-  bootKey,
+  launchKey,
   diffKey,
   diffQueryOptions,
   marksKey,
@@ -75,13 +74,15 @@ import { PrSelector } from "./PrSelector.tsx";
 import { Help, RULES } from "./Help.tsx";
 import { CLAUDE } from "../test/aiFixtures.ts";
 import { aiProviderKey } from "../queries/keys.ts";
-import { CachedAuthContext, WebOriginContext } from "../queries/auth.ts";
+import { WebOriginContext } from "../queries/auth.ts";
+import { AccountsContext } from "../queries/hosts.ts";
 import {
   buildHelpSections,
   SHORTCUTS,
   shortcutText,
   type ShortcutDefinition,
 } from "../lib/shortcuts.ts";
+import { accountsWith, launchAnswer, opens } from "../test/hosts.ts";
 
 /** Every capability some shortcut's Help entry depends on, declared true: every row shows. */
 const HELP_CAPABILITIES = capabilitiesWith(
@@ -93,11 +94,11 @@ const HELP_CAPABILITIES = capabilitiesWith(
 );
 /** What Help documents with `HELP_CAPABILITIES`: every key the tests below must cover. */
 const SECTIONS = buildHelpSections(HELP_CAPABILITIES);
-/** Help as the app root renders it: under the cached auth answer, the host's column. */
+/** Help as the app root renders it: under the servers' accounts, the host's column. */
 const HelpWithAuth = (): ReactElement => (
-  <CachedAuthContext.Provider value={makeAuth({ capabilities: HELP_CAPABILITIES })}>
+  <AccountsContext.Provider value={accountsWith(makeAuth({ capabilities: HELP_CAPABILITIES }))}>
     <Help />
-  </CachedAuthContext.Provider>
+  </AccountsContext.Provider>
 );
 
 const emptyChurnPayload: ChurnPayload = emptyChurn;
@@ -174,8 +175,7 @@ const makeCommit = (oid: string, subject: string): CommitView => ({
  * (that file doesn't export it) so this file has no coupling to it beyond
  * the shared builders in `test/fixtures.tsx`. */
 const renderApp = (
-  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy" | "localChanges"> &
-    Partial<BootPayload>,
+  said: Parameters<typeof launchAnswer>[0],
   session = makeSession({
     headFiles: [makeFile("a.ts"), makeFile("b.ts", { reviewed: true })],
   }),
@@ -185,13 +185,7 @@ const renderApp = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(bootKey(), {
-    currentRepo: null,
-    localChanges: [],
-    viewer: null,
-    historyPolicy: "eager",
-    ...boot,
-  } satisfies BootPayload);
+  client.setQueryData(launchKey, launchAnswer(said));
   client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -217,7 +211,7 @@ const bootApp = async (
   seed?: (client: QueryClient) => void,
 ): Promise<void> => {
   resetUi({ pr: null, booted: false });
-  renderApp({ initialPr: fixtureRef }, session, seed);
+  renderApp({ launch: opens(fixtureRef) }, session, seed);
   await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
 };
 
@@ -1183,7 +1177,7 @@ describe("Inbox bindings", () => {
 
 /**
  * The PR finder's chip keys. Rendered with its own query client, seeded the
- * way `PrSelector.test.tsx` seeds it: a boot repo (so the chip starts at
+ * way `PrSelector.test.tsx` seeds it: a starting repo (so the chip starts at
  * `faux-org/demo`) and two recents in different repos (so there is a row in
  * another repo for Tab to narrow to once the chip is widened).
  */
@@ -1213,7 +1207,7 @@ const renderFinder = (): void => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(recentPrsKey(), { prs: finderRecents });
-  client.setQueryData(bootKey(), { initialPr: null, currentRepo: "faux-org/demo" });
+  client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
   render(
     <QueryClientProvider client={client}>
       <PrSelector variant="inline" />
@@ -1305,7 +1299,7 @@ const renderBrowser = (): { container: HTMLElement } => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+  client.setQueryData(launchKey, launchAnswer());
   client.setQueryData(recentPrsKey(), { prs: [] });
   const { container } = render(
     <QueryClientProvider client={client}>

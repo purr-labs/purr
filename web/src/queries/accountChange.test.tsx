@@ -11,7 +11,13 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import type { PrRefPayload } from "@purr/api-types";
-import { ApiError, resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import { ApiError } from "../api.ts";
+import {
+  resetAccountRevisionForTests,
+  seedAuth,
+  setAccountRevision,
+  launchAnswer,
+} from "../test/hosts.ts";
 import { queryClient } from "../queryClient.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
 import { reviewQuery, useReview } from "./review.ts";
@@ -19,12 +25,13 @@ import { mergeBoxQuery } from "./merge.ts";
 import { sessionQuery, useSession } from "./session.ts";
 import { marksQuery } from "./marks.ts";
 import { rangeViewQuery, rangeViewFailed, useRangeViewFailed } from "./range.ts";
-import { connectivityQuery } from "./connectivity.ts";
 import { checksQuery } from "./checks.ts";
 import { projectChecks, runChecksMutation } from "./checksMutations.ts";
 import { identityQuery, useTabIdentities } from "./identity.ts";
-import { bootQuery } from "./boot.ts";
-import { authQuery } from "./auth.ts";
+import { launchQuery } from "./launch.ts";
+import { repoBlobQuery } from "./blob.ts";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
+
 import {
   makeAuth,
   makeChecksPayload,
@@ -32,7 +39,6 @@ import {
   makeRangeView,
   makeReview,
   makeSession,
-  onlineConnectivity,
   resetUi,
 } from "../test/fixtures.tsx";
 import { addReviewer, openPr } from "../actions.ts";
@@ -150,10 +156,10 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     expect(client.getQueryData(marksDef.queryKey)).toBeDefined();
     expect(client.getQueryData(rangeDef.queryKey)).toBeDefined();
 
-    // 3. Seed local query (connectivityQuery)
-    const connDef = connectivityQuery();
-    seed(connDef, onlineConnectivity);
-    expect(client.getQueryData(connDef.queryKey)).toBeDefined();
+    // 3. Seed local query (a file as its commit has it)
+    const localDef = repoBlobQuery(GLOBAL_READ_SCOPE, "octo/purr", "src/file.ts", "oid");
+    seed(localDef, { text: "local" });
+    expect(client.getQueryData(localDef.queryKey)).toBeDefined();
 
     // 4. Start a description write and a claim under rev-A.
     const response = Promise.withResolvers<{ body: string }>();
@@ -181,7 +187,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     expect(client.getQueryData(mergeDef.queryKey)).toBeUndefined();
 
     // E. Local queries are untouched
-    expect(client.getQueryData(connDef.queryKey)).toBeDefined();
+    expect(client.getQueryData(localDef.queryKey)).toBeDefined();
 
     // F. GitHub queries stay shown until replaced
     expect(previousGithubData(client, sessionQuery(prA).queryKey)).toEqual(sessionData);
@@ -376,10 +382,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
   });
 
   it("identity-only header links on the configured enterprise origin", () => {
-    harness.client.setQueryData(
-      authQuery().queryKey,
-      makeAuth({ host: "ghe.example:8443", webOrigin: "https://ghe.example:8443" }),
-    );
+    seedAuth(makeAuth({ host: "ghe.example:8443", webOrigin: "https://ghe.example:8443" }));
     openPr(prA, { title: "Enterprise PR", state: "OPEN", asOf: "2026-01-01T00:00:00Z" });
     const { unmount } = render(<Toolbar />, { wrapper: harness.wrapper });
     const href = screen.getByRole("link", { name: /Enterprise PR/ }).getAttribute("href");
@@ -388,15 +391,11 @@ describe("account changes, query cache invalidation, and tab survival", () => {
   });
 
   it("identity-only header links nowhere while the web origin is unknown", () => {
-    // Boot names a host, but links follow the auth answer's origin: never a guess from the host.
-    harness.client.setQueryData(bootQuery().queryKey, {
-      host: "ghe.example",
-      viewer: "user",
-      initialPr: null,
-      currentRepo: null,
-      historyPolicy: "eager" as const,
-      localChanges: [],
-    });
+    // A repository names its server, but links follow that server's own origin: never a guess.
+    harness.client.setQueryData(
+      launchQuery().queryKey,
+      launchAnswer({ currentRepo: prA.repoPath }),
+    );
     openPr(prA, { title: "Enterprise PR", state: "OPEN", asOf: "2026-01-01T00:00:00Z" });
     const { unmount } = render(<Toolbar />, { wrapper: harness.wrapper });
     expect(screen.queryByRole("link", { name: /Enterprise PR/ })).toBeNull();
@@ -548,14 +547,14 @@ describe("account changes, query cache invalidation, and tab survival", () => {
 
   it("local queries are untouched across account revision switch", async () => {
     const client = harness.client;
-    const connDef = connectivityQuery();
-    seed(connDef, onlineConnectivity);
-    expect(client.getQueryData(connDef.queryKey)).toBeDefined();
+    const localDef = repoBlobQuery(GLOBAL_READ_SCOPE, "octo/purr", "src/file.ts", "oid");
+    seed(localDef, { text: "local" });
+    expect(client.getQueryData(localDef.queryKey)).toBeDefined();
 
     await setAccountRevision("rev-B");
     await handleAccountRevisionChange();
 
-    expect(client.getQueryData(connDef.queryKey)).toEqual(onlineConnectivity);
+    expect(client.getQueryData(localDef.queryKey)).toEqual({ text: "local" });
   });
 
   it("no tab closes and identities survive across account revision switch", async () => {
@@ -651,16 +650,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
   });
 
   it("App account listener transitions its mounted provider client", async () => {
-    seed(bootQuery(), {
-      initialPr: null,
-      currentRepo: null,
-      viewer: "me",
-      historyPolicy: "eager",
-      state: "signed-in",
-      host: "github.com",
-      login: "me",
-      revision: "rev-A",
-    });
+    seed(launchQuery(), launchAnswer());
     const def = reviewQuery(prA);
     seed(def, makeReview());
     const before = getClientEpoch();
@@ -741,16 +731,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
   it.each([false, true])(
     "App StrictMode=%s transitions once and unsubscribes on unmount",
     async (strict) => {
-      seed(bootQuery(), {
-        initialPr: null,
-        currentRepo: null,
-        viewer: "me",
-        historyPolicy: "eager",
-        state: "signed-in",
-        host: "github.com",
-        login: "me",
-        revision: "rev-A",
-      });
+      seed(launchQuery(), launchAnswer());
       const before = getClientEpoch();
       const { unmount } = render(
         strict ? (
@@ -784,16 +765,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
   it("the usual singleton App transitions exactly once", async () => {
     harness.cleanup();
     harness = createProductionHarness(queryClient);
-    seed(bootQuery(), {
-      initialPr: null,
-      currentRepo: null,
-      viewer: "me",
-      historyPolicy: "eager",
-      state: "signed-in",
-      host: "github.com",
-      login: "me",
-      revision: "rev-A",
-    });
+    await setAccountRevision("rev-A");
+    seed(launchQuery(), launchAnswer());
     const before = getClientEpoch();
     const { unmount } = render(<App />, { wrapper: harness.wrapper });
     await harness.advance(0);

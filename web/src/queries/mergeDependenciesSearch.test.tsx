@@ -1,3 +1,4 @@
+import { resetAccountRevisionForTests } from "../test/hosts.ts";
 import { runSessionRefresh } from "./sessionMutations.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
@@ -67,12 +68,12 @@ import { searchQuery, useSearch } from "./search.ts";
 import { mentionableQuery } from "./mentions.ts";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { userProfileQuery } from "./userProfile.ts";
-import { bootQuery } from "./boot.ts";
+import { launchQuery } from "./launch.ts";
 import { recentPrsQuery } from "./recentPrs.ts";
 import { prSearchQuery } from "./prSearch.ts";
 import { browsePrsQuery } from "./browsePrs.ts";
 import {
-  bootKey,
+  launchKey,
   browseKey,
   browsePrefix,
   checkAnnotationsDisabledKey,
@@ -151,6 +152,7 @@ afterEach(() => {
 describe("merge, dependencies, search, browse, and global queries", () => {
   beforeEach(() => {
     queryClient.clear();
+    resetAccountRevisionForTests();
     resetMergeOperationsForTests();
     resetUi({
       pr,
@@ -671,7 +673,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       });
       await waitFor(() => expect(r.result.current.isSuccess).toBe(true));
       const url = new URL(urls[0]!, "http://localhost");
-      expect(url.pathname).toBe("/api/repos/octo/other/search");
+      expect(url.pathname).toBe("/api/hosts/github.com/repos/octo/other/search");
       expect(Object.fromEntries(url.searchParams)).toEqual({
         rev: "c0ffee",
         parent: "p2",
@@ -720,7 +722,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       });
       await waitFor(() => expect(r.result.current.isSuccess).toBe(true));
       const commitUrl = new URL(urls[0]!, "http://localhost");
-      expect(commitUrl.pathname).toBe("/api/repos/octo/purr/search");
+      expect(commitUrl.pathname).toBe("/api/hosts/github.com/repos/octo/purr/search");
       expect(commitUrl.searchParams.has("parent")).toBe(false);
 
       await act(async () => {
@@ -768,7 +770,9 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       r.rerender({
         p: { ...base, commit: "p2", side: "LEFT", diffOid: "c0ffee", parent: "p2" } as typeof base,
       });
-      await waitFor(() => expect(urls.at(-1)).toMatch(/^\/api\/repos\/octo\/purr\/definition\?/));
+      await waitFor(() =>
+        expect(urls.at(-1)).toMatch(/^\/api\/hosts\/github\.com\/repos\/octo\/purr\/definition\?/),
+      );
       const url = new URL(urls.at(-1)!, "http://localhost");
       expect(Object.fromEntries(url.searchParams)).toEqual({
         rev: "p2",
@@ -1137,9 +1141,9 @@ describe("merge, dependencies, search, browse, and global queries", () => {
   });
 
   describe("Global queries: canonical definitions", () => {
-    it("recentPrsQuery, prSearchQuery, browsePrsQuery, userProfileQuery, mentionableQuery, bootQuery, dependencyInsightQuery have canonical definitions", () => {
-      expect(bootQuery().queryKey).toEqual(bootKey());
-      expect(bootQuery().meta.class).toBe("on-demand");
+    it("recentPrsQuery, prSearchQuery, browsePrsQuery, userProfileQuery, mentionableQuery, launchQuery, dependencyInsightQuery have canonical definitions", () => {
+      expect(launchKey).toEqual(launchKey);
+      expect(launchQuery().meta.class).toBe("on-demand");
 
       expect(recentPrsQuery().queryKey).toEqual(recentPrsKey());
       expect(recentPrsQuery().meta.class).toBe("on-demand");

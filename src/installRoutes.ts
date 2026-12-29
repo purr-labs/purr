@@ -75,6 +75,7 @@ import {
   isHistoryPolicy,
   loadPolicy,
   StorageDisabledError,
+  type CleanUpOptions,
   type GcOptions,
   type StorageJanitor,
 } from "./storage.ts";
@@ -272,6 +273,17 @@ const asGcBody = (body: unknown): GcBody => {
   return result;
 };
 
+/**
+ * As for `asGcBody`, `dryRun` is required. A cleanup that removes something also has to say which
+ * clones: with no selection it is refused, for "none given" must never come to mean "all of them".
+ */
+const asCleanUpBody = (body: unknown): CleanUpOptions => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  const dryRun = requireBoolean(body.dryRun, "dryRun");
+  if (dryRun && body.ids === undefined) return { dryRun };
+  return { dryRun, ids: requireStringArray(body.ids, "ids") };
+};
+
 const asUsageBody = (body: unknown): { optOut: boolean } => {
   if (!isRecord(body) || Array.isArray(body)) throw new BadRequest("expected an object body");
   return { optOut: requireBoolean(body.optOut, "optOut") };
@@ -387,7 +399,7 @@ export interface InstallDeps {
   readonly localChanges: Pick<LocalChanges, "describe" | "activity" | "identity">;
   readonly owners: Pick<PrOwners, "connect" | "lease" | "windowLive">;
   readonly events: Pick<EventBroker, "isClosed" | "handleConnection">;
-  readonly storage: Pick<StorageJanitor, "payload" | "setPolicy" | "gc"> | undefined;
+  readonly storage: Pick<StorageJanitor, "payload" | "setPolicy" | "cleanUp" | "gc"> | undefined;
   /** Told the tabs a window saves. */
   readonly openChanges: Pick<OpenChanges, "listed">;
   readonly mermaidFrame: ReturnType<typeof createMermaidFrameDocument>;
@@ -925,7 +937,11 @@ export const createInstallRoutes = ({
     /** Settings → Storage's data source (design §5), and `purr list`'s cache line. */
     "GET /api/storage": async (): Promise<StoragePayload> => {
       if (!storage) throw new StorageDisabledError();
-      return await storage.payload();
+      const { repos, ...rest } = await storage.payload();
+      return {
+        ...rest,
+        repos: repos.map((row) => ({ ...row, canDownload: hosts.serves(row.host) })),
+      };
     },
 
     "PUT /api/storage/policy": async (_url, body): Promise<StoragePolicy> => {
@@ -934,10 +950,16 @@ export const createInstallRoutes = ({
     },
 
     /**
-     * `dryRun` runs the SAME plan the real gc would, without touching the
+     * `dryRun` runs the SAME plan the real cleanup would, without touching the
      * filesystem — Settings' "Clean up now" calls this first and shows the
-     * plan before calling again without it (design §3/§5).
+     * plan, then calls again with the ids it showed (design §3/§5).
      */
+    "POST /api/storage/cleanup": async (_url, body): Promise<GcResult> => {
+      if (!storage) throw new StorageDisabledError();
+      return await storage.cleanUp(asCleanUpBody(body));
+    },
+
+    /** The cleanup of a page that doesn't know ids: it confirms by name. */
     "POST /api/storage/gc": async (_url, body): Promise<GcResult> => {
       if (!storage) throw new StorageDisabledError();
       const gcOptions: GcOptions = asGcBody(body);

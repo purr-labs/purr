@@ -381,6 +381,7 @@ import { cachedActiveFileSymbols } from "./queries/symbols.ts";
 import {
   GLOBAL_READ_SCOPE,
   hasDetails,
+  hostReadScope,
   isPrRepo,
   prReadScope,
   sameReadScope,
@@ -6663,11 +6664,11 @@ export const CLONE_BUSY_GAVE_UP_TOAST =
  * `shallow` (it was stopped), a 404 for a clone evicted meanwhile, a 503 on a
  * server with no downloads at all. The one false answer is the timeout.
  */
-const waitOutFinisher = async (repo: string): Promise<boolean> => {
+const waitOutFinisher = async (host: string | undefined, repo: string): Promise<boolean> => {
   const deadline = Date.now() + FINISHER_MAX_WAIT_MS;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, FINISHER_POLL_MS));
-    const clone = await fetchCloneState(repo).catch(() => null);
+    const clone = await fetchCloneState(hostReadScope(host), repo).catch(() => null);
     if (!clone) return true;
     if (!(clone.state === "deepening" && clone.finishing)) return true;
   }
@@ -6697,7 +6698,7 @@ export const refreshPr = async (
     // happening, and run it then, once.
     if (isCloneBusyError(error) && retryWhenBusy) {
       if (!options?.quiet) toast(CLONE_BUSY_REFRESH_TOAST);
-      if (pr.repoPath !== undefined && (await waitOutFinisher(pr.repoPath))) {
+      if (pr.repoPath !== undefined && (await waitOutFinisher(pr.host, pr.repoPath))) {
         return refreshPr(pr, false, options);
       }
       if (!options?.quiet) toast(CLONE_BUSY_GAVE_UP_TOAST);

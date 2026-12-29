@@ -35,7 +35,7 @@ import {
 import type { SearchParams } from "./queries.ts";
 import { useUi } from "./store.ts";
 import { SupersededAnswer } from "./lib/adoption.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "./test/hosts.ts";
 import { ensureActing, installPrScope } from "./queries/acting.ts";
 import { enqueue, resetReviewQueue, type WriteOutcome } from "./lib/reviewQueue.ts";
 

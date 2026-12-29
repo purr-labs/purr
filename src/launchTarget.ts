@@ -28,6 +28,10 @@ export type LaunchOutcome =
   /** `host`, which the launch needs, could not be started: only where purr has several. */
   | { kind: "host-failed"; host: string; error: string };
 
+/** `target` as a page is told it: a link only generically, for it may hold a password. */
+export const launchTargetLabel = (target: string): string =>
+  isUrlShaped(target) ? "the PR URL given" : target;
+
 /** The repo the cwd's branch belongs to, split into a PR ref with `number`. */
 export const refInCwdRepo = async (number: number, github: GitHub): Promise<PrRef> => {
   const repo = await github.currentRepo();

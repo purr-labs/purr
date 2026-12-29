@@ -6,6 +6,7 @@ import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { prApiPath, type PrActingPayload, type PrRefPayload } from "@purr/api-types";
+import { hostsAnswer, isHostsUrl, readyHost } from "./test/hosts.ts";
 
 const localRef: PrRefPayload = {
   locator: "testlocal:local:sandbox#1",
@@ -234,11 +235,13 @@ describe("the app, signed out, once the browser is offline", () => {
             json({ ref: { ...localRef, capabilities: {}, providerName: "Test" } }),
           );
         }
-        // Boot as the server answers it: no local change offered on the landing.
-        if (path === "/api/boot") return Promise.resolve(json({ localChanges: [] }));
+        // The launch as the server answers it: no local change offered on the landing.
+        if (path === "/api/launch") return Promise.resolve(json({ localChanges: [] }));
         if (fixtures !== undefined) {
-          if (path === "/api/auth") {
-            return Promise.resolve(json(fixtures.makeAuth({ state: "signed-out", login: null })));
+          if (isHostsUrl(path)) {
+            return Promise.resolve(
+              json(hostsAnswer(readyHost(fixtures.makeAuth({ state: "signed-out", login: null })))),
+            );
           }
           if (path.startsWith(`${api}/session`)) {
             return Promise.resolve(
@@ -256,7 +259,7 @@ describe("the app, signed out, once the browser is offline", () => {
     await uiState.loadUiState();
     fixtures = await import("./test/fixtures.tsx");
     const acting = await import("./queries/acting.ts");
-    const { authKey } = await import("./queries/keys.ts");
+    const { heldAuth } = await import("./test/hosts.ts");
     const { openPr } = await import("./actions.ts");
     const { queryClient } = await import("./queryClient.ts");
     const { App } = await import("./App.tsx");
@@ -266,9 +269,7 @@ describe("the app, signed out, once the browser is offline", () => {
       createElement(QueryClientProvider, { client: queryClient }, createElement(App)),
     );
     try {
-      await waitFor(() =>
-        expect(queryClient.getQueryData(authKey())).toMatchObject({ state: "signed-out" }),
-      );
+      await waitFor(() => expect(heldAuth()).toMatchObject({ state: "signed-out" }));
       onlineManager.setOnline(false);
       act(() => openPr({ locator: localRef.locator }));
 

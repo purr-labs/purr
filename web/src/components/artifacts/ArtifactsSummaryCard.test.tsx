@@ -19,11 +19,12 @@ import {
   testRef,
 } from "../../test/fixtures.tsx";
 import { queryClient } from "../../queryClient.ts";
-import { authKey } from "../../queries/keys.ts";
+
 import { openArtifact, setInspectorTab, useUi } from "../../store.ts";
 import { ConversationPane } from "../ConversationPane.tsx";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
 import { ArtifactsSummaryCard } from "./ArtifactsSummaryCard.tsx";
+import { seedAuth } from "../../test/hosts.ts";
 
 const art = (key: string, title: string, updatedAt: string | null): ArtifactSummary =>
   makeArtifact({
@@ -47,7 +48,7 @@ const FOUR = makeArtifactsPayload([
 let client: QueryClient;
 
 const renderCard = (newest: ArtifactsPayload | undefined, session = makeSession()) => {
-  client.setQueryData(authKey(), makeAuth());
+  seedAuth(makeAuth());
   return renderWithData(<ArtifactsSummaryCard />, {
     client,
     session,
@@ -71,7 +72,7 @@ const CardAndTab = () => {
 };
 
 const renderBoth = (list: ArtifactsPayload) => {
-  client.setQueryData(authKey(), makeAuth());
+  seedAuth(makeAuth());
   return renderWithData(<CardAndTab />, {
     client,
     artifacts: { newest: list, byScope: { head: list } },
@@ -239,7 +240,7 @@ describe("ArtifactsSummaryCard", () => {
     // The scope list was read on an earlier visit to the tab; discovery has since found a5.
     const fresh = art("a5", "Fresh report", "2026-03-05T00:00:00Z");
     const five = makeArtifactsPayload([...FOUR.artifacts, fresh]);
-    client.setQueryData(authKey(), makeAuth());
+    seedAuth(makeAuth());
     let answer: (response: Response) => void = () => {};
     vi.stubGlobal(
       "fetch",
@@ -279,7 +280,7 @@ describe("ArtifactsSummaryCard", () => {
   const renderWithHeldRefetch = (cached: ArtifactsPayload = FOUR) => {
     const fresh = art("a5", "Fresh report", "2026-03-05T00:00:00Z");
     const five = makeArtifactsPayload([...cached.artifacts, fresh]);
-    client.setQueryData(authKey(), makeAuth());
+    seedAuth(makeAuth());
     let release: (response: Response) => void = () => {};
     vi.stubGlobal(
       "fetch",
@@ -451,14 +452,14 @@ describe("ArtifactsSummaryCard", () => {
         ),
       ),
     );
-    client.setQueryData(authKey(), makeAuth());
+    seedAuth(makeAuth());
     renderWithData(<ArtifactsPanel />, { client });
     useUi.setState({ artifactsOpenRequest: { locator: fixtureRef.locator, key: "a1" } });
     await waitFor(() => expect(useUi.getState().artifactsOpenRequest).toBeNull());
   });
 
   it("sits in the Conversation pane, after the description and before the timeline rule", () => {
-    client.setQueryData(authKey(), makeAuth());
+    seedAuth(makeAuth());
     renderWithData(<ConversationPane />, { client, artifacts: { newest: FOUR } });
     const overview = document.querySelector("[data-overview]");
     const card = screen.getByRole("region", { name: "Artifacts" });

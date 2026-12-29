@@ -3,8 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { AuthPayload } from "@purr/api-types";
 import { SignInOptions } from "./SignInOptions.tsx";
-import { authKey } from "../queries.ts";
-import { getAccountRevision, setAccountRevision } from "../api.ts";
+
+import { getAccountRevision } from "../lib/hostRevisions.ts";
+import { hostsAnswer, isHostsUrl, readyHost, seedAuth, setAccountRevision } from "../test/hosts.ts";
 import { useUi } from "../store.ts";
 import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 
@@ -17,8 +18,9 @@ const jsonResponse = (body: unknown) =>
 const stubFetch = (accounts: unknown, posts: { url: string; body: unknown }[] = []) => {
   globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (url.endsWith("/api/auth/gh-accounts")) return Promise.resolve(jsonResponse(accounts));
-    if (url.endsWith("/api/auth/gh") && init?.method === "POST") {
+    if (/\/api\/hosts\/[^/]+\/auth\/gh-accounts$/.test(url))
+      return Promise.resolve(jsonResponse(accounts));
+    if (url.endsWith("/api/hosts/github.com/auth/gh") && init?.method === "POST") {
       posts.push({
         url,
         body: JSON.parse(typeof init.body === "string" ? init.body : "{}"),
@@ -77,11 +79,11 @@ describe("SignInOptions", () => {
       confirmed: true,
       ...authData,
     };
-    queryClient.setQueryData(authKey(), fullAuth);
+    seedAuth(fullAuth);
 
     return render(
       <QueryClientProvider client={queryClient}>
-        <SignInOptions />
+        <SignInOptions host={fullAuth.host} />
       </QueryClientProvider>,
     );
   };
@@ -113,7 +115,7 @@ describe("SignInOptions", () => {
     expect(screen.queryByText(/purr doesn't use/)).toBeNull();
   });
 
-  it("reason 'keychain' shows the copy and a Try again button that POSTs /api/auth/keychain-retry", async () => {
+  it("reason 'keychain' shows the copy and a Try again button that POSTs /api/hosts/github.com/auth/keychain-retry", async () => {
     await setAccountRevision("rev.1");
     const copy = "keychain refused (test copy)";
     let postUrl = "";
@@ -121,9 +123,12 @@ describe("SignInOptions", () => {
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const urlStr =
         typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (urlStr.endsWith("/api/auth/keychain-retry")) {
-        postUrl = urlStr;
-        postMethod = init?.method ?? "GET";
+      const retried = urlStr.endsWith("/api/hosts/github.com/auth/keychain-retry");
+      if (retried || isHostsUrl(urlStr)) {
+        if (retried) {
+          postUrl = urlStr;
+          postMethod = init?.method ?? "GET";
+        }
         const body: AuthPayload = {
           revision: "rev.2",
           capabilities: GITHUB_CAPABILITIES,
@@ -140,7 +145,7 @@ describe("SignInOptions", () => {
           confirmed: true,
         };
         return Promise.resolve(
-          new Response(JSON.stringify(body), {
+          new Response(JSON.stringify(retried ? body : hostsAnswer(readyHost(body))), {
             status: 200,
             headers: { "content-type": "application/json", "x-purr-account": "rev.2" },
           }),
@@ -162,7 +167,7 @@ describe("SignInOptions", () => {
     fireEvent.click(tryAgainBtn);
 
     await waitFor(() => {
-      expect(postUrl).toContain("/api/auth/keychain-retry");
+      expect(postUrl).toContain("/api/hosts/github.com/auth/keychain-retry");
       expect(postMethod).toBe("POST");
     });
     // The retry is an auth mutation: its new revision is adopted, not discarded.
@@ -187,7 +192,9 @@ describe("SignInOptions", () => {
     expect(screen.getByText(warning)).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => {
-      expect(posts.some((url) => url.endsWith("/api/auth/keychain-retry"))).toBe(true);
+      expect(posts.some((url) => url.endsWith("/api/hosts/github.com/auth/keychain-retry"))).toBe(
+        true,
+      );
     });
   });
 
@@ -197,7 +204,8 @@ describe("SignInOptions", () => {
     globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
       const urlStr =
         typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (urlStr.endsWith("/api/auth/keychain-retry")) {
+      const retried = urlStr.endsWith("/api/hosts/github.com/auth/keychain-retry");
+      if (retried || isHostsUrl(urlStr)) {
         const body: AuthPayload = {
           revision: "rev.1",
           capabilities: GITHUB_CAPABILITIES,
@@ -216,7 +224,7 @@ describe("SignInOptions", () => {
           confirmed: true,
         };
         return Promise.resolve(
-          new Response(JSON.stringify(body), {
+          new Response(JSON.stringify(retried ? body : hostsAnswer(readyHost(body))), {
             status: 200,
             headers: { "content-type": "application/json", "x-purr-account": "rev.1" },
           }),
@@ -250,7 +258,7 @@ describe("SignInOptions", () => {
     useUi.setState({ toast: null });
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith("/api/auth/device") && init?.method === "POST") {
+      if (url.endsWith("/api/hosts/github.com/auth/device") && init?.method === "POST") {
         return Promise.resolve(
           jsonResponse({
             flowId: "flow_1",
@@ -260,7 +268,7 @@ describe("SignInOptions", () => {
           }),
         );
       }
-      if (url.endsWith("/api/auth/gh-accounts")) {
+      if (/\/api\/hosts\/[^/]+\/auth\/gh-accounts$/.test(url)) {
         return Promise.resolve(jsonResponse({ supported: true, installed: true, accounts: [] }));
       }
       return Promise.resolve(new Response("not found", { status: 404 }));
@@ -271,7 +279,7 @@ describe("SignInOptions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in with GitHub" }));
     await screen.findByText("ABCD-1234");
 
-    queryClient.setQueryData<AuthPayload>(authKey(), {
+    seedAuth({
       revision: "rev.1",
       capabilities: GITHUB_CAPABILITIES,
       state: "signed-in",

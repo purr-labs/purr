@@ -158,7 +158,7 @@ export interface FailureContext {
   readonly account: ErrorAccount | null;
   /** The PR's owner, when its organization withholds it until the credential is authorised. */
   readonly samlOwner?: { org: string; url: string | null } | undefined;
-  /** The PR's repo, for a client that knows the PR by its locator alone. */
+  /** The PR's repo, on `account`'s host, for a client that knows the PR by its locator alone. */
   readonly repoPath?: string | undefined;
   /** Drops what is held of a clone found gone from the disk, before that is answered. */
   readonly forgetClone: () => void;
@@ -375,7 +375,7 @@ export const answerFailure = (
       error:
         "This repo's history download is finishing and is using the clone right now — it will be available as soon as that finishes, or stop the download in Settings → Storage.",
       code: "clone_busy",
-      ...(repoPath === undefined ? {} : { repo: repoPath }),
+      ...(repoPath === undefined ? {} : { repo: repoPath, host: account?.host }),
     });
   }
   // Distinct from the above: this server was started with no storage

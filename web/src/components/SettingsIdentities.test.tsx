@@ -8,9 +8,17 @@ import {
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AuthPayload, IdentityPayload, SignInPayload } from "@purr/api-types";
 import { SettingsIdentities } from "./SettingsIdentities.tsx";
-import { authKey } from "../queries.ts";
+
 import { browsePrefix } from "../queries/keys.ts";
-import { getAccountRevision, setAccountRevision } from "../api.ts";
+import { getAccountRevision } from "../lib/hostRevisions.ts";
+import {
+  heldAuth,
+  hostsAnswer,
+  isHostsUrl,
+  readyHost,
+  seedAuth,
+  setAccountRevision,
+} from "../test/hosts.ts";
 import { useUi } from "../store.ts";
 import { ensureActing, installPrScope } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
@@ -74,7 +82,7 @@ describe("SettingsIdentities", () => {
   });
 
   const renderSection = (data: AuthPayload) => {
-    client.setQueryData(authKey(), data);
+    seedAuth(data);
     return render(
       <QueryClientProvider client={client}>
         <SettingsIdentities />
@@ -153,12 +161,12 @@ describe("SettingsIdentities", () => {
     });
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith("/api/auth/identities/activate")) {
+      if (url.endsWith("/api/hosts/github.com/auth/identities/activate")) {
         body = typeof init?.body === "string" ? init.body : "";
         return Promise.resolve(json(next, "rev.2"));
       }
-      // The adopted revision re-keys the auth query, which refetches under it.
-      if (url.endsWith("/api/auth")) return Promise.resolve(json(next, "rev.2"));
+      // What the accounts are after the write is read from the server.
+      if (isHostsUrl(url)) return Promise.resolve(json(hostsAnswer(readyHost(next)), "rev.2"));
       return Promise.resolve(new Response("not found", { status: 404 }));
     });
     renderSection(
@@ -176,7 +184,7 @@ describe("SettingsIdentities", () => {
     expect(JSON.parse(body)).toEqual({ identityKey: "2" });
     // Adopted, not discarded: a discard would surface as an error on the row.
     expect(screen.queryByRole("alert")).toBeNull();
-    await waitFor(() => expect(client.getQueryData<AuthPayload>(authKey())?.login).toBe("mona"));
+    await waitFor(() => expect(heldAuth()?.login).toBe("mona"));
   });
 
   it("Disconnect posts remove for that identity", async () => {
@@ -184,7 +192,7 @@ describe("SettingsIdentities", () => {
     let body = "";
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith("/api/auth/identities/remove")) {
+      if (url.endsWith("/api/hosts/github.com/auth/identities/remove")) {
         body = typeof init?.body === "string" ? init.body : "";
         return Promise.resolve(
           json(
@@ -204,7 +212,7 @@ describe("SettingsIdentities", () => {
     await setAccountRevision("rev.1");
     globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith("/api/auth/identities/remove"))
+      if (url.endsWith("/api/hosts/github.com/auth/identities/remove"))
         return Promise.resolve(json(authPayload(), "rev.1"));
       return Promise.resolve(new Response("not found", { status: 404 }));
     });
@@ -221,7 +229,7 @@ describe("SettingsIdentities", () => {
     globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       reads.push(url);
-      if (url.endsWith("/api/auth/identities/remove"))
+      if (url.endsWith("/api/hosts/github.com/auth/identities/remove"))
         return Promise.resolve(json(authPayload(), "rev.1"));
       if (url === "/api/pr/L1/acting")
         return Promise.resolve(
@@ -253,7 +261,8 @@ describe("SettingsIdentities", () => {
     };
     globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith("/api/auth/token")) return Promise.resolve(json(signedIn, "rev.1"));
+      if (url.endsWith("/api/hosts/github.com/auth/token"))
+        return Promise.resolve(json(signedIn, "rev.1"));
       return Promise.resolve(new Response("not found", { status: 404 }));
     });
     renderSection(authPayload());
@@ -278,28 +287,32 @@ describe("SettingsIdentities", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
-  it("Try again posts /api/auth/keychain-retry and the saved response clears the warning", async () => {
+  it("Try again posts /api/hosts/github.com/auth/keychain-retry and the saved response clears the warning", async () => {
     await setAccountRevision("rev.1");
     let postUrl = "";
     let postMethod = "";
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith("/api/auth/keychain-retry")) {
+      if (url.endsWith("/api/hosts/github.com/auth/keychain-retry")) {
         postUrl = url;
         postMethod = init?.method ?? "GET";
         return Promise.resolve(json(authPayload({ credentialStorage: "keychain" }), "rev.1"));
+      }
+      if (isHostsUrl(url)) {
+        const now = readyHost(authPayload({ credentialStorage: "keychain" }));
+        return Promise.resolve(json(hostsAnswer(now), "rev.1"));
       }
       return Promise.resolve(new Response("not found", { status: 404 }));
     });
     renderSection(authPayload({ warning: warningText, keychainRetry: true }));
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => {
-      expect(postUrl).toContain("/api/auth/keychain-retry");
+      expect(postUrl).toContain("/api/hosts/github.com/auth/keychain-retry");
       expect(postMethod).toBe("POST");
     });
     await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeNull());
     expect(screen.queryByText(warningText)).toBeNull();
-    expect(client.getQueryData<AuthPayload>(authKey())?.warning).toBeUndefined();
+    expect(heldAuth()?.warning).toBeUndefined();
   });
 
   describe("needs-authorizing orgs (PR 4c)", () => {
@@ -387,7 +400,7 @@ describe("SettingsIdentities", () => {
       expect(within(reach).queryByRole("button", { name: "Check again for @mona" })).toBeNull();
     });
 
-    /** Answers reach-refresh with `refresh`, GET /api/auth with `auth`, and the PR's acting GET. */
+    /** Answers reach-refresh with `refresh`, a read of the server with `auth`, and the PR's acting GET. */
     const stubCheck = (
       refresh: () => Response,
       auth: AuthPayload,
@@ -402,8 +415,9 @@ describe("SettingsIdentities", () => {
           method,
           body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
         });
-        if (url.endsWith("/api/auth/identities/reach-refresh")) return Promise.resolve(refresh());
-        if (url.endsWith("/api/auth")) return Promise.resolve(json(auth, "rev.1"));
+        if (url.endsWith("/api/hosts/github.com/auth/identities/reach-refresh"))
+          return Promise.resolve(refresh());
+        if (isHostsUrl(url)) return Promise.resolve(json(hostsAnswer(readyHost(auth)), "rev.1"));
         if (url === "/api/pr/L1/acting")
           return Promise.resolve(
             json(
@@ -416,7 +430,7 @@ describe("SettingsIdentities", () => {
       return calls;
     };
 
-    it("Check again posts to /api/auth/identities/reach-refresh and re-reads auth and acting, adopting no payload", async () => {
+    it("Check again posts to /api/hosts/github.com/auth/identities/reach-refresh and re-reads auth and acting, adopting no payload", async () => {
       await setAccountRevision("rev.1");
       // The refresh's own answer says the org cleared; the re-read auth answer
       // says it and another org are still withheld. Only the re-read is shown.
@@ -455,10 +469,15 @@ describe("SettingsIdentities", () => {
         );
         expect(
           calls.filter((call) => call.method === "POST").map(({ url, body }) => ({ url, body })),
-        ).toEqual([{ url: "/api/auth/identities/reach-refresh", body: { identityKey: "2" } }]);
+        ).toEqual([
+          {
+            url: "/api/hosts/github.com/auth/identities/reach-refresh",
+            body: { identityKey: "2" },
+          },
+        ]);
         const posted = calls.findIndex((call) => call.method === "POST");
         const after = calls.slice(posted + 1).map((call) => call.url);
-        expect(after).toContain("/api/auth");
+        expect(after).toContain("/api/hosts/github.com");
         expect(after).toContain("/api/pr/L1/acting");
         expect(adopted).not.toContainEqual(cleared);
         expect(document.querySelector("[data-identity-reach]")).not.toBeNull();
@@ -576,14 +595,14 @@ describe("SettingsIdentities", () => {
     const posted: { url: string; body: unknown }[] = [];
     globalThis.fetch = vi.fn((input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith("/api/auth/identities/profile")) {
+      if (url.endsWith("/api/hosts/github.com/auth/identities/profile")) {
         posted.push({
           url,
           body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
         });
         return Promise.resolve(json(updated, "rev.1"));
       }
-      return Promise.resolve(json(updated, "rev.1"));
+      return Promise.resolve(json(hostsAnswer(readyHost(updated)), "rev.1"));
     });
 
     renderSection(initial);
@@ -605,7 +624,7 @@ describe("SettingsIdentities", () => {
     await waitFor(() => expect(screen.getByText("Personal")).toBeDefined());
     expect(posted).toEqual([
       {
-        url: "/api/auth/identities/profile",
+        url: "/api/hosts/github.com/auth/identities/profile",
         body: { identityKey: "1", label: "Personal", color: "amber" },
       },
     ]);

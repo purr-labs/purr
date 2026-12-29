@@ -8,9 +8,9 @@ import {
 } from "@tanstack/react-query";
 import { prApiPath, type UserProfilePayload } from "@purr/api-types";
 import { api, ApiError } from "../api.ts";
-import { GLOBAL_READ_SCOPE, type ReadScope } from "../lib/prRef.ts";
+import { GLOBAL_READ_SCOPE, globalReadPath, namedHostOf, type ReadScope } from "../lib/prRef.ts";
 import { useReadScope } from "../lib/readScope.tsx";
-import { previousGithubData, useAccountRevision } from "./account.ts";
+import { previousGithubData, useHostRevision } from "./account.ts";
 import { ActivePrRevisionContext, usePrRevision } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { userProfileKey } from "./keys.ts";
@@ -19,7 +19,7 @@ import { usePeopleRefusedIn } from "./session.ts";
 const userProfilePath = (scope: ReadScope, login: string): string =>
   scope.kind === "pr"
     ? `${prApiPath(scope.pr)}/user/${encodeURIComponent(login)}`
-    : `/api/user/${encodeURIComponent(login)}`;
+    : globalReadPath(scope, `user/${encodeURIComponent(login)}`);
 
 export const userProfileQuery = (
   scope: ReadScope,
@@ -60,7 +60,7 @@ export const useUserProfile = (
   const isEnabled = login !== null && login.length > 0;
 
   const client = useQueryClient();
-  const globalAccount = useAccountRevision();
+  const globalAccount = useHostRevision(namedHostOf(scope));
   const activePr = useContext(ActivePrRevisionContext);
   const otherPrRef = scope.kind === "pr" && activePr?.pr !== scope.pr.locator ? scope.pr : null;
   const otherPrRevision = usePrRevision(otherPrRef);

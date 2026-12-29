@@ -21,7 +21,7 @@ import {
 } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
 import { reviewKey, sessionKey } from "../queries.ts";
-import { authKey } from "../queries/keys.ts";
+
 import { adoptPrDetails, conversationDraftKey, lineDraftKey, openTab, useUi } from "../store.ts";
 import { editDraftKey, reviewBodyDraftKey } from "../lib/drafts.ts";
 import * as actions from "../actions.ts";
@@ -35,6 +35,7 @@ import {
   installPrScope,
 } from "../queries/acting.ts";
 import { ApiError } from "../api.ts";
+import { seedAuth } from "../test/hosts.ts";
 const acting = vi.hoisted(() => ({ login: null as string | null }));
 vi.mock("../queries/auth.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../queries/auth.ts")>()),
@@ -1902,7 +1903,7 @@ describe("ReviewBar", () => {
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
-      client.setQueryData(authKey(), makeAuth({ login: "octocat", you: ["octocat", "work"] }));
+      seedAuth(makeAuth({ login: "octocat", you: ["octocat", "work"] }));
       const session = makeSession({
         viewerLogin: "work",
         pr: { ...makeSession().pr, author: "octocat" },

@@ -30,14 +30,7 @@ import {
   withTruncatedElements,
   testRef,
 } from "../test/fixtures.tsx";
-import {
-  authKey,
-  checksKey,
-  connectivityKey,
-  reviewKey,
-  sessionKey,
-  statusKey,
-} from "../queries.ts";
+import { checksKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { runExclusive, updateBranchKey } from "../lib/inflight.ts";
 import { shortcutText } from "../lib/shortcuts.ts";
@@ -48,6 +41,7 @@ import * as actions from "../actions.ts";
 import { Toolbar } from "./Toolbar.tsx";
 import { OpenTabRevisionsProvider, PrRevisionProvider } from "./PrRevisionProvider.tsx";
 import { iconText } from "../test/iconText.ts";
+import { seedAuth, seedConnectivity } from "../test/hosts.ts";
 const acting = vi.hoisted(() => ({
   login: null as string | null,
   /** When set, the login each PR's tab acts as, by PR number: what a caption must ask by its PR. */
@@ -261,7 +255,7 @@ describe("Toolbar", () => {
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
-      client.setQueryData(connectivityKey, onlineConnectivity);
+      seedConnectivity(onlineConnectivity);
       client.setQueryData(sessionKey(fixtureRef), makeSession());
       client.setQueryData(reviewKey(fixtureRef), emptyReview);
       client.setQueryData(statusKey(fixtureRef), unchangedStatus);
@@ -337,17 +331,15 @@ describe("Toolbar", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(authKey(), {
-      revision: "rev.1",
-      state: "signed-out",
-      reason: "keychain",
-      source: null,
-      host: "github.com",
-      login: null,
-      credentialStorage: null,
-      device: null,
-      appAvailable: true,
-    });
+    seedAuth(
+      makeAuth({
+        state: "signed-out",
+        reason: "keychain",
+        source: null,
+        login: null,
+        identities: [],
+      }),
+    );
     useUi.setState({ pr: fixtureRef, tabs: [fixtureRef] });
 
     renderWithData(<Toolbar />, { client });
@@ -705,7 +697,7 @@ describe("Toolbar — PR status chip", () => {
       ),
     );
     try {
-      appQueryClient.setQueryData(connectivityKey, onlineConnectivity);
+      seedConnectivity(onlineConnectivity);
       appQueryClient.setQueryData(sessionKey(fixtureRef), sessionWith("OPEN"));
       appQueryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
       appQueryClient.setQueryData(statusKey(fixtureRef), unchangedStatus);
@@ -886,7 +878,7 @@ describe("Toolbar — court counts every identity (spec §4)", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(authKey(), makeAuth({ login: "octouser", you: ["octouser", "hubot"] }));
+    seedAuth(makeAuth({ login: "octouser", you: ["octouser", "hubot"] }));
     const session = makeSession({
       viewerLogin: "octouser",
       pr: {
@@ -1212,7 +1204,7 @@ describe("Toolbar loading state", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(connectivityKey, onlineConnectivity);
+    seedConnectivity(onlineConnectivity);
     render(
       <QueryClientProvider client={client}>
         <PrRevisionProvider>
@@ -1281,7 +1273,7 @@ describe("Toolbar — activity capsule summary and stable PR details", () => {
 
     // Reconnect with failed sync toasts reconnect error info
     await act(async () => {
-      client.setQueryData(connectivityKey, {
+      seedConnectivity({
         online: true,
         since: "2026-09-01T00:00:00Z",
         outboxCount: 0,
@@ -1774,12 +1766,7 @@ describe("Sessions dropdown in Toolbar", () => {
       // 4. Signed-out mode
       resetUi({ pr: null });
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      client.setQueryData(authKey(), {
-        state: "signed-out",
-        host: "github.com",
-        appAvailable: true,
-        legacyImportAvailable: false,
-      });
+      seedAuth(makeAuth({ state: "signed-out", login: null, identities: [] }));
       render(
         <QueryClientProvider client={client}>
           <Toolbar />

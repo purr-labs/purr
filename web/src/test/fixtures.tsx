@@ -13,7 +13,6 @@ import { queryClient } from "../queryClient.ts";
 import { actingKey, installPrScope, type ActingAnswer } from "../queries/acting.ts";
 import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 import type {
-  AuthPayload,
   CheckAnnotationsPayload,
   CheckStatusPayload,
   ChecksRollupPayload,
@@ -68,7 +67,6 @@ import { initialLayout, setActiveLocation } from "../lib/panels.ts";
 import {
   checkAnnotationsKey,
   checksKey,
-  connectivityKey,
   marksKey,
   marksPrefix,
   notesKey,
@@ -81,9 +79,18 @@ import {
   statusKey,
 } from "../queries.ts";
 import { rangeViewQuery, registerRequestedRangeScope } from "../queries/range.ts";
-import { artifactContentKey, artifactsKey, artifactsNewestKey, authKey } from "../queries/keys.ts";
+import {
+  GITHUB_CAPABILITIES,
+  makeAuth,
+  resetAccountRevisionForTests,
+  seedAuth,
+  seedConnectivity,
+} from "./hosts.ts";
+import { artifactContentKey, artifactsKey, artifactsNewestKey } from "../queries/keys.ts";
 import { useUi, type UiState } from "../store.ts";
 import type { PrTab } from "../lib/prRef.ts";
+
+export { GITHUB_CAPABILITIES, makeAuth } from "./hosts.ts";
 
 export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => {
   const additions = overrides.additions ?? 0;
@@ -265,29 +272,6 @@ export const makeRangeView = (overrides: Partial<RangeViewPayload> = {}): RangeV
   };
 };
 
-/** What the server sends for a GitHub host: GitHub's column, as the server declares it. */
-export const GITHUB_CAPABILITIES: ProviderCapabilities = {
-  reviewedFiles: true,
-  merge: true,
-  batchedReview: true,
-  mergeQueue: true,
-  autoMerge: true,
-  nativeStacks: true,
-  ciAnnotations: true,
-  reactions: true,
-  updateFromBase: true,
-  draftState: true,
-  draftEdits: true,
-  closeReopen: true,
-  attachments: true,
-  reviewRequests: true,
-  assignees: true,
-  reviewEdits: true,
-  commitChecks: true,
-  people: true,
-  artifacts: true,
-};
-
 /**
  * A test column declaring only `on` true: a positive control that does not depend on what any
  * provider's own column declares.
@@ -304,26 +288,6 @@ export const capabilitiesWith = (...on: ProviderCapability[]): ProviderCapabilit
 export const capabilitiesWithout = (...off: ProviderCapability[]): ProviderCapabilities => ({
   ...GITHUB_CAPABILITIES,
   ...Object.fromEntries(off.map((name) => [name, false])),
-});
-
-/** A signed-in GitHub identity whose credential source is confirmed: what `GET /api/auth` answers once set up. */
-export const makeAuth = (overrides: Partial<AuthPayload> = {}): AuthPayload => ({
-  revision: "rev.1",
-  state: "signed-in",
-  reason: null,
-  source: "gh",
-  host: "github.com",
-  webOrigin: "https://github.com",
-  login: "octocat",
-  credentialStorage: null,
-  device: null,
-  appAvailable: true,
-  identities: [
-    { identityKey: "1", login: "octocat", source: "gh", status: "active", confirmed: true },
-  ],
-  capabilities: GITHUB_CAPABILITIES,
-  confirmed: true,
-  ...overrides,
 });
 
 export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPayload => {
@@ -938,6 +902,7 @@ const initialUi = (): Partial<UiState> => ({
   tabRouteVia: {},
   tabGroups: [],
   dismissedBranches: [],
+  dismissedTitles: [],
   collapsedStackKeys: [],
   autoGroupByBranch: true,
   rabbitHole: null,
@@ -1131,7 +1096,8 @@ export const clientOnOrigin = (webOrigin: string | undefined): QueryClient => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  if (webOrigin !== undefined) client.setQueryData(authKey(), makeAuth({ webOrigin }));
+  if (webOrigin === undefined) resetAccountRevisionForTests();
+  else seedAuth(makeAuth({ webOrigin }));
   return client;
 };
 
@@ -1241,11 +1207,11 @@ export const renderWithData = (
     new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-  // Online by default, so no component fires a real /api/connectivity fetch.
-  client.setQueryData(connectivityKey, connectivity);
   // Signed in, as the app always is once a PR shows: avatars load from this
-  // account's host. A test that supplies its own client seeds (or omits) auth itself.
-  if (suppliedClient === undefined) client.setQueryData(authKey(), makeAuth());
+  // account's host. A test that supplies its own client seeds (or omits) auth itself. Online by
+  // default, so no component fires a real `GET /api/hosts`.
+  if (suppliedClient === undefined) seedAuth(makeAuth(), connectivity);
+  else seedConnectivity(connectivity);
   const targetPr = useUi.getState().pr;
   if (targetPr) seedSession(client, targetPr, session);
   seedSession(client, fixtureRef, session);

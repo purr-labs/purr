@@ -30,7 +30,8 @@ import {
   setShowKeybar,
   useUi,
 } from "../store.ts";
-import { CachedAuthContext } from "../queries/auth.ts";
+import { offeredAnywhere } from "../lib/accounts.ts";
+import { AccountsContext } from "../queries/hosts.ts";
 import { SettingsAbout } from "./SettingsAbout.tsx";
 import { SettingsAi } from "./SettingsAi.tsx";
 import { SettingsIdentities } from "./SettingsIdentities.tsx";
@@ -214,11 +215,11 @@ const RABBIT_HOLE_PLACEMENT_OPTIONS: ReadonlyArray<SegmentedOption<RabbitHolePla
 ];
 
 /**
- * The "Show CI annotations" toggle, offered only where the host's provider has CI annotations.
- * It reads the cached auth answer itself, so only the open sheet does.
+ * The "Show CI annotations" toggle, offered where any server's provider has CI annotations.
+ * It reads the servers' accounts itself, so only the open sheet does.
  */
 const CiAnnotationsSetting = (): ReactNode => {
-  const offered = useContext(CachedAuthContext)?.capabilities.ciAnnotations === true;
+  const offered = offeredAnywhere(useContext(AccountsContext))?.ciAnnotations === true;
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const checkClasses = checkToggleRecipe();
   if (!offered) return null;

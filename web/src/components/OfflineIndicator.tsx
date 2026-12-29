@@ -1,19 +1,27 @@
 // The header's offline indicator and the offline↔online snackbars. Two
 // signals drive it: the server's connectivity verdict (can `gh` reach
-// GitHub? — polled via /api/connectivity) and the browser's own
+// GitHub? — polled with the servers, `GET /api/hosts`) and the browser's own
 // navigator.onLine as an instant local hint (the purr server is local, so
 // its requests keep succeeding even with the network cable pulled). Either
 // saying "offline" shows the chip; the offline→online transition toasts
 // "Back online — syncing…" when comments wait in the outbox, and a NEW
 // completed replay toasts its outcome ("Synced N pending comments" or the
-// failure count) and refetches review data so the local chips resolve.
+// failure count) and refetches review data so the local chips resolve. With
+// several servers all of these name the ones they are about.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { css } from "styled-system/css";
 import { isArea } from "../queries/keys.ts";
 
-import { connectivityKey, useConnectivity } from "../queries.ts";
+import {
+  hasPartOfHost,
+  refetchReconnected,
+  rereadHosts,
+  useConnections,
+  useHostOnline,
+  type HostConnection,
+} from "../queries/hosts.ts";
 import { toast, useUi } from "../store.ts";
 import {
   recoverNow,
@@ -45,6 +53,12 @@ const offlineChipClass = css({
   boxSizing: "border-box",
 });
 
+const offlineNamesClass = css({
+  maxWidth: "[280px]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+});
+
 const offlineCountClass = css({
   color: "text.muted",
 });
@@ -71,14 +85,13 @@ export const CloudOffIcon = (): ReactNode => (
 
 /** `navigator.onLine`, live — plus an immediate server re-check on each flip. */
 export const useBrowserOnline = (): boolean => {
-  const client = useQueryClient();
   const [online, setOnline] = useState(() => navigator.onLine);
   useEffect(() => {
     const update = (): void => {
       setOnline(navigator.onLine);
       // The browser's word is a hint; the server's gh-based verdict is the
       // truth — ask it right away rather than waiting out the poll interval.
-      void client.invalidateQueries({ queryKey: connectivityKey });
+      rereadHosts();
     };
     window.addEventListener("online", update);
     window.addEventListener("offline", update);
@@ -86,14 +99,14 @@ export const useBrowserOnline = (): boolean => {
       window.removeEventListener("online", update);
       window.removeEventListener("offline", update);
     };
-  }, [client]);
+  }, []);
   return online;
 };
 
 const plural = (count: number): string => (count === 1 ? "" : "s");
 
 /**
- * Whether GitHub is reachable, as the chip below decides it: the browser's own
+ * Whether `host` is reachable, as the chip below decides it: the browser's own
  * word AND the server's gh-based verdict, with "no data yet" counting as online
  * so a first load never flashes a false offline state.
  *
@@ -103,9 +116,45 @@ const plural = (count: number): string => (count === 1 ? "" : "s");
  * place that must not is the button for an irreversible action. The server's
  * `requireOnline` remains the check of record — this only saves a round-trip.
  */
-export const useGithubReachable = (): boolean => {
-  const connectivity = useConnectivity().data;
-  return useBrowserOnline() && connectivity?.online !== false;
+export const useGithubReachable = (host: string | undefined): boolean => {
+  const browserOnline = useBrowserOnline();
+  return useHostOnline(host) && browserOnline;
+};
+
+/** The servers out of reach: every one while the browser says it is offline. */
+const outOfReach = (connections: readonly HostConnection[], browserOnline: boolean): string[] =>
+  connections
+    .filter(({ connectivity }) => !browserOnline || connectivity?.online === false)
+    .map(({ host }) => host);
+
+/** How many comments wait to be sent to `hosts`. */
+const pendingTo = (connections: readonly HostConnection[], hosts: readonly string[]): number =>
+  connections.reduce(
+    (count, { host, connectivity }) =>
+      hosts.includes(host) ? count + (connectivity?.outboxCount ?? 0) : count,
+    0,
+  );
+
+const verb = (hosts: readonly string[]): string => (hosts.length === 1 ? "is" : "are");
+const theirs = (hosts: readonly string[]): string => (hosts.length === 1 ? "its" : "their");
+const they = (hosts: readonly string[]): string => (hosts.length === 1 ? "it's" : "they're");
+
+/**
+ * Re-asks everything whose answer depended on a server being reachable, once that server is
+ * again, and nothing of another. Without this the landing's table and search box kept their
+ * offline results for their full 60s staleTime after purr was demonstrably back.
+ */
+const useReconnectRefetch = (down: readonly string[]): void => {
+  // The servers out of reach, in one string: the same servers are the same dependency.
+  const unreachable = JSON.stringify(down);
+  const previous = useRef<readonly string[]>([]);
+  useEffect(() => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- written above
+    const now = JSON.parse(unreachable) as string[];
+    const back = previous.current.filter((host) => !now.includes(host));
+    previous.current = now;
+    refetchReconnected(back);
+  }, [unreachable]);
 };
 
 /**
@@ -127,14 +176,20 @@ export const OfflineIndicator = ({
   servedWithoutConnection?: boolean;
 } = {}): ReactNode => {
   const client = useQueryClient();
-  const connectivity = useConnectivity().data;
+  const connections = useConnections();
+  const browserOnline = useBrowserOnline();
+  const several = connections.length > 1;
   // No data yet (first load) counts as online — no flash of a false chip. The
   // same verdict the merge box reads (see `useGithubReachable`).
-  const offline = !useGithubReachable();
-  const outboxCount = connectivity?.outboxCount ?? 0;
+  const down = outOfReach(connections, browserOnline);
+  const downNames = down.join(", ");
+  const offline = !browserOnline || down.length > 0;
+  const outboxCount = pendingTo(connections, several ? down : connections.map(({ host }) => host));
   // A tab whose change no connection reaches is not offline with GitHub: GitHub's outage is
   // named as GitHub's, and its outbox's promise is not made for this tab.
   const notThisTab = variant === "pr" && servedWithoutConnection;
+
+  useReconnectRefetch(down);
 
   // The offline↔online snackbars fire on transitions only — the first
   // observation is a state, not a transition.
@@ -142,7 +197,7 @@ export const OfflineIndicator = ({
   useEffect(() => {
     const previous = previousOffline.current;
     previousOffline.current = offline;
-    if (previous === null || previous === offline) return;
+    if (several || previous === null || previous === offline) return;
     if (offline) {
       toast(
         notThisTab
@@ -152,36 +207,65 @@ export const OfflineIndicator = ({
     } else {
       const back = notThisTab ? "GitHub is reachable again" : "Back online";
       toast(outboxCount > 0 ? `${back} — syncing…` : back);
-      // Re-ask everything whose answer depended on GitHub being reachable. Without
-      // this the landing's table and search box kept their offline results for
-      // their full 60s staleTime after purr was demonstrably back.
-      void client.invalidateQueries({
-        predicate: (query) => query.meta?.recoverOnReconnect === true,
-      });
     }
-  }, [offline, outboxCount, client, notThisTab]);
+  }, [several, offline, outboxCount, notThisTab]);
+
+  // The same with several servers, each by its own transition: what one says first is none.
+  const previousUp = useRef(new Map<string, boolean>());
+  useEffect(() => {
+    const went: string[] = [];
+    const back: string[] = [];
+    for (const { host, connectivity } of connections) {
+      if (connectivity === null) continue;
+      const up = browserOnline && connectivity.online;
+      const previous = previousUp.current.get(host);
+      previousUp.current.set(host, up);
+      if (previous !== undefined && previous !== up) (up ? back : went).push(host);
+    }
+    if (!several) return;
+    // One toast replaces another, so what goes as another comes back is said with it.
+    const said: string[] = [];
+    if (went.length > 0) {
+      said.push(
+        `${went.join(", ")} ${verb(went)} unreachable — comments on ${theirs(went)} PRs will be saved locally and synced later`,
+      );
+    }
+    if (back.length > 0) {
+      const syncing = pendingTo(connections, back) > 0 ? " — syncing…" : "";
+      said.push(`${back.join(", ")} ${verb(back)} reachable again${syncing}`);
+    }
+    if (said.length > 0) toast(said.join(". "));
+  }, [several, connections, browserOnline]);
 
   // A NEW completed replay (a lastSync we haven't seen this page load —
   // `undefined` start, so a stale result from before a reload never toasts)
   // reports its outcome and refetches review data so local chips resolve
   // into the real synced comments.
-  const lastSync = connectivity?.lastSync ?? null;
-  const previousSyncAt = useRef<string | null | undefined>(undefined);
+  const previousSyncAt = useRef(new Map<string, string | null>());
   useEffect(() => {
-    const previous = previousSyncAt.current;
-    previousSyncAt.current = lastSync?.at ?? null;
-    if (previous === undefined || lastSync === null || lastSync.at === previous) return;
-    const { synced, failed } = lastSync;
-    if (failed > 0) {
-      toast(
-        `Couldn't sync ${failed} comment${plural(failed)} — kept locally` +
-          (synced > 0 ? ` (${synced} synced)` : ""),
-      );
-    } else if (synced > 0) {
-      toast(`Synced ${synced} pending comment${plural(synced)}`);
+    for (const { host, connectivity } of connections) {
+      // One of several that hasn't said its connection yet may say a result from before.
+      if (several && connectivity === null) continue;
+      const lastSync = connectivity?.lastSync ?? null;
+      const previous = previousSyncAt.current.get(host);
+      previousSyncAt.current.set(host, lastSync?.at ?? null);
+      if (previous === undefined || lastSync === null || lastSync.at === previous) continue;
+      const { synced, failed } = lastSync;
+      const to = several ? ` to ${host}` : "";
+      if (failed > 0) {
+        toast(
+          `Couldn't sync ${failed} comment${plural(failed)}${to} — kept locally` +
+            (synced > 0 ? ` (${synced} synced)` : ""),
+        );
+      } else if (synced > 0) {
+        toast(`Synced ${synced} pending comment${plural(synced)}${to}`);
+      }
+      void client.invalidateQueries({
+        predicate: ({ queryKey }) =>
+          isArea(queryKey, "review") && (!several || hasPartOfHost(queryKey, host)),
+      });
     }
-    void client.invalidateQueries({ predicate: (query) => isArea(query.queryKey, "review") });
-  }, [lastSync]);
+  }, [connections, several, client]);
 
   const pr = useUi((s) => s.pr);
   const waitingForServer = useWaitingForServer(pr);
@@ -217,14 +301,19 @@ export const OfflineIndicator = ({
   }
 
   if (!offline || notThisTab) return null;
-  const tooltip =
-    variant === "landing"
+  const landing = variant === "landing";
+  const tooltip = several
+    ? landing
+      ? `${downNames} ${verb(down)} unreachable — ${theirs(down)} PRs here are what purr already has; they refresh when ${they(down)} back online`
+      : `${downNames} ${verb(down)} unreachable — reviewing keeps working; comments on ${theirs(down)} PRs are saved locally and synced when ${they(down)} back online`
+    : landing
       ? "GitHub is unreachable — this list is what purr already has; it refreshes itself when you're back online"
       : "GitHub is unreachable — reviewing keeps working; comments are saved locally and synced when you're back online";
   return (
     <Tooltip content={tooltip}>
       <span data-offline-chip="" className={offlineChipClass} role="status">
-        <CloudOffIcon /> Offline
+        <CloudOffIcon />{" "}
+        {several ? <span className={offlineNamesClass}>Offline: {downNames}</span> : "Offline"}
         {outboxCount > 0 && <span className={offlineCountClass}>{outboxCount} pending</span>}
       </span>
     </Tooltip>

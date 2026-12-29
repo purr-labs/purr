@@ -4,7 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { queryClient } from "../queryClient.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
 import { closeTab } from "../queries.ts";
 import { prKey } from "./keys.ts";
 import { fixtureRef, makeSession } from "../test/fixtures.tsx";

@@ -9,7 +9,7 @@ import { sessionQuery } from "./session.ts";
 import { markElsewhere, elsewhere, holdDuring } from "./snapshot.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
 import { closeTab, useUi } from "../store.ts";
-import { resetAccountRevisionForTests } from "../api.ts";
+import { resetAccountRevisionForTests } from "../test/hosts.ts";
 let h: ProductionHarness;
 let off: (() => void) | undefined;
 beforeEach(() => {

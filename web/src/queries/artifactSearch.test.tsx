@@ -5,7 +5,7 @@ import { act, waitFor } from "@testing-library/react";
 import { useQuery } from "@tanstack/react-query";
 import { prApiPath, type ArtifactSearchPayload, type PrRefPayload } from "@purr/api-types";
 import { plainQuery } from "@purr/search-query";
-import { resetAccountRevisionForTests } from "../api.ts";
+import { resetAccountRevisionForTests } from "../test/hosts.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   ARTIFACT_FINGERPRINT_FIXTURE as FP,

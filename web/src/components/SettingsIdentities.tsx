@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { type AuthPayload, type IdentityPayload } from "@purr/api-types";
 import { css, cva } from "styled-system/css";
@@ -17,11 +17,11 @@ import {
   Stack,
   Text,
 } from "@/ui";
-import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
-import { ReadScopeProvider } from "../lib/readScope.tsx";
+import { HostReadScope } from "../lib/readScope.tsx";
 import { post } from "../api.ts";
 import { useAuth } from "../queries.ts";
-import { useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
+import { authPath, useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
+import { AccountsContext, useSettingsHost } from "../queries/hosts.ts";
 import { rereadActing } from "../queries/acting.ts";
 import { browsePrefix } from "../queries/keys.ts";
 import { authIdentityKey, runExclusive, useInflight } from "../lib/inflight.ts";
@@ -105,17 +105,23 @@ const identityCopy = (identity: IdentityPayload): ReactNode => {
   }
 };
 
+/** A server's stored account, `host` being the server its section is about. */
+interface IdentityOnHost {
+  host: string | undefined;
+  identity: IdentityPayload;
+}
+
 /**
  * The identity's SAML orgs it has not authorized, with Authorize and Check
  * again. The server sends `needsAuthorising` only with two or more identities,
  * so with one the multi-identity chunk is never loaded here.
  */
-const NeedsAuthorising = ({ identity }: { identity: IdentityPayload }): ReactNode => {
+const NeedsAuthorising = ({ host, identity }: IdentityOnHost): ReactNode => {
   if ((identity.needsAuthorising?.length ?? 0) === 0) return null;
   const lazyUi = getMultiIdentityLazy();
   return (
     <IdentityUiBoundary lazyId={lazyUi.id}>
-      <lazyUi.IdentityReachActions identity={identity} />
+      <lazyUi.IdentityReachActions host={host} identity={identity} />
     </IdentityUiBoundary>
   );
 };
@@ -125,12 +131,10 @@ const NeedsAuthorising = ({ identity }: { identity: IdentityPayload }): ReactNod
  * loaded when the popover first opens: a launch never loads it.
  */
 const CustomizeIdentityPopover = ({
+  host,
   identity,
   onError,
-}: {
-  identity: IdentityPayload;
-  onError: (msg: string) => void;
-}): ReactNode => {
+}: IdentityOnHost & { onError: (msg: string) => void }): ReactNode => {
   const [open, setOpen] = useState(false);
   // Each opening mounts a fresh editor (drafts from the saved values); it stays through the
   // closing animation.
@@ -158,6 +162,7 @@ const CustomizeIdentityPopover = ({
               <IdentityUiBoundary lazyId={lazyUi.id} onLoadError={close}>
                 <lazyUi.IdentityCustomizeForm
                   key={opening}
+                  host={host}
                   identity={identity}
                   onClose={close}
                   onError={onError}
@@ -171,15 +176,13 @@ const CustomizeIdentityPopover = ({
   );
 };
 
-const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => {
-  const activate = useAuthMutation(
-    () => post<AuthPayload>("/api/auth/identities/activate", { identityKey: identity.identityKey }),
-    (_previous, data) => data,
+const IdentityRow = ({ host, identity }: IdentityOnHost): ReactNode => {
+  const activate = useAuthMutation(host, () =>
+    post<AuthPayload>(authPath(host, "identities/activate"), { identityKey: identity.identityKey }),
   );
   const client = useQueryClient();
-  const remove = useAuthMutation(
-    () => post<AuthPayload>("/api/auth/identities/remove", { identityKey: identity.identityKey }),
-    (_previous, data) => data,
+  const remove = useAuthMutation(host, () =>
+    post<AuthPayload>(authPath(host, "identities/remove"), { identityKey: identity.identityKey }),
   );
   const activateKey = authIdentityKey("activate", identity.identityKey);
   const removeKey = authIdentityKey("remove", identity.identityKey);
@@ -250,7 +253,11 @@ const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => 
             <ButtonProgress busy={activateBusy} idleLabel="Use" busyLabel="Switching…" />
           </Button>
         )}
-        <CustomizeIdentityPopover identity={identity} onError={(msg) => setError(msg)} />
+        <CustomizeIdentityPopover
+          host={host}
+          identity={identity}
+          onError={(msg) => setError(msg)}
+        />
         <Button
           variant="ghost"
           aria-label={`Disconnect @${identity.login}`}
@@ -280,37 +287,41 @@ const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => 
       <Text as="div" size="caption" tone="muted">
         {identityCopy(identity)}
       </Text>
-      <NeedsAuthorising identity={identity} />
+      <NeedsAuthorising host={host} identity={identity} />
       {error && (
         <Text as="div" size="caption" tone="danger" role="alert">
           {error}
         </Text>
       )}
-      {identity.status === "needs-sign-in" && <SignInOptions variant="settings" />}
+      {identity.status === "needs-sign-in" && <SignInOptions host={host} variant="settings" />}
     </Stack>
   );
 };
 
-export const SettingsIdentities = (): ReactNode => {
+/** The accounts of `host`, which is named where there are several servers. */
+const HostIdentities = ({ host }: { host: string | undefined }): ReactNode => {
+  const several = (useContext(AccountsContext)?.hosts.length ?? 0) > 1;
+  const named = several ? host : undefined;
+  const title = named === undefined ? "GitHub identities" : `GitHub identities on ${named}`;
   const [adding, setAdding] = useState(false);
   const {
     retry: handleRetryKeychain,
     busy: keychainBusy,
     error: keychainError,
-  } = useKeychainRetry({ onSuccess: () => setAdding(false) });
-  const auth = useAuth().data;
+  } = useKeychainRetry(host, { onSuccess: () => setAdding(false) });
+  const auth = useAuth(host).data;
   const identities = auth?.identities ?? [];
 
   return (
-    <ReadScopeProvider scope={GLOBAL_READ_SCOPE}>
-      <section className={sectionClass} aria-label="GitHub identities">
+    <HostReadScope host={host}>
+      <section className={sectionClass} aria-label={title}>
         <div role="heading" aria-level={3} className={sectionTitleClass}>
-          GitHub identities
+          {title}
         </div>
 
         {identities.length === 0 && (
           <Text as="div" size="caption" tone="muted">
-            Not signed in to GitHub.
+            Not signed in to {named ?? "GitHub"}.
           </Text>
         )}
 
@@ -348,7 +359,7 @@ export const SettingsIdentities = (): ReactNode => {
         )}
 
         {identities.map((identity) => (
-          <IdentityRow key={identity.identityKey} identity={identity} />
+          <IdentityRow key={identity.identityKey} host={host} identity={identity} />
         ))}
 
         {identities.length > 0 && (
@@ -363,10 +374,16 @@ export const SettingsIdentities = (): ReactNode => {
             <Text as="div" size="caption" tone="muted">
               The identity you add becomes the active one.
             </Text>
-            <SignInOptions variant="settings" onSuccess={() => setAdding(false)} />
+            <SignInOptions host={host} variant="settings" onSuccess={() => setAdding(false)} />
           </Stack>
         )}
       </section>
-    </ReadScopeProvider>
+    </HostReadScope>
   );
+};
+
+/** Whatever is open or typed in the section is for its server, so another server starts afresh. */
+export const SettingsIdentities = (): ReactNode => {
+  const host = useSettingsHost();
+  return <HostIdentities key={host} host={host} />;
 };

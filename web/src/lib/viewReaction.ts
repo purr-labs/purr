@@ -113,7 +113,7 @@ export const debugViewReaction = (
   return {
     lastSeenCount,
     hasTombstone,
-    tombstoneEpoch: hasTombstone ? getClientEpoch() : null,
+    tombstoneEpoch: hasTombstone ? getClientEpoch(prKeyStr) : null,
   };
 };
 

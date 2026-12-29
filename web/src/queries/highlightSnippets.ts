@@ -7,11 +7,11 @@ import type {
   PrLocated,
 } from "@purr/api-types";
 import { api, DiscardedResponseError } from "../api.ts";
-import { captureAccountFence } from "./clientEpoch.ts";
+import { captureScopeFence } from "./clientEpoch.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { highlightSnippetKey, prKey } from "./keys.ts";
+import { highlightSnippetKey } from "./keys.ts";
 import { scopedRepoApi } from "./repoRead.ts";
-import { repoReadPath, type ReadScope } from "../lib/prRef.ts";
+import { prReadScope, repoReadPath, type ReadScope } from "../lib/prRef.ts";
 
 export type CachedHighlightSnippet = Exclude<HighlightSnippetResult, { status: "busy" }>;
 
@@ -42,14 +42,9 @@ export const highlightSnippetQuery = (
   enabled: boolean = true,
 ): QueryDef<CachedHighlightSnippet, DefaultError, ReturnType<typeof highlightSnippetKey>> => {
   const path = highlightSnippetsPath(target);
-  // The PR whose reset fences the answer; none for a global repo's snippets.
-  const fencedPr =
-    target.kind === "pr"
-      ? prKey(target.pr)
-      : target.scope.kind === "pr"
-        ? prKey(target.scope.pr)
-        : undefined;
-  // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- fencedPr names the same PR as `path`, which the key holds
+  // What the answer is read under, whose reset fences it.
+  const scope = target.kind === "pr" ? prReadScope(target.pr) : target.scope;
+  // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- `scope` is the one `path` is under, which the key holds
   return defineQuery({
     class: "snapshot",
     account: "local",
@@ -60,7 +55,7 @@ export const highlightSnippetQuery = (
       error instanceof SnippetBusyError && failures < SNIPPET_BUSY_RETRIES,
     retryDelay: snippetBusyRetryDelay,
     queryFn: async ({ signal }): Promise<CachedHighlightSnippet> => {
-      const current = captureAccountFence(fencedPr);
+      const current = captureScopeFence(scope);
       const body: HighlightSnippetsBody = {
         snippets: [{ language, text }],
       };

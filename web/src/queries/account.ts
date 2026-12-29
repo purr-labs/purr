@@ -1,17 +1,28 @@
 import { useSyncExternalStore } from "react";
 import { SESSION_VIEWER_FIELDS } from "@purr/api-types";
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import { previousRevisionOfPr } from "../api.ts";
 import {
   getAccountRevision,
-  getPreviousAccountRevision,
-  previousRevisionOfPr,
+  hostNamed,
+  previousDefaultRevisionOf,
+  soleHost,
   subscribeAccountRevision,
-} from "../api.ts";
+} from "../lib/hostRevisions.ts";
 import { accountOfKey, accountSegment, prOfKey, revisionOfKey } from "./keys.ts";
 
-/** Account identity for query-key construction in a mounted view. */
+/**
+ * The only server's default account, for query-key construction in a mounted view that doesn't
+ * name its server. Throws with several.
+ */
 export const useAccountRevision = (): string | null =>
   useSyncExternalStore(subscribeAccountRevision, getAccountRevision, getAccountRevision);
+
+/** Reactive: the default account's revision of the server something is on (`hostNamed`). */
+export const useHostRevision = (host: string | undefined): string | null => {
+  const read = (): string | null => hostNamed(host)?.revision ?? null;
+  return useSyncExternalStore(subscribeAccountRevision, read, read);
+};
 
 const stripViewerFields = <T>(key: QueryKey, value: T | undefined): T | undefined => {
   if (key[0] !== "pr" || typeof value !== "object" || value === null) return value;
@@ -33,7 +44,8 @@ const stripViewerFields = <T>(key: QueryKey, value: T | undefined): T | undefine
  * Select an earlier account's GitHub answer only while the current one is
  * pending. A PR-scoped key compares with its PR's revision and the PR's
  * previous one (a tab switched away from the default-served identity still
- * finds its old answers), any other key with the global ones.
+ * finds its old answers), one server's key with its default account's, any
+ * other key with the only server's.
  */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- callers specify the expected query payload type
 export const previousGithubData = <T = unknown>(
@@ -44,11 +56,21 @@ export const previousGithubData = <T = unknown>(
   const current = client.getQueryState(key);
   if (!allowError && (current?.status === "error" || (current?.errorUpdateCount ?? 0) > 0))
     return undefined;
-  const base = key.slice(0, -1);
   const account = revisionOfKey(key);
+  const host = key[0] === "host" && typeof key[1] === "string" ? key[1] : null;
   const pr = prOfKey(key);
-  const previousRevision = pr !== null ? previousRevisionOfPr(pr) : getPreviousAccountRevision();
-  const previous = client.getQueryData<T>([...base, accountSegment(previousRevision)]);
+  const base = host === null ? key.slice(0, -1) : key.slice(0, 2);
+  const area = host === null ? [] : key.slice(3);
+  const previous = client.getQueryData<T>(
+    host === null
+      ? [
+          ...base,
+          accountSegment(
+            pr !== null ? previousRevisionOfPr(pr) : (soleHost()?.previousRevision ?? null),
+          ),
+        ]
+      : [...base, previousDefaultRevisionOf(host), ...area],
+  );
   if (previous !== undefined) return stripViewerFields(key, previous);
   const candidates = client
     .getQueryCache()
@@ -57,6 +79,7 @@ export const previousGithubData = <T = unknown>(
       const queryAccount = accountOfKey(query.queryKey);
       return (
         query.queryKey.length === key.length &&
+        (host === null || hashKey(query.queryKey.slice(3)) === hashKey(area)) &&
         queryAccount !== undefined &&
         queryAccount !== account &&
         query.state.data !== undefined

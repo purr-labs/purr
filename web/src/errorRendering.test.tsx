@@ -2,7 +2,7 @@ import { configure } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { BootPayload, NotesPayload, PrActingPayload } from "@purr/api-types";
+import type { NotesPayload, PrActingPayload } from "@purr/api-types";
 import { App } from "./App.tsx";
 import { PrBrowser } from "./components/PrBrowser.tsx";
 import {
@@ -14,17 +14,19 @@ import {
   resetUi,
   unchangedStatus,
 } from "./test/fixtures.tsx";
-import {
-  bootKey,
-  connectivityKey,
-  notesKey,
-  recentPrsKey,
-  reviewKey,
-  statusKey,
-} from "./queries.ts";
+import { launchKey, notesKey, recentPrsKey, reviewKey, statusKey } from "./queries.ts";
 import { actingKey, installPrScope } from "./queries/acting.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
+import {
+  hostsAnswer,
+  isHostsUrl,
+  readyHost,
+  seedConnectivity,
+  launchAnswer,
+  opens,
+  TEST_HOST,
+} from "./test/hosts.ts";
 
 const prRef = {
   locator: "L1",
@@ -76,24 +78,15 @@ describe("Error rendering on web error surfaces", () => {
             }),
           );
         }
-        if (url.includes("/api/boot")) {
-          return Promise.resolve(
-            jsonResponse(200, {
-              initialPr: null,
-              localChanges: [],
-              currentRepo: "octo/sec",
-              viewer: "testuser",
-              historyPolicy: "eager",
-            }),
-          );
+        if (url.includes("/api/launch")) {
+          return Promise.resolve(jsonResponse(200, launchAnswer({ currentRepo: "octo/sec" })));
         }
         if (url.includes("/api/prs/recent")) {
           return Promise.resolve(jsonResponse(200, { prs: [] }));
         }
         // The landing, shown once a refused tab closes, reads the accounts.
-        if (url.endsWith("/api/auth")) return Promise.resolve(jsonResponse(200, makeAuth()));
-        if (url.includes("/api/connectivity")) {
-          return Promise.resolve(jsonResponse(200, { online: true }));
+        if (isHostsUrl(url)) {
+          return Promise.resolve(jsonResponse(200, hostsAnswer(readyHost(makeAuth()))));
         }
         if (url.includes("/api/pr/L1/session") || url.includes("/session")) {
           return Promise.resolve(jsonResponse(status, payload));
@@ -105,15 +98,9 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: null,
-      localChanges: [],
-      currentRepo: "octo/sec",
-      viewer: "testuser",
-      historyPolicy: "eager",
-    } satisfies BootPayload);
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
     client.setQueryData(recentPrsKey(), { prs: [] });
-    client.setQueryData(connectivityKey, onlineConnectivity);
+    seedConnectivity(onlineConnectivity);
     client.setQueryData(reviewKey(prRef), emptyReview);
     client.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);
     client.setQueryData(statusKey(prRef), unchangedStatus);
@@ -353,7 +340,7 @@ describe("Error rendering on web error surfaces", () => {
         .mock.calls.filter(([, init]) => (init?.method ?? "GET").toUpperCase() === "POST")
         .map(([input]) => toUrlString(input));
 
-    it("the identity-signed-out error view with keychainRefused shows the warning, Try again (posts /api/auth/keychain-retry) and Open as @octocat", async () => {
+    it("the identity-signed-out error view with keychainRefused shows the warning, Try again (posts /api/hosts/github.com/auth/keychain-retry) and Open as @octocat", async () => {
       const uninstall = installPrScope();
       try {
         renderAppWithError(
@@ -384,7 +371,7 @@ describe("Error rendering on web error surfaces", () => {
         expect(useUi.getState().tabs).toEqual([prRef]);
 
         act(() => tryAgain[0]!.click());
-        await waitFor(() => expect(posts()).toContain("/api/auth/keychain-retry"));
+        await waitFor(() => expect(posts()).toContain("/api/hosts/github.com/auth/keychain-retry"));
       } finally {
         uninstall();
       }
@@ -408,7 +395,7 @@ describe("Error rendering on web error surfaces", () => {
         expect(useUi.getState().tabs).toEqual([prRef]);
 
         act(() => within(row).getByRole("button", { name: "Try again" }).click());
-        await waitFor(() => expect(posts()).toContain("/api/auth/keychain-retry"));
+        await waitFor(() => expect(posts()).toContain("/api/hosts/github.com/auth/keychain-retry"));
       } finally {
         uninstall();
       }
@@ -529,22 +516,14 @@ describe("Error rendering on web error surfaces", () => {
       "fetch",
       vi.fn((input: RequestInfo | URL) => {
         const url = toUrlString(input);
-        if (url.includes("/api/boot")) {
-          return Promise.resolve(
-            jsonResponse(200, {
-              initialPr: null,
-              localChanges: [],
-              currentRepo: "octo/sec",
-              viewer: "testuser",
-              historyPolicy: "eager",
-            }),
-          );
+        if (url.includes("/api/launch")) {
+          return Promise.resolve(jsonResponse(200, launchAnswer({ currentRepo: "octo/sec" })));
         }
         if (url.includes("/api/recent-prs")) {
           return Promise.resolve(jsonResponse(200, { prs: [] }));
         }
-        if (url.includes("/api/connectivity")) {
-          return Promise.resolve(jsonResponse(200, { online: true }));
+        if (isHostsUrl(url)) {
+          return Promise.resolve(jsonResponse(200, hostsAnswer(readyHost(makeAuth()))));
         }
         if (url.includes("/api/pr/L1/session") || url.includes("/session")) {
           return Promise.reject(new TypeError("Failed to fetch"));
@@ -556,15 +535,9 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: null,
-      localChanges: [],
-      currentRepo: "octo/sec",
-      viewer: "testuser",
-      historyPolicy: "eager",
-    } satisfies BootPayload);
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
     client.setQueryData(recentPrsKey(), { prs: [] });
-    client.setQueryData(connectivityKey, onlineConnectivity);
+    seedConnectivity(onlineConnectivity);
     client.setQueryData(reviewKey(prRef), emptyReview);
     client.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);
     client.setQueryData(statusKey(prRef), unchangedStatus);
@@ -592,13 +565,7 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: null,
-      localChanges: [],
-      currentRepo: "octo/sec",
-      viewer: "testuser",
-      historyPolicy: "eager",
-    });
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
     client.setQueryData(recentPrsKey(), { prs: [] });
 
     vi.stubGlobal(
@@ -643,13 +610,7 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: null,
-      localChanges: [],
-      currentRepo: "octo/sec",
-      viewer: "testuser",
-      historyPolicy: "eager",
-    });
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
     client.setQueryData(recentPrsKey(), { prs: [] });
 
     vi.stubGlobal(
@@ -690,13 +651,7 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: null,
-      localChanges: [],
-      currentRepo: "octo/sec",
-      viewer: "testuser",
-      historyPolicy: "eager",
-    });
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
     client.setQueryData(recentPrsKey(), { prs: [] });
 
     vi.stubGlobal(
@@ -735,13 +690,7 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: null,
-      localChanges: [],
-      currentRepo: "octo/sec",
-      viewer: "testuser",
-      historyPolicy: "eager",
-    });
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
     client.setQueryData(recentPrsKey(), { prs: [] });
 
     const copy =
@@ -821,13 +770,7 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: null,
-      localChanges: [],
-      currentRepo: "octo/sec",
-      viewer: "testuser",
-      historyPolicy: "eager",
-    });
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
     client.setQueryData(recentPrsKey(), { prs: [] });
 
     vi.stubGlobal(
@@ -867,42 +810,28 @@ describe("Error rendering on web error surfaces", () => {
     });
   });
 
-  it("boot with state unverified and no initialPr, then a later boot with initialPr -> the PR opens", async () => {
-    let bootCall = 0;
+  it("a launch kept until an account can act shows the landing, then opens its PR once one can", async () => {
+    let launchCall = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL) => {
         const url = toUrlString(input);
-        if (url.includes("/api/boot")) {
-          bootCall++;
-          if (bootCall === 1) {
+        if (url.includes("/api/launch")) {
+          launchCall++;
+          if (launchCall === 1) {
             return Promise.resolve(
-              jsonResponse(200, {
-                initialPr: null,
-                localChanges: [],
-                state: "unverified",
-                currentRepo: "octo/sec",
-                viewer: null,
-                historyPolicy: "eager",
-              }),
+              jsonResponse(200, launchAnswer({ launch: { kind: "sign-in", host: TEST_HOST } })),
             );
           }
           return Promise.resolve(
-            jsonResponse(200, {
-              initialPr: prRef,
-              localChanges: [],
-              state: "signed-in",
-              currentRepo: "octo/sec",
-              viewer: "octocat",
-              historyPolicy: "eager",
-            }),
+            jsonResponse(200, launchAnswer({ launch: opens(prRef), currentRepo: "octo/sec" })),
           );
         }
         if (url.includes("/api/prs/recent") || url.includes("/api/recent-prs")) {
           return Promise.resolve(jsonResponse(200, { prs: [] }));
         }
-        if (url.includes("/api/connectivity")) {
-          return Promise.resolve(jsonResponse(200, { online: true }));
+        if (isHostsUrl(url)) {
+          return Promise.resolve(jsonResponse(200, hostsAnswer(readyHost(makeAuth()))));
         }
         // Every other read (the auth answer included) gets one answer; it names the host's
         // capabilities so the dashboard can read them.
@@ -918,7 +847,7 @@ describe("Error rendering on web error surfaces", () => {
     );
 
     queryClient.setQueryData(recentPrsKey(), { prs: [] });
-    queryClient.setQueryData(connectivityKey, onlineConnectivity);
+    seedConnectivity(onlineConnectivity);
     resetUi({ pr: null, tabs: [], booted: true });
 
     render(
@@ -927,22 +856,18 @@ describe("Error rendering on web error surfaces", () => {
       </QueryClientProvider>,
     );
 
-    // Initial state: wait for unverified boot to land on Browse with no PR
+    // Initial state: land on Browse with no PR
     await waitFor(() => {
       expect(screen.getByText("Browse")).toBeDefined();
     });
     expect(useUi.getState().pr).toBeNull();
 
-    // Later boot arrives with initialPr (e.g. after verification/activation)
+    // A later answer has the PR (e.g. after verification/activation)
     act(() => {
-      queryClient.setQueryData(bootKey(), {
-        initialPr: prRef,
-        localChanges: [],
-        state: "signed-in",
-        currentRepo: "octo/sec",
-        viewer: "octocat",
-        historyPolicy: "eager",
-      });
+      queryClient.setQueryData(
+        launchKey,
+        launchAnswer({ launch: opens(prRef), currentRepo: "octo/sec" }),
+      );
     });
 
     await waitFor(() => {
@@ -950,29 +875,27 @@ describe("Error rendering on web error surfaces", () => {
     });
   });
 
-  it("launchError toast is shown once on first boot with launchError", async () => {
+  it("a failed launch is said once", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL) => {
         const url = toUrlString(input);
-        if (url.includes("/api/boot")) {
+        if (url.includes("/api/launch")) {
           return Promise.resolve(
-            jsonResponse(200, {
-              initialPr: null,
-              localChanges: [],
-              state: "signed-in",
-              launchError: { target: "bad-branch", message: "no pull requests found" },
-              currentRepo: "octo/sec",
-              viewer: "octocat",
-              historyPolicy: "eager",
-            }),
+            jsonResponse(
+              200,
+              launchAnswer({
+                launch: { kind: "failed", target: "bad-branch", message: "no pull requests found" },
+                currentRepo: "octo/sec",
+              }),
+            ),
           );
         }
         if (url.includes("/api/prs/recent") || url.includes("/api/recent-prs")) {
           return Promise.resolve(jsonResponse(200, { prs: [] }));
         }
-        if (url.includes("/api/connectivity")) {
-          return Promise.resolve(jsonResponse(200, { online: true }));
+        if (isHostsUrl(url)) {
+          return Promise.resolve(jsonResponse(200, hostsAnswer(readyHost(makeAuth()))));
         }
         // As above: one answer for every other read, naming the host's capabilities.
         return Promise.resolve(
@@ -987,7 +910,7 @@ describe("Error rendering on web error surfaces", () => {
     );
 
     queryClient.setQueryData(recentPrsKey(), { prs: [] });
-    queryClient.setQueryData(connectivityKey, onlineConnectivity);
+    seedConnectivity(onlineConnectivity);
     resetUi({ pr: null, tabs: [], booted: false });
 
     render(
@@ -1001,18 +924,16 @@ describe("Error rendering on web error surfaces", () => {
     });
   });
 
-  it("launchError toast is NOT shown when a tab is already open", async () => {
-    queryClient.setQueryData(bootKey(), {
-      initialPr: null,
-      localChanges: [],
-      state: "signed-in",
-      launchError: { target: "bad-branch", message: "no pull requests found" },
-      currentRepo: "octo/sec",
-      viewer: "octocat",
-      historyPolicy: "eager",
-    });
+  it("a failed launch is NOT said when a tab is already open", async () => {
+    queryClient.setQueryData(
+      launchKey,
+      launchAnswer({
+        launch: { kind: "failed", target: "bad-branch", message: "no pull requests found" },
+        currentRepo: "octo/sec",
+      }),
+    );
     queryClient.setQueryData(recentPrsKey(), { prs: [] });
-    queryClient.setQueryData(connectivityKey, onlineConnectivity);
+    seedConnectivity(onlineConnectivity);
     queryClient.setQueryData(reviewKey(prRef), emptyReview);
     queryClient.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);
     queryClient.setQueryData(statusKey(prRef), unchangedStatus);
@@ -1039,22 +960,14 @@ describe("Error rendering on web error surfaces", () => {
       "fetch",
       vi.fn((input: RequestInfo | URL) => {
         const url = toUrlString(input);
-        if (url.includes("/api/boot")) {
-          return Promise.resolve(
-            jsonResponse(200, {
-              initialPr: null,
-              localChanges: [],
-              currentRepo: "octo/sec",
-              viewer: "testuser",
-              historyPolicy: "eager",
-            }),
-          );
+        if (url.includes("/api/launch")) {
+          return Promise.resolve(jsonResponse(200, launchAnswer({ currentRepo: "octo/sec" })));
         }
         if (url.includes("/api/recent-prs")) {
           return Promise.resolve(jsonResponse(200, { prs: [] }));
         }
-        if (url.includes("/api/connectivity")) {
-          return Promise.resolve(jsonResponse(200, { online: true }));
+        if (isHostsUrl(url)) {
+          return Promise.resolve(jsonResponse(200, hostsAnswer(readyHost(makeAuth()))));
         }
         if (url.includes("/api/pr/L1/refresh")) {
           refreshCalls++;
@@ -1089,15 +1002,9 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: null,
-      localChanges: [],
-      currentRepo: "octo/sec",
-      viewer: "testuser",
-      historyPolicy: "eager",
-    } satisfies BootPayload);
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "octo/sec" }));
     client.setQueryData(recentPrsKey(), { prs: [] });
-    client.setQueryData(connectivityKey, onlineConnectivity);
+    seedConnectivity(onlineConnectivity);
     client.setQueryData(reviewKey(prRef), emptyReview);
     client.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);
     client.setQueryData(statusKey(prRef), unchangedStatus);

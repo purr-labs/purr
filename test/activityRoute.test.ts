@@ -10,6 +10,7 @@ import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 /** A ref the server sends for one PR: `located`, carrying GitHub's column as its session does. */
 const sent = (ref: Parameters<typeof located>[0]) => ({
+  host: "github.com",
   ...located(ref),
   capabilities: PROVIDER_COLUMNS.github,
   providerName: "GitHub",

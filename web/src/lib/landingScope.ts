@@ -21,7 +21,7 @@ import type { FinderScope } from "@purr/api-types";
 
 interface LandingScopeState {
   /** null means "not explicitly chosen yet" — the derived initial scope
-   * (boot repo, last-active recent, or global) still applies. */
+   * (the started-in repo, last-active recent, or global) still applies. */
   chosen: FinderScope | null;
 }
 

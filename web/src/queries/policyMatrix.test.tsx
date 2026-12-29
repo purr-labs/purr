@@ -8,10 +8,10 @@ import { GLOBAL_READ_SCOPE, prReadScope, type ReadScope } from "../lib/prRef.ts"
 import { actingQuery } from "./acting.ts";
 import { activityQuery } from "./activity.ts";
 import { assetUrlsQuery, globalAssetUrlsQuery } from "./assetUrls.ts";
-import { authQuery, ghAccountsQuery } from "./auth.ts";
+import { ghAccountsQuery } from "./auth.ts";
 import { fileBlameQuery, repoFileBlameQuery } from "./blame.ts";
 import { prBlobQuery, repoBlobQuery } from "./blob.ts";
-import { bootQuery } from "./boot.ts";
+import { launchQuery } from "./launch.ts";
 import { browsePrsQuery } from "./browsePrs.ts";
 import { checkAnnotationsQuery } from "./checkAnnotations.ts";
 import { artifactContentQuery, artifactsNewestQuery, artifactsQuery } from "./artifacts.ts";
@@ -28,7 +28,7 @@ import {
   repoCommitDiffQuery,
   repoNextCommitQuery,
 } from "./commits.ts";
-import { connectivityQuery } from "./connectivity.ts";
+import { hostsQuery } from "./hosts.ts";
 import type { BaseQueryDef } from "./define.ts";
 import {
   dependencyChangesQuery,
@@ -356,7 +356,7 @@ const entries: PolicyEntry[] = [
   { name: "activityQuery", def: activityQuery(["L1"]) },
   { name: "identityQuery", def: identityQuery("prs", "L1") },
   { name: "resolvePrQuery", def: resolvePrQuery("locator", "octo/purr#7") },
-  { name: "connectivityQuery", def: connectivityQuery() },
+  { name: "hostsQuery", def: hostsQuery() },
   { name: "storageQuery", def: storageQuery() },
   {
     name: "aiTurnQuery",
@@ -375,10 +375,9 @@ const entries: PolicyEntry[] = [
     def: aiOptionsQuery({ provider: "claude-code", command: "claude", model: null }),
   },
   { name: "usageQuery", def: usageQuery() },
-  { name: "cloneQuery", def: cloneQuery("octo/purr") },
-  { name: "authQuery", def: authQuery() },
-  { name: "ghAccountsQuery", def: ghAccountsQuery() },
-  { name: "bootQuery", def: bootQuery() },
+  { name: "cloneQuery", def: cloneQuery(GLOBAL_READ_SCOPE, "octo/purr") },
+  { name: "ghAccountsQuery", def: ghAccountsQuery("github.com") },
+  { name: "launchQuery", def: launchQuery() },
   { name: "recentPrsQuery", def: recentPrsQuery() },
   { name: "prSearchQuery", def: prSearchQuery("needle", "involves") },
   {
@@ -605,7 +604,12 @@ const firstRequest = async (def: AnyQueryDef): Promise<string | null> => {
 
 const LOCATOR = prKey(fixtureRef);
 const PR_ROUTE = `/api/pr/${encodeURIComponent(LOCATOR)}/`;
-const GLOBAL_ROUTES = ["/api/repos/", "/api/user/", "/api/asset-proxy", "/api/asset-urls"];
+const GLOBAL_ROUTES = [
+  "/api/hosts/github.com/repos/",
+  "/api/hosts/github.com/user/",
+  "/api/asset-proxy",
+  "/api/asset-urls",
+];
 /** Whether a key names the PR: its locator, or (a highlight snippet's) the PR's route. */
 const keysLocator = (def: AnyQueryDef): boolean =>
   def.queryKey.some(

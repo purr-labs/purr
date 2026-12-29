@@ -46,7 +46,7 @@ import {
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
-import { ReadScopeProvider } from "../lib/readScope.tsx";
+import { HostReadScope, ReadScopeProvider } from "../lib/readScope.tsx";
 import {
   DEGRADED_REMOTE_STATUSES,
   isRemoteSearchable,
@@ -126,9 +126,10 @@ import {
   type BrowseColumnId,
 } from "../lib/browseColumns.ts";
 import { deriveCourtForRow, effectiveReviewDecision } from "../lib/browseCourt.ts";
-import { isYou } from "../lib/you.ts";
-import { youOf } from "../lib/you.ts";
-import { useCachedAuth, useWebUrl } from "../queries/auth.ts";
+import { accountsOn, offeredAnywhere, originsOf } from "../lib/accounts.ts";
+import { isYou, youOn, type YouByHost } from "../lib/you.ts";
+import { useWebUrl } from "../queries/auth.ts";
+import { useAccounts } from "../queries/hosts.ts";
 import type { CourtVerdict } from "../lib/court.ts";
 import { isSortDirection, type SortDirection } from "../lib/files.ts";
 import {
@@ -184,7 +185,7 @@ import { useMediaQuery } from "../lib/useMediaQuery.ts";
 import { useRangeSelection } from "../lib/useRangeSelection.ts";
 import {
   browseUrl,
-  useBoot,
+  useStartedInRepo,
   useBrowsePrs,
   useBrowsePrsSearch,
   refreshBrowsePrs,
@@ -2054,7 +2055,7 @@ const Row = ({
   pr: BrowsePrRow;
   index: number;
   activeIndex: number;
-  /** The logins that count as you (`useYou`), one stable array for every row. */
+  /** The logins that count as you on the row's server, one stable array for every row of it. */
   you: readonly string[];
   filter: PrInvolvement;
   /** The visible column set, in order — the SAME list the `<colgroup>` and
@@ -2466,18 +2467,17 @@ export const PrBrowser = (): ReactNode => (
   </ReadScopeProvider>
 );
 
+const NO_YOU: YouByHost = [];
+
 const PrBrowserInner = (): ReactNode => {
-  const boot = useBoot(true).data;
-  const currentRepo = boot?.currentRepo ?? null;
-  const viewer = boot?.viewer ?? null;
-  // One cached auth observer: the stored identities and `you` (`youOf`, stable while the
+  const currentRepo = useStartedInRepo();
+  // One cached observer: every server's stored identities and `you` (stable while the
   // answer is) for every consumer below.
-  const auth = useCachedAuth();
-  const you = youOf(auth, viewer);
-  // "Draft" only where the host's provider has draft PRs: hidden, and a saved one not applied,
-  // until the auth answer says so.
-  const draftsOffered = auth?.capabilities.draftState === true;
-  const webUrl = useWebUrl();
+  const accounts = useAccounts();
+  const you = accounts?.you ?? NO_YOU;
+  // "Draft" only where a server's provider has draft PRs: hidden, and a saved one not applied,
+  // until one says so.
+  const draftsOffered = offeredAnywhere(accounts)?.draftState === true;
   const recents = useRecentPrs();
   const tabs = useUi((state) => state.tabs);
   const tabGroups = useUi((state) => state.tabGroups);
@@ -2566,7 +2566,7 @@ const PrBrowserInner = (): ReactNode => {
     initialScope({
       currentPr: null,
       remembered,
-      bootRepo: currentRepo,
+      startedInRepo: currentRepo,
       recent: recents.data?.prs[0] ?? null,
     });
 
@@ -2591,7 +2591,9 @@ const PrBrowserInner = (): ReactNode => {
   const scopeJustChanged = lastScopeKey !== currentScopeKey;
   if (scopeJustChanged) {
     setLastScopeKey(currentScopeKey);
-    if (prefs.authors.length > 0) setPrefs((prev) => ({ ...prev, authors: [] }));
+    // A scope nobody chose follows what is known: whose PRs to show was chosen, and stands.
+    if (chosenScope !== null && prefs.authors.length > 0)
+      setPrefs((prev) => ({ ...prev, authors: [] }));
   }
   const activeAuthors = prefs.authors;
   // Saved in one place, after render: covers picks, clears and the scope
@@ -2666,7 +2668,7 @@ const PrBrowserInner = (): ReactNode => {
   // an explicit single-identity pick lives in ephemeral `allIdentity` (reset when scope changes
   // so org/repo-aware auto-selection picks the right identity).
   const storedIdentities =
-    Array.isArray(auth?.identities) && auth.identities.length >= 2 ? auth.identities : undefined;
+    accounts !== null && accounts.identities.length >= 2 ? accounts.identities : undefined;
   const isAllFilter = prefs.filter === "all";
   const [allIdentity, setAllIdentity] = useState<string | null>(null);
   useEffect(() => {
@@ -2942,7 +2944,7 @@ const PrBrowserInner = (): ReactNode => {
   // is classified again, so a pasted link replaced by text is never sent.
   const classifySearch = (text: string): FinderInput =>
     classifyFinderInput(text, {
-      origin: auth?.webOrigin,
+      origins: originsOf(accounts),
       repo: scopeRepo(scope) ?? currentRepo,
     });
   const classifiedSearch = classifySearch(trimmedSearch);
@@ -3219,6 +3221,7 @@ const PrBrowserInner = (): ReactNode => {
   };
 
   const sequenceTrackerRef = useRef(createSequenceTracker());
+  const activeRowUrl = useWebUrl({ host: activeRow?.host });
 
   useDocumentShortcuts((event: KeyboardEvent): void => {
     if (event.defaultPrevented) return;
@@ -3275,7 +3278,7 @@ const PrBrowserInner = (): ReactNode => {
       else if (classifiedSearch.kind === "pr") {
         openPrFromText(classifiedSearch.text).catch((error: unknown) => {
           toast(
-            `Couldn't open ${classifiedSearch.text}: ${error instanceof Error ? error.message : String(error)}`,
+            `Couldn't open ${classifiedSearch.label ?? classifiedSearch.text}: ${error instanceof Error ? error.message : String(error)}`,
           );
         });
       }
@@ -3340,7 +3343,7 @@ const PrBrowserInner = (): ReactNode => {
       openPr(refOf(activeRow), identityFromBrowseRow(activeRow, rowsAt), activeRow.via);
       return;
     }
-    const activeUrl = activeRow ? prUrl(webUrl, activeRow) : undefined;
+    const activeUrl = activeRow ? prUrl(activeRowUrl, activeRow) : undefined;
     if (!typingInSearch && matchesShortcut(event, "browse.copyLink") && activeUrl !== undefined) {
       event.preventDefault();
       copyPrUrl(activeUrl);
@@ -3395,13 +3398,12 @@ const PrBrowserInner = (): ReactNode => {
 
   const renderRow = (pr: BrowsePrRow, index: number, member?: { position: number }): ReactNode => {
     const key = keyOf(pr);
-    return (
+    const row = (
       <Row
-        key={key}
         pr={pr}
         index={index}
         activeIndex={activeIndex}
-        you={you}
+        you={youOn(you, pr)}
         filter={prefs.filter}
         member={member}
         columns={columns}
@@ -3419,6 +3421,11 @@ const PrBrowserInner = (): ReactNode => {
         onSelect={setActiveKey}
         onToggleSelect={toggleSelect}
       />
+    );
+    return (
+      <HostReadScope key={key} host={pr.host}>
+        {row}
+      </HostReadScope>
     );
   };
 
@@ -3733,7 +3740,7 @@ const PrBrowserInner = (): ReactNode => {
             onChange={setIdentities}
             singleIdentityMode={isAllFilter}
             listRemaining={browse.data?.remote.remaining}
-            readsAs={viewer}
+            readsAs={accountsOn(accounts, undefined)?.login}
           />
         </IdentityUiBoundary>
       )}
@@ -4129,7 +4136,7 @@ const PrBrowserInner = (): ReactNode => {
         {REFINEMENTS.map((refinement) => {
           if (refinement.id === "draft" && !draftsOffered) return null;
           const disabled =
-            (refinement.id === "waitingOnYou" && you.length === 0) ||
+            (refinement.id === "waitingOnYou" && you.every((on) => on.you.length === 0)) ||
             (refinement.id === "unresolved" && !unresolvedAvailable);
           const reason =
             refinement.id === "unresolved" && !unresolvedAvailable

@@ -1,9 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
+import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { eventually } from "./helpers/multiAccountServer.ts";
 import { defaultGitRunner } from "../src/git.ts";
+import { REMOTES_LIMIT_MS } from "../src/github.ts";
 import { resolveBaseRepo, findPullRequest, createRepoResolver } from "../src/repoResolve.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { selectHost } from "../src/account/hostSelection.ts";
@@ -1040,4 +1045,64 @@ void test("repoResolve: an alias ssh would read as an option never reaches ssh",
   assert.deepEqual(asked, []);
   assert.equal(await sshHostOf("work"), "github.com");
   assert.deepEqual(asked, [["-G", "work"]]);
+});
+
+void test("a read of the clone's remotes that takes too long ends its children, and may be repeated", async (t) => {
+  const root = tmpDir(t, "purr-remotes-limit-");
+  initGitRepo(root);
+  execFileSync("git", ["-C", root, "remote", "add", "origin", "git@work:octo/smoke.git"]);
+  const cwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(cwd));
+  const bin = tmpDir(t, "purr-remotes-bin-");
+  const hangs = join(bin, "hangs");
+  const pid = join(bin, "pid");
+  writeFileSync(hangs, "");
+  writeFileSync(
+    join(bin, "ssh"),
+    `#!/bin/sh\necho $$ > "${pid}"\nwhile [ -e "${hangs}" ]; do sleep 0.02; done\necho "hostname github.com"\n`,
+  );
+  chmodSync(join(bin, "ssh"), 0o755);
+  withEnv(t, {
+    PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+    GH_HOST: undefined,
+    GH_REPO: undefined,
+  });
+  const { github } = fakeGitHub(t);
+  const later = setTimeout;
+  const started = async (): Promise<void> => {
+    while (!existsSync(pid) || readFileSync(pid, "utf8") === "") {
+      // oxlint-disable-next-line no-await-in-loop -- polls for the child
+      await new Promise((resolve) => later(resolve, 5));
+    }
+  };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const read = github.readRemoteRepo();
+  await started();
+  t.mock.timers.tick(REMOTES_LIMIT_MS);
+  await assert.rejects(read, /took too long/);
+  t.mock.timers.reset();
+  await eventually(() => {
+    try {
+      return !process.kill(Number(readFileSync(pid, "utf8")), 0);
+    } catch {
+      return true;
+    }
+  }, "ssh has ended");
+  rmSync(hangs);
+  assert.equal(await github.readRemoteRepo(), "octo/smoke");
+});
+
+void test("the clone's remotes are read again when none was found", async (t) => {
+  const root = tmpDir(t, "purr-remotes-none-");
+  initGitRepo(root);
+  const cwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(cwd));
+  withEnv(t, { GH_HOST: undefined, GH_REPO: undefined });
+  const { github } = fakeGitHub(t);
+  assert.equal(await github.readRemoteRepo(), null);
+  const remote = "https://github.com/octo/smoke.git";
+  execFileSync("git", ["-C", root, "remote", "add", "origin", remote]);
+  assert.equal(await github.readRemoteRepo(), "octo/smoke");
 });

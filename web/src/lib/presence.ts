@@ -6,12 +6,13 @@
 // names its tabs' identities, so the server reads restored tabs in the
 // background as the identity each remembers.
 
-import type { AuthPayload, PresenceBody } from "@purr/api-types";
+import type { PresenceBody } from "@purr/api-types";
 import { send as sendJson } from "../api.ts";
 import { actingKey, type ActingAnswer } from "../queries/acting.ts";
-import { authKey, keyArea, prKey } from "../queries/keys.ts";
+import { keyArea, prKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
+import { heldHosts } from "./hostRevisions.ts";
 
 import type { PrTab } from "./prRef.ts";
 /** This window's id, stable for the page's lifetime. */
@@ -27,8 +28,8 @@ const answerOf = (tab: PrTab): ActingAnswer | undefined =>
 
 /**
  * The tab identities this window names, or undefined while the window has
- * no choice of identity (always with one identity): the cached auth answer
- * listing two or more identities opens it, whatever their status (the server
+ * no choice of identity (always with one identity): the servers' accounts,
+ * two or more over all of them, open it, whatever their status (the server
  * counts a hint only while the identity it names can act), and so does an
  * open tab whose cached answer has choices. Named: each tab whose answer
  * has choices and no unanswered notice, by that answer's identityKey; each tab
@@ -55,9 +56,11 @@ export const presenceActingOf = (
     seen.add(key);
     chosen ||= (answerOf(tab)?.choices.length ?? 0) > 0;
   }
-  // An answer without `identities` (an older or partial payload) counts as fewer than two.
-  const identities = queryClient.getQueryData<AuthPayload>(authKey())?.identities;
-  const stored = Array.isArray(identities) ? identities.length : 0;
+  // An answer without `identities` (an older or partial payload) counts as none.
+  let stored = 0;
+  for (const { auth } of heldHosts()?.hosts ?? []) {
+    if (Array.isArray(auth?.identities)) stored += auth.identities.length;
+  }
   if (!chosen && stored < 2) return undefined;
   const acting: Record<string, string> = {};
   const byKey = new Map(tabs.map((tab) => [tab.locator, tab] as const));
@@ -121,7 +124,7 @@ export const startPresence = (send: (body: PresenceBody) => Promise<void> = defa
     // did before tab identities.
     if (event.type !== "updated" || event.action.type !== "success" || last === null) return;
     const area = keyArea(event.query.queryKey);
-    if (area === "acting" || area === "auth") push(false);
+    if (area === "acting" || area === "hosts") push(false);
   });
   const timer = setInterval(() => push(true), RESEND_MS);
   resend = () => push(true);

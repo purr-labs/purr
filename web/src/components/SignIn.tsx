@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { css } from "styled-system/css";
 import { Stack, Text } from "@/ui";
 import { DemoOfferFooter } from "./DemoOffer.tsx";
 import { SignInOptions } from "./SignInOptions.tsx";
+import { AccountsContext } from "../queries/hosts.ts";
 
 const containerClass = css({
   display: "flex",
@@ -33,21 +34,24 @@ const cardClass = css({
   borderRadius: "lg",
 });
 
-export const SignIn = (): ReactNode => {
+/** Signing in to `host`, which is named where there are several servers. */
+export const SignIn = ({ host }: { host: string | undefined }): ReactNode => {
+  const several = (useContext(AccountsContext)?.hosts.length ?? 0) > 1;
+  const server = several && host !== undefined ? host : "GitHub";
   return (
-    <main data-signin="" className={containerClass} aria-label="Sign in to GitHub">
+    <main data-signin="" className={containerClass} aria-label={`Sign in to ${server}`}>
       <div className={cardClass}>
         <Stack gap="1">
           <div role="heading" aria-level={2}>
             <Text size="body" weight="semibold">
-              Sign in to GitHub
+              Sign in to {server}
             </Text>
           </div>
           <Text as="div" size="body" tone="muted">
-            Choose how purr connects to GitHub.
+            Choose how purr connects to {server}.
           </Text>
         </Stack>
-        <SignInOptions />
+        <SignInOptions key={host} host={host} />
         <DemoOfferFooter />
       </div>
     </main>

@@ -1,5 +1,5 @@
 import { prApiPath } from "@purr/api-types";
-import { previousGithubData, useAccountRevision } from "./account.ts";
+import { previousGithubData, useHostRevision } from "./account.ts";
 import { useActivePrRevision } from "./acting.ts";
 import { queryClient } from "../queryClient.ts";
 import { useCallback, useMemo } from "react";
@@ -166,7 +166,7 @@ export const useDependencyInsight = (
   const enabled = pr !== null && lookup !== null && show && (options?.enabled ?? true);
 
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const account = useHostRevision(pr?.host);
   const queryOptions = useMemo(() => {
     if (!lookup || !pr) return dependencyInsightDisabledQueryOptions;
     const query = dependencyInsightQuery(pr, lookup, previousLookup);

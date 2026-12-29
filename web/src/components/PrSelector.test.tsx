@@ -4,14 +4,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { PrRefPayload, RecentPr, SearchPrsPayload } from "@purr/api-types";
 
-import { bootKey, prSearchKey, prSearchPrefix, recentPrsKey, sessionKey } from "../queries.ts";
-import { authKey } from "../queries/keys.ts";
+import { launchKey, prSearchKey, prSearchPrefix, recentPrsKey, sessionKey } from "../queries.ts";
+
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { shortcutText } from "../lib/shortcuts.ts";
 import { fixtureRef, makeAuth, makeSession, resetUi } from "../test/fixtures.tsx";
 import { movePointerOnto, slideUnderPointer } from "../test/pointer.ts";
 import { openCommandPalette, openExclusiveModal, toggleExclusiveModal, useUi } from "../store.ts";
 import { PrSelector } from "./PrSelector.tsx";
+import { seedAuth, launchAnswer } from "../test/hosts.ts";
 
 const recents: RecentPr[] = [
   {
@@ -66,7 +67,7 @@ interface RenderOptions {
 
 /**
  * The default scope is derived: with `currentRepo` set, the chip starts at that
- * repo (boot's repo beats the MRU recents repo), so most tests here are
+ * repo (the launch's repo beats the MRU recents repo), so most tests here are
  * implicitly at `repo:faux-org/demo` — which is the real default.
  *
  * `variant` defaults to `dialog` — the only variant the live app ever mounts
@@ -87,9 +88,9 @@ const renderSelector = ({
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  if (webOrigin !== undefined) client.setQueryData(authKey(), makeAuth({ webOrigin }));
+  if (webOrigin !== undefined) seedAuth(makeAuth({ webOrigin }));
   client.setQueryData(recentPrsKey(), { prs: recentPrs });
-  client.setQueryData(bootKey(), { initialPr: null, currentRepo });
+  client.setQueryData(launchKey, launchAnswer({ currentRepo }));
   for (const [key, payload] of Object.entries(searchPayloads)) {
     const spaceAt = key.indexOf(" ");
     const scope = spaceAt === -1 ? key : key.slice(0, spaceAt);
@@ -190,7 +191,7 @@ const renderDialogHarness = (): void => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(recentPrsKey(), { prs: recents });
-  client.setQueryData(bootKey(), { initialPr: null, currentRepo: "faux-org/demo" });
+  client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
   render(
     <QueryClientProvider client={client}>
       <DialogHarness />
@@ -348,7 +349,7 @@ describe("PrSelector", () => {
       expect(rowTexts()[0]).not.toContain("faux-org/demo");
     });
 
-    it("falls back to the most recently used recents repo when there is no boot repo", () => {
+    it("falls back to the most recently used recents repo when purr was started in no repo", () => {
       renderSelector({ currentRepo: null, recentPrs: [recents[1]!, recents[0]!] });
       expect(chipText()).toBe("other/tools");
     });
@@ -437,7 +438,7 @@ describe("PrSelector", () => {
       renderSelector({ variant: "inline" });
       fireEvent.keyDown(input(), { key: "Backspace" }); // → owner
       expect(chipText()).toBe("faux-org");
-      // A remembered owner scope beats boot's repo next time…
+      // A remembered owner scope beats the launch's repo next time…
       cleanup();
       renderSelector({ variant: "inline" });
       expect(chipText()).toBe("faux-org");
@@ -655,7 +656,7 @@ describe("PrSelector", () => {
     }
   });
 
-  it("scopes a bare number to the CHIP's repo, not only to the boot repo", async () => {
+  it("scopes a bare number to the CHIP's repo, not only to the repo purr was started in", async () => {
     const ref = {
       locator: "L5",
       repoPath: "other/tools",
@@ -665,7 +666,7 @@ describe("PrSelector", () => {
     };
     const fetchMock = stubPrText({ "other/tools#5": ref });
     // The chip is the more specific statement of intent: after narrowing to
-    // other/tools, `#5` must mean other/tools#5 even though boot says
+    // other/tools, `#5` must mean other/tools#5 even though the launch says
     // faux-org/demo.
     renderSelector();
     fireEvent.keyDown(input(), { key: "Backspace" }); // → owner
@@ -686,7 +687,7 @@ describe("PrSelector", () => {
     vi.unstubAllGlobals();
   });
 
-  it("falls back to the boot repo for a bare number when the chip names no repo", () => {
+  it("falls back to the repo purr was started in for a bare number when the chip names no repo", () => {
     renderSelector();
     fireEvent.keyDown(input(), { key: "Backspace" }); // → owner scope
     type("#42");
@@ -1896,7 +1897,7 @@ describe("PrSelector Command Mode", () => {
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
       client.setQueryData(recentPrsKey(), { prs: recents });
-      client.setQueryData(bootKey(), { initialPr: null, currentRepo: "faux-org/demo" });
+      client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
       client.setQueryData(sessionKey(fixtureRef), makeSession());
       resetUi({ pr: fixtureRef, tabs: [fixtureRef], activeModal: "selector" });
 
@@ -1939,7 +1940,7 @@ describe("PrSelector Command Mode", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(recentPrsKey(), { prs: recents });
-    client.setQueryData(bootKey(), { initialPr: null, currentRepo: "faux-org/demo" });
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     resetUi({ pr: fixtureRef, tabs: [fixtureRef] });
     openCommandPalette();
@@ -2128,7 +2129,7 @@ describe("PrSelector Command Mode", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     client.setQueryData(recentPrsKey(), { prs: recents });
-    client.setQueryData(bootKey(), { initialPr: null, currentRepo: "faux-org/demo" });
+    client.setQueryData(launchKey, launchAnswer({ currentRepo: "faux-org/demo" }));
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     resetUi({ pr: fixtureRef, tabs: [fixtureRef] });
     openCommandPalette();

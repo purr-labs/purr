@@ -11,7 +11,7 @@ import { asDraftMetaMap, composerDraftKey, resolveDrafts } from "../lib/drafts.t
 import { commentKey, runExclusive } from "../lib/inflight.ts";
 import { publishReviewModel } from "../lib/reviewModels.ts";
 import { AiReadyContext } from "../queries/ai.ts";
-import { CachedAuthContext } from "../queries/auth.ts";
+import { AccountsContext } from "../queries/hosts.ts";
 import { aiConversationKey, diffKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import {
@@ -21,6 +21,7 @@ import {
   type FakeAiServer,
 } from "../test/aiFixtures.ts";
 import { fixtureRef, makeAuth, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { accountsWith } from "../test/hosts.ts";
 import { Composer, DiffPane, openComposer } from "./DiffPane.tsx";
 import { DraftSurfaceEditor } from "./DraftSurfaceEditor.tsx";
 
@@ -84,9 +85,9 @@ const show = (isReady = true, auth: AuthPayload | null = null): void => {
   queryClient.setQueryData(diffKey(fixtureRef, "snap-1", "head", PATH, 3, true), DIFF);
   renderWithData(
     <AiReadyContext value={isReady}>
-      <CachedAuthContext value={auth}>
+      <AccountsContext value={auth === null ? null : accountsWith(auth)}>
         <DiffPane />
-      </CachedAuthContext>
+      </AccountsContext>
     </AiReadyContext>,
     { client: queryClient, session: makeSession({ snapshotId: "snap-1" }) },
   );

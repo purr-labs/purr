@@ -9,7 +9,6 @@ import type {
   ActingNeedsAuthorisingPayload,
   AuthPayload,
   BrowsePayload,
-  IdentityPayload,
   PrActingPayload,
   PrActivityPayload,
   PrIdentitiesPayload,
@@ -23,6 +22,7 @@ import type {
   TabNoticePayload,
 } from "@purr/api-types";
 
+import { normalizeHost } from "../../account/hostProfile.ts";
 import { identityKey } from "./identityKeys.ts";
 import {
   GITHUB_PROVIDER,
@@ -37,19 +37,20 @@ import {
 export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & PrRefPayload;
 
 /**
- * `ref` as the wire names it: `{ locator, repoPath, repoName, repoOwner, number }` in place of its owner and repo,
- * every other field kept, with what any GitHub PR carries but how it is served. Undefined when no
+ * `ref` as the wire names it: `{ host, locator, repoPath, repoName, repoOwner, number }` in place of
+ * its owner and repo, every other field kept, with what any GitHub PR carries but how it is served. Undefined when no
  * locator names it (`locator`): an answer leaves such a ref out rather than send a PR the client
  * could not address or compare.
  */
 export const githubWireName = <T extends PrKeyRef>(
   host: string,
   ref: T,
-): (WireOf<T> & { subjectsKey: string; webLinks: true }) | undefined => {
+): (WireOf<T> & { host: string; subjectsKey: string; webLinks: true }) | undefined => {
   const located = locator(host, ref);
   if (located === undefined) return undefined;
   const { owner, repo, number, ...rest } = ref;
   return {
+    host: normalizeHost(host),
     locator: located,
     // The repo as the provider spells it, for display: the locator alone is the PR's name.
     repoPath: `${owner}/${repo}`,
@@ -194,7 +195,7 @@ export type ByUserId<T extends { identityKey: string }> = Omit<T, "identityKey">
 
 /** An auth answer as the server builds it: its identities by user id. */
 export type AuthPayloadRead<T extends AuthPayload = AuthPayload> = Omit<T, "identities"> & {
-  identities: ByUserId<IdentityPayload>[];
+  identities: ByUserId<T["identities"][number]>[];
 };
 
 /** `…/acting`'s answer as the server builds it: every identity in it by user id. */
@@ -265,7 +266,7 @@ export const authWithKeys = <T extends AuthPayload>(
   // oxlint-disable-next-line no-unsafe-type-assertion -- AuthPayloadRead<T> with its identities keyed is T
   return {
     ...rest,
-    identities: keyedIdentities<IdentityPayload>(host, identities),
+    identities: keyedIdentities<T["identities"][number]>(host, identities),
   } as unknown as T;
 };
 

@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthPayload, IdentityPayload, PresenceBody, PrRefPayload } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
 import { actingKey, type ActingAnswer } from "../queries/acting.ts";
-import { authKey } from "../queries/keys.ts";
 import { setTabActing, useUi } from "../store.ts";
 import { presenceActingOf, resendPresence, startPresence, windowId } from "./presence.ts";
 import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
+import { makeAuth, seedAuth } from "../test/hosts.ts";
 
 // A tab is named by the locator the server gave it; the client never spells a key itself.
 const ref = (number: number): PrRefPayload => ({
@@ -287,7 +287,7 @@ describe("presence", () => {
   });
 
   it("a cached auth answer without identities counts as fewer than two: nothing is named", () => {
-    queryClient.setQueryData(authKey(), { state: "signed-in" });
+    seedAuth(makeAuth({ identities: [] }));
     expect(presenceActingOf([ref(1)], { L1: "U_hubot" })).toBeUndefined();
   });
 
@@ -307,7 +307,7 @@ describe("presence", () => {
   it("the cached auth answer listing two identities opens the gate: closing the last answered tab keeps the unopened one named until the second identity is removed", () => {
     const octocat = { identityKey: "U_octocat", login: "octocat", status: "active" } as const;
     const hubot = { identityKey: "U_hubot", login: "hubot", status: "available" } as const;
-    queryClient.setQueryData(authKey(), auth([octocat, hubot]));
+    seedAuth(auth([octocat, hubot]));
     const tabActing = { L1: "U_hubot", L2: "U_hubot" };
     useUi.setState({ tabs: [ref(1), ref(2)], tabActing });
     queryClient.setQueryData(actingKey("L1"), withChoices("U_hubot"));
@@ -325,12 +325,12 @@ describe("presence", () => {
       acting: { L2: "U_hubot" },
     });
     // The second identity is removed: the gate closes, it is not a latch.
-    queryClient.setQueryData(authKey(), auth([octocat]));
+    seedAuth(auth([octocat]));
     expect(sent.at(-1)).toEqual({ window: windowId, seq: 3, prs: ["L2"] });
     // The default needs sign-in and the restored tab's identity is the only one that can act:
     // its hint is still sent (the server decides whether it can act; the client counts no
     // statuses).
-    queryClient.setQueryData(authKey(), auth([{ ...octocat, status: "needs-sign-in" }, hubot]));
+    seedAuth(auth([{ ...octocat, status: "needs-sign-in" }, hubot]));
     expect(sent.at(-1)?.acting).toEqual({ L2: "U_hubot" });
     expect(sent).toHaveLength(4);
     // An open tab answered without choices is bound on the server: it is not named.

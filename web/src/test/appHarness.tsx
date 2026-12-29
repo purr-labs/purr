@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { afterEach, expect } from "vitest";
-import type { BootPayload, MergeBoxPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
+import type { MergeBoxPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
 import { App } from "../App.tsx";
 import { queryClient } from "../queryClient.ts";
-import { bootKey, mergeBoxKey, recentPrsKey, reviewKey, sessionKey } from "../queries.ts";
+import { launchKey, mergeBoxKey, recentPrsKey, reviewKey, sessionKey } from "../queries.ts";
 import { useUi } from "../store.ts";
-import { getAccountRevision } from "../api.ts";
+import { getAccountRevision } from "../lib/hostRevisions.ts";
 import { actingKey, installPrScope, type ActingAnswer } from "../queries/acting.ts";
 import {
   emptyReview,
@@ -17,6 +17,7 @@ import {
   resetUi,
   setSeededReview,
 } from "./fixtures.tsx";
+import { launchAnswer, opens } from "./hosts.ts";
 
 const defaultSession = () =>
   makeSession({
@@ -54,8 +55,7 @@ const isReviewPayload = (val: SessionPayload | ReviewPayload): val is ReviewPayl
   "reviews" in val;
 
 export const renderApp = (
-  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy" | "localChanges"> &
-    Partial<BootPayload>,
+  said: Parameters<typeof launchAnswer>[0],
   sessionOrReview: SessionPayload | ReviewPayload = defaultSession(),
   seed?: ((client: QueryClient) => void) | MergeBoxPayload,
 ): void => {
@@ -63,13 +63,7 @@ export const renderApp = (
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   installSingleIdentityScope([client, queryClient]);
-  client.setQueryData(bootKey(), {
-    currentRepo: null,
-    localChanges: [],
-    viewer: null,
-    historyPolicy: "eager",
-    ...boot,
-  } satisfies BootPayload);
+  client.setQueryData(launchKey, launchAnswer(said));
   client.setQueryData(recentPrsKey(), { prs: [] });
 
   const session = isReviewPayload(sessionOrReview) ? defaultSession() : sessionOrReview;
@@ -100,6 +94,6 @@ export const bootApp = async (
   seed?: (client: QueryClient) => void,
 ): Promise<void> => {
   resetUi({ pr: null, booted: false, activeCommit: null });
-  renderApp({ initialPr: fixtureRef }, session, seed);
+  renderApp({ launch: opens(fixtureRef) }, session, seed);
   await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
 };

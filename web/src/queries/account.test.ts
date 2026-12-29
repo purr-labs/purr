@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PrActingPayload } from "@purr/api-types";
-import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
 import { queryClient } from "../queryClient.ts";
 import { fixtureRef, makeChecksPayload, makeStatus } from "../test/fixtures.tsx";
 import { previousGithubData } from "./account.ts";

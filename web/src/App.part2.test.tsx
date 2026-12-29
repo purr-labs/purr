@@ -1,17 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { BootPayload, MergeBoxPayload, PrRefPayload, ReviewPayload } from "@purr/api-types";
+import type { MergeBoxPayload, PrRefPayload, ReviewPayload } from "@purr/api-types";
 
 import { openPr } from "./actions.ts";
 import { emptyReview, fixtureRef, makeSession, mergeRead, resetUi } from "./test/fixtures.tsx";
 
 import { persistGlobal, readGlobal, resetUiState } from "./lib/uiState.ts";
-import { bootKey, mergeBoxKey, recentPrsKey, reviewKey, sessionKey } from "./queries.ts";
+import { launchKey, mergeBoxKey, recentPrsKey, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
 
 import { App, columnBudget, resyncViewportWidth, settleViewportWidth } from "./App.tsx";
+import { launchAnswer, opens } from "./test/hosts.ts";
 
 const sidebarWidthVar = (): string =>
   document.querySelector<HTMLElement>("[data-sidebar]")!.style.getPropertyValue("--sidebar-width");
@@ -44,8 +45,7 @@ const prTitle = (): HTMLElement =>
   screen.getByText("Add widgets", { selector: "[data-pr-title-text]" });
 
 const renderApp = (
-  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy" | "localChanges"> &
-    Partial<BootPayload>,
+  said: Parameters<typeof launchAnswer>[0],
   /** The fixture PR's review — a case that needs threads (the inbox) passes its own. */
   review: ReviewPayload = emptyReview,
   /** Seeds `GET .../merge` for the fixture PR — omit and the merge box (the
@@ -55,13 +55,7 @@ const renderApp = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(bootKey(), {
-    currentRepo: null,
-    localChanges: [],
-    viewer: null,
-    historyPolicy: "eager",
-    ...boot,
-  } satisfies BootPayload);
+  client.setQueryData(launchKey, launchAnswer(said));
   client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
@@ -84,7 +78,7 @@ describe("sidebar resize handles", () => {
   beforeEach(() => resetUi({ pr: fixtureRef, booted: true }));
 
   it("dragging the sidebar-resize-handle updates --sidebar-width and persists it", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
     expect(sidebarWidthVar()).toBe("260px");
@@ -99,7 +93,7 @@ describe("sidebar resize handles", () => {
   });
 
   it("double-clicking the sidebar-resize-handle resets it to the 260px default", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
 
@@ -116,14 +110,14 @@ describe("sidebar resize handles", () => {
 
   it("rail-resize-handle is removed and purr.railHeight is deleted on load", async () => {
     localStorage.setItem("purr.railHeight", "50");
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(prTitle()).toBeDefined());
     expect(document.querySelector(".rail-resize-handle")).toBeNull();
     expect(localStorage.getItem("purr.railHeight")).toBeNull();
   });
 
   it("sidebar-split-handle is present and drags the commits/files split", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
     expect(sidebarSplitVar()).toBe("40%");
@@ -140,7 +134,7 @@ describe("sidebar resize handles", () => {
   });
 
   it("double-clicking the split handle resets it and arrows step it", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
 
@@ -162,12 +156,12 @@ describe("sidebar resize handles", () => {
   });
 
   it("restores a persisted split on a fresh mount and clamps drags", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(prTitle()).toBeDefined());
     persistGlobal({ sidebarSplit: 55 });
     cleanup();
     resetUi({ pr: fixtureRef, booted: true });
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
     expect(sidebarSplitVar()).toBe("55%");
@@ -180,7 +174,7 @@ describe("sidebar resize handles", () => {
   });
 
   it("keyboard arrows resize the width handle without a pointer", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(prTitle()).toBeDefined());
 
     const widthHandle = document.querySelector('[data-resize-handle="sidebar"]')!;
@@ -189,7 +183,7 @@ describe("sidebar resize handles", () => {
   });
 
   it("restores both persisted values on a fresh mount", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
 
@@ -206,7 +200,7 @@ describe("sidebar resize handles", () => {
     cleanup();
     resetUi({ pr: fixtureRef, booted: true });
     persistGlobal({ sidebarWidth: 450 });
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(prTitle()).toBeDefined());
     expect(sidebarWidthVar()).toBe("450px");
   });
@@ -245,7 +239,7 @@ describe("conversation pane", () => {
   });
 
   it("d toggles the pane beside the diff, leaving the dock's file alone", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     const file = useUi.getState().path;
     expect(conversationPane()).toBeNull();
@@ -263,7 +257,7 @@ describe("conversation pane", () => {
   });
 
   it("Escape does not close it — it is a column, not a dismissible overlay", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     fireEvent.keyDown(document.body, { key: "d" });
     expect(conversationPane()).not.toBeNull();
@@ -277,7 +271,7 @@ describe("conversation pane", () => {
   });
 
   it("opening it puts the keyboard in the column, so it can be scrolled at once", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     fireEvent.keyDown(document.body, { key: "d" });
     expect(document.activeElement).toBe(conversationPane());
@@ -288,7 +282,7 @@ describe("conversation pane", () => {
     // first. `toggleConversation` writes the new value, so the next PR opened
     // follows the last choice made.
     resetUi({ pr: null, booted: false, conversationOpen: false });
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     expect(useUi.getState().conversationOpen).toBe(true);
 
@@ -300,7 +294,7 @@ describe("conversation pane", () => {
   });
 
   it("remembers open/closed per PR across a tab switch", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     // This PR: open.
     fireEvent.keyDown(document.body, { key: "d" });
@@ -322,7 +316,7 @@ describe("conversation pane", () => {
   it("boots a legacy conversation-scope deep link into the head scope with the pane up", async () => {
     history.replaceState(null, "", "#pr=octo/purr/7&commit=overview");
     resetUi({ pr: fixtureRef, booted: false, conversationOpen: false, scope: "head" });
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(useUi.getState().conversationOpen).toBe(true));
     // Which SCOPE such a link lands on is decided by the store's boot, before
     // this render exists — `bootRestore.test.tsx` pins that (including against a
@@ -341,7 +335,7 @@ describe("conversation pane", () => {
     // the dock's own minimum — see the budget cases below.
     setViewportWidth(1600);
     resetUi({ pr: fixtureRef, booted: true, conversationOpen: true });
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
     expect(conversationPane()!.style.width).toBe("320px");
     // jsdom reports a zero rect; stub the column's own geometry.
@@ -400,7 +394,7 @@ describe("side-column budgets", () => {
   for (const viewport of [1280, 1024]) {
     it(`keeps the dock at least ${DOCK_MIN}px wide with both columns maximised at ${viewport}px`, async () => {
       setViewportWidth(viewport);
-      renderApp({ initialPr: fixtureRef });
+      renderApp({ launch: opens(fixtureRef) });
       await waitFor(() => expect(conversationPane()).not.toBeNull());
 
       // "End" asks each separator for the widest its own column may be.
@@ -416,7 +410,7 @@ describe("side-column budgets", () => {
 
   it("shrinks the pane when the window narrows, and gives the width back when it widens", async () => {
     setViewportWidth(1600);
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
     fireEvent.keyDown(document.querySelector('[data-resize-handle="inspector"]')!, { key: "End" });
     expect(conversationWidthPx()).toBe(1008);
@@ -433,7 +427,7 @@ describe("side-column budgets", () => {
   it("opening the pane re-fits a sidebar that was using the pane's room", async () => {
     setViewportWidth(1024);
     resetUi({ pr: fixtureRef, booted: true, conversationOpen: false });
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     // With no pane, the sidebar may take everything but the dock: 1024 − 320 − 6.
     fireEvent.keyDown(document.querySelector('[data-resize-handle="sidebar"]')!, { key: "End" });
@@ -456,7 +450,7 @@ describe("side-column budgets", () => {
       configurable: true,
     });
     try {
-      renderApp({ initialPr: fixtureRef });
+      renderApp({ launch: opens(fixtureRef) });
       await waitFor(() => expect(conversationPane()).not.toBeNull());
       fireEvent.keyDown(document.querySelector('[data-resize-handle="sidebar"]')!, { key: "End" });
       // 1009 − 320 dock − 12 handles − 280 pane minimum = 397, not 412.
@@ -469,7 +463,7 @@ describe("side-column budgets", () => {
 
   it("moves the pane's separator the way the arrow points, like the sidebar's", async () => {
     setViewportWidth(1600);
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
     const handle = document.querySelector('[data-resize-handle="inspector"]')!;
     // The pane's handle is on its LEFT edge, so ArrowRight moves that edge
@@ -633,7 +627,7 @@ describe("viewport width flip guard (#11)", () => {
     });
     try {
       resetUi({ pr: fixtureRef, booted: true, conversationOpen: true });
-      renderApp({ initialPr: fixtureRef });
+      renderApp({ launch: opens(fixtureRef) });
       await waitFor(() => expect(conversationPane()).not.toBeNull());
       fireEvent.keyDown(document.querySelector('[data-resize-handle="sidebar"]')!, { key: "End" });
       const widthAt1024 = sidebarWidthPx();
@@ -687,14 +681,14 @@ describe("conversation pane, shipped default", () => {
   });
 
   it("opens with the PR when nothing is saved", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     expect(useUi.getState().conversationOpen).toBe(true);
     expect(conversationPane()).not.toBeNull();
   });
 
   it("does not take the keyboard when it merely boots open", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
     // Only an explicit toggle moves focus into the column (see
     // `conversationFocusNonce`) — booting open must leave the diff focusable.
@@ -702,7 +696,7 @@ describe("conversation pane, shipped default", () => {
   });
 
   it("never repeats the PR title inside the pane — the header (and the tab) already name it", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
     // The pane itself must not restate the title. The sessions menu
     // does carry it now (tab-identity design §6) — that is the point of the
@@ -715,7 +709,7 @@ describe("conversation pane, shipped default", () => {
   });
 
   it("keeps focus in the diff when switching to a tab whose pane is open", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
     // Explicitly opened in THIS tab, which does move focus…
     fireEvent.keyDown(document.body, { key: "d" });

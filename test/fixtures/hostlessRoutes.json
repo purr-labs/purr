@@ -11,6 +11,8 @@
     "GET /api/boot",
     "GET /api/connectivity",
     "GET /api/events",
+    "GET /api/hosts",
+    "GET /api/launch",
     "GET /api/mermaid-frame",
     "GET /api/prs/browse",
     "GET /api/prs/identity",
@@ -35,6 +37,7 @@
     "POST /api/auth/token",
     "POST /api/pr/open",
     "POST /api/prs/resolve",
+    "POST /api/storage/cleanup",
     "POST /api/storage/gc",
     "POST /api/usage/notice",
     "PUT /api/ai/key",
@@ -159,6 +162,336 @@
             "source": [null],
             "state": ["signed-out"],
             "viewer": [null]
+          }
+        }
+      }
+    },
+    "GET /api/launch": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": "absent",
+          "body": {
+            "currentRepo.host": "string",
+            "currentRepo.nameWithOwner": "string",
+            "historyPolicy": "string",
+            "hosts[].capabilities.artifacts": "boolean",
+            "hosts[].capabilities.assignees": "boolean",
+            "hosts[].capabilities.attachments": "boolean",
+            "hosts[].capabilities.autoMerge": "boolean",
+            "hosts[].capabilities.batchedReview": "boolean",
+            "hosts[].capabilities.ciAnnotations": "boolean",
+            "hosts[].capabilities.closeReopen": "boolean",
+            "hosts[].capabilities.commitChecks": "boolean",
+            "hosts[].capabilities.draftEdits": "boolean",
+            "hosts[].capabilities.draftState": "boolean",
+            "hosts[].capabilities.merge": "boolean",
+            "hosts[].capabilities.mergeQueue": "boolean",
+            "hosts[].capabilities.nativeStacks": "boolean",
+            "hosts[].capabilities.people": "boolean",
+            "hosts[].capabilities.reactions": "boolean",
+            "hosts[].capabilities.reviewEdits": "boolean",
+            "hosts[].capabilities.reviewRequests": "boolean",
+            "hosts[].capabilities.reviewedFiles": "boolean",
+            "hosts[].capabilities.updateFromBase": "boolean",
+            "hosts[].host": "string",
+            "hosts[].state.auth.appAvailable": "boolean",
+            "hosts[].state.auth.capabilities.artifacts": "boolean",
+            "hosts[].state.auth.capabilities.assignees": "boolean",
+            "hosts[].state.auth.capabilities.attachments": "boolean",
+            "hosts[].state.auth.capabilities.autoMerge": "boolean",
+            "hosts[].state.auth.capabilities.batchedReview": "boolean",
+            "hosts[].state.auth.capabilities.ciAnnotations": "boolean",
+            "hosts[].state.auth.capabilities.closeReopen": "boolean",
+            "hosts[].state.auth.capabilities.commitChecks": "boolean",
+            "hosts[].state.auth.capabilities.draftEdits": "boolean",
+            "hosts[].state.auth.capabilities.draftState": "boolean",
+            "hosts[].state.auth.capabilities.merge": "boolean",
+            "hosts[].state.auth.capabilities.mergeQueue": "boolean",
+            "hosts[].state.auth.capabilities.nativeStacks": "boolean",
+            "hosts[].state.auth.capabilities.people": "boolean",
+            "hosts[].state.auth.capabilities.reactions": "boolean",
+            "hosts[].state.auth.capabilities.reviewEdits": "boolean",
+            "hosts[].state.auth.capabilities.reviewRequests": "boolean",
+            "hosts[].state.auth.capabilities.reviewedFiles": "boolean",
+            "hosts[].state.auth.capabilities.updateFromBase": "boolean",
+            "hosts[].state.auth.confirmed": "boolean",
+            "hosts[].state.auth.credentialStorage": "null",
+            "hosts[].state.auth.device": "null",
+            "hosts[].state.auth.host": "string",
+            "hosts[].state.auth.identities[].color": "string",
+            "hosts[].state.auth.identities[].confirmed": "boolean",
+            "hosts[].state.auth.identities[].identityKey": "string",
+            "hosts[].state.auth.identities[].label": "null",
+            "hosts[].state.auth.identities[].login": "string",
+            "hosts[].state.auth.identities[].revision": "string",
+            "hosts[].state.auth.identities[].source": "string",
+            "hosts[].state.auth.identities[].status": "string",
+            "hosts[].state.auth.login": "string",
+            "hosts[].state.auth.reason": "null",
+            "hosts[].state.auth.revision": "string",
+            "hosts[].state.auth.source": "string",
+            "hosts[].state.auth.state": "string",
+            "hosts[].state.auth.webOrigin": "string",
+            "hosts[].state.connectivity.lastSync": "null",
+            "hosts[].state.connectivity.online": "boolean",
+            "hosts[].state.connectivity.outboxCount": "number",
+            "hosts[].state.connectivity.since": "string",
+            "hosts[].state.phase": "string",
+            "hosts[].webOrigin": "string",
+            "launch.kind": "string",
+            "localChanges": "array",
+            "seq": "number"
+          },
+          "values": {
+            "currentRepo.host": ["github.com"],
+            "hosts[].host": ["github.com"],
+            "hosts[].state.auth.host": ["github.com"],
+            "hosts[].state.auth.identities[].identityKey": ["github:github.com:U_octocat"],
+            "hosts[].state.auth.identities[].login": ["octocat"],
+            "hosts[].state.auth.identities[].source": ["gh"],
+            "hosts[].state.auth.identities[].status": ["active"],
+            "hosts[].state.auth.login": ["octocat"],
+            "hosts[].state.auth.source": ["gh"],
+            "hosts[].state.auth.state": ["signed-in"]
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": "absent",
+          "body": {
+            "currentRepo.host": "string",
+            "currentRepo.nameWithOwner": "string",
+            "historyPolicy": "string",
+            "hosts[].capabilities.artifacts": "boolean",
+            "hosts[].capabilities.assignees": "boolean",
+            "hosts[].capabilities.attachments": "boolean",
+            "hosts[].capabilities.autoMerge": "boolean",
+            "hosts[].capabilities.batchedReview": "boolean",
+            "hosts[].capabilities.ciAnnotations": "boolean",
+            "hosts[].capabilities.closeReopen": "boolean",
+            "hosts[].capabilities.commitChecks": "boolean",
+            "hosts[].capabilities.draftEdits": "boolean",
+            "hosts[].capabilities.draftState": "boolean",
+            "hosts[].capabilities.merge": "boolean",
+            "hosts[].capabilities.mergeQueue": "boolean",
+            "hosts[].capabilities.nativeStacks": "boolean",
+            "hosts[].capabilities.people": "boolean",
+            "hosts[].capabilities.reactions": "boolean",
+            "hosts[].capabilities.reviewEdits": "boolean",
+            "hosts[].capabilities.reviewRequests": "boolean",
+            "hosts[].capabilities.reviewedFiles": "boolean",
+            "hosts[].capabilities.updateFromBase": "boolean",
+            "hosts[].host": "string",
+            "hosts[].state.auth.appAvailable": "boolean",
+            "hosts[].state.auth.capabilities.artifacts": "boolean",
+            "hosts[].state.auth.capabilities.assignees": "boolean",
+            "hosts[].state.auth.capabilities.attachments": "boolean",
+            "hosts[].state.auth.capabilities.autoMerge": "boolean",
+            "hosts[].state.auth.capabilities.batchedReview": "boolean",
+            "hosts[].state.auth.capabilities.ciAnnotations": "boolean",
+            "hosts[].state.auth.capabilities.closeReopen": "boolean",
+            "hosts[].state.auth.capabilities.commitChecks": "boolean",
+            "hosts[].state.auth.capabilities.draftEdits": "boolean",
+            "hosts[].state.auth.capabilities.draftState": "boolean",
+            "hosts[].state.auth.capabilities.merge": "boolean",
+            "hosts[].state.auth.capabilities.mergeQueue": "boolean",
+            "hosts[].state.auth.capabilities.nativeStacks": "boolean",
+            "hosts[].state.auth.capabilities.people": "boolean",
+            "hosts[].state.auth.capabilities.reactions": "boolean",
+            "hosts[].state.auth.capabilities.reviewEdits": "boolean",
+            "hosts[].state.auth.capabilities.reviewRequests": "boolean",
+            "hosts[].state.auth.capabilities.reviewedFiles": "boolean",
+            "hosts[].state.auth.capabilities.updateFromBase": "boolean",
+            "hosts[].state.auth.confirmed": "boolean",
+            "hosts[].state.auth.credentialStorage": "null",
+            "hosts[].state.auth.device": "null",
+            "hosts[].state.auth.host": "string",
+            "hosts[].state.auth.identities": "array",
+            "hosts[].state.auth.login": "null",
+            "hosts[].state.auth.reason": "string",
+            "hosts[].state.auth.revision": "string",
+            "hosts[].state.auth.source": "null",
+            "hosts[].state.auth.state": "string",
+            "hosts[].state.auth.webOrigin": "string",
+            "hosts[].state.connectivity.lastSync": "null",
+            "hosts[].state.connectivity.online": "boolean",
+            "hosts[].state.connectivity.outboxCount": "number",
+            "hosts[].state.connectivity.since": "string",
+            "hosts[].state.phase": "string",
+            "hosts[].webOrigin": "string",
+            "launch.kind": "string",
+            "localChanges": "array",
+            "seq": "number"
+          },
+          "values": {
+            "currentRepo.host": ["github.com"],
+            "hosts[].host": ["github.com"],
+            "hosts[].state.auth.host": ["github.com"],
+            "hosts[].state.auth.login": [null],
+            "hosts[].state.auth.source": [null],
+            "hosts[].state.auth.state": ["signed-out"]
+          }
+        }
+      }
+    },
+    "GET /api/hosts": {
+      "signed in": {
+        "no query": {
+          "status": 200,
+          "accountRevision": "absent",
+          "body": {
+            "hosts[].capabilities.artifacts": "boolean",
+            "hosts[].capabilities.assignees": "boolean",
+            "hosts[].capabilities.attachments": "boolean",
+            "hosts[].capabilities.autoMerge": "boolean",
+            "hosts[].capabilities.batchedReview": "boolean",
+            "hosts[].capabilities.ciAnnotations": "boolean",
+            "hosts[].capabilities.closeReopen": "boolean",
+            "hosts[].capabilities.commitChecks": "boolean",
+            "hosts[].capabilities.draftEdits": "boolean",
+            "hosts[].capabilities.draftState": "boolean",
+            "hosts[].capabilities.merge": "boolean",
+            "hosts[].capabilities.mergeQueue": "boolean",
+            "hosts[].capabilities.nativeStacks": "boolean",
+            "hosts[].capabilities.people": "boolean",
+            "hosts[].capabilities.reactions": "boolean",
+            "hosts[].capabilities.reviewEdits": "boolean",
+            "hosts[].capabilities.reviewRequests": "boolean",
+            "hosts[].capabilities.reviewedFiles": "boolean",
+            "hosts[].capabilities.updateFromBase": "boolean",
+            "hosts[].host": "string",
+            "hosts[].state.auth.appAvailable": "boolean",
+            "hosts[].state.auth.capabilities.artifacts": "boolean",
+            "hosts[].state.auth.capabilities.assignees": "boolean",
+            "hosts[].state.auth.capabilities.attachments": "boolean",
+            "hosts[].state.auth.capabilities.autoMerge": "boolean",
+            "hosts[].state.auth.capabilities.batchedReview": "boolean",
+            "hosts[].state.auth.capabilities.ciAnnotations": "boolean",
+            "hosts[].state.auth.capabilities.closeReopen": "boolean",
+            "hosts[].state.auth.capabilities.commitChecks": "boolean",
+            "hosts[].state.auth.capabilities.draftEdits": "boolean",
+            "hosts[].state.auth.capabilities.draftState": "boolean",
+            "hosts[].state.auth.capabilities.merge": "boolean",
+            "hosts[].state.auth.capabilities.mergeQueue": "boolean",
+            "hosts[].state.auth.capabilities.nativeStacks": "boolean",
+            "hosts[].state.auth.capabilities.people": "boolean",
+            "hosts[].state.auth.capabilities.reactions": "boolean",
+            "hosts[].state.auth.capabilities.reviewEdits": "boolean",
+            "hosts[].state.auth.capabilities.reviewRequests": "boolean",
+            "hosts[].state.auth.capabilities.reviewedFiles": "boolean",
+            "hosts[].state.auth.capabilities.updateFromBase": "boolean",
+            "hosts[].state.auth.confirmed": "boolean",
+            "hosts[].state.auth.credentialStorage": "null",
+            "hosts[].state.auth.device": "null",
+            "hosts[].state.auth.host": "string",
+            "hosts[].state.auth.identities[].color": "string",
+            "hosts[].state.auth.identities[].confirmed": "boolean",
+            "hosts[].state.auth.identities[].identityKey": "string",
+            "hosts[].state.auth.identities[].label": "null",
+            "hosts[].state.auth.identities[].login": "string",
+            "hosts[].state.auth.identities[].revision": "string",
+            "hosts[].state.auth.identities[].source": "string",
+            "hosts[].state.auth.identities[].status": "string",
+            "hosts[].state.auth.login": "string",
+            "hosts[].state.auth.reason": "null",
+            "hosts[].state.auth.revision": "string",
+            "hosts[].state.auth.source": "string",
+            "hosts[].state.auth.state": "string",
+            "hosts[].state.auth.webOrigin": "string",
+            "hosts[].state.connectivity.lastSync": "null",
+            "hosts[].state.connectivity.online": "boolean",
+            "hosts[].state.connectivity.outboxCount": "number",
+            "hosts[].state.connectivity.since": "string",
+            "hosts[].state.phase": "string",
+            "hosts[].webOrigin": "string",
+            "seq": "number"
+          },
+          "values": {
+            "hosts[].host": ["github.com"],
+            "hosts[].state.auth.host": ["github.com"],
+            "hosts[].state.auth.identities[].identityKey": ["github:github.com:U_octocat"],
+            "hosts[].state.auth.identities[].login": ["octocat"],
+            "hosts[].state.auth.identities[].source": ["gh"],
+            "hosts[].state.auth.identities[].status": ["active"],
+            "hosts[].state.auth.login": ["octocat"],
+            "hosts[].state.auth.source": ["gh"],
+            "hosts[].state.auth.state": ["signed-in"]
+          }
+        }
+      },
+      "signed out": {
+        "no query": {
+          "status": 200,
+          "accountRevision": "absent",
+          "body": {
+            "hosts[].capabilities.artifacts": "boolean",
+            "hosts[].capabilities.assignees": "boolean",
+            "hosts[].capabilities.attachments": "boolean",
+            "hosts[].capabilities.autoMerge": "boolean",
+            "hosts[].capabilities.batchedReview": "boolean",
+            "hosts[].capabilities.ciAnnotations": "boolean",
+            "hosts[].capabilities.closeReopen": "boolean",
+            "hosts[].capabilities.commitChecks": "boolean",
+            "hosts[].capabilities.draftEdits": "boolean",
+            "hosts[].capabilities.draftState": "boolean",
+            "hosts[].capabilities.merge": "boolean",
+            "hosts[].capabilities.mergeQueue": "boolean",
+            "hosts[].capabilities.nativeStacks": "boolean",
+            "hosts[].capabilities.people": "boolean",
+            "hosts[].capabilities.reactions": "boolean",
+            "hosts[].capabilities.reviewEdits": "boolean",
+            "hosts[].capabilities.reviewRequests": "boolean",
+            "hosts[].capabilities.reviewedFiles": "boolean",
+            "hosts[].capabilities.updateFromBase": "boolean",
+            "hosts[].host": "string",
+            "hosts[].state.auth.appAvailable": "boolean",
+            "hosts[].state.auth.capabilities.artifacts": "boolean",
+            "hosts[].state.auth.capabilities.assignees": "boolean",
+            "hosts[].state.auth.capabilities.attachments": "boolean",
+            "hosts[].state.auth.capabilities.autoMerge": "boolean",
+            "hosts[].state.auth.capabilities.batchedReview": "boolean",
+            "hosts[].state.auth.capabilities.ciAnnotations": "boolean",
+            "hosts[].state.auth.capabilities.closeReopen": "boolean",
+            "hosts[].state.auth.capabilities.commitChecks": "boolean",
+            "hosts[].state.auth.capabilities.draftEdits": "boolean",
+            "hosts[].state.auth.capabilities.draftState": "boolean",
+            "hosts[].state.auth.capabilities.merge": "boolean",
+            "hosts[].state.auth.capabilities.mergeQueue": "boolean",
+            "hosts[].state.auth.capabilities.nativeStacks": "boolean",
+            "hosts[].state.auth.capabilities.people": "boolean",
+            "hosts[].state.auth.capabilities.reactions": "boolean",
+            "hosts[].state.auth.capabilities.reviewEdits": "boolean",
+            "hosts[].state.auth.capabilities.reviewRequests": "boolean",
+            "hosts[].state.auth.capabilities.reviewedFiles": "boolean",
+            "hosts[].state.auth.capabilities.updateFromBase": "boolean",
+            "hosts[].state.auth.confirmed": "boolean",
+            "hosts[].state.auth.credentialStorage": "null",
+            "hosts[].state.auth.device": "null",
+            "hosts[].state.auth.host": "string",
+            "hosts[].state.auth.identities": "array",
+            "hosts[].state.auth.login": "null",
+            "hosts[].state.auth.reason": "string",
+            "hosts[].state.auth.revision": "string",
+            "hosts[].state.auth.source": "null",
+            "hosts[].state.auth.state": "string",
+            "hosts[].state.auth.webOrigin": "string",
+            "hosts[].state.connectivity.lastSync": "null",
+            "hosts[].state.connectivity.online": "boolean",
+            "hosts[].state.connectivity.outboxCount": "number",
+            "hosts[].state.connectivity.since": "string",
+            "hosts[].state.phase": "string",
+            "hosts[].webOrigin": "string",
+            "seq": "number"
+          },
+          "values": {
+            "hosts[].host": ["github.com"],
+            "hosts[].state.auth.host": ["github.com"],
+            "hosts[].state.auth.login": [null],
+            "hosts[].state.auth.source": [null],
+            "hosts[].state.auth.state": ["signed-out"]
           }
         }
       }
@@ -2378,6 +2711,7 @@
           "accountRevision": "the account's",
           "body": {
             "prs[].branch": "string",
+            "prs[].host": "string",
             "prs[].locator": "string",
             "prs[].needsAccount": "boolean",
             "prs[].number": "number",
@@ -2391,6 +2725,7 @@
             "prs[].webLinks": "boolean"
           },
           "values": {
+            "prs[].host": ["github.com"],
             "prs[].source": ["open"]
           }
         }
@@ -2400,6 +2735,7 @@
           "status": 200,
           "accountRevision": "the account's",
           "body": {
+            "prs[].host": "string",
             "prs[].locator": "string",
             "prs[].needsAccount": "boolean",
             "prs[].number": "number",
@@ -2411,6 +2747,7 @@
             "prs[].webLinks": "boolean"
           },
           "values": {
+            "prs[].host": ["github.com"],
             "prs[].source": ["session"]
           }
         }
@@ -2424,6 +2761,7 @@
           "body": {
             "prs[].author": "string",
             "prs[].branch": "string",
+            "prs[].host": "string",
             "prs[].isDraft": "boolean",
             "prs[].locator": "string",
             "prs[].needsAccount": "boolean",
@@ -2439,6 +2777,7 @@
             "remote.status": "string"
           },
           "values": {
+            "prs[].host": ["github.com"],
             "prs[].source": ["open"],
             "remote.status": ["skipped"]
           }
@@ -2449,6 +2788,7 @@
           "body": {
             "prs[].author": "string",
             "prs[].branch": "string",
+            "prs[].host": "string",
             "prs[].isDraft": "boolean",
             "prs[].locator": "string",
             "prs[].needsAccount": "boolean",
@@ -2465,6 +2805,7 @@
             "remote.status": "string"
           },
           "values": {
+            "prs[].host": ["github.com"],
             "prs[].source": ["open"],
             "remote.status": ["ok"]
           }
@@ -2475,6 +2816,7 @@
           "status": 200,
           "accountRevision": "the account's",
           "body": {
+            "prs[].host": "string",
             "prs[].locator": "string",
             "prs[].needsAccount": "boolean",
             "prs[].number": "number",
@@ -2490,6 +2832,7 @@
             "remoteError": "string"
           },
           "values": {
+            "prs[].host": ["github.com"],
             "prs[].source": ["session"],
             "remote.code": ["signed-out"],
             "remote.status": ["error"]
@@ -2499,6 +2842,7 @@
           "status": 200,
           "accountRevision": "the account's",
           "body": {
+            "prs[].host": "string",
             "prs[].locator": "string",
             "prs[].needsAccount": "boolean",
             "prs[].number": "number",
@@ -2514,6 +2858,7 @@
             "remoteError": "string"
           },
           "values": {
+            "prs[].host": ["github.com"],
             "prs[].source": ["session"],
             "remote.code": ["signed-out"],
             "remote.status": ["error"]
@@ -2537,6 +2882,7 @@
             "rows[].commentsCount": "number",
             "rows[].createdAt": "string",
             "rows[].headRefName": "string",
+            "rows[].host": "string",
             "rows[].isDraft": "boolean",
             "rows[].labels": "array",
             "rows[].lastCommitAt": "null",
@@ -2562,6 +2908,7 @@
           },
           "values": {
             "remote.status": ["ok"],
+            "rows[].host": ["github.com"],
             "rows[].source": ["scope"],
             "rows[].state": ["OPEN"],
             "viewer": ["octocat"]
@@ -2605,6 +2952,7 @@
             "rows[].commentsCount": "number",
             "rows[].createdAt": "string",
             "rows[].headRefName": "string",
+            "rows[].host": "string",
             "rows[].isDraft": "boolean",
             "rows[].labels": "array",
             "rows[].lastCommitAt": "null",
@@ -2635,6 +2983,7 @@
           },
           "values": {
             "remote.status": ["ok"],
+            "rows[].host": ["github.com"],
             "rows[].source": ["scope"],
             "rows[].state": ["OPEN"],
             "sources[].identityKey": ["github:github.com:U_octocat", "github:github.com:U_hubot"],
@@ -2679,6 +3028,7 @@
             "*.ref.capabilities.reviewRequests": "boolean",
             "*.ref.capabilities.reviewedFiles": "boolean",
             "*.ref.capabilities.updateFromBase": "boolean",
+            "*.ref.host": "string",
             "*.ref.locator": "string",
             "*.ref.needsAccount": "boolean",
             "*.ref.number": "number",
@@ -2691,6 +3041,7 @@
             "*.updatedAt": "string"
           },
           "values": {
+            "*.ref.host": ["github.com"],
             "*.ref.locator": ["github:github.com:octo/smoke#1"]
           }
         }
@@ -2730,6 +3081,7 @@
             "*.ref.capabilities.reviewRequests": "boolean",
             "*.ref.capabilities.reviewedFiles": "boolean",
             "*.ref.capabilities.updateFromBase": "boolean",
+            "*.ref.host": "string",
             "*.ref.locator": "string",
             "*.ref.needsAccount": "boolean",
             "*.ref.number": "number",
@@ -2742,6 +3094,7 @@
             "*.updatedAt": "string"
           },
           "values": {
+            "*.ref.host": ["github.com"],
             "*.ref.locator": ["github:github.com:octo/smoke#1"]
           }
         }
@@ -2792,6 +3145,7 @@
             "identities.*.ref.capabilities.reviewRequests": "boolean",
             "identities.*.ref.capabilities.reviewedFiles": "boolean",
             "identities.*.ref.capabilities.updateFromBase": "boolean",
+            "identities.*.ref.host": "string",
             "identities.*.ref.locator": "string",
             "identities.*.ref.needsAccount": "boolean",
             "identities.*.ref.number": "number",
@@ -2811,6 +3165,7 @@
             "remote.status": "string"
           },
           "values": {
+            "identities.*.ref.host": ["github.com"],
             "identities.*.ref.locator": ["github:github.com:octo/smoke#1"],
             "identities.*.state": ["OPEN", "OPEN"],
             "remote.status": ["ok"]
@@ -2870,6 +3225,7 @@
             "ref.capabilities.reviewRequests": "boolean",
             "ref.capabilities.reviewedFiles": "boolean",
             "ref.capabilities.updateFromBase": "boolean",
+            "ref.host": "string",
             "ref.locator": "string",
             "ref.needsAccount": "boolean",
             "ref.number": "number",
@@ -2881,6 +3237,7 @@
             "ref.webLinks": "boolean"
           },
           "values": {
+            "ref.host": ["github.com"],
             "ref.locator": ["github:github.com:octo/smoke#1"]
           }
         },
@@ -2919,6 +3276,7 @@
             "ref.capabilities.reviewRequests": "boolean",
             "ref.capabilities.reviewedFiles": "boolean",
             "ref.capabilities.updateFromBase": "boolean",
+            "ref.host": "string",
             "ref.locator": "string",
             "ref.needsAccount": "boolean",
             "ref.number": "number",
@@ -2930,6 +3288,7 @@
             "ref.webLinks": "boolean"
           },
           "values": {
+            "ref.host": ["github.com"],
             "ref.locator": ["github:github.com:octo/smoke#1"]
           }
         },
@@ -2970,6 +3329,7 @@
             "ref.capabilities.reviewRequests": "boolean",
             "ref.capabilities.reviewedFiles": "boolean",
             "ref.capabilities.updateFromBase": "boolean",
+            "ref.host": "string",
             "ref.locator": "string",
             "ref.needsAccount": "boolean",
             "ref.number": "number",
@@ -2981,6 +3341,7 @@
             "ref.webLinks": "boolean"
           },
           "values": {
+            "ref.host": ["github.com"],
             "ref.locator": ["github:github.com:octo/smoke#1"]
           }
         },
@@ -3019,6 +3380,7 @@
             "ref.capabilities.reviewRequests": "boolean",
             "ref.capabilities.reviewedFiles": "boolean",
             "ref.capabilities.updateFromBase": "boolean",
+            "ref.host": "string",
             "ref.locator": "string",
             "ref.needsAccount": "boolean",
             "ref.number": "number",
@@ -3030,6 +3392,7 @@
             "ref.webLinks": "boolean"
           },
           "values": {
+            "ref.host": ["github.com"],
             "ref.locator": ["github:github.com:octo/smoke#1"]
           }
         },
@@ -3058,9 +3421,12 @@
             "policy.idleDays": "number",
             "policy.maxBytes": "number",
             "repos[].bytes": "number",
+            "repos[].canDownload": "boolean",
             "repos[].deepenPercent": "null",
             "repos[].evictable": "string",
             "repos[].history": "string",
+            "repos[].host": "string",
+            "repos[].id": "string",
             "repos[].lastUsedAt": "string",
             "repos[].protected": "boolean",
             "repos[].repo": "string",
@@ -3070,7 +3436,9 @@
             "stateDir": "string",
             "totalBytes": "number"
           },
-          "values": {}
+          "values": {
+            "repos[].host": ["github.com"]
+          }
         }
       },
       "signed out": {
@@ -3085,9 +3453,12 @@
             "policy.idleDays": "number",
             "policy.maxBytes": "number",
             "repos[].bytes": "number",
+            "repos[].canDownload": "boolean",
             "repos[].deepenPercent": "null",
             "repos[].evictable": "string",
             "repos[].history": "string",
+            "repos[].host": "string",
+            "repos[].id": "string",
             "repos[].lastUsedAt": "string",
             "repos[].protected": "boolean",
             "repos[].repo": "string",
@@ -3097,7 +3468,9 @@
             "stateDir": "string",
             "totalBytes": "number"
           },
-          "values": {}
+          "values": {
+            "repos[].host": ["github.com"]
+          }
         }
       },
       "signed in on Enterprise": {
@@ -3112,9 +3485,12 @@
             "policy.idleDays": "number",
             "policy.maxBytes": "number",
             "repos[].bytes": "number",
+            "repos[].canDownload": "boolean",
             "repos[].deepenPercent": "null",
             "repos[].evictable": "string",
             "repos[].history": "string",
+            "repos[].host": "string",
+            "repos[].id": "string",
             "repos[].lastUsedAt": "string",
             "repos[].protected": "boolean",
             "repos[].repo": "string",
@@ -3124,7 +3500,9 @@
             "stateDir": "string",
             "totalBytes": "number"
           },
-          "values": {}
+          "values": {
+            "repos[].host": ["github.com"]
+          }
         }
       }
     },
@@ -3174,7 +3552,7 @@
         }
       }
     },
-    "POST /api/storage/gc": {
+    "POST /api/storage/cleanup": {
       "signed in": {
         "valid body": {
           "status": 200,
@@ -3185,6 +3563,7 @@
             "failed": "array",
             "freedBytes": "number",
             "kept[].bytes": "number",
+            "kept[].id": "string",
             "kept[].reason": "string",
             "kept[].repo": "string"
           },
@@ -3211,6 +3590,63 @@
             "failed": "array",
             "freedBytes": "number",
             "kept[].bytes": "number",
+            "kept[].id": "string",
+            "kept[].reason": "string",
+            "kept[].repo": "string"
+          },
+          "values": {}
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": "the account's",
+          "body": {
+            "error": "string"
+          },
+          "values": {},
+          "code": null,
+          "error": "dryRun must be a boolean"
+        }
+      }
+    },
+    "POST /api/storage/gc": {
+      "signed in": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": "the account's",
+          "body": {
+            "dryRun": "boolean",
+            "evicted": "array",
+            "failed": "array",
+            "freedBytes": "number",
+            "kept[].bytes": "number",
+            "kept[].id": "string",
+            "kept[].reason": "string",
+            "kept[].repo": "string"
+          },
+          "values": {}
+        },
+        "{}": {
+          "status": 400,
+          "accountRevision": "the account's",
+          "body": {
+            "error": "string"
+          },
+          "values": {},
+          "code": null,
+          "error": "dryRun must be a boolean"
+        }
+      },
+      "signed out": {
+        "valid body": {
+          "status": 200,
+          "accountRevision": "the account's",
+          "body": {
+            "dryRun": "boolean",
+            "evicted": "array",
+            "failed": "array",
+            "freedBytes": "number",
+            "kept[].bytes": "number",
+            "kept[].id": "string",
             "kept[].reason": "string",
             "kept[].repo": "string"
           },

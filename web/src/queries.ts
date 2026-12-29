@@ -20,7 +20,7 @@ import { prApiPath } from "@purr/api-types";
 
 import { useCallback, useContext, useEffect, useMemo } from "react";
 
-import { api } from "./api.ts";
+import { api, hostOfPr } from "./api.ts";
 import type { CommentLinkContext } from "./lib/commentLinkTarget.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
@@ -30,11 +30,23 @@ import { DiffSurfaceContext } from "./lib/diffSurface.ts";
 import type { SessionWithRanges } from "./lib/scope.ts";
 import { identityFromSession } from "./lib/tabIdentity.ts";
 import { closeTabFullPrefetch } from "./lib/fullPrefetch.ts";
+import { youOn, type YouByHost } from "./lib/you.ts";
 import { closeTabReviewOwners } from "./lib/reviewOwners.ts";
 import { dropViewReactionTab } from "./lib/viewReaction.ts";
 import { queryClient } from "./queryClient.ts";
-import { bumpClientEpoch, bumpEpoch, getClientEpoch, getEpoch } from "./queries/clientEpoch.ts";
-import { getAccountRevision, getPreviousAccountRevision } from "./api.ts";
+import {
+  bumpClientEpoch,
+  bumpEpoch,
+  bumpHostEpoch,
+  getClientEpoch,
+  getEpoch,
+} from "./queries/clientEpoch.ts";
+import {
+  defaultRevisionOf,
+  onlyHost,
+  previousDefaultRevisionOf,
+  soleHost,
+} from "./lib/hostRevisions.ts";
 import { advanceReviewDemandOnAccountChange, closeTabReviewDemand } from "./lib/reviewDemand.ts";
 import { dropQueuedIntents } from "./lib/reviewQueue.ts";
 import { upsertTabIdentity, useUi } from "./store.ts";
@@ -164,11 +176,7 @@ import {
   MAX_IDENTITY_KEYS_PER_REQUEST,
   collectReferenceKeys,
 } from "./queries/identity.ts";
-import {
-  connectivityQuery,
-  useConnectivity,
-  CONNECTIVITY_POLL_INTERVAL_MS,
-} from "./queries/connectivity.ts";
+import { keyIsOfHost, CONNECTIVITY_POLL_INTERVAL_MS } from "./queries/hosts.ts";
 import {
   cloneQuery,
   useClone,
@@ -178,8 +186,7 @@ import {
   CLONE_POLL_INTERVAL_MS,
 } from "./queries/clone.ts";
 import { storageQuery, useStorage } from "./queries/storage.ts";
-import { authQuery, useAuth, useWebUrl, WebOriginContext } from "./queries/auth.ts";
-import { bootQuery } from "./queries/boot.ts";
+import { useAuth, useWebUrl, WebOriginContext } from "./queries/auth.ts";
 
 export {
   reviewQuery,
@@ -281,8 +288,6 @@ export {
   identityRequestParam,
   MAX_IDENTITY_KEYS_PER_REQUEST,
   collectReferenceKeys,
-  connectivityQuery,
-  useConnectivity,
   CONNECTIVITY_POLL_INTERVAL_MS,
   cloneQuery,
   useClone,
@@ -292,7 +297,6 @@ export {
   CLONE_POLL_INTERVAL_MS,
   storageQuery,
   useStorage,
-  authQuery,
   useAuth,
 };
 export type {
@@ -317,7 +321,7 @@ export * from "./queries/checkAnnotations.ts";
 export * from "./queries/search.ts";
 export * from "./queries/mentions.ts";
 export * from "./queries/userProfile.ts";
-export * from "./queries/boot.ts";
+export * from "./queries/launch.ts";
 export * from "./queries/recentPrs.ts";
 export * from "./queries/prSearch.ts";
 export * from "./queries/browsePrs.ts";
@@ -526,13 +530,17 @@ export const useMentionUrlResolver = (): ((login: string) => string | undefined)
 };
 
 /**
- * The epoch and mutation part of an account reset: the non-PR epoch and
- * mutations (but those `removeResetMutations` keeps), and those of the PRs
- * `owns` accepts (every PR by default) with their snapshot notices. A PR's acting query and switch
- * are never touched (`isActingKey`).
+ * The epoch and mutation part of an account reset: `host`'s epoch and mutations outside any PR
+ * (but those `removeResetMutations` keeps), and those of the PRs `owns` accepts (every PR by
+ * default) with their snapshot notices. A PR's acting query and switch are never touched
+ * (`isActingKey`).
  */
-export const nextEpoch = (owns: (pr: string) => boolean = () => true): void => {
-  bumpClientEpoch();
+export const nextEpoch = (
+  owns: (pr: string) => boolean = () => true,
+  host: string | undefined = onlyHost()?.entry.host,
+): void => {
+  if (host === undefined) bumpClientEpoch();
+  else bumpHostEpoch(host);
   const prs = new Set<string>();
   for (const query of queryClient.getQueryCache().getAll()) {
     const pr = keyPr(query.queryKey);
@@ -543,16 +551,16 @@ export const nextEpoch = (owns: (pr: string) => boolean = () => true): void => {
     if (pr !== null) prs.add(pr);
   }
   for (const pr of prs) if (owns(pr)) bumpClientEpoch(pr);
-  removeResetMutations(true, owns);
+  removeResetMutations((key) => keyIsOfHost(key, host), owns);
   nextEpochSnapshot(owns);
 };
 
 /**
- * The PRs the default account serves as a global change starts: every PR but
- * those whose acting answer names another revision than the previous global
- * one. A PR with no answer (none read yet, it could not be read, or PR
- * scoping is not installed) follows the default. Taken once, before any
- * re-read moves an answer.
+ * The PRs `host`'s default account serves as its change starts: every PR of the
+ * server but those whose acting answer names another revision than the default
+ * account's previous one. A PR with no answer (none read yet, it could not be
+ * read, or PR scoping is not installed) follows the default. Taken once, before
+ * any re-read moves an answer.
  *
  * A second change (B to C) while the first one's (A to B) re-reads are in
  * flight finds those PRs still answering A, so it leaves them out; the first
@@ -561,27 +569,28 @@ export const nextEpoch = (owns: (pr: string) => boolean = () => true): void => {
  * when it lands on another revision. One that still answers B is corrected
  * by its first response stamped with C, whose mismatch re-reads the answer.
  */
-const servedByDefault = (previousRevision: string | null): ((pr: string) => boolean) => {
+const servedByDefault = (host: string | undefined): ((pr: string) => boolean) => {
+  const previousRevision = host === undefined ? null : previousDefaultRevisionOf(host);
+  const only = soleHost()?.entry.host === host;
+  const served = new Set<string>();
   const elsewhere = new Set<string>();
   for (const query of queryClient.getQueryCache().getAll()) {
     if (keyArea(query.queryKey) !== "acting") continue;
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the acting key holds the acting answer
     const answer = query.state.data as ActingAnswer | undefined;
     const pr = keyPr(query.queryKey);
-    if (
-      pr !== null &&
-      answer !== undefined &&
-      query.state.status !== "error" &&
-      answer.revision !== previousRevision
-    )
-      elsewhere.add(pr);
+    if (pr !== null && answer !== undefined && query.state.status !== "error")
+      (answer.revision === previousRevision ? served : elsewhere).add(pr);
   }
   // Asked once per query by every pass of the reset: each PR is decided once, as it is taken.
   const owned = new Map<string, boolean>();
   return (pr) => {
     let owns = owned.get(pr);
     if (owns === undefined) {
-      owns = needsAccountOf(pr) !== false && !elsewhere.has(pr);
+      owns =
+        needsAccountOf(pr) !== false &&
+        !elsewhere.has(pr) &&
+        (only || served.has(pr) || hostOfPr(pr) === host);
       owned.set(pr, owns);
     }
     return owns;
@@ -605,26 +614,25 @@ export const closeTab = (pr: string): void => {
 };
 
 /**
- * A global account change: resets global state, and the PRs the default
- * account served (`servedByDefault`). A PR served by another identity keeps
- * its queries, mutations, intents, review demand and epoch; its own reset is
- * `resetPr`, which `adoptActing` starts when a re-read moves its revision.
+ * A change of `host`'s default account (the only server's, when none is named): resets what was
+ * read of the server outside any PR, and the PRs the account served (`servedByDefault`). Nothing
+ * of another server is touched. A PR served by another identity keeps its queries, mutations,
+ * intents, review demand and epoch; its own reset is `resetPr`, which `adoptActing` starts when a
+ * re-read moves its revision.
  */
-export const handleAccountRevisionChange = async (): Promise<void> => {
-  const hadBoot = queryClient
-    .getQueryCache()
-    .findAll({ queryKey: ["global", "boot"] })
-    .some((q) => q.state.data !== undefined);
-  const revision = getAccountRevision();
-  const previousRevision = getPreviousAccountRevision();
-  const owns = servedByDefault(previousRevision);
+export const handleAccountRevisionChange = async (
+  host: string | undefined = onlyHost()?.entry.host,
+): Promise<void> => {
+  const revisionNow = (): string | null => (host === undefined ? null : defaultRevisionOf(host));
+  const revision = revisionNow();
+  const owns = servedByDefault(host);
   const ownsKey = (key: readonly unknown[]): boolean => {
     const pr = keyPr(key);
-    return pr === null || owns(pr);
+    return pr === null ? keyIsOfHost(key, host) : owns(pr);
   };
   advanceReviewDemandOnAccountChange(owns);
   // Advance the client epoch and release claims before account reset hooks.
-  nextEpoch(owns);
+  nextEpoch(owns, host);
   // Phase 3: clean up account-specific queries via the shared reset helper.
   // The PRs the default account served follow it: their acting answers are
   // read again before any wait, so a second quick change cannot skip it; a
@@ -632,7 +640,7 @@ export const handleAccountRevisionChange = async (): Promise<void> => {
   const completed = await resetScopedViewerQueries({
     ownsKey,
     nextRevision: revision,
-    stillCurrent: () => getAccountRevision() === revision,
+    stillCurrent: () => revisionNow() === revision,
     beforeCancel: () => {
       void rereadActingWhere((query) => ownsKey(query.queryKey));
     },
@@ -640,9 +648,6 @@ export const handleAccountRevisionChange = async (): Promise<void> => {
   });
   if (!completed) return;
   dropQueuedIntents(owns);
-  if (hadBoot) {
-    void queryClient.fetchQuery({ ...bootQuery(), staleTime: 0 }).catch(() => {});
-  }
 };
 
 /**
@@ -765,8 +770,8 @@ export const useStripViewerLogin = (
  */
 export const useOpenTabCourtVerdicts = (
   refs: readonly PrTab[],
-  /** The logins that count as you (`useYou`): the same stable array across renders. */
-  you: readonly string[],
+  /** The logins that count as you on each server: the same stable array across renders. */
+  you: YouByHost,
 ): ReadonlyMap<string, CourtVerdict> => {
   const account = usePrRevisions(refs);
   const sessionQueries = useMemo(
@@ -794,7 +799,7 @@ export const useOpenTabCourtVerdicts = (
           lifecycle: session.pr.lifecycle,
           threads: review.threads,
           author: session.pr.author ?? "",
-          you,
+          you: youOn(you, ref),
         }),
       );
     });

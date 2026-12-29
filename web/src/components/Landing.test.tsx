@@ -3,9 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent } from "@testing-library/react";
 import type { RecentPrsPayload } from "@purr/api-types";
 
-import { bootKey, browseKey, recentPrsKey } from "../queries.ts";
+import { launchKey, browseKey, recentPrsKey } from "../queries.ts";
 import { fixtureRef, resetUi, testRef } from "../test/fixtures.tsx";
 import { Landing, landingRecipe } from "./Landing.tsx";
+import { launchAnswer } from "../test/hosts.ts";
 
 /**
  * The dashboard needs both halves of its cache seeded: recents (the scope
@@ -17,12 +18,7 @@ const renderLanding = (payload: RecentPrsPayload, scope = "all"): void => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(recentPrsKey(), payload);
-  client.setQueryData(bootKey(), {
-    initialPr: null,
-    localChanges: [],
-    currentRepo: null,
-    viewer: null,
-  });
+  client.setQueryData(launchKey, launchAnswer());
   client.setQueryData(
     browseKey({
       scope,

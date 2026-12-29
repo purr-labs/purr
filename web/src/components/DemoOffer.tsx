@@ -1,17 +1,17 @@
 // Where purr offers the demo: the changes the server's local providers advertise with a tour
-// (`BootPayload.localChanges`), one per demo scenario in the server's order, opened like any
+// (`LaunchPayload.localChanges`), one per demo scenario in the server's order, opened like any
 // change, by the ref the server gave (`openTourChange`: one replaced since is followed to the
 // change offered now for the same scenario, `useTourFollow`). One click opens the first offered
 // (TypeScript); a caret beside it offers the others by language.
 
 import type { ReactNode } from "react";
-import type { LocalChangeOfferPayload } from "@purr/api-types";
+import type { LaunchPayload, LocalChangeOfferPayload } from "@purr/api-types";
 import { ChevronDown, FlaskConical, X } from "lucide-react";
 import { css } from "styled-system/css";
 
 import { Badge, Button, IconButton, Menu, Text, type ButtonVariant } from "@/ui";
 import { TOUR_STEP_IDS, tourStepsOf } from "../lib/demoTour.ts";
-import { useBoot } from "../queries/boot.ts";
+import { useLaunch } from "../queries/launch.ts";
 import { dismissTourOffer, useUi } from "../store.ts";
 import { openTourChange } from "../tourChange.ts";
 
@@ -109,11 +109,12 @@ const progressClass = css({
   fontVariantNumeric: "tabular-nums",
 });
 
-/** The changes the server offers with a tour, in its order, once boot has answered. */
-const useTourOffers = (): readonly LocalChangeOfferPayload[] => {
-  const changes = useBoot(true).data?.localChanges;
-  return changes?.filter((offer) => offer.tour) ?? NO_OFFERS;
-};
+const tourOffersOf = ({ localChanges }: LaunchPayload): readonly LocalChangeOfferPayload[] =>
+  localChanges.filter((offer) => offer.tour);
+
+/** The changes the server offers with a tour, in its order, once it has said them. */
+const useTourOffers = (): readonly LocalChangeOfferPayload[] =>
+  useLaunch(tourOffersOf).data ?? NO_OFFERS;
 
 const NO_OFFERS: readonly LocalChangeOfferPayload[] = [];
 

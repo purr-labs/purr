@@ -37,7 +37,7 @@ import {
 } from "./keys.ts";
 import { sessionQuery } from "./session.ts";
 import { historyQuery, useHistory } from "./history.ts";
-import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
+import { GLOBAL_READ_SCOPE, hostReadScope } from "../lib/prRef.ts";
 import { fileBlameQuery, repoFileBlameQuery, useFileBlame } from "./blame.ts";
 import { repoBlobQuery, useBlob } from "./blob.ts";
 import { blobLinesQuery, useBlobLines } from "./lines.ts";
@@ -62,7 +62,7 @@ import {
 } from "./commits.ts";
 import { commentAnchorQuery, resolveCommentAnchor, useCommentAnchor } from "./commentAnchor.ts";
 import { elsewhere } from "./snapshot.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
 import { seeEpoch } from "../lib/reviewOwners.ts";
 import { addCommentAt, NOT_AT_HEAD_TOAST, refreshPr, SESSION_LOADING_TOAST } from "../actions.ts";
 
@@ -679,7 +679,7 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
     const h = createProductionHarness();
     try {
       const repo = fixtureRef.repoPath;
-      const def = cloneQuery(repo);
+      const def = cloneQuery(hostReadScope(fixtureRef.host), repo);
       const cloneData = {
         repo,
         state: "shallow" as const,

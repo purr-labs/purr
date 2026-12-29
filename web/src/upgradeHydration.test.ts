@@ -15,6 +15,7 @@ import f2 from "../../test/fixtures/installs/F2/migrated.json";
 /** The server's own locator for a smoke PR, as the recorded answers carry it. */
 const key = (number: number): string => `github:github.com:octo/smoke#${number}`;
 const pr = (number: number): PrRefPayload => ({
+  host: "github.com",
   locator: key(number),
   repoPath: "octo/smoke",
   repoName: "smoke",

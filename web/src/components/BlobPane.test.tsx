@@ -940,7 +940,9 @@ describe("BlobPane server-side syntax highlighting", () => {
 
     expect(
       requestedUrls.some((u) =>
-        u.startsWith(`/api/repos/octo/purr/highlight?rev=${blobData.rev}&path=src%2Fwidget.ts`),
+        u.startsWith(
+          `/api/hosts/github.com/repos/octo/purr/highlight?rev=${blobData.rev}&path=src%2Fwidget.ts`,
+        ),
       ),
     ).toBe(true);
     expect(requestedUrls.some((u) => u.includes("/api/pr/"))).toBe(false);
@@ -1265,7 +1267,7 @@ describe("BlobPane provenance, last-touching commit, history popover, and blame 
     await screen.findByRole("table");
     // Every repo request targeted acme/lib, never octo/purr
     expect(urls.some((u) => u.includes("/octo/purr/"))).toBe(false);
-    expect(urls.some((u) => u.includes("/api/repos/acme/lib/blob"))).toBe(true);
+    expect(urls.some((u) => u.includes("/api/hosts/github.com/repos/acme/lib/blob"))).toBe(true);
 
     // Since c2 itself modified src/mod.ts and c2 is already open on the left, label is "Previous change" (not "Last commit")
     const prevChangeBtn = await screen.findByRole("button", { name: "Previous change" });

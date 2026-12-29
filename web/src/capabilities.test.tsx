@@ -25,9 +25,10 @@ import { Inspector } from "./components/Inspector.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
 import { COMMAND_HANDLERS, filterPaletteCommands } from "./lib/commandPalette.ts";
 import { useUi } from "./store.ts";
-import { authKey, bootKey, recentPrsKey, reviewKey, sessionKey } from "./queries/keys.ts";
+import { launchKey, recentPrsKey, reviewKey, sessionKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
-import { CachedAuthContext } from "./queries/auth.ts";
+import { AccountsContext } from "./queries/hosts.ts";
+import { accountsWith } from "./test/hosts.ts";
 import { useCheckAnnotations } from "./queries/checkAnnotations.ts";
 import {
   capabilitiesWith,
@@ -44,6 +45,7 @@ import {
   renderWithData,
   resetUi,
 } from "./test/fixtures.tsx";
+import { seedAuth, launchAnswer } from "./test/hosts.ts";
 
 /**
  * What every annotation surface (the diff's rows, the file summary's jump, the checks list)
@@ -187,9 +189,9 @@ const ROWS: Row[] = [
       useUi.setState({ activeModal: "settings" });
       render(
         <QueryClientProvider client={queryClient}>
-          <CachedAuthContext.Provider value={makeAuth({ capabilities })}>
+          <AccountsContext.Provider value={accountsWith(makeAuth({ capabilities }))}>
             <SettingsModal />
-          </CachedAuthContext.Provider>
+          </AccountsContext.Provider>
         </QueryClientProvider>,
       );
     },
@@ -201,9 +203,9 @@ const ROWS: Row[] = [
     render: (capabilities) => {
       useUi.setState({ activeModal: "help" });
       render(
-        <CachedAuthContext.Provider value={makeAuth({ capabilities })}>
+        <AccountsContext.Provider value={accountsWith(makeAuth({ capabilities }))}>
           <Help />
-        </CachedAuthContext.Provider>,
+        </AccountsContext.Provider>,
       );
     },
     surface: () => screen.queryAllByText("open the review bar"),
@@ -243,9 +245,9 @@ const ROWS: Row[] = [
         "fetch",
         vi.fn(() => Promise.resolve(new Response("{}"))),
       );
-      queryClient.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+      seedAuth(makeAuth({ login: "octo", capabilities }));
+      queryClient.setQueryData(launchKey, launchAnswer());
       queryClient.setQueryData(recentPrsKey(), { prs: [] });
-      queryClient.setQueryData(authKey(), makeAuth({ login: "octo", capabilities }));
       render(
         <QueryClientProvider client={queryClient}>
           <OpenTabRevisionsProvider>
@@ -378,9 +380,9 @@ describe("Help describes ⌘↵ in a comment box as what it will do", () => {
       const capabilities = offered ? capabilitiesWith("batchedReview") : capabilitiesWith();
       useUi.setState({ activeModal: "help" });
       render(
-        <CachedAuthContext.Provider value={makeAuth({ capabilities })}>
+        <AccountsContext.Provider value={accountsWith(makeAuth({ capabilities }))}>
           <Help />
-        </CachedAuthContext.Provider>,
+        </AccountsContext.Provider>,
       );
       expect(screen.queryAllByText(/pending review/)).toHaveLength(offered ? 1 : 0);
       expect(screen.queryAllByText(/the line\/file composer posts a single comment/)).toHaveLength(

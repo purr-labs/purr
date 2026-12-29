@@ -17,7 +17,6 @@ import { pendingCommentCount } from "../lib/threads.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import {
-  useAuth,
   useCheckAnnotations,
   useChecks,
   useCommitDetail,
@@ -61,7 +60,13 @@ import { IdentityChip } from "./IdentityChip.tsx";
 import { SessionsMenu } from "./SessionsMenu.tsx";
 import { Spinner } from "./Spinner.tsx";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
-import { useActingLogin, useSignInScreen, useWebUrl } from "../queries/auth.ts";
+import {
+  useActingLogin,
+  useAuth,
+  useSignInAuth,
+  useSignInScreen,
+  useWebUrl,
+} from "../queries/auth.ts";
 import { useElsewhere, type ElsewhereNotice } from "../queries/snapshot.ts";
 import { selectSearchOpen } from "../lib/searchTabs.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
@@ -774,9 +779,9 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
     toast(status.headMoved ? "New commits on this PR — refresh" : "PR retargeted — refresh");
   }, [activeRef, syncingOwnHead, status?.headMoved, status?.baseMoved, status?.updatedAt]);
 
-  const auth = useAuth().data;
+  const auth = useAuth(activeRef?.host).data;
   const actingLogin = useActingLogin(activeRef);
-  const signInScreen = useSignInScreen(auth, sessionQuery.error);
+  const signInScreen = useSignInScreen(useSignInAuth(), sessionQuery.error);
   const webUrl = useWebUrl();
   const activeIdentity = activeRef ? identities[activeRef.locator] : undefined;
   const effectivePrState = checks?.prState ?? activeIdentity?.state ?? pr?.state ?? null;

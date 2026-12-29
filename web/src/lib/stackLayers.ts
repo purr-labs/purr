@@ -15,6 +15,7 @@ import type {
 /** The `PrRefPayload` for one layer of `ref`'s own stack: the same repo, the
  * layer's own number, and the locator the server named the layer with. */
 export const layerRef = (ref: PrRefPayload, layer: PrStackLayer): PrRefPayload => ({
+  ...(ref.host === undefined ? {} : { host: ref.host }),
   locator: layer.locator,
   repoPath: ref.repoPath,
   repoName: ref.repoName,

@@ -229,6 +229,9 @@ const registered = async (
   signedOut = false,
   durable = false,
 ): Promise<Registered> => {
+  // Else a server reads the remotes of the directory the tests run in as it starts, with git that
+  // is not the local change's.
+  withEnv(t, { GH_REPO: "octo/smoke" });
   const { dir, head } = sandboxOrigin(t);
   const provider = createLocalProvider({
     repo: dir,

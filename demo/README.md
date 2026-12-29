@@ -119,9 +119,9 @@ rewritten or deleted. Its state, marks, notes and drafts stay on disk under its 
 mixed with commits they weren't made on. A reset keeps the name and takes the next `<n>`. The
 scenario's id (its directory name) stays the same throughout.
 
-Never write a demo locator down: clients, tests and smoke runs take it from the landing data
-(`BootPayload.localChanges[i].ref`, matched by `scenario.id`). On the server it is
-`demoChangeName(scenario)`.
+Never write a demo locator down: clients, tests and smoke runs take it from the answer of
+`GET /api/launch` (`LaunchPayload.localChanges[i].ref`, matched by `scenario.id`). On the server
+it is `demoChangeName(scenario)`.
 
 ## The shared fictional dependency
 

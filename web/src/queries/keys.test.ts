@@ -21,7 +21,8 @@ import { checksQuery } from "./checks.ts";
 import { sessionQuery } from "./session.ts";
 import { diffBulkQuery, diffQuery, prefetchDiffs } from "./diff.ts";
 import { marksQuery } from "./marks.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import { hostsFingerprint } from "../lib/hostRevisions.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
 import { actingKey, adoptActing, installPrScope } from "./acting.ts";
 import { blobLinesQuery } from "./lines.ts";
 import { moveComparisonQuery } from "./moves.ts";
@@ -30,12 +31,11 @@ import { MoveComparison } from "../components/MoveComparison.tsx";
 import {
   activityKey,
   activityPrefix,
-  authKey,
   blobKey,
   blobLinesKey,
   blobLinesPrefix,
   blobPrefix,
-  bootKey,
+  launchKey,
   browseKey,
   browsePrefix,
   bulkDiffKey,
@@ -45,7 +45,6 @@ import {
   checksKey,
   checksPrefix,
   cloneKey,
-  clonePrefix,
   commentAnchorKey,
   commentAnchorPrefix,
   artifactContentKey,
@@ -57,8 +56,9 @@ import {
   commitChecksPrefix,
   commitDetailKey,
   commitDiffKey,
-  connectivityKey,
-  connectivityPrefix,
+  heldHostsKey,
+  hostKey,
+  hostsKey,
   decodeKeyIdentity,
   dependencyChangesKey,
   dependencyChangesPrefix,
@@ -156,7 +156,7 @@ import {
   symbolsKey,
   symbolsPrefix,
   userProfileKey,
-  userProfilePrefix,
+  usageKey,
   // Disabled accessors
   activityDisabledKey,
   blobDisabledKey,
@@ -387,7 +387,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
     expect(activityPrefix).toEqual(["global", "activity"]);
     expect(identityQueryKey("prs", "L42")).toEqual(["global", "identity", "prs", "L42", "account"]);
     expect(identityPrefix).toEqual(["global", "identity"]);
-    expect(connectivityKey).toEqual(["global", "connectivity"]);
+    expect(heldHostsKey).toEqual(["global", "hosts"]);
     expect(diffKey(pr, "snap-1", "head", "file.ts", 3, true)).toEqual([
       "pr",
       "L42",
@@ -521,8 +521,12 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ]);
     expect(blobLinesPrefix(pr)).toEqual(["pr", "L42", "lines"]);
     expect(blobLinesPrefix(pr, "snap-1")).toEqual(["pr", "L42", "lines", "snap-1"]);
-    expect(cloneKey("owner/repo")).toEqual(["global", "clone", "owner/repo"]);
-    expect(clonePrefix).toEqual(["global", "clone"]);
+    expect(cloneKey(GLOBAL_READ_SCOPE, "Owner/repo")).toEqual([
+      "repo",
+      "github.com",
+      "owner/repo",
+      "clone",
+    ]);
     expect(lineHistoryStepKey(pr, "snap-1", "w1", true, 0, "oid1")).toEqual([
       "pr",
       "L42",
@@ -555,6 +559,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
     expect(fileBlamePrefix(pr)).toEqual(["pr", "L42", "blame"]);
     expect(repoFileBlameKey(GLOBAL_READ_SCOPE, "owner/repo", "p1", "r1", false)).toEqual([
       "repo",
+      "github.com",
       "owner/repo",
       "blame",
       "p1",
@@ -563,6 +568,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ]);
     expect(repoFileBlamePrefix(GLOBAL_READ_SCOPE, "owner/repo")).toEqual([
       "repo",
+      "github.com",
       "owner/repo",
       "blame",
     ]);
@@ -575,11 +581,12 @@ describe("Contract 1 hierarchical query key shapes", () => {
         line: 10,
         history: "h1",
       }),
-    ).toEqual(["repo", "owner/repo", "lineBefore", "r1", "p1", 10, "h1"]);
+    ).toEqual(["repo", "github.com", "owner/repo", "lineBefore", "r1", "p1", 10, "h1"]);
     expect(blobKey(pr, "snap-1", "p1", "r1")).toEqual(["pr", "L42", "blob", "snap-1", "p1", "r1"]);
     expect(blobPrefix(pr)).toEqual(["pr", "L42", "blob"]);
     expect(repoBlobKey(GLOBAL_READ_SCOPE, "owner/repo", "p1", "r1")).toEqual([
       "repo",
+      "github.com",
       "owner/repo",
       "blob",
       "p1",
@@ -594,6 +601,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ]);
     expect(repoNextCommitKey(GLOBAL_READ_SCOPE, "owner/repo", "oid1")).toEqual([
       "repo",
+      "github.com",
       "owner/repo",
       "nextCommit",
       "oid1",
@@ -608,6 +616,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ]);
     expect(repoCommitDetailKey(GLOBAL_READ_SCOPE, "owner/repo", "oid1")).toEqual([
       "repo",
+      "github.com",
       "owner/repo",
       "commit",
       "oid1",
@@ -625,6 +634,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ]);
     expect(repoCommitDiffKey(GLOBAL_READ_SCOPE, "owner/repo", "oid1", "p1", false)).toEqual([
       "repo",
+      "github.com",
       "owner/repo",
       "commitDiff",
       "oid1",
@@ -644,13 +654,20 @@ describe("Contract 1 hierarchical query key shapes", () => {
     expect(mentionableKey(pr, "q1")).toEqual(["pr", "L42", "mentionable", "q1", "account"]);
     expect(mentionablePrefix(pr)).toEqual(["pr", "L42", "mentionable"]);
     expect(userProfileKey(GLOBAL_READ_SCOPE, "User1")).toEqual([
-      "global",
+      "host",
+      "github.com",
+      null,
       "user-profile",
       "user1",
-      "account",
     ]);
-    expect(bootKey()).toEqual(["global", "boot", "account"]);
-    expect(authKey()).toEqual(["global", "auth", "account"]);
+    expect(launchKey).toEqual(["global", "launch"]);
+    expect(hostKey("github.com", "user-profile")).toEqual([
+      "host",
+      "github.com",
+      null,
+      "user-profile",
+    ]);
+    expect(hostsKey("recent-prs")).toEqual(["hosts", hostsFingerprint(), "recent-prs"]);
     expect(recentPrsKey()).toEqual(["global", "recent-prs", "account"]);
     expect(prSearchKey("head", "query")).toEqual([
       "global",
@@ -708,6 +725,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
       }),
     ).toEqual([
       "repo",
+      "github.com",
       "owner/repo",
       "search",
       "oid1",
@@ -733,6 +751,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
       }),
     ).toEqual([
       "repo",
+      "github.com",
       "owner/repo",
       "search",
       "oid1",
@@ -753,7 +772,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
         include: "",
         exclude: "",
         hideWhitespace: false,
-      })[4],
+      })[5],
     ).toBe("p2");
     expect(
       repoDefinitionKey(GLOBAL_READ_SCOPE, "owner/repo", {
@@ -763,7 +782,19 @@ describe("Contract 1 hierarchical query key shapes", () => {
         line: 5,
         column: 2,
       }),
-    ).toEqual(["repo", "owner/repo", "definition", "c1", "RIGHT", "src/a.ts", 5, 2, "", ""]);
+    ).toEqual([
+      "repo",
+      "github.com",
+      "owner/repo",
+      "definition",
+      "c1",
+      "RIGHT",
+      "src/a.ts",
+      5,
+      2,
+      "",
+      "",
+    ]);
     expect(
       repoDefinitionKey(GLOBAL_READ_SCOPE, "owner/repo", {
         commit: "p2",
@@ -775,7 +806,19 @@ describe("Contract 1 hierarchical query key shapes", () => {
         diffOid: "oid1",
         parent: "p2",
       }),
-    ).toEqual(["repo", "owner/repo", "definition", "p2", "LEFT", "src/a.ts", 5, 2, "oid1", "p2"]);
+    ).toEqual([
+      "repo",
+      "github.com",
+      "owner/repo",
+      "definition",
+      "p2",
+      "LEFT",
+      "src/a.ts",
+      5,
+      2,
+      "oid1",
+      "p2",
+    ]);
     expect(repoParentParam(undefined)).toBe("");
     expect(repoParentParam("first")).toBe("");
     expect(repoParentParam("p2")).toBe("p2");
@@ -820,6 +863,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ]);
     expect(repoHighlightKey(GLOBAL_READ_SCOPE, "owner/repo", "b1", "r1", "p1")).toEqual([
       "repo",
+      "github.com",
       "owner/repo",
       "highlight",
       "b1",
@@ -828,12 +872,13 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ]);
     expect(repoHighlightPrefix(GLOBAL_READ_SCOPE, "owner/repo")).toEqual([
       "repo",
+      "github.com",
       "owner/repo",
       "highlight",
     ]);
     expect(
       repoHighlightBulkKey(GLOBAL_READ_SCOPE, "owner/repo", [{ rev: "r1", path: "p1" }]),
-    ).toEqual(["repo", "owner/repo", "highlight", "bulk", ["r1:p1"], "account"]);
+    ).toEqual(["repo", "github.com", "owner/repo", "highlight", "bulk", ["r1:p1"], "account"]);
     expect(
       highlightSnippetKey(
         "/api/pr/owner/repo/42/highlight/snippets",
@@ -909,8 +954,10 @@ describe("key matchers", () => {
     ).toBe(true);
     expect(keyArea(shapeKey(pr, "snap-1", "head", "h", false))).toBe("shape");
     expect(keyArea(bulkDiffKey(pr, "snap-1", "head", 3, false))).toBe("diff-bulk");
-    expect(keyArea(bootKey())).toBe("boot");
-    expect(keyArea(authKey())).toBe("auth");
+    expect(keyArea(launchKey)).toBe("launch");
+    expect(keyArea(heldHostsKey)).toBe("hosts");
+    expect(keyArea(hostKey("github.com", "user-profile"))).toBe("user-profile");
+    expect(keyArea(hostsKey("recent-prs"))).toBe("recent-prs");
     expect(keyArea(storageKey)).toBe("storage");
     expect(keyArea(rawKey(pr, "snap-1", "p.ts", "head"))).toBe("raw");
     expect(keyArea(patchKey(pr, "snap-1", "head", "p.ts"))).toBe("patch");
@@ -938,9 +985,9 @@ describe("key matchers", () => {
     expect(keyPr(repoBlobKey(GLOBAL_READ_SCOPE, "owner/repo", "p.ts", "r1"))).toBeNull();
     expect(keyPr(commitDetailKey(pr, "snap-1", "o1"))).toBe("L42");
     expect(keyPr(repoCommitDetailKey(GLOBAL_READ_SCOPE, "owner/repo", "o1"))).toBeNull();
-    expect(keyPr(bootKey())).toBeNull();
-    expect(keyPr(connectivityKey)).toBeNull();
-    expect(keyPr(cloneKey("owner/repo"))).toBeNull();
+    expect(keyPr(launchKey)).toBeNull();
+    expect(keyPr(heldHostsKey)).toBeNull();
+    expect(keyPr(cloneKey(GLOBAL_READ_SCOPE, "owner/repo"))).toBeNull();
     expect(keyPr(["pr", "none", "session"])).toBeNull();
   });
 
@@ -958,7 +1005,7 @@ describe("key matchers", () => {
     expect(keyScope(checkAnnotationsKey(pr, "snap-1", "head"))).toBe("head");
     expect(keyScope(dependencyChangesKey(pr, "snap-1", "head"))).toBe("head");
     expect(keyScope(sessionKey(pr))).toBeNull();
-    expect(keyScope(bootKey())).toBeNull();
+    expect(keyScope(launchKey)).toBeNull();
   });
 
   it("extracts keySnapshotId correctly", () => {
@@ -1257,9 +1304,9 @@ describe("matchers table test across all keys.ts exports", () => {
       expectedScope: null,
     },
     {
-      name: "connectivityKey",
-      key: connectivityKey,
-      expectedArea: "connectivity",
+      name: "heldHostsKey",
+      key: heldHostsKey,
+      expectedArea: "hosts",
       expectedPr: null,
       expectedScope: null,
     },
@@ -1391,7 +1438,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "cloneKey",
-      key: cloneKey("o/r"),
+      key: cloneKey(GLOBAL_READ_SCOPE, "o/r"),
       expectedArea: "clone",
       expectedPr: null,
       expectedScope: null,
@@ -1634,16 +1681,16 @@ describe("matchers table test across all keys.ts exports", () => {
       expectedScope: null,
     },
     {
-      name: "bootKey",
-      key: bootKey(),
-      expectedArea: "boot",
+      name: "launchKey",
+      key: launchKey,
+      expectedArea: "launch",
       expectedPr: null,
       expectedScope: null,
     },
     {
-      name: "authKey",
-      key: authKey(),
-      expectedArea: "auth",
+      name: "hostKey",
+      key: hostKey("github.com", "user-profile"),
+      expectedArea: "user-profile",
       expectedPr: null,
       expectedScope: null,
     },
@@ -2093,7 +2140,7 @@ describe("disabled key accessors follow Contract 1 prefix hierarchy roots", () =
     expect(historyDisabledKey()).toEqual(["pr", "none", "history"]);
     expect(searchDisabledKey()).toEqual(["pr", "none", "search"]);
     expect(mentionableDisabledKey("foo")).toEqual(["pr", "none", "mentionable", "foo"]);
-    expect(lineBeforeDisabledKey()).toEqual(["repo", "none", "lineBefore"]);
+    expect(lineBeforeDisabledKey()).toEqual(["pr", "none", "lineBefore"]);
     expect(nextCommitDisabledKey()).toEqual(["pr", "none", "nextCommit"]);
     expect(commentAnchorDisabledKey()).toEqual(["pr", "none", "comment-anchor"]);
     expect(highlightDisabledKey()).toEqual(["global", "highlight", "none"]);
@@ -2318,7 +2365,6 @@ describe("every accessor output starts with its hierarchy root", () => {
       exclude: "",
       hideWhitespace: false,
     }),
-    lineBeforeDisabledKey(),
   ];
 
   it.each(repoScopedKeys.map((k, i) => [i, k] as const))(
@@ -2333,14 +2379,8 @@ describe("every accessor output starts with its hierarchy root", () => {
     activityPrefix,
     identityQueryKey("prs", "1"),
     identityPrefix,
-    connectivityKey,
-    connectivityPrefix,
-    cloneKey("o/r"),
-    clonePrefix,
-    userProfileKey(GLOBAL_READ_SCOPE, "user"),
-    userProfilePrefix,
-    bootKey(),
-    authKey(),
+    heldHostsKey,
+    launchKey,
     recentPrsKey(),
     prSearchKey("s", "q"),
     prSearchPrefix,
@@ -2855,13 +2895,13 @@ describe("every decoder round-trips every accessor output", () => {
       expected: { family: "identity", prKey: null, scope: null, snapshotId: null },
     },
     {
-      name: "connectivityKey",
-      key: connectivityKey,
-      expected: { family: "connectivity", prKey: null, scope: null, snapshotId: null },
+      name: "heldHostsKey",
+      key: heldHostsKey,
+      expected: { family: "hosts", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "cloneKey",
-      key: cloneKey("o/r"),
+      key: cloneKey(GLOBAL_READ_SCOPE, "o/r"),
       expected: { family: "clone", prKey: null, scope: null, snapshotId: null },
     },
     {
@@ -2870,14 +2910,14 @@ describe("every decoder round-trips every accessor output", () => {
       expected: { family: "user-profile", prKey: null, scope: null, snapshotId: null },
     },
     {
-      name: "bootKey",
-      key: bootKey(),
-      expected: { family: "boot", prKey: null, scope: null, snapshotId: null },
+      name: "launchKey",
+      key: launchKey,
+      expected: { family: "launch", prKey: null, scope: null, snapshotId: null },
     },
     {
-      name: "authKey",
-      key: authKey(),
-      expected: { family: "auth", prKey: null, scope: null, snapshotId: null },
+      name: "hostsKey",
+      key: hostsKey("recent-prs"),
+      expected: { family: "recent-prs", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "recentPrsKey",
@@ -3240,10 +3280,8 @@ describe("pr-prefix invalidation reaches all areas of the target PR and nothing 
 
     // Seed global queries
     const globalKeys = [
-      bootKey(),
-      authKey(),
+      launchKey,
       storageKey,
-      connectivityKey,
       recentPrsKey(),
       activityKey([pr1, pr2]),
       identityQueryKey("prs", "L1"),
@@ -3337,7 +3375,7 @@ describe("query-filter cross-PR sweep invalidation", () => {
     client.setQueryData(session1, { session: 1 });
     client.setQueryData(session2, { session: 2 });
     client.setQueryData(diff1, { diff: 1 });
-    client.setQueryData(bootKey(), { boot: true });
+    client.setQueryData(launchKey, { launch: 1 });
 
     // Invalidate review queries across PRs
     await client.invalidateQueries({ predicate: (query) => isArea(query.queryKey, "review") });
@@ -3347,7 +3385,7 @@ describe("query-filter cross-PR sweep invalidation", () => {
     expect(client.getQueryState(session1)?.isInvalidated).toBe(false);
     expect(client.getQueryState(session2)?.isInvalidated).toBe(false);
     expect(client.getQueryState(diff1)?.isInvalidated).toBe(false);
-    expect(client.getQueryState(bootKey())?.isInvalidated).toBe(false);
+    expect(client.getQueryState(launchKey)?.isInvalidated).toBe(false);
 
     client.clear();
   });
@@ -3770,7 +3808,7 @@ describe("account segments follow the PR's identity", () => {
     try {
       await setAccountRevision("rev-global");
       queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, work));
-      for (const key of [bootKey(), authKey(), recentPrsKey(), activityKey([fixtureRef])])
+      for (const key of [usageKey(), recentPrsKey(), activityKey([fixtureRef])])
         expect(key.at(-1)).toBe("account:rev-global");
       // The "no PR" keys too.
       expect(sessionDisabledKey().at(-1)).toBe("account:rev-global");

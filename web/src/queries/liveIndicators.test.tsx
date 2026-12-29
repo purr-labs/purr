@@ -27,23 +27,35 @@ import {
   makeSession,
   resetUi,
   GITHUB_CAPABILITIES,
+  makeConnectivity,
 } from "../test/fixtures.tsx";
 import { nextEpoch, handleAccountRevisionChange } from "../queries.ts";
 import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";
-import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import {
+  heldAuth,
+  hostsAnswer,
+  makeAuth,
+  readyHost,
+  resetAccountRevisionForTests,
+  seedAuth,
+  setAccountRevision,
+  TEST_HOST,
+} from "../test/hosts.ts";
 import { addReviewer, removeReviewer, resetActionLatches } from "../actions.ts";
 import { SignInOptions } from "../components/SignInOptions.tsx";
 import { SessionTelemetry } from "../components/SessionTelemetry.tsx";
 import { SessionList } from "../components/SessionList.tsx";
 import { useGroupStatusChecks, useGroupStatusSessions } from "../lib/groupStatus.ts";
 import { elsewhere } from "./snapshot.ts";
-import { authQuery, useAuthMutation } from "./auth.ts";
+import { useAuthMutation } from "./auth.ts";
+import { hostsQuery, useConnections } from "./hosts.ts";
 import { usageKey } from "./keys.ts";
 import { checksQuery } from "./checks.ts";
 import { projectChecks } from "./checksMutations.ts";
 import { commitChecksQuery, useCommitChecks } from "./commitChecks.ts";
 import { activityQuery } from "./activity.ts";
 import { computeIdentityInterval, identityQuery, useTabIdentities } from "./identity.ts";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { cloneQuery, fetchCloneState, useClone } from "./clone.ts";
 import { storageQuery } from "./storage.ts";
 import { statusQuery } from "./status.ts";
@@ -147,7 +159,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
     queryClient.clear();
   });
 
-  it("aborts an in-flight auth read when the query is cancelled", async () => {
+  it("aborts an in-flight read of the servers when the query is cancelled", async () => {
     let signal: AbortSignal | undefined;
     vi.stubGlobal(
       "fetch",
@@ -156,9 +168,9 @@ describe("live indicators, authentication, checks, activity, and identity querie
         return new Promise(() => {});
       }),
     );
-    const pending = client.fetchQuery(authQuery()).catch(() => undefined);
+    const pending = client.fetchQuery({ ...hostsQuery(), staleTime: 0 }).catch(() => undefined);
     await waitFor(() => expect(signal).toBeDefined());
-    await client.cancelQueries({ queryKey: authQuery().queryKey });
+    await client.cancelQueries({ queryKey: hostsQuery().queryKey });
     expect(signal?.aborted).toBe(true);
     await pending;
   });
@@ -170,8 +182,8 @@ describe("live indicators, authentication, checks, activity, and identity querie
     const secondFn = vi.fn(async () => {});
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children);
-    const first = renderHook(() => useAuthMutation(firstFn, (previous) => previous), { wrapper });
-    const second = renderHook(() => useAuthMutation(secondFn, (previous) => previous), { wrapper });
+    const first = renderHook(() => useAuthMutation(TEST_HOST, firstFn), { wrapper });
+    const second = renderHook(() => useAuthMutation(TEST_HOST, secondFn), { wrapper });
     let firstWrite: Promise<void>;
     let secondWrite: Promise<void>;
     act(() => {
@@ -192,21 +204,15 @@ describe("live indicators, authentication, checks, activity, and identity querie
   it("invalidates usageKey when an auth mutation settles so Settings -> Privacy updates immediately", async () => {
     await setAccountRevision("rev-1");
     client.setQueryData(usageKey(), { enabled: true, reported: { identities: [] } });
-    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children);
-    const { result } = renderHook(
-      () =>
-        useAuthMutation(
-          async () => ({ ok: true }),
-          (previous) => previous,
-        ),
-      { wrapper },
-    );
+    const { result } = renderHook(() => useAuthMutation(TEST_HOST, async () => ({ ok: true })), {
+      wrapper,
+    });
     await act(async () => {
       await result.current.mutateAsync();
     });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: usageKey() });
+    expect(client.getQueryState(usageKey())?.isInvalidated).toBe(true);
   });
 
   it("does not publish a device result after the account changes", async () => {
@@ -226,18 +232,13 @@ describe("live indicators, authentication, checks, activity, and identity querie
       confirmed: true,
       device: null,
     };
-    client.setQueryData(authQuery().queryKey, oldAuth);
+    seedAuth(oldAuth);
     const pending = Promise.withResolvers<string>();
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children);
-    const { result } = renderHook(
-      () =>
-        useAuthMutation(
-          () => pending.promise,
-          (previous, flowId) => ({ ...previous, device: { flowId, state: "pending" } }),
-        ),
-      { wrapper },
-    );
+    const { result } = renderHook(() => useAuthMutation(TEST_HOST, () => pending.promise), {
+      wrapper,
+    });
     let write: Promise<string>;
     act(() => {
       write = result.current.mutateAsync();
@@ -245,12 +246,12 @@ describe("live indicators, authentication, checks, activity, and identity querie
     await waitFor(() => expect(result.current.isPending).toBe(true));
     await setAccountRevision("rev-2");
     const newAuth = { ...oldAuth, revision: "rev-2" };
-    client.setQueryData(authQuery().queryKey, newAuth);
+    seedAuth(newAuth);
     await act(async () => {
       pending.resolve("old-flow");
       await write;
     });
-    expect(client.getQueryData(authQuery().queryKey)).toEqual(newAuth);
+    expect(heldAuth()).toEqual(newAuth);
   });
 
   it.each([false, true])(
@@ -275,8 +276,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
         confirmed: true,
         device: null,
       };
-      renderClient.setQueryData(authQuery().queryKey, auth);
-      client.setQueryData(authQuery().queryKey, auth);
+      seedAuth(auth);
 
       let device: AuthPayload["device"] = null;
       vi.stubGlobal(
@@ -304,30 +304,28 @@ describe("live indicators, authentication, checks, activity, and identity querie
             ok: true,
             status: 200,
             headers: new Headers(),
-            json: async () => ({ ...auth, device }),
+            json: async () => hostsAnswer(readyHost({ ...auth, device })),
           };
         }),
       );
 
       render(
-        createElement(QueryClientProvider, { client: renderClient }, createElement(SignInOptions)),
+        createElement(
+          QueryClientProvider,
+          { client: renderClient },
+          createElement(SignInOptions, { host: "github.com" }),
+        ),
       );
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
       });
 
       fireEvent.click(screen.getByRole("button", { name: /sign in.*github/i }));
-      await waitFor(() =>
-        expect(renderClient.getQueryData<AuthPayload>(authQuery().queryKey)?.device?.flowId).toBe(
-          "flow-1",
-        ),
-      );
+      await waitFor(() => expect(heldAuth()?.device?.flowId).toBe("flow-1"));
 
       fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
-      await waitFor(() =>
-        expect(renderClient.getQueryData<AuthPayload>(authQuery().queryKey)?.device).toBeNull(),
-      );
-      expect(renderClient.getQueryData<AuthPayload>(authQuery().queryKey)?.revision).toBe("rev-1");
+      await waitFor(() => expect(heldAuth()?.device).toBeNull());
+      expect(heldAuth()?.revision).toBe("rev-1");
       renderClient.clear();
     },
   );
@@ -525,13 +523,20 @@ describe("live indicators, authentication, checks, activity, and identity querie
   it("auth polls every second only while device flow is pending", async () => {
     harness = createProductionHarness();
     harness.setFocused(true);
+    client.removeQueries({ queryKey: hostsQuery().queryKey });
     let calls = 0;
-    harness.network.respond("/api/auth", () => ({
-      state: "signed-out",
-      device: ++calls < 3 ? { flowId: "f", state: "pending" } : null,
-    }));
+    harness.network.respond("/api/hosts", () =>
+      hostsAnswer(
+        readyHost(
+          makeAuth({
+            state: "signed-out",
+            device: ++calls < 3 ? { flowId: "f", state: "pending" } : null,
+          }),
+        ),
+      ),
+    );
 
-    renderHook(() => useQuery(authQuery()), { wrapper: harness.wrapper });
+    renderHook(() => useQuery(hostsQuery()), { wrapper: harness.wrapper });
     await harness.advance(0);
     expect(calls).toBe(1);
     await harness.advance(999);
@@ -542,6 +547,26 @@ describe("live indicators, authentication, checks, activity, and identity querie
     expect(calls).toBe(3);
     await harness.advance(5000);
     expect(calls).toBe(3);
+  });
+
+  it("the connection is asked after every ten seconds, which nothing announces", async () => {
+    harness = createProductionHarness();
+    harness.setFocused(true);
+    client.removeQueries({ queryKey: hostsQuery().queryKey });
+    let calls = 0;
+    harness.network.respond("/api/hosts", () =>
+      hostsAnswer(readyHost(makeAuth(), makeConnectivity({ outboxCount: ++calls }))),
+    );
+
+    const { result } = renderHook(() => useConnections(), { wrapper: harness.wrapper });
+    await harness.advance(0);
+    expect(result.current[0]?.connectivity?.outboxCount).toBe(1);
+    await harness.advance(9999);
+    expect(calls).toBe(1);
+    await harness.advance(1);
+    expect(calls).toBe(2);
+    await harness.advance(1);
+    expect(result.current[0]?.connectivity?.outboxCount).toBe(2);
   });
 
   it("storage uses the 2-second deepening interval", async () => {
@@ -995,7 +1020,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
   });
 
   it("disabled clone reader observes the canonical cached answer", () => {
-    const d = cloneQuery("o/r");
+    const d = cloneQuery(GLOBAL_READ_SCOPE, "o/r");
     const cloneData: ClonePayload = {
       repo: "o/r",
       state: "shallow",
@@ -1010,7 +1035,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
     client.setQueryData(d.queryKey, cloneData);
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children);
-    const r = renderHook(() => useClone("o/r", false), { wrapper });
+    const r = renderHook(() => useClone(undefined, "o/r", false), { wrapper });
     expect(r.result.current.data?.state).toBe("shallow");
   });
 
@@ -1171,8 +1196,10 @@ describe("live indicators, authentication, checks, activity, and identity querie
       vi.fn(async () => new Response(JSON.stringify(cloneData), { status: 200 })),
     );
 
-    const result = await fetchCloneState("octo/purr");
+    const result = await fetchCloneState(GLOBAL_READ_SCOPE, "octo/purr");
     expect(result).toEqual(cloneData);
-    expect(client.getQueryData(cloneQuery("octo/purr").queryKey)).toEqual(cloneData);
+    expect(client.getQueryData(cloneQuery(GLOBAL_READ_SCOPE, "octo/purr").queryKey)).toEqual(
+      cloneData,
+    );
   });
 });

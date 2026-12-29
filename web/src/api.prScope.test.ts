@@ -8,17 +8,14 @@ import { useUi } from "./store.ts";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { prApiPath, type PrActingPayload } from "@purr/api-types";
+import { ApiError, DiscardedResponseError, api, apiBytes, apiNdjson, post } from "./api.ts";
+import { getAccountRevision } from "./lib/hostRevisions.ts";
 import {
-  ApiError,
-  DiscardedResponseError,
-  api,
-  apiBytes,
-  apiNdjson,
-  getAccountRevision,
-  post,
+  hostsAnswerAs,
+  isHostsUrl,
   resetAccountRevisionForTests,
   setAccountRevision,
-} from "./api.ts";
+} from "./test/hosts.ts";
 import { enqueue } from "./lib/reviewQueue.ts";
 import { queryClient } from "./queryClient.ts";
 import {
@@ -372,14 +369,14 @@ describe("PR-scoped requests", () => {
       expect(queryClient.getQueryData<ActingAnswer>(actingKey(ref))?.revision).toBe("rev-work-2"),
     );
     // Another identity's PR: the account is not resynced.
-    expect(net.calls.some((c) => c.path === "/api/auth")).toBe(false);
+    expect(net.calls.some((c) => isHostsUrl(c.path))).toBe(false);
   });
 
   it("a default-served PR's mismatched answer resyncs the account, as before", async () => {
     await setAccountRevision("rev-1");
     let revision = "rev-1";
     const net = server((call) => {
-      if (call.path === "/api/auth") return json({ revision: "rev-2" }, 200, "rev-2");
+      if (call.path === "/api/hosts/github.com") return json(hostsAnswerAs("rev-2"));
       if (call.path === `${PR}/acting`)
         return json(acting({ identityKey: "u-default", revision }), 200, revision);
       return json({}, 200, "rev-2");
@@ -387,7 +384,7 @@ describe("PR-scoped requests", () => {
     await ensureActing(ref);
     revision = "rev-2";
     await expect(api(`${PR}/session`)).rejects.toBeInstanceOf(DiscardedResponseError);
-    expect(net.calls.filter((c) => c.path === "/api/auth")).toHaveLength(1);
+    expect(net.calls.filter((c) => isHostsUrl(c.path))).toHaveLength(1);
     expect(getAccountRevision()).toBe("rev-2");
   });
 
@@ -470,14 +467,14 @@ describe("PR-scoped requests", () => {
       await setAccountRevision("rev-1");
       let answer = acting({ identityKey: "u-old", revision: "rev-1" });
       const net = server((call) => {
-        if (call.path === "/api/auth") return json({ revision: "rev-2" }, 200, "rev-2");
+        if (call.path === "/api/hosts/github.com") return json(hostsAnswerAs("rev-2"));
         if (call.path === `${PR}/acting`) return json(answer, 200, answer.revision);
         return refused("rev-2");
       });
       await ensureActing(ref);
       answer = acting({ identityKey: "u-new", revision: "rev-2" });
       await expect(send()).rejects.toBeInstanceOf(Error);
-      expect(net.calls.filter((c) => c.path === "/api/auth")).toHaveLength(1);
+      expect(net.calls.filter((c) => isHostsUrl(c.path))).toHaveLength(1);
       expect(getAccountRevision()).toBe("rev-2");
     });
 
@@ -491,7 +488,7 @@ describe("PR-scoped requests", () => {
       await ensureActing(ref);
       answer = acting({ identityKey: "u-home", revision: "rev-home" });
       await expect(api(`${PR}/session`)).rejects.toBeInstanceOf(DiscardedResponseError);
-      expect(net.calls.some((c) => c.path === "/api/auth")).toBe(false);
+      expect(net.calls.some((c) => isHostsUrl(c.path))).toBe(false);
     });
 
     it("a review write's op is marked refused", async () => {
@@ -533,7 +530,7 @@ describe("PR-scoped requests", () => {
     await api(`${PR}/session`);
     await expect(api(`${PR}/acting`)).resolves.toMatchObject({ revision: "rev-work" });
     expect(getAccountRevision()).toBe("rev-global");
-    expect(net.calls.some((c) => c.path === "/api/auth")).toBe(false);
+    expect(net.calls.some((c) => isHostsUrl(c.path))).toBe(false);
   });
 
   it("a PR response with no revision yet does not adopt globally either", async () => {
@@ -549,7 +546,7 @@ describe("PR-scoped requests", () => {
 
   it("a global response still adopts globally", async () => {
     const net = server(() => json({}, 200, "rev-global"));
-    await api("/api/connectivity");
+    await api("/api/usage");
     expect(getAccountRevision()).toBe("rev-global");
     expect(net.calls[0]!.headers["X-Purr-Identity"]).toBeUndefined();
     expect(net.actingReads()).toHaveLength(0);

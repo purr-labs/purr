@@ -5,7 +5,7 @@ import type { LocalChangeOfferPayload } from "@purr/api-types";
 
 import { TOUR_STEP_IDS } from "../lib/demoTour.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
-import { bootKey } from "../queries.ts";
+import { launchKey } from "../queries.ts";
 import { openPr } from "../actions.ts";
 import { sessionQuery, useSession } from "../queries/session.ts";
 import { queryClient } from "../queryClient.ts";
@@ -13,6 +13,7 @@ import { closeTab, useUi } from "../store.ts";
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
 import { useTourFollow } from "../tourChange.ts";
 import { DemoOfferBanner, DemoOfferFooter } from "./DemoOffer.tsx";
+import { launchAnswer } from "../test/hosts.ts";
 
 const TYPESCRIPT = { id: "typescript", language: "TypeScript" };
 const PYTHON = { id: "python", language: "Python" };
@@ -50,8 +51,8 @@ const TourFollow = (): null => {
   return null;
 };
 
-const seedBoot = (localChanges: LocalChangeOfferPayload[]): void => {
-  queryClient.setQueryData(bootKey(), { localChanges });
+const seedOffers = (localChanges: LocalChangeOfferPayload[]): void => {
+  queryClient.setQueryData(launchKey, launchAnswer({ localChanges }));
 };
 
 const renderOffer = (ui: React.ReactElement) =>
@@ -100,14 +101,14 @@ describe("DemoOffer", () => {
   });
 
   it("opens the change the server offers, by the ref the server gave", () => {
-    seedBoot([OFFER]);
+    seedOffers([OFFER]);
     renderOffer(<DemoOfferBanner />);
     fireEvent.click(screen.getByText("Try the demo"));
     expect(useUi.getState().pr?.locator).toBe("demo:local:sandbox#1");
   });
 
   it("with one demo on offer, offers no choice of language", () => {
-    seedBoot([OFFER]);
+    seedOffers([OFFER]);
     renderOffer(
       <>
         <DemoOfferBanner />
@@ -119,7 +120,7 @@ describe("DemoOffer", () => {
   });
 
   it("offers nothing when the server offers no change with a tour", () => {
-    seedBoot([{ ...OFFER, tour: false }]);
+    seedOffers([{ ...OFFER, tour: false }]);
     renderOffer(
       <>
         <DemoOfferBanner />
@@ -130,7 +131,7 @@ describe("DemoOffer", () => {
   });
 
   it("stays dismissed once dismissed", () => {
-    seedBoot([OFFER]);
+    seedOffers([OFFER]);
     renderOffer(<DemoOfferBanner />);
     fireEvent.click(screen.getByLabelText("Dismiss the demo offer"));
     expect(document.querySelector("[data-demo-offer]")).toBeNull();
@@ -138,7 +139,7 @@ describe("DemoOffer", () => {
   });
 
   it("an opened offer is followed, with its scenario, until its tab closes", () => {
-    seedBoot([OFFER]);
+    seedOffers([OFFER]);
     vi.stubGlobal(
       "fetch",
       vi.fn(() => new Promise(() => {})),
@@ -155,7 +156,7 @@ describe("DemoOffer", () => {
   });
 
   it("the sign-in screen's offer opens the change too", () => {
-    seedBoot([OFFER]);
+    seedOffers([OFFER]);
     renderOffer(<DemoOfferFooter />);
     fireEvent.click(screen.getByText("Try the demo"));
     expect(useUi.getState().pr?.locator).toBe("demo:local:sandbox#1");
@@ -163,7 +164,7 @@ describe("DemoOffer", () => {
 
   describe("a choice of languages", () => {
     it("one click opens the first demo the server offers, and the copy names every language", () => {
-      seedBoot([OFFER, PYTHON_OFFER]);
+      seedOffers([OFFER, PYTHON_OFFER]);
       renderOffer(<DemoOfferBanner />);
       expect(screen.getByText(/, in TypeScript or Python\./)).not.toBeNull();
       fireEvent.click(screen.getByText("Try the demo"));
@@ -174,7 +175,7 @@ describe("DemoOffer", () => {
     });
 
     it("the dashboard's caret opens from the keyboard, lists the languages in the server's order, and opens the one picked", async () => {
-      seedBoot([OFFER, PYTHON_OFFER]);
+      seedOffers([OFFER, PYTHON_OFFER]);
       renderOffer(<DemoOfferBanner />);
       const menu = await openLanguages("landing");
       const items = within(menu).getAllByRole("menuitem");
@@ -191,7 +192,7 @@ describe("DemoOffer", () => {
     });
 
     it("Escape closes the language menu without opening anything", async () => {
-      seedBoot([OFFER, PYTHON_OFFER]);
+      seedOffers([OFFER, PYTHON_OFFER]);
       renderOffer(<DemoOfferBanner />);
       await openLanguages("landing");
       fireEvent.keyDown(document.activeElement!, { key: "Escape" });
@@ -200,7 +201,7 @@ describe("DemoOffer", () => {
     });
 
     it("the sign-in screen offers the same choice", async () => {
-      seedBoot([OFFER, PYTHON_OFFER]);
+      seedOffers([OFFER, PYTHON_OFFER]);
       renderOffer(<DemoOfferFooter />);
       expect(screen.getByText(/, in TypeScript or Python\./)).not.toBeNull();
       const menu = await openLanguages("signin");
@@ -209,7 +210,7 @@ describe("DemoOffer", () => {
     });
 
     it("counts each language's tour on its own: the badge is the first demo's, the menu shows every one begun", async () => {
-      seedBoot([OFFER, PYTHON_OFFER]);
+      seedOffers([OFFER, PYTHON_OFFER]);
       useUi.setState({
         tourSteps: {
           python: {
@@ -239,7 +240,7 @@ describe("DemoOffer", () => {
     });
 
     it("stays offered while one demo is open, and hides once every one is", () => {
-      seedBoot([OFFER, PYTHON_OFFER]);
+      seedOffers([OFFER, PYTHON_OFFER]);
       renderOffer(<DemoOfferBanner />);
       act(() => {
         openPr(OFFER.ref);
@@ -255,10 +256,12 @@ describe("DemoOffer", () => {
 
   describe("an offer the server no longer serves", () => {
     it("is read again once as it opens, and the change offered now for its language opens in its place", async () => {
-      seedBoot([OFFER, PYTHON_OFFER]);
+      seedOffers([OFFER, PYTHON_OFFER]);
       const fetch = vi.fn((url: string, _init?: RequestInit) =>
-        url.endsWith("/api/boot")
-          ? Promise.resolve(reply(200, { localChanges: [MADE_BY_RESET, PYTHON_MADE_BY_RESET] }))
+        url.endsWith("/api/launch")
+          ? Promise.resolve(
+              reply(200, launchAnswer({ localChanges: [MADE_BY_RESET, PYTHON_MADE_BY_RESET] })),
+            )
           : url.includes(`${encodeURIComponent(PYTHON_OFFER.ref.locator)}/session`)
             ? Promise.resolve(reply(404, UNSERVED))
             : Promise.reject(new TypeError("not in this test")),
@@ -274,7 +277,7 @@ describe("DemoOffer", () => {
         expect(useUi.getState().pr?.locator).toBe(PYTHON_MADE_BY_RESET.ref.locator),
       );
       expect(tabLocators()).toEqual([PYTHON_MADE_BY_RESET.ref.locator]);
-      expect(fetch.mock.calls.filter(([url]) => url.endsWith("/api/boot"))).toHaveLength(1);
+      expect(fetch.mock.calls.filter(([url]) => url.endsWith("/api/launch"))).toHaveLength(1);
       // Followed on, in its language, until its own session answers.
       expect(useUi.getState().tourFollowed).toEqual([
         { locator: PYTHON_MADE_BY_RESET.ref.locator, scenario: "python" },
@@ -282,12 +285,12 @@ describe("DemoOffer", () => {
     });
 
     it("is closed with nothing opened when the landing data offers no change of its language", async () => {
-      seedBoot([OFFER, PYTHON_OFFER]);
+      seedOffers([OFFER, PYTHON_OFFER]);
       vi.stubGlobal(
         "fetch",
         vi.fn((url: string, _init?: RequestInit) =>
-          url.endsWith("/api/boot")
-            ? Promise.resolve(reply(200, { localChanges: [MADE_BY_RESET] }))
+          url.endsWith("/api/launch")
+            ? Promise.resolve(reply(200, launchAnswer({ localChanges: [MADE_BY_RESET] })))
             : url.includes(`${encodeURIComponent(PYTHON_OFFER.ref.locator)}/session`)
               ? Promise.resolve(reply(404, UNSERVED))
               : Promise.reject(new TypeError("not in this test")),
@@ -300,7 +303,9 @@ describe("DemoOffer", () => {
       await waitFor(() => expect(tabLocators()).toEqual([]));
       // The landing read has answered: still nothing of another language opened.
       await waitFor(() =>
-        expect(queryClient.getQueryData(bootKey())).toEqual({ localChanges: [MADE_BY_RESET] }),
+        expect(queryClient.getQueryData(launchKey)).toMatchObject({
+          localChanges: [MADE_BY_RESET],
+        }),
       );
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(tabLocators()).toEqual([]);
@@ -308,12 +313,13 @@ describe("DemoOffer", () => {
     });
 
     it("whose landing data answers after the user moved to another tab opens the current demo in the background", async () => {
-      seedBoot([OFFER]);
-      let answerBoot!: () => void;
+      seedOffers([OFFER]);
+      let answerLanding!: () => void;
       const fetch = vi.fn((url: string, _init?: RequestInit) =>
-        url.endsWith("/api/boot")
+        url.endsWith("/api/launch")
           ? new Promise((resolve) => {
-              answerBoot = () => resolve(reply(200, { localChanges: [MADE_BY_RESET] }));
+              answerLanding = () =>
+                resolve(reply(200, launchAnswer({ localChanges: [MADE_BY_RESET] })));
             })
           : url.includes(`${encodeURIComponent(OFFER.ref.locator)}/session`)
             ? Promise.resolve(reply(404, UNSERVED))
@@ -323,25 +329,25 @@ describe("DemoOffer", () => {
       renderOffer(<DemoOfferBanner />);
       fireEvent.click(screen.getByText("Try the demo"));
       await queryClient.fetchQuery(sessionQuery(OFFER.ref)).catch(() => {});
-      await waitFor(() => expect(answerBoot).toBeDefined());
+      await waitFor(() => expect(answerLanding).toBeDefined());
       // The user moves to a GitHub PR's tab while the landing data is read again.
       const other = { ...fixtureRef, locator: "github:octo/widgets#3", number: 3 };
       act(() => {
         useUi.setState((state) => ({ pr: other, tabs: [...state.tabs, other] }));
       });
       await act(async () => {
-        answerBoot();
+        answerLanding();
       });
       await waitFor(() => expect(tabLocators()).toContain(MADE_BY_RESET.ref.locator));
       expect(useUi.getState().pr?.locator).toBe(other.locator);
     });
 
     it("whose session settles as the user moves to another tab is still followed: closed, and the current demo opened in the background", async () => {
-      seedBoot([OFFER]);
+      seedOffers([OFFER]);
       let refuseSession!: () => void;
       const fetch = vi.fn((url: string, _init?: RequestInit) =>
-        url.endsWith("/api/boot")
-          ? Promise.resolve(reply(200, { localChanges: [MADE_BY_RESET] }))
+        url.endsWith("/api/launch")
+          ? Promise.resolve(reply(200, launchAnswer({ localChanges: [MADE_BY_RESET] })))
           : url.includes(`${encodeURIComponent(OFFER.ref.locator)}/session`)
             ? new Promise((resolve) => {
                 refuseSession = () => resolve(reply(404, UNSERVED));

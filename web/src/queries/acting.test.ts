@@ -6,14 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { prApiPath, type PrActingPayload, type PrRefPayload } from "@purr/api-types";
+import { api, apiBytes, post } from "../api.ts";
+import { onAccountRevisionChange } from "../lib/hostRevisions.ts";
 import {
-  api,
-  apiBytes,
-  onAccountRevisionChange,
-  post,
+  hostsAnswerAs,
+  isHostsUrl,
   resetAccountRevisionForTests,
   setAccountRevision,
-} from "../api.ts";
+} from "../test/hosts.ts";
 import { queryClient } from "../queryClient.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
 import { makeReview, makeSession, makeStatus, resetUi } from "../test/fixtures.tsx";
@@ -389,7 +389,9 @@ describe("the acting query", () => {
         vi.fn((input: RequestInfo | URL) => {
           const path = urlOf(input);
           reads.push(path);
-          if (path === "/api/auth") return Promise.resolve(json({ revision: "rev-2" }, "rev-2"));
+          if (isHostsUrl(path)) return Promise.resolve(json(hostsAnswerAs("rev-2")));
+          if (path === "/api/prs/resolve")
+            return Promise.resolve(json({ ref: { ...testPr, needsAccount: true } }));
           if (path === `${PR}/acting`)
             return reread ? reread.promise : Promise.resolve(json(acting({ revision: "rev-1" })));
           return Promise.resolve(json({}, "rev-2"));
@@ -398,7 +400,7 @@ describe("the acting query", () => {
       await ensureActing(testPr);
       reread = Promise.withResolvers<Response>();
       await expect(api(`${PR}/session`)).rejects.toThrow();
-      await vi.waitFor(() => expect(reads).toContain("/api/auth"));
+      await vi.waitFor(() => expect(reads).toContain("/api/hosts/github.com"));
       reread.resolve(json(acting({ revision: "rev-2" }), "rev-2"));
       await vi.waitFor(() =>
         expect(queryClient.getQueryData<{ revision: string }>(actingKey(testPr))?.revision).toBe(

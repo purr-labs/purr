@@ -37,7 +37,6 @@ import {
 } from "../queries/highlightSnippets.ts";
 import { diffKey, marksKey } from "../queries.ts";
 import { actingKey, adoptActing, installPrScope } from "../queries/acting.ts";
-import { authKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { openSplitPanel, setOccurrence, setView, useUi } from "../store.ts";
 import { useTheme } from "../theme.ts";
@@ -62,6 +61,7 @@ import {
 import { DiffPane, openComposer } from "./DiffPane.tsx";
 import { FindBar } from "./FindBar.tsx";
 import { createTableScrollStore } from "./MarkdownDiffView.tsx";
+import { seedAuth } from "../test/hosts.ts";
 
 const MD_PATH = "docs/deploying.md";
 const SNAPSHOT = "unbound";
@@ -2090,9 +2090,8 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       [undefined, null],
     ] as const) {
       queryClient.clear();
+      if (origin !== undefined) seedAuth(makeAuth({ webOrigin: origin }));
       seedMdBlobs(mdText, mdText);
-      if (origin !== undefined)
-        queryClient.setQueryData(authKey(), makeAuth({ webOrigin: origin }));
       const { container, unmount } = renderMdPane({ file, session: noUrl });
       const links = [...container.querySelectorAll<HTMLAnchorElement>("a")].filter(
         (a) => a.textContent === "Setup Guide",

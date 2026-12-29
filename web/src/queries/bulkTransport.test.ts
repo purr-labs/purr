@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { onlineManager } from "@tanstack/react-query";
 import { MAX_DIFF_BULK_PATHS } from "@purr/api-types";
-import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
 import { queryClient } from "../queryClient.ts";
 import { fixtureRef, makeSession } from "../test/fixtures.tsx";
 import { diffBulkQuery, diffQuery, prefetchDiffs } from "./diff.ts";

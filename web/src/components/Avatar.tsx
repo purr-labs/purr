@@ -27,7 +27,10 @@ import { css, cx } from "styled-system/css";
 
 import { formatGitHubAuthor, isBotLogin, isValidLogin, webUrl } from "@purr/github-refs";
 import { ReadScopeContext, ReadScopeProvider, useReadScope } from "../lib/readScope.tsx";
-import { useCachedAuth, WebOriginContext } from "../queries/auth.ts";
+import { originOn } from "../lib/accounts.ts";
+import { namedHostOf } from "../lib/prRef.ts";
+import { WebOriginContext } from "../queries/auth.ts";
+import { useAccounts } from "../queries/hosts.ts";
 import {
   PeopleRefusedContext,
   peopleRefusedIn,
@@ -129,11 +132,11 @@ const StandalonePeopleAvatar = (props: AvatarProps): ReactNode => (
   </ReadScopeProvider>
 );
 
-/** Outside the app root's provider: a cache-only read of the auth answer, never a fetch. */
+/** Outside the app root's provider: a cache-only read of the accounts, never a fetch. */
 const StandaloneAvatar = (view: ViewProps): ReactNode => (
   <AvatarImage
     {...view}
-    src={hostAvatarUrl(useCachedAuth()?.webOrigin ?? undefined, view.login, view.size)}
+    src={hostAvatarUrl(originOn(useAccounts(), namedHostOf(useReadScope())), view.login, view.size)}
   />
 );
 

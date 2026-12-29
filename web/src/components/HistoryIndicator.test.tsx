@@ -6,7 +6,7 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor, type RenderResult } from "@testing-library/react";
-import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
+import { GLOBAL_READ_SCOPE, hostReadScope } from "../lib/prRef.ts";
 import type {
   BlamePayload,
   ClonePayload,
@@ -27,6 +27,13 @@ import {
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { makeSession, resetUi, testRef } from "../test/fixtures.tsx";
+import {
+  loadingHost,
+  OTHER_HOST,
+  resetAccountRevisionForTests,
+  seedHosts,
+  TEST_HOST,
+} from "../test/hosts.ts";
 import { HistoryIndicator } from "./HistoryIndicator.tsx";
 
 const ref = testRef(7);
@@ -85,7 +92,7 @@ interface Harness {
 const mount = (clone: SessionClonePayload, cloneRoute?: ClonePayload): Harness => {
   const client = queryClient;
   client.setQueryData(sessionKey(ref), makeSession({ repo: "octo/purr", clone }));
-  if (cloneRoute) client.setQueryData(cloneKey("octo/purr"), cloneRoute);
+  if (cloneRoute) client.setQueryData(cloneKey(hostReadScope(ref.host), "octo/purr"), cloneRoute);
   // Answers the clone route from the LIVE cache: several tests drive the state
   // machine by writing the cache directly, and an invalidation-driven refetch
   // must not clobber what they just set.
@@ -94,8 +101,10 @@ const mount = (clone: SessionClonePayload, cloneRoute?: ClonePayload): Harness =
       ok: true,
       json: () =>
         Promise.resolve(
-          url.includes("/api/storage/clone")
-            ? (client.getQueryData(cloneKey("octo/purr")) ?? cloneRoute ?? clonePayload())
+          url.includes("/repos/octo/purr/clone")
+            ? (client.getQueryData(cloneKey(hostReadScope(ref.host), "octo/purr")) ??
+                cloneRoute ??
+                clonePayload())
             : {},
         ),
     }),
@@ -112,6 +121,7 @@ const mount = (clone: SessionClonePayload, cloneRoute?: ClonePayload): Harness =
 describe("HistoryIndicator", () => {
   beforeEach(() => {
     queryClient.clear();
+    resetAccountRevisionForTests();
     resetUi({ pr: ref, booted: true });
   });
   afterEach(() => {
@@ -231,7 +241,9 @@ describe("HistoryIndicator", () => {
     const button = screen.getByRole("button", { name: "Download the full history" });
     button.click();
     await waitFor(() =>
-      expect(postsTo(fetchSpy, "/api/storage/clone/octo/purr/deepen").length).toBe(1),
+      expect(postsTo(fetchSpy, "/api/hosts/github.com/repos/octo/purr/clone/deepen").length).toBe(
+        1,
+      ),
     );
   });
 
@@ -251,11 +263,13 @@ describe("HistoryIndicator", () => {
     );
     const cloneReads = (): number =>
       fetchSpy.mock.calls.filter(
-        ([url, init]) => url.includes("/api/storage/clone") && init?.method === undefined,
+        ([url, init]) => url.includes("/repos/octo/purr/clone") && init?.method === undefined,
       ).length;
     await waitFor(() => expect(screen.getByText("history")).toBeTruthy());
     await waitFor(() =>
-      expect(client.getQueryState(cloneKey("octo/purr"))?.fetchStatus).toBe("idle"),
+      expect(
+        client.getQueryState(cloneKey(hostReadScope(ref.host), "octo/purr"))?.fetchStatus,
+      ).toBe("idle"),
     );
     const before = cloneReads();
 
@@ -277,7 +291,7 @@ describe("HistoryIndicator", () => {
 
     // The server started one; the next session payload is what tells this client.
     client.setQueryData(
-      cloneKey("octo/purr"),
+      cloneKey(hostReadScope(ref.host), "octo/purr"),
       clonePayload({ state: "deepening", progress: progress() }),
     );
     client.setQueryData(sessionKey(ref), () =>
@@ -316,7 +330,9 @@ describe("HistoryIndicator", () => {
     button.click();
     await waitFor(() =>
       expect(
-        fetchSpy.mock.calls.some(([url]) => url === "/api/storage/clone/octo/purr/deepen"),
+        fetchSpy.mock.calls.some(
+          ([url]) => url === "/api/hosts/github.com/repos/octo/purr/clone/deepen",
+        ),
       ).toBe(true),
     );
   });
@@ -378,7 +394,10 @@ describe("HistoryIndicator", () => {
     });
     expect(client.getQueryState(blameDef.queryKey)?.isInvalidated).toBe(false);
 
-    client.setQueryData(cloneKey("octo/purr"), clonePayload({ state: "full" }));
+    client.setQueryData(
+      cloneKey(hostReadScope(ref.host), "octo/purr"),
+      clonePayload({ state: "full" }),
+    );
     await waitFor(() => {
       expect(client.getQueryState(blameDef.queryKey)?.isInvalidated).toBe(true);
       expect(client.getQueryState(historyDef.queryKey)?.isInvalidated).toBe(true);
@@ -386,6 +405,36 @@ describe("HistoryIndicator", () => {
       expect(client.getQueryState(repoBlame.queryKey)?.isInvalidated).toBe(true);
       expect(client.getQueryState(lookalike.queryKey)?.isInvalidated).toBe(false);
     });
+  });
+
+  it("invalidates the repo's own reads on its server, not another's nor those of another repo", async () => {
+    seedHosts(loadingHost(TEST_HOST), loadingHost(OTHER_HOST));
+    resetUi({ pr: { ...ref, host: OTHER_HOST }, booted: true });
+    const { client } = mount(
+      { managed: true, history: "shallow" },
+      clonePayload({ state: "deepening", progress: progress() }),
+    );
+    const [here, elsewhere, another] = [
+      [OTHER_HOST, ref.repoPath] as const,
+      [TEST_HOST, ref.repoPath] as const,
+      [OTHER_HOST, "octo/another"] as const,
+    ].map(([host, repoPath]) => {
+      const { queryKey, meta } = repoFileBlameQuery(
+        hostReadScope(host),
+        repoPath,
+        "h.txt",
+        "head-sha",
+      );
+      client.getQueryCache().build(client, { queryKey, meta }).setData({});
+      return () => client.getQueryState(queryKey)?.isInvalidated;
+    });
+    client.setQueryData(
+      cloneKey(hostReadScope(ref.host), "octo/purr"),
+      clonePayload({ state: "full" }),
+    );
+    await waitFor(() => expect(here?.()).toBe(true));
+    expect(elsewhere?.()).toBe(false);
+    expect(another?.()).toBe(false);
   });
 
   it("offers the download with its size when purr stopped short of one this big", async () => {
@@ -406,7 +455,9 @@ describe("HistoryIndicator", () => {
     expect(button.getAttribute("aria-label")).toContain("1.2 GB");
     button.click();
     await waitFor(() =>
-      expect(postsTo(fetchSpy, "/api/storage/clone/octo/purr/deepen").length).toBe(1),
+      expect(postsTo(fetchSpy, "/api/hosts/github.com/repos/octo/purr/clone/deepen").length).toBe(
+        1,
+      ),
     );
   });
 
@@ -425,7 +476,9 @@ describe("HistoryIndicator", () => {
     expect(screen.getByText("…")).toBeTruthy();
     screen.getByRole("button", { name: "Stop downloading the full history" }).click();
     await waitFor(() =>
-      expect(postsTo(fetchSpy, "/api/storage/clone/octo/purr/cancel").length).toBe(1),
+      expect(postsTo(fetchSpy, "/api/hosts/github.com/repos/octo/purr/clone/cancel").length).toBe(
+        1,
+      ),
     );
   });
 

@@ -1,6 +1,14 @@
-import { getAccountRevision, revisionOfPr } from "../api.ts";
+import { hostOfPr, revisionOfPr } from "../api.ts";
+import {
+  defaultRevisionOf,
+  getAccountRevision,
+  hostsFingerprint,
+  severalHosts,
+  soleHost,
+} from "../lib/hostRevisions.ts";
 // Key accessors and matchers for TanStack Query keys.
-// Hierarchical shapes: ["pr", prKey, area, ...], ["repo", repoKeyOf(repoPath), area, ...], ["global", area, ...]
+// Hierarchical shapes: ["pr", prKey, area, ...], ["repo", host, repoKeyOf(repoPath), area, ...], ["global", area, ...],
+// ["host", host, its default account's revision, area, ...] and ["hosts", fingerprint, area, ...]
 
 import type {
   ArtifactSearchBody,
@@ -21,7 +29,7 @@ import type {
 import { querySpecKey, type SearchQuerySpec } from "@purr/search-query";
 import { formatScope, HEAD_SCOPE, parseScope } from "../lib/scope.ts";
 import type { DraftRevs } from "../lib/drafts.ts";
-import type { ReadScope } from "../lib/prRef.ts";
+import { globalReadHost, type GlobalReadScope, type ReadScope } from "../lib/prRef.ts";
 import type { BlobRef } from "../lib/threadPlacement.ts";
 
 export interface LineBeforeAsk {
@@ -124,7 +132,7 @@ export type KeyArea =
   | "range"
   | "activity"
   | "identity"
-  | "connectivity"
+  | "hosts"
   | "diff"
   | "moves"
   | "move-compare"
@@ -149,8 +157,7 @@ export type KeyArea =
   | "rabbit-hole"
   | "mentionable"
   | "user-profile"
-  | "boot"
-  | "auth"
+  | "launch"
   | "recent-prs"
   | "pr-search"
   | "browse"
@@ -189,7 +196,7 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   activity: "activity",
   identity: "identity",
   "pr-identity": "identity",
-  connectivity: "connectivity",
+  hosts: "hosts",
   diff: "diff",
   moves: "moves",
   "move-compare": "move-compare",
@@ -217,8 +224,7 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   "rabbit-hole": "rabbit-hole",
   mentionable: "mentionable",
   "user-profile": "user-profile",
-  boot: "boot",
-  auth: "auth",
+  launch: "launch",
   "recent-prs": "recent-prs",
   "pr-search": "pr-search",
   browse: "browse",
@@ -270,8 +276,8 @@ export const keyArea = (queryKey: readonly unknown[]): KeyArea | null => {
   }
 
   if (first === "repo") {
-    if (queryKey.length < 3) return null;
-    const subArea = queryKey[2];
+    if (queryKey.length < 4) return null;
+    const subArea = queryKey[3];
     if (typeof subArea === "string") return TAG_TO_AREA[subArea] ?? null;
     return null;
   }
@@ -281,6 +287,11 @@ export const keyArea = (queryKey: readonly unknown[]): KeyArea | null => {
     const tag = queryKey[1];
     if (typeof tag !== "string") return null;
     return TAG_TO_AREA[tag] ?? null;
+  }
+
+  if (first === "host" || first === "hosts") {
+    const tag = queryKey[first === "host" ? 3 : 2];
+    return typeof tag === "string" ? (TAG_TO_AREA[tag] ?? null) : null;
   }
 
   return null;
@@ -529,6 +540,12 @@ export const decodeKeyIdentity = (queryKey: readonly unknown[]): DecodedKeyIdent
 export const prKey = (ref: PrLocated | string): string =>
   typeof ref === "string" ? ref : ref.locator;
 
+/** The server a `["host", host, …]` or `["repo", host, …]` key names, or null. */
+export const hostOfKey = (queryKey: readonly unknown[]): string | null =>
+  (queryKey[0] === "host" || queryKey[0] === "repo") && typeof queryKey[1] === "string"
+    ? queryKey[1]
+    : null;
+
 export const canonicalScope = (raw: string | null | undefined): string => {
   const parsed = parseScope(raw);
   return parsed ? formatScope(parsed) : raw || HEAD_SCOPE;
@@ -543,13 +560,27 @@ export const prOfKey = (key: readonly unknown[]): string | null =>
   key[0] === "pr" && typeof key[1] === "string" && key[1] !== "none" ? key[1] : null;
 
 /**
+ * Who an answer about PRs of every server is read as: the only server's default account, or with
+ * several every account there is (`hostsFingerprint`).
+ */
+export const everyRevision = (): string | null =>
+  severalHosts() ? hostsFingerprint() : (soleHost()?.revision ?? null);
+
+/**
  * The revision a key's account segment names: the PR's own for a PR-scoped
- * key (its tab may act as another identity than the active one), the global
- * revision otherwise. With one identity the two are the same string.
+ * key (its tab may act as another identity than the active one), the
+ * server's default account's for one server's key, `everyRevision` for the
+ * tabs' identities, the only server's otherwise. With one identity they are
+ * the same string.
  */
 export const revisionOfKey = (key: readonly unknown[]): string | null => {
   const pr = prOfKey(key);
-  return pr === null ? getAccountRevision() : revisionOfPr(pr);
+  if (pr !== null) return revisionOfPr(pr);
+  // Nothing is read under the key of no PR, which is built with several servers too.
+  if (key[0] === "pr") return soleHost()?.revision ?? null;
+  if (keyArea(key) === "identity") return everyRevision();
+  const host = hostOfKey(key);
+  return host === null ? getAccountRevision() : defaultRevisionOf(host);
 };
 
 /**
@@ -563,15 +594,27 @@ type KnownRevision = string | null | undefined;
 const accountKey = <T extends readonly unknown[]>(key: T, revision?: KnownRevision) =>
   [...key, accountSegment(revision === undefined ? revisionOfKey(key) : revision)] as const;
 export const accountOfKey = (key: readonly unknown[]): string | null | undefined => {
+  if (key[0] === "host") return typeof key[2] === "string" ? key[2] : null;
   const marker = key.at(-1);
   if (marker === "account") return null;
   if (typeof marker === "string" && marker.startsWith("account:")) return marker.slice(8);
   return undefined;
 };
 
+/** One server's answers, as its default account reads them. */
+export const hostKey = <T extends readonly unknown[]>(host: string, ...area: T) =>
+  ["host", host, defaultRevisionOf(host), ...area] as const;
+
+/**
+ * Answers over every server. The fingerprint only finds them: their rows are checked by the
+ * accounts they were read as (`currentParts`).
+ */
+export const hostsKey = <T extends readonly unknown[]>(...area: T) =>
+  ["hosts", hostsFingerprint(), ...area] as const;
+
 // Hierarchical key accessors returning Contract 1 shapes:
 // PR-scoped: ["pr", prKey, area, ...]
-// Repo-scoped: ["repo", repoKeyOf(repoPath), area, ...]
+// Repo-scoped: ["repo", host, repoKeyOf(repoPath), area, ...]
 
 /**
  * A repo path as repo-scoped keys hold it: case-folded, because hosts compare repo names without
@@ -580,15 +623,19 @@ export const accountOfKey = (key: readonly unknown[]): string | null | undefined
  */
 export const repoKeyOf = (repoPath: string): string => repoPath.toLowerCase();
 
+/** What every global read of `host`'s `repoPath` is keyed under. */
+export const repoKeyPrefix = (host: string, repoPath: string) =>
+  ["repo", host, repoKeyOf(repoPath)] as const;
+
 /**
  * Prefix for a repo-read query key: PR-scoped reads sit under `["pr", locator, "repo", repoKey]`,
  * so replies cached under one change are never served for another; explicit global reads sit under
- * `["repo", repoKey]`.
+ * `["repo", host, repoKey]`, since two servers may each have a repo of that name.
  */
 const scopedRepoPrefix = (scope: ReadScope, repoPath: string) =>
   scope.kind === "pr"
     ? (["pr", prKey(scope.pr), "repo", repoKeyOf(repoPath)] as const)
-    : (["repo", repoKeyOf(repoPath)] as const);
+    : repoKeyPrefix(globalReadHost(scope), repoPath);
 // Global: ["global", area, ...]
 
 export const prPrefix = (ref: PrLocated | string) =>
@@ -872,8 +919,8 @@ export const identityQueryKey = (by: "prs" | "refs", requested: string) =>
   accountKey(["global", "identity", by, requested] as const);
 export const identityPrefix = ["global", "identity"] as const;
 
-export const connectivityKey = ["global", "connectivity"] as const;
-export const connectivityPrefix = ["global", "connectivity"] as const;
+/** Every server and its accounts, as `lib/hostRevisions.ts` holds them. */
+export const heldHostsKey = ["global", "hosts"] as const;
 
 export const movesKey = (
   ref: PrLocated | string,
@@ -1168,8 +1215,9 @@ export const blobLinesPrefix = (ref: PrLocated | string, snapshotId?: string) =>
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "lines", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "lines"] as const);
 
-export const cloneKey = (repo: string) => ["global", "clone", repo] as const;
-export const clonePrefix = ["global", "clone"] as const;
+/** The clone of `repoPath` on the server `scope` reads: two may each have a repo of that name. */
+export const cloneKey = (scope: GlobalReadScope, repoPath: string) =>
+  [...repoKeyPrefix(globalReadHost(scope), repoPath), "clone"] as const;
 
 export const lineHistoryStepKey = (
   pr: PrLocated | string,
@@ -1659,8 +1707,7 @@ export const mentionablePrefix = (ref: PrLocated | string) =>
 export const userProfileKey = (scope: ReadScope, login: string, revision?: KnownRevision) =>
   scope.kind === "pr"
     ? accountKey(["pr", prKey(scope.pr), "user-profile", login.toLowerCase()] as const, revision)
-    : accountKey(["global", "user-profile", login.toLowerCase()] as const, revision);
-export const userProfilePrefix = ["global", "user-profile"] as const;
+    : hostKey(globalReadHost(scope), "user-profile", login.toLowerCase());
 
 /** The dispositions of images on a surface that reads for no change (`globalAssetUrlsQuery`). */
 export const globalAssetUrlsKey = (urls: readonly string[]) =>
@@ -1689,13 +1736,9 @@ export type Resolution = "locator" | "pasted";
  */
 export const resolvePrKey = (as: Resolution, text: string) =>
   ["global", "resolve-pr", as, text] as const;
-export const bootKey = () => accountKey(["global", "boot"] as const);
-/** Every account's landing data (`bootKey`). */
-export const bootPrefix = ["global", "boot"] as const;
+export const launchKey = ["global", "launch"] as const;
 
-export const authKey = () => accountKey(["global", "auth"] as const);
-
-export const ghAccountsKey = () => accountKey(["global", "gh-accounts"] as const);
+export const ghAccountsKey = (host: string) => hostKey(host, "gh-accounts");
 
 export const recentPrsKey = () => accountKey(["global", "recent-prs"] as const);
 
@@ -1773,22 +1816,30 @@ export const aiReplyKey = (ref: PrLocated, incarnation: string | null, id: strin
 export const storageKey = ["global", "storage"] as const;
 /** Per account: the prospective payload carries the signed-in username. */
 export const usageKey = () => accountKey(["global", "usage"] as const);
+/** Every account's usage answer (`usageKey`). */
+export const usagePrefix = ["global", "usage"] as const;
 export const storagePrefix = ["global", "storage"] as const;
 
 export const highlightKey = (pr: PrLocated | string, blob: string, rev: string, path: string) =>
   ["global", "highlight", typeof pr === "string" ? pr : prKey(pr), blob, rev, path] as const;
 export const highlightPrefix = ["global", "highlight"] as const;
+/** One request over many sides, which is under the default account of the change's own server. */
 export const highlightBulkKey = (
   pr: PrLocated | string,
   sides: readonly { rev: string; path: string }[],
-) =>
-  accountKey([
-    "global",
-    "highlight",
-    typeof pr === "string" ? pr : prKey(pr),
-    "bulk",
-    sides.map((side) => `${side.rev}:${side.path}`),
-  ] as const);
+) => {
+  const host = hostOfPr(prKey(pr));
+  return accountKey(
+    [
+      "global",
+      "highlight",
+      prKey(pr),
+      "bulk",
+      sides.map((side) => `${side.rev}:${side.path}`),
+    ] as const,
+    host === null ? null : defaultRevisionOf(host),
+  );
+};
 export const repoHighlightKey = (
   scope: ReadScope,
   repoPath: string,
@@ -1922,7 +1973,7 @@ export const mentionableDisabledKey = (query?: string) =>
   query !== undefined
     ? (["pr", "none", "mentionable", query] as const)
     : (["pr", "none", "mentionable"] as const);
-export const lineBeforeDisabledKey = () => ["repo", "none", "lineBefore"] as const;
+export const lineBeforeDisabledKey = () => ["pr", "none", "lineBefore"] as const;
 export const nextCommitDisabledKey = () => ["pr", "none", "nextCommit"] as const;
 export const commentAnchorDisabledKey = () => ["pr", "none", "comment-anchor"] as const;
 export const highlightDisabledKey = () => ["global", "highlight", "none"] as const;

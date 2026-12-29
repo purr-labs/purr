@@ -80,12 +80,13 @@ import { useModalDismiss } from "../lib/useModalDismiss.ts";
 import {
   prSearchPrefix,
   recentPrsKey,
-  useAuth,
-  useBoot,
+  useStartedInRepo,
   usePrSearch,
   useRecentPrs,
   useSession,
 } from "../queries.ts";
+import { originsOf } from "../lib/accounts.ts";
+import { useAccounts, useSignedOutHost } from "../queries/hosts.ts";
 import {
   addTabsToGroup,
   buildShortcutGateSnapshot,
@@ -621,7 +622,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const [openError, setOpenError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const tabGroups = useUi((state) => state.tabGroups);
-  // null means "not chosen yet" — the scope stays DERIVED from boot/recents
+  // null means "not chosen yet" — the scope stays DERIVED from the launch/recents
   // until the user says otherwise, so late-arriving data still lands.
   //
   // `inline` shares its chip LIVE with the PR dashboard (`PrBrowser.tsx`) —
@@ -640,16 +641,16 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const listId = useId();
 
   const recents = useRecentPrs();
-  const auth = useAuth();
+  const accounts = useAccounts();
+  const signedOut = useSignedOutHost() !== null;
   const session = useSession();
   // A tab still opening by its locator alone has no repo or number to find or scope by.
   const openTabs = useUi((state) => state.tabs);
   const tabs = useMemo(() => openTabs.filter(hasDetails), [openTabs]);
   const currentPr = useUi(selectDescribedPr);
-  // The boot payload carries gh's resolved base repo (staleTime Infinity —
-  // one cheap fetch, shared with the route's own boot query), which is both
+  // The repo of the directory purr was started in, once it is known, is both
   // the default scope and what a typed bare `#42` falls back to.
-  const currentRepo = useBoot(true).data?.currentRepo ?? null;
+  const currentRepo = useStartedInRepo();
 
   const remembered = useMemo(() => loadRememberedScope(variant), [variant]);
   const scope =
@@ -658,7 +659,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       // "The current one": the repo of the PR this dialog opened over.
       currentPr: variant === "dialog" ? currentPr : null,
       remembered,
-      bootRepo: currentRepo,
+      startedInRepo: currentRepo,
       // "The last active one": recents are server-side MRU.
       recent: recents.data?.prs?.[0] ?? null,
     });
@@ -706,17 +707,14 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // never reaches GitHub's search; typed text (a typed PR reference too) searches as before. A bare `#42` resolves against the CHIP's repo when there is one
   // (the chip is the more specific statement of intent), falling back to gh's resolved base
   // repo; a full `owner/repo#N` or URL ignores the chip — it is explicit. A pasted URL opens
-  // here only when it is on the host's web origin (the auth answer observed above).
+  // here only when it is on a server's web origin.
   const bareNumberRepo = scopeRepo(scope) ?? currentRepo;
-  const webOrigin = auth.data?.webOrigin;
+  const origins = useMemo(() => originsOf(accounts), [accounts]);
   const classify = (text: string): FinderInput =>
-    classifyFinderInput(text, { origin: webOrigin, repo: bareNumberRepo });
+    classifyFinderInput(text, { origins, repo: bareNumberRepo });
   const classified = useMemo(
-    () =>
-      isCommandMode
-        ? null
-        : classifyFinderInput(query, { origin: webOrigin, repo: bareNumberRepo }),
-    [isCommandMode, query, webOrigin, bareNumberRepo],
+    () => (isCommandMode ? null : classifyFinderInput(query, { origins, repo: bareNumberRepo })),
+    [isCommandMode, query, origins, bareNumberRepo],
   );
   const debouncedQuery = useDebouncedValue(isCommandMode ? "" : trimmedQuery, SEARCH_DEBOUNCE_MS);
   // The debounced value is classified again: what is sent is what was typed AND is search text.
@@ -758,6 +756,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // A PR reference renders an immediate top row — no search round-trip; the same parse the
   // server's own Enter path uses. A link on another host renders "Open in browser" instead.
   const pasted = classified?.kind === "pr" ? classified.text : null;
+  const pastedLabel = classified?.kind === "pr" ? (classified.label ?? classified.text) : null;
   // The pasted PR as the server reads it: its locator dedupes the row below against the list.
   const pastedResolution = useResolvedPr("pasted", pasted);
   const pastedLocator = pastedResolution.data?.ref?.locator ?? null;
@@ -774,11 +773,11 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     if (!pasted) return null;
     return {
       key: `open-ref:${pasted}`,
-      label: `Open ${pasted}`,
+      label: `Open ${pastedLabel}`,
       run: () => openFreeText(pasted),
       kind: "ref",
     };
-  }, [pasted, externalUrl]);
+  }, [pasted, pastedLabel, externalUrl]);
 
   // Clearing the input drops the remote tier INSTANTLY, without waiting out the
   // debounce: `keepPreviousData` would otherwise keep the last query's hits (and
@@ -840,7 +839,6 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     };
   }, [isCommandMode, scope, query, candidates.merged]);
 
-  const signedOut = auth.data?.state === "signed-out";
   const prReady = Boolean(currentPr && session.data !== undefined);
   const gate = useUi(
     useShallow((ui) =>

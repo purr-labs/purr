@@ -11,13 +11,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { BrowsePayload, BrowsePrRow } from "@purr/api-types";
 import { ChromeClient } from "../../../.smoke/cdp.mjs";
-import { bootKey, recentPrsKey } from "../queries.ts";
-import { authKey } from "../queries/keys.ts";
+import { launchKey, recentPrsKey } from "../queries.ts";
+
 import { makeAuth, resetUi } from "../test/fixtures.tsx";
 import { generatePandaCss } from "../test/pandaCss.ts";
 import { useUi } from "../store.ts";
 import { PrBrowser } from "./PrBrowser.tsx";
 import { OpenTabRevisionsProvider } from "./PrRevisionProvider.tsx";
+import { seedAuth, launchAnswer } from "../test/hosts.ts";
 
 const stylesDir = join(dirname(__filename), "..", "styles");
 const sheet = (name: string, layer: string): string =>
@@ -172,8 +173,6 @@ const renderBrowser = async (as?: string[]): Promise<void> => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
-  client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
-  client.setQueryData(recentPrsKey(), { prs: [] });
   if (as) {
     const identities = as.map((identityKey) => ({
       identityKey,
@@ -182,8 +181,10 @@ const renderBrowser = async (as?: string[]): Promise<void> => {
       status: "available" as const,
       confirmed: true,
     }));
-    client.setQueryData(authKey(), makeAuth({ identities }));
+    seedAuth(makeAuth({ identities }));
   }
+  client.setQueryData(launchKey, launchAnswer());
+  client.setQueryData(recentPrsKey(), { prs: [] });
   render(
     <QueryClientProvider client={client}>
       <OpenTabRevisionsProvider>

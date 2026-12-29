@@ -306,7 +306,7 @@ describe("the view-moved reaction", () => {
     const after = debugViewReaction(key);
     expect(after.lastSeenCount).toBe(0);
     expect(after.hasTombstone).toBe(true);
-    expect(after.tombstoneEpoch).toBe(getClientEpoch());
+    expect(after.tombstoneEpoch).toBe(getClientEpoch(key));
 
     client.setQueryData(
       rangeViewKey(fixtureRef, "unbound", RANGE, "shown"),

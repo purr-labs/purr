@@ -23,14 +23,15 @@ import {
   testRef,
 } from "../test/fixtures.tsx";
 import { AiReadyContext } from "../queries/ai.ts";
-import { artifactsKey, authKey } from "../queries/keys.ts";
+import { artifactsKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
-import { bootKey, recentPrsKey, reviewKey, sessionKey } from "../queries.ts";
+import { launchKey, recentPrsKey, reviewKey, sessionKey } from "../queries.ts";
 import { loadUiState, readGlobal, readPr, resetUiState } from "../lib/uiState.ts";
 import { openPr } from "../actions.ts";
 import { setInspectorTab, useUi } from "../store.ts";
 import { Inspector } from "./Inspector.tsx";
 import { App } from "../App.tsx";
+import { seedAuth, launchAnswer, opens } from "../test/hosts.ts";
 
 describe("Inspector", () => {
   beforeEach(() => {
@@ -170,12 +171,10 @@ const renderAppInstance = (review: ReviewPayload = emptyReview) => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(bootKey(), {
-    currentRepo: null,
-    viewer: null,
-    historyPolicy: "eager" as const,
-    initialPr: fixtureRef,
-  });
+  client.setQueryData(
+    launchKey,
+    launchAnswer({ historyPolicy: "eager" as const, launch: opens(fixtureRef) }),
+  );
   client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
@@ -503,7 +502,7 @@ describe("Inspector Artifacts tab", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(authKey(), makeAuth());
+    seedAuth(makeAuth());
     seedSession(client, prB, makeSession());
     client.setQueryData(artifactsKey(prB, "head"), list);
     renderWithData(<Inspector width={320} />, { client, artifacts: { byScope: { head: list } } });

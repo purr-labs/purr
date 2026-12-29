@@ -78,6 +78,7 @@ const resolver = (currentRepo: string | null = "octo/smoke", changes = dispatch)
 
 const located = (owner: string, repo: string, number: number) => ({
   ref: {
+    host: GHE,
     locator: `github:${GHE}:${owner}/${repo}#${number}`,
     repoPath: `${owner}/${repo}`,
     repoName: repo,

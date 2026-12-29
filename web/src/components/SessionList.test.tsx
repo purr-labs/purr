@@ -6,12 +6,13 @@ import { queryClient } from "../queryClient.ts";
 import type { PrRefPayload } from "@purr/api-types";
 
 import { makeAuth, makeSession, resetUi } from "../test/fixtures.tsx";
-import { activityKey, authKey, sessionKey } from "../queries.ts";
+import { activityKey, sessionKey } from "../queries.ts";
 import { actingKey, adoptActing } from "../queries/acting.ts";
 import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
 import { useUi } from "../store.ts";
 import { SessionList } from "./SessionList.tsx";
 import { SessionsMenu } from "./SessionsMenu.tsx";
+import { seedAuth } from "../test/hosts.ts";
 
 // SessionList observes group status through the rendering QueryClient.
 const render = (ui: ReactElement) =>
@@ -768,9 +769,9 @@ describe("SessionList", () => {
           L42: { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
         },
       });
+      seedAuth(makeAuth({ you: ["octocat", "hubot"] }));
       // The strip's login is octocat's; hubot is another of your identities.
       queryClient.setQueryData(sessionKey(prA), makeSession({ viewerLogin: "octocat" }));
-      queryClient.setQueryData(authKey(), makeAuth({ you: ["octocat", "hubot"] }));
       queryClient.setQueryData(activityKey([prA, prB]), {
         L42: {
           updatedAt: "2026-09-01T00:00:00Z",
@@ -823,7 +824,7 @@ describe("SessionList", () => {
         },
         tabActing: { L42: "u-hub" },
       });
-      queryClient.setQueryData(authKey(), makeAuth({ you: ["octocat", "hubot"], identities }));
+      seedAuth(makeAuth({ you: ["octocat", "hubot"], identities }));
       queryClient.setQueryData(actingKey(prA), answer("u-octo", "octocat"));
     };
     const fetchSpy = vi.fn();
@@ -941,7 +942,7 @@ describe("SessionList", () => {
 
     it("one identity (auth without you): no slot, no tag", () => {
       setUp();
-      queryClient.setQueryData(authKey(), makeAuth({ identities: identities.slice(0, 1) }));
+      seedAuth(makeAuth({ identities: identities.slice(0, 1) }));
       render(<SessionList />);
       expect(document.querySelector("[data-session-identity]")).toBeNull();
       expect(document.querySelector("[data-identity-tag]")).toBeNull();

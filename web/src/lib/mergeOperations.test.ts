@@ -154,6 +154,46 @@ describe("settleMergeOperation", () => {
   });
 });
 
+describe("one record two servers' PRs show", () => {
+  // Written before records named their server: each server's `octo/smoke#1` shows it, with the
+  // same id and revision.
+  const shownOn = (locator: string, revision: string) =>
+    op({ locator, revision, state: "outcome_unknown", serverUnknown: true });
+  const reads = (d: ReturnType<typeof deps>) => ({
+    records: d.invalidateOperations.mock.calls.flat(),
+    boxes: d.invalidateBox.mock.calls.flat(),
+  });
+
+  it.each([
+    ["the first server's event first", ["A", "B"]],
+    ["the second server's event first", ["B", "A"]],
+  ])("%s: both hear of it, and a dismissal on one clears the other", (_name, order) => {
+    const d = deps();
+    for (const locator of order) settleMergeOperation(shownOn(locator, "r1"), d);
+    expect(reads(d)).toEqual({ records: order, boxes: [] });
+    for (const locator of order) settleMergeOperation(shownOn(locator, "r1"), d);
+    expect(reads(d)).toEqual({ records: order, boxes: [] });
+    // Dismissed on one of them: the one record has a new revision, which both are told.
+    for (const locator of order) settleMergeOperation(shownOn(locator, "r2"), d);
+    expect(reads(d)).toEqual({ records: order, boxes: order });
+  });
+
+  it("two PRs' outcomes under one id are each read again, told and dismissed", async () => {
+    const d = deps();
+    rememberSubmitted("tok");
+    for (const locator of ["A", "B"]) {
+      settleMergeOperation(op({ locator, state: "merged", revision: "r2" }), d);
+    }
+    await flush();
+    expect(d.invalidate.mock.calls.flat()).toEqual(["A", "B"]);
+    expect(d.toast).toHaveBeenCalledTimes(2);
+    expect(d.ack.mock.calls.flat().map((sent: MergeOperationView) => sent.locator)).toEqual([
+      "A",
+      "B",
+    ]);
+  });
+});
+
 describe("the default toast names the op's own target (async-merge §3.1)", () => {
   it("an SSE-first stack merge toasts the trunk, not the layer's base", () => {
     vi.stubGlobal(

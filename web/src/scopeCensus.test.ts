@@ -41,13 +41,25 @@ interface Rule {
 const GLOBAL_SURFACE = "a global surface: it reads for no one PR";
 
 const RULES: Readonly<Record<string, Rule>> = {
-  "the global repository route": {
-    pattern: /\/api\/repos\b/,
-    allowed: { "lib/prRef.ts": "repoReadPath's global branch, the global scope's one builder" },
+  "a server's own route": {
+    pattern: /\/api\/hosts\/\$/,
+    allowed: {
+      "lib/prRef.ts": "globalReadPath, the global scope's one builder",
+      "queries/auth.ts": "authPath: a server's sign-in and accounts",
+      "queries/hosts.ts": "the server's own snapshot",
+    },
   },
-  "the global profile route": {
-    pattern: /\/api\/user\//,
-    allowed: { "queries/userProfile.ts": "userProfileQuery's global branch" },
+  "the global scope's path builder": {
+    pattern: /\bglobalReadPath\b/,
+    allowed: {
+      "lib/prRef.ts": "its definition, and repoReadPath's global branch",
+      "queries/userProfile.ts": "userProfileQuery's global branch",
+      "components/SettingsStorage.tsx": "a clone in storage, on the server its row names",
+    },
+  },
+  "a route that names no server": {
+    pattern: /\/api\/(?:repos|user|auth|boot)\b/,
+    allowed: {},
   },
   "the legacy asset proxy": {
     pattern: /\/api\/asset-proxy|\bassetEntry\b/,
@@ -65,7 +77,6 @@ const RULES: Readonly<Record<string, Rule>> = {
         "no provider and no PR routed; a commit tab saved before tabs carried a scope",
       "components/Landing.tsx": GLOBAL_SURFACE,
       "components/PrBrowser.tsx": GLOBAL_SURFACE,
-      "components/SettingsIdentities.tsx": GLOBAL_SURFACE,
       "components/InboxPanel.tsx": "a thread's reply with no PR routed",
       "components/PrRevisionProvider.tsx": "no PR routed",
       "actions.ts": "a commit opened with no PR and no commit tab behind it",
@@ -75,7 +86,7 @@ const RULES: Readonly<Record<string, Rule>> = {
   "a global scope literal": {
     pattern: /kind: "global"/,
     allowed: {
-      "lib/prRef.ts": "GLOBAL_READ_SCOPE's definition",
+      "lib/prRef.ts": "GLOBAL_READ_SCOPE's and hostReadScope's definitions",
       "lib/finderScope.ts": "the finder's own scope type, not a read scope",
       "lib/fuzzy.ts": "the finder's own scope type, not a read scope",
     },

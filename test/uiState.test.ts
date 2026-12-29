@@ -601,6 +601,7 @@ void test("a tab strip saved by the earlier desktop app at / is adopted as the d
   assert.deepEqual(state.session, {
     tabs: [
       {
+        host: "github.com",
         locator: "github:github.com:o/r#1",
         repoPath: "o/r",
         repoName: "r",
@@ -652,6 +653,7 @@ void test("when both / and desktop exist, the desktop server returns the desktop
   assert.deepEqual(state.session, {
     tabs: [
       {
+        host: "github.com",
         locator: "github:github.com:o/current#2",
         repoPath: "o/current",
         repoName: "current",
@@ -698,6 +700,7 @@ void test("a pre-per-instance file's global tabs are adopted as this instance's 
     assert.deepEqual(state.session, {
       tabs: [
         {
+          host: "github.com",
           locator: "github:github.com:o/r#1",
           repoPath: "o/r",
           repoName: "r",

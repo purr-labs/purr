@@ -6,7 +6,7 @@ import type { UserProfilePayload } from "@purr/api-types";
 
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { userProfileKey } from "../queries.ts";
-import { authKey } from "../queries/keys.ts";
+
 import { WebOriginContext } from "../queries/auth.ts";
 import { makeAuth } from "../test/fixtures.tsx";
 import {
@@ -17,6 +17,7 @@ import {
   useMentionHovercards,
 } from "./Hovercard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { seedAuth } from "../test/hosts.ts";
 
 const OCTOCAT: UserProfilePayload = {
   login: "octocat",
@@ -35,7 +36,7 @@ const clientWith = (profiles: UserProfilePayload[] = [OCTOCAT]): QueryClient => 
   for (const profile of profiles)
     client.setQueryData(userProfileKey(GLOBAL_READ_SCOPE, profile.login), profile);
   // The signed-in account's host, which the avatar loads from.
-  client.setQueryData(authKey(), makeAuth());
+  seedAuth(makeAuth());
   return client;
 };
 
@@ -203,7 +204,9 @@ describe("UserHoverTrigger", () => {
     expect(link?.getAttribute("href")).toBe("https://github.com/apps/dependabot");
     // The bare login (often an unrelated account) is never even attempted;
     // only the avatar's lookup of the bot itself, by its [bot] login.
-    expect(fetchStub.mock.calls.map((call) => call[0])).toEqual(["/api/user/dependabot%5Bbot%5D"]);
+    expect(fetchStub.mock.calls.map((call) => call[0])).toEqual([
+      "/api/hosts/github.com/user/dependabot%5Bbot%5D",
+    ]);
     vi.unstubAllGlobals();
   });
 
@@ -361,8 +364,8 @@ describe("useMentionHovercards", () => {
 
   // The SAME mislabeling bug, one more layer over: an @-mention of a bot
   // inside rendered markdown must render the bot card too, from the
-  // anchor's OWN (already-correct) `href` — never a separate `/api/user/`
-  // lookup by login, which could hand back `dependabot`'s real-but-
+  // anchor's OWN (already-correct) `href` — never a separate
+  // profile lookup by login, which could hand back `dependabot`'s real-but-
   // unrelated human/org lookalike instead (verified live).
   it("a mention anchor linking to github.com/apps/<slug> opens a GitHub App card, never the bare login's profile", () => {
     const client = clientWith([]);
@@ -383,7 +386,9 @@ describe("useMentionHovercards", () => {
     expect(link?.getAttribute("href")).toBe("https://github.com/apps/dependabot");
     // Only the avatar's lookup of the bot itself, by its [bot] login.
     const urls = fetchStub.mock.calls.map((call) => call[0]);
-    expect(urls.every((url) => url === "/api/user/dependabot%5Bbot%5D")).toBe(true);
+    expect(urls.every((url) => url === "/api/hosts/github.com/user/dependabot%5Bbot%5D")).toBe(
+      true,
+    );
     vi.unstubAllGlobals();
   });
 
@@ -410,7 +415,9 @@ describe("useMentionHovercards", () => {
       "https://acme.ghe.com/apps/dependabot",
     );
     const urls = fetchStub.mock.calls.map((call) => call[0]);
-    expect(urls.every((url) => url === "/api/user/dependabot%5Bbot%5D")).toBe(true);
+    expect(urls.every((url) => url === "/api/hosts/github.com/user/dependabot%5Bbot%5D")).toBe(
+      true,
+    );
     vi.unstubAllGlobals();
   });
 

@@ -13,9 +13,10 @@ import type { GcResult, HistoryPolicy, StoragePolicy, StorageRepoStatus } from "
 import { css } from "styled-system/css";
 
 import { Box, Button, Flex, Segmented, Stack, Text } from "@/ui";
-import { post, send } from "../api.ts";
+import { ApiError, post, send } from "../api.ts";
 import { failureToast } from "../actions.ts";
 import { relativeTime } from "../lib/time.ts";
+import { globalReadPath, hostReadScope } from "../lib/prRef.ts";
 import { formatBytes } from "../lib/storageFormat.ts";
 import { storageQuery, useStorage } from "../queries/storage.ts";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
@@ -86,7 +87,7 @@ const repoStateClass = css({
   gap: "loadingGapTight",
 });
 
-const detailsClass = css({
+const historyClass = css({
   paddingTop: "2",
 });
 
@@ -152,10 +153,14 @@ const MAX_BYTES_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 0, label: "No limit" },
 ];
 
+/** A clone's name in a sentence, with its place when the server says another has that name. */
+const cloneLabel = ({ repo, place }: { repo: string; place?: string }): string =>
+  place === undefined ? repo : `${repo} in ${place}`;
+
 /** A `Would remove …` sentence the plan's own rows drive — no separate wording per count. */
 const describePlan = (result: GcResult): string => {
   const items = result.evicted
-    .map((item) => `${item.repo} (${formatBytes(item.bytes)})`)
+    .map((item) => `${cloneLabel(item)} (${formatBytes(item.bytes)})`)
     .join(", ");
   return `Would remove ${items} — freeing ${formatBytes(result.freedBytes)}. Remove?`;
 };
@@ -212,9 +217,12 @@ const RepoRow = ({
   const act = async (verb: "deepen" | "cancel"): Promise<void> => {
     setBusy(true);
     try {
-      await post(`/api/storage/clone/${repo.repo}/${verb}`);
+      const clone = `storage/clones/${encodeURIComponent(repo.id)}`;
+      await post(globalReadPath(hostReadScope(repo.host), `${clone}/${verb}`));
       await onChanged();
     } catch (error) {
+      // Removed or replaced since it was listed: the list has to say so, or its row fails for ever.
+      if (error instanceof ApiError && error.code === "clone_missing") void onChanged();
       failureToast(verb === "deepen" ? "Couldn't start the download" : "Couldn't stop it", error);
     } finally {
       setBusy(false);
@@ -228,6 +236,7 @@ const RepoRow = ({
     : "Last use unknown";
 
   const verdict = repoEvictionVerdict(repo);
+  const label = cloneLabel(repo);
 
   const historySummary = (): ReactNode => {
     switch (repo.history) {
@@ -269,59 +278,69 @@ const RepoRow = ({
           <Button
             variant="ghost"
             disabled={busy}
-            aria-label={`Stop history download for ${repo.repo}`}
+            aria-label={`Stop history download for ${label}`}
             onClick={() => void cancel()}
           >
             Stop history download
           </Button>
         )}
       </Flex>
+      {repo.place !== undefined && (
+        <Text as="div" size="small" tone="muted" mono truncate title={repo.place}>
+          {repo.place}
+        </Text>
+      )}
 
-      <details className={detailsClass}>
-        <summary className={summaryClass}>{historySummary()}</summary>
-        <Box css={{ paddingTop: "4" }}>
-          <div className={disclosureBodyClass}>
-            <div role="heading" aria-level={5} className={disclosureTitleClass}>
-              Full repository history
-            </div>
-            <Text as="div" size="caption" tone="muted">
-              This downloads additional history for this cached repository; it does not open a new
-              PR.
-              {repo.history === "large" && (
-                <>
-                  {" "}
-                  This repository is unusually large, so full history is not downloaded
-                  automatically.
-                </>
+      {repo.canDownload || repo.history === "deepening" ? (
+        <details className={historyClass}>
+          <summary className={summaryClass}>{historySummary()}</summary>
+          <Box css={{ paddingTop: "4" }}>
+            <div className={disclosureBodyClass}>
+              <div role="heading" aria-level={5} className={disclosureTitleClass}>
+                Full repository history
+              </div>
+              <Text as="div" size="caption" tone="muted">
+                This downloads additional history for this cached repository; it does not open a new
+                PR.
+                {repo.history === "large" && (
+                  <>
+                    {" "}
+                    This repository is unusually large, so full history is not downloaded
+                    automatically.
+                  </>
+                )}
+              </Text>
+              {repo.canDownload && (repo.history === "shallow" || repo.history === "large") && (
+                <Flex>
+                  <Button
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={`Download full history for ${label}`}
+                    onClick={() => void download()}
+                  >
+                    Download full history
+                  </Button>
+                </Flex>
               )}
-            </Text>
-            {(repo.history === "shallow" || repo.history === "large") && (
-              <Flex>
-                <Button
-                  variant="ghost"
-                  disabled={busy}
-                  aria-label={`Download full history for ${repo.repo}`}
-                  onClick={() => void download()}
-                >
-                  Download full history
-                </Button>
-              </Flex>
-            )}
-            {repo.history === "failed" && (
-              <Flex>
-                <Button
-                  variant="ghost"
-                  disabled={busy}
-                  aria-label={`Retry history download for ${repo.repo}`}
-                  onClick={() => void download()}
-                >
-                  Retry history download
-                </Button>
-              </Flex>
-            )}
-          </div>
-        </Box>
-      </details>
+              {repo.canDownload && repo.history === "failed" && (
+                <Flex>
+                  <Button
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={`Retry history download for ${label}`}
+                    onClick={() => void download()}
+                  >
+                    Retry history download
+                  </Button>
+                </Flex>
+              )}
+            </div>
+          </Box>
+        </details>
+      ) : (
+        // No download is offered or under way, so there is nothing to disclose.
+        <div className={historyClass}>{historySummary()}</div>
+      )}
     </div>
   );
 };
@@ -341,15 +360,15 @@ export const SettingsStorage = (): ReactNode => {
   const cleanUpNow = async (): Promise<void> => {
     setCleaning(true);
     try {
-      const dryRun = await post<GcResult>("/api/storage/gc", { dryRun: true });
+      const dryRun = await post<GcResult>("/api/storage/cleanup", { dryRun: true });
       if (dryRun.evicted.length === 0) {
         window.alert("Nothing to clean up right now.");
         return;
       }
       if (!window.confirm(describePlan(dryRun))) return;
-      const applied = await post<GcResult>("/api/storage/gc", {
+      const applied = await post<GcResult>("/api/storage/cleanup", {
         dryRun: false,
-        repos: dryRun.evicted.map((item) => item.repo),
+        ids: dryRun.evicted.map((item) => item.id),
       });
       await refetch();
       if (applied.failed.length > 0) window.alert(describeResult(applied));
@@ -494,7 +513,7 @@ export const SettingsStorage = (): ReactNode => {
         ) : (
           <div role="list" className={reposListClass}>
             {data.repos.map((repo) => (
-              <RepoRow key={repo.repo} repo={repo} onChanged={refetch} />
+              <RepoRow key={repo.id} repo={repo} onChanged={refetch} />
             ))}
           </div>
         )}

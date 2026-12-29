@@ -24,7 +24,8 @@ import {
   SAVED_OFFLINE_TOAST,
 } from "./actions.ts";
 import { fileDraftKey, replyDraftKey, reviewBodyDraftKey } from "./lib/drafts.ts";
-import { captureWriteBinding, resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
+import { captureWriteBinding } from "./api.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "./test/hosts.ts";
 import { queryClient } from "./queryClient.ts";
 import { reviewKey } from "./queries/keys.ts";
 import { projectReview } from "./queries/reviewMutations.ts";

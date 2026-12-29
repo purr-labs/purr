@@ -12,7 +12,7 @@ import {
 } from "../lib/shortcuts.ts";
 import { offerClientUndoToast } from "../lib/undoStack.ts";
 import { bumpUndoIntentToken } from "../lib/undoToken.ts";
-import { useAuth } from "../queries.ts";
+import { useSignedOutHost } from "../queries/hosts.ts";
 import {
   openCommandPalette,
   openExclusiveModal,
@@ -198,8 +198,7 @@ export const Keybar = (): ReactNode => {
   const inspector = useUi((state) => state.inspector);
   const lineSelection = useUi((state) => state.lineSelection);
   const hasRabbitHole = useUi((state) => state.rabbitHole !== null);
-  const authQuery = useAuth();
-  const signedOut = authQuery.data?.state === "signed-out";
+  const signedOut = useSignedOutHost() !== null;
 
   const [inboxFocused, setInboxFocused] = useState(false);
   const [rabbitHoleFocused, setRabbitHoleFocused] = useState(false);

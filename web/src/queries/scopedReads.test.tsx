@@ -1,3 +1,4 @@
+import { resetAccountRevisionForTests } from "../test/hosts.ts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -81,6 +82,7 @@ const wrapper = ({ children }: { children: ReactNode }): ReactNode => (
 describe("PR-scoped reads, commit tab scope, repo-mismatch and profiles", () => {
   beforeEach(() => {
     queryClient.clear();
+    resetAccountRevisionForTests();
     resetUi({ pr: null, tabs: [], activeCommit: null, commitTabs: [] });
     vi.restoreAllMocks();
   });
@@ -89,8 +91,10 @@ describe("PR-scoped reads, commit tab scope, repo-mismatch and profiles", () => 
     vi.restoreAllMocks();
   });
 
-  it("only explicit global scope builds /api/repos/...; PR scope always builds /api/pr/<locator>/repo/...", () => {
-    expect(repoReadPath(GLOBAL_READ_SCOPE, "octo/smoke")).toBe("/api/repos/octo/smoke");
+  it("only explicit global scope builds /api/hosts/<host>/repos/...; PR scope always builds /api/pr/<locator>/repo/...", () => {
+    expect(repoReadPath(GLOBAL_READ_SCOPE, "octo/smoke")).toBe(
+      "/api/hosts/github.com/repos/octo/smoke",
+    );
     expect(repoReadPath(prReadScope(prA), "octo/smoke")).toBe(
       `/api/pr/${encodeURIComponent(prA.locator)}/repo/octo/smoke`,
     );
@@ -99,7 +103,7 @@ describe("PR-scoped reads, commit tab scope, repo-mismatch and profiles", () => 
     );
   });
 
-  it("routes every PR-scoped repo read through /api/pr/<locator>/repo/... and never /api/repos/...", async () => {
+  it("routes every PR-scoped repo read through /api/pr/<locator>/repo/... and never a server's own route", async () => {
     const scope = prReadScope(prA);
     const prefix = `/api/pr/${encodeURIComponent(prA.locator)}/repo/octo/smoke`;
     const urls: string[] = [];
@@ -200,7 +204,7 @@ describe("PR-scoped reads, commit tab scope, repo-mismatch and profiles", () => 
     expect(urls.length).toBe(19);
     for (const u of urls) {
       expect(u.startsWith(prefix)).toBe(true);
-      expect(u.startsWith("/api/repos/")).toBe(false);
+      expect(u.startsWith("/api/hosts/")).toBe(false);
     }
   });
 
@@ -234,7 +238,7 @@ describe("PR-scoped reads, commit tab scope, repo-mismatch and profiles", () => 
       `${prPrefix}/repo/other/repo/blob?path=a.ts&rev=head`,
       `${prPrefix}/session`,
     ]);
-    expect(urls.some((u) => u.startsWith("/api/repos/"))).toBe(false);
+    expect(urls.some((u) => u.startsWith("/api/hosts/"))).toBe(false);
   });
 
   it("retries once under the renamed canonical repository when session refresh reveals a rename", async () => {
@@ -287,7 +291,7 @@ describe("PR-scoped reads, commit tab scope, repo-mismatch and profiles", () => 
       `${prPrefix}/session`,
       `${prPrefix}/repo/octo/smoke-renamed/blob?path=a.ts&rev=head`,
     ]);
-    expect(urls.some((u) => u.startsWith("/api/repos/"))).toBe(false);
+    expect(urls.some((u) => u.startsWith("/api/hosts/"))).toBe(false);
   });
 
   it("opens two distinct commit tabs when two changes open the same commit, and keeps scopes after closing origin PR", async () => {
@@ -351,7 +355,7 @@ describe("PR-scoped reads, commit tab scope, repo-mismatch and profiles", () => 
         ),
       ).toBe(true);
     });
-    expect(urls.some((u) => u.startsWith("/api/repos/"))).toBe(false);
+    expect(urls.some((u) => u.startsWith("/api/hosts/"))).toBe(false);
   });
 
   it("keys imperative cache reads (moveFile, cachedActiveFileSymbols) by commit tab scope", () => {
@@ -495,7 +499,7 @@ describe("PR-scoped reads, commit tab scope, repo-mismatch and profiles", () => 
       expect(profileHook.result.current.data?.name).toBe("Alice GH");
     });
     expect(urls).toContain(`/api/pr/${encodeURIComponent(prA.locator)}/user/alice`);
-    expect(urls.some((u) => u.startsWith("/api/user/"))).toBe(false);
+    expect(urls.some((u) => u.startsWith("/api/hosts/"))).toBe(false);
     // And direct query call maps 404 unsupported to null.
     expect(
       await queryClient.fetchQuery(userProfileQuery(prReadScope(localSameDisplay), "alice")),

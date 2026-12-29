@@ -4,11 +4,11 @@ import type { AiTurn } from "@purr/api-types";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { fixtureRef } from "../test/fixtures.tsx";
 import { CLAUDE, fakeAiServer, makeConversation, openedByPurr } from "../test/aiFixtures.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
 import { handleAiChanged, handleEventsOpen } from "../lib/events.ts";
 import {
   aiPlacesQuery,

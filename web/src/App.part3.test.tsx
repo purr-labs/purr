@@ -4,8 +4,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   prApiPath,
-  type AuthPayload,
-  type BootPayload,
   type NotesPayload,
   type MergeBoxPayload,
   type PrActingPayload,
@@ -34,19 +32,25 @@ import {
 } from "./test/fixtures.tsx";
 
 import { readSession, restoreUiStateTransport } from "./lib/uiState.ts";
+import { DiscardedResponseError, post } from "./api.ts";
 import {
-  DiscardedResponseError,
-  post,
+  heldAuth,
+  hostsAnswer,
+  isHostsUrl,
+  readyHost,
   resetAccountRevisionForTests,
+  seedAuth,
+  seedConnectivity,
   setAccountRevision,
-} from "./api.ts";
+  launchAnswer,
+  opens,
+} from "./test/hosts.ts";
 import { actingKey, installPrScope } from "./queries/acting.ts";
 import { handleAuthChanged } from "./lib/events.ts";
 import { resetMergeOperationsForTests, settleMergeOperation } from "./lib/mergeOperations.ts";
 import {
-  authKey,
-  bootKey,
-  connectivityKey,
+  heldHostsKey,
+  launchKey,
   notesKey,
   mergeBoxKey,
   recentPrsKey,
@@ -64,8 +68,7 @@ import { App } from "./App.tsx";
 const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
 const renderApp = (
-  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy" | "localChanges"> &
-    Partial<BootPayload>,
+  said: Parameters<typeof launchAnswer>[0],
   /** The fixture PR's review — a case that needs threads (the inbox) passes its own. */
   review: ReviewPayload = emptyReview,
   /** Seeds `GET .../merge` for the fixture PR — omit and the merge box (the
@@ -75,13 +78,7 @@ const renderApp = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(bootKey(), {
-    currentRepo: null,
-    localChanges: [],
-    viewer: null,
-    historyPolicy: "eager",
-    ...boot,
-  } satisfies BootPayload);
+  client.setQueryData(launchKey, launchAnswer(said));
   client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
@@ -109,15 +106,9 @@ const renderAppNoSessions = (
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   }),
 ): void => {
-  client.setQueryData(bootKey(), {
-    initialPr: null,
-    currentRepo: null,
-    viewer: null,
-    historyPolicy: "eager",
-    localChanges: [],
-  } satisfies BootPayload);
+  client.setQueryData(launchKey, launchAnswer());
   client.setQueryData(recentPrsKey(), { prs: [] });
-  client.setQueryData(connectivityKey, onlineConnectivity);
+  seedConnectivity(onlineConnectivity);
   for (const ref of [fixtureRef, otherRef]) {
     client.setQueryData(reviewKey(ref), emptyReview);
     client.setQueryData(notesKey(ref, "unbound"), { notes: [] } satisfies NotesPayload);
@@ -227,7 +218,7 @@ describe("Escape after an inbox jump", () => {
   beforeEach(() => resetUi({ pr: fixtureRef, booted: true, inboxOpen: true }));
 
   it("closes the inbox on the FIRST Escape after clicking Jump to diff", async () => {
-    renderApp({ initialPr: fixtureRef }, withThread());
+    renderApp({ launch: opens(fixtureRef) }, withThread());
     await waitFor(() => expect(document.querySelector("[data-inbox-panel]")).not.toBeNull());
     fireEvent.click(screen.getByText(/rename this/));
     const jump = screen.getByRole("button", { name: "Jump to diff" });
@@ -244,7 +235,7 @@ describe("Escape after an inbox jump", () => {
   });
 
   it("closes the inbox on the first Escape after a keyboard jump too", async () => {
-    renderApp({ initialPr: fixtureRef }, withThread());
+    renderApp({ launch: opens(fixtureRef) }, withThread());
     await waitFor(() => expect(document.querySelector("[data-inbox-panel]")).not.toBeNull());
     const panel = document.querySelector<HTMLElement>("[data-inbox-panel]")!;
     fireEvent.keyDown(panel, { key: "n" });
@@ -284,15 +275,9 @@ const renderAppColdCache = (): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(bootKey(), {
-    initialPr: null,
-    currentRepo: null,
-    viewer: null,
-    historyPolicy: "eager",
-    localChanges: [],
-  } satisfies BootPayload);
+  client.setQueryData(launchKey, launchAnswer());
   client.setQueryData(recentPrsKey(), { prs: [] });
-  client.setQueryData(connectivityKey, onlineConnectivity);
+  seedConnectivity(onlineConnectivity);
   render(
     <QueryClientProvider client={client}>
       <App />
@@ -317,8 +302,10 @@ describe("a restored tab never costs a PR-scoped request", () => {
             new Response(JSON.stringify({ identities: {}, remote: { status: "ok" } })),
           );
         }
-        if (path.startsWith("/api/connectivity")) {
-          return Promise.resolve(new Response(JSON.stringify(onlineConnectivity)));
+        if (isHostsUrl(path)) {
+          return Promise.resolve(
+            new Response(JSON.stringify(hostsAnswer(readyHost(makeAuth(), onlineConnectivity)))),
+          );
         }
         if (path.endsWith("/session")) {
           return Promise.resolve(
@@ -339,6 +326,8 @@ describe("a restored tab never costs a PR-scoped request", () => {
         L3: identityFor("Rework the gadget rail"),
       },
     });
+    // Signed in from the start: an account named in the middle would key every read again.
+    seedAuth(makeAuth());
     renderAppNoSessions();
 
     // Both titles are restored synchronously off the snapshots, with no session anywhere.
@@ -453,8 +442,10 @@ describe("a restored tab never costs a PR-scoped request", () => {
             ),
           );
         }
-        if (path.startsWith("/api/connectivity")) {
-          return Promise.resolve(new Response(JSON.stringify(onlineConnectivity)));
+        if (isHostsUrl(path)) {
+          return Promise.resolve(
+            new Response(JSON.stringify(hostsAnswer(readyHost(makeAuth(), onlineConnectivity)))),
+          );
         }
         if (path.endsWith("/session")) {
           return Promise.resolve(
@@ -470,6 +461,7 @@ describe("a restored tab never costs a PR-scoped request", () => {
     try {
       // No `identities` at all — a strip restored from a pre-upgrade file.
       resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef] });
+      seedAuth(makeAuth());
       renderAppNoSessions();
 
       // Nothing to paint at first — this file has no snapshots…
@@ -503,7 +495,7 @@ describe("Global session navigation and Return to review integration", () => {
   it("exactly one sessions trigger and no strip in Browse, loading, error, and loaded states", async () => {
     // Loaded review
     resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() =>
       expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
@@ -520,13 +512,7 @@ describe("Global session navigation and Return to review integration", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: fixtureRef,
-      currentRepo: null,
-      viewer: null,
-      historyPolicy: "eager",
-      localChanges: [],
-    } satisfies BootPayload);
+    client.setQueryData(launchKey, launchAnswer({ launch: opens(fixtureRef) }));
     client.setQueryData(sessionKey(fixtureRef), undefined);
     queryClient.setQueryData(sessionKey(fixtureRef), undefined);
     cleanup();
@@ -551,7 +537,7 @@ describe("Global session navigation and Return to review integration", () => {
 
   it("navigates A → Browse → return A without losing scope, file, panels, or inspector state", async () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() =>
       expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
@@ -586,7 +572,7 @@ describe("Global session navigation and Return to review integration", () => {
 
   it("renders Open sessions band in Browse when a session is open and clicking row restores review", async () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() =>
       expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
@@ -618,7 +604,7 @@ describe("Global session navigation and Return to review integration", () => {
 
   it("navigates A → Browse → B → Browse → return B", async () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef, otherRef], booted: true });
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() =>
       expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
@@ -650,7 +636,7 @@ describe("Global session navigation and Return to review integration", () => {
 
   it("background open in Browse adds tab without navigating away", async () => {
     resetUi({ pr: null, tabs: [fixtureRef], booted: true });
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
 
     // Background open otherRef
@@ -685,7 +671,7 @@ describe("Global session navigation and Return to review integration", () => {
 
   it("closing remembered PR clears return button, and closing last tab leaves trigger with zero sessions", async () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef, otherRef], booted: true });
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() =>
       expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
@@ -712,7 +698,7 @@ describe("Global session navigation and Return to review integration", () => {
 
   it("shared finder and Settings controls exist exactly once in Browse", async () => {
     resetUi({ pr: null, tabs: [], booted: true });
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
 
     expect(screen.getAllByRole("button", { name: "Open a pull request" })).toHaveLength(1);
@@ -722,7 +708,7 @@ describe("Global session navigation and Return to review integration", () => {
   it("t opens the menu from Browse, loading and error states", async () => {
     // 1. Browse mode
     resetUi({ pr: null, tabs: [fixtureRef], booted: true, sessionsMenuOpen: false });
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
 
     fireEvent.keyDown(document.body, { key: "t" });
@@ -746,13 +732,7 @@ describe("Global session navigation and Return to review integration", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(bootKey(), {
-      initialPr: fixtureRef,
-      currentRepo: null,
-      viewer: null,
-      historyPolicy: "eager",
-      localChanges: [],
-    } satisfies BootPayload);
+    client.setQueryData(launchKey, launchAnswer({ launch: opens(fixtureRef) }));
     client.setQueryData(sessionKey(fixtureRef), undefined);
     queryClient.setQueryData(sessionKey(fixtureRef), undefined);
     resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true, sessionsMenuOpen: false });
@@ -777,7 +757,7 @@ describe("Global session navigation and Return to review integration", () => {
 
   it('entering a review focuses [data-focus-fallback="sessions-trigger"], never a PrDock tab', async () => {
     resetUi({ pr: null, tabs: [fixtureRef], booted: true });
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
 
     act(() => {
@@ -793,7 +773,7 @@ describe("Global session navigation and Return to review integration", () => {
 
   it("active PR panels carry aria-label and have no dangling aria-labelledby", async () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() =>
       expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
@@ -811,7 +791,7 @@ describe("PR details popover integration", () => {
   });
 
   it("nested details dismissal on Escape does not reset Inspector, search panel, or review state", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() =>
       expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
@@ -844,7 +824,7 @@ describe("PR details popover integration", () => {
   });
 
   it("switching PR or navigating to Browse with details open closes the popover and leaves no stale popover", async () => {
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() =>
       expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
@@ -891,7 +871,7 @@ describe("a commit scope a force-push dropped", () => {
     const unsubscribe = useUi.subscribe((state) => {
       if (state.toast) toasts.push(state.toast.message);
     });
-    renderApp({ initialPr: null });
+    renderApp({});
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     unsubscribe();
 
@@ -904,7 +884,7 @@ describe("a commit scope a force-push dropped", () => {
     history.replaceState(null, "", "#pr=L1");
     // A background tab keeps its scope and `booted` across a force-push.
     resetUi({ pr: fixtureRef, booted: true, scope: "deadbeef00", path: "README.md" });
-    renderApp({ initialPr: null });
+    renderApp({});
 
     await waitFor(() => expect(useUi.getState().scope).toBe("head"));
     expect(useUi.getState().path).toBe("README.md");
@@ -991,7 +971,7 @@ describe("composer submit keyboard flow", () => {
       }),
     );
 
-    renderApp({ initialPr: fixtureRef });
+    renderApp({ launch: opens(fixtureRef) });
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     await waitFor(() => expect(useUi.getState().path).toBe("src/widget.ts"));
 
@@ -1094,7 +1074,7 @@ describe("a persisted merge outcome without a usable session (async-merge §3.6)
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     // No session to take the PR's URL from: the link is built on the host's web origin.
-    client.setQueryData(authKey(), makeAuth({ webOrigin: "https://ghe.example:8443" }));
+    seedAuth(makeAuth({ webOrigin: "https://ghe.example:8443" }));
     renderAppNoSessions(client);
     await waitFor(() =>
       expect(
@@ -1148,7 +1128,7 @@ describe("a persisted merge outcome without a usable session (async-merge §3.6)
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
-      client.setQueryData(authKey(), makeAuth({ webOrigin: "https://ghe.example:8443" }));
+      seedAuth(makeAuth({ webOrigin: "https://ghe.example:8443" }));
       renderAppNoSessions(client);
       await waitFor(() =>
         expect(
@@ -1244,15 +1224,9 @@ const revOctoReply = (body: unknown, status = 200): Promise<Response> =>
 
 /** Boots the app on the shared client, as a launch with nothing cached would. */
 const launchOnSharedClient = (): void => {
-  queryClient.setQueryData(bootKey(), {
-    initialPr: null,
-    currentRepo: null,
-    viewer: null,
-    historyPolicy: "eager",
-    localChanges: [],
-  } satisfies BootPayload);
+  queryClient.setQueryData(launchKey, launchAnswer());
   queryClient.setQueryData(recentPrsKey(), { prs: [] });
-  queryClient.setQueryData(connectivityKey, onlineConnectivity);
+  seedConnectivity(onlineConnectivity);
   render(
     <QueryClientProvider client={queryClient}>
       <App />
@@ -1356,12 +1330,13 @@ describe("a signed-out default account", () => {
     uninstall = installPrScope();
     await setAccountRevision("rev-default");
     resetUi({ pr: acting === null ? null : fixtureRef, tabs: [fixtureRef], booted: true });
-    queryClient.setQueryData(authKey(), {
+    seedAuth({
       revision: "rev-default",
       state: "signed-out",
-      reason: "expired",
+      reason: "rejected",
       source: null,
       host: "github.com",
+      webOrigin: "https://github.com",
       login: null,
       credentialStorage: null,
       device: null,
@@ -1436,7 +1411,7 @@ describe("a signed-out default account", () => {
 
   it("auth-changed reads auth again: once another identity can act, the Sign in screen gives way to its tab", async () => {
     await launch(hubotServes, { anyCanAct: false });
-    const cached = queryClient.getQueryData<AuthPayload>(authKey());
+    const cached = heldAuth()!;
     let recovered = false;
     let authReads = 0;
     vi.stubGlobal(
@@ -1444,17 +1419,20 @@ describe("a signed-out default account", () => {
       vi.fn((input: RequestInfo | URL) => {
         const path =
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (path !== "/api/auth") return Promise.resolve(offlineResponse());
+        if (!isHostsUrl(path)) return Promise.resolve(offlineResponse());
         authReads += 1;
         return Promise.resolve(
-          new Response(JSON.stringify({ ...cached, anyCanAct: recovered }), {
-            headers: { "content-type": "application/json", "x-purr-account": "rev-default" },
-          }),
+          new Response(
+            JSON.stringify(hostsAnswer(readyHost({ ...cached, anyCanAct: recovered }))),
+            {
+              headers: { "content-type": "application/json", "x-purr-account": "rev-default" },
+            },
+          ),
         );
       }),
     );
     // The launch's own auth read (and its retry) settles first: nothing else reads auth again.
-    await waitFor(() => expect(queryClient.getQueryState(authKey())?.fetchStatus).toBe("idle"), {
+    await waitFor(() => expect(queryClient.getQueryState(heldHostsKey)?.fetchStatus).toBe("idle"), {
       timeout: 3_000,
     });
     expect(document.querySelector("main[data-signin]")).not.toBeNull();
@@ -1463,7 +1441,7 @@ describe("a signed-out default account", () => {
     // Another window's keychain Try again revived hubot; the server says auth-changed.
     recovered = true;
     act(() => {
-      handleAuthChanged();
+      handleAuthChanged(JSON.stringify({ host: "github.com" }));
     });
     await waitFor(() => expect(document.querySelector("main[data-signin]")).toBeNull());
     expect(authReads).toBeGreaterThan(before);
@@ -1500,10 +1478,7 @@ describe("a signed-out default account", () => {
     // Restored with its locator alone: nothing says yet whether it needs an account.
     const bare = { locator: local.locator };
     resetUi({ pr: bare, tabs: [bare], booted: true });
-    queryClient.setQueryData(
-      authKey(),
-      makeAuth({ state: "signed-out", login: null, anyCanAct: true }),
-    );
+    seedAuth(makeAuth({ state: "signed-out", login: null, anyCanAct: true }));
     launchOnSharedClient();
     await waitFor(() => expect(document.querySelector("main[data-pr-loading]")).not.toBeNull());
     expect(document.querySelector("[data-default-sign-in]")).toBeNull();

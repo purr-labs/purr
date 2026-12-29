@@ -1,4 +1,4 @@
-import { previousGithubData, useAccountRevision } from "./account.ts";
+import { previousGithubData, useHostRevision } from "./account.ts";
 import { useEffect, useMemo, useRef } from "react";
 import { useQueries, useQuery, useQueryClient, type DefaultError } from "@tanstack/react-query";
 import type { PrIdentitiesPayload } from "@purr/api-types";
@@ -6,6 +6,7 @@ import { api } from "../api.ts";
 import { adoptPrDetails, upsertTabIdentity } from "../store.ts";
 import { defaultRefetchInterval, defineQuery, type QueryDef } from "./define.ts";
 import { identityQueryKey, prKey } from "./keys.ts";
+import { useSeveralFingerprint } from "./hosts.ts";
 import { useSession } from "./session.ts";
 import { useReview } from "./review.ts";
 
@@ -107,7 +108,8 @@ export const collectReferenceKeys = (
 
 export const useConfirmedPulls = (repo: string | undefined): ReadonlySet<string> => {
   const client = useQueryClient();
-  useAccountRevision();
+  // The text references of a comment name no server, so only an only server answers them.
+  useHostRevision(undefined);
   const { data: sessionData } = useSession();
   const { data: reviewData } = useReview();
   const keys = useMemo(
@@ -139,7 +141,8 @@ export const useConfirmedPulls = (repo: string | undefined): ReadonlySet<string>
 /* oxlint-disable @tanstack/query/no-unstable-deps */
 export const useTabIdentities = (tabs: readonly PrTab[]): void => {
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const account = useHostRevision(undefined);
+  const accounts = useSeveralFingerprint();
   const allKeys = useMemo(() => tabs.map(prKey), [tabs]);
   const chunks = useMemo(() => {
     if (allKeys.length === 0) return [];
@@ -160,7 +163,7 @@ export const useTabIdentities = (tabs: readonly PrTab[]): void => {
           placeholderData: () => previousGithubData<PrIdentitiesPayload>(client, def.queryKey),
         };
       }),
-    [chunks, client, account],
+    [chunks, client, account, accounts],
   );
   const results = useQueries({ queries });
   for (const res of results) {

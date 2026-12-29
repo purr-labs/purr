@@ -12,7 +12,7 @@ import { useShallow } from "zustand/react/shallow";
 import { openPr, openPrBackground } from "./actions.ts";
 import { ApiError } from "./api.ts";
 import type { PrTab } from "./lib/prRef.ts";
-import { bootQuery } from "./queries/boot.ts";
+import { launchQuery } from "./queries/launch.ts";
 import { sessionQuery } from "./queries/session.ts";
 import { queryClient } from "./queryClient.ts";
 import { closeTab, endTourFollows, followTourChange, useUi, type TourFollow } from "./store.ts";
@@ -37,7 +37,7 @@ export const currentTourChange = async (
   scenario: string | null,
   replaced: string,
 ): Promise<PrTab | undefined> =>
-  (await queryClient.fetchQuery({ ...bootQuery(), staleTime: 0 })).localChanges.find(
+  (await queryClient.fetchQuery({ ...launchQuery(), staleTime: 0 })).localChanges.find(
     (offer) =>
       offer.tour && (offer.scenario?.id ?? null) === scenario && offer.ref.locator !== replaced,
   )?.ref;

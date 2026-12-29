@@ -1,23 +1,50 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { GLOBAL_READ_SCOPE, prReadScope, type ReadScope } from "./prRef.ts";
+import {
+  GLOBAL_READ_SCOPE,
+  hostReadScope,
+  namedHostOf,
+  prReadScope,
+  type ReadScope,
+} from "./prRef.ts";
+import { useOriginOn, WebOriginContext } from "../queries/auth.ts";
 import { useUi } from "../store.ts";
 
 /**
  * Explicit read scope for the current surface:
  * - PR tab root: `{ kind: "pr", pr }`
  * - Commit viewer: its tab's `scope` (origin PR or global)
- * - Global surfaces (browse, landing, account menu): `{ kind: "global" }`
+ * - Global surfaces (browse, landing, account menu): `{ kind: "global" }`, with the `host` a row
+ *   of theirs is on
  * - The review inbox reply & preview: `{ kind: "pr", pr: threadPr }`
  */
 export const ReadScopeContext = createContext<ReadScope | null>(null);
 
+/** Provides a surface's read scope, and with it the origin its links are built on. */
 export const ReadScopeProvider = ({
   scope,
   children,
 }: {
   scope: ReadScope;
   children: ReactNode;
-}): ReactNode => <ReadScopeContext.Provider value={scope}>{children}</ReadScopeContext.Provider>;
+}): ReactNode => (
+  <ReadScopeContext.Provider value={scope}>
+    <WebOriginContext.Provider value={useOriginOn(namedHostOf(scope))}>
+      {children}
+    </WebOriginContext.Provider>
+  </ReadScopeContext.Provider>
+);
+
+/** The global scope of what a list shows of one server (a row): its links and reads are there. */
+export const HostReadScope = ({
+  host,
+  children,
+}: {
+  host: string | undefined;
+  children: ReactNode;
+}): ReactNode => {
+  const scope = useMemo(() => hostReadScope(host), [host]);
+  return <ReadScopeProvider scope={scope}>{children}</ReadScopeProvider>;
+};
 
 /**
  * The active surface's `ReadScope`. Inside any `ReadScopeProvider` (including global surfaces),

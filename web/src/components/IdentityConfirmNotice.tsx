@@ -12,20 +12,21 @@
 //   `awaitIdentityConfirmation` in store.ts), which then retries that write.
 //   A PR write asks about that PR's tab identity, by login, when another
 //   identity than the active one serves it; the banner stays about the
-//   active identity.
+//   active identity of the server the view on screen is of.
 import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AuthPayload, PrActingPayload, PrLocated } from "@purr/api-types";
 
 import { Button, Flex, Sheet, SheetHead, Stack, Text } from "@/ui";
-import {
-  getAccountRevision,
-  post,
-  setUnconfirmedWriteHandler,
-  subscribeAccountRevision,
-} from "../api.ts";
+import { post, setUnconfirmedWriteHandler } from "../api.ts";
+import { defaultRevisionOf, subscribeAccountRevision } from "../lib/hostRevisions.ts";
 import { failureToast } from "../actions.ts";
-import { useAuth } from "../queries.ts";
-import { useAuthMutation, useScreenNeedsNoAccount } from "../queries/auth.ts";
+import {
+  authPath,
+  useAuth,
+  useAuthMutation,
+  useScreenAuth,
+  useScreenNeedsNoAccount,
+} from "../queries/auth.ts";
 import { actingKey } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
 import {
@@ -62,38 +63,37 @@ const sourceLine = (auth: AuthPayload, identity: ConfirmIdentity | null = null):
 };
 
 /**
- * The auth payload, and Keep: confirms the source of `identity` (the active
- * identity when null) on the server. `POST /api/auth/confirm` is a global
- * write: it carries the global revision, never a PR's.
+ * Keep: confirms the source of `identity` (the active identity when null) on the server `auth` is
+ * of. `POST …/auth/confirm` is a write of the server's own: it carries its default account's
+ * revision, never a PR's.
  */
-const useKeepSource = (identity: ConfirmIdentity | null = null) => {
-  const auth = useAuth().data;
+const useKeepSource = (auth: AuthPayload | undefined, identity: ConfirmIdentity | null = null) => {
+  const host = auth?.host;
   const identities = auth?.identities ?? [];
   const identityKey =
     identity?.identityKey ?? identities.find((entry) => entry.status === "active")?.identityKey;
-  const keep = useAuthMutation(
-    () => post<AuthPayload>("/api/auth/confirm", { identityKey }),
-    (_previous, data) => data,
+  const keep = useAuthMutation(host, () =>
+    post<AuthPayload>(authPath(host, "confirm"), { identityKey }),
   );
-  return { auth, canKeep: identityKey !== undefined && !keep.isPending, keep };
+  return { canKeep: identityKey !== undefined && !keep.isPending, keep };
 };
 
 /**
  * Whom a write refused for an unconfirmed source asks about: the PR's tab
  * identity when another identity than the default serves the PR (its acting
- * revision is not the global one), else the active identity (null), so one
+ * revision is not `host`'s default's), else the active identity (null), so one
  * identity asks exactly as before tabs had identities.
  */
-const confirmIdentityOf = (pr: PrLocated | null): ConfirmIdentity | null => {
+const confirmIdentityOf = (pr: PrLocated | null, host: string | null): ConfirmIdentity | null => {
   if (pr === null) return null;
   const acting = queryClient.getQueryData<PrActingPayload>(actingKey(pr));
   if (!acting || acting.identityKey === null || acting.login === null) return null;
-  if (acting.revision === getAccountRevision()) return null;
+  if (host !== null && acting.revision === defaultRevisionOf(host)) return null;
   return { identityKey: acting.identityKey, login: acting.login };
 };
 
-const askAboutPr = (pr: PrLocated | null): Promise<boolean> =>
-  awaitIdentityConfirmation(confirmIdentityOf(pr));
+const askAboutPr = (pr: PrLocated | null, host: string | null): Promise<boolean> =>
+  awaitIdentityConfirmation(confirmIdentityOf(pr, host), host);
 
 const chooseAnother = (): void => openExclusiveModal("settings");
 
@@ -105,7 +105,7 @@ const chooseAnother = (): void => openExclusiveModal("settings");
  * banner shows, and heap the app kept for it.
  */
 const ConfirmBannerInner = ({ auth }: { auth: AuthPayload }): ReactNode => {
-  const { canKeep, keep } = useKeepSource();
+  const { canKeep, keep } = useKeepSource(auth);
   return (
     <div role="status" className={identityBannerClass}>
       <Text as="span" size="caption">
@@ -132,7 +132,7 @@ const ConfirmBannerInner = ({ auth }: { auth: AuthPayload }): ReactNode => {
 };
 
 export const IdentityConfirmBanner = memo(function IdentityConfirmBanner(): ReactNode {
-  const auth = useAuth().data;
+  const auth = useScreenAuth();
   // A change that needs no account is read through none: the account's source is not its
   // question. A tab still opening keeps the banner: its own load brings the ref that says.
   const needsNoAccount = useScreenNeedsNoAccount();
@@ -145,8 +145,9 @@ export const IdentityConfirmBanner = memo(function IdentityConfirmBanner(): Reac
 
 /** Mounted only while a write waits, so each refusal starts with a clean error line. */
 const ConfirmSheet = ({ pending }: { pending: PendingConfirmation }): ReactNode => {
-  const { identity } = pending;
-  const { auth, canKeep, keep } = useKeepSource(identity);
+  const { identity, host } = pending;
+  const auth = useAuth(host ?? undefined).data;
+  const { canKeep, keep } = useKeepSource(auth, identity);
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
   const keepRef = useRef<HTMLButtonElement>(null);
@@ -216,16 +217,18 @@ export const IdentityConfirmDialog = (): ReactNode => {
   const pending = useUi((state) => state.pendingConfirmation);
   // While mounted, this dialog is what answers a write refused for an
   // unconfirmed source. A pending answer belongs to the account that was
-  // refused: a global account change closes a question about the active
-  // identity and discards its writes (AGENTS.md §6.1); a PR tab's other
-  // identity is not the global account, and its write is discarded anyway if
+  // refused: its server's default account changing closes a question about that
+  // account and discards its writes (AGENTS.md §6.1); a PR tab's other
+  // identity is not the default account, and its write is discarded anyway if
   // its PR's revision moves (`retryAfterConfirmation`). Unmounting leaves
   // nothing to ask.
   useEffect(() => {
     const unregister = setUnconfirmedWriteHandler(askAboutPr);
-    const unsubscribe = subscribeAccountRevision(() => {
+    const unsubscribe = subscribeAccountRevision((moved) => {
       const current = useUi.getState().pendingConfirmation;
-      if (current?.identity === null) settleIdentityConfirmation(false, current);
+      if (current?.identity === null && (current.host === null || moved.includes(current.host))) {
+        settleIdentityConfirmation(false, current);
+      }
     });
     return () => {
       unregister();
@@ -234,6 +237,9 @@ export const IdentityConfirmDialog = (): ReactNode => {
     };
   }, []);
   return pending ? (
-    <ConfirmSheet key={pending.identity?.identityKey ?? ""} pending={pending} />
+    <ConfirmSheet
+      key={pending.identity?.identityKey ?? `default account of ${pending.host ?? ""}`}
+      pending={pending}
+    />
   ) : null;
 };

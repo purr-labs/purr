@@ -79,7 +79,13 @@ void test("one session's event stream, from opening the PR to closing its tab", 
   const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as Step[];
   // No poll of its own during the run (the session makes the one it needs), and Viewed marks
   // sent to GitHub as they are made rather than half a second later.
-  withEnv(t, { PURR_POLL_INTERVAL_MS: "600000", PURR_VIEWED_DEBOUNCE_MS: "0" });
+  withEnv(t, {
+    PURR_POLL_INTERVAL_MS: "600000",
+    PURR_VIEWED_DEBOUNCE_MS: "0",
+    // Else the remotes of the directory the tests run in are read as the server starts, and the
+    // page is told of its repository at no fixed step.
+    GH_REPO: "octo/smoke",
+  });
 
   const root = initRepo(t, "purr-event-stream-");
   const base = commitFile(root, "file.txt", "one\ntwo\n", "base");

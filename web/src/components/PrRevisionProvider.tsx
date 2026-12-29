@@ -1,4 +1,5 @@
 import { useMemo, type ReactNode } from "react";
+import { scopeHostOf } from "../lib/accounts.ts";
 import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
 import { ReadScopeProvider } from "../lib/readScope.tsx";
 import {
@@ -8,7 +9,7 @@ import {
   useActivePrValues,
   useOpenTabRevisionsValue,
 } from "../queries/acting.ts";
-import { CachedAuthContext, useCachedAuth, WebOriginContext } from "../queries/auth.ts";
+import { AccountsContext, useAccounts } from "../queries/hosts.ts";
 import {
   MentionParticipantsContext,
   useMentionParticipantsValue,
@@ -19,8 +20,8 @@ import { useUi } from "../store.ts";
 /**
  * Observes the active PR's acting answer and revision once and hands them to
  * every PR hook (`useActivePrRevision`) and tab identity surface below, with
- * the cached auth answer (`CachedAuthContext`), its web origin (`WebOriginContext`), the
- * PR's confirmed mention participants (`MentionParticipantsContext`) and whether the routed
+ * every server's accounts (`AccountsContext`), the web origin of the PR's server
+ * (`ReadScopeProvider`), the PR's confirmed mention participants (`MentionParticipantsContext`) and whether the routed
  * change has people (`PeopleRefusedContext`) that repeated rows read.
  * Mounted at the app's root; tests that install PR scoping and render PR hooks
  * without the app mount it too.
@@ -28,26 +29,31 @@ import { useUi } from "../store.ts";
 export const PrRevisionProvider = ({ children }: { children: ReactNode }): ReactNode => {
   const pr = useUi((state) => state.pr);
   const { revision, acting } = useActivePrValues(pr);
-  const auth = useCachedAuth();
+  const accounts = useAccounts();
   const participants = useMentionParticipantsValue(pr, revision.revision);
+  const scopeHost = scopeHostOf(accounts, pr?.host);
   const readScope = useMemo(
-    () => (pr !== null ? prReadScope({ locator: pr.locator }) : GLOBAL_READ_SCOPE),
-    [pr?.locator],
+    () =>
+      pr !== null
+        ? prReadScope({
+            locator: pr.locator,
+            ...(scopeHost === undefined ? {} : { host: scopeHost }),
+          })
+        : GLOBAL_READ_SCOPE,
+    [pr?.locator, scopeHost],
   );
   return (
-    <ReadScopeProvider scope={readScope}>
-      <ActivePrRevisionContext.Provider value={revision}>
-        <ActivePrActingContext.Provider value={acting}>
-          <CachedAuthContext.Provider value={auth}>
-            <WebOriginContext.Provider value={auth?.webOrigin ?? undefined}>
-              <MentionParticipantsContext.Provider value={participants}>
-                <PeopleRefusedProvider>{children}</PeopleRefusedProvider>
-              </MentionParticipantsContext.Provider>
-            </WebOriginContext.Provider>
-          </CachedAuthContext.Provider>
-        </ActivePrActingContext.Provider>
-      </ActivePrRevisionContext.Provider>
-    </ReadScopeProvider>
+    <AccountsContext.Provider value={accounts}>
+      <ReadScopeProvider scope={readScope}>
+        <ActivePrRevisionContext.Provider value={revision}>
+          <ActivePrActingContext.Provider value={acting}>
+            <MentionParticipantsContext.Provider value={participants}>
+              <PeopleRefusedProvider>{children}</PeopleRefusedProvider>
+            </MentionParticipantsContext.Provider>
+          </ActivePrActingContext.Provider>
+        </ActivePrRevisionContext.Provider>
+      </ReadScopeProvider>
+    </AccountsContext.Provider>
   );
 };
 

@@ -9,11 +9,12 @@ import { keybarItems, shortcutText } from "../lib/shortcuts.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { resetUndoStack } from "../lib/undoStack.ts";
 import { resetUndoIntentToken } from "../lib/undoToken.ts";
-import { authKey } from "../queries.ts";
+
 import { useUi } from "../store.ts";
 import { fixtureRef, resetUi, GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 import { Keybar } from "./Keybar.tsx";
 import { Toast } from "./Toast.tsx";
+import { seedAuth } from "../test/hosts.ts";
 
 const SIGNED_IN_AUTH: AuthPayload = {
   revision: "rev-1",
@@ -51,7 +52,7 @@ const makeClient = (auth: AuthPayload = SIGNED_IN_AUTH): QueryClient => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(authKey(), auth);
+  seedAuth(auth);
   return client;
 };
 

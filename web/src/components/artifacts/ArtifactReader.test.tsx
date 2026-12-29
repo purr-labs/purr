@@ -29,10 +29,11 @@ import {
 } from "../../test/fixtures.tsx";
 import { openArtifactOf, selectionOf } from "../../lib/artifacts.ts";
 import { queryClient } from "../../queryClient.ts";
-import { artifactContentKey, artifactsKey, authKey } from "../../queries/keys.ts";
+import { artifactContentKey, artifactsKey } from "../../queries/keys.ts";
 import { useUi } from "../../store.ts";
 import { ArtifactReader } from "./ArtifactReader.tsx";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
+import { seedAuth } from "../../test/hosts.ts";
 
 const { selectCommit, copyToClipboard } = vi.hoisted(() => ({
   selectCommit: vi.fn(),
@@ -204,7 +205,7 @@ describe("ArtifactReader", () => {
     client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(authKey(), makeAuth());
+    seedAuth(makeAuth());
     selectCommit.mockClear();
     afterStep = null;
     copyToClipboard.mockClear();
@@ -1603,7 +1604,7 @@ describe("ArtifactReader", () => {
     it("reader re-selects after version-gone; shows deleted notice when key vanished", async () => {
       // The version-gone answer marks the app's own lists stale, so this renders against it.
       client = queryClient;
-      client.setQueryData(authKey(), makeAuth());
+      seedAuth(makeAuth());
       const before = twoVersions({
         selected: makeArtifactVersion({ fingerprint: FP_SEL, title: "Guide" }),
       });
@@ -1632,7 +1633,7 @@ describe("ArtifactReader", () => {
       expect(await screen.findByText("The current body")).toBeTruthy();
       view.unmount();
       queryClient.clear();
-      client.setQueryData(authKey(), makeAuth());
+      seedAuth(makeAuth());
 
       gone = false;
       now = listed([]);
@@ -1648,7 +1649,7 @@ describe("ArtifactReader", () => {
 
     it("lists that settle still naming a gone version show the error with Retry", async () => {
       client = queryClient;
-      client.setQueryData(authKey(), makeAuth());
+      seedAuth(makeAuth());
       const row = twoVersions({ selected: makeArtifactVersion({ fingerprint: FP_SEL }) });
       route((url) => {
         if (url.includes("/content?")) {
@@ -1765,7 +1766,7 @@ describe("ArtifactReader", () => {
       const unscope = scopeFixturePrTo("inc-7");
       onTestFinished(unscope);
       client = queryClient;
-      client.setQueryData(authKey(), makeAuth());
+      seedAuth(makeAuth());
       const C2 = "c2c2c2c".padEnd(40, "0");
       const same = makeArtifactVersion({ fingerprint: FP_SEL, title: "Visual diff" });
       const row = makeArtifact({ format: "html", selected: same, newest: same });
@@ -1823,7 +1824,7 @@ describe("ArtifactReader", () => {
     it("opening another artifact reads it only at its own version", async () => {
       // The version-gone answer would mark the app's own lists stale, so this renders against it.
       client = queryClient;
-      client.setQueryData(authKey(), makeAuth());
+      seedAuth(makeAuth());
       const alpha = makeArtifact({
         key: "art1",
         number: 1,

@@ -570,7 +570,12 @@ describe("Settings → AI", () => {
     fireEvent.click(head);
     await waitFor(() => expect(server.of("POST", "options")).toHaveLength(3));
     await again();
-    act(() => removeResetMutations(true, () => true));
+    act(() =>
+      removeResetMutations(
+        () => true,
+        () => true,
+      ),
+    );
     server.next("options", () => second.promise);
     await act(async () => first.resolve(telling("older")));
     await waitFor(() => expect(server.of("POST", "options")).toHaveLength(4));

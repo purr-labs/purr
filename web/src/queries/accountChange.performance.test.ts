@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
 
-import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../test/hosts.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
 import { resetUi } from "../test/fixtures.tsx";
 import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";

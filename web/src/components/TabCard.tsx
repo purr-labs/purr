@@ -148,7 +148,7 @@ export interface TabCardProps {
   mark?: LastSeenMark;
   /** The strip's login (`useStripViewerLogin`): the review pill's "you". */
   viewerLogin: string | null;
-  /** The strip's set (`useYou` of `viewerLogin`): the court and the activity dot. */
+  /** Who counts as you on the tab's server: the court and the activity dot. */
   you: readonly string[];
   active: boolean;
   /** The login the tab acts as, named only with two or more identities. */

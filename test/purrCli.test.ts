@@ -841,6 +841,7 @@ void test("an Enterprise PR URL on :8443 opens through the deferred launch, outs
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const boot = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
   assert.deepEqual(boot.initialPr, {
+    host: "ghe.example:8443",
     repoPath: "o/r",
     repoName: "r",
     repoOwner: "o",
@@ -867,6 +868,7 @@ void test("POST /api/pr/open opens an Enterprise PR URL on :8443 and refuses ano
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), {
     ref: {
+      host: "ghe.example:8443",
       repoPath: "o/r",
       repoName: "r",
       repoOwner: "o",

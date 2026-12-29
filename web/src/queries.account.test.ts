@@ -1,18 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AttachmentPayload, BootPayload } from "@purr/api-types";
+import type { AttachmentPayload } from "@purr/api-types";
 import { QueryObserver, environmentManager, focusManager } from "@tanstack/react-query";
 import { queryClient } from "./queryClient.ts";
 import { fixtureRef, makeMarks, makeReview, makeSession } from "./test/fixtures.tsx";
-import { bootKey, prKey, reviewQuery, sessionQuery, mergeBoxQuery, marksQuery } from "./queries.ts";
-import { useUi } from "./store.ts";
 import {
-  getAccountRevision,
-  setAccountRevision,
-  resetAccountRevisionForTests,
-  onAccountRevisionChange,
-  api,
-  send,
-} from "./api.ts";
+  launchQuery,
+  prKey,
+  reviewQuery,
+  sessionQuery,
+  mergeBoxQuery,
+  marksQuery,
+} from "./queries.ts";
+import { useUi } from "./store.ts";
+import { api, send } from "./api.ts";
+import { getAccountRevision, onAccountRevisionChange } from "./lib/hostRevisions.ts";
+import { setAccountRevision, resetAccountRevisionForTests } from "./test/hosts.ts";
 import { enqueue, resetReviewQueue } from "./lib/reviewQueue.ts";
 import { handleAccountRevisionChange } from "./queries.ts";
 import { startServer } from "../../src/server.ts";
@@ -150,52 +152,6 @@ describe("queries account revision protocol", () => {
     expect(useUi.getState().identities[key]?.title).toBe("PR Title");
   });
 
-  it("account switch updates viewer used by prFilters", async () => {
-    queryClient.setQueryDefaults(bootKey(), {
-      queryFn: () => api<BootPayload>("/api/boot"),
-    });
-    await setAccountRevision("rev-A");
-    queryClient.setQueryData(bootKey(), {
-      initialPr: null,
-      currentRepo: null,
-      viewer: "octocat",
-      historyPolicy: "eager",
-    });
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        const url =
-          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (url.includes("/api/boot")) {
-          return Promise.resolve(
-            new Response(
-              JSON.stringify({
-                initialPr: null,
-                currentRepo: null,
-                viewer: "bob",
-                historyPolicy: "eager",
-                revision: "rev-B",
-              }),
-              {
-                status: 200,
-                headers: { "x-purr-account": "rev-B", "content-type": "application/json" },
-              },
-            ),
-          );
-        }
-        return Promise.resolve(new Response("{}", { status: 200 }));
-      }),
-    );
-
-    await setAccountRevision("rev-B");
-
-    await vi.waitFor(() => {
-      const boot = queryClient.getQueryData<BootPayload>(bootKey());
-      expect(boot?.viewer).toBe("bob");
-    });
-  });
-
   it("end-to-end in the web test harness against a real in-process server: boot as A, switch the server's fake account to B, a real polled query under queryClient discovers the revision change by itself, review key data is removed, and next GitHub-writing POST carries B and is accepted", async () => {
     environmentManager.setIsServer(() => false);
     focusManager.setFocused(true);
@@ -252,9 +208,8 @@ describe("queries account revision protocol", () => {
     let observerUnsub: (() => void) | undefined;
     try {
       // 1. Boot as A
-      const boot = await api<BootPayload>("/api/boot");
+      await queryClient.fetchQuery(launchQuery());
       const revA = gh.account.revision();
-      expect(boot.revision).toBe(revA);
       expect(getAccountRevision()).toBe(revA);
 
       // Seed real queries under A

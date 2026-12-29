@@ -130,6 +130,8 @@ const asksOf = (state: AccountState): Record<string, Ask[]> => {
 
   return {
     "GET /api/boot": get,
+    "GET /api/launch": get,
+    "GET /api/hosts": get,
     "GET /api/auth": get,
     "POST /api/auth/keychain-retry": write(),
     "POST /api/auth/device": write(),
@@ -168,6 +170,7 @@ const asksOf = (state: AccountState): Record<string, Ask[]> => {
     "POST /api/prs/resolve": write({ text: "octo/smoke#1" }),
     "GET /api/storage": get,
     "PUT /api/storage/policy": write({ idleDays: 0, maxBytes: 0 }),
+    "POST /api/storage/cleanup": write({ dryRun: true }),
     "POST /api/storage/gc": write({ dryRun: true }),
     "GET /api/usage": get,
     "PUT /api/usage": write({ optOut: true }),
@@ -350,6 +353,8 @@ const startOwnServer = async (t: TestContext, route: string, state: AccountState
     await new Promise<void>((resolve) => server.close(() => resolve()));
     scope.dispose();
   });
+  // The clone's remotes, which the server waits for no more than a page does: read by now.
+  await gh.github.readRemoteRepo();
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   return { base: `http://127.0.0.1:${address.port}`, account: gh.account };

@@ -106,6 +106,7 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ],
   ["POST /api/pr/open", "opens a session; touches no GitHub state"],
   ["POST /api/prs/resolve", "a read: parses text to a PR ref; mutates nothing"],
+  ["POST /api/storage/cleanup", "local clone cache only"],
   ["POST /api/storage/gc", "local clone cache only"],
   ["DELETE /api/ai/key", "removes a saved AI key; local state only"],
   ["DELETE /api/ai/conversations", "deletes the saved AI conversations; local state only"],
