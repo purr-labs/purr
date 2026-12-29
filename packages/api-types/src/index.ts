@@ -295,6 +295,11 @@ export interface DiffLine {
    * re-indented line). The old side shows, finds and marks this text.
    */
   oldText?: string;
+  /**
+   * Client-side only: a changed row that the stop of a walkthrough on screen does not own, and the
+   * id of the stop that does. It is no line to review there. See web/src/lib/walkPart.ts.
+   */
+  elsewhere?: string;
 }
 
 /** A contiguous run of diff lines sharing one `@@` header. */
@@ -317,6 +322,11 @@ export interface DiffHunk {
    * rows are the diff's). The hunk head says "context expanded around a comment" for both.
    */
   expanded?: boolean;
+  /**
+   * Client-side only: a hunk without rows that stands for changed lines of other stops of a
+   * walkthrough: how many, the ids of those stops, and what to open it by.
+   */
+  elsewhere?: { lines: number; stops: string[]; key: string };
 }
 
 /** One file's worth of parsed diff, with resolved line numbers. */
@@ -5994,6 +6004,150 @@ export interface DependencyScreenRequestItem {
 
 export interface DependencyScreenPayload {
   screens: DependencyScreen[];
+}
+
+/* -------------------------------------------------------------- walkthroughs */
+
+/** Lines of a file on one side of the change, for the page to open. */
+export interface WalkPlace {
+  path: string;
+  side: "before" | "after";
+  from: number;
+  to: number;
+}
+
+/** Changed lines of one file: the removed ones by their old numbers, the added by their new. */
+export interface WalkLines {
+  before: LineRange[];
+  after: LineRange[];
+}
+
+/** One file of a stop, with what is said beside it. All words are plain text. */
+export interface WalkFile {
+  /** As `DiffFile.displayPath`. */
+  path: string;
+  /** The changed lines of it that are this stop's; none for a file without any. */
+  lines: WalkLines;
+  /** Renamed, binary or another mode, without a changed line. */
+  isLineless?: true;
+  /** The lines that matter most. */
+  look?: WalkPlace;
+  sentence?: { say: string; at: WalkPlace; isOld?: true };
+  check?: { ask: string; at: WalkPlace; isOld?: true };
+  /** A change, and the test that asserts it. */
+  test?: { change: WalkPlace; asserted: WalkPlace };
+}
+
+/**
+ * `story`: what the model put together. `same`: one edit in many places, `near`: those that do
+ * something else too. The rest are purr's own: `outstanding`, what is still open from the last
+ * review; `new`, what a push brought since; `unplaced`, what the model left out; `rest`, what is
+ * mechanical by one rule.
+ */
+export type WalkStopKind = "story" | "same" | "near" | "outstanding" | "new" | "unplaced" | "rest";
+
+export interface WalkStop {
+  id: string;
+  kind: WalkStopKind;
+  title: string;
+  /** Of a `rest` stop: the rule that put it there. */
+  rule?: string;
+  files: WalkFile[];
+  /** Of a `same` or `near` stop: the names swapped, and in how many places. */
+  swaps?: NameSwap[];
+  places?: number;
+}
+
+/** Whether a part of a picture is so before the change, now, or both. */
+export type WalkWhen = "both" | "before" | "now";
+
+/** A part of a picture. With `at` it opens these lines; without, no code shows it. */
+export interface WalkMark {
+  text: string;
+  tone?: "good" | "bad";
+  at?: WalkPlace[];
+  /** It is outside the repository: `at` is the line here that uses it. */
+  isOutside?: true;
+  /** A push changed the lines it opened. */
+  isOld?: true;
+}
+
+export interface WalkSpan extends WalkMark {
+  /** The index of its lane. */
+  lane: number;
+  /** From 0 to 8, where the picture ends. */
+  start: number;
+  end: number;
+  when: WalkWhen;
+}
+
+export interface WalkBox extends WalkMark {
+  id: string;
+  lane: number;
+  column: number;
+  when: WalkWhen;
+}
+
+export interface WalkArrow {
+  from: string;
+  to: string;
+  text?: string;
+  /** Where it is sent, and where it is read. */
+  at?: WalkPlace[];
+}
+
+export interface WalkCell extends WalkMark {
+  /** How much of the strip it takes, in the picture's unit. */
+  size: number;
+}
+
+/** What a picture shows, for purr to draw. */
+export type WalkDrawing =
+  | { kind: "timeline"; lanes: string[]; spans: WalkSpan[] }
+  | { kind: "table"; columns: string[]; rows: WalkMark[][] }
+  | { kind: "flow"; lanes: string[]; boxes: WalkBox[]; arrows: WalkArrow[] }
+  | { kind: "strips"; unit: string; strips: { name: string; when: WalkWhen; cells: WalkCell[] }[] };
+
+export interface WalkPicture {
+  id: string;
+  /** What kind of picture it is to a reader, such as "What happens when". */
+  name: string;
+  drawing: WalkDrawing;
+}
+
+/** One story of a change: a problem, and the stops that solve it. */
+export interface WalkPart {
+  id: string;
+  title: string;
+  problem: string;
+  stops: WalkStop[];
+  pictures: WalkPicture[];
+}
+
+/**
+ * A walkthrough over the view on screen. Each changed line of the view, and each file that changed
+ * without lines, is in one stop.
+ */
+export interface Walkthrough {
+  /** The conversation it was written in. */
+  conversation: string;
+  /** The versions its lines are of. */
+  revs: { left: string; right: string };
+  parts: WalkPart[];
+  /** Purr's own stops, after those of the parts. */
+  last: WalkStop[];
+  /** Where the change went, when that says more than the list of files does. */
+  overall: WalkPicture | null;
+  /** What a push did to it: lines new since, explanations gone, and those from before it. */
+  push: { added: number; gone: number; old: number } | null;
+}
+
+/** `GET ai/walkthrough?scope=&ws=`. */
+export interface WalkthroughPayload {
+  /** The versions of the view. */
+  revs: { left: string; right: string };
+  /** Null when none was written for this view. */
+  walkthrough: Walkthrough | null;
 }
 
 /* --------------------------------------------------------- AI conversations */
