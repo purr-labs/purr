@@ -75,9 +75,9 @@ const spanOf = (numbers: readonly (number | null)[]): LineRange | null => {
 const NAME = /[\p{ID_Start}_$][\p{ID_Continue}$\u200c\u200d]*/uy;
 const NUMBER = /\p{N}[\p{ID_Continue}$\u200c\u200d]*/uy;
 /** `\n`, `\u{41}` and `&lt;` are values, each a whole. */
-const ESCAPE = /\\(?:\p{ID_Continue}+(?:\{[^{}]*\})?|.)|&#?[\p{L}\p{N}]+;/uy;
-/** `%d`, in quotes: outside of them it is a remainder. */
-const FORMAT = /%\p{ID_Continue}+/uy;
+const ESCAPE = /\\(?:\p{ID_Continue}+(?:\{[^{}]*\})?|.)|&(?:#\w+|lt|gt|amp|quot|apos|nbsp);/uy;
+/** `%d`, `%-8.*lf`, `%(name)s`, in quotes: outside of them it is a remainder. */
+const FORMAT = /%(?:\([^()]*\))?[-+ #*.$\d]*\p{ID_Continue}+/uy;
 const QUOTES = "\"'`";
 
 /**
@@ -154,8 +154,11 @@ const isReserved = (word: string): boolean => {
   return word === word.toUpperCase() && KEYWORDS.has(lower);
 };
 
+/** One letter in quotes is most likely a value: a character, or how something is written out. */
 const isName = (word: string): boolean =>
-  /^[\p{ID_Start}_$]/u.test(bare(word)) && !isReserved(bare(word));
+  /^[\p{ID_Start}_$]/u.test(bare(word)) &&
+  !isReserved(bare(word)) &&
+  !(word.startsWith(QUOTED) && bare(word).length === 1);
 
 const isRename = (from: string, to: string): boolean =>
   isName(from) &&
@@ -240,7 +243,8 @@ const hasOnly = (
   const before = new Set([...there].map(bare));
   const swapped = swapList(new Map([...swaps].filter(([from]) => there.has(from))));
   const after = new Set(now.flat().map(bare));
-  if (swapped.some(({ from, to }) => before.has(to) || after.has(from))) return false;
+  if (swapped.some(({ to }) => before.has(to))) return false;
+  if (swapList(swaps).some(({ from }) => after.has(from))) return false;
   if (new Set(swapped.map(({ to }) => to)).size < swapped.length) return false;
   return old.every((words, line) => {
     const next = now[line]!;
@@ -294,17 +298,25 @@ export const compareEdit = (
   return isNear || hasOneInPlace(edit, swaps) ? "near" : null;
 };
 
-/** Whether a name of `swaps` became its new one where it stands, though both were there before. */
+/**
+ * Whether a name of `swaps` became its new one where it stands, though both were there before.
+ * Spaces do not count: this only says that the place is worth a look.
+ */
 const hasOneInPlace = ({ removed, added }: Edit, swaps: ReadonlyMap<string, string>): boolean => {
   const names = new Map([...swaps].map(([from, to]) => [bare(from), bare(to)]));
   return removed.some((line, at) => {
-    const next = wordsOf(added[at] ?? "").map(bare);
-    return wordsOf(line).some((word, index) => {
-      const to = names.get(bare(word));
+    const next = visibleWordsOf(added[at] ?? "");
+    return visibleWordsOf(line).some((word, index) => {
+      const to = names.get(word);
       return to !== undefined && next[index] === to;
     });
   });
 };
+
+const visibleWordsOf = (line: string): string[] =>
+  wordsOf(line)
+    .filter((word) => word.trim() !== "")
+    .map(bare);
 
 /** How often each word is in `lines`, in quotes or not. */
 const countsOf = (lines: readonly string[]): ReadonlyMap<string, number> => {

@@ -66,6 +66,12 @@ void test("an edit that does anything else is no swap of names", () => {
     ['split("\\n")', 'split("\\r")'],
     ['"\\x41"', '"\\x42"'],
     ['print("%d")', 'print("%s")'],
+    ['printf("%.*s", n, value)', 'printf("%.*d", n, value)'],
+    ['"%-8ld"', '"%-8lu"'],
+    ['"%(name)s"', '"%(name)d"'],
+    ['"{:d}"', '"{:x}"'],
+    ["x = 'a'", "x = 'b'"],
+    ["a.next = &a;", "b.next = &a;"],
     ["a-b", "b-a"],
     ["price-tax", "price"],
     ["a%b", "b%b"],
@@ -115,6 +121,10 @@ void test("another edit is the same, near, or has nothing to do with it", () => 
   assert.equal(kind("pair(getUser(), x())", "pair(getAccount(), getUser())"), "near");
   assert.equal(kind("pair(getUser(), getAccount())", "pair(getAccount(), other())"), "near");
   assert.equal(kind("pair(getUser(), getAccount())", "pair(getAccount(), getUser())"), "near");
+  assert.equal(kind("x = getUser ?? getAccount;", "  x = getAccount ?? getUser;"), "near");
+  assert.equal(kind("on = &getUser;", "on = &getAccount;"), "same");
+  // The other name is still there, in quotes.
+  assert.equal(kind('getUser("User")', 'getAccount("User")'), "near");
   assert.equal(kind("getUser('\uFFFD')", "getAccount('\uFFFD')"), "near");
 });
 
@@ -143,15 +153,15 @@ void test("a name beside a hyphen or a percent sign may be part of a longer one"
 
 void test("a name in quotes may be a value, so it is another one than outside of them", () => {
   const swaps = (old: string, now: string) => swapsOf(edit(old, now))!;
-  const code = swaps("a()", "b()");
-  assert.equal(compareEdit(edit("x = 'a'", "x = 'b'"), code), "near");
-  assert.equal(compareEdit(edit('x = "a"; a()', 'x = "b"; b()'), code), "near");
-  assert.equal(compareEdit(edit('x = "c"; a()', 'x = "c"; b()'), code), "same");
-  assert.equal(compareEdit(edit('x = "\\"a"', 'x = "\\"b"'), code), "near");
-  const both = swaps('a("a")', 'b("b")');
-  assert.deepEqual(swapList(both), [{ from: "a", to: "b" }]);
-  assert.equal(compareEdit(edit("x = 'a'", "x = 'b'"), both), "same");
-  assert.equal(compareEdit(edit("a()", "b()"), both), "same");
+  const code = swaps("user()", "client()");
+  assert.equal(compareEdit(edit("x = 'user'", "x = 'client'"), code), "near");
+  assert.equal(compareEdit(edit('x = "user"; user()', 'x = "client"; client()'), code), "near");
+  assert.equal(compareEdit(edit('x = "c"; user()', 'x = "c"; client()'), code), "same");
+  assert.equal(compareEdit(edit('x = "\\"user"', 'x = "\\"client"'), code), "near");
+  const both = swaps('user("user")', 'client("client")');
+  assert.deepEqual(swapList(both), [{ from: "user", to: "client" }]);
+  assert.equal(compareEdit(edit("x = 'user'", "x = 'client'"), both), "same");
+  assert.equal(compareEdit(edit("user()", "client()"), both), "same");
   const names = swaps("n()", "r()");
   assert.equal(compareEdit(edit('x("\\n")', 'x("\\r")'), names), null);
   const hex = swaps("k('CAFE')", "k('FACE')");
